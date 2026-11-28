@@ -674,8 +674,8 @@ void AppWorkbench::draw_right_inspector() {
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
     if (ImGui::CollapsingHeader("Live Design Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (params.family == VehicleFamily::Multirotor) {
-            changed |= ImGui::SliderInt("Rotors", &params.rotor_count, 3, 8);
-            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.14f, 0.65f, "%.3f");
+            changed |= ImGui::SliderInt("Rotors (1-32)", &params.rotor_count, 1, 32);
+            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.14f, 1.50f, "%.3f");
             changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.15f, 0.65f, "%.3f");
             changed |= ImGui::SliderFloat("Blade Pitch (deg)", &params.prop_pitch_deg, 6.0f, 28.0f, "%.1f");
             changed |= ImGui::SliderInt("Prop Blades", &params.prop_blades, 2, 5);

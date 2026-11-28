@@ -674,6 +674,39 @@ int main() {
     assert(std::filesystem::file_size(tmp_png) > 50);
     std::filesystem::remove(tmp_png);
 
+    // 10. Experimental 1..32 rotor inventor configurations (1 coaxial/monocopter, 2 bicopter, 10 decacopter, 16 heavy eVTOL)
+    for (int r_cnt : {1, 2, 10, 16}) {
+        aerolab::AircraftDesignParams rp;
+        rp.family = aerolab::VehicleFamily::Multirotor;
+        rp.rotor_count = r_cnt;
+        rp.arm_length_m = (r_cnt >= 16) ? 0.85f : (r_cnt >= 10 ? 0.65f : 0.34f);
+        rp.prop_diameter_m = (r_cnt == 1) ? 0.62f : (r_cnt == 2 ? 0.48f : (r_cnt >= 16 ? 0.24f : 0.32f));
+        rp.rotor_rpm = (r_cnt == 1) ? 5800.0f : (r_cnt == 2 ? 6400.0f : (r_cnt >= 16 ? 7000.0f : 5600.0f));
+        rp.wire_awg = 10;
+        rp.screw_size_idx = 4;
+        if (r_cnt <= 2) {
+            rp.frame_mass_kg = 0.45f;
+            rp.battery_mass_kg = 0.35f;
+            rp.payload_mass_kg = 0.15f;
+        }
+        const auto r_scene = aerolab::build_cad_scene(rp);
+        assert(!r_scene.vertices.empty());
+        assert(r_scene.assembly_parts.size() >= static_cast<std::size_t>(3 + r_cnt));
+        aerolab::LiveEvidenceSummary r_ev;
+        aerolab::evaluate_live_physics_and_curves(rp, r_scene, r_ev);
+        if (r_ev.validation_status == "FAIL") {
+            std::cerr << "ROTOR TEST FAIL r=" << r_cnt << " detail=" << r_ev.status_detail << "\n";
+        }
+        assert(r_ev.total_mass_kg > 0.5);
+        assert(r_ev.clearance_ok);
+        assert(r_ev.thrust_to_weight > 1.15);
+        ipc.run_cpp_rk4_multirotor(rp, r_ev);
+        if (!(r_ev.has_trajectory && r_ev.traj_t_s.size() >= 10)) {
+            std::cerr << "ROTOR RK4 FAIL r=" << r_cnt << " msg=" << ipc.snapshot_status().summary_line << "\n";
+        }
+        assert(r_ev.has_trajectory && r_ev.traj_t_s.size() >= 10);
+    }
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
 }

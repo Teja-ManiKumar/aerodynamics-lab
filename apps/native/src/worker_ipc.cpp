@@ -65,7 +65,7 @@ void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveE
     cfg.mass_kg = std::max(0.015, summary.total_mass_kg > 0.01 ? summary.total_mass_kg : 2.5);
     const int active_rotors = (params.family == VehicleFamily::InsectFlapper || params.family == VehicleFamily::MorphingWing)
                                   ? 2
-                                  : (params.family == VehicleFamily::CargoUAV ? 6 : std::clamp(params.rotor_count, 3, 8));
+                                  : (params.family == VehicleFamily::CargoUAV ? 6 : std::clamp(params.rotor_count, 2, 32));
     cfg.n_rotors = active_rotors;
     const double rho = (summary.air_density_kg_m3 > 0.2) ? summary.air_density_kg_m3 : 1.225;
     cfg.air_density_kg_m3 = rho;
@@ -145,7 +145,7 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     else if (params.active_part.sketch_kind == SketchShapeKind::FreeformBrep) kind = "freeform_brep";
 
     const double est_mass = params.frame_mass_kg + params.battery_mass_kg + params.payload_mass_kg +
-                            params.motor_mass_kg * std::clamp(params.rotor_count, 1, 8);
+                            params.motor_mass_kg * std::clamp(params.rotor_count, 1, 32);
 
     std::ostringstream oss;
     oss << "{\n"
@@ -243,14 +243,19 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "], \"shape\": \"box\", \"position_m\": [0.0, 0.0, 0.0]}\n"
         << "  ],\n"
         << "  \"rotors\": [\n";
-    const int nr = std::clamp(params.rotor_count, 3, 8);
+    const int nr = std::clamp(params.rotor_count, 1, 32);
     constexpr double kPiD = 3.14159265358979323846;
     for (int i = 0; i < nr; ++i) {
-        const double ang = (kPiD / static_cast<double>(nr)) + 2.0 * kPiD * static_cast<double>(i) / static_cast<double>(nr);
-        const double rx = params.arm_length_m * std::cos(ang);
-        const double ry = params.arm_length_m * std::sin(ang);
-        oss << "    {\"position_m\": [" << rx << ", " << ry << ", 0.015], \"spin_direction\": " << (i % 2 == 0 ? 1 : -1)
-            << "}" << (i + 1 < nr ? "," : "") << "\n";
+        if (nr == 1) {
+            oss << "    {\"position_m\": [0.0, 0.0, 0.030], \"spin_direction\": 1}\n";
+        } else {
+            const double ang = (nr == 2) ? (static_cast<double>(i) * kPiD)
+                                         : ((kPiD / static_cast<double>(nr)) + 2.0 * kPiD * static_cast<double>(i) / static_cast<double>(nr));
+            const double rx = params.arm_length_m * std::cos(ang);
+            const double ry = params.arm_length_m * std::sin(ang);
+            oss << "    {\"position_m\": [" << rx << ", " << ry << ", 0.015], \"spin_direction\": " << (i % 2 == 0 ? 1 : -1)
+                << "}" << (i + 1 < nr ? "," : "") << "\n";
+        }
     }
     oss << "  ]\n"
         << "}\n";
