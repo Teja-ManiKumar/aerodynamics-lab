@@ -65,8 +65,18 @@ def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> d
     summary = stage_standalone_package(output_dir, repo_root=ROOT)
     bin_dir = output_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    native_exe = ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe"
-    if native_exe.is_file():
+    native_exe = next(
+        (
+            candidate
+            for candidate in (
+                ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe",
+                ROOT / "apps" / "native" / "build" / "Release" / "AerodynamicsLab.exe",
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    if native_exe is not None:
         shutil.copy2(native_exe, bin_dir / "AerodynamicsLab.exe")
 
     (output_dir / "AerodynamicsLab.iss").write_text(INNO_TEMPLATE, encoding="utf-8")

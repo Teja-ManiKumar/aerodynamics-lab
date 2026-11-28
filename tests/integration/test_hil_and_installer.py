@@ -8,9 +8,12 @@ import sys
 from pathlib import Path
 
 from physics.autonomy.hil_serial import decode_mavlink_v2_frame, encode_hil_actuator_controls, encode_hil_sensor, run_hil_bridge_probe
-from scripts.build_windows_installer import build_release_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.build_windows_installer import build_release_bundle
 
 
 def test_mavlink_v2_hil_codec_and_probe() -> None:
