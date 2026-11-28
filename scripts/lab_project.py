@@ -52,6 +52,7 @@ from physics.scenarios.desktop_runner import run_authoritative_desktop_simulatio
 from physics.scenarios.mission_authoring import author_mission, run_authored_mission  # noqa: E402
 from physics.validation.phase1_dataset_eval import evaluate_all_phase1_datasets  # noqa: E402
 from physics.aerodynamics.phase3_phase4_eval import evaluate_all_phase3_and_phase4_benchmarks  # noqa: E402
+from physics.autonomy.hil_serial import run_hil_bridge_probe  # noqa: E402
 from physics.validation.protocol_registry import load_frozen_protocol_catalog, register_validation_protocol  # noqa: E402
 
 
@@ -90,6 +91,7 @@ def main() -> int:
             "freeform-cad",
             "standard-library",
             "solve-mates",
+            "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
             "failure-atlas",
@@ -445,6 +447,9 @@ def main() -> int:
         elif args.command == "solve-mates":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, solve_mechanical_mates(spec))
+        elif args.command == "hil-probe":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, run_hil_bridge_probe(spec))
         elif args.command == "import-legacy":
             raw = json.loads(args.input.read_text(encoding="utf-8"))
             project = import_legacy_project(raw)

@@ -1,0 +1,114 @@
+"""Build a reproducible standalone Windows release directory, Inno Setup installer script, and checksummed ZIP."""
+
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api")]
+
+from desktop_worker.windows_packaging import stage_standalone_package  # noqa: E402
+from export_sbom import build_sbom  # noqa: E402
+from package_windows_app import create_reproducible_installer_archive  # noqa: E402
+
+INNO_TEMPLATE = """[Setup]
+AppName=Aerodynamics Lab
+AppVersion=1.0.0
+AppPublisher=Aerodynamics Lab Contributors
+DefaultDirName={autopf}\\AerodynamicsLab
+DefaultGroupName=Aerodynamics Lab
+OutputBaseFilename=AerodynamicsLab-Setup-1.0.0-win64
+Compression=lzma2
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Files]
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\\Aerodynamics Lab"; Filename: "{app}\\bin\\AerodynamicsLab.exe"
+Name: "{autodesktop}\\Aerodynamics Lab"; Filename: "{app}\\bin\\AerodynamicsLab.exe"
+
+[Run]
+Filename: "{app}\\bin\\AerodynamicsLab.exe"; Description: "Launch Aerodynamics Lab"; Flags: nowait postinstall skipifsilent
+"""
+
+PS_INSTALLER = r"""param(
+    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\AerodynamicsLab"
+)
+$ErrorActionPreference = "Stop"
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$SourceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $InstallDir -Recurse -Force
+$exe = Join-Path $InstallDir "bin\AerodynamicsLab.exe"
+if (Test-Path $exe) {
+    $ws = New-Object -ComObject WScript.Shell
+    $sc = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Aerodynamics Lab.lnk"))
+    $sc.TargetPath = $exe
+    $sc.WorkingDirectory = $InstallDir
+    $sc.Save()
+    Write-Output "Installed Aerodynamics Lab + Desktop shortcut to $InstallDir"
+} else {
+    Write-Output "Staged payload installed to $InstallDir (build apps/native/build/AerodynamicsLab.exe to populate bin/)."
+}
+"""
+
+
+def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> dict[str, object]:
+    """Stage full offline payload + native .exe (if built) + installer scripts + SHA256SUMS + SBOM."""
+    summary = stage_standalone_package(output_dir, repo_root=ROOT)
+    bin_dir = output_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    native_exe = ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe"
+    if native_exe.is_file():
+        shutil.copy2(native_exe, bin_dir / "AerodynamicsLab.exe")
+
+    (output_dir / "AerodynamicsLab.iss").write_text(INNO_TEMPLATE, encoding="utf-8")
+    (output_dir / "Install-AerodynamicsLab.ps1").write_text(PS_INSTALLER, encoding="utf-8")
+    (output_dir / "LICENSES_AND_NOTICES.txt").write_text(
+        (ROOT / "LICENSE").read_text(encoding="utf-8") + "\nSee data/registry.json for dataset scopes.\n",
+        encoding="utf-8",
+    )
+
+    sbom = build_sbom(ROOT)
+    (output_dir / "SBOM_CycloneDX.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
+
+    # Deterministic SHA256SUMS manifest across all staged files
+    checksum_lines: list[str] = []
+    for p in sorted(output_dir.rglob("*")):
+        if p.is_file() and p.name != "SHA256SUMS.txt":
+            checksum_lines.append(f"{sha256(p.read_bytes()).hexdigest()}  {p.relative_to(output_dir).as_posix()}")
+    (output_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+    result: dict[str, object] = {
+        "schema_version": "1.0",
+        "release_dir": str(output_dir),
+        "native_exe_included": (bin_dir / "AerodynamicsLab.exe").is_file(),
+        "inno_script": str(output_dir / "AerodynamicsLab.iss"),
+        "ps_installer": str(output_dir / "Install-AerodynamicsLab.ps1"),
+        "checksum_files_count": len(checksum_lines),
+        "sbom_sha256": sbom["sbom_sha256"],
+        "base_manifest_files": summary["file_count"],
+    }
+    if zip_path is not None:
+        result["installer_archive"] = create_reproducible_installer_archive(output_dir, zip_path)
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--zip", dest="zip_path", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(build_release_bundle(args.output_dir, zip_path=args.zip_path), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,8 +27,8 @@
     },
     {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 12615,
-      "sha256": "c661f1cf39a44906dd515e633a07e41b079486a3ba2a304e3255c5aa3fe70893",
+      "bytes_hashed": 13409,
+      "sha256": "9b148a70142ed0907334ab03ec053ac43a3307d511f2544d54f6ba304476ae0d",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
@@ -2429,6 +2429,29 @@
         "rough-water slamming structural fatigue or porpoising divergence limits without tank tests"
       ],
       "catalog_reference": "data/benchmarks/public_sources.json#/datasets/16",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "tzi4_multicopter_2026",
+      "title": "tzi4 Multicopter Battery and Range Calculations ArduPilot Flight Benchmarks",
+      "kind": "measured_multirotor_esc_power_speed_telemetry",
+      "urls": [
+        "https://github.com/tzi4/Multicopter_Battery_and_Range_Calculations"
+      ],
+      "license": {
+        "identifier": "MIT",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://github.com/tzi4/Multicopter_Battery_and_Range_Calculations",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "arbitrary airframe physical certification without matched prop/battery calibration"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/17",
       "campaigns": [],
       "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
       "physical_acceptance": "UNVALIDATED",
@@ -8301,9 +8324,21 @@
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
+      "path": "data/benchmarks/public/tzi4_multicopter_2026/historical-high-speed-bins.json",
+      "bytes_hashed": 2416,
+      "sha256": "77404d9c42fb191615dbbc9c248b8111758f234a591b3d61aa58e437140b0dd8",
+      "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
+    },
+    {
+      "path": "data/benchmarks/public/tzi4_multicopter_2026/provenance.json",
+      "bytes_hashed": 4378,
+      "sha256": "ef01269d4acc9b6cdecf87a644158e0fe0e5aac4353ddea5a567f980c51d684d",
+      "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
+    },
+    {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 12615,
-      "sha256": "c661f1cf39a44906dd515e633a07e41b079486a3ba2a304e3255c5aa3fe70893",
+      "bytes_hashed": 13409,
+      "sha256": "9b148a70142ed0907334ab03ec053ac43a3307d511f2544d54f6ba304476ae0d",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

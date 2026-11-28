@@ -415,6 +415,11 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Run Adverse Weather / Icing Check")) {
             ipc_->launch_python_command("adverse-weather", ipc_->build_project_payload_json(params));
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Physical Autopilot HIL (Pixhawk / ArduPilot USB COM)")) {
+            ipc_->launch_python_command("hil-probe", "{\"mode\": \"live_serial\", \"rc_throttle\": 0.58}");
+            show_part_export_modal = true;
+        }
         ImGui::EndMenu();
     }
 
@@ -551,6 +556,13 @@ void AppWorkbench::draw_left_feature_tree() {
     if (ImGui::CollapsingHeader("Assembly Components", ImGuiTreeNodeFlags_DefaultOpen)) {
         for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
             const auto &part = scene.assembly_parts[i];
+            const ImVec4 badge = part.is_custom_part
+                                     ? ImVec4(0.14f, 0.65f, 0.38f, 1.0f)
+                                     : (i % 3 == 0 ? ImVec4(0.18f, 0.44f, 0.86f, 1.0f)
+                                                   : (i % 3 == 1 ? ImVec4(0.88f, 0.56f, 0.14f, 1.0f)
+                                                                 : ImVec4(0.42f, 0.48f, 0.58f, 1.0f)));
+            ImGui::ColorButton("##p_swatch", badge, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10.0f, 10.0f));
+            ImGui::SameLine();
             char label[160];
             std::snprintf(label, sizeof(label), "%s  (%.3f kg)", part.name.c_str(), part.mass_kg);
             if (ImGui::Selectable(label, selected_part_idx == i)) {
