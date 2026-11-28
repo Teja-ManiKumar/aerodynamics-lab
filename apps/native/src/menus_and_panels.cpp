@@ -675,29 +675,29 @@ void AppWorkbench::draw_right_inspector() {
     if (ImGui::CollapsingHeader("Live Design Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (params.family == VehicleFamily::Multirotor) {
             changed |= ImGui::SliderInt("Rotors (1-32)", &params.rotor_count, 1, 32);
-            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.14f, 1.50f, "%.3f");
-            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.15f, 0.65f, "%.3f");
-            changed |= ImGui::SliderFloat("Blade Pitch (deg)", &params.prop_pitch_deg, 6.0f, 28.0f, "%.1f");
-            changed |= ImGui::SliderInt("Prop Blades", &params.prop_blades, 2, 5);
+            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.025f, 5.00f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.030f, 3.50f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Blade Pitch (deg)", &params.prop_pitch_deg, 4.0f, 36.0f, "%.1f");
+            changed |= ImGui::SliderInt("Prop Blades", &params.prop_blades, 2, 6);
         } else if (params.family == VehicleFamily::CargoUAV) {
-            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.22f, 0.70f, "%.3f");
-            changed |= ImGui::SliderFloat("Cargo Mass (kg)", &params.cargo_mass_kg, 0.0f, 12.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Cable Length (m)", &params.cable_length_m, 0.25f, 2.50f, "%.2f");
+            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.12f, 4.00f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Cargo Mass (kg)", &params.cargo_mass_kg, 0.0f, 500.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Cable Length (m)", &params.cable_length_m, 0.10f, 15.00f, "%.2f", ImGuiSliderFlags_Logarithmic);
             changed |= ImGui::Checkbox("Release Slung Parcel", &params.payload_released);
         } else if (params.family == VehicleFamily::Tailsitter) {
-            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.55f, 2.40f, "%.2f");
+            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.15f, 12.00f, "%.2f", ImGuiSliderFlags_Logarithmic);
             changed |= ImGui::SliderFloat("Transition Pitch (deg)", &params.transition_pitch_deg, 0.0f, 90.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Duct Area Ratio", &params.duct_area_ratio, 1.0f, 1.50f, "%.2f");
-            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.16f, 0.50f, "%.3f");
+            changed |= ImGui::SliderFloat("Duct Area Ratio", &params.duct_area_ratio, 1.0f, 1.80f, "%.2f");
+            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.05f, 2.50f, "%.3f", ImGuiSliderFlags_Logarithmic);
         } else if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::VTOL ||
                    params.family == VehicleFamily::Seaplane || params.family == VehicleFamily::Jet ||
                    params.family == VehicleFamily::FlyingWing || params.family == VehicleFamily::Airliner) {
-            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.5f, 3.8f, "%.2f");
-            changed |= ImGui::SliderFloat("Root Chord (m)", &params.root_chord_m, 0.10f, 0.60f, "%.3f");
-            changed |= ImGui::SliderFloat("Tip Chord (m)", &params.tip_chord_m, 0.05f, 0.45f, "%.3f");
-            changed |= ImGui::SliderFloat("Sweep (deg)", &params.sweep_deg, -10.0f, 45.0f, "%.1f");
-            changed |= ImGui::SliderFloat("Dihedral (deg)", &params.dihedral_deg, -5.0f, 12.0f, "%.1f");
-            changed |= ImGui::SliderFloat("Washout Twist (deg)", &params.twist_tip_deg, -6.0f, 4.0f, "%.1f");
+            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.08f, 65.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Root Chord (m)", &params.root_chord_m, 0.015f, 12.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Tip Chord (m)", &params.tip_chord_m, 0.008f, 9.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Sweep (deg)", &params.sweep_deg, -20.0f, 60.0f, "%.1f");
+            changed |= ImGui::SliderFloat("Dihedral (deg)", &params.dihedral_deg, -10.0f, 20.0f, "%.1f");
+            changed |= ImGui::SliderFloat("Washout Twist (deg)", &params.twist_tip_deg, -8.0f, 6.0f, "%.1f");
             if (params.family == VehicleFamily::VTOL) {
                 changed |= ImGui::SliderFloat("Rotor Tilt (deg)", &params.vtol_tilt_deg, 0.0f, 90.0f, "%.0f");
             }
@@ -739,9 +739,9 @@ void AppWorkbench::draw_right_inspector() {
             changed |= ImGui::SliderFloat("Tail Spread (%)", &params.tail_spread_pct, 0.0f, 100.0f, "%.0f");
             changed |= ImGui::SliderFloat("Tail Tilt (deg)", &params.tail_tilt_deg, -25.0f, 25.0f, "%.1f");
         } else if (params.family == VehicleFamily::Helicopter) {
-            changed |= ImGui::SliderFloat("Main Rotor Dia (m)", &params.main_rotor_diameter_m, 0.8f, 2.8f, "%.2f");
-            changed |= ImGui::SliderFloat("Tail Boom (m)", &params.tail_boom_length_m, 0.45f, 1.5f, "%.2f");
-            changed |= ImGui::SliderInt("Main Blades", &params.prop_blades, 2, 5);
+            changed |= ImGui::SliderFloat("Main Rotor Dia (m)", &params.main_rotor_diameter_m, 0.18f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Tail Boom (m)", &params.tail_boom_length_m, 0.12f, 12.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderInt("Main Blades", &params.prop_blades, 2, 6);
         }
 
         if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
@@ -801,13 +801,15 @@ void AppWorkbench::draw_right_inspector() {
                 }
                 changed = true;
             }
-            changed |= ImGui::SliderFloat("Battery Mass (kg)", &params.battery_mass_kg, 0.01f, 4.5f, "%.2f");
-            changed |= ImGui::SliderFloat("Payload Mass (kg)", &params.payload_mass_kg, 0.0f, 15.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Alpha (deg)", &params.alpha_deg, -4.0f, 16.0f, "%.1f");
+            changed |= ImGui::SliderFloat("Frame Mass (kg)", &params.frame_mass_kg, 0.005f, 25000.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Motor Mass (kg)", &params.motor_mass_kg, 0.001f, 500.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Battery Mass (kg)", &params.battery_mass_kg, 0.002f, 5000.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Payload Mass (kg)", &params.payload_mass_kg, 0.0f, 50000.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= ImGui::SliderFloat("Alpha (deg)", &params.alpha_deg, -10.0f, 22.0f, "%.1f");
             const float max_spd = (params.family == VehicleFamily::Jet)
-                                      ? (params.jet_ramjet ? 2200.0f : 560.0f)
-                                      : (params.family == VehicleFamily::Airliner ? 340.0f : 45.0f);
-            changed |= ImGui::SliderFloat("Airspeed (m/s)", &params.airspeed_m_s, 1.0f, max_spd, "%.1f");
+                                      ? (params.jet_ramjet ? 2800.0f : 850.0f)
+                                      : (params.family == VehicleFamily::Airliner ? 420.0f : 120.0f);
+            changed |= ImGui::SliderFloat("Airspeed (m/s)", &params.airspeed_m_s, 0.5f, max_spd, "%.1f", ImGuiSliderFlags_Logarithmic);
             ImGui::Separator();
             ImGui::TextDisabled("Standards Fasteners & Harness BOM:");
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
@@ -892,14 +894,18 @@ void AppWorkbench::draw_right_inspector() {
                                             : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
         ImGui::TextColored(badge_col, "Status: %s", evidence.validation_status.c_str());
 
-        char ready_buf[48];
-        std::snprintf(ready_buf, sizeof(ready_buf), "Readiness: %.1f%%", evidence.predicted_readiness_pct);
+        char ready_buf[64];
+        std::snprintf(ready_buf, sizeof(ready_buf), "Flight Success (200 MC): %.1f%% (%d/%d)",
+                      evidence.predicted_readiness_pct, evidence.monte_carlo_passed, evidence.monte_carlo_trials);
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
                               evidence.predicted_readiness_pct >= 75.0
                                   ? ImVec4(0.13f, 0.62f, 0.32f, 1.0f)
                                   : (evidence.predicted_readiness_pct > 0.0 ? ImVec4(0.85f, 0.55f, 0.10f, 1.0f) : ImVec4(0.82f, 0.16f, 0.16f, 1.0f)));
         ImGui::ProgressBar(static_cast<float>(evidence.predicted_readiness_pct / 100.0), ImVec2(-1.0f, 18.0f), ready_buf);
         ImGui::PopStyleColor();
+        if (evidence.monte_carlo_passed < evidence.monte_carlo_trials && evidence.monte_carlo_limiter != "None") {
+            ImGui::TextColored(ImVec4(0.85f, 0.55f, 0.10f, 1.0f), "MC Limiting Gate: %s", evidence.monte_carlo_limiter.c_str());
+        }
 
         if (evidence.benchmark_match_pct >= 0.0) {
             char bench_buf[48];
