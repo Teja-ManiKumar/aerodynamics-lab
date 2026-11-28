@@ -567,7 +567,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}});
         out.assembly_parts.push_back({"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}});
 
-        const int nr = std::clamp(params.rotor_count, 3, 8);
+        const int nr = std::clamp(params.rotor_count, 1, 32);
         const float active_prop_d =
             (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
                 ? std::max(0.12f, params.active_part.length_m * 1.4f)
@@ -578,18 +578,28 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 : params.prop_blades;
         const double arm_mass_each = (params.frame_mass_kg * 0.55) / static_cast<double>(nr);
         for (int i = 0; i < nr; ++i) {
-            const float angle = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
-            const Vec3 tip{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015f};
+            const float angle = (nr == 2) ? (static_cast<float>(i) * kPi)
+                                          : ((kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr));
+            const Vec3 tip = (nr == 1)
+                                 ? Vec3{0.0f, 0.0f, z_hi + 0.025f}
+                                 : Vec3{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015f};
             const Vec3 arm_c{tip.x * (0.5f + 0.14f * explode), tip.y * (0.5f + 0.14f * explode), 0.0f};
-            const Vec3 m_pod{tip.x * (1.0f + 0.25f * explode), tip.y * (1.0f + 0.25f * explode), tip.z + 0.10f * explode};
+            const Vec3 m_pod = (nr == 1)
+                                   ? Vec3{0.0f, 0.0f, z_hi + 0.032f + 0.10f * explode}
+                                   : Vec3{tip.x * (1.0f + 0.25f * explode), tip.y * (1.0f + 0.25f * explode), tip.z + 0.10f * explode};
             const Vec3 prop_c{m_pod.x, m_pod.y, m_pod.z + 0.025f + 0.12f * explode};
-            // Dual-spar slotted truss arm + mid-boom green BLHeli ESC
-            add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z + 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
-            add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z - 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
-            for (float u : {0.28f, 0.52f, 0.76f}) {
-                add_oriented_box(out, {tip.x * u, tip.y * u, arm_c.z}, {0.012f, 0.020f, 0.018f}, angle, 0.62f, 0.66f, 0.72f);
+            if (nr > 1) {
+                // Dual-spar slotted truss arm + mid-boom green BLHeli ESC
+                add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z + 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z - 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                for (float u : {0.28f, 0.52f, 0.76f}) {
+                    add_oriented_box(out, {tip.x * u, tip.y * u, arm_c.z}, {0.012f, 0.020f, 0.018f}, angle, 0.62f, 0.66f, 0.72f);
+                }
+                add_oriented_box(out, {arm_c.x * 1.15f, arm_c.y * 1.15f, arm_c.z + 0.014f}, {0.052f, 0.026f, 0.010f}, angle, 0.14f, 0.56f, 0.28f); // Green arm ESC
+            } else {
+                // Single-rotor coax/monocopter mast
+                add_cylinder_z(out, {0.0f, 0.0f, z_hi + 0.014f}, 0.014f, 0.036f, 14, 0.34f, 0.38f, 0.44f);
             }
-            add_oriented_box(out, {arm_c.x * 1.15f, arm_c.y * 1.15f, arm_c.z + 0.014f}, {0.052f, 0.026f, 0.010f}, angle, 0.14f, 0.56f, 0.28f); // Green arm ESC
             // Visible copper stator core + anodized blue motor bell + silver spinner nut
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z - 0.004f}, 0.021f, 0.014f, 16, 0.82f, 0.44f, 0.14f);
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z + 0.009f}, 0.024f, 0.013f, 18, 0.16f, 0.44f, 0.78f);
@@ -1225,22 +1235,28 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const float elevon_deg = params.rc_roll * 18.0f + params.rc_pitch * 12.0f;
 
     if (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::CargoUAV) {
-        const int nr = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 3, 8);
-        const double clr_prop_d =
-            (params.family == VehicleFamily::Multirotor && params.attach_custom_part &&
-             params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
-                : static_cast<double>(params.prop_diameter_m);
-        std::vector<lab::RotorDisk> disks;
-        disks.reserve(nr);
-        for (int i = 0; i < nr; ++i) {
-            const float angle = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
-            disks.push_back({{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015},
-                             clr_prop_d * 0.5});
+        const int nr = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
+        if (nr >= 2) {
+            const double clr_prop_d =
+                (params.family == VehicleFamily::Multirotor && params.attach_custom_part &&
+                 params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
+                    ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
+                    : static_cast<double>(params.prop_diameter_m);
+            std::vector<lab::RotorDisk> disks;
+            disks.reserve(nr);
+            for (int i = 0; i < nr; ++i) {
+                const float angle = (nr == 2) ? (static_cast<float>(i) * kPi)
+                                              : ((kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr));
+                disks.push_back({{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015},
+                                 clr_prop_d * 0.5});
+            }
+            const auto clr = lab::evaluate_rotor_pair_clearance(disks, 0.020);
+            summary.clearance_ok = clr.clear;
+            summary.min_tip_clearance_m = clr.minimum_tip_clearance_m;
+        } else {
+            summary.clearance_ok = true;
+            summary.min_tip_clearance_m = 0.5;
         }
-        const auto clr = lab::evaluate_rotor_pair_clearance(disks, 0.020);
-        summary.clearance_ok = clr.clear;
-        summary.min_tip_clearance_m = clr.minimum_tip_clearance_m;
     } else {
         summary.clearance_ok = true;
         summary.min_tip_clearance_m = 0.05;
@@ -1724,7 +1740,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     }
 
     const double disk_area = (params.family == VehicleFamily::Multirotor)
-                                 ? (std::clamp(params.rotor_count, 3, 8) * kPi * r_rot * r_rot)
+                                 ? (std::clamp(params.rotor_count, 1, 32) * kPi * r_rot * r_rot)
                                  : (params.family == VehicleFamily::CargoUAV
                                         ? (6.0 * kPi * r_rot * r_rot)
                                         : (params.family == VehicleFamily::VTOL
@@ -1804,7 +1820,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     // Wire Aeroacoustics, RF Link/Stealth RCS, Helicopter VRS/Precession & Hydro Cavitation
     {
         lab::AeroacousticsParams ap;
-        ap.rotor_count = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 8);
+        ap.rotor_count = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
         ap.blade_count = std::max(2, params.prop_blades);
         ap.rotor_rpm = params.rotor_rpm;
         ap.rotor_diameter_m = effective_prop_d;
@@ -1877,7 +1893,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double lever_m = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::VTOL)
                                ? (static_cast<double>(params.wingspan_m) * 0.25)
                                : (params.family == VehicleFamily::Helicopter ? static_cast<double>(params.tail_boom_length_m) * 0.5 : static_cast<double>(params.arm_length_m));
-    const double load_per_limb = (params.family == VehicleFamily::Multirotor) ? (req_hover_thrust_n / std::max(3, params.rotor_count)) : (req_hover_thrust_n * 0.5);
+    const double load_per_limb = (params.family == VehicleFamily::Multirotor) ? (req_hover_thrust_n / std::max(1, params.rotor_count)) : (req_hover_thrust_n * 0.5);
     const double root_moment_nm = std::max(0.2, load_per_limb * lever_m * 1.5);
     const double allowable_moment_nm = (params.family == VehicleFamily::CargoUAV) ? 45.0 : 26.0;
     // Manufacturing tolerance derates structural yield safety factor
