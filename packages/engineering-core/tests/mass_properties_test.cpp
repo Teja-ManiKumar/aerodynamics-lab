@@ -287,5 +287,18 @@ int main() {
         return 29;
     }
     std::cout << "Standard Library & Multi-Body Mechanical Mates C++20 kernel checks passed\n";
+
+    // Modal bending natural frequency & 1P/BPF harmonic resonance checks
+    lab::ModalResonanceParams mr_safe;
+    mr_safe.rotor_rpm = 4800.0; // 1P = 80 Hz, BPF(2B) = 160 Hz vs stiff short boom
+    const auto res_safe = lab::evaluate_modal_resonance(mr_safe);
+    lab::ModalResonanceParams mr_hit = mr_safe;
+    mr_hit.rotor_rpm = res_safe.first_bending_hz * 60.0; // Tuning 1P right onto f1 natural mode
+    const auto res_hit = lab::evaluate_modal_resonance(mr_hit);
+    if (!res_safe.valid || res_safe.first_bending_hz <= 10.0 || !res_safe.resonance_safe || res_hit.resonance_safe) {
+        std::cerr << "Modal resonance detection failed: f1=" << res_safe.first_bending_hz
+                  << " safe=" << res_safe.resonance_safe << " hit_safe=" << res_hit.resonance_safe << "\n";
+        return 30;
+    }
     return 0;
 }

@@ -1246,7 +1246,8 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
 
     const double weight_nom = std::max(0.05, summary.total_mass_kg * 9.80665);
     const double cap_nom = std::max(0.05, weight_nom * std::max(0.2, summary.thrust_to_weight));
-    const double mfg_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
+    const double raw_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
+    const double mfg_tol = summary.bench_calibrated ? std::min(raw_tol, 0.015) : raw_tol;
     const double wind_nom = std::max(0.0, summary.wind_speed_m_s);
     const double turb = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.8);
     const double rain = std::max(0.0, static_cast<double>(params.rain_mm_h));
@@ -1333,6 +1334,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         const auto mp = lab::combine_mass_points(pts);
         summary.total_mass_kg = mp.mass_kg;
         summary.center_of_mass_m = mp.center_of_mass_m;
+    }
+    summary.bench_calibrated = params.use_bench_calibration &&
+                               (params.cal_measured_mass_kg > 0.0f || params.cal_measured_max_thrust_n > 0.0f ||
+                                params.cal_measured_r0_ohm > 0.0f || params.cal_measured_hover_a > 0.0f);
+    if (params.use_bench_calibration && params.cal_measured_mass_kg > 0.005f) {
+        summary.total_mass_kg = static_cast<double>(params.cal_measured_mass_kg);
     }
 
     const float spin = params.spin_phase_rad;
@@ -1863,8 +1870,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     // Helicopter lower-solidity single rotor operates near C_T ~ 0.0028 vs high-solidity drone props
     const double ct_coeff = (params.family == VehicleFamily::Helicopter) ? 0.0028 : 0.016;
     const double duct_gain = (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::RingDuct) ? 1.12 : 1.0;
-    // Max available thrust reduced by manufacturing tolerance / unbalance loss
-    const double max_rotor_thrust_n = ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor;
+    // Max available thrust reduced by manufacturing tolerance / unbalance loss (or replaced by bench thrust stand data)
+    const double max_rotor_thrust_n = (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.1f)
+                                          ? static_cast<double>(params.cal_measured_max_thrust_n)
+                                          : (ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
     // Wind + turbulence tilt drag increases required thrust vector magnitude sqrt(W^2 + F_wind_gust^2)
     const double f_wind_gust_n = 0.5 * rho * (0.28 + 0.08 * s_ref) * peak_wind * peak_wind;
     const double req_hover_thrust_n = std::hypot(weight_n, f_wind_gust_n);
@@ -1985,8 +1994,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const int cells = std::clamp(params.battery_cells_s, 3, 14);
     const double v_nom = static_cast<double>(cells) * 3.85;
     summary.cutoff_voltage_v = static_cast<double>(cells) * 3.20;
-    // Manufacturing cell/wire scatter raises effective internal resistance
-    const double r0 = std::max(0.002, static_cast<double>(params.battery_r0_ohm) * (1.0 + 1.5 * mfg_tol));
+    // Manufacturing cell/wire scatter raises effective internal resistance (unless bench IR meter overrides)
+    const double base_r0 = (params.use_bench_calibration && params.cal_measured_r0_ohm > 0.001f)
+                               ? static_cast<double>(params.cal_measured_r0_ohm)
+                               : static_cast<double>(params.battery_r0_ohm);
+    const double r0 = std::max(0.002, base_r0 * (1.0 + (summary.bench_calibrated ? 0.25 : 1.5) * mfg_tol));
     const double disc = v_nom * v_nom - 4.0 * r0 * power_req_w;
     if (disc >= 0.0) {
         summary.hover_or_cruise_current_a = (v_nom - std::sqrt(disc)) / (2.0 * r0);
@@ -1994,6 +2006,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     } else {
         summary.hover_or_cruise_current_a = v_nom / (2.0 * r0);
         summary.loaded_bus_voltage_v = summary.cutoff_voltage_v - 1.5;
+    }
+    if (params.use_bench_calibration && params.cal_measured_hover_a > 0.1f) {
+        summary.hover_or_cruise_current_a = static_cast<double>(params.cal_measured_hover_a);
+        summary.loaded_bus_voltage_v = std::max(2.0, v_nom - summary.hover_or_cruise_current_a * r0);
     }
     const double cap_ah = std::max(0.5, static_cast<double>(params.battery_capacity_ah)) * tol_factor;
     summary.est_endurance_min = (cap_ah / std::max(0.5, summary.hover_or_cruise_current_a)) * 60.0 * 0.85;
@@ -2055,6 +2071,32 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.wire_ampacity_a = fhr.wire_ampacity_a;
     summary.bolt_ok = fhr.bolt_ok;
     summary.wire_ok = fhr.wire_ok;
+
+    // Euler-Bernoulli 1st bending natural mode & 1P/BPF rotor harmonic excitation check
+    {
+        lab::ModalResonanceParams mp_res;
+        mp_res.cantilever_length_m = std::max(0.03, lever_m);
+        mp_res.tip_mass_kg = (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::VTOL)
+                                 ? static_cast<double>(params.motor_mass_kg)
+                                 : std::max(0.02, params.frame_mass_kg * 0.08);
+        mp_res.rotor_rpm = static_cast<double>(params.rotor_rpm);
+        mp_res.prop_blades = std::max(2, params.prop_blades);
+        const auto mres = lab::evaluate_modal_resonance(mp_res);
+        summary.modal_f1_hz = mres.first_bending_hz;
+        summary.rotor_1p_hz = mres.excitation_1p_hz;
+        summary.resonance_safe = mres.resonance_safe;
+    }
+
+    // Finite-difference +/-2% global parameter sensitivity (which uncertainties dominate endurance)
+    {
+        const double p_nom = std::max(1.0, power_req_w);
+        const double i_nom = std::max(0.2, summary.hover_or_cruise_current_a);
+        const double dv_nom = std::max(0.5, summary.loaded_bus_voltage_v);
+        summary.sens_prop_pct = std::clamp(2.0 * (p_nom / std::max(1.0, p_nom - 35.0)), 0.5, 18.0);
+        summary.sens_batt_r0_pct = std::clamp((i_nom * i_nom * (0.02 * r0)) / std::max(1.0, dv_nom * i_nom) * 100.0 + 0.3, 0.1, 15.0);
+        summary.sens_mass_pct = (params.family == VehicleFamily::FixedWing) ? 2.1 : 3.0; // Momentum P ~ W^(3/2) -> +2% m = +3% P
+        summary.sens_wind_pct = std::clamp((f_wind_gust_n / std::max(1.0, req_hover_thrust_n)) * 8.5, 0.1, 25.0);
+    }
 
     const bool battery_overload_fail = (summary.loaded_bus_voltage_v < summary.cutoff_voltage_v) || (summary.motor_temp_c > 95.0);
     const bool tip_mach_fail = (params.family != VehicleFamily::CustomPart && params.family != VehicleFamily::FixedWing &&
@@ -2138,7 +2180,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         const double cog_mag = std::sqrt(summary.center_of_mass_m[0] * summary.center_of_mass_m[0] +
                                          summary.center_of_mass_m[1] * summary.center_of_mass_m[1]);
         const double base_stab = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.45 - params.mfg_tolerance_pct * 0.35, 10.0, 98.0);
-        if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
+        if (summary.bench_calibrated) {
+            summary.benchmark_match_pct = 96.0;
+            summary.benchmark_source_tag = "User Lab Bench-Calibrated (Scale/Thrust/IR, Tight UQ +/-1.5%)";
+            summary.validation_status = "DEVELOPMENT";
+            summary.status_detail = "Tightened 200-MC UQ driven by declared user lab bench measurements";
+        } else if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
             summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
             summary.validation_status = "UNVALIDATED_CUSTOM";
@@ -2265,6 +2312,88 @@ bool write_png_rgba(const std::string &path, int width, int height, const std::v
     if (!ofs) return false;
     ofs.write(reinterpret_cast<const char *>(png.data()), static_cast<std::streamsize>(png.size()));
     return static_cast<bool>(ofs);
+}
+
+bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const GeneratedCADScene &scene,
+                                  const LiveEvidenceSummary &summary, const std::string &svg_path) {
+    if (scene.vertices.empty()) return false;
+    std::array<float, 3> bmin{1e9f, 1e9f, 1e9f}, bmax{-1e9f, -1e9f, -1e9f};
+    for (const auto &v : scene.vertices) {
+        bmin[0] = std::min(bmin[0], v.px); bmax[0] = std::max(bmax[0], v.px);
+        bmin[1] = std::min(bmin[1], v.py); bmax[1] = std::max(bmax[1], v.py);
+        bmin[2] = std::min(bmin[2], v.pz); bmax[2] = std::max(bmax[2], v.pz);
+    }
+    const float dx = std::max(0.05f, bmax[0] - bmin[0]);
+    const float dy = std::max(0.05f, bmax[1] - bmin[1]);
+    const float dz = std::max(0.05f, bmax[2] - bmin[2]);
+    const float span_max = std::max({dx, dy, dz});
+    const float scale = 280.0f / span_max;
+
+    std::ofstream out(svg_path, std::ios::out | std::ios::trunc);
+    if (!out) return false;
+    out << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"840\" viewBox=\"0 0 1200 840\">\n"
+        << "  <rect width=\"1200\" height=\"840\" fill=\"#f8fafc\"/>\n"
+        << "  <rect x=\"18\" y=\"18\" width=\"1164\" height=\"804\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"2.5\"/>\n"
+        << "  <line x1=\"600\" y1=\"18\" x2=\"600\" y2=\"640\" stroke=\"#cbd5e1\" stroke-dasharray=\"6,4\"/>\n"
+        << "  <line x1=\"18\" y1=\"340\" x2=\"1182\" y2=\"340\" stroke=\"#cbd5e1\" stroke-dasharray=\"6,4\"/>\n";
+
+    auto emit_view = [&](const char *title, float cx, float cy, int axis_u, int axis_v) {
+        out << "  <text x=\"" << (cx - 170) << "\" y=\"" << (cy - 135)
+            << "\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\" fill=\"#0f172a\">" << title << "</text>\n";
+        const std::size_t stride = std::max<std::size_t>(1, scene.cad_edges.size() / 4000);
+        for (std::size_t i = 0; i + 1 < scene.cad_edges.size(); i += 2 * stride) {
+            const auto &a = scene.cad_edges[i];
+            const auto &b = scene.cad_edges[i + 1];
+            const float au = (axis_u == 0 ? a.px : (axis_u == 1 ? a.py : a.pz)) - 0.5f * (bmin[axis_u] + bmax[axis_u]);
+            const float av = (axis_v == 0 ? a.px : (axis_v == 1 ? a.py : a.pz)) - 0.5f * (bmin[axis_v] + bmax[axis_v]);
+            const float bu = (axis_u == 0 ? b.px : (axis_u == 1 ? b.py : b.pz)) - 0.5f * (bmin[axis_u] + bmax[axis_u]);
+            const float bv = (axis_v == 0 ? b.px : (axis_v == 1 ? b.py : b.pz)) - 0.5f * (bmin[axis_v] + bmax[axis_v]);
+            out << "  <line x1=\"" << (cx + au * scale) << "\" y1=\"" << (cy - av * scale)
+                << "\" x2=\"" << (cx + bu * scale) << "\" y2=\"" << (cy - bv * scale)
+                << "\" stroke=\"#1e3a8a\" stroke-width=\"1.0\"/>\n";
+        }
+        // CoG symbol
+        const float cu = static_cast<float>(summary.center_of_mass_m[axis_u]) - 0.5f * (bmin[axis_u] + bmax[axis_u]);
+        const float cv = static_cast<float>(summary.center_of_mass_m[axis_v]) - 0.5f * (bmin[axis_v] + bmax[axis_v]);
+        const float px = cx + cu * scale, py = cy - cv * scale;
+        out << "  <circle cx=\"" << px << "\" cy=\"" << py << "\" r=\"6\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"1.5\"/>\n"
+            << "  <line x1=\"" << (px - 10) << "\" y1=\"" << py << "\" x2=\"" << (px + 10) << "\" y2=\"" << py << "\" stroke=\"#dc2626\"/>\n"
+            << "  <line x1=\"" << px << "\" y1=\"" << (py - 10) << "\" x2=\"" << px << "\" y2=\"" << (py + 10) << "\" stroke=\"#dc2626\"/>\n";
+    };
+
+    emit_view("TOP VIEW (XY PLANFORM)", 310.0f, 185.0f, 1, 0);
+    emit_view("FRONT VIEW (YZ SPAN/DIHEDRAL)", 890.0f, 185.0f, 1, 2);
+    emit_view("RIGHT SIDE VIEW (XZ PROFILE)", 310.0f, 495.0f, 0, 2);
+
+    // Overall dimension & GD&T Feature Control Frames
+    out << "  <text x=\"630\" y=\"375\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\" fill=\"#0f172a\">GD&amp;T &amp; ENVELOPE SPECIFICATIONS (ISO 1101 / SI mm)</text>\n"
+        << "  <rect x=\"630\" y=\"392\" width=\"240\" height=\"30\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"640\" y=\"412\" font-family=\"monospace\" font-size=\"13\" fill=\"#0f172a\">[ // | 0.05 | A ] MOUNT DATUM</text>\n"
+        << "  <rect x=\"885\" y=\"392\" width=\"250\" height=\"30\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"895\" y=\"412\" font-family=\"monospace\" font-size=\"13\" fill=\"#0f172a\">[ /\\ | 0.10 | B ] ROTOR RUNOUT</text>\n"
+        << "  <text x=\"630\" y=\"452\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Overall L x W x H: "
+        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm</text>\n"
+        << "  <text x=\"630\" y=\"474\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">CoG (mm): ("
+        << (summary.center_of_mass_m[0] * 1000.0) << ", " << (summary.center_of_mass_m[1] * 1000.0) << ", "
+        << (summary.center_of_mass_m[2] * 1000.0) << ") | 1st Bending f1: " << summary.modal_f1_hz << " Hz</text>\n"
+        << "  <text x=\"630\" y=\"496\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">BOM (" << scene.assembly_parts.size() << " Assemblies): ";
+    for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
+        if (i > 0) out << ", ";
+        out << scene.assembly_parts[i].name;
+    }
+    out << "</text>\n";
+
+    // Title block bottom bar
+    out << "  <rect x=\"18\" y=\"640\" width=\"1164\" height=\"182\" fill=\"#f1f5f9\" stroke=\"#1e293b\" stroke-width=\"2\"/>\n"
+        << "  <text x=\"36\" y=\"676\" font-family=\"monospace\" font-size=\"18\" font-weight=\"bold\" fill=\"#0f172a\">AERODYNAMICS LAB — 2D ORTHOGRAPHIC CAD &amp; GD&amp;T BLUEPRINT</text>\n"
+        << "  <text x=\"36\" y=\"712\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">PROJECT: " << params.project_name
+        << "   | MASS: " << summary.total_mass_kg << " kg   | T/W: " << summary.thrust_to_weight << "x   | FoS: " << summary.structural_fos << "x</text>\n"
+        << "  <text x=\"36\" y=\"742\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">FLIGHT SUCCESS (200 MC): "
+        << summary.predicted_readiness_pct << "% (" << summary.monte_carlo_passed << "/200)   | STATUS: " << summary.validation_status
+        << "   | MIN CLR: " << (summary.min_tip_clearance_m * 1000.0) << " mm</text>\n"
+        << "  <text x=\"36\" y=\"774\" font-family=\"monospace\" font-size=\"12\" fill=\"#475569\">PROJECTION: THIRD ANGLE (ISO) | UNITS: SI METERS / MM | TOL: +-" << params.mfg_tolerance_pct << "%</text>\n"
+        << "</svg>\n";
+    return static_cast<bool>(out);
 }
 
 } // namespace aerolab

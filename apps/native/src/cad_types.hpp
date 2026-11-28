@@ -260,6 +260,13 @@ struct AircraftDesignParams {
     bool stealth_shaping = false;
     float heli_descent_m_s = 0.0f;
 
+    // Bench-Calibrated Measured Hardware Overrides (mass scale, thrust stand, R0 IR meter)
+    bool use_bench_calibration = false;
+    float cal_measured_mass_kg = 0.0f;
+    float cal_measured_max_thrust_n = 0.0f;
+    float cal_measured_r0_ohm = 0.0f;
+    float cal_measured_hover_a = 0.0f;
+
     // Phase 4: Multi-Stage Rockets, Orbital & Hypersonic Re-entry
     float rocket_stage1_prop_kg = 18500.0f;
     float rocket_stage2_prop_kg = 4200.0f;
@@ -469,6 +476,14 @@ struct LiveEvidenceSummary {
     int monte_carlo_passed = 196;
     int monte_carlo_trials = 200;
     std::string monte_carlo_limiter = "None";
+    double modal_f1_hz = 120.0;
+    double rotor_1p_hz = 80.0;
+    bool resonance_safe = true;
+    double sens_prop_pct = 2.5;
+    double sens_batt_r0_pct = 0.4;
+    double sens_mass_pct = 3.0;
+    double sens_wind_pct = 1.8;
+    bool bench_calibrated = false;
     double benchmark_match_pct = 94.2; // < 0 means N/A (custom unmeasured geometry)
     std::string benchmark_source_tag = "Pinned UIUC + SIT + QDrone Ref (DEVELOPMENT)";
     std::string validation_status = "DEVELOPMENT"; // DEVELOPMENT | PHYSICAL_PENDING | UNVALIDATED_CUSTOM | FAIL

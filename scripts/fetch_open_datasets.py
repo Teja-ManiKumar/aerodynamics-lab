@@ -30,6 +30,30 @@ OPEN_PACKS = {
         "dest": "data/local/external_packs/idf_ds_16992976/Speedybee_DataSet.zip",
         "license": "Zenodo Open Access (review publisher terms)",
     },
+    "enodise_config_c_coaxial_vki": {
+        "title": "H2020 ENODISE Config C VKI Single & Contra-Rotating/Coaxial Propeller Wind Tunnel (CC BY 4.0, Zenodo 8334930)",
+        "url": "https://zenodo.org/records/8334930/files/Dataset_ENODISE_Experimental_Campaign_Config_C.zip?download=1",
+        "dest": "data/local/external_packs/enodise_8334930/Config_C_Coaxial.zip",
+        "license": "CC-BY-4.0",
+    },
+    "enodise_config_b2_prop_wing_ecl": {
+        "title": "H2020 ENODISE Config B2 ECL Prop-on-Wing Distributed Propulsion Wind Tunnel (CC BY 4.0, Zenodo 7925336)",
+        "url": "https://zenodo.org/records/7925336/files/Data_ENODISE_config_B2_ECL.zip?download=1",
+        "dest": "data/local/external_packs/enodise_7925336/Config_B2_PropWing.zip",
+        "license": "CC-BY-4.0",
+    },
+    "enodise_config_b3_vtol_tud_nlr": {
+        "title": "H2020 ENODISE Config B3 TUD/NLR Side-by-Side VTOL Wake PIV/PTV (CC BY 4.0, Zenodo 8283630)",
+        "url": "https://zenodo.org/records/8283630/files/B3-VTOL.zip?download=1",
+        "dest": "data/local/external_packs/enodise_8283630/B3-VTOL.zip",
+        "license": "CC-BY-4.0",
+    },
+    "zenodo_liion_const_power_5196334": {
+        "title": "Li-Ion Constant-Power 330W-3300W Charge/Discharge Telemetry CSV (2.9 MB, CC BY 4.0, Zenodo 5196334)",
+        "url": "https://zenodo.org/records/5196334/files/Lithium_Ion_Battery_Testing_Data.csv?download=1",
+        "dest": "data/local/external_packs/zenodo_5196334/Lithium_Ion_Battery_Testing_Data.csv",
+        "license": "CC-BY-4.0",
+    },
 }
 
 

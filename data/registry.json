@@ -27,8 +27,8 @@
     },
     {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 13409,
-      "sha256": "9b148a70142ed0907334ab03ec053ac43a3307d511f2544d54f6ba304476ae0d",
+      "bytes_hashed": 16407,
+      "sha256": "e88d6d3b32ea23f02110af5745d968a9430a16f8cb87791202d1f35bc538dc65",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
@@ -2452,6 +2452,98 @@
         "arbitrary airframe physical certification without matched prop/battery calibration"
       ],
       "catalog_reference": "data/benchmarks/public_sources.json#/datasets/17",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "openfast_naca64_poststall",
+      "title": "OpenFAST 5MW NACA64_A17 360-Deg Post-Stall Polar & Beddoes-Leishman Unsteady Data",
+      "kind": "post_stall_360_airfoil_polar_and_unsteady_aero",
+      "urls": [
+        "https://github.com/OpenFAST/r-test"
+      ],
+      "license": {
+        "identifier": "Apache-2.0",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://github.com/OpenFAST/r-test",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "arbitrary 3D finite wing stall hysteresis without matched wind-tunnel verification"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/18",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "zenodo_naca4412_re100k",
+      "title": "Zenodo 20353483 NACA 4412 Low-Re (100k) Wind Tunnel Polars with Experimental Uncertainty",
+      "kind": "measured_wind_tunnel_airfoil_polar_with_std",
+      "urls": [
+        "https://zenodo.org/records/20353483"
+      ],
+      "license": {
+        "identifier": "CC BY 4.0",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://zenodo.org/records/20353483",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "high-Re compressible flight regimes without high-Re validation"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/19",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "zenodo_ife_64ah_thermal",
+      "title": "Zenodo 17746533 Commercial 64 Ah Li-Ion Pouch Multi-C Discharge & Cold-Temp DC Resistance",
+      "kind": "measured_battery_crate_and_temperature_rdc",
+      "urls": [
+        "https://zenodo.org/records/17746533"
+      ],
+      "license": {
+        "identifier": "CC BY 4.0",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://zenodo.org/records/17746533",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "pack-specific welded busbar resistance or flight aging without matched pack characterization"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/20",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "h2020_enodise_prop_wing_coaxial",
+      "title": "H2020 ENODISE VKI Coaxial / ECL Prop-on-Wing / TUD VTOL Wake Wind Tunnel Catalog (Zenodo)",
+      "kind": "measured_coaxial_and_prop_wing_interference_catalog",
+      "urls": [
+        "https://zenodo.org/records/7925336"
+      ],
+      "license": {
+        "identifier": "CC BY 4.0",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://zenodo.org/records/7925336",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "unmeasured custom geometries without downloading & matching exact tunnel test rigs"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/21",
       "campaigns": [],
       "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
       "physical_acceptance": "UNVALIDATED",
@@ -8337,8 +8429,8 @@
     },
     {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 13409,
-      "sha256": "9b148a70142ed0907334ab03ec053ac43a3307d511f2544d54f6ba304476ae0d",
+      "bytes_hashed": 16407,
+      "sha256": "e88d6d3b32ea23f02110af5745d968a9430a16f8cb87791202d1f35bc538dc65",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

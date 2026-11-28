@@ -252,6 +252,14 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("export-drawing",
                                         ipc_->build_drawing_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
         }
+        if (ImGui::MenuItem("Export Full 2D Orthographic Blueprint + GD&T (.svg)")) {
+            const auto out_dir = repo_root_ / ".local" / "tmp" / "native_exports";
+            std::filesystem::create_directories(out_dir);
+            const auto svg_p = (out_dir / "vehicle_blueprint_gdnt.svg").string();
+            if (export_vehicle_blueprint_svg(params, scene, evidence, svg_p)) {
+                export_banner = "Saved 2D Orthographic GD&T Blueprint: " + svg_p;
+            }
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {
             std::exit(0);
@@ -840,6 +848,8 @@ void AppWorkbench::draw_right_inspector() {
         ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
         ImGui::Text("Wind: %.1f m/s | Rho: %.3f | FoS: %.2fx", evidence.wind_speed_m_s, evidence.air_density_kg_m3, evidence.structural_fos);
         ImGui::Text("Bolt: %.1fx | Wire: %.2fV [<=%.0fA]", evidence.bolt_shear_fos, evidence.wire_drop_v, evidence.wire_ampacity_a);
+        ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
+                    evidence.resonance_safe ? "No Res" : "RES RISK");
         if (params.family == VehicleFamily::RocketSpacecraft) {
             ImGui::Text("Delta-V: %.0f m/s | Orbit: %s", evidence.rocket_dv_m_s, evidence.rocket_orbit_ok ? "LEO OK" : "Suborbital");
             ImGui::Text("TPS: %.0f C | Kn: %.4f", evidence.rocket_tps_c, evidence.rocket_kn);
@@ -917,6 +927,26 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.08f, 1.0f), "Benchmark Match: N/A (%s)", evidence.benchmark_source_tag.c_str());
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
+    }
+
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Sensitivity (+/-2% Error Impact)")) {
+        ImGui::Text("Mass +2%%      -> +%.1f%% Power", evidence.sens_mass_pct);
+        ImGui::Text("Prop Eff -2%%  -> +%.1f%% Power", evidence.sens_prop_pct);
+        ImGui::Text("Wind Gust     -> +%.1f%% Drag/Tilt", evidence.sens_wind_pct);
+        ImGui::Text("Pack R0 +2%%   -> +%.2f%% V-Sag Loss", evidence.sens_batt_r0_pct);
+    }
+
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Lab Bench Calibration (Override)")) {
+        changed |= ImGui::Checkbox("Use Measured Hardware Data", &params.use_bench_calibration);
+        if (params.use_bench_calibration) {
+            ImGui::TextColored(ImVec4(0.10f, 0.50f, 0.25f, 1.0f), "Tight UQ +/-1.5%% Active (0=model)");
+            changed |= ImGui::InputFloat("Scale Mass (kg)", &params.cal_measured_mass_kg, 0.05f, 0.5f, "%.3f");
+            changed |= ImGui::InputFloat("Bench Thrust (N)", &params.cal_measured_max_thrust_n, 0.5f, 5.0f, "%.2f");
+            changed |= ImGui::InputFloat("IR Meter R0 (Ohm)", &params.cal_measured_r0_ohm, 0.002f, 0.01f, "%.3f");
+            changed |= ImGui::InputFloat("Hover Current (A)", &params.cal_measured_hover_a, 0.5f, 2.0f, "%.1f");
+        }
     }
 
     ImGui::Spacing();
