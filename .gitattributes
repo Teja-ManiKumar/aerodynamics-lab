@@ -21,3 +21,5 @@ docs/prototypes/measurements/foundation-20261120/** -text
 
 docs/prototypes/measurements/foundation-followup-20261120/** -text -whitespace
 docs/prototypes/QUALIFICATION_GATE_FOLLOWUP.md -text
+data/benchmarks/public/cmu_m100_2021/** -text
+data/benchmarks/public/tzi4_multicopter_2026/** -text

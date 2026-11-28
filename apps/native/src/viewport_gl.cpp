@@ -38,12 +38,20 @@ layout (location = 2) in vec3 aColor;
 layout (location = 3) in float aCp;
 uniform mat4 uModel;
 uniform mat4 uVP;
+uniform int uShadowPass;
+uniform float uShadowPlaneZ;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vColor;
 out float vCp;
 void main() {
     vec4 wp = uModel * vec4(aPos, 1.0);
+    if (uShadowPass == 1) {
+        vec3 ldir = normalize(vec3(0.42, 0.34, 1.0));
+        float h = max(0.0, wp.z - uShadowPlaneZ);
+        wp.xy -= ldir.xy * (h / ldir.z);
+        wp.z = uShadowPlaneZ;
+    }
     vWorldPos = wp.xyz;
     vNormal = normalize(mat3(uModel) * aNormal);
     vColor = aColor;
@@ -61,6 +69,7 @@ in float vCp;
 uniform vec3 uEyePos;
 uniform int uShowCp;
 uniform int uHasSolvedStress;
+uniform int uShadowPass;
 out vec4 FragColor;
 
 vec3 cp_colormap(float cp) {
@@ -75,21 +84,26 @@ vec3 cp_colormap(float cp) {
 }
 
 void main() {
+    if (uShadowPass == 1) {
+        FragColor = vec4(0.10, 0.14, 0.22, 0.17);
+        return;
+    }
     vec3 n = normalize(vNormal);
     vec3 l1 = normalize(vec3(0.55, 0.40, 0.75));
     vec3 l2 = normalize(vec3(-0.65, -0.35, 0.45));
     vec3 v = normalize(uEyePos - vWorldPos);
     float diff1 = max(dot(n, l1), 0.0);
-    float diff2 = max(dot(n, l2), 0.0) * 0.35;
+    float diff2 = max(dot(n, l2), 0.0) * 0.36;
     float hemi = 0.5 + 0.5 * n.z;
     vec3 h = normalize(l1 + v);
-    float spec = pow(max(dot(n, h), 0.0), 42.0) * 0.22;
+    float spec = pow(max(dot(n, h), 0.0), 52.0) * 0.32;
+    float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
     float r_root = length(vWorldPos.xy);
     float stress_scalar = 0.95 * exp(-r_root * 2.1) - 1.1;
     vec3 base = (uShowCp == 1 || (uShowCp == 2 && uHasSolvedStress == 1))
                     ? cp_colormap(vCp)
                     : ((uShowCp == 2) ? cp_colormap(stress_scalar) : vColor);
-    vec3 lit = base * (0.34 + 0.18 * hemi + 0.56 * diff1 + diff2) + vec3(spec);
+    vec3 lit = base * (0.33 + 0.20 * hemi + 0.56 * diff1 + diff2) + vec3(spec + fresnel);
     FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
 }
 )GLSL";
@@ -412,6 +426,23 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
     gl_->BindVertexArray(vao_grid_);
     gl_->DrawArrays(gl33::GL_LINES_V, 0, grid_vert_count_);
 
+    // 2b. Soft planar cast floor shadow on engineering grid (SolidWorks / Fusion RealView depth)
+    if (mesh_index_count_ > 0 && (shading == ShadingMode::ShadedEdges || shading == ShadingMode::ShadedOnly) && !dark_canvas) {
+        gl_->Enable(gl33::GL_BLEND_V);
+        gl_->BlendFunc(gl33::GL_SRC_ALPHA_V, gl33::GL_ONE_MINUS_SRC_ALPHA_V);
+        gl_->DepthMask(gl33::GL_FALSE_V);
+        gl_->UseProgram(prog_mesh_);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
+        gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 1);
+        gl_->Uniform1f(gl_->GetUniformLocation(prog_mesh_, "uShadowPlaneZ"), -0.0012f);
+        gl_->BindVertexArray(vao_mesh_);
+        gl_->DrawElements(gl33::GL_TRIANGLES_V, mesh_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
+        gl_->DepthMask(gl33::GL_TRUE_V);
+        gl_->Disable(gl33::GL_BLEND_V);
+    }
+
     // 3. Solid CAD geometry (with polygon offset so edges remain crisp)
     if (mesh_index_count_ > 0 && shading != ShadingMode::Wireframe) {
         gl_->Enable(gl33::GL_POLYGON_OFFSET_FILL_V);
@@ -420,6 +451,7 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
         gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 0);
         const int mode_i = (shading == ShadingMode::SurfaceCp) ? 1 : (shading == ShadingMode::StressVonMises ? 2 : 0);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShowCp"), mode_i);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasSolvedStress"), has_solved_stress ? 1 : 0);

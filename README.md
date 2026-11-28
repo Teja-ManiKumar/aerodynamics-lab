@@ -1,163 +1,52 @@
 # Aerodynamics Lab
 
-An open-source engineering laboratory for learning, designing, inventing and
-testing flying machines in a physics-driven 3D world.
+An open-source, 100% standalone offline aerospace CAD, multiphysics, and flight-simulation workbench built with **C++20 + OpenGL 3.3 Core + Dear ImGui Docking** ([`apps/native/`](apps/native/CMakeLists.txt)), coupled directly with the `lab_core` double-precision C++20 physics/CAD kernel ([`packages/engineering-core/`](packages/engineering-core/CMakeLists.txt)) and local Python + Open CASCADE (`cadquery` / `OCP`) geometry & CFD/FEA workers ([`packages/`](packages/)).
 
-The primary product is the [standalone Godot 3D desktop application](apps/desktop/README.md), with shared Python/C++ engineering services and exact CAD workers. `apps/web/` is frozen legacy. Qualification passed; the current stage is full software planning lock and dependency-ordered implementation.
+Legacy `apps/desktop/` (Godot compatibility bridge) and `apps/web/` / `apps/api/` HTTP stacks require **zero runtime dependency** for `AerodynamicsLab.exe`. Start with [AGENTS.md](AGENTS.md), [ROADMAP](docs/ROADMAP.md), [MASTER_PLAN](docs/MASTER_PLAN.md), and [ACCEPTANCE_LEDGER](docs/ACCEPTANCE_LEDGER.md) (Entries 28–39 record current software & benchmark status).
 
-Start with [AGENTS.md](AGENTS.md), [ROADMAP](docs/ROADMAP.md) and the complete [MASTER_PLAN](docs/MASTER_PLAN.md). Phase 0 covers multirotor, fixed-wing, helicopter and VTOL drones; CAD, engineering worlds/weather, electronics, learning, analysis, autonomy and evidence. The task checkboxes distinguish existing verified foundations from the remaining software and physical acceptance work. [ACCEPTANCE_LEDGER](docs/ACCEPTANCE_LEDGER.md) records actual status.
+## Core Capabilities Implemented on `main`
 
-On this workstation all project work belongs under `C:\Users\Simulation apps\flights simulation`; see [WORKSPACE](docs/WORKSPACE.md). Owner authorization for conditional PR #126 merge and `v0.0-plan-locked` is recorded in P0A-004. The current request stops after plan-lock publication; Slice 0A implementation is not started.
+- **15 Aerospace Vehicle & Part Studios:** Multirotor (3–8 rotors), Fixed-Wing Trainer, Helicopter (VRS + tail-rotor gyro), Tiltrotor VTOL, Twin-Float Seaplane (Savitsky 1964 planing + hump drag), Jet (MIL-E-5008B inlet/nozzle, Afterburner, Mach 2–6 Ramjet adiabatic skin thermal), Insect Micro-Flapper MAV (Theodorsen/Wagner/LEV), Morphing-Wing Glider, Cargo Slung-Load Hex, VTOL Tailsitter, Reflex Flying Wing, Multi-Stage Rocket / Saturn V / Hypersonic Re-entry (Sutton-Graves + Knudsen), NASA CRM Transonic Airliner, 200-Part Stress Benchmark, and Part Designer Studio.
+- **Commercial-Grade CAD Modeling & Multi-Body Mates:**
+  - **Parametric + Freeform 2D Constrained Sketcher & Open CASCADE B-Rep Studio:** `H`/`V`/`Len`/`Rad`/`Fix`/`Coinc`/`Perp`/`Par`/`Tan`/`Equal`/`Dist`/`Const` Levenberg-Marquardt constraint solver, `Extrude Boss/Cut`, `Revolve`, `Loft`, `Fillet`, `Chamfer`, `Shell`, 3D Face Picking (`Ctrl+Click`), feature tree suppress/delete, Undo/Redo, lossless JSON roundtrip, and exact `STEP`/`STL`/`DXF` export.
+  - **Expanded Standard Part & Propulsion Library (`81` ISO/DIN/UAV Items):** Brushless motors, micro-turbojets, EDFs, propellers, batteries/fuel cells, ESCs/autopilots/LiDAR/servos, ISO 4762 cap screws (`M1.6`–`M10`), DIN 625 ball bearings & linear bushings, and carbon/Alu structural tubes — browse, apply specs, or insert live 3D hardware into assemblies with automatic CoG/inertia/BOM updates.
+  - **Full Multi-Body Mechanical Mates & Kinematic Solver:** `Rigid`, `Revolute`, `Prismatic`, `Cylindrical`, `Spherical`, `Gear`, `RackPinion`, and `Planar` constraints with topological `SE(3)` Hamilton `wxyz` kinematics, stop-limit checks, joint reaction forces & bearing FoS, closed-loop 4-bar refinement, OBB/AABB interference detection, and 3D joint axis gizmos.
+- **Embedded 3D Surface/Volume Mesher & Panel FVM + Sparse C3D8 FEM:** Meshes active aircraft or OCCT B-Rep parts (Cartesian fluid cut-cell grid + `C3D8` hex solid mesh), solves 3D aerodynamic surface $C_p$, integrated `CL`/`CD`, 9 3D streamlines, and sparse Von Mises stress / `structural_fos`, streaming contours back into OpenGL 3.3 and exporting OpenFOAM `polyMesh`, CalculiX `.inp`, and VTK PolyData decks.
+- **Live Controls, HIL & Evidence:** 6-DoF double-precision RK4 flight simulation, Virtual Dual-Stick + USB HID RC Controller, MAVLink USB/COM serial HIL bridge (`packages/physics/autonomy/hil_serial.py`), 10-case Failure Atlas, and Dual Digital-Twin benchmark comparisons.
 
-## Mission
+## Verification & Honesty Policy
 
-1. **Primary:** simulation evidence must be as reliable as physical testing
-   *within its validated envelope*. Every result ships with a best estimate,
-   quantified uncertainty, a credibility rating, and explicit caveats
-   (philosophy of NASA-STD-7009 and ASME V&V 10). We never claim a design
-   "flies" unless the model has demonstrated accuracy in that regime.
-2. **Phase 0:** complete the shared desktop foundation and supported
-   multirotor, fixed-wing, helicopter and VTOL drone workflows. The four
-   families have separate implementation and measured validation requirements.
+All preloaded public datasets and campaigns remain strictly classified **`DEVELOPMENT`** (with exact publisher SHA-256 verification), and user-modified CAD or CFD/FEA runs remain **`UNVALIDATED_CUSTOM`** until matched third-party physical rig and flight-test receipts exist under [`data/registry.json`](data/registry.json).
 
-## Hard principles (enforced in code, not aspirational)
+## Quickstart & Build
 
-- **Physical grounding** — every component corresponds to real hardware or
-  physics; SI units everywhere; every datum carries a `source` and
-  `uncertainty`; unknown data blocks conclusions instead of being invented.
-- **Traceability** — all inputs and assumptions are recorded in outputs;
-  designs are reproducible from saved snapshots.
-- **Component failure = project failure** — if any part exceeds its operating
-  limits (over-current, undervoltage, yield stress, thermal limit), the design
-  fails. A design "passes" only if *all* components stay in spec.
-- **No fake data** — no hard-coded flight paths or magic numbers; every force
-  is computed from models or measured data, labeled with its fidelity.
-- **Validation before trust** — calibration data and validation data are kept
-  separate; benchmarks with known targets gate every subsystem.
-- **Uncertainty quantification** — key outputs report prediction intervals;
-  if uncertainty exceeds safety margins the verdict is
-  `Needs Further Validation` / `Inconclusive`, never "safe".
+### Native C++20 Workbench (`AerodynamicsLab.exe` — Primary)
 
-## Quickstart
-
-### Primary standalone desktop
-
-Follow [workspace setup](docs/WORKSPACE.md), then run `scripts/build_desktop.ps1 -Launch` from the repository root. Windows is the first installation target.
-
-### Maintained legacy web/API deployment (Docker Compose)
-
-```bash
-docker compose up --build --wait
-# http://127.0.0.1:5173
+```powershell
+cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
+cmake --build apps/native/build --config Release --parallel
+ctest --test-dir apps/native/build -C Release --output-on-failure
+.\apps\native\build\AerodynamicsLab.exe
 ```
 
-See [packaged app acceptance](docs/M29_10_14_PACKAGED_APP_ACCEPTANCE.md) for the
-browser test and how to preserve the database when upgrading an older stack.
+### Tests, Contracts & Offline Packaging
 
-### Backend (Python 3.11+, FastAPI)
-
-```bash
-cd apps/api
-python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
-python -m uvicorn app.main:app --reload --port 8000
-# http://127.0.0.1:8000/api/health
+```powershell
+python -m pytest -q
+python scripts/check_master_plan.py --check
+python scripts/reconcile_registry.py --check
+python scripts/export_contracts.py --check
+python scripts/package_windows_app.py dist/AerodynamicsLab --zip dist/AerodynamicsLab-win64.zip
 ```
 
-### Frontend (Node.js 22.12+, React + TypeScript + Rsbuild)
+### Optional Offline External Datasets (`data/local/`)
 
-```bash
-cd apps/web
-npm ci
-npm audit --audit-level=moderate
-npm run dev
-# http://localhost:5173  (proxies /api to 127.0.0.1:8000)
+Compact benchmark extracts live under `data/benchmarks/public/`. Multi-hundred-MB raw external research archives (CMU AirLab M100 `flights.csv` and Zenodo IDF-DS fixed-wing archives) can be downloaded on demand via:
+
+```powershell
+python scripts/fetch_open_datasets.py --list
 ```
-
-### Tests
-
-```bash
-pytest                 # from repo root (pythonpath is set in pyproject.toml)
-cd apps/web && npm test
-```
-
-### Simulation CLI
-
-```bash
-python scripts/run_simulation.py            # reports physics version
-python scripts/run_simulation.py design.json  # scenario runner (Milestones 1-4)
-```
-
-In the web app, each new run includes a download of its design and solver
-settings. See [saved simulation inputs](docs/M29_15_19_SIMULATION_RUN_INPUTS.md).
-
-## Repository layout
-
-```
-aeroforge/
-  apps/
-    web/                 # React front-end (editor, viewport, charts)
-    api/                 # FastAPI backend
-  packages/
-    physics/             # core simulation logic
-      dynamics/          # 6-DOF rigid body, quaternions, mass properties
-      aerodynamics/      # drag, induced velocity, ground effect
-      propulsion/        # motors, ESCs, propellers, batteries
-      structures/        # stress/limit checks
-      integration/       # RK4 + scipy ODE solvers
-      validation/        # benchmarks, uncertainty, credibility scoring
-    geometry/            # parametric primitives + inertia
-    shared-schemas/      # Pydantic models shared by API and physics
-    optimization/        # batch runs and design search (M6)
-  data/
-    components/          # sourced component databases (motors, props, ...)
-    benchmarks/          # reference flight test data
-    airfoils/
-  scripts/               # CLI entry points
-  tests/                 # pytest: physics / integration / regression / e2e
-  docs/                  # architecture, validation strategy, manuals
-```
-
-## Milestone status
-
-**Software milestones and scientific acceptance are different.** The
-original M0–M17 foundation and subsequent M18–M29 evidence-engineering subscopes
-were implemented in successive merged PRs; this does **not** mean the intended
-drone or its exact components have achieved independent physical validation.
-
-See [the reconciled M0–M31 roadmap](docs/ROADMAP_STATUS_2026_11_17.md),
-[docs/milestone_reports.md](docs/milestone_reports.md) for development history,
-[docs/audit/M9_AUDIT.md](docs/audit/M9_AUDIT.md) for the independent scientific
-audit, and [physical evidence blocker #16](https://github.com/god88844-hub/aeroforge/issues/16).
-
-Through the original M30 drone-v1 scientific/product release goal, **10
-top-level acceptance families (M21–M30)** still require completion; **11
-(M21–M31)** including expansion to additional aircraft. This includes real
-exact-pack battery, exact motor–ESC–propeller, and independently instrumented
-full-aircraft evidence, plus controls/thermal/structures, supported editing
-and product engineering acceptance. Existing software code and synthetic tests
-cannot replace those measurements.
-
-Qualified laboratory and test-campaign handoffs: [battery](docs/campaigns/M21_BATTERY_PHYSICAL_ACQUISITION.md),
-[propulsion](docs/campaigns/M22_PROPULSION_BENCH_ACQUISITION.md), and
-[full-aircraft](docs/campaigns/M26_INDEPENDENT_FLIGHT_ACQUISITION.md).
-The [VTC6 battery benchmark](docs/campaigns/M21_VTC6_CELL_BENCHMARK.md)
-reports voltage and current errors against held-out single-cell measurements.
-
-## Deviations from the original build specification
-
-Per the spec's instruction, deviations are documented as they arise:
-
-1. **`packages/shared-schemas/`** — the package directory is named
-   `aeroforge_schemas/` (Python module names cannot contain `-`).
-2. **Import strategy** — packages are made importable via `pythonpath`
-   configuration (pytest / uvicorn / Docker `PYTHONPATH`) rather than an
-   editable pip install; revisit if packaging for distribution is needed.
-3. **uvicorn module path** — run as `app.main:app` from `apps/api/`
-   (the spec's `api.app.main:app` would require an extra top-level shim).
-4. **Persistence stack** — SQLAlchemy/Alembic are pinned in
-   `apps/api/requirements.txt`; the migration environment is initialized with
-   design persistence (M5) when there are real tables to migrate.
 
 ## License
 
-[Apache License 2.0](LICENSE) — Copyright 2026 AeroForge contributors.
+[Apache License 2.0](LICENSE) — Copyright 2026 Contributors.

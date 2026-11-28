@@ -537,22 +537,35 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     if (params.family == VehicleFamily::Multirotor) {
         const float fw = params.frame_width_m;
         const float hh = params.hub_height_m;
-        add_oriented_box(out, {0.0f, 0.0f, 0.0f}, {fw, fw * 1.15f, hh * 0.45f}, 0.0f,
-                         is_sel(0) ? 0.25f : 0.72f, is_sel(0) ? 0.55f : 0.76f, is_sel(0) ? 0.90f : 0.82f);
-        const float z_bat = -hh * 0.65f - 0.18f * explode;
-        const float z_dome = hh * 0.52f + 0.18f * explode;
-        add_oriented_box(out, {0.0f, 0.0f, z_bat}, {fw * 0.82f, fw * 0.50f, hh * 0.75f}, 0.0f,
-                         0.28f, 0.34f, 0.44f); // LiPo pack underneath
-        add_oriented_box(out, {0.0f, 0.0f, z_dome}, {fw * 0.42f, fw * 0.42f, hh * 0.42f}, 0.0f,
-                         0.22f, 0.56f, 0.85f); // Avionics dome
+        // Upper & lower carbon fiber plates with 4 corner Aluminum standoffs + ISO 4762 bolts
+        const float z_lo = -hh * 0.30f;
+        const float z_hi = hh * 0.30f + 0.04f * explode;
+        add_oriented_box(out, {0.0f, 0.0f, z_lo}, {fw, fw * 1.15f, 0.008f}, 0.0f,
+                         is_sel(0) ? 0.25f : 0.22f, is_sel(0) ? 0.55f : 0.25f, is_sel(0) ? 0.90f : 0.30f);
+        add_oriented_box(out, {0.0f, 0.0f, z_hi}, {fw * 0.94f, fw * 1.08f, 0.008f}, 0.0f,
+                         is_sel(0) ? 0.25f : 0.62f, is_sel(0) ? 0.55f : 0.66f, is_sel(0) ? 0.90f : 0.72f);
+        for (float sx : {-fw * 0.36f, fw * 0.36f}) {
+            for (float sy : {-fw * 0.42f, fw * 0.42f}) {
+                add_cylinder_z(out, {sx, sy, 0.0f}, 0.0045f, hh * 0.58f, 10, 0.78f, 0.82f, 0.88f);
+                add_cylinder_z(out, {sx, sy, z_hi + 0.006f}, 0.0055f, 0.005f, 8, 0.42f, 0.46f, 0.52f);
+            }
+        }
+        const float z_bat = z_hi + hh * 0.42f + 0.16f * explode;
+        const float z_dome = -hh * 0.62f - 0.14f * explode;
+        add_oriented_box(out, {0.0f, 0.0f, z_bat}, {fw * 0.78f, fw * 0.52f, hh * 0.65f}, 0.0f,
+                         0.94f, 0.78f, 0.16f); // Top high-visibility LiPo pack
+        add_oriented_box(out, {0.0f, 0.0f, z_bat + hh * 0.06f}, {fw * 0.20f, fw * 0.56f, hh * 0.70f}, 0.0f,
+                         0.16f, 0.18f, 0.22f); // Kevlar battery strap
+        add_oriented_box(out, {0.0f, 0.0f, z_dome}, {fw * 0.42f, fw * 0.42f, hh * 0.38f}, 0.0f,
+                         0.20f, 0.52f, 0.84f); // Bottom flight stack / optical pod
         if (explode > 0.02f) {
-            add_explode_guide(out, {0.0f, 0.0f, -hh * 0.65f}, {0.0f, 0.0f, z_bat});
-            add_explode_guide(out, {0.0f, 0.0f, hh * 0.52f}, {0.0f, 0.0f, z_dome});
+            add_explode_guide(out, {0.0f, 0.0f, z_hi}, {0.0f, 0.0f, z_bat});
+            add_explode_guide(out, {0.0f, 0.0f, z_lo}, {0.0f, 0.0f, z_dome});
         }
 
-        out.assembly_parts.push_back({"center_frame_plate", "Carbon CFRP", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}});
-        out.assembly_parts.push_back({"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, -hh * 0.65}});
-        out.assembly_parts.push_back({"avionics_and_payload", "Aluminum + PCB", params.payload_mass_kg, {0.0, 0.0, hh * 0.52}});
+        out.assembly_parts.push_back({"center_frame_plates_m3", "Carbon CFRP + Alu Standoffs", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}});
+        out.assembly_parts.push_back({"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}});
+        out.assembly_parts.push_back({"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}});
 
         const int nr = std::clamp(params.rotor_count, 3, 8);
         const float active_prop_d =
@@ -569,9 +582,17 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             const Vec3 tip{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015f};
             const Vec3 arm_c{tip.x * (0.5f + 0.14f * explode), tip.y * (0.5f + 0.14f * explode), 0.0f};
             const Vec3 m_pod{tip.x * (1.0f + 0.25f * explode), tip.y * (1.0f + 0.25f * explode), tip.z + 0.10f * explode};
-            const Vec3 prop_c{m_pod.x, m_pod.y, m_pod.z + 0.022f + 0.12f * explode};
-            add_oriented_box(out, arm_c, {params.arm_length_m, 0.028f, 0.018f}, angle, 0.78f, 0.82f, 0.86f);
-            add_cylinder_z(out, m_pod, 0.024f, 0.026f, 16, 0.30f, 0.35f, 0.42f);
+            const Vec3 prop_c{m_pod.x, m_pod.y, m_pod.z + 0.025f + 0.12f * explode};
+            // Dual-spar slotted truss arm + mid-boom green BLHeli ESC
+            add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z + 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+            add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z - 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+            for (float u : {0.28f, 0.52f, 0.76f}) {
+                add_oriented_box(out, {tip.x * u, tip.y * u, arm_c.z}, {0.012f, 0.020f, 0.018f}, angle, 0.62f, 0.66f, 0.72f);
+            }
+            add_oriented_box(out, {arm_c.x * 1.15f, arm_c.y * 1.15f, arm_c.z + 0.014f}, {0.052f, 0.026f, 0.010f}, angle, 0.14f, 0.56f, 0.28f); // Green arm ESC
+            // Visible copper stator core + anodized blue motor bell + silver spinner nut
+            add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z - 0.004f}, 0.021f, 0.014f, 16, 0.82f, 0.44f, 0.14f);
+            add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z + 0.009f}, 0.024f, 0.013f, 18, 0.16f, 0.44f, 0.78f);
             add_twisted_propeller(out, prop_c, active_prop_d,
                                   params.prop_pitch_deg, active_blades, 0.0f,
                                   is_sel(3 + i) || (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller),
@@ -579,7 +600,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             if (explode > 0.02f) {
                 add_explode_guide(out, tip, prop_c);
             }
-            out.assembly_parts.push_back({"motor_rotor_" + std::to_string(i + 1), "BLDC + Carbon Prop",
+            out.assembly_parts.push_back({"motor_esc_rotor_" + std::to_string(i + 1), "BLDC Copper + ESC + Prop",
                                           params.motor_mass_kg + arm_mass_each, {tip.x, tip.y, tip.z}});
         }
         out.reference_area_m2 = nr * kPi * std::pow(active_prop_d * 0.5, 2.0);
@@ -597,6 +618,18 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.16f}, 0.0f, 0.72f, 0.77f, 0.83f);
         add_twisted_propeller(out, {params.fuselage_length_m * 0.51f + 0.22f * explode, 0.0f, 0.0f},
                               params.prop_diameter_m * 0.9f, params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
+        // Chin EO/IR gimbal ball turret + Tricycle wheeled landing gear (Predator / Recon style)
+        const float eo_x = params.fuselage_length_m * 0.34f;
+        const float eo_z = -params.fuselage_radius_m * 1.08f;
+        add_cylinder_z(out, {eo_x, 0.0f, eo_z}, 0.042f, 0.068f, 16, 0.26f, 0.30f, 0.36f);
+        add_cylinder_z(out, {eo_x + 0.036f, 0.0f, eo_z}, 0.022f, 0.018f, 14, 0.10f, 0.38f, 0.76f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
+        // Nose + twin main wheeled struts
+        add_oriented_box(out, {params.fuselage_length_m * 0.22f, 0.0f, -0.095f}, {0.016f, 0.016f, 0.14f}, 0.0f, 0.52f, 0.56f, 0.62f);
+        add_cylinder_z(out, {params.fuselage_length_m * 0.22f, 0.0f, -0.165f}, 0.032f, 0.020f, 16, 0.14f, 0.16f, 0.19f, 0.0f, {kPi * 0.5f, 0.0f, 0.0f});
+        for (float wy : {-0.14f, 0.14f}) {
+            add_oriented_box(out, {-0.08f, wy * 0.65f, -0.095f}, {0.018f, 0.018f, 0.14f}, 0.0f, 0.52f, 0.56f, 0.62f);
+            add_cylinder_z(out, {-0.08f, wy, -0.160f}, 0.036f, 0.024f, 16, 0.14f, 0.16f, 0.19f, 0.0f, {kPi * 0.5f, 0.0f, 0.0f});
+        }
         if (explode > 0.02f) {
             add_explode_guide(out, {params.fuselage_length_m * 0.51f, 0.0f, 0.0f}, {params.fuselage_length_m * 0.51f + 0.22f * explode, 0.0f, 0.0f});
             add_explode_guide(out, {0.0f, 0.0f, 0.04f}, {0.0f, 0.0f, 0.04f + 0.20f * explode});
@@ -867,20 +900,30 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({"pusher_propulsion", "Catalog Motor + Esc", params.motor_mass_kg, {-0.20, 0.0, 0.0}});
         out.assembly_parts.push_back({"battery_pack", "4S Flight Pack", params.battery_mass_kg, {0.10, 0.0, 0.0}});
         out.assembly_parts.push_back({"fpv_avionics", "FC + GPS + Servo", params.payload_mass_kg, {0.02, 0.0, 0.02}});
-    } else if (params.family == VehicleFamily::VTOL) { // VTOL Tiltrotor
-        add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m, 0.84f, 0.87f, 0.90f);
+    } else if (params.family == VehicleFamily::VTOL) { // Blended-Body Ducted Quad-VTOL + Pusher
+        add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m, 0.74f, 0.78f, 0.83f);
+        // Nose EO/IR optical pod
+        add_cylinder_z(out, {params.fuselage_length_m * 0.49f, 0.0f, -0.015f}, 0.032f, 0.045f, 16, 0.22f, 0.26f, 0.32f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
         add_lofted_wing(out, {params.root_chord_m * 0.35f, 0.0f, 0.02f},
                         params.wingspan_m, params.root_chord_m, params.tip_chord_m,
-                        6.0f, 2.5f, -1.5f, params.airfoil_code, 0.24f, 0.55f, 0.88f, true);
+                        10.0f, 2.5f, -1.5f, params.airfoil_code, 0.24f, 0.55f, 0.88f, true);
         add_lofted_wing(out, {-params.fuselage_length_m * 0.45f, 0.0f, 0.04f},
                         params.wingspan_m * 0.34f, params.root_chord_m * 0.52f, params.tip_chord_m * 0.52f,
                         5.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false);
         const float tilt_rad = params.vtol_tilt_deg * kPi / 180.0f;
+        const float duct_r_in = params.prop_diameter_m * 0.52f;
+        const float duct_r_out = duct_r_in + 0.016f;
         for (float sy : {-params.wingspan_m * 0.42f, params.wingspan_m * 0.42f}) {
-            add_oriented_box(out, {0.08f, sy, 0.02f}, {0.36f, 0.032f, 0.032f}, 0.0f, 0.34f, 0.39f, 0.45f);
-            add_twisted_propeller(out, {0.22f, sy, 0.06f}, params.prop_diameter_m, params.prop_pitch_deg, params.prop_blades, tilt_rad, true, 0.0f, (sy > 0 ? spin : -spin));
-            add_twisted_propeller(out, {-0.14f, sy, 0.06f}, params.prop_diameter_m, params.prop_pitch_deg, params.prop_blades, 0.0f, false, 0.0f, (sy > 0 ? -spin : spin));
+            add_oriented_box(out, {0.08f, sy, 0.02f}, {0.42f, 0.034f, 0.032f}, 0.0f, 0.34f, 0.39f, 0.45f);
+            // Tilting Front Ducted Nacelle + Rotor
+            add_hollow_duct(out, {0.26f, sy, 0.05f}, duct_r_in, duct_r_out, 0.068f, 20, 0.64f, 0.68f, 0.74f, {0.0f, tilt_rad, 0.0f});
+            add_twisted_propeller(out, {0.26f, sy, 0.05f}, params.prop_diameter_m, params.prop_pitch_deg, std::max(3, params.prop_blades), tilt_rad, true, 0.0f, (sy > 0 ? spin : -spin));
+            // Rear Lift Ducted Rotor
+            add_hollow_duct(out, {-0.18f, sy, 0.05f}, duct_r_in, duct_r_out, 0.068f, 20, 0.64f, 0.68f, 0.74f);
+            add_twisted_propeller(out, {-0.18f, sy, 0.05f}, params.prop_diameter_m, params.prop_pitch_deg, std::max(3, params.prop_blades), 0.0f, false, 0.0f, (sy > 0 ? -spin : spin));
         }
+        // Rear pusher prop
+        add_twisted_propeller(out, {-params.fuselage_length_m * 0.54f, 0.0f, 0.0f}, params.prop_diameter_m * 0.72f, 18.0f, 3, kPi * 0.5f, false, 0.0f, spin);
         out.reference_area_m2 = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, out.reference_area_m2);
         out.assembly_parts.push_back({"vtol_wing_fuselage", "Composite", params.frame_mass_kg, {0.0, 0.0, 0.02}});

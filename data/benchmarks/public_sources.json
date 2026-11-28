@@ -21,11 +21,11 @@
       "url": "https://doi.org/10.1184/R1/12683453",
       "paper": "https://www.nature.com/articles/s41597-021-00930-x",
       "type": "measured_multirotor_flight_telemetry_current_voltage_wind_position",
-      "source_status": "PUBLIC_PUBLISHED",
+      "source_status": "CHECKSUM_VERIFIED_EXTRACT_INCLUDED",
       "license_status": "CC BY 4.0",
-      "ingestion_status": "EXTERNAL_DOWNLOAD_NOT_BYTE_VERIFIED_IN_THIS_REPO",
+      "ingestion_status": "PARAMETERS_CSV_AND_README_INCLUDED_FULL_FLIGHTS_OPTIONAL_PACK",
       "aircraft_model_match": false,
-      "can_validate": "method-level independent telemetry analytics after actual data acquisition",
+      "can_validate": "multirotor payload/speed/altitude envelope trends across 209 M100 flights (DEVELOPMENT)",
       "cannot_validate": "AeroForge MN3508/P80 or generic battery pack without matching hardware and tests"
     },
     {
@@ -209,6 +209,18 @@
       "aircraft_model_match": false,
       "can_validate": "seaplane float dynamic planing lift, wetted length ratio, skin friction, and NACA hump drag peak (DEVELOPMENT)",
       "cannot_validate": "rough-water slamming structural fatigue or porpoising divergence limits without tank tests"
+    },
+    {
+      "id": "tzi4_multicopter_2026",
+      "name": "tzi4 Multicopter Battery and Range Calculations ArduPilot Flight Benchmarks",
+      "url": "https://github.com/tzi4/Multicopter_Battery_and_Range_Calculations",
+      "type": "measured_multirotor_esc_power_speed_telemetry",
+      "source_status": "CHECKSUM_VERIFIED_EXTRACT_INCLUDED",
+      "license_status": "MIT",
+      "ingestion_status": "HISTORICAL_BINS_AND_PROVENANCE_INCLUDED_JOINED_CSV_OPTIONAL_PACK",
+      "aircraft_model_match": false,
+      "can_validate": "12.4 kg quadcopter hover-to-cruise power ratio (~1.23x at 17 m/s) and ESC-sum provenance (DEVELOPMENT)",
+      "cannot_validate": "arbitrary airframe physical certification without matched prop/battery calibration"
     }
   ]
 }
