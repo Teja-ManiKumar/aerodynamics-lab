@@ -707,6 +707,61 @@ int main() {
         assert(r_ev.has_trajectory && r_ev.traj_t_s.size() >= 10);
     }
 
+    // 11. Tiny nano-drone (45 mm arm) vs huge 18 m scale aircraft + 200-trial Monte Carlo Success Rate monotonicity
+    {
+        aerolab::AircraftDesignParams tiny;
+        tiny.family = aerolab::VehicleFamily::Multirotor;
+        tiny.rotor_count = 4;
+        tiny.arm_length_m = 0.045f;
+        tiny.prop_diameter_m = 0.055f;
+        tiny.rotor_rpm = 18000.0f;
+        tiny.frame_mass_kg = 0.015f;
+        tiny.motor_mass_kg = 0.004f;
+        tiny.battery_mass_kg = 0.012f;
+        tiny.payload_mass_kg = 0.003f;
+        tiny.battery_cells_s = 1;
+        tiny.battery_capacity_ah = 0.5f;
+        const auto tiny_scene = aerolab::build_cad_scene(tiny);
+        aerolab::LiveEvidenceSummary tiny_ev;
+        aerolab::evaluate_live_physics_and_curves(tiny, tiny_scene, tiny_ev);
+        assert(!tiny_scene.vertices.empty() && tiny_ev.total_mass_kg < 0.10);
+
+        aerolab::AircraftDesignParams giant;
+        giant.family = aerolab::VehicleFamily::FixedWing;
+        giant.wingspan_m = 18.0f;
+        giant.root_chord_m = 2.4f;
+        giant.tip_chord_m = 0.9f;
+        giant.fuselage_length_m = 8.5f;
+        giant.frame_mass_kg = 280.0f;
+        giant.payload_mass_kg = 60.0f;
+        giant.airspeed_m_s = 55.0f;
+        const auto giant_scene = aerolab::build_cad_scene(giant);
+        aerolab::LiveEvidenceSummary giant_ev;
+        aerolab::evaluate_live_physics_and_curves(giant, giant_scene, giant_ev);
+        assert(!giant_scene.vertices.empty() && giant_ev.total_mass_kg > 200.0);
+
+        aerolab::AircraftDesignParams mc_calm = nominal_quad;
+        mc_calm.attach_custom_part = true; // Custom invented craft
+        mc_calm.wind_x_m_s = 1.0f;
+        mc_calm.turbulence_pct = 5.0f;
+        mc_calm.mfg_tolerance_pct = 2.0f;
+        const auto mc_scene = aerolab::build_cad_scene(mc_calm);
+        aerolab::LiveEvidenceSummary calm_ev;
+        aerolab::evaluate_live_physics_and_curves(mc_calm, mc_scene, calm_ev);
+        assert(calm_ev.validation_status == "UNVALIDATED_CUSTOM");
+        assert(calm_ev.monte_carlo_trials == 200);
+        assert(calm_ev.monte_carlo_passed >= 180 && calm_ev.predicted_readiness_pct >= 85.0);
+
+        aerolab::AircraftDesignParams mc_gusty = mc_calm;
+        mc_gusty.wind_x_m_s = 16.0f;
+        mc_gusty.turbulence_pct = 45.0f;
+        mc_gusty.mfg_tolerance_pct = 12.0f;
+        aerolab::LiveEvidenceSummary gusty_ev;
+        aerolab::evaluate_live_physics_and_curves(mc_gusty, mc_scene, gusty_ev);
+        assert(gusty_ev.monte_carlo_passed < calm_ev.monte_carlo_passed);
+        assert(gusty_ev.predicted_readiness_pct < calm_ev.predicted_readiness_pct);
+    }
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
 }

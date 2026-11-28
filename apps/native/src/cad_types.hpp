@@ -466,6 +466,9 @@ struct LiveEvidenceSummary {
     double cabin_delta_p_kpa = 0.0;
     double hoop_fos = 5.0;
     double predicted_readiness_pct = 92.5;
+    int monte_carlo_passed = 196;
+    int monte_carlo_trials = 200;
+    std::string monte_carlo_limiter = "None";
     double benchmark_match_pct = 94.2; // < 0 means N/A (custom unmeasured geometry)
     std::string benchmark_source_tag = "Pinned UIUC + SIT + QDrone Ref (DEVELOPMENT)";
     std::string validation_status = "DEVELOPMENT"; // DEVELOPMENT | PHYSICAL_PENDING | UNVALIDATED_CUSTOM | FAIL

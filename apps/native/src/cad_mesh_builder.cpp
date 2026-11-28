@@ -1213,6 +1213,113 @@ GeneratedCADScene build_200part_benchmark_scene(int selected_part_idx) {
     return out;
 }
 
+namespace {
+
+double halton_seq(int idx, int base) {
+    double f = 1.0, r = 0.0;
+    int i = idx + 1;
+    while (i > 0) {
+        f /= static_cast<double>(base);
+        r += f * static_cast<double>(i % base);
+        i /= base;
+    }
+    return r;
+}
+
+double quasi_norm(int idx, int base) {
+    // Symmetric triangular/normal-like variate in [-2.2, +2.2] from Halton sequence
+    const double u1 = halton_seq(idx, base);
+    const double u2 = halton_seq(idx, base + 2);
+    return (u1 + u2 - 1.0) * 2.2;
+}
+
+void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                                      double base_stability_pct, bool has_rotor_tip_gate, double s_ref) {
+    constexpr int kTrials = 200;
+    summary.monte_carlo_trials = kTrials;
+    if (summary.validation_status == "FAIL") {
+        summary.monte_carlo_passed = 0;
+        summary.predicted_readiness_pct = 0.0;
+        summary.monte_carlo_limiter = summary.benchmark_source_tag;
+        return;
+    }
+
+    const double weight_nom = std::max(0.05, summary.total_mass_kg * 9.80665);
+    const double cap_nom = std::max(0.05, weight_nom * std::max(0.2, summary.thrust_to_weight));
+    const double mfg_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
+    const double wind_nom = std::max(0.0, summary.wind_speed_m_s);
+    const double turb = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.8);
+    const double rain = std::max(0.0, static_cast<double>(params.rain_mm_h));
+    const double v_cutoff = std::max(0.0, summary.cutoff_voltage_v);
+    const double v_bus_nom = std::max(v_cutoff + 0.2, summary.loaded_bus_voltage_v);
+    const double sag_nom = std::max(0.15, summary.hover_or_cruise_current_a * std::max(0.008, static_cast<double>(params.battery_r0_ohm)));
+    const double temp_rise_nom = std::max(2.0, summary.motor_temp_c - static_cast<double>(params.oat_c));
+    const double temp_limit = (params.family == VehicleFamily::RocketSpacecraft) ? 1850.0
+                              : ((params.family == VehicleFamily::Jet || params.family == VehicleFamily::Airliner) ? 900.0 : 95.0);
+
+    int passed = 0;
+    int fail_thrust = 0, fail_batt = 0, fail_therm = 0, fail_struct = 0, fail_mach = 0;
+    for (int k = 0; k < kTrials; ++k) {
+        const double z_mass = quasi_norm(k, 2);
+        const double z_wind = quasi_norm(k, 3);
+        const double z_thr = quasi_norm(k, 5);
+        const double z_elec = quasi_norm(k, 7);
+        const double z_mat = quasi_norm(k, 11);
+
+        const double weight_k = weight_nom * std::max(0.70, 1.0 + mfg_tol * 0.55 * z_mass);
+        const double gust_k = std::max(0.0, wind_nom * (1.0 + turb * 0.65 * z_wind) + (turb * 6.5) * std::max(0.0, z_wind));
+        const double wind_drag_k = 0.5 * std::max(0.2, summary.air_density_kg_m3) * (0.22 + 0.08 * std::max(0.02, s_ref)) * gust_k * gust_k;
+        const double req_k = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Airliner ||
+                              params.family == VehicleFamily::Jet || params.family == VehicleFamily::FlyingWing ||
+                              params.family == VehicleFamily::MorphingWing)
+                                 ? weight_k * 0.92
+                                 : std::hypot(weight_k, wind_drag_k);
+
+        const double rho_k = std::clamp(1.0 - 0.04 * z_wind - 0.015 * std::max(0.0, z_elec), 0.78, 1.12);
+        const double wet_k = 1.0 - std::min(0.18, rain * 0.0025);
+        const double avail_k = cap_nom * rho_k * wet_k * std::max(0.55, 1.0 + mfg_tol * 0.65 * z_thr);
+        const double load_ratio = req_k / std::max(1e-4, avail_k);
+
+        const double v_bus_k = v_bus_nom - sag_nom * (std::max(0.8, load_ratio * 1.1) - 1.0 + mfg_tol * 1.1 * std::max(0.0, z_elec));
+        const double temp_k = static_cast<double>(params.oat_c) + 4.0 * std::max(0.0, z_elec) +
+                              temp_rise_nom * std::max(0.85, load_ratio * (1.0 + 0.5 * mfg_tol * std::max(0.0, z_elec)));
+        const double fos_k = summary.structural_fos * std::max(0.50, 1.0 - mfg_tol * 0.75 * std::max(0.0, z_mat)) / std::max(0.85, load_ratio * 0.95);
+        const double mach_k = summary.rotor_tip_mach * (1.0 + 0.04 * std::max(0.0, z_thr));
+
+        if (load_ratio > 1.0) {
+            ++fail_thrust;
+        } else if (v_cutoff > 0.5 && v_bus_k < v_cutoff) {
+            ++fail_batt;
+        } else if (temp_k > temp_limit) {
+            ++fail_therm;
+        } else if (fos_k < 1.15) {
+            ++fail_struct;
+        } else if (has_rotor_tip_gate && mach_k > 0.70) {
+            ++fail_mach;
+        } else {
+            ++passed;
+        }
+    }
+
+    summary.monte_carlo_passed = passed;
+    const double mc_pct = (100.0 * static_cast<double>(passed)) / static_cast<double>(kTrials);
+    if (passed == kTrials) {
+        summary.predicted_readiness_pct = std::clamp(std::max(base_stability_pct, 92.0), 80.0, 99.2);
+        summary.monte_carlo_limiter = "None (200/200 within margin)";
+    } else {
+        summary.predicted_readiness_pct = std::clamp(mc_pct, 1.0, 99.0);
+        int best_f = fail_thrust;
+        std::string reason = "Gust Climb / Thrust Margin";
+        if (fail_batt > best_f) { best_f = fail_batt; reason = "Battery Sag Below Cutoff"; }
+        if (fail_therm > best_f) { best_f = fail_therm; reason = "Thermal Overheat Limit"; }
+        if (fail_struct > best_f) { best_f = fail_struct; reason = "Structural / Gust Load FoS"; }
+        if (fail_mach > best_f) { reason = "Rotor Tip Compressibility"; }
+        summary.monte_carlo_limiter = reason + " (" + std::to_string(best_f) + "/200 fail)";
+    }
+}
+
+} // namespace
+
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
     std::vector<lab::MassPoint> pts;
@@ -1408,6 +1515,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (!rr.flight_ok) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
+            summary.monte_carlo_passed = 0;
+            summary.monte_carlo_limiter = "Ascent / TPS Failure";
             summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !rr.liftoff_ok ? "Liftoff Thrust-to-Weight < 1.15"
                                                           : (!rr.tps_ok ? "Sutton-Graves TPS Wall Temp > 1850 C" : "Ascent Max-Q Wind-Shear Structural Limit");
@@ -1418,7 +1527,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.benchmark_source_tag = params.rocket_saturn_v_preset
                                                ? "NASA Saturn V 3-Stage + Sutton-Graves TPS (DEVELOPMENT)"
                                                : "Phase 4: Tsiolkovsky Staging + Sutton-Graves TPS (DEVELOPMENT)";
-            summary.predicted_readiness_pct = std::clamp((rr.orbit_capable ? 92.4 : 74.0) - peak_wind * 0.55 - params.mfg_tolerance_pct * 0.35, 10.0, 96.5);
+            const double base_r = std::clamp((rr.orbit_capable ? 94.0 : 76.0) - peak_wind * 0.55 - params.mfg_tolerance_pct * 0.35, 10.0, 97.5);
+            apply_monte_carlo_flight_success(params, summary, base_r, false, s_ref);
             summary.status_detail = rr.orbit_capable
                                         ? "LEO/TLI orbit-capable staging & TPS within radiative limit"
                                         : "Suborbital delta-v (< LEO target); TPS safe";
@@ -2027,12 +2137,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                        : std::clamp(68.0 + (summary.lift_n / weight_n) * 14.0 + summary.lift_to_drag * 0.65, 45.0, 96.5);
         const double cog_mag = std::sqrt(summary.center_of_mass_m[0] * summary.center_of_mass_m[0] +
                                          summary.center_of_mass_m[1] * summary.center_of_mass_m[1]);
-        summary.predicted_readiness_pct = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.7 - params.mfg_tolerance_pct * 0.4, 10.0, 97.5);
+        const double base_stab = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.45 - params.mfg_tolerance_pct * 0.35, 10.0, 98.0);
         if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
             summary.benchmark_match_pct = -1.0;
-            summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec Only)";
+            summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
             summary.validation_status = "UNVALIDATED_CUSTOM";
-            summary.status_detail = "Physics+Electronics+Wind+MfgTol+Mates checked; real physical bench test N/A yet";
+            summary.status_detail = "Physics+Elec+Wind+MfgTol+Mates checked (No physical lab bench receipt yet)";
         } else {
             if (params.family == VehicleFamily::Multirotor) {
                 summary.benchmark_match_pct = 94.2;
@@ -2062,6 +2172,13 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.validation_status = "DEVELOPMENT";
             summary.status_detail = "Preloaded asset + Wind/Gust + Mfg Tolerance physics active";
         }
+        const bool check_tip = (params.family != VehicleFamily::FixedWing && params.family != VehicleFamily::Seaplane &&
+                                params.family != VehicleFamily::FlyingWing && params.family != VehicleFamily::CustomPart);
+        apply_monte_carlo_flight_success(params, summary, base_stab, check_tip, s_ref);
+    }
+    if (summary.validation_status == "FAIL") {
+        summary.monte_carlo_passed = 0;
+        summary.monte_carlo_limiter = summary.benchmark_source_tag;
     }
 }
 
