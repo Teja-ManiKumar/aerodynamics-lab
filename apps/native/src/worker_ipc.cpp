@@ -206,6 +206,11 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"stealth_shaping\": " << (params.stealth_shaping ? "true" : "false") << ",\n"
         << "  \"rf_distance_km\": " << params.rf_distance_km << ",\n"
         << "  \"heli_descent_m_s\": " << params.heli_descent_m_s << ",\n"
+        << "  \"use_bench_calibration\": " << (params.use_bench_calibration ? "true" : "false") << ",\n"
+        << "  \"cal_measured_mass_kg\": " << params.cal_measured_mass_kg << ",\n"
+        << "  \"cal_measured_max_thrust_n\": " << params.cal_measured_max_thrust_n << ",\n"
+        << "  \"cal_measured_r0_ohm\": " << params.cal_measured_r0_ohm << ",\n"
+        << "  \"cal_measured_hover_a\": " << params.cal_measured_hover_a << ",\n"
         << "  \"rocket_stage1_prop_kg\": " << params.rocket_stage1_prop_kg << ",\n"
         << "  \"rocket_stage2_prop_kg\": " << params.rocket_stage2_prop_kg << ",\n"
         << "  \"rocket_isp1_s\": " << params.rocket_isp1_s << ",\n"
@@ -418,6 +423,11 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     if (const auto pr = find_val("payload_released"); !pr.empty()) params.payload_released = (pr == "true");
     read_f("transition_pitch_deg", params.transition_pitch_deg);
     read_f("duct_area_ratio", params.duct_area_ratio);
+    if (const auto ubc = find_val("use_bench_calibration"); !ubc.empty()) params.use_bench_calibration = (ubc == "true");
+    read_f("cal_measured_mass_kg", params.cal_measured_mass_kg);
+    read_f("cal_measured_max_thrust_n", params.cal_measured_max_thrust_n);
+    read_f("cal_measured_r0_ohm", params.cal_measured_r0_ohm);
+    read_f("cal_measured_hover_a", params.cal_measured_hover_a);
     read_i("screw_size_idx", params.screw_size_idx);
     if (const auto ts = find_val("titanium_screws"); !ts.empty()) params.titanium_screws = (ts == "true");
     read_i("wire_awg", params.wire_awg);

@@ -196,4 +196,35 @@ std::vector<RocketAscentSample> compute_rocket_ascent_trajectory(const RocketSpa
     return pts;
 }
 
+ModalResonanceResult evaluate_modal_resonance(const ModalResonanceParams &p) {
+    ModalResonanceResult out{};
+    if (!std::isfinite(p.cantilever_length_m) || p.cantilever_length_m <= 0.005 ||
+        !std::isfinite(p.youngs_modulus_pa) || p.youngs_modulus_pa <= 1e5 || p.rotor_rpm < 0.0) {
+        return out;
+    }
+    const double l = p.cantilever_length_m;
+    const double b = std::max(0.002, p.section_width_m);
+    const double h = std::max(0.001, p.section_thickness_m);
+    const double i_zz = (b * h * h * h) / 12.0;
+    const double rho_a = std::max(0.01, p.linear_mass_kg_m);
+    // Rayleigh-Ritz cantilever mass-loaded 1st bending frequency (1.875^2 / 2pi for uniform, tip correction 0.236 m_beam)
+    const double m_eff = 0.2427 * rho_a * l + std::max(0.0, p.tip_mass_kg);
+    const double k_eq = (3.0 * p.youngs_modulus_pa * i_zz) / (l * l * l);
+    out.first_bending_hz = (1.0 / (2.0 * kPi)) * std::sqrt(k_eq / std::max(1e-5, m_eff));
+    out.first_torsion_hz = out.first_bending_hz * 2.35;
+    out.excitation_1p_hz = p.rotor_rpm / 60.0;
+    out.excitation_bpf_hz = static_cast<double>(std::max(1, p.prop_blades)) * out.excitation_1p_hz;
+
+    double min_sep = 10.0;
+    if (out.excitation_1p_hz > 0.5) {
+        min_sep = std::min(min_sep, std::abs(out.excitation_1p_hz - out.first_bending_hz) / std::max(1.0, out.first_bending_hz));
+        min_sep = std::min(min_sep, std::abs(out.excitation_bpf_hz - out.first_bending_hz) / std::max(1.0, out.first_bending_hz));
+    }
+    out.min_separation_frac = min_sep;
+    // Flag structural-rotor resonance if forcing frequency lies within +-12% of 1st bending mode
+    out.resonance_safe = (out.excitation_1p_hz <= 0.5) || (min_sep >= 0.12);
+    out.valid = true;
+    return out;
+}
+
 } // namespace lab

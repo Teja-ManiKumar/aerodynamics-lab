@@ -50,6 +50,15 @@ def test_embedded_3d_cfd_fea_compressibility_and_cli_roundtrip(tmp_path: Path) -
     trans = run_embedded_3d_cfd_fea({"airspeed_m_s": 280.0, "mach": 0.82, "alpha_deg": 5.0})
     assert abs(trans["peak_suction_cp"]) > abs(sub["peak_suction_cp"])
     assert trans["peak_von_mises_mpa"] > sub["peak_von_mises_mpa"]
+    assert sub["reynolds_number"] > 1e5
+    assert 0.0 <= sub["bl_transition_frac"] <= 1.0
+
+    # High-alpha viscous separation increases Cd and lowers Cl headroom; propwash boosts blown lift
+    stall_case = run_embedded_3d_cfd_fea({"airspeed_m_s": 24.0, "alpha_deg": 18.0})
+    prop_blown = run_embedded_3d_cfd_fea({"airspeed_m_s": 24.0, "alpha_deg": 5.0, "rotor_rpm": 7200.0, "prop_diameter_m": 0.40})
+    assert stall_case["bl_separation_frac"] > sub["bl_separation_frac"]
+    assert prop_blown["propwash_boost_factor"] > 1.01
+    assert prop_blown["integrated_lift_n"] > sub["integrated_lift_n"] * 0.25
 
     in_p = tmp_path / "in.json"
     out_p = tmp_path / "out.json"

@@ -760,6 +760,31 @@ int main() {
         aerolab::evaluate_live_physics_and_curves(mc_gusty, mc_scene, gusty_ev);
         assert(gusty_ev.monte_carlo_passed < calm_ev.monte_carlo_passed);
         assert(gusty_ev.predicted_readiness_pct < calm_ev.predicted_readiness_pct);
+
+        // 12. Modal natural frequency, +/-2% sensitivity drivers, bench calibration UQ tightening & 2D GD&T SVG blueprint
+        assert(calm_ev.modal_f1_hz > 20.0 && calm_ev.rotor_1p_hz > 10.0);
+        assert(calm_ev.sens_mass_pct >= 2.0 && calm_ev.sens_prop_pct > 0.5 && calm_ev.sens_batt_r0_pct > 0.1);
+
+        aerolab::AircraftDesignParams bench = nominal_quad;
+        bench.mfg_tolerance_pct = 12.0f;
+        bench.wind_x_m_s = 10.0f;
+        bench.turbulence_pct = 25.0f;
+        const auto bench_scene = aerolab::build_cad_scene(bench);
+        aerolab::LiveEvidenceSummary uncal_ev, cal_ev;
+        aerolab::evaluate_live_physics_and_curves(bench, bench_scene, uncal_ev);
+        bench.use_bench_calibration = true;
+        bench.cal_measured_mass_kg = 2.95f;
+        bench.cal_measured_max_thrust_n = 74.0f;
+        bench.cal_measured_r0_ohm = 0.022f;
+        aerolab::evaluate_live_physics_and_curves(bench, bench_scene, cal_ev);
+        assert(cal_ev.bench_calibrated);
+        assert(std::abs(cal_ev.total_mass_kg - 2.95) < 1e-4);
+        assert(cal_ev.monte_carlo_passed >= uncal_ev.monte_carlo_passed);
+
+        const auto bp_svg = std::filesystem::temp_directory_path() / "aerolab_blueprint_test.svg";
+        assert(aerolab::export_vehicle_blueprint_svg(bench, bench_scene, cal_ev, bp_svg.string()));
+        assert(std::filesystem::file_size(bp_svg) > 800);
+        std::filesystem::remove(bp_svg);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

@@ -221,6 +221,56 @@
       "aircraft_model_match": false,
       "can_validate": "12.4 kg quadcopter hover-to-cruise power ratio (~1.23x at 17 m/s) and ESC-sum provenance (DEVELOPMENT)",
       "cannot_validate": "arbitrary airframe physical certification without matched prop/battery calibration"
+    },
+    {
+      "id": "openfast_naca64_poststall",
+      "name": "OpenFAST 5MW NACA64_A17 360-Deg Post-Stall Polar & Beddoes-Leishman Unsteady Data",
+      "url": "https://github.com/OpenFAST/r-test",
+      "type": "post_stall_360_airfoil_polar_and_unsteady_aero",
+      "source_status": "CHECKSUM_VERIFIED_DAT_INCLUDED",
+      "license_status": "Apache-2.0",
+      "ingestion_status": "127_AOA_360_DEG_TABLE_AND_BL_COEFFS_INCLUDED",
+      "aircraft_model_match": false,
+      "can_validate": "deep stall (+/-180 deg) lift collapse, Viterna 90 deg bluff-body drag, and Beddoes-Leishman parameters (DEVELOPMENT)",
+      "cannot_validate": "arbitrary 3D finite wing stall hysteresis without matched wind-tunnel verification"
+    },
+    {
+      "id": "zenodo_naca4412_re100k",
+      "name": "Zenodo 20353483 NACA 4412 Low-Re (100k) Wind Tunnel Polars with Experimental Uncertainty",
+      "url": "https://zenodo.org/records/20353483",
+      "doi": "10.5281/zenodo.20353483",
+      "type": "measured_wind_tunnel_airfoil_polar_with_std",
+      "source_status": "CHECKSUM_VERIFIED_CSV_INCLUDED",
+      "license_status": "CC BY 4.0",
+      "ingestion_status": "RE100000_AERODYNAMIC_DATA_CSV_INCLUDED",
+      "aircraft_model_match": false,
+      "can_validate": "low-Reynolds laminar bubble drag, CL/CD uncertainty bands (Cl_std, Cd_std), and tunnel speed sigma (DEVELOPMENT)",
+      "cannot_validate": "high-Re compressible flight regimes without high-Re validation"
+    },
+    {
+      "id": "zenodo_ife_64ah_thermal",
+      "name": "Zenodo 17746533 Commercial 64 Ah Li-Ion Pouch Multi-C Discharge & Cold-Temp DC Resistance",
+      "url": "https://zenodo.org/records/17746533",
+      "doi": "10.5281/zenodo.17746533",
+      "type": "measured_battery_crate_and_temperature_rdc",
+      "source_status": "CHECKSUM_VERIFIED_CSVS_INCLUDED",
+      "license_status": "CC BY 4.0",
+      "ingestion_status": "RATES_0P05C_TO_3C_AND_RDC_MINUS5P5C_TO_29P9C_INCLUDED",
+      "aircraft_model_match": false,
+      "can_validate": "C-rate voltage sag scaling (0.05C to 3C), ohmic self-heating, and -5.5 C vs 30 C R_DC impedance jump (DEVELOPMENT)",
+      "cannot_validate": "pack-specific welded busbar resistance or flight aging without matched pack characterization"
+    },
+    {
+      "id": "h2020_enodise_prop_wing_coaxial",
+      "name": "H2020 ENODISE VKI Coaxial / ECL Prop-on-Wing / TUD VTOL Wake Wind Tunnel Catalog (Zenodo)",
+      "url": "https://zenodo.org/records/7925336",
+      "type": "measured_coaxial_and_prop_wing_interference_catalog",
+      "source_status": "OPTIONAL_DOWNLOAD_PACKS_LINKED",
+      "license_status": "CC BY 4.0",
+      "ingestion_status": "OPTIONAL_FETCH_PACKS_REGISTERED_IN_FETCH_OPEN_DATASETS",
+      "aircraft_model_match": false,
+      "can_validate": "distributed prop-on-wing pressure, contra-rotating coaxial thrust interference, and VTOL PIV wake (DEVELOPMENT)",
+      "cannot_validate": "unmeasured custom geometries without downloading & matching exact tunnel test rigs"
     }
   ]
 }

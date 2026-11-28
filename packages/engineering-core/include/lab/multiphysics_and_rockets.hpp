@@ -150,11 +150,33 @@ struct RocketSpaceflightResult {
     bool flight_ok = true;
 };
 
+struct ModalResonanceParams {
+    double cantilever_length_m = 0.30;
+    double section_width_m = 0.024;
+    double section_thickness_m = 0.016;
+    double youngs_modulus_pa = 6.5e10; // Quasi-isotropic CFRP default
+    double linear_mass_kg_m = 0.18;
+    double tip_mass_kg = 0.14;
+    double rotor_rpm = 4800.0;
+    int prop_blades = 2;
+};
+
+struct ModalResonanceResult {
+    bool valid = false;
+    double first_bending_hz = 0.0;
+    double first_torsion_hz = 0.0;
+    double excitation_1p_hz = 0.0;
+    double excitation_bpf_hz = 0.0;
+    double min_separation_frac = 1.0;
+    bool resonance_safe = true;
+};
+
 AeroacousticsResult evaluate_aeroacoustics(const AeroacousticsParams &p);
 HelicopterHighSpeedResult evaluate_helicopter_highspeed(const HelicopterHighSpeedParams &p);
 HydroCavitationResult evaluate_hydro_cavitation(const HydroCavitationParams &p);
 RfStealthResult evaluate_rf_and_rcs(const RfStealthParams &p);
 RocketSpaceflightResult evaluate_rocket_and_hypersonics(const RocketSpaceflightParams &p);
 std::vector<RocketAscentSample> compute_rocket_ascent_trajectory(const RocketSpaceflightParams &p);
+ModalResonanceResult evaluate_modal_resonance(const ModalResonanceParams &p);
 
 } // namespace lab

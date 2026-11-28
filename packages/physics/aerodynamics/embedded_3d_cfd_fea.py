@@ -254,14 +254,36 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         pg = 1.0 / math.sqrt(max(0.22, mach * mach - 1.0))
     cp_panels = np.clip(cp_panels * min(2.4, pg), -2.8, 1.45)
 
+    re = max(1e3, (rho * airspeed * char_len) / 1.789e-5)
+    # Mixed laminar-turbulent skin friction (Blasius x_tr + Schlichting turbulent + compressibility)
+    re_tr = 5.0e5
+    x_tr = min(1.0, re_tr / re)
+    cf_lam = 1.328 / math.sqrt(re)
+    cf_turb = (0.455 / (math.log10(max(1e4, re)) ** 2.58)) / ((1.0 + 0.144 * mach * mach) ** 0.65)
+    cf = max(1e-4, x_tr * cf_lam + (1.0 - x_tr) * cf_turb)
+
+    # Adverse-pressure-gradient BL separation (trailing-edge suction drop + separation drag)
+    upper_mask = (p_normals[:, 2] > 0.25) & (chord_u > 0.55)
+    dp_metric = float(np.mean(np.maximum(0.0, cp_panels[upper_mask] + 0.45))) if np.any(upper_mask) else 0.0
+    alpha_sep = max(0.0, (abs(math.degrees(alpha_rad)) - 11.5) / 10.0)
+    bl_separation_frac = float(np.clip(0.32 * alpha_sep + 0.28 * dp_metric, 0.0, 0.85))
     panel_cp = cp_panels[panel_ids]
     q_dyn = 0.5 * rho * airspeed * airspeed
-    f_press = np.sum((-q_dyn * panel_cp[:, None] * tri_normals) * tri_areas[:, None], axis=0)
-    re = max(1e3, (rho * airspeed * char_len) / 1.789e-5)
-    cf = 0.455 / (math.log10(re) ** 2.58)
+    panel_cp = panel_cp * (1.0 - 0.38 * bl_separation_frac)
+
+    # Optional rotor slipstream / propwash dynamic-pressure augmentation on blown sections
+    rotor_rpm = float(spec.get("rotor_rpm", 0.0))
+    prop_d_m = float(spec.get("prop_diameter_m", 0.0))
+    propwash_boost = 1.0
+    if rotor_rpm > 100.0 and prop_d_m > 0.02:
+        v_ind = 0.28 * (rotor_rpm / 60.0) * prop_d_m
+        blown_frac = min(0.65, prop_d_m / max(0.08, float(ext[1])))
+        propwash_boost = 1.0 + blown_frac * (((airspeed + v_ind) / airspeed) ** 2 - 1.0) * 0.35
+
     s_wet = float(np.sum(tri_areas))
     s_ref = max(0.02, 0.5 * s_wet)
-    drag_visc = q_dyn * s_wet * cf
+    drag_visc = q_dyn * s_wet * cf * (1.0 + 1.85 * bl_separation_frac)
+    f_press = np.sum((-q_dyn * propwash_boost * panel_cp[:, None] * tri_normals) * tri_areas[:, None], axis=0)
     lift_vec = np.array([math.sin(alpha_rad), 0.0, math.cos(alpha_rad)], dtype=float)
     drag_vec = v_inf_dir
     lift_n = float(np.dot(f_press, lift_vec))
@@ -435,6 +457,10 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "n_boundary_cut_cells": n_cut_cells,
         "n_solid_elems": len(elem_nodes),
         "n_fem_nodes": n_nodes,
+        "reynolds_number": round(re, 1),
+        "bl_transition_frac": round(x_tr, 4),
+        "bl_separation_frac": round(bl_separation_frac, 4),
+        "propwash_boost_factor": round(propwash_boost, 4),
         "integrated_lift_n": round(lift_n, 4),
         "integrated_drag_n": round(drag_n, 4),
         "integrated_cl": round(int_cl, 4),
