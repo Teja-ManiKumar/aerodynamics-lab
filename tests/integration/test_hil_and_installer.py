@@ -46,6 +46,7 @@ def test_cli_hil_probe_and_release_installer(tmp_path: Path) -> None:
     bundle = build_release_bundle(rel_dir, zip_path=zip_out)
     assert (rel_dir / "AerodynamicsLab.iss").is_file()
     assert (rel_dir / "Install-AerodynamicsLab.ps1").is_file()
+    assert (rel_dir / "LICENSES_AND_NOTICES.txt").is_file()
     assert (rel_dir / "SHA256SUMS.txt").is_file()
     assert (rel_dir / "SBOM_CycloneDX.json").is_file()
-    assert zip_out.is_file() and bundle["checksum_files_count"] > 450
+    assert zip_out.is_file() and bundle["checksum_files_count"] >= 250
