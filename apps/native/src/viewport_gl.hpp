@@ -46,6 +46,10 @@ private:
     gl33::GLuint fbo_ = 0;
     gl33::GLuint color_tex_ = 0;
     gl33::GLuint depth_rb_ = 0;
+    gl33::GLuint msaa_fbo_ = 0;
+    gl33::GLuint msaa_color_rb_ = 0;
+    gl33::GLuint msaa_depth_rb_ = 0;
+    bool has_msaa_ = false;
     int fbo_w_ = 0;
     int fbo_h_ = 0;
 

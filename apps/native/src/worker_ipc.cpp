@@ -213,6 +213,11 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"hyd_pressure_bar\": " << params.hyd_pressure_bar << ",\n"
         << "  \"redundant_fcc_channels\": " << params.redundant_fcc_channels << ",\n"
         << "  \"initial_crack_mm\": " << params.initial_crack_mm << ",\n"
+        << "  \"alt_prop_mode\": " << params.alt_prop_mode << ",\n"
+        << "  \"toroidal_prop_enabled\": " << (params.toroidal_prop_enabled ? "true" : "false") << ",\n"
+        << "  \"ehd_voltage_kv\": " << params.ehd_voltage_kv << ",\n"
+        << "  \"ehd_gap_mm\": " << params.ehd_gap_mm << ",\n"
+        << "  \"cyclorotor_rpm\": " << params.cyclorotor_rpm << ",\n"
         << "  \"rf_distance_km\": " << params.rf_distance_km << ",\n"
         << "  \"heli_descent_m_s\": " << params.heli_descent_m_s << ",\n"
         << "  \"use_bench_calibration\": " << (params.use_bench_calibration ? "true" : "false") << ",\n"
@@ -461,6 +466,11 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     read_f("hyd_pressure_bar", params.hyd_pressure_bar);
     read_i("redundant_fcc_channels", params.redundant_fcc_channels);
     read_f("initial_crack_mm", params.initial_crack_mm);
+    read_i("alt_prop_mode", params.alt_prop_mode);
+    if (const auto tp = find_val("toroidal_prop_enabled"); !tp.empty()) params.toroidal_prop_enabled = (tp == "true");
+    read_f("ehd_voltage_kv", params.ehd_voltage_kv);
+    read_f("ehd_gap_mm", params.ehd_gap_mm);
+    read_f("cyclorotor_rpm", params.cyclorotor_rpm);
     read_f("rf_distance_km", params.rf_distance_km);
     read_f("heli_descent_m_s", params.heli_descent_m_s);
     read_f("rocket_stage1_prop_kg", params.rocket_stage1_prop_kg);

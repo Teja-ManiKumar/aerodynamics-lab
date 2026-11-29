@@ -130,4 +130,35 @@ AreaRuleRansResult evaluate_zhukovsky_and_rans_2d(const AreaRuleRansParams &p);
 AdvancedPropulsionCycleResult evaluate_advanced_propulsion_cycles(const AdvancedPropulsionCycleParams &p);
 FlutterFractureResult evaluate_flutter_and_fracture(const FlutterFractureParams &p);
 
+struct AltPropulsionParams {
+    int mode = 0; // 0=Conventional Prop, 1=Ion (EHD), 2=Cyclorotor Drum
+    bool toroidal_prop = false;
+    double rotor_count = 4.0;
+    double prop_diameter_m = 0.35;
+    double emitter_area_m2 = 0.85;
+    double ehd_voltage_kv = 32.0;
+    double ehd_gap_mm = 25.0;
+    double cyclorotor_radius_m = 0.14;
+    double cyclorotor_span_m = 0.32;
+    double cyclorotor_rpm = 1650.0;
+    double pitch_amp_deg = 24.0;
+    double vehicle_mass_kg = 2.2;
+};
+
+struct AltPropulsionResult {
+    bool valid = false;
+    double thrust_n = 0.0;
+    double power_w = 0.0;
+    double thrust_to_power_n_kw = 0.0;
+    double ehd_field_kv_mm = 0.0;
+    double acoustic_delta_dba = 0.0;
+    double toroidal_ki_factor = 1.0;
+    double toroidal_cd0_factor = 1.0;
+    double cyclorotor_vector_angle_deg = 360.0;
+    bool breakdown_safe = true;
+    bool hover_feasible = false;
+};
+
+AltPropulsionResult evaluate_alternative_propulsion(const AltPropulsionParams &p);
+
 } // namespace lab

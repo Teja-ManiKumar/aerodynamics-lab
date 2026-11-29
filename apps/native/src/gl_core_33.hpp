@@ -57,8 +57,11 @@ constexpr GLenum GL_DEPTH_COMPONENT24_V = 0x81A6u;
 constexpr GLenum GL_DEPTH_ATTACHMENT_V = 0x8D00u;
 constexpr GLenum GL_COLOR_ATTACHMENT0_V = 0x8CE0u;
 constexpr GLenum GL_FRAMEBUFFER_V = 0x8D40u;
+constexpr GLenum GL_READ_FRAMEBUFFER_V = 0x8CA8u;
+constexpr GLenum GL_DRAW_FRAMEBUFFER_V = 0x8CA9u;
 constexpr GLenum GL_RENDERBUFFER_V = 0x8D41u;
 constexpr GLenum GL_FRAMEBUFFER_COMPLETE_V = 0x8CD5u;
+constexpr GLenum GL_NEAREST_V = 0x2600u;
 constexpr GLenum GL_TEXTURE_2D_V = 0x0DE1u;
 constexpr GLenum GL_TEXTURE_MIN_FILTER_V = 0x2801u;
 constexpr GLenum GL_TEXTURE_MAG_FILTER_V = 0x2800u;
@@ -106,6 +109,9 @@ struct Dispatch {
     void(APIENTRY *DeleteRenderbuffers)(GLsizei, const GLuint *) = nullptr;
     void(APIENTRY *BindRenderbuffer)(GLenum, GLuint) = nullptr;
     void(APIENTRY *RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei) = nullptr;
+    void(APIENTRY *RenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;
+    void(APIENTRY *BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum) = nullptr;
+    void(APIENTRY *GetIntegerv)(GLenum, GLint *) = nullptr;
     void(APIENTRY *FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint) = nullptr;
     GLenum(APIENTRY *CheckFramebufferStatus)(GLenum) = nullptr;
 
@@ -170,6 +176,9 @@ struct Dispatch {
         DeleteRenderbuffers = reinterpret_cast<decltype(DeleteRenderbuffers)>(get("glDeleteRenderbuffers"));
         BindRenderbuffer = reinterpret_cast<decltype(BindRenderbuffer)>(get("glBindRenderbuffer"));
         RenderbufferStorage = reinterpret_cast<decltype(RenderbufferStorage)>(get("glRenderbufferStorage"));
+        RenderbufferStorageMultisample = reinterpret_cast<decltype(RenderbufferStorageMultisample)>(get("glRenderbufferStorageMultisample"));
+        BlitFramebuffer = reinterpret_cast<decltype(BlitFramebuffer)>(get("glBlitFramebuffer"));
+        GetIntegerv = reinterpret_cast<decltype(GetIntegerv)>(get("glGetIntegerv"));
         FramebufferRenderbuffer = reinterpret_cast<decltype(FramebufferRenderbuffer)>(get("glFramebufferRenderbuffer"));
         CheckFramebufferStatus = reinterpret_cast<decltype(CheckFramebufferStatus)>(get("glCheckFramebufferStatus"));
         GenVertexArrays = reinterpret_cast<decltype(GenVertexArrays)>(get("glGenVertexArrays"));

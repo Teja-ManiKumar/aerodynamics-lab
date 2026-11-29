@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <numbers>
+#include <unordered_map>
 
 namespace aerolab {
 namespace {
@@ -914,26 +916,32 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({"pusher_propulsion", "Catalog Motor + Esc", params.motor_mass_kg, {-0.20, 0.0, 0.0}});
         out.assembly_parts.push_back({"battery_pack", "4S Flight Pack", params.battery_mass_kg, {0.10, 0.0, 0.0}});
         out.assembly_parts.push_back({"fpv_avionics", "FC + GPS + Servo", params.payload_mass_kg, {0.02, 0.0, 0.02}});
-    } else if (params.family == VehicleFamily::VTOL) { // Blended-Body Ducted Quad-VTOL + Pusher
-        add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m, 0.74f, 0.78f, 0.83f);
-        // Nose EO/IR optical pod
-        add_cylinder_z(out, {params.fuselage_length_m * 0.49f, 0.0f, -0.015f}, 0.032f, 0.045f, 16, 0.22f, 0.26f, 0.32f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
-        add_lofted_wing(out, {params.root_chord_m * 0.35f, 0.0f, 0.02f},
-                        params.wingspan_m, params.root_chord_m, params.tip_chord_m,
-                        10.0f, 2.5f, -1.5f, params.airfoil_code, 0.24f, 0.55f, 0.88f, true);
-        add_lofted_wing(out, {-params.fuselage_length_m * 0.45f, 0.0f, 0.04f},
-                        params.wingspan_m * 0.34f, params.root_chord_m * 0.52f, params.tip_chord_m * 0.52f,
-                        5.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false);
+    } else if (params.family == VehicleFamily::VTOL) { // RealView Blended-Body Ducted Quad-VTOL + Canopy + V-Tail + Pusher
+        // Satin Titanium/Carbon Sculpted Main Body + Glossy Smoked Cockpit Canopy Glass
+        add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m * 1.12f, 0.66f, 0.70f, 0.76f);
+        add_fuselage_loft(out, {0.06f, 0.0f, params.fuselage_radius_m * 0.56f}, params.fuselage_length_m * 0.52f,
+                          params.fuselage_radius_m * 0.62f, 0.08f, 0.12f, 0.24f); // Smoked canopy glass highlight
+        // Nose EO/IR gimbal turret & pitot probe
+        add_cylinder_z(out, {params.fuselage_length_m * 0.50f, 0.0f, -0.014f}, 0.034f, 0.048f, 18, 0.24f, 0.28f, 0.34f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
+        // Blended titanium swept main wing + V-tail stabilizers
+        add_lofted_wing(out, {params.root_chord_m * 0.35f, 0.0f, 0.015f},
+                        params.wingspan_m, params.root_chord_m * 1.15f, params.tip_chord_m * 0.95f,
+                        16.0f, 2.0f, -1.5f, params.airfoil_code, 0.62f, 0.67f, 0.74f, true);
+        add_lofted_wing(out, {-params.fuselage_length_m * 0.45f, 0.0f, 0.03f},
+                        params.wingspan_m * 0.36f, params.root_chord_m * 0.48f, params.tip_chord_m * 0.38f,
+                        18.0f, 32.0f, 0.0f, "0012", 0.58f, 0.63f, 0.70f, false);
         const float tilt_rad = params.vtol_tilt_deg * kPi / 180.0f;
         const float duct_r_in = params.prop_diameter_m * 0.52f;
-        const float duct_r_out = duct_r_in + 0.016f;
+        const float duct_r_out = duct_r_in + 0.018f;
         for (float sy : {-params.wingspan_m * 0.42f, params.wingspan_m * 0.42f}) {
-            add_oriented_box(out, {0.08f, sy, 0.02f}, {0.42f, 0.034f, 0.032f}, 0.0f, 0.34f, 0.39f, 0.45f);
-            // Tilting Front Ducted Nacelle + Rotor
-            add_hollow_duct(out, {0.26f, sy, 0.05f}, duct_r_in, duct_r_out, 0.068f, 20, 0.64f, 0.68f, 0.74f, {0.0f, tilt_rad, 0.0f});
+            add_oriented_box(out, {0.06f, sy, 0.018f}, {0.42f, 0.036f, 0.028f}, 0.0f, 0.30f, 0.35f, 0.42f);
+            // Contoured Front Tilt-Duct + Cyan LED Inner Shroud Liner + Rotor
+            add_hollow_duct(out, {0.26f, sy, 0.05f}, duct_r_in, duct_r_out, 0.072f, 28, 0.64f, 0.68f, 0.74f, {0.0f, tilt_rad, 0.0f});
+            add_hollow_duct(out, {0.26f, sy, 0.054f}, duct_r_in - 0.004f, duct_r_in + 0.001f, 0.012f, 28, 0.16f, 0.88f, 0.98f, {0.0f, tilt_rad, 0.0f});
             add_twisted_propeller(out, {0.26f, sy, 0.05f}, params.prop_diameter_m, params.prop_pitch_deg, std::max(3, params.prop_blades), tilt_rad, true, 0.0f, (sy > 0 ? spin : -spin));
-            // Rear Lift Ducted Rotor
-            add_hollow_duct(out, {-0.18f, sy, 0.05f}, duct_r_in, duct_r_out, 0.068f, 20, 0.64f, 0.68f, 0.74f);
+            // Rear Contoured Duct + Cyan LED Inner Liner + Rotor
+            add_hollow_duct(out, {-0.18f, sy, 0.05f}, duct_r_in, duct_r_out, 0.072f, 28, 0.64f, 0.68f, 0.74f);
+            add_hollow_duct(out, {-0.18f, sy, 0.054f}, duct_r_in - 0.004f, duct_r_in + 0.001f, 0.012f, 28, 0.16f, 0.88f, 0.98f);
             add_twisted_propeller(out, {-0.18f, sy, 0.05f}, params.prop_diameter_m, params.prop_pitch_deg, std::max(3, params.prop_blades), 0.0f, false, 0.0f, (sy > 0 ? -spin : spin));
         }
         // Rear pusher prop
@@ -1204,6 +1212,66 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
+    // Visual Toroidal Tip Loop, Ion EHD Grid, or Cyclorotor Pitching Drum Overlay
+    if (params.toroidal_prop_enabled) {
+        const int nr = std::clamp(params.rotor_count, 1, 12);
+        const float r_tor = std::max(0.06f, params.prop_diameter_m * 0.48f);
+        for (int i = 0; i < nr && params.family == VehicleFamily::Multirotor; ++i) {
+            const float ang = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
+            add_hollow_duct(out, {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.032f},
+                            r_tor - 0.008f, r_tor + 0.008f, 0.012f, 20, 0.16f, 0.88f, 0.98f);
+        }
+    } else if (params.alt_prop_mode == 1) {
+        // High-voltage EHD copper collector + emitter wire frame underneath airframe
+        add_oriented_box(out, {0.0f, 0.0f, -0.055f}, {params.arm_length_m * 1.4f, params.arm_length_m * 1.4f, 0.012f},
+                         0.0f, 0.82f, 0.50f, 0.22f);
+    } else if (params.alt_prop_mode == 2) {
+        // Horizontal pitching-blade Cyclorotor drums on left/right flanks
+        for (float sy : {-params.arm_length_m * 0.65f, params.arm_length_m * 0.65f}) {
+            add_hollow_duct(out, {0.0f, sy, 0.03f}, 0.09f, 0.105f, 0.18f, 18, 0.24f, 0.55f, 0.88f, {kPi * 0.5f, 0.0f, 0.0f});
+        }
+    }
+
+    // Smooth shared-vertex normals on curved surfaces while preserving sharp >= 44 deg mechanical edges
+    if (!out.vertices.empty()) {
+        auto hash_pos = [](const MeshVertex &v) -> std::uint64_t {
+            const auto qx = static_cast<std::int64_t>(std::llround(v.px * 4000.0f));
+            const auto qy = static_cast<std::int64_t>(std::llround(v.py * 4000.0f));
+            const auto qz = static_cast<std::int64_t>(std::llround(v.pz * 4000.0f));
+            return (static_cast<std::uint64_t>(qx) * 73856093ULL) ^
+                   (static_cast<std::uint64_t>(qy) * 19349663ULL) ^
+                   (static_cast<std::uint64_t>(qz) * 83492791ULL);
+        };
+        std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets;
+        buckets.reserve(out.vertices.size());
+        for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+            buckets[hash_pos(out.vertices[i])].push_back(i);
+        }
+        std::vector<Vec3> orig_n(out.vertices.size());
+        for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+            orig_n[i] = {out.vertices[i].nx, out.vertices[i].ny, out.vertices[i].nz};
+        }
+        for (const auto &[key, idxs] : buckets) {
+            if (idxs.size() < 2) continue;
+            for (std::size_t a : idxs) {
+                Vec3 acc = orig_n[a];
+                for (std::size_t b : idxs) {
+                    if (a == b) continue;
+                    const float d = orig_n[a].x * orig_n[b].x + orig_n[a].y * orig_n[b].y + orig_n[a].z * orig_n[b].z;
+                    if (d > 0.72f) {
+                        acc.x += orig_n[b].x;
+                        acc.y += orig_n[b].y;
+                        acc.z += orig_n[b].z;
+                    }
+                }
+                const Vec3 sn = normalize_v(acc);
+                out.vertices[a].nx = sn.x;
+                out.vertices[a].ny = sn.y;
+                out.vertices[a].nz = sn.z;
+            }
+        }
+    }
+
     return out;
 }
 
@@ -1433,6 +1501,17 @@ void populate_extended_engineering_suites(const AircraftDesignParams &params, Li
     lab::FaultTolHmiMroParams mrop;
     mrop.voter_channels = std::clamp(params.redundant_fcc_channels, 1, 4);
     summary.ext_mro = lab::evaluate_ft_hmi_and_mro(mrop);
+
+    lab::AltPropulsionParams app_alt;
+    app_alt.mode = params.alt_prop_mode;
+    app_alt.toroidal_prop = params.toroidal_prop_enabled;
+    app_alt.rotor_count = static_cast<double>(std::clamp(params.rotor_count, 1, 32));
+    app_alt.prop_diameter_m = std::max(0.05, static_cast<double>(params.prop_diameter_m));
+    app_alt.ehd_voltage_kv = std::max(5.0, static_cast<double>(params.ehd_voltage_kv));
+    app_alt.ehd_gap_mm = std::max(4.0, static_cast<double>(params.ehd_gap_mm));
+    app_alt.cyclorotor_rpm = std::max(100.0, static_cast<double>(params.cyclorotor_rpm));
+    app_alt.vehicle_mass_kg = std::max(0.05, summary.total_mass_kg);
+    summary.ext_alt_prop = lab::evaluate_alternative_propulsion(app_alt);
 }
 
 } // namespace
