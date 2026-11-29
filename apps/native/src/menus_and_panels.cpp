@@ -538,6 +538,14 @@ void AppWorkbench::draw_quick_toolstrip() {
         lib_mates_ui.open_mates_window = !lib_mates_ui.open_mates_window;
     }
     ImGui::SameLine();
+    if (ImGui::Button(params.show_engineering_suites ? "Suites: ON" : "Eng Suites")) {
+        params.show_engineering_suites = !params.show_engineering_suites;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(params.show_pfd_hud ? "HUD: ON" : "PFD HUD")) {
+        params.show_pfd_hud = !params.show_pfd_hud;
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Reset")) {
         camera = CameraOrbitState{};
     }
@@ -657,6 +665,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
     }
 
     draw_view_cube_and_triad(ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout);
+    draw_pfd_hud_overlay(params, evidence, vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
 
     if (evidence.has_trajectory) {
         ImGui::SetCursorPos(ImVec2(8.0f, vp_size.y + 6.0f));

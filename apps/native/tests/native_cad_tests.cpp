@@ -830,6 +830,32 @@ int main() {
         assert(std::abs(hs_loaded.pilot_mass_kg - 60.0f) < 1e-4f);
         assert(std::abs(hs_loaded.brs_canopy_area_m2 - 105.0f) < 1e-4f);
         assert(std::abs(hs_loaded.seat_stroke_m - 0.28f) < 1e-4f);
+
+        // 14. Full-Spectrum Extended Engineering Suites live evaluation & JSON persistence
+        aerolab::AircraftDesignParams ext_p = hs_ok;
+        ext_p.family = aerolab::VehicleFamily::Jet;
+        ext_p.stealth_shaping = true;
+        ext_p.vortex_generators = true;
+        ext_p.use_stealth_ram = true;
+        ext_p.ram_thickness_mm = 2.5f;
+        ext_p.redundant_fcc_channels = 4;
+        ext_p.orbit_target_alt_km = 550.0f;
+        ext_p.initial_crack_mm = 1.5f;
+        aerolab::LiveEvidenceSummary ext_ev;
+        const auto ext_scene = aerolab::build_cad_scene(ext_p);
+        aerolab::evaluate_live_physics_and_curves(ext_p, ext_scene, ext_ev);
+        assert(ext_ev.ext_orbital.valid && ext_ev.ext_aero.valid && ext_ev.ext_cycles.valid);
+        assert(ext_ev.ext_flutter.valid && ext_ev.ext_controls.valid && ext_ev.ext_sizing.valid);
+        assert(ext_ev.ext_mfg.valid && ext_ev.ext_subsystems.valid && ext_ev.ext_signatures.valid && ext_ev.ext_mro.valid);
+        assert(ext_ev.ext_sizing.arp4761_1e9_ok && ext_ev.ext_signatures.lightning_emc_ok);
+        assert(ext_ev.ext_controls.bode_freq_rad_s.size() == 20 && ext_ev.ext_sizing.sweep_ws_n_m2.size() == 16);
+
+        const std::string ext_saved = ipc.build_project_payload_json(ext_p);
+        aerolab::AircraftDesignParams ext_loaded;
+        assert(aerolab::WorkerIPC::load_project_payload_json(ext_saved, ext_loaded));
+        assert(ext_loaded.vortex_generators && ext_loaded.use_stealth_ram);
+        assert(std::abs(ext_loaded.ram_thickness_mm - 2.5f) < 1e-4f);
+        assert(ext_loaded.redundant_fcc_channels == 4);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

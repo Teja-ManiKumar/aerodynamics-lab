@@ -205,6 +205,14 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"wire_awg\": " << params.wire_awg << ",\n"
         << "  \"explode_factor\": " << params.explode_factor << ",\n"
         << "  \"stealth_shaping\": " << (params.stealth_shaping ? "true" : "false") << ",\n"
+        << "  \"vortex_generators\": " << (params.vortex_generators ? "true" : "false") << ",\n"
+        << "  \"use_stealth_ram\": " << (params.use_stealth_ram ? "true" : "false") << ",\n"
+        << "  \"ram_thickness_mm\": " << params.ram_thickness_mm << ",\n"
+        << "  \"lightning_ka\": " << params.lightning_ka << ",\n"
+        << "  \"orbit_target_alt_km\": " << params.orbit_target_alt_km << ",\n"
+        << "  \"hyd_pressure_bar\": " << params.hyd_pressure_bar << ",\n"
+        << "  \"redundant_fcc_channels\": " << params.redundant_fcc_channels << ",\n"
+        << "  \"initial_crack_mm\": " << params.initial_crack_mm << ",\n"
         << "  \"rf_distance_km\": " << params.rf_distance_km << ",\n"
         << "  \"heli_descent_m_s\": " << params.heli_descent_m_s << ",\n"
         << "  \"use_bench_calibration\": " << (params.use_bench_calibration ? "true" : "false") << ",\n"
@@ -445,6 +453,14 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     read_i("wire_awg", params.wire_awg);
     read_f("explode_factor", params.explode_factor);
     if (const auto ss = find_val("stealth_shaping"); !ss.empty()) params.stealth_shaping = (ss == "true");
+    if (const auto vg = find_val("vortex_generators"); !vg.empty()) params.vortex_generators = (vg == "true");
+    if (const auto ur = find_val("use_stealth_ram"); !ur.empty()) params.use_stealth_ram = (ur == "true");
+    read_f("ram_thickness_mm", params.ram_thickness_mm);
+    read_f("lightning_ka", params.lightning_ka);
+    read_f("orbit_target_alt_km", params.orbit_target_alt_km);
+    read_f("hyd_pressure_bar", params.hyd_pressure_bar);
+    read_i("redundant_fcc_channels", params.redundant_fcc_channels);
+    read_f("initial_crack_mm", params.initial_crack_mm);
     read_f("rf_distance_km", params.rf_distance_km);
     read_f("heli_descent_m_s", params.heli_descent_m_s);
     read_f("rocket_stage1_prop_kg", params.rocket_stage1_prop_kg);

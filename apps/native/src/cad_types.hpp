@@ -2,6 +2,9 @@
 
 #include "lab/mechanical_mates.hpp"
 #include "lab/standard_library.hpp"
+#include "lab/flight_sciences_ext.hpp"
+#include "lab/controls_and_systems.hpp"
+#include "lab/subsystems_and_survivability.hpp"
 
 #include <array>
 #include <cstdint>
@@ -260,6 +263,18 @@ struct AircraftDesignParams {
     float rf_distance_km = 2.5f;
     bool stealth_shaping = false;
     float heli_descent_m_s = 0.0f;
+
+    // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
+    bool show_engineering_suites = false;
+    bool show_pfd_hud = false;
+    bool vortex_generators = false;
+    bool use_stealth_ram = true;
+    float ram_thickness_mm = 1.8f;
+    float lightning_ka = 200.0f;
+    float orbit_target_alt_km = 35786.0f;
+    float hyd_pressure_bar = 207.0f;
+    int redundant_fcc_channels = 3;
+    float initial_crack_mm = 1.2f;
 
     // Bench-Calibrated Measured Hardware Overrides (mass scale, thrust stand, R0 IR meter)
     bool use_bench_calibration = false;
@@ -521,6 +536,18 @@ struct LiveEvidenceSummary {
     std::vector<float> rocket_traj_t_s;
     std::vector<float> rocket_traj_alt_km;
     std::vector<float> rocket_traj_q_kpa;
+
+    // Extended Full-Spectrum Aerospace & Supporting Engineering Suites
+    lab::OrbitalTransferResult ext_orbital{};
+    lab::AreaRuleRansResult ext_aero{};
+    lab::AdvancedPropulsionCycleResult ext_cycles{};
+    lab::FlutterFractureResult ext_flutter{};
+    lab::FlightDynamicsControlResult ext_controls{};
+    lab::CarpetSizingSafetyResult ext_sizing{};
+    lab::MfgVirtualTestResult ext_mfg{};
+    lab::AircraftSubsystemsResult ext_subsystems{};
+    lab::SignaturesEmcResult ext_signatures{};
+    lab::FaultTolHmiMroResult ext_mro{};
 };
 
 } // namespace aerolab

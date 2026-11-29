@@ -55,6 +55,7 @@ add_library(lab_native_engine STATIC
     src/cad_mesh_builder.cpp
     src/freeform_sketch_cad.cpp
     src/library_and_mates_ui.cpp
+    src/engineering_suites_ui.cpp
     src/viewport_gl.cpp
     src/worker_ipc.cpp
     src/menus_and_panels.cpp

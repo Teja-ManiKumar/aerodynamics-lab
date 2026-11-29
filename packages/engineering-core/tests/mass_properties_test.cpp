@@ -6,6 +6,9 @@
 #include "lab/standard_library.hpp"
 #include "lab/mechanical_mates.hpp"
 #include "lab/human_scale.hpp"
+#include "lab/flight_sciences_ext.hpp"
+#include "lab/controls_and_systems.hpp"
+#include "lab/subsystems_and_survivability.hpp"
 
 #include <array>
 #include <cmath>
@@ -351,6 +354,64 @@ int main() {
     if (hr_bad_seat.eiband_gz_ok || hr_bad_seat.all_modeled_gates_ok) {
         std::cerr << "Phase 2 Eiband +Gz gate failed to reject\n";
         return 35;
+    }
+
+    // Extended engineering suites: Orbital, RANS/Area-Rule, Cycles, Flutter/Fracture, Controls/LQR/Buses, Sizing/FTA, Subsystems/Stealth/EMC/MRO
+    const auto orb = lab::evaluate_orbital_and_transfer({});
+    if (!orb.valid || orb.hohmann_total_dv_m_s < 3500.0 || orb.bielliptic_total_dv_m_s <= 0.0) {
+        std::cerr << "Orbital transfer check failed\n";
+        return 36;
+    }
+    const auto rans = lab::evaluate_zhukovsky_and_rans_2d({});
+    if (!rans.valid || !rans.converged || rans.rans_cl <= 0.1 || rans.rans_cd <= 0.005 || rans.cp_upper.size() != 32) {
+        std::cerr << "2D RANS/Area-Rule check failed\n";
+        return 37;
+    }
+    const auto cyc = lab::evaluate_advanced_propulsion_cycles({});
+    if (!cyc.valid || !cyc.surge_safe || cyc.piston_otto_diesel_eta <= 0.2 || cyc.scramjet_isp_s <= 400.0 || cyc.pde_humphrey_eta <= 0.2) {
+        std::cerr << "Advanced propulsion cycle check failed\n";
+        return 38;
+    }
+    const auto flt = lab::evaluate_flutter_and_fracture({});
+    if (!flt.valid || flt.flutter_speed_m_s <= 20.0 || flt.cycles_to_critical <= 1000.0 || flt.shear_flow_n_m <= 100.0) {
+        std::cerr << "Flutter & Paris fracture check failed\n";
+        return 39;
+    }
+    const auto ctl = lab::evaluate_flight_dynamics_and_control({});
+    if (!ctl.valid || !ctl.modes_stable || ctl.lqr_k_theta <= 0.0 || ctl.bode_freq_rad_s.size() != 20 || ctl.arinc429_bus_util_pct <= 0.0) {
+        std::cerr << "Controls/LQR/Bode/Buses check failed\n";
+        return 40;
+    }
+    const auto sz3 = lab::evaluate_carpet_sizing_and_safety({});
+    lab::CarpetSizingSafetyParams sz_simplex; sz_simplex.redundant_channels = 1;
+    const auto sz1 = lab::evaluate_carpet_sizing_and_safety(sz_simplex);
+    if (!sz3.valid || !sz3.arp4761_1e9_ok || sz1.arp4761_1e9_ok || !sz3.design_assessment_only || sz3.sweep_ws_n_m2.size() != 16) {
+        std::cerr << "Carpet sizing / ARP4761 1e-9 check failed\n";
+        return 41;
+    }
+    const auto mfg = lab::evaluate_mfg_and_virtual_test({});
+    if (!mfg.valid || !mfg.cure_ok || !mfg.vn_ok || mfg.cnc_scallop_ra_um <= 0.0) {
+        std::cerr << "Manufacturing cure/V-n check failed\n";
+        return 42;
+    }
+    const auto sub = lab::evaluate_aircraft_subsystems({});
+    if (!sub.valid || !sub.subsystems_ok || sub.brake_energy_mj <= 0.0) {
+        std::cerr << "Subsystems check failed\n";
+        return 43;
+    }
+    const auto sig = lab::evaluate_signatures_and_emc({});
+    lab::SignaturesEmcParams sig_bad_foil; sig_bad_foil.emf_mesh_g_m2 = 5.0;
+    const auto sig_fail = lab::evaluate_signatures_and_emc(sig_bad_foil);
+    if (!sig.valid || !sig.lightning_emc_ok || sig_fail.lightning_emc_ok || sig.rcs_m2 <= 0.0) {
+        std::cerr << "Stealth & ARP5412 lightning/EMC check failed\n";
+        return 44;
+    }
+    const auto mro_tmr = lab::evaluate_ft_hmi_and_mro({});
+    lab::FaultTolHmiMroParams mro_simp_p; mro_simp_p.voter_channels = 1;
+    const auto mro_simp = lab::evaluate_ft_hmi_and_mro(mro_simp_p);
+    if (!mro_tmr.valid || !mro_tmr.faulted_channel_isolated || std::abs(mro_tmr.voted_output - 10.2) > 0.2 || mro_simp.faulted_channel_isolated) {
+        std::cerr << "TMR voter / HMI / MRO check failed\n";
+        return 45;
     }
 
     return 0;

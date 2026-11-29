@@ -555,6 +555,10 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         lib_mates_ui, params, scene,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
+    draw_engineering_suites_window(
+        params, evidence, ipc_.get(), export_banner,
+        [this]() { push_undo_snapshot(); },
+        [this]() { rebuild_geometry(); });
     draw_modals();
 }
 
