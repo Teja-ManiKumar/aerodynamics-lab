@@ -307,6 +307,30 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         params.screw_size_idx = 5;
         params.wire_awg = 10;
         camera.distance_m = 3.25f;
+    } else if (family == VehicleFamily::HumanScale) {
+        params.project_name = "Human-Scale Octo eVTOL (60kg Pilot + BRS)";
+        params.hardware_catalog_idx = 0;
+        params.human_scale_mode = 0;
+        params.pilot_mass_kg = 60.0f;
+        params.frame_mass_kg = 82.0f;
+        params.battery_mass_kg = 48.0f;
+        params.payload_mass_kg = 12.0f;
+        params.motor_mass_kg = 1.80f;
+        params.rotor_count = 8;
+        params.arm_length_m = 1.45f;
+        params.prop_diameter_m = 1.05f;
+        params.rotor_rpm = 3050.0f;
+        params.battery_cells_s = 14;
+        params.battery_capacity_ah = 45.0f;
+        params.battery_r0_ohm = 0.012f;
+        params.brs_canopy_area_m2 = 105.0f;
+        params.brs_deploy_alt_m = 80.0f;
+        params.seat_stroke_m = 0.28f;
+        params.wingspan_m = 28.0f;
+        params.airspeed_m_s = 12.0f;
+        params.screw_size_idx = 5;
+        params.wire_awg = 10;
+        camera.distance_m = 4.80f;
     } else {
         params.project_name = "Part Designer Studio";
         camera.distance_m = 0.75f;
@@ -388,6 +412,10 @@ void AppWorkbench::sync_feature_tree() {
         feature_tree.push_back({"air_fuse", "Pressurized Tube + Cockpit Loft", "Fuselage"});
         feature_tree.push_back({"air_wing", "NASA CRM Supercritical Swept Wing", "WingLoft"});
         feature_tree.push_back({"air_tfan", "Twin Underwing High-Bypass Turbofans", "RotorArray"});
+    } else if (params.family == VehicleFamily::HumanScale) {
+        feature_tree.push_back({"hs_cage", "Roll Cage + Energy-Absorbing Seat", "Fuselage"});
+        feature_tree.push_back({"hs_pilot", "60kg Pilot + 4-Pt Harness + BRS Pack", "Solid"});
+        feature_tree.push_back({"hs_rotors", "N-1 Fault-Tolerant Propulsion Array", "RotorArray"});
     }
     const char *m_names[] = {"M2", "M2.5", "M3", "M4", "M5", "M6"};
     const int sidx = (params.screw_size_idx < 0) ? 0 : (params.screw_size_idx > 5 ? 5 : params.screw_size_idx);

@@ -5,6 +5,7 @@
 #include "lab/multiphysics_and_rockets.hpp"
 #include "lab/standard_library.hpp"
 #include "lab/mechanical_mates.hpp"
+#include "lab/human_scale.hpp"
 
 #include <array>
 #include <cmath>
@@ -300,5 +301,57 @@ int main() {
                   << " safe=" << res_safe.resonance_safe << " hit_safe=" << res_hit.resonance_safe << "\n";
         return 30;
     }
+
+    // Phase 2: Human-scale eVTOL, HPA Daedalus winged vs bio-human hover refusal, Knacke BRS & NASA Eiband +Gz checks
+    lab::HumanScaleParams hs_evtol;
+    hs_evtol.mode = 0; // 202 kg complete apparatus (60 kg pilot + 82 kg cage + 48 kg battery + 12 kg BRS)
+    const auto hr_evtol = lab::evaluate_human_scale_flight(hs_evtol);
+    if (!hr_evtol.valid || std::abs(hr_evtol.total_mass_kg - 202.0) > 1e-6 || !hr_evtol.all_modeled_gates_ok
+        || hr_evtol.n_minus_1_tw < 1.08 || hr_evtol.brs_sink_speed_m_s > 6.5 || hr_evtol.seat_impact_gz > 15.0) {
+        std::cerr << "Phase 2 human-scale eVTOL check failed: mass=" << hr_evtol.total_mass_kg
+                  << " n1=" << hr_evtol.n_minus_1_tw << " sink=" << hr_evtol.brs_sink_speed_m_s
+                  << " gz=" << hr_evtol.seat_impact_gz << "\n";
+        return 31;
+    }
+
+    lab::HumanScaleParams hs_hpa = hs_evtol;
+    hs_hpa.mode = 1; // Daedalus-class winged HPA: 60 kg athlete + 32 kg ultralight wing + 8 kg ballast/BRS = 100 kg
+    hs_hpa.airframe_apparatus_mass_kg = 32.0;
+    hs_hpa.energy_propulsion_mass_kg = 4.0;
+    hs_hpa.brs_pack_mass_kg = 4.0;
+    hs_hpa.l_over_d = 32.0;
+    hs_hpa.cruise_speed_m_s = 7.2;
+    const auto hr_hpa = lab::evaluate_human_scale_flight(hs_hpa);
+    if (!hr_hpa.valid || !hr_hpa.human_power_feasible || hr_hpa.hover_or_cruise_power_w > 380.0) {
+        std::cerr << "Phase 2 winged HPA check failed: power=" << hr_hpa.hover_or_cruise_power_w << "\n";
+        return 32;
+    }
+
+    lab::HumanScaleParams hs_bio_hover = hs_hpa;
+    hs_bio_hover.mode = 2; // Biological human flapping-hover impossibility
+    hs_bio_hover.wingspan_m = 10.0;
+    const auto hr_bio_hover = lab::evaluate_human_scale_flight(hs_bio_hover);
+    if (!hr_bio_hover.valid || hr_bio_hover.human_power_feasible || hr_bio_hover.all_modeled_gates_ok
+        || hr_bio_hover.hover_or_cruise_power_w < 3000.0) {
+        std::cerr << "Phase 2 bio-human flapping hover refusal failed: power=" << hr_bio_hover.hover_or_cruise_power_w << "\n";
+        return 33;
+    }
+
+    lab::HumanScaleParams hs_bad_brs = hs_evtol;
+    hs_bad_brs.brs_canopy_area_m2 = 24.0; // Way too small -> sink speed > 6.5 m/s
+    const auto hr_bad_brs = lab::evaluate_human_scale_flight(hs_bad_brs);
+    if (hr_bad_brs.brs_recovery_ok || hr_bad_brs.all_modeled_gates_ok) {
+        std::cerr << "Phase 2 undersized BRS gate failed to reject\n";
+        return 34;
+    }
+
+    lab::HumanScaleParams hs_bad_seat = hs_evtol;
+    hs_bad_seat.seat_stroke_m = 0.04; // Rigid seat impact exceeds 15G Eiband tolerance
+    const auto hr_bad_seat = lab::evaluate_human_scale_flight(hs_bad_seat);
+    if (hr_bad_seat.eiband_gz_ok || hr_bad_seat.all_modeled_gates_ok) {
+        std::cerr << "Phase 2 Eiband +Gz gate failed to reject\n";
+        return 35;
+    }
+
     return 0;
 }

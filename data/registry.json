@@ -27,8 +27,8 @@
     },
     {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 16407,
-      "sha256": "e88d6d3b32ea23f02110af5745d968a9430a16f8cb87791202d1f35bc538dc65",
+      "bytes_hashed": 17225,
+      "sha256": "a8ffbb5c272fc5b02b64ce819be16b48b33897a84f188cf0b2d637f60bd36b8e",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
@@ -2544,6 +2544,29 @@
         "unmeasured custom geometries without downloading & matching exact tunnel test rigs"
       ],
       "catalog_reference": "data/benchmarks/public_sources.json#/datasets/21",
+      "campaigns": [],
+      "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
+      "physical_acceptance": "UNVALIDATED",
+      "unacquired_original_sha256": null,
+      "original_hash_location": "Linked campaign pins and dated custody; null means unacquired/unidentified, not a missing hash to invent"
+    },
+    {
+      "id": "phase2_human_scale_benchmarks",
+      "title": "NASA/MIT/Knacke Published Human-Scale Aero, Eiband +Gz & BRS Parachute Equations Benchmark",
+      "kind": "published_human_scale_analytical_and_tolerance_benchmark",
+      "urls": [
+        "https://ntrs.nasa.gov/"
+      ],
+      "license": {
+        "identifier": "Published NASA/MIT/NWC engineering literature",
+        "scope": "Legacy metadata claim; inspect dataset-specific original terms before acquisition/reuse",
+        "terms_url": "https://ntrs.nasa.gov/",
+        "redistribution": "Not granted by this registry"
+      },
+      "uncertainty_and_gaps": [
+        "crewed airworthiness certification, pilot biomedical variance, or full-scale flight approval without physical qualification"
+      ],
+      "catalog_reference": "data/benchmarks/public_sources.json#/datasets/22",
       "campaigns": [],
       "policy_role": "UNASSIGNED_BEFORE_ACQUISITION_AND_PROTOCOL_REVIEW",
       "physical_acceptance": "UNVALIDATED",
@@ -8380,6 +8403,12 @@
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
+      "path": "data/benchmarks/public/phase2_human_scale_2026/human_scale_benchmarks.json",
+      "bytes_hashed": 1275,
+      "sha256": "51b899c65336d8b8f1776878a4f28c25e46e53e22b6fa2cde45217106dd225b2",
+      "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
+    },
+    {
       "path": "data/benchmarks/public/pigeonbot_ii_2024/morph_matrix_manifest.json",
       "bytes_hashed": 1091,
       "sha256": "3105b14c207c920f83a2fb81c7596b8c335e0b009cad406f8e22af795a74f4d6",
@@ -8429,8 +8458,8 @@
     },
     {
       "path": "data/benchmarks/public_sources.json",
-      "bytes_hashed": 16407,
-      "sha256": "e88d6d3b32ea23f02110af5745d968a9430a16f8cb87791202d1f35bc538dc65",
+      "bytes_hashed": 17225,
+      "sha256": "a8ffbb5c272fc5b02b64ce819be16b48b33897a84f188cf0b2d637f60bd36b8e",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

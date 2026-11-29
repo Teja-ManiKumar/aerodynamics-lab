@@ -26,3 +26,4 @@ data/benchmarks/public/tzi4_multicopter_2026/** -text
 data/benchmarks/public/openfast_naca64_poststall/** -text
 data/benchmarks/public/zenodo_naca4412_re100k/** -text
 data/benchmarks/public/zenodo_ife_64ah_thermal/** -text
+data/benchmarks/public/phase2_human_scale_2026/** -text

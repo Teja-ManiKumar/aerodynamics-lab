@@ -21,14 +21,15 @@ int main() {
         assert(std::abs(airfoil.front().x - 1.0f) < 1e-4f);
     }
 
-    // 2. Build all 14 VehicleFamily CAD scenes and verify non-empty triangles + CAD edges + realistic T/W
+    // 2. Build all 15 VehicleFamily CAD scenes and verify non-empty triangles + CAD edges + realistic T/W
     for (auto fam : {aerolab::VehicleFamily::Multirotor, aerolab::VehicleFamily::FixedWing,
                      aerolab::VehicleFamily::Helicopter, aerolab::VehicleFamily::VTOL,
                      aerolab::VehicleFamily::Seaplane, aerolab::VehicleFamily::Jet,
                      aerolab::VehicleFamily::InsectFlapper, aerolab::VehicleFamily::MorphingWing,
                      aerolab::VehicleFamily::CargoUAV, aerolab::VehicleFamily::Tailsitter,
                      aerolab::VehicleFamily::FlyingWing, aerolab::VehicleFamily::RocketSpacecraft,
-                     aerolab::VehicleFamily::Airliner, aerolab::VehicleFamily::CustomPart}) {
+                     aerolab::VehicleFamily::Airliner, aerolab::VehicleFamily::HumanScale,
+                     aerolab::VehicleFamily::CustomPart}) {
         aerolab::AircraftDesignParams p;
         p.family = fam;
         if (fam == aerolab::VehicleFamily::Helicopter) p.rotor_rpm = 1450.0f;
@@ -69,6 +70,13 @@ int main() {
             p.tip_chord_m = 0.15f; p.sweep_deg = 35.0f; p.dihedral_deg = 4.5f;
             p.wing_tc_ratio = 0.095f; p.jet_throttle_pct = 86.0f; p.altitude_asl_m = 12500.0f;
             p.airspeed_m_s = 250.8f; p.alpha_deg = 2.5f; p.screw_size_idx = 5; p.wire_awg = 10;
+        } else if (fam == aerolab::VehicleFamily::HumanScale) {
+            p.human_scale_mode = 0; p.pilot_mass_kg = 60.0f; p.frame_mass_kg = 82.0f;
+            p.battery_mass_kg = 48.0f; p.payload_mass_kg = 12.0f; p.motor_mass_kg = 1.80f;
+            p.rotor_count = 8; p.arm_length_m = 1.45f; p.prop_diameter_m = 1.05f;
+            p.rotor_rpm = 3050.0f; p.battery_cells_s = 14; p.battery_capacity_ah = 45.0f;
+            p.brs_canopy_area_m2 = 105.0f; p.brs_deploy_alt_m = 80.0f; p.seat_stroke_m = 0.28f;
+            p.airspeed_m_s = 12.0f;
         }
         const auto scene = aerolab::build_cad_scene(p);
         assert(!scene.vertices.empty());
@@ -785,6 +793,43 @@ int main() {
         assert(aerolab::export_vehicle_blueprint_svg(bench, bench_scene, cal_ev, bp_svg.string()));
         assert(std::filesystem::file_size(bp_svg) > 800);
         std::filesystem::remove(bp_svg);
+
+        // 13. Phase 2 HumanScale failure gates (BRS undersize & bio-human hover refusal) + JSON save/load roundtrip
+        aerolab::AircraftDesignParams hs_ok;
+        hs_ok.family = aerolab::VehicleFamily::HumanScale;
+        hs_ok.human_scale_mode = 0; hs_ok.pilot_mass_kg = 60.0f; hs_ok.frame_mass_kg = 82.0f;
+        hs_ok.battery_mass_kg = 48.0f; hs_ok.payload_mass_kg = 12.0f; hs_ok.motor_mass_kg = 1.80f;
+        hs_ok.rotor_count = 8; hs_ok.arm_length_m = 1.45f; hs_ok.prop_diameter_m = 1.05f;
+        hs_ok.rotor_rpm = 3050.0f; hs_ok.battery_cells_s = 14; hs_ok.battery_capacity_ah = 45.0f;
+        hs_ok.brs_canopy_area_m2 = 105.0f; hs_ok.brs_deploy_alt_m = 80.0f; hs_ok.seat_stroke_m = 0.28f;
+        hs_ok.airspeed_m_s = 12.0f;
+        aerolab::LiveEvidenceSummary hs_ok_ev;
+        const auto hs_scene = aerolab::build_cad_scene(hs_ok);
+        aerolab::evaluate_live_physics_and_curves(hs_ok, hs_scene, hs_ok_ev);
+        assert(hs_ok_ev.validation_status == "DEVELOPMENT");
+        assert(hs_ok_ev.human_n1_ok && hs_ok_ev.human_brs_ok && hs_ok_ev.human_eiband_ok);
+        assert(hs_ok_ev.human_n1_tw >= 1.08 && hs_ok_ev.human_brs_sink_m_s <= 6.5 && hs_ok_ev.human_seat_gz <= 15.0);
+
+        aerolab::AircraftDesignParams hs_bad_brs = hs_ok;
+        hs_bad_brs.brs_canopy_area_m2 = 22.0f;
+        aerolab::LiveEvidenceSummary hs_bad_brs_ev;
+        aerolab::evaluate_live_physics_and_curves(hs_bad_brs, hs_scene, hs_bad_brs_ev);
+        assert(hs_bad_brs_ev.validation_status == "FAIL" && !hs_bad_brs_ev.human_brs_ok);
+
+        aerolab::AircraftDesignParams hs_bio = hs_ok;
+        hs_bio.human_scale_mode = 2; // Biological human flapping-hover refusal
+        aerolab::LiveEvidenceSummary hs_bio_ev;
+        const auto hs_bio_scene = aerolab::build_cad_scene(hs_bio);
+        aerolab::evaluate_live_physics_and_curves(hs_bio, hs_bio_scene, hs_bio_ev);
+        assert(hs_bio_ev.validation_status == "FAIL");
+
+        const std::string hs_saved = ipc.build_project_payload_json(hs_ok);
+        aerolab::AircraftDesignParams hs_loaded;
+        assert(aerolab::WorkerIPC::load_project_payload_json(hs_saved, hs_loaded));
+        assert(hs_loaded.family == aerolab::VehicleFamily::HumanScale);
+        assert(std::abs(hs_loaded.pilot_mass_kg - 60.0f) < 1e-4f);
+        assert(std::abs(hs_loaded.brs_canopy_area_m2 - 105.0f) < 1e-4f);
+        assert(std::abs(hs_loaded.seat_stroke_m - 0.28f) < 1e-4f);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";
