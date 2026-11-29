@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "benchmark_id": "phase2_human_scale_2026",
+  "policy_role": "DEVELOPMENT",
+  "physical_acceptance_granted": false,
+  "crewed_flight_authorized": false,
+  "references": [
+    {
+      "id": "mit_daedalus_nasa_tm86809_hpa",
+      "citation": "MIT Daedalus / Langford et al. (1989) & Wilkie (1960) Human-Powered Flight Limit",
+      "pilot_mass_kg": 68.5,
+      "empty_apparatus_mass_kg": 31.2,
+      "total_mass_kg": 99.7,
+      "wingspan_m": 34.0,
+      "l_over_d_cruise": 35.0,
+      "cruise_speed_m_s": 6.7,
+      "human_sustainable_power_w": 260.0,
+      "unassisted_flapping_hover_possible": false
+    },
+    {
+      "id": "nasa_sp3006_eiband_crashworthiness",
+      "citation": "Eiband (1959) NASA Memo 5-19-59E & FAA FAR 23.562 Occupant +Gz Seat-Stroke Envelope",
+      "max_occupant_gz_tolerable": 15.0,
+      "min_harness_rating_kn": 12.0,
+      "typical_seat_stroke_m": 0.28,
+      "typical_stroke_efficiency": 0.72
+    },
+    {
+      "id": "knacke_brs_parachute_recovery",
+      "citation": "T.W. Knacke, Parachute Recovery Systems Design Manual (NWC TP 6575 / Para Publishing)",
+      "nominal_cd": 0.82,
+      "opening_shock_factor_cx": 1.40,
+      "max_survivable_sink_m_s": 6.5,
+      "min_safe_deploy_altitude_m": 45.0
+    }
+  ]
+}

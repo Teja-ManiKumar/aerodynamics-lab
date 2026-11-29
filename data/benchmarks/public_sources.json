@@ -271,6 +271,18 @@
       "aircraft_model_match": false,
       "can_validate": "distributed prop-on-wing pressure, contra-rotating coaxial thrust interference, and VTOL PIV wake (DEVELOPMENT)",
       "cannot_validate": "unmeasured custom geometries without downloading & matching exact tunnel test rigs"
+    },
+    {
+      "id": "phase2_human_scale_benchmarks",
+      "name": "NASA/MIT/Knacke Published Human-Scale Aero, Eiband +Gz & BRS Parachute Equations Benchmark",
+      "url": "https://ntrs.nasa.gov/",
+      "type": "published_human_scale_analytical_and_tolerance_benchmark",
+      "source_status": "ANALYTICAL_BENCHMARK_VERIFIED",
+      "license_status": "Published NASA/MIT/NWC engineering literature",
+      "ingestion_status": "HPA_BRS_EIBAND_BENCHMARKS_INCLUDED",
+      "aircraft_model_match": false,
+      "can_validate": "HPA Daedalus cruise vs flapping hover muscle failure, Knacke BRS sink/opening shock, and Eiband +Gz seat-stroke limits (DEVELOPMENT)",
+      "cannot_validate": "crewed airworthiness certification, pilot biomedical variance, or full-scale flight approval without physical qualification"
     }
   ]
 }

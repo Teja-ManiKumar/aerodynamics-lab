@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0",
+  "phase": 2,
+  "policy_role": "DEVELOPMENT",
+  "physical_acceptance_granted": false,
+  "software_approval_authorizes_human_flight": false,
+  "required_external_reviews": [
+    "Aerospace structural & crashworthiness engineering review",
+    "Human-factors / cockpit / recovery / flight-control redundancy review",
+    "Qualified independent flight test readiness board (uncrewed full-scale before crewed)"
+  ],
+  "protocols": [
+    {
+      "id": "p2_human_scale_evtol_redundancy_and_brs",
+      "protocol_id": "p2_human_scale_evtol_redundancy_and_brs",
+      "title": "Human-Scale Powered eVTOL N-1 Rotor-Out, Triplex FCC, BRS Sink & Eiband +Gz Protocol",
+      "acceptance_tolerances": {
+        "n_minus_1_hover_tw_min": 1.08,
+        "max_brs_sink_speed_m_s": 6.5,
+        "max_occupant_gz": 15.0,
+        "joint_uncertainty_min_pct": 8.0
+      },
+      "sources": [
+        {
+          "id": "phase2_human_scale_benchmarks",
+          "path": "data/benchmarks/public/phase2_human_scale_2026/human_scale_benchmarks.json"
+        },
+        {
+          "id": "zenodo_ife_64ah_thermal",
+          "path": "data/benchmarks/public/zenodo_ife_64ah_thermal/rates.csv"
+        }
+      ]
+    },
+    {
+      "id": "p2_human_powered_wing_vs_bio_hover",
+      "protocol_id": "p2_human_powered_wing_vs_bio_hover",
+      "title": "MIT Daedalus / NASA TM-86809 Winged HPA Feasibility vs Unassisted Bio-Human Hover Refusal",
+      "acceptance_tolerances": {
+        "human_muscle_continuous_limit_w": 380.0,
+        "daedalus_cruise_power_rel_err_max": 0.25,
+        "require_pilot_plus_apparatus_mass_separation": true
+      },
+      "sources": [
+        {
+          "id": "phase2_human_scale_benchmarks",
+          "path": "data/benchmarks/public/phase2_human_scale_2026/human_scale_benchmarks.json"
+        },
+        {
+          "id": "openfast_naca64_poststall",
+          "path": "data/benchmarks/public/openfast_naca64_poststall/NACA64_A17.dat"
+        }
+      ]
+    }
+  ]
+}

@@ -26,6 +26,7 @@ enum class VehicleFamily {
     FlyingWing = 12,
     RocketSpacecraft = 13,
     Airliner = 14,
+    HumanScale = 15,
 };
 
 enum class ViewportLayout {
@@ -279,6 +280,13 @@ struct AircraftDesignParams {
     bool jet_ramjet = false;
     bool rocket_saturn_v_preset = false;
 
+    // Phase 2: Human-Scale & Crewed Systems (Pilot mass explicitly distinct from apparatus AUW)
+    int human_scale_mode = 0; // 0=eVTOL Redundant, 1=Daedalus HPA, 2=Bio-Human Hover Study
+    float pilot_mass_kg = 60.0f;
+    float brs_canopy_area_m2 = 105.0f;
+    float brs_deploy_alt_m = 80.0f;
+    float seat_stroke_m = 0.28f;
+
     // Tiny Insect-Sized Flapping & Morphing MAV (Uncrewed)
     float flap_freq_hz = 40.0f;
     float stroke_amp_deg = 78.0f;
@@ -484,6 +492,12 @@ struct LiveEvidenceSummary {
     double sens_mass_pct = 3.0;
     double sens_wind_pct = 1.8;
     bool bench_calibrated = false;
+    double human_n1_tw = 0.0;
+    double human_brs_sink_m_s = 0.0;
+    double human_seat_gz = 0.0;
+    bool human_brs_ok = true;
+    bool human_eiband_ok = true;
+    bool human_n1_ok = true;
     double benchmark_match_pct = 94.2; // < 0 means N/A (custom unmeasured geometry)
     std::string benchmark_source_tag = "Pinned UIUC + SIT + QDrone Ref (DEVELOPMENT)";
     std::string validation_status = "DEVELOPMENT"; // DEVELOPMENT | PHYSICAL_PENDING | UNVALIDATED_CUSTOM | FAIL

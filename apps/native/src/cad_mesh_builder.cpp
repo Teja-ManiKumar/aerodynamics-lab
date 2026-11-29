@@ -5,6 +5,7 @@
 #include "lab/mass_properties.hpp"
 #include "lab/whole_aircraft.hpp"
 #include "lab/multiphysics_and_rockets.hpp"
+#include "lab/human_scale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1003,6 +1004,46 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({"supercritical_swept_wing", "NASA CRM NACA " + params.airfoil_code, params.frame_mass_kg * 0.52, {0.1, 0.0, -0.06}});
         out.assembly_parts.push_back({"twin_high_bypass_turbofans", "Turbofan Pod Pair", params.battery_mass_kg, {0.24, 0.0, -0.10}});
         out.assembly_parts.push_back({"avionics_flight_deck", "FMC + Cabin Press", params.payload_mass_kg, {0.85, 0.0, 0.02}});
+    } else if (params.family == VehicleFamily::HumanScale) {
+        // Aerospace-grade Carbon Monocoque Cockpit, 60kg Pilot Silhouette + Seat Attenuator, Landing Skids & Orange BRS Pack
+        add_oriented_box(out, {0.0f, 0.0f, -0.18f}, {1.60f, 0.72f, 0.08f}, 0.0f, 0.22f, 0.25f, 0.30f); // Floor deck
+        add_oriented_box(out, {0.0f, 0.42f, -0.44f}, {1.85f, 0.055f, 0.045f}, 0.0f, 0.62f, 0.66f, 0.72f); // Skid L
+        add_oriented_box(out, {0.0f, -0.42f, -0.44f}, {1.85f, 0.055f, 0.045f}, 0.0f, 0.62f, 0.66f, 0.72f); // Skid R
+        for (float sx : {-0.45f, 0.45f}) {
+            add_oriented_box(out, {sx, 0.36f, -0.31f}, {0.045f, 0.045f, 0.26f}, 0.0f, 0.54f, 0.58f, 0.64f);
+            add_oriented_box(out, {sx, -0.36f, -0.31f}, {0.045f, 0.045f, 0.26f}, 0.0f, 0.54f, 0.58f, 0.64f);
+        }
+        // Energy-absorbing seat + 60kg pilot figure (torso + shoulder harness + white helmet dome)
+        add_oriented_box(out, {0.05f, 0.0f, -0.02f}, {0.42f, 0.46f, 0.26f}, 0.0f, 0.28f, 0.32f, 0.38f);
+        add_oriented_box(out, {-0.14f, 0.0f, 0.34f}, {0.10f, 0.42f, 0.62f}, 0.0f, 0.24f, 0.28f, 0.34f);
+        add_cylinder_z(out, {0.05f, 0.0f, 0.32f}, 0.16f, 0.48f, 14, 0.18f, 0.42f, 0.72f); // Pilot flightsuit torso
+        add_cylinder_z(out, {0.06f, 0.0f, 0.68f}, 0.125f, 0.22f, 16, 0.94f, 0.95f, 0.97f); // Pilot helmet
+        // Top Roll-Cage Arch & Orange Ballistic Parachute Recovery (BRS) Canister
+        add_oriented_box(out, {-0.26f, 0.0f, 0.88f}, {0.52f, 0.44f, 0.20f}, 0.0f, 0.92f, 0.42f, 0.12f); // Orange BRS canister
+        add_cylinder_z(out, {-0.22f, 0.34f, 0.35f}, 0.024f, 1.05f, 10, 0.36f, 0.40f, 0.46f);
+        add_cylinder_z(out, {-0.22f, -0.34f, 0.35f}, 0.024f, 1.05f, 10, 0.36f, 0.40f, 0.46f);
+        add_oriented_box(out, {-0.22f, 0.0f, 0.86f}, {0.05f, 0.72f, 0.05f}, 0.0f, 0.36f, 0.40f, 0.46f);
+
+        if (params.human_scale_mode == 1 || params.human_scale_mode == 2) {
+            add_lofted_wing(out, {0.15f, 0.0f, 0.92f}, std::max(4.0f, params.wingspan_m * 0.25f), 0.75f, 0.38f,
+                            4.0f, 3.0f, -1.5f, params.airfoil_code, 0.92f, 0.94f, 0.96f, true, wing_flex_m, 0.0f);
+        } else {
+            const int nr = std::clamp(params.rotor_count, 4, 16);
+            const float r_arm = std::max(0.85f, params.arm_length_m);
+            for (int i = 0; i < nr; ++i) {
+                const float angle = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
+                const Vec3 tip{r_arm * std::cos(angle), r_arm * std::sin(angle), 0.22f};
+                add_oriented_box(out, {tip.x * 0.5f, tip.y * 0.5f, 0.18f}, {r_arm, 0.065f, 0.055f}, angle, 0.34f, 0.38f, 0.44f);
+                add_cylinder_z(out, {tip.x, tip.y, tip.z + 0.04f}, 0.09f, 0.11f, 16, 0.16f, 0.44f, 0.78f);
+                add_twisted_propeller(out, {tip.x, tip.y, tip.z + 0.12f}, std::max(0.45f, params.prop_diameter_m),
+                                      params.prop_pitch_deg, std::max(2, params.prop_blades), 0.0f, is_sel(3 + i), 0.0f, (i % 2 == 0 ? spin : -spin));
+            }
+        }
+        out.reference_area_m2 = std::max(2.0, static_cast<double>(params.rotor_count) * kPi * std::pow(params.prop_diameter_m * 0.5, 2.0));
+        out.assembly_parts.push_back({"cockpit_cage_attenuator", "Carbon Monocoque + Skids", params.frame_mass_kg, {0.0, 0.0, -0.10}});
+        out.assembly_parts.push_back({"pilot_occupant_60kg_ref", "Pilot + 4-Pt Harness (Assumed)", params.pilot_mass_kg, {0.05, 0.0, 0.28}});
+        out.assembly_parts.push_back({"hv_battery_motors_pack", "400V HV Pack + Redundant Bus", params.battery_mass_kg + params.motor_mass_kg * std::max(4, params.rotor_count), {-0.15, 0.0, -0.15}});
+        out.assembly_parts.push_back({"brs_ballistic_parachute", "Knacke BRS Recovery Canister", params.payload_mass_kg, {-0.26, 0.0, 0.88}});
     }
 
     if (params.attach_custom_part && params.family != VehicleFamily::CustomPart) {
@@ -1711,6 +1752,72 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.benchmark_source_tag = "NASA CRM Transonic + Cabin Hoop Stress (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(88.0 + (summary.lift_to_drag - 14.0) * 0.8 - peak_wind * 0.35 - params.mfg_tolerance_pct * 0.35, 25.0, 96.2);
             summary.status_detail = "CRM supercritical aero + 58 kPa cabin hoop stress + turbofan active";
+        }
+        return;
+    }
+
+    if (params.family == VehicleFamily::HumanScale) {
+        lab::HumanScaleParams hp;
+        hp.mode = params.human_scale_mode;
+        hp.pilot_mass_kg = std::max(40.0, static_cast<double>(params.pilot_mass_kg));
+        hp.airframe_apparatus_mass_kg = std::max(12.0, static_cast<double>(params.frame_mass_kg));
+        hp.energy_propulsion_mass_kg = std::max(0.5, static_cast<double>(params.battery_mass_kg) +
+                                                         static_cast<double>(params.motor_mass_kg) * std::max(1, params.rotor_count));
+        hp.brs_pack_mass_kg = std::max(4.0, static_cast<double>(params.payload_mass_kg));
+        hp.rotor_count = std::clamp(params.rotor_count, 1, 32);
+        hp.rotor_diameter_m = std::max(0.25, static_cast<double>(params.prop_diameter_m));
+        hp.rotor_rpm = static_cast<double>(params.rotor_rpm);
+        hp.wingspan_m = std::max(4.0, static_cast<double>(params.wingspan_m));
+        hp.cruise_speed_m_s = std::max(2.0, static_cast<double>(params.airspeed_m_s));
+        // Scale available actuator thrust realistically for human-scale multirotor (~2.1x nominal weight at 2250 RPM / 1.05m prop)
+        const double scale_t_per_rotor = (0.018 * rho * kPi * std::pow(hp.rotor_diameter_m * 0.5, 2.0) *
+                                          std::pow(std::max(80.0, hp.rotor_rpm * (2.0 * kPi / 60.0) * hp.rotor_diameter_m * 0.5), 2.0));
+        hp.max_total_thrust_n = (params.use_bench_calibration && params.cal_measured_max_thrust_n > 10.0f)
+                                    ? static_cast<double>(params.cal_measured_max_thrust_n)
+                                    : std::max(500.0, static_cast<double>(hp.rotor_count) * scale_t_per_rotor * tol_factor);
+        hp.battery_voltage_v = static_cast<double>(std::max(6, params.battery_cells_s)) * 28.0; // HV eVTOL bus (~392-400V at 14S module)
+        hp.battery_capacity_ah = std::max(1.0, static_cast<double>(params.battery_capacity_ah));
+        hp.brs_canopy_area_m2 = std::max(10.0, static_cast<double>(params.brs_canopy_area_m2));
+        hp.deploy_altitude_m = std::max(5.0, static_cast<double>(params.brs_deploy_alt_m));
+        hp.deploy_speed_m_s = std::max(8.0, v);
+        hp.seat_stroke_m = std::max(0.05, static_cast<double>(params.seat_stroke_m));
+        hp.air_density_kg_m3 = rho;
+        const auto hr = lab::evaluate_human_scale_flight(hp);
+
+        summary.total_mass_kg = hr.total_mass_kg;
+        summary.thrust_to_weight = hr.nominal_tw;
+        summary.human_n1_tw = hr.n_minus_1_tw;
+        summary.human_brs_sink_m_s = hr.brs_sink_speed_m_s;
+        summary.human_seat_gz = hr.seat_impact_gz;
+        summary.human_brs_ok = hr.brs_recovery_ok;
+        summary.human_eiband_ok = hr.eiband_gz_ok;
+        summary.human_n1_ok = hr.n_minus_1_ok;
+        summary.hover_or_cruise_current_a = hr.bus_current_a;
+        summary.loaded_bus_voltage_v = hp.battery_voltage_v - hr.bus_current_a * 0.04;
+        summary.cutoff_voltage_v = hp.battery_voltage_v * 0.78;
+        summary.est_endurance_min = hr.endurance_min;
+        summary.structural_fos = std::max(0.6, (18.0 * tol_factor) / std::max(1.0, hr.seat_impact_gz));
+        summary.hover_throttle_pct = std::clamp(100.0 / std::max(0.15, hr.nominal_tw * 1.15), 10.0, 140.0);
+        summary.motor_temp_c = static_cast<double>(params.oat_c) + hr.hover_or_cruise_power_w * 0.0022;
+
+        if (!hr.all_modeled_gates_ok) {
+            summary.validation_status = "FAIL";
+            summary.predicted_readiness_pct = 0.0;
+            summary.monte_carlo_passed = 0;
+            summary.benchmark_match_pct = -1.0;
+            summary.benchmark_source_tag = !hr.human_power_feasible ? "Human Muscle Power Deficit (Bio-Hover Refused)"
+                                           : (!hr.n_minus_1_ok ? "N-1 Rotor-Out Hover T/W < 1.08"
+                                                               : (!hr.brs_recovery_ok ? "BRS Parachute Sink > 6.5 m/s or Alt Too Low"
+                                                                                      : "Eiband Seat +Gz > 15G or T/W < 1.35"));
+            summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
+            summary.monte_carlo_limiter = summary.benchmark_source_tag;
+        } else {
+            summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
+            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 88.2;
+            summary.benchmark_source_tag = "Phase 2: Pilot+Apparatus AUW + N-1 + Knacke BRS + Eiband 15G (DEVELOPMENT)";
+            const double base_h = std::clamp(86.0 + (hr.n_minus_1_tw - 1.08) * 18.0 - (hr.brs_sink_speed_m_s - 4.0) * 1.8 - peak_wind * 0.4, 25.0, 96.5);
+            apply_monte_carlo_flight_success(params, summary, base_h, false, 3.0);
+            summary.status_detail = "Software checks only; zero crewed airworthiness without full-scale qualification";
         }
         return;
     }

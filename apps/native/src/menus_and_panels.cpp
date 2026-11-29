@@ -481,6 +481,8 @@ void AppWorkbench::draw_quick_toolstrip() {
     ImGui::SameLine();
     if (ImGui::Button("Airliner")) switch_family(VehicleFamily::Airliner);
     ImGui::SameLine();
+    if (ImGui::Button("Human Scale")) switch_family(VehicleFamily::HumanScale);
+    ImGui::SameLine();
     if (ImGui::Button("Part Designer")) switch_family(VehicleFamily::CustomPart);
 
     // Row 2: CAD Assembly, Motion, Multiphysics & Solver Tools
@@ -750,6 +752,16 @@ void AppWorkbench::draw_right_inspector() {
             changed |= ImGui::SliderFloat("Main Rotor Dia (m)", &params.main_rotor_diameter_m, 0.18f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
             changed |= ImGui::SliderFloat("Tail Boom (m)", &params.tail_boom_length_m, 0.12f, 12.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
             changed |= ImGui::SliderInt("Main Blades", &params.prop_blades, 2, 6);
+        } else if (params.family == VehicleFamily::HumanScale) {
+            const char *hs_modes[] = {"Human-Scale eVTOL (N-1 + BRS)", "Daedalus HPA (Winged Cruise)", "Bio-Human Flapping (Hover Refusal)"};
+            changed |= ImGui::Combo("Phase 2 Study Mode", &params.human_scale_mode, hs_modes, 3);
+            changed |= ImGui::SliderFloat("Pilot Assumed (kg)", &params.pilot_mass_kg, 40.0f, 135.0f, "%.1f");
+            changed |= ImGui::SliderInt("Redundant Rotors", &params.rotor_count, 4, 32);
+            changed |= ImGui::SliderFloat("Arm Radius (m)", &params.arm_length_m, 0.85f, 4.50f, "%.2f");
+            changed |= ImGui::SliderFloat("Rotor Dia (m)", &params.prop_diameter_m, 0.45f, 3.00f, "%.2f");
+            changed |= ImGui::SliderFloat("BRS Canopy (m2)", &params.brs_canopy_area_m2, 20.0f, 250.0f, "%.1f");
+            changed |= ImGui::SliderFloat("BRS Deploy Alt (m)", &params.brs_deploy_alt_m, 15.0f, 250.0f, "%.0f");
+            changed |= ImGui::SliderFloat("Seat Crush Stroke (m)", &params.seat_stroke_m, 0.05f, 0.55f, "%.2f");
         }
 
         if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
@@ -862,6 +874,12 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::Text("M: %.2f | MDD: %.2f | eta_r: %.3f | T_aw: %.0fC", evidence.mach, evidence.m_dd, evidence.inlet_recovery_eta, evidence.skin_temp_c);
         } else if (params.family == VehicleFamily::Airliner) {
             ImGui::Text("M: %.2f | Cabin dP: %.1fkPa | Hoop FoS: %.2fx", evidence.mach, evidence.cabin_delta_p_kpa, evidence.hoop_fos);
+        } else if (params.family == VehicleFamily::HumanScale) {
+            ImGui::Text("N-1 T/W: %.2fx (%s) | BRS Sink: %.2f m/s (%s)", evidence.human_n1_tw,
+                        evidence.human_n1_ok ? "OK" : "FAIL", evidence.human_brs_sink_m_s,
+                        evidence.human_brs_ok ? "OK" : "FAIL");
+            ImGui::Text("Eiband Seat Impact: %.1f G (%s) | No Crewed Auth", evidence.human_seat_gz,
+                        evidence.human_eiband_ok ? "<=15G OK" : "FAIL");
         } else if (params.family == VehicleFamily::CargoUAV) {
             ImGui::Text("Trail: %.1f deg | Pendulum: %.2f Hz | Clr: %.0fmm", evidence.trail_angle_deg, evidence.pendulum_hz, evidence.min_tip_clearance_m * 1000.0);
         } else if (params.family == VehicleFamily::Tailsitter) {

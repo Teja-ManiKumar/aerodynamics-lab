@@ -134,6 +134,7 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     else if (params.family == VehicleFamily::FlyingWing) fam = "flying_wing";
     else if (params.family == VehicleFamily::RocketSpacecraft) fam = "rocket_spacecraft";
     else if (params.family == VehicleFamily::Airliner) fam = "airliner";
+    else if (params.family == VehicleFamily::HumanScale) fam = "human_scale";
     else if (params.family == VehicleFamily::CustomPart) fam = "custom_part";
 
     const char *kind = "rounded_plate";
@@ -211,6 +212,11 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"cal_measured_max_thrust_n\": " << params.cal_measured_max_thrust_n << ",\n"
         << "  \"cal_measured_r0_ohm\": " << params.cal_measured_r0_ohm << ",\n"
         << "  \"cal_measured_hover_a\": " << params.cal_measured_hover_a << ",\n"
+        << "  \"human_scale_mode\": " << params.human_scale_mode << ",\n"
+        << "  \"pilot_mass_kg\": " << params.pilot_mass_kg << ",\n"
+        << "  \"brs_canopy_area_m2\": " << params.brs_canopy_area_m2 << ",\n"
+        << "  \"brs_deploy_alt_m\": " << params.brs_deploy_alt_m << ",\n"
+        << "  \"seat_stroke_m\": " << params.seat_stroke_m << ",\n"
         << "  \"rocket_stage1_prop_kg\": " << params.rocket_stage1_prop_kg << ",\n"
         << "  \"rocket_stage2_prop_kg\": " << params.rocket_stage2_prop_kg << ",\n"
         << "  \"rocket_isp1_s\": " << params.rocket_isp1_s << ",\n"
@@ -373,6 +379,7 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     else if (fam == "flying_wing") params.family = VehicleFamily::FlyingWing;
     else if (fam == "rocket_spacecraft") params.family = VehicleFamily::RocketSpacecraft;
     else if (fam == "airliner") params.family = VehicleFamily::Airliner;
+    else if (fam == "human_scale") params.family = VehicleFamily::HumanScale;
     else if (fam == "custom_part") params.family = VehicleFamily::CustomPart;
 
     if (const auto n = find_val("name"); !n.empty()) params.project_name = n;
@@ -428,6 +435,11 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     read_f("cal_measured_max_thrust_n", params.cal_measured_max_thrust_n);
     read_f("cal_measured_r0_ohm", params.cal_measured_r0_ohm);
     read_f("cal_measured_hover_a", params.cal_measured_hover_a);
+    read_i("human_scale_mode", params.human_scale_mode);
+    read_f("pilot_mass_kg", params.pilot_mass_kg);
+    read_f("brs_canopy_area_m2", params.brs_canopy_area_m2);
+    read_f("brs_deploy_alt_m", params.brs_deploy_alt_m);
+    read_f("seat_stroke_m", params.seat_stroke_m);
     read_i("screw_size_idx", params.screw_size_idx);
     if (const auto ts = find_val("titanium_screws"); !ts.empty()) params.titanium_screws = (ts == "true");
     read_i("wire_awg", params.wire_awg);
