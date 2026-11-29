@@ -72,6 +72,14 @@ def test_comprehensive_engineering_all_solvers_and_gates(tmp_path: Path) -> None
     full = evaluate_all_comprehensive_engineering()
     assert full["orbital"]["hohmann_total_dv_m_s"] > 3500.0
     assert full["propulsion_cycles"]["surge_safe"] is True
+    assert full["alt_propulsion"]["ehd_ion"]["breakdown_safe"] is True
+    assert full["alt_propulsion"]["ehd_ion"]["acoustic_delta_dba"] < -20.0
+    assert full["alt_propulsion"]["cyclorotor"]["thrust_n"] > 5.0
+    assert full["alt_propulsion"]["toroidal"]["toroidal_ki_factor"] < 1.0
+
+    from physics.systems.comprehensive_engineering import evaluate_alternative_propulsion
+    spark = evaluate_alternative_propulsion(mode="ehd_ion", ehd_voltage_kv=80.0, ehd_gap_mm=10.0)
+    assert spark["breakdown_safe"] is False and spark["thrust_n"] == 0.0
 
 
 def test_cli_full_engineering_eval_and_export_gcode(tmp_path: Path) -> None:

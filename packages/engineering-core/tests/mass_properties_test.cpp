@@ -414,5 +414,20 @@ int main() {
         return 45;
     }
 
+    // Alternative Propulsion: Ion (EHD) + Sparkover Refusal, Cyclorotor Drum, Toroidal Tip-Loop Propellers
+    lab::AltPropulsionParams ap_ion; ap_ion.mode = 1; ap_ion.ehd_voltage_kv = 32.0; ap_ion.ehd_gap_mm = 25.0;
+    const auto r_ion = lab::evaluate_alternative_propulsion(ap_ion);
+    lab::AltPropulsionParams ap_spark = ap_ion; ap_spark.ehd_voltage_kv = 80.0; ap_spark.ehd_gap_mm = 10.0; // 8 kV/mm > 2.2 breakdown!
+    const auto r_spark = lab::evaluate_alternative_propulsion(ap_spark);
+    lab::AltPropulsionParams ap_cyc; ap_cyc.mode = 2; ap_cyc.cyclorotor_rpm = 1800.0;
+    const auto r_cyc = lab::evaluate_alternative_propulsion(ap_cyc);
+    lab::AltPropulsionParams ap_tor; ap_tor.mode = 0; ap_tor.toroidal_prop = true;
+    const auto r_tor = lab::evaluate_alternative_propulsion(ap_tor);
+    if (!r_ion.valid || !r_ion.breakdown_safe || r_ion.thrust_n <= 0.5 || r_spark.breakdown_safe || r_spark.thrust_n > 0.0 ||
+        !r_cyc.valid || r_cyc.thrust_n <= 5.0 || !r_tor.valid || r_tor.acoustic_delta_dba >= 0.0 || r_tor.toroidal_ki_factor >= 1.0) {
+        std::cerr << "Alternative propulsion (Ion/Cyclorotor/Toroidal) check failed\n";
+        return 46;
+    }
+
     return 0;
 }

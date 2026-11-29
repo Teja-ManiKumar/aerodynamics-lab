@@ -135,6 +135,21 @@ void draw_engineering_suites_window(
                         evidence.ext_cycles.surge_safe ? "SAFE" : "SURGE",
                         evidence.ext_cycles.scramjet_isp_s,
                         evidence.ext_cycles.pde_humphrey_eta * 100.0);
+            ImGui::Separator();
+            const char *alt_modes[] = {"Standard / Toroidal Prop", "Ion Wind (EHD) Thruster", "Cyclorotor Drum"};
+            changed |= ImGui::Combo("Alternative Propulsion", &params.alt_prop_mode, alt_modes, 3);
+            if (params.alt_prop_mode == 0) {
+                changed |= ImGui::Checkbox("Toroidal Tip-Loop Blade (Neuronautics)", &params.toroidal_prop_enabled);
+            } else if (params.alt_prop_mode == 1) {
+                changed |= ImGui::SliderFloat("EHD Voltage (kV)", &params.ehd_voltage_kv, 10.0f, 80.0f, "%.1f");
+                changed |= ImGui::SliderFloat("EHD Gap (mm)", &params.ehd_gap_mm, 8.0f, 60.0f, "%.1f");
+            } else {
+                changed |= ImGui::SliderFloat("Cyclorotor RPM", &params.cyclorotor_rpm, 400.0f, 3600.0f, "%.0f");
+            }
+            const auto &ap = evidence.ext_alt_prop;
+            ImGui::Text("Alt Prop: Thrust=%.2f N | Power=%.0f W | dSPL=%.1f dBA | Hover=%s",
+                        ap.thrust_n, ap.power_w, ap.acoustic_delta_dba,
+                        ap.hover_feasible ? (ap.breakdown_safe ? "FEASIBLE" : "SPARKOVER") : "LOW T/W");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Subsystems, Stealth & EMC")) {

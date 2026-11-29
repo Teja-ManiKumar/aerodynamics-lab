@@ -218,6 +218,68 @@ def generate_cnc_gcode(
     }
 
 
+def evaluate_alternative_propulsion(
+    *,
+    mode: str = "toroidal",
+    rotor_count: int = 4,
+    prop_diameter_m: float = 0.35,
+    emitter_area_m2: float = 0.85,
+    ehd_voltage_kv: float = 32.0,
+    ehd_gap_mm: float = 25.0,
+    cyclorotor_radius_m: float = 0.14,
+    cyclorotor_span_m: float = 0.32,
+    cyclorotor_rpm: float = 1650.0,
+    pitch_amp_deg: float = 24.0,
+    vehicle_mass_kg: float = 2.2,
+) -> dict[str, Any]:
+    """Evaluate EHD Ion Wind, Cyclorotor Pitching Drum, or Toroidal Tip-Loop Propellers."""
+    w_n = vehicle_mass_kg * GRAVITY
+    if mode == "ehd_ion":
+        field_kv_mm = ehd_voltage_kv / max(1.0, ehd_gap_mm)
+        safe = field_kv_mm < 2.2
+        f_per_w = 0.42 * (ehd_gap_mm * 0.001) / (2.0e-4 * ehd_voltage_kv * 1000.0)
+        thrust = min(16.0, 4.5 * (field_kv_mm ** 2)) * emitter_area_m2 if safe else 0.0
+        pwr = thrust / max(1e-4, f_per_w)
+        return {
+            "mode": mode,
+            "ehd_field_kv_mm": round(field_kv_mm, 3),
+            "breakdown_safe": safe,
+            "thrust_n": round(thrust, 3),
+            "power_w": round(pwr, 1),
+            "acoustic_delta_dba": -28.0,
+            "hover_feasible": bool(safe and thrust >= w_n),
+        }
+    if mode == "cyclorotor":
+        omega = max(20.0, cyclorotor_rpm * (2.0 * math.pi / 60.0))
+        u_tip = omega * cyclorotor_radius_m
+        swept = rotor_count * (2.0 * cyclorotor_radius_m) * cyclorotor_span_m
+        cl_cyc = 1.65 * math.sin(math.radians(max(5.0, min(38.0, pitch_amp_deg))))
+        thrust = 0.5 * 1.225 * u_tip * u_tip * swept * cl_cyc
+        pwr = thrust * math.sqrt(thrust / (2.0 * 1.225 * max(0.02, swept))) / 0.68
+        return {
+            "mode": mode,
+            "thrust_n": round(thrust, 2),
+            "power_w": round(pwr, 1),
+            "vector_angle_deg": 360.0,
+            "acoustic_delta_dba": -2.0,
+            "hover_feasible": bool(thrust >= w_n * 1.15),
+        }
+    # Toroidal vs Conventional
+    disk = max(0.01, rotor_count * math.pi * (prop_diameter_m * 0.5) ** 2)
+    is_tor = mode == "toroidal"
+    thrust = w_n * 2.05
+    pwr = (thrust * math.sqrt(thrust / (2.0 * 1.225 * disk))) / (0.72 if is_tor else 0.74)
+    return {
+        "mode": mode,
+        "toroidal_ki_factor": 0.86 if is_tor else 1.0,
+        "toroidal_cd0_factor": 1.22 if is_tor else 1.0,
+        "acoustic_delta_dba": -4.5 if is_tor else 0.0,
+        "thrust_n": round(thrust, 2),
+        "power_w": round(pwr, 1),
+        "hover_feasible": True,
+    }
+
+
 def evaluate_all_comprehensive_engineering() -> dict[str, Any]:
     """Run all extended discipline solvers for end-to-end verification and JSON reporting."""
     return {
@@ -228,6 +290,11 @@ def evaluate_all_comprehensive_engineering() -> dict[str, Any]:
         "area_rule": whitcomb_area_rule_analysis(cross_section_areas_m2=[0.0, 0.08, 0.14, 0.16, 0.14, 0.08, 0.0]),
         "rans_2d": solve_compressible_rans_2d(),
         "propulsion_cycles": evaluate_advanced_propulsion_cycles(),
+        "alt_propulsion": {
+            "ehd_ion": evaluate_alternative_propulsion(mode="ehd_ion"),
+            "cyclorotor": evaluate_alternative_propulsion(mode="cyclorotor"),
+            "toroidal": evaluate_alternative_propulsion(mode="toroidal"),
+        },
         "flutter": solve_pk_flutter_2dof(),
         "fracture": integrate_paris_crack_growth(),
         "shear_and_cure": evaluate_thin_walled_shear_and_cure(),

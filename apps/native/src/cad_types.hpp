@@ -276,6 +276,13 @@ struct AircraftDesignParams {
     int redundant_fcc_channels = 3;
     float initial_crack_mm = 1.2f;
 
+    // Alternative Propulsion (Blackbird Speed / Neuronautics Toroidal / Ion EHD / Cyclorotor)
+    int alt_prop_mode = 0; // 0=Conventional/Toroidal Prop, 1=Ion (EHD) Thruster, 2=Cyclorotor Drum
+    bool toroidal_prop_enabled = false;
+    float ehd_voltage_kv = 32.0f;
+    float ehd_gap_mm = 25.0f;
+    float cyclorotor_rpm = 1650.0f;
+
     // Bench-Calibrated Measured Hardware Overrides (mass scale, thrust stand, R0 IR meter)
     bool use_bench_calibration = false;
     float cal_measured_mass_kg = 0.0f;
@@ -548,6 +555,7 @@ struct LiveEvidenceSummary {
     lab::AircraftSubsystemsResult ext_subsystems{};
     lab::SignaturesEmcResult ext_signatures{};
     lab::FaultTolHmiMroResult ext_mro{};
+    lab::AltPropulsionResult ext_alt_prop{};
 };
 
 } // namespace aerolab

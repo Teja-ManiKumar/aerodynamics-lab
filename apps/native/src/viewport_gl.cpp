@@ -44,16 +44,21 @@ out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vColor;
 out float vCp;
+out float vMirrorHeight;
 void main() {
     vec4 wp = uModel * vec4(aPos, 1.0);
+    vec3 wn = normalize(mat3(uModel) * aNormal);
+    vMirrorHeight = max(0.0, wp.z - uShadowPlaneZ);
     if (uShadowPass == 1) {
-        vec3 ldir = normalize(vec3(0.42, 0.34, 1.0));
-        float h = max(0.0, wp.z - uShadowPlaneZ);
-        wp.xy -= ldir.xy * (h / ldir.z);
+        vec3 ldir = normalize(vec3(0.32, 0.28, 1.0));
+        wp.xy -= ldir.xy * (vMirrorHeight / ldir.z);
         wp.z = uShadowPlaneZ;
+    } else if (uShadowPass == 2) {
+        wp.z = 2.0 * uShadowPlaneZ - wp.z - 0.0015;
+        wn.z = -wn.z;
     }
     vWorldPos = wp.xyz;
-    vNormal = normalize(mat3(uModel) * aNormal);
+    vNormal = wn;
     vColor = aColor;
     vCp = aCp;
     gl_Position = uVP * wp;
@@ -66,6 +71,7 @@ in vec3 vWorldPos;
 in vec3 vNormal;
 in vec3 vColor;
 in float vCp;
+in float vMirrorHeight;
 uniform vec3 uEyePos;
 uniform int uShowCp;
 uniform int uHasSolvedStress;
@@ -83,27 +89,62 @@ vec3 cp_colormap(float cp) {
     return mix(yellow, red, (t - 0.66) / 0.34);
 }
 
+vec3 eval_studio_lit(vec3 base_col, vec3 n, vec3 v) {
+    vec3 r = reflect(-v, n);
+    // Analytic 3-panel Studio HDRI Softbox environment (Solid Edge / Inventor RealView)
+    float softbox_top = smoothstep(0.55, 0.86, r.z) * smoothstep(-0.3, 0.5, r.x);
+    float softbox_rim = smoothstep(0.62, 0.94, dot(r, normalize(vec3(-0.65, 0.55, 0.52))));
+    float horizon_band = exp(-abs(r.z) * 5.0) * 0.28;
+    vec3 env_col = mix(vec3(0.52, 0.57, 0.65), vec3(0.94, 0.96, 1.0), 0.5 + 0.5 * r.z);
+    env_col += vec3(0.95, 0.97, 1.0) * (0.85 * softbox_top + 0.55 * softbox_rim) + vec3(horizon_band);
+
+    vec3 l1 = normalize(vec3(0.50, 0.38, 0.78));
+    vec3 l2 = normalize(vec3(-0.68, -0.35, 0.48));
+    float diff1 = max(dot(n, l1), 0.0);
+    float diff2 = max(dot(n, l2), 0.0) * 0.34;
+    float hemi = 0.5 + 0.5 * n.z;
+    vec3 h = normalize(l1 + v);
+    float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 4.0);
+
+    // Subtle material inference: dark canopy glass vs cyan LED duct ring vs metallic fuselage/CFRP
+    bool is_glass = (vColor.b > 0.22 && (vColor.r + vColor.g) < 0.32 && vColor.b > vColor.r * 1.3);
+    bool is_glow = (vColor.g > 0.72 && vColor.b > 0.85 && vColor.r < 0.35);
+    if (is_glow) {
+        return mix(base_col, vec3(0.75, 0.96, 1.0), 0.45) + vec3(0.18, 0.45, 0.60) * (0.4 + 0.6 * fresnel);
+    }
+    if (is_glass) {
+        float g_spec = pow(max(dot(n, h), 0.0), 140.0) * 0.95;
+        vec3 glass = base_col * (0.28 + 0.35 * diff1) + env_col * (0.38 * fresnel + 0.28 * softbox_top) + vec3(g_spec);
+        return clamp(glass, 0.0, 1.0);
+    }
+    float metallic = smoothstep(0.18, 0.65, max(max(base_col.r, base_col.g), base_col.b)) * 0.52;
+    float spec = pow(max(dot(n, h), 0.0), mix(44.0, 96.0, metallic)) * mix(0.28, 0.65, metallic);
+    vec3 lit = base_col * (0.30 + 0.22 * hemi + 0.55 * diff1 + diff2) * (1.0 - 0.35 * metallic)
+             + env_col * mix(base_col, vec3(1.0), 0.25) * (0.22 * metallic + 0.24 * fresnel)
+             + vec3(spec);
+    // Gentle filmic shoulder compression
+    return lit / (1.0 + 0.12 * lit);
+}
+
 void main() {
     if (uShadowPass == 1) {
-        FragColor = vec4(0.10, 0.14, 0.22, 0.17);
+        float ao = exp(-vMirrorHeight * 2.2);
+        FragColor = vec4(0.10, 0.14, 0.22, 0.16 * (0.45 + 0.55 * ao));
         return;
     }
     vec3 n = normalize(vNormal);
-    vec3 l1 = normalize(vec3(0.55, 0.40, 0.75));
-    vec3 l2 = normalize(vec3(-0.65, -0.35, 0.45));
     vec3 v = normalize(uEyePos - vWorldPos);
-    float diff1 = max(dot(n, l1), 0.0);
-    float diff2 = max(dot(n, l2), 0.0) * 0.36;
-    float hemi = 0.5 + 0.5 * n.z;
-    vec3 h = normalize(l1 + v);
-    float spec = pow(max(dot(n, h), 0.0), 52.0) * 0.32;
-    float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
     float r_root = length(vWorldPos.xy);
     float stress_scalar = 0.95 * exp(-r_root * 2.1) - 1.1;
     vec3 base = (uShowCp == 1 || (uShowCp == 2 && uHasSolvedStress == 1))
                     ? cp_colormap(vCp)
                     : ((uShowCp == 2) ? cp_colormap(stress_scalar) : vColor);
-    vec3 lit = base * (0.33 + 0.20 * hemi + 0.56 * diff1 + diff2) + vec3(spec + fresnel);
+    vec3 lit = eval_studio_lit(base, n, v);
+    if (uShadowPass == 2) {
+        float fade = exp(-vMirrorHeight * 2.8) * 0.24;
+        FragColor = vec4(lit, fade);
+        return;
+    }
     FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
 }
 )GLSL";
@@ -301,21 +342,30 @@ bool ViewportGL::init(gl33::Dispatch *gl) {
 
 void ViewportGL::shutdown() {
     if (!gl_) return;
+    if (msaa_fbo_) gl_->DeleteFramebuffers(1, &msaa_fbo_);
+    if (msaa_color_rb_) gl_->DeleteRenderbuffers(1, &msaa_color_rb_);
+    if (msaa_depth_rb_) gl_->DeleteRenderbuffers(1, &msaa_depth_rb_);
     if (fbo_) gl_->DeleteFramebuffers(1, &fbo_);
     if (color_tex_) gl_->DeleteTextures(1, &color_tex_);
     if (depth_rb_) gl_->DeleteRenderbuffers(1, &depth_rb_);
     if (prog_sky_) gl_->DeleteProgram(prog_sky_);
     if (prog_mesh_) gl_->DeleteProgram(prog_mesh_);
     if (prog_line_) gl_->DeleteProgram(prog_line_);
-    fbo_ = color_tex_ = depth_rb_ = prog_sky_ = prog_mesh_ = prog_line_ = 0;
+    msaa_fbo_ = msaa_color_rb_ = msaa_depth_rb_ = fbo_ = color_tex_ = depth_rb_ = prog_sky_ = prog_mesh_ = prog_line_ = 0;
+    has_msaa_ = false;
     gl_ = nullptr;
 }
 
 void ViewportGL::ensure_fbo(int width, int height) {
     if (width == fbo_w_ && height == fbo_h_ && fbo_ != 0) return;
+    if (msaa_fbo_) gl_->DeleteFramebuffers(1, &msaa_fbo_);
+    if (msaa_color_rb_) gl_->DeleteRenderbuffers(1, &msaa_color_rb_);
+    if (msaa_depth_rb_) gl_->DeleteRenderbuffers(1, &msaa_depth_rb_);
     if (fbo_) gl_->DeleteFramebuffers(1, &fbo_);
     if (color_tex_) gl_->DeleteTextures(1, &color_tex_);
     if (depth_rb_) gl_->DeleteRenderbuffers(1, &depth_rb_);
+    msaa_fbo_ = msaa_color_rb_ = msaa_depth_rb_ = fbo_ = color_tex_ = depth_rb_ = 0;
+    has_msaa_ = false;
     fbo_w_ = std::max(1, width);
     fbo_h_ = std::max(1, height);
 
@@ -335,6 +385,30 @@ void ViewportGL::ensure_fbo(int width, int height) {
     gl_->BindRenderbuffer(gl33::GL_RENDERBUFFER_V, depth_rb_);
     gl_->RenderbufferStorage(gl33::GL_RENDERBUFFER_V, gl33::GL_DEPTH_COMPONENT24_V, fbo_w_, fbo_h_);
     gl_->FramebufferRenderbuffer(gl33::GL_FRAMEBUFFER_V, gl33::GL_DEPTH_ATTACHMENT_V, gl33::GL_RENDERBUFFER_V, depth_rb_);
+
+    // Attempt 4x MSAA renderbuffer FBO for jagged-free RealView edges; fallback cleanly if driver lacks MSAA
+    if (gl_->RenderbufferStorageMultisample && gl_->BlitFramebuffer) {
+        gl_->GenFramebuffers(1, &msaa_fbo_);
+        gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, msaa_fbo_);
+        gl_->GenRenderbuffers(1, &msaa_color_rb_);
+        gl_->BindRenderbuffer(gl33::GL_RENDERBUFFER_V, msaa_color_rb_);
+        gl_->RenderbufferStorageMultisample(gl33::GL_RENDERBUFFER_V, 4, gl33::GL_RGBA8_V, fbo_w_, fbo_h_);
+        gl_->FramebufferRenderbuffer(gl33::GL_FRAMEBUFFER_V, gl33::GL_COLOR_ATTACHMENT0_V, gl33::GL_RENDERBUFFER_V, msaa_color_rb_);
+
+        gl_->GenRenderbuffers(1, &msaa_depth_rb_);
+        gl_->BindRenderbuffer(gl33::GL_RENDERBUFFER_V, msaa_depth_rb_);
+        gl_->RenderbufferStorageMultisample(gl33::GL_RENDERBUFFER_V, 4, gl33::GL_DEPTH_COMPONENT24_V, fbo_w_, fbo_h_);
+        gl_->FramebufferRenderbuffer(gl33::GL_FRAMEBUFFER_V, gl33::GL_DEPTH_ATTACHMENT_V, gl33::GL_RENDERBUFFER_V, msaa_depth_rb_);
+
+        if (gl_->CheckFramebufferStatus(gl33::GL_FRAMEBUFFER_V) == gl33::GL_FRAMEBUFFER_COMPLETE_V) {
+            has_msaa_ = true;
+        } else {
+            gl_->DeleteFramebuffers(1, &msaa_fbo_);
+            gl_->DeleteRenderbuffers(1, &msaa_color_rb_);
+            gl_->DeleteRenderbuffers(1, &msaa_depth_rb_);
+            msaa_fbo_ = msaa_color_rb_ = msaa_depth_rb_ = 0;
+        }
+    }
 
     gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, 0);
 }
@@ -426,7 +500,7 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
     gl_->BindVertexArray(vao_grid_);
     gl_->DrawArrays(gl33::GL_LINES_V, 0, grid_vert_count_);
 
-    // 2b. Soft planar cast floor shadow on engineering grid (SolidWorks / Fusion RealView depth)
+    // 2b. Glossy RealView Studio floor mirror reflection + soft contact shadow (Solid Edge / Inventor depth)
     if (mesh_index_count_ > 0 && (shading == ShadingMode::ShadedEdges || shading == ShadingMode::ShadedOnly) && !dark_canvas) {
         gl_->Enable(gl33::GL_BLEND_V);
         gl_->BlendFunc(gl33::GL_SRC_ALPHA_V, gl33::GL_ONE_MINUS_SRC_ALPHA_V);
@@ -435,10 +509,19 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
         gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
-        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 1);
-        gl_->Uniform1f(gl_->GetUniformLocation(prog_mesh_, "uShadowPlaneZ"), -0.0012f);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShowCp"), 0);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasSolvedStress"), 0);
+        gl_->Uniform1f(gl_->GetUniformLocation(prog_mesh_, "uShadowPlaneZ"), -0.0014f);
+
+        // Pass 2: Faded mirror floor reflection
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 2);
         gl_->BindVertexArray(vao_mesh_);
         gl_->DrawElements(gl33::GL_TRIANGLES_V, mesh_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
+
+        // Pass 1: Soft AO cast floor shadow
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 1);
+        gl_->DrawElements(gl33::GL_TRIANGLES_V, mesh_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
+
         gl_->DepthMask(gl33::GL_TRUE_V);
         gl_->Disable(gl33::GL_BLEND_V);
     }
@@ -514,7 +597,9 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
                         bool has_solved_stress) {
     if (!gl_ || width <= 0 || height <= 0) return;
     ensure_fbo(width, height);
-    gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, fbo_);
+    gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, has_msaa_ ? msaa_fbo_ : fbo_);
+    if (has_msaa_) gl_->Enable(gl33::GL_MULTISAMPLE_V);
+    gl_->Enable(gl33::GL_LINE_SMOOTH_V);
     gl_->Enable(gl33::GL_SCISSOR_TEST_V);
     gl_->Viewport(0, 0, fbo_w_, fbo_h_);
     gl_->Scissor(0, 0, fbo_w_, fbo_h_);
@@ -573,6 +658,12 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
     }
 
     gl_->Disable(gl33::GL_SCISSOR_TEST_V);
+    if (has_msaa_ && gl_->BlitFramebuffer) {
+        gl_->BindFramebuffer(gl33::GL_READ_FRAMEBUFFER_V, msaa_fbo_);
+        gl_->BindFramebuffer(gl33::GL_DRAW_FRAMEBUFFER_V, fbo_);
+        gl_->BlitFramebuffer(0, 0, fbo_w_, fbo_h_, 0, 0, fbo_w_, fbo_h_,
+                             gl33::GL_COLOR_BUFFER_BIT_V, gl33::GL_NEAREST_V);
+    }
     gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, 0);
 }
 
