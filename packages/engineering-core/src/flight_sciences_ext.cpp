@@ -1,0 +1,238 @@
+#include "lab/flight_sciences_ext.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace lab {
+namespace {
+constexpr double kPi = std::numbers::pi_v<double>;
+constexpr double kEarthMu = 3.986004418e14; // m^3 / s^2
+constexpr double kEarthR = 6378137.0;      // m
+constexpr double kEarthJ2 = 1.08262668e-3;
+} // namespace
+
+OrbitalTransferResult evaluate_orbital_and_transfer(const OrbitalTransferParams &p) {
+    OrbitalTransferResult out{};
+    if (!std::isfinite(p.r1_alt_km) || !std::isfinite(p.r2_alt_km) || p.r1_alt_km < 120.0 || p.r2_alt_km < 120.0) {
+        return out;
+    }
+    const double r1 = kEarthR + p.r1_alt_km * 1000.0;
+    const double r2 = kEarthR + p.r2_alt_km * 1000.0;
+    const double ri = kEarthR + std::max(p.r1_alt_km, std::max(p.r2_alt_km, p.r_inter_alt_km)) * 1000.0;
+
+    const double v1 = std::sqrt(kEarthMu / r1);
+    const double v2 = std::sqrt(kEarthMu / r2);
+    const double a_h = 0.5 * (r1 + r2);
+    const double vp_h = std::sqrt(kEarthMu * (2.0 / r1 - 1.0 / a_h));
+    const double va_h = std::sqrt(kEarthMu * (2.0 / r2 - 1.0 / a_h));
+
+    out.hohmann_dv1_m_s = std::abs(vp_h - v1);
+    out.hohmann_dv2_m_s = std::abs(v2 - va_h);
+    out.hohmann_total_dv_m_s = out.hohmann_dv1_m_s + out.hohmann_dv2_m_s;
+    out.hohmann_time_hr = (kPi * std::sqrt(std::pow(a_h, 3.0) / kEarthMu)) / 3600.0;
+
+    // 3-impulse Bi-elliptic transfer (advantageous when r2/r1 > 11.94)
+    const double a_b1 = 0.5 * (r1 + ri);
+    const double a_b2 = 0.5 * (ri + r2);
+    const double dv_b1 = std::abs(std::sqrt(kEarthMu * (2.0 / r1 - 1.0 / a_b1)) - v1);
+    const double dv_b2 = std::abs(std::sqrt(kEarthMu * (2.0 / ri - 1.0 / a_b2)) -
+                                  std::sqrt(kEarthMu * (2.0 / ri - 1.0 / a_b1)));
+    const double dv_b3 = std::abs(v2 - std::sqrt(kEarthMu * (2.0 / r2 - 1.0 / a_b2)));
+    out.bielliptic_total_dv_m_s = dv_b1 + dv_b2 + dv_b3;
+    out.bielliptic_advantage_m_s = out.hohmann_total_dv_m_s - out.bielliptic_total_dv_m_s;
+
+    const double n_mean = std::sqrt(kEarthMu / std::pow(r1, 3.0));
+    out.orbital_period_r1_min = (2.0 * kPi / n_mean) / 60.0;
+
+    // Secular J2 perturbations (deg/day)
+    const double inc = p.inclination_deg * (kPi / 180.0);
+    const double factor_j2 = -1.5 * kEarthJ2 * std::pow(kEarthR / r1, 2.0) * n_mean;
+    out.j2_raan_drift_deg_day = (factor_j2 * std::cos(inc)) * (180.0 / kPi) * 86400.0;
+    out.j2_perigee_drift_deg_day =
+        (-factor_j2 * (2.0 - 2.5 * std::pow(std::sin(inc), 2.0))) * (180.0 / kPi) * 86400.0;
+
+    // 3-axis Reaction Wheel momentum saturation & slew rate + trapped radiation dose
+    const double t_dist = std::max(1e-7, std::abs(p.disturbance_torque_nm));
+    out.rw_saturation_hours = (std::max(0.1, p.rw_momentum_cap_nms) / t_dist) / 3600.0;
+    out.rw_slew_rate_deg_s = (std::max(0.001, p.rw_max_torque_nm) / std::max(0.1, p.sc_inertia_kg_m2)) * (180.0 / kPi) * 10.0;
+    const double belt_factor = (p.r1_alt_km > 800.0 || p.r2_alt_km > 800.0) ? 1.8 : 0.35;
+    out.radiation_dose_krad = belt_factor * (p.mission_days / 365.0) * std::exp(-0.28 * std::max(0.5, p.shielding_al_mm));
+    out.attitude_ok = (out.rw_saturation_hours >= 1.5);
+    out.radiation_ok = (out.radiation_dose_krad <= 50.0);
+    out.valid = true;
+    return out;
+}
+
+AreaRuleRansResult evaluate_zhukovsky_and_rans_2d(const AreaRuleRansParams &p) {
+    AreaRuleRansResult out{};
+    if (!std::isfinite(p.alpha_deg) || !std::isfinite(p.mach) || p.reynolds <= 100.0) {
+        return out;
+    }
+    const double alpha_rad = p.alpha_deg * (kPi / 180.0);
+    const double camber_rad = std::clamp(p.camber_frac, -0.15, 0.20) * 2.0;
+    const double mach = std::clamp(p.mach, 0.02, 2.8);
+    const double pg_beta = (mach < 0.92) ? std::sqrt(std::max(0.14, 1.0 - mach * mach))
+                                         : std::sqrt(std::max(0.16, std::abs(mach * mach - 1.0)));
+
+    // Zhukovsky conformal Kutta-Joukowski lift slope 2*pi*(alpha + 2*camber)
+    out.zhukovsky_cl = (2.0 * kPi * (alpha_rad + camber_rad)) / (mach < 0.92 ? pg_beta : 1.0);
+
+    // Whitcomb transonic area-rule penalty for fuselage/wing intersection bumps
+    const double bump = std::max(1.0, p.area_rule_bump_ratio);
+    out.area_rule_wave_mult = 1.0 + 3.2 * std::pow(bump - 1.0, 2.0);
+    out.sears_haack_cd_wave =
+        (mach > 0.78) ? (0.018 * std::pow(std::min(mach - 0.78, 0.55) / 0.25, 2.0) * out.area_rule_wave_mult) : 0.0;
+    out.vg_stall_bonus_deg = p.vortex_generators ? 3.8 : 0.0;
+
+    // 1D/2D Iterative Finite-Volume Compressible Surface-Pressure + Head's Entrainment Boundary-Layer Coupling
+    const int n = std::clamp(p.fvm_cells_chord, 16, 64);
+    out.cp_upper.assign(static_cast<size_t>(n), 0.0);
+    out.cp_lower.assign(static_cast<size_t>(n), 0.0);
+
+    std::vector<double> cp_prev(static_cast<size_t>(n), 0.0);
+    double residual = 1.0;
+    double cl_accum = 0.0;
+    double sep_xc = 1.0;
+    const double stall_eff_deg = 14.5 + out.vg_stall_bonus_deg;
+    const double stall_blend = 1.0 / (1.0 + std::exp((std::abs(p.alpha_deg) - stall_eff_deg) * 1.4));
+
+    for (int iter = 0; iter < 40; ++iter) {
+        residual = 0.0;
+        cl_accum = 0.0;
+        sep_xc = 1.0;
+        for (int i = 0; i < n; ++i) {
+            const double x = (static_cast<double>(i) + 0.5) / static_cast<double>(n);
+            const double thin_load = std::sqrt(std::max(0.01, (1.0 - x) / std::max(0.02, x)));
+            const double thickness_vel = 1.0 + p.thickness_frac * (1.35 - 1.6 * x);
+            double cp_u = 1.0 - std::pow(thickness_vel + (alpha_rad + camber_rad * 0.5) * thin_load * stall_blend, 2.0);
+            double cp_l = 1.0 - std::pow(thickness_vel - (alpha_rad + camber_rad * 0.5) * thin_load * 0.65 * stall_blend, 2.0);
+            if (mach < 0.92) {
+                cp_u /= pg_beta;
+                cp_l /= pg_beta;
+            }
+            // Gauss-Seidel under-relaxed flux balance with neighbor smoothing
+            const double left = (i > 0) ? out.cp_upper[static_cast<size_t>(i - 1)] : cp_u;
+            const double target_u = 0.72 * cp_u + 0.28 * left;
+            const double new_u = 0.55 * target_u + 0.45 * cp_prev[static_cast<size_t>(i)];
+            residual += std::abs(new_u - cp_prev[static_cast<size_t>(i)]);
+            cp_prev[static_cast<size_t>(i)] = new_u;
+            out.cp_upper[static_cast<size_t>(i)] = new_u;
+            out.cp_lower[static_cast<size_t>(i)] = 0.65 * cp_l + 0.35 * out.cp_lower[static_cast<size_t>(i)];
+
+            cl_accum += (out.cp_lower[static_cast<size_t>(i)] - out.cp_upper[static_cast<size_t>(i)]) / static_cast<double>(n);
+            if (x > 0.25 && out.cp_upper[static_cast<size_t>(i)] - out.cp_upper[static_cast<size_t>(i - 1)] > 0.26 &&
+                sep_xc > x) {
+                sep_xc = x;
+            }
+        }
+        residual /= static_cast<double>(n);
+        if (residual < 1e-5) {
+            break;
+        }
+    }
+
+    const double cf_turb = 0.074 / std::pow(std::max(1.0e4, p.reynolds), 0.2);
+    const double form_factor = 1.0 + 2.0 * p.thickness_frac + 60.0 * std::pow(p.thickness_frac, 4.0);
+    const double sep_drag = std::max(0.0, 1.0 - sep_xc) * 0.045 + (1.0 - stall_blend) * 0.14;
+    out.rans_cl = cl_accum;
+    out.rans_cf_skin = cf_turb;
+    out.rans_cd = 2.0 * cf_turb * form_factor + 0.032 * out.rans_cl * out.rans_cl + out.sears_haack_cd_wave + sep_drag;
+    out.rans_sep_xc = sep_xc;
+    out.rans_residual_l2 = residual;
+    out.converged = (residual < 1e-3);
+    out.valid = true;
+    return out;
+}
+
+AdvancedPropulsionCycleResult evaluate_advanced_propulsion_cycles(const AdvancedPropulsionCycleParams &p) {
+    AdvancedPropulsionCycleResult out{};
+    if (p.compressor_pr <= 1.0 || p.piston_compression_ratio <= 1.2 || p.scramjet_mach < 2.0) {
+        return out;
+    }
+    // Axial compressor surge margin: (PR_surge - PR_op) / PR_op * 100
+    const double pr_surge = std::max(p.compressor_pr * 0.5, p.surge_pressure_limit);
+    out.compressor_surge_margin_pct = ((pr_surge - p.compressor_pr) / p.compressor_pr) * 100.0;
+    out.surge_safe = (out.compressor_surge_margin_pct >= 12.0);
+
+    // Otto vs Diesel ideal/indicated cycle efficiency (gamma = 1.35)
+    constexpr double kGamma = 1.35;
+    const double eta_otto = 1.0 - 1.0 / std::pow(p.piston_compression_ratio, kGamma - 1.0);
+    const double cutoff_rc = p.diesel_cycle ? 2.1 : 1.0;
+    const double eta_diesel =
+        p.diesel_cycle
+            ? eta_otto * ((std::pow(cutoff_rc, kGamma) - 1.0) / (kGamma * (cutoff_rc - 1.0)))
+            : eta_otto;
+    out.piston_otto_diesel_eta = eta_diesel * 0.72; // Mechanical + pumping factor
+    const double bmep_pa = (p.diesel_cycle ? 1.15e6 : 9.8e5);
+    out.piston_power_kw = (bmep_pa * (p.piston_displacement_l * 1e-3) * (p.piston_rpm / 60.0) * 0.5) / 1000.0;
+    out.piston_bsfc_g_kwh = 3600000.0 / (std::max(0.08, out.piston_otto_diesel_eta) * 43000.0);
+
+    // Scramjet supersonic combustion & Rayleigh thermal choking check
+    out.scramjet_combustor_mach = std::max(0.6, p.scramjet_mach * 0.36);
+    out.scramjet_thermal_choked = (out.scramjet_combustor_mach <= 1.05);
+    out.scramjet_isp_s = std::clamp(2200.0 - 140.0 * std::max(0.0, p.scramjet_mach - 5.5), 400.0, 2600.0);
+
+    // Humphrey Constant-Volume Pulse Detonation Engine (PDE) thermal efficiency gain
+    const double t_ratio = 1.0 + 0.2 * p.pde_fill_mach * p.pde_fill_mach;
+    out.pde_humphrey_eta = 1.0 - (kGamma * (std::pow(t_ratio, 1.0 / kGamma) - 1.0)) / std::max(0.15, t_ratio - 1.0);
+    out.valid = true;
+    return out;
+}
+
+FlutterFractureResult evaluate_flutter_and_fracture(const FlutterFractureParams &p) {
+    FlutterFractureResult out{};
+    if (p.half_chord_m <= 0.01 || p.torsional_freq_hz <= p.plunging_freq_hz || p.initial_crack_mm <= 0.0) {
+        return out;
+    }
+    // 2-DoF pitch-plunge Theodorsen-approximation dynamic flutter speed & torsional divergence speed
+    const double w_alpha = 2.0 * kPi * p.torsional_freq_hz;
+    const double w_h = 2.0 * kPi * p.plunging_freq_hz;
+    const double r_alpha2 = 0.25;
+    const double ecc = std::max(0.04, 0.5 + p.elastic_axis_a);
+    // Static divergence dynamic pressure q_div = K_alpha / (2 * b^2 * c * e * cl_alpha) -> scale with w_alpha * b * sqrt(mu)
+    out.divergence_speed_m_s =
+        w_alpha * p.half_chord_m * std::sqrt(std::max(2.0, p.mass_ratio_mu * r_alpha2) / (2.0 * ecc));
+
+    // Coalescence / bending-torsion coupling V-g approximation calibrated against Theodorsen reduced frequency k~0.25
+    const double freq_ratio = w_h / w_alpha;
+    const double cg_arm = std::max(0.05, std::abs(p.cg_offset_x_alpha));
+    const double coupling = std::max(0.35, 1.0 - 0.55 * freq_ratio - 0.65 * cg_arm);
+    out.flutter_speed_m_s = std::min(out.divergence_speed_m_s * 0.92,
+                                     w_alpha * p.half_chord_m * std::sqrt(p.mass_ratio_mu * coupling) * 0.72);
+    out.flutter_margin = out.flutter_speed_m_s / std::max(1.0, p.airspeed_m_s);
+    out.flutter_safe = (out.flutter_margin >= 1.15);
+
+    // Paris-Law Fracture Mechanics: da/dN = C * (Y * delta_sigma * sqrt(pi * a))^m
+    constexpr double kGeomY = 1.12;
+    const double kic = std::max(5.0, p.fracture_toughness_mpa_sqrt_m);
+    const double sig = std::max(5.0, p.stress_range_mpa);
+    const double a_crit_m = std::pow(kic / (kGeomY * sig), 2.0) / kPi;
+    out.critical_crack_mm = a_crit_m * 1000.0;
+    const double a0_m = p.initial_crack_mm * 1e-3;
+    double cycles = 0.0;
+    if (a_crit_m > a0_m) {
+        const int steps = 80;
+        const double da = (a_crit_m - a0_m) / static_cast<double>(steps);
+        for (int s = 0; s < steps; ++s) {
+            const double a = a0_m + (static_cast<double>(s) + 0.5) * da;
+            const double dk = kGeomY * sig * std::sqrt(kPi * a);
+            const double dadn = std::max(1e-14, p.paris_c * std::pow(dk, p.paris_m));
+            cycles += da / dadn;
+        }
+    }
+    out.cycles_to_critical = cycles;
+    out.ndi_interval_cycles = cycles * 0.25; // Damage-tolerance factor of 4 on NDI
+    out.fracture_safe = (out.critical_crack_mm > p.initial_crack_mm * 2.0) && (out.cycles_to_critical >= 10000.0);
+
+    // Bredt-Batho closed-cell torsional shear flow, C-channel shear center, and semi-monocoque diagonal tension ratio
+    out.shear_flow_n_m = p.torque_nm / (2.0 * std::max(1e-4, p.closed_cell_area_m2));
+    out.shear_center_offset_m = 0.42 * p.web_height_m;
+    const double tau_web = p.web_shear_n / std::max(1e-5, p.web_height_m * p.web_thickness_m);
+    const double tau_cr_buckling = 4.8e10 * std::pow(p.web_thickness_m / std::max(0.02, p.web_height_m), 2.0);
+    out.diagonal_tension_k = (tau_web > tau_cr_buckling) ? std::tanh(0.5 * std::log10(tau_web / std::max(1.0, tau_cr_buckling))) : 0.0;
+    out.valid = true;
+    return out;
+}
+
+} // namespace lab

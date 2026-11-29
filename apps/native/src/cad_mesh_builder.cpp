@@ -6,6 +6,9 @@
 #include "lab/whole_aircraft.hpp"
 #include "lab/multiphysics_and_rockets.hpp"
 #include "lab/human_scale.hpp"
+#include "lab/flight_sciences_ext.hpp"
+#include "lab/controls_and_systems.hpp"
+#include "lab/subsystems_and_survivability.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1360,6 +1363,78 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
     }
 }
 
+void populate_extended_engineering_suites(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                                          double s_ref, double v, double rho, double mach, double reynolds) {
+    lab::OrbitalTransferParams op;
+    op.r2_alt_km = std::max(180.0, static_cast<double>(params.orbit_target_alt_km));
+    op.shielding_al_mm = params.titanium_screws ? 5.0 : 3.5;
+    summary.ext_orbital = lab::evaluate_orbital_and_transfer(op);
+
+    lab::AreaRuleRansParams ap;
+    ap.alpha_deg = static_cast<double>(params.alpha_deg);
+    ap.mach = std::max(0.03, mach);
+    ap.reynolds = std::max(1e4, reynolds);
+    ap.thickness_frac = std::clamp(static_cast<double>(params.wing_tc_ratio), 0.04, 0.22);
+    ap.vortex_generators = params.vortex_generators;
+    ap.area_rule_bump_ratio = params.stealth_shaping ? 1.08 : 1.18;
+    summary.ext_aero = lab::evaluate_zhukovsky_and_rans_2d(ap);
+
+    lab::AdvancedPropulsionCycleParams cp;
+    cp.scramjet_mach = std::max(2.5, mach > 2.0 ? mach : 6.0);
+    summary.ext_cycles = lab::evaluate_advanced_propulsion_cycles(cp);
+
+    lab::FlutterFractureParams fp;
+    fp.airspeed_m_s = std::max(5.0, v);
+    fp.air_density_kg_m3 = rho;
+    fp.half_chord_m = std::max(0.03, static_cast<double>(params.root_chord_m) * 0.5);
+    fp.span_m = std::max(0.25, static_cast<double>(params.wingspan_m));
+    fp.initial_crack_mm = std::max(0.1, static_cast<double>(params.initial_crack_mm));
+    summary.ext_flutter = lab::evaluate_flutter_and_fracture(fp);
+
+    lab::FlightDynamicsControlParams fdp;
+    fdp.airspeed_m_s = std::max(6.0, v);
+    fdp.mass_kg = std::max(0.2, summary.total_mass_kg);
+    fdp.wing_area_m2 = std::max(0.04, s_ref);
+    fdp.wingspan_m = std::max(0.25, static_cast<double>(params.wingspan_m));
+    fdp.mean_chord_m = std::max(0.06, static_cast<double>(params.root_chord_m));
+    summary.ext_controls = lab::evaluate_flight_dynamics_and_control(fdp);
+
+    lab::CarpetSizingSafetyParams csp;
+    csp.mass_kg = std::max(0.2, summary.total_mass_kg);
+    csp.wing_area_m2 = std::max(0.04, s_ref);
+    csp.max_thrust_n = std::max(2.0, csp.mass_kg * 9.80665 * 0.45);
+    csp.cruise_speed_m_s = std::max(8.0, v);
+    csp.rho_kg_m3 = rho;
+    csp.redundant_channels = std::clamp(params.redundant_fcc_channels, 1, 4);
+    summary.ext_sizing = lab::evaluate_carpet_sizing_and_safety(csp);
+
+    lab::MfgVirtualTestParams mp;
+    mp.cruise_speed_m_s = std::max(14.0, v);
+    mp.dive_speed_m_s = std::max(mp.cruise_speed_m_s * 1.4, 30.0);
+    mp.wing_loading_n_m2 = (csp.mass_kg * 9.80665) / csp.wing_area_m2;
+    summary.ext_mfg = lab::evaluate_mfg_and_virtual_test(mp);
+
+    lab::AircraftSubsystemsParams sp;
+    sp.hyd_pressure_bar = std::max(50.0, static_cast<double>(params.hyd_pressure_bar));
+    sp.flight_alt_m = std::max(0.0, static_cast<double>(params.altitude_asl_m));
+    sp.touchdown_mass_kg = std::max(0.5, summary.total_mass_kg);
+    sp.touchdown_speed_m_s = std::max(8.0, v * 0.7);
+    summary.ext_subsystems = lab::evaluate_aircraft_subsystems(sp);
+
+    lab::SignaturesEmcParams sigp;
+    sigp.faceted_shaping = params.stealth_shaping;
+    sigp.s_duct_intake = params.stealth_shaping;
+    sigp.internal_bay = params.stealth_shaping;
+    sigp.ram_thickness_mm = params.use_stealth_ram ? std::max(0.1, static_cast<double>(params.ram_thickness_mm)) : 0.0;
+    sigp.lightning_ka = std::max(20.0, static_cast<double>(params.lightning_ka));
+    sigp.frontal_area_m2 = std::max(0.02, s_ref * 0.25);
+    summary.ext_signatures = lab::evaluate_signatures_and_emc(sigp);
+
+    lab::FaultTolHmiMroParams mrop;
+    mrop.voter_channels = std::clamp(params.redundant_fcc_channels, 1, 4);
+    summary.ext_mro = lab::evaluate_ft_hmi_and_mro(mrop);
+}
+
 } // namespace
 
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
@@ -1497,6 +1572,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double omega = std::max(50.0, static_cast<double>(params.rotor_rpm) * (2.0 * kPi / 60.0));
     const double v_tip = omega * r_rot;
     summary.rotor_tip_mach = v_tip / a_sound;
+    populate_extended_engineering_suites(params, summary, s_ref, v, rho, summary.mach, summary.reynolds);
     summary.m_dd = 0.0;
     summary.cd_wave = 0.0;
     summary.hump_resistance_n = 0.0;

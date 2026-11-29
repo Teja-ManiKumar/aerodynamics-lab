@@ -52,6 +52,7 @@ from physics.scenarios.desktop_runner import run_authoritative_desktop_simulatio
 from physics.scenarios.mission_authoring import author_mission, run_authored_mission  # noqa: E402
 from physics.validation.phase1_dataset_eval import evaluate_all_phase1_datasets  # noqa: E402
 from physics.validation.phase2_dataset_eval import evaluate_all_phase2_datasets  # noqa: E402
+from physics.systems.comprehensive_engineering import evaluate_all_comprehensive_engineering, generate_cnc_gcode  # noqa: E402
 from physics.aerodynamics.phase3_phase4_eval import evaluate_all_phase3_and_phase4_benchmarks  # noqa: E402
 from physics.autonomy.hil_serial import run_hil_bridge_probe  # noqa: E402
 from physics.validation.protocol_registry import load_frozen_protocol_catalog, register_validation_protocol  # noqa: E402
@@ -96,6 +97,8 @@ def main() -> int:
             "evidence-scorecard",
             "phase1-eval",
             "phase2-eval",
+            "full-engineering-eval",
+            "export-gcode",
             "failure-atlas",
             "load-powerpack",
             "multiphysics-audit",
@@ -433,6 +436,22 @@ def main() -> int:
             write_result(args.output, evaluate_all_phase3_and_phase4_benchmarks())
         elif args.command == "phase2-eval":
             write_result(args.output, evaluate_all_phase2_datasets())
+        elif args.command == "full-engineering-eval":
+            write_result(args.output, evaluate_all_comprehensive_engineering())
+        elif args.command == "export-gcode":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / f"{spec.get('part_name', 'AerodynamicsLabPart')}.nc")
+            write_result(
+                args.output,
+                generate_cnc_gcode(
+                    part_name=str(spec.get("part_name", "WingRib_01")),
+                    span_mm=float(spec.get("span_mm", 280.0)),
+                    chord_mm=float(spec.get("chord_mm", 180.0)),
+                    stepover_mm=float(spec.get("stepover_mm", 12.0)),
+                    cut_depth_mm=float(spec.get("cut_depth_mm", 4.0)),
+                    output_path=out_nc,
+                ),
+            )
         elif args.command == "solve-sketch":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, solve_freeform_sketch(spec))

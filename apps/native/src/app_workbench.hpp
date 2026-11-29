@@ -4,6 +4,7 @@
 #include "cad_types.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
+#include "engineering_suites_ui.hpp"
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
 

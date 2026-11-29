@@ -1,0 +1,253 @@
+#include "engineering_suites_ui.hpp"
+#include "worker_ipc.hpp"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <sstream>
+
+namespace aerolab {
+namespace {
+
+void draw_bode_and_carpet_chart(const char *title, const std::vector<double> &xs,
+                                const std::vector<double> &y1, const std::vector<double> &y2,
+                                const char *legend, double marker_x, double marker_y,
+                                bool show_marker) {
+    ImGui::TextDisabled("%s (%s)", title, legend);
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 sz(std::max(220.0f, avail.x), 125.0f);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(248, 250, 253, 255), 4.0f);
+    dl->AddRect(p0, p1, IM_COL32(198, 208, 222, 255), 4.0f);
+
+    if (xs.size() >= 2 && y1.size() == xs.size()) {
+        double xmin = xs.front(), xmax = xs.back();
+        double ymin = 1e9, ymax = -1e9;
+        for (double v : y1) { ymin = std::min(ymin, v); ymax = std::max(ymax, v); }
+        for (double v : y2) { ymin = std::min(ymin, v); ymax = std::max(ymax, v); }
+        if (show_marker) { ymin = std::min(ymin, marker_y); ymax = std::max(ymax, marker_y); }
+        if (ymax - ymin < 1e-4) ymax = ymin + 1.0;
+        if (xmax - xmin < 1e-4) xmax = xmin + 1.0;
+
+        const float pad = 12.0f;
+        const float gx0 = p0.x + pad, gx1 = p1.x - pad;
+        const float gy0 = p0.y + pad, gy1 = p1.y - pad;
+        auto map_pt = [&](double x, double y) -> ImVec2 {
+            const float u = static_cast<float>((x - xmin) / (xmax - xmin));
+            const float v = static_cast<float>((y - ymin) / (ymax - ymin));
+            return ImVec2(gx0 + u * (gx1 - gx0), gy1 - v * (gy1 - gy0));
+        };
+        for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
+            dl->AddLine(map_pt(xs[i], y1[i]), map_pt(xs[i + 1], y1[i + 1]), IM_COL32(37, 99, 235, 255), 2.0f);
+            if (y2.size() == xs.size()) {
+                dl->AddLine(map_pt(xs[i], y2[i]), map_pt(xs[i + 1], y2[i + 1]), IM_COL32(220, 38, 38, 255), 1.8f);
+            }
+        }
+        if (show_marker) {
+            const ImVec2 mp = map_pt(marker_x, marker_y);
+            dl->AddCircleFilled(mp, 4.5f, IM_COL32(16, 185, 129, 255));
+            dl->AddCircle(mp, 7.0f, IM_COL32(6, 95, 70, 255), 12, 1.5f);
+        }
+    }
+    ImGui::Dummy(sz);
+}
+
+} // namespace
+
+void draw_engineering_suites_window(
+    AircraftDesignParams &params,
+    const LiveEvidenceSummary &evidence,
+    WorkerIPC *ipc,
+    std::string &export_banner,
+    const std::function<void()> &push_undo,
+    const std::function<void()> &rebuild_geometry) {
+    if (!params.show_engineering_suites) {
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Full-Spectrum Engineering Suites (Controls, Stealth, Subsystems, CAM)", &params.show_engineering_suites)) {
+        ImGui::End();
+        return;
+    }
+    bool changed = false;
+    if (ImGui::BeginTabBar("EngSuitesTabs")) {
+        if (ImGui::BeginTabItem("Dynamics & LQR/Bode")) {
+            const auto &c = evidence.ext_controls;
+            ImGui::Text("6-DoF Linearized Modes: %s", c.modes_stable ? "STABLE" : "MARGINAL/UNSTABLE");
+            ImGui::Text("Short-Period: wn=%.2f rad/s, zeta=%.3f | Phugoid: wn=%.3f, zeta=%.3f",
+                        c.short_period_wn_rad_s, c.short_period_zeta, c.phugoid_wn_rad_s, c.phugoid_zeta);
+            ImGui::Text("Dutch Roll: wn=%.2f rad/s, zeta=%.3f | Roll tau=%.3fs | Spiral=%.4f",
+                        c.dutch_roll_wn_rad_s, c.dutch_roll_zeta, c.roll_tau_s, c.spiral_pole_1_s);
+            ImGui::Separator();
+            ImGui::Text("CARE LQR Pitch Gains: K_theta = %.3f | K_q = %.3f", c.lqr_k_theta, c.lqr_k_q);
+            ImGui::Text("Bode Margins: GM = %.1f dB | PM = %.1f deg (%s)",
+                        c.bode_gain_margin_db, c.bode_phase_margin_deg, c.control_margins_ok ? "OK" : "TIGHT");
+            ImGui::Text("Avionics Buses: ARINC 429 = %.1f%% | MIL-STD-1553B = %.1f%%",
+                        c.arinc429_bus_util_pct, c.mil1553_bus_util_pct);
+            draw_bode_and_carpet_chart("Open-Loop Pitch Bode (Mag dB [Blue] & Phase/10 [Red])",
+                                       c.bode_freq_rad_s, c.bode_mag_db, c.bode_phase_deg, "freq 0.4..500 rad/s", 0, 0, false);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Carpet, RANS & V-n")) {
+            if (ImGui::Checkbox("Vortex Generators (+Stall Margin)", &params.vortex_generators)) {
+                push_undo();
+                changed = true;
+            }
+            const auto &a = evidence.ext_aero;
+            ImGui::Text("Zhukovsky Conformal CL=%.3f | Area-Rule Wave Mult=%.3fx | CD_wave=%.4f",
+                        a.zhukovsky_cl, a.area_rule_wave_mult, a.sears_haack_cd_wave);
+            ImGui::Text("2D RANS FVM: CL=%.3f | CD=%.4f | Cf=%.5f | Sep x/c=%.2f | Res=%.2e",
+                        a.rans_cl, a.rans_cd, a.rans_cf_skin, a.rans_sep_xc, a.rans_residual_l2);
+            const auto &sz = evidence.ext_sizing;
+            ImGui::Separator();
+            ImGui::Text("Design Point: W/S=%.1f N/m2 (Max Stall %.1f) | T/W=%.2f (MinReq %.2f) -> %s",
+                        sz.design_wing_loading_n_m2, sz.ws_max_stall_n_m2, sz.design_tw, sz.min_tw_at_design_ws,
+                        sz.sizing_point_feasible ? "FEASIBLE" : "UNDERSIZED");
+            draw_bode_and_carpet_chart("Constraint Carpet (T/W Cruise [Blue] & Turn [Red], Green=Design)",
+                                       sz.sweep_ws_n_m2, sz.tw_cruise_curve, sz.tw_turn_curve, "W/S N/m2",
+                                       sz.design_wing_loading_n_m2, sz.design_tw, true);
+            const auto &m = evidence.ext_mfg;
+            ImGui::Text("V-n Envelope: Va=%.1f m/s | Gust Peak=%.2fg | Autoclave DOC=%.1f%% (Void %.2f%%)",
+                        m.maneuver_corner_va_m_s, m.gust_peak_load_g, m.resin_degree_of_cure * 100.0, m.void_fraction_pct);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Flutter, Fracture & MRO")) {
+            if (ImGui::SliderFloat("Initial Crack (mm)", &params.initial_crack_mm, 0.2f, 8.0f, "%.2f")) {
+                changed = true;
+            }
+            const auto &f = evidence.ext_flutter;
+            ImGui::Text("2-DoF Flutter Vf = %.1f m/s | Divergence Vd = %.1f m/s | Margin=%.2fx (%s)",
+                        f.flutter_speed_m_s, f.divergence_speed_m_s, f.flutter_margin, f.flutter_safe ? "SAFE" : "FLUTTER RISK");
+            ImGui::Text("Paris Law Fracture: Kc Critical=%.1f mm | Cycles=%.0f | NDI Every=%.0f cyc (%s)",
+                        f.critical_crack_mm, f.cycles_to_critical, f.ndi_interval_cycles, f.fracture_safe ? "OK" : "FAIL");
+            ImGui::Text("Thin-Wall Bredt Shear Flow=%.0f N/m | Diag Tension k=%.2f", f.shear_flow_n_m, f.diagonal_tension_k);
+            ImGui::Separator();
+            const auto &mro = evidence.ext_mro;
+            ImGui::Text("System MTBF=%.0f hr | LRU MTTR=%.0f min | Galvanic Risk=%s | Recycle=%.0f%%",
+                        mro.system_mtbf_hours, mro.mttr_minutes, mro.galvanic_corrosion_risk ? "HIGH" : "LOW", mro.recyclability_pct);
+            ImGui::Text("Propulsion Cycles: Surge Margin=%.1f%% (%s) | Scramjet Isp=%.0fs | PDE eta=%.1f%%",
+                        evidence.ext_cycles.compressor_surge_margin_pct,
+                        evidence.ext_cycles.surge_safe ? "SAFE" : "SURGE",
+                        evidence.ext_cycles.scramjet_isp_s,
+                        evidence.ext_cycles.pde_humphrey_eta * 100.0);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Subsystems, Stealth & EMC")) {
+            changed |= ImGui::SliderFloat("Hyd Pressure (bar)", &params.hyd_pressure_bar, 100.0f, 350.0f, "%.0f");
+            changed |= ImGui::Checkbox("Stealth RAM Coating", &params.use_stealth_ram);
+            if (params.use_stealth_ram) {
+                changed |= ImGui::SliderFloat("RAM Thickness (mm)", &params.ram_thickness_mm, 0.2f, 5.0f, "%.2f");
+            }
+            changed |= ImGui::SliderFloat("Lightning Zone 1A (kA)", &params.lightning_ka, 30.0f, 220.0f, "%.0f");
+            const auto &sub = evidence.ext_subsystems;
+            ImGui::Text("Hyd Actuator Margin=%.2fx | Pump=%.2f kW | ECS Cool Margin=%.1f kW",
+                        sub.actuator_margin, sub.hyd_pump_power_kw, sub.ecs_cooling_margin_kw);
+            ImGui::Text("Oleo Landing=%.2fg | Brake Energy=%.2f MJ | Stop Dist=%.1f m | OBIGGS=%s",
+                        sub.oleo_load_factor_g, sub.brake_energy_mj, sub.landing_stop_dist_m,
+                        sub.obiggs_inert_ok ? "INERT OK" : "EXPLOSIVE RISK");
+            const auto &sig = evidence.ext_signatures;
+            ImGui::Separator();
+            ImGui::Text("RCS=%.5f m2 (%.1f dBsm) | IR=%.1f W/sr | RWR=%.1f km | BurnThrough=%.2f km",
+                        sig.rcs_m2, sig.rcs_dbsm, sig.ir_intensity_w_sr, sig.rwr_detect_km, sig.burn_through_km);
+            ImGui::Text("SAE ARP5412 Lightning Foil dT=%.1f C | HIRF Induced=%.2f V (%s)",
+                        sig.lightning_temp_rise_c, sig.hirf_induced_v, sig.lightning_emc_ok ? "EMC/LIGHTNING OK" : "FAIL");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Orbital, Safety & CAM")) {
+            changed |= ImGui::SliderFloat("Orbit Target Alt (km)", &params.orbit_target_alt_km, 250.0f, 40000.0f, "%.0f");
+            changed |= ImGui::SliderInt("Redundant FCC Channels", &params.redundant_fcc_channels, 1, 4);
+            const auto &o = evidence.ext_orbital;
+            ImGui::Text("Hohmann Total dV=%.0f m/s (%.1f hr) | Bi-Elliptic=%.0f m/s | J2 RAAN=%.2f deg/d",
+                        o.hohmann_total_dv_m_s, o.hohmann_time_hr, o.bielliptic_total_dv_m_s, o.j2_raan_drift_deg_day);
+            ImGui::Text("RW Saturation=%.1f hr (%s) | Rad Dose=%.2f krad (%s)",
+                        o.rw_saturation_hours, o.attitude_ok ? "OK" : "SATURATES",
+                        o.radiation_dose_krad, o.radiation_ok ? "OK" : "FAIL");
+            ImGui::Separator();
+            const auto &sz = evidence.ext_sizing;
+            ImGui::Text("ARP4761 FTA Catastrophic=%.2e/hr (%s <=1e-9) | FMEA RPN=%d",
+                        sz.fta_catastrophic_prob_hr, sz.arp4761_1e9_ok ? "PASS" : "FAIL", sz.fmea_rpn);
+            ImGui::Text("TMR/QMR Fault Voter Isolation: %s (Voted=%.2f) | WCET Margin=%.1f%%",
+                        evidence.ext_mro.faulted_channel_isolated ? "ISOLATED" : "NOT ISOLATED",
+                        evidence.ext_mro.voted_output, evidence.ext_mro.wcet_margin_pct);
+            ImGui::Text("Zero-Zero Ejection Tail Clearance: %s | CNC Scallop Ra=%.2f um",
+                        evidence.ext_mro.ejection_tail_clear ? "CLEAR" : "STRIKE RISK",
+                        evidence.ext_mfg.cnc_scallop_ra_um);
+            ImGui::TextDisabled("Certification Lock: DESIGN_ASSESSMENT_ONLY (Not FAA/DGCA/EASA Approved)");
+            if (ImGui::Button("Export 3-Axis CNC G-Code (.nc)") && ipc != nullptr) {
+                const auto out_nc = ipc->tmp_dir() / "cam_wing_rib.nc";
+                std::ostringstream js;
+                js << "{\n  \"part_name\": \"" << params.project_name << "\",\n"
+                   << "  \"span_mm\": " << (params.wingspan_m * 1000.0f) << ",\n"
+                   << "  \"chord_mm\": " << (params.root_chord_m * 1000.0f) << ",\n"
+                   << "  \"stepover_mm\": 8.0,\n"
+                   << "  \"cut_depth_mm\": 4.0,\n"
+                   << "  \"output_path\": \"" << out_nc.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("export-gcode", js.str())
+                                    ? ("CAM G-Code queued -> " + out_nc.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    if (changed) {
+        rebuild_geometry();
+    }
+    ImGui::End();
+}
+
+void draw_pfd_hud_overlay(
+    const AircraftDesignParams &params,
+    const LiveEvidenceSummary &evidence,
+    float vp_x,
+    float vp_y,
+    float vp_w,
+    float vp_h) {
+    if (!params.show_pfd_hud || vp_w < 220.0f || vp_h < 180.0f) {
+        return;
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImU32 hud_green = IM_COL32(22, 163, 74, 220);
+    const ImU32 hud_warn = IM_COL32(220, 38, 38, 240);
+    const float cx = vp_x + 0.5f * vp_w;
+    const float cy = vp_y + 0.5f * vp_h;
+    const float pitch_px = params.alpha_deg * 3.0f;
+    const float bank_rad = params.rc_roll * 0.45f;
+    const float c = std::cos(bank_rad), s = std::sin(bank_rad);
+
+    // Horizon & Pitch Ladder
+    auto rot_pt = [&](float lx, float ly) -> ImVec2 {
+        return ImVec2(cx + lx * c - ly * s, cy + pitch_px + lx * s + ly * c);
+    };
+    dl->AddLine(rot_pt(-90.0f, 0.0f), rot_pt(-22.0f, 0.0f), hud_green, 2.0f);
+    dl->AddLine(rot_pt(22.0f, 0.0f), rot_pt(90.0f, 0.0f), hud_green, 2.0f);
+    dl->AddLine(rot_pt(-45.0f, -30.0f), rot_pt(-18.0f, -30.0f), hud_green, 1.4f);
+    dl->AddLine(rot_pt(18.0f, -30.0f), rot_pt(45.0f, -30.0f), hud_green, 1.4f);
+    // Waterline boresight W
+    dl->AddLine(ImVec2(cx - 14.0f, cy), ImVec2(cx - 5.0f, cy), hud_green, 2.0f);
+    dl->AddLine(ImVec2(cx + 5.0f, cy), ImVec2(cx + 14.0f, cy), hud_green, 2.0f);
+    dl->AddCircle(ImVec2(cx, cy), 4.0f, hud_green, 12, 1.6f);
+
+    // Airspeed & Altitude HUD Tapes
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "IAS %.1f m/s\nM %.2f", params.airspeed_m_s, evidence.mach);
+    dl->AddRect(ImVec2(vp_x + 14.0f, cy - 26.0f), ImVec2(vp_x + 112.0f, cy + 26.0f), hud_green, 3.0f);
+    dl->AddText(ImVec2(vp_x + 20.0f, cy - 18.0f), hud_green, buf);
+
+    std::snprintf(buf, sizeof(buf), "ALT %.0f m\nRCS %.1fdB", params.altitude_asl_m, evidence.ext_signatures.rcs_dbsm);
+    dl->AddRect(ImVec2(vp_x + vp_w - 118.0f, cy - 26.0f), ImVec2(vp_x + vp_w - 14.0f, cy + 26.0f), hud_green, 3.0f);
+    dl->AddText(ImVec2(vp_x + vp_w - 112.0f, cy - 18.0f), hud_green, buf);
+
+    std::snprintf(buf, sizeof(buf), "Vf %.0f m/s | GM %.1fdB | LQR K=%.2f/%.2f",
+                  evidence.ext_flutter.flutter_speed_m_s, evidence.ext_controls.bode_gain_margin_db,
+                  evidence.ext_controls.lqr_k_theta, evidence.ext_controls.lqr_k_q);
+    dl->AddText(ImVec2(vp_x + 14.0f, vp_y + vp_h - 24.0f),
+                evidence.ext_flutter.flutter_safe ? hud_green : hud_warn, buf);
+}
+
+} // namespace aerolab
