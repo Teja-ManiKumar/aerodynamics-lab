@@ -108,6 +108,41 @@ void draw_engineering_suites_window(
             ImGui::Text("Design Point: W/S=%.1f N/m2 (Max Stall %.1f) | T/W=%.2f (MinReq %.2f) -> %s",
                         sz.design_wing_loading_n_m2, sz.ws_max_stall_n_m2, sz.design_tw, sz.min_tw_at_design_ws,
                         sz.sizing_point_feasible ? "FEASIBLE" : "UNDERSIZED");
+            ImGui::Text("MTOW Closure: %.2f kg (OEW %.2f, Energy %.2f) | L/D=%.1f | y+1 Cell=%.4f mm (%s)",
+                        sz.converged_mtow_kg, sz.empty_weight_kg, sz.energy_or_fuel_kg,
+                        sz.cruise_ld, sz.y_plus_1_cell_mm, sz.sizing_converged ? "CONVERGED" : "OPEN");
+            if (ImGui::Button("Run 3D VLM + Trim/SM") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
+                   << "  \"altitude_m\": " << params.altitude_asl_m << ",\n"
+                   << "  \"mass_kg\": " << std::max(0.5, evidence.total_mass_kg) << "\n}";
+                export_banner = ipc->launch_python_command("aero-vlm-trim", js.str())
+                                    ? "Prandtl-Glauert 3D VLM + Trim/Neutral Point queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Run Iterative MTOW Sizing") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"cruise_speed_m_s\": " << std::max(8.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"altitude_m\": " << params.altitude_asl_m << "\n}";
+                export_banner = ipc->launch_python_command("conceptual-sizing", js.str())
+                                    ? "Iterative MTOW & Mission Sizing queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Run 2D Riemann CFD + OpenFOAM/SU2") && ipc != nullptr) {
+                const auto cfd_dir = ipc->tmp_dir() / "cfd_cases";
+                std::ostringstream js;
+                js << "{\n  \"mach\": " << std::max(0.08, evidence.mach) << ",\n"
+                   << "  \"chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"altitude_m\": " << params.altitude_asl_m << ",\n"
+                   << "  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"export_dir\": \"" << cfd_dir.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("high-fidelity-cfd", js.str())
+                                    ? ("2D Riemann CFD + OpenFOAM/SU2 queued -> " + cfd_dir.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
             draw_bode_and_carpet_chart("Constraint Carpet (T/W Cruise [Blue] & Turn [Red], Green=Design)",
                                        sz.sweep_ws_n_m2, sz.tw_cruise_curve, sz.tw_turn_curve, "W/S N/m2",
                                        sz.design_wing_loading_n_m2, sz.design_tw, true);
