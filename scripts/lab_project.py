@@ -28,8 +28,16 @@ from desktop_worker.twin_comparison import compare_frozen_run_and_source, export
 from geometry.fixed_wing_cad import ParametricWingSpec, compute_wing_geometry_properties, export_2d_engineering_drawing_svg_dxf  # noqa: E402
 from geometry.part_designer import CustomPartRecipe, build_custom_part, swap_assembly_part  # noqa: E402
 from geometry.freeform_cad import build_freeform_cad_model, solve_freeform_sketch  # noqa: E402
-from geometry.mechanical_mates import solve_mechanical_mates  # noqa: E402
-from geometry.standard_library import build_standard_bom_summary, list_standard_library  # noqa: E402
+from geometry.mechanical_mates import export_assembly_step_xcaf, solve_mechanical_mates, sweep_mate_envelope  # noqa: E402
+from geometry.standard_library import (  # noqa: E402
+    build_standard_bom_summary,
+    evaluate_bolted_joint_mechanics,
+    generate_fastener_stack_instances,
+    list_standard_library,
+)
+from geometry.ewis_harness import build_ewis_3d_bundle_step, evaluate_ewis_harness, export_ewis_nailboard_svg_dxf  # noqa: E402
+from geometry.ecad_mcad import build_ecad_pcb_occt, export_idf_emn_emp, parse_idf_emn_emp  # noqa: E402
+from geometry.drawing_mbd import export_engineering_drawing_mbd  # noqa: E402
 from optimization.bounded_sweep import run_bounded_sweep  # noqa: E402
 from physics.validation.virtual_evidence_scorecard import compute_virtual_evidence_scorecard  # noqa: E402
 from physics.aerodynamics.fixed_wing import run_fixed_wing_mission  # noqa: E402
@@ -93,6 +101,11 @@ def main() -> int:
             "freeform-cad",
             "standard-library",
             "solve-mates",
+            "assembly-step",
+            "fastener-joint",
+            "ewis-harness",
+            "ecad-mcad",
+            "drawing-mbd",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -469,7 +482,45 @@ def main() -> int:
             write_result(args.output, res)
         elif args.command == "solve-mates":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
-            write_result(args.output, solve_mechanical_mates(spec))
+            res = solve_mechanical_mates(spec)
+            if spec.get("sweep"):
+                res["envelope"] = sweep_mate_envelope(spec, steps=int(spec.get("sweep_steps", 9)))
+            write_result(args.output, res)
+        elif args.command == "assembly-step":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            step_p = Path(spec.get("export_step_path") or (args.output.parent / "assembly_xcaf.step"))
+            write_result(args.output, export_assembly_step_xcaf(spec, step_p))
+        elif args.command == "fastener-joint":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out = evaluate_bolted_joint_mechanics(spec)
+            if spec.get("generate_pattern", True):
+                out["hardware_pattern"] = generate_fastener_stack_instances(spec)
+            write_result(args.output, out)
+        elif args.command == "ewis-harness":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            ev = evaluate_ewis_harness(spec)
+            if spec.get("export_dir"):
+                ed = Path(spec["export_dir"])
+                ev["nailboard"] = export_ewis_nailboard_svg_dxf(ev, ed)
+                if spec.get("export_3d_step", False):
+                    sp = ed / "ewis_bundle.step"
+                    if build_ewis_3d_bundle_step(ev, sp):
+                        ev["step_path"] = str(sp)
+            write_result(args.output, ev)
+        elif args.command == "ecad-mcad":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            if spec.get("emn_text"):
+                parsed = parse_idf_emn_emp(str(spec["emn_text"]), str(spec.get("emp_text", "")))
+                spec = {**spec, **parsed}
+            exp_dir = Path(spec["export_dir"]) if spec.get("export_dir") else None
+            out = build_ecad_pcb_occt(spec, export_dir=exp_dir)
+            if exp_dir is not None and spec.get("export_idf", True):
+                out["idf_exports"] = export_idf_emn_emp(spec, exp_dir, stem=str(spec.get("board_name", "pcb")).lower())
+            write_result(args.output, out)
+        elif args.command == "drawing-mbd":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_dir = Path(spec.get("export_dir") or (args.output.parent / "drawing_mbd"))
+            write_result(args.output, export_engineering_drawing_mbd(spec, out_dir, stem=str(spec.get("stem", "engineering_drawing"))))
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

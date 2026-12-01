@@ -51,6 +51,50 @@ std::array<double, 3> quat_rot(const std::array<double, 4> &q, const std::array<
     };
 }
 
+double dot3(const std::array<double, 3> &a, const std::array<double, 3> &b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+std::array<double, 3> cross3(const std::array<double, 3> &a, const std::array<double, 3> &b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+// Exact 15-axis Separating Axis Theorem signed separation (m) between two OBBs (< 0 => interpenetration).
+double obb_sat_separation_m(
+    const std::array<double, 3> &pa, const std::array<double, 4> &qa, const std::array<double, 3> &ea,
+    const std::array<double, 3> &pb, const std::array<double, 4> &qb, const std::array<double, 3> &eb) {
+    const std::array<double, 3> A[3] = {
+        quat_rot(qa, {1.0, 0.0, 0.0}),
+        quat_rot(qa, {0.0, 1.0, 0.0}),
+        quat_rot(qa, {0.0, 0.0, 1.0}),
+    };
+    const std::array<double, 3> B[3] = {
+        quat_rot(qb, {1.0, 0.0, 0.0}),
+        quat_rot(qb, {0.0, 1.0, 0.0}),
+        quat_rot(qb, {0.0, 0.0, 1.0}),
+    };
+    const std::array<double, 3> t{pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]};
+    double max_sep = -1e9;
+    auto test_axis = [&](std::array<double, 3> L) {
+        const double ln = std::sqrt(dot3(L, L));
+        if (ln <= 1e-8) return;
+        L = {L[0] / ln, L[1] / ln, L[2] / ln};
+        const double ra = ea[0] * std::abs(dot3(A[0], L)) + ea[1] * std::abs(dot3(A[1], L)) + ea[2] * std::abs(dot3(A[2], L));
+        const double rb = eb[0] * std::abs(dot3(B[0], L)) + eb[1] * std::abs(dot3(B[1], L)) + eb[2] * std::abs(dot3(B[2], L));
+        max_sep = std::max(max_sep, std::abs(dot3(t, L)) - (ra + rb));
+    };
+    for (int i = 0; i < 3; ++i) {
+        test_axis(A[i]);
+        test_axis(B[i]);
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            test_axis(cross3(A[i], B[j]));
+        }
+    }
+    return max_sep;
+}
+
 int free_dof_for_mate(MateKind kind) {
     switch (kind) {
     case MateKind::Rigid: return 0;
@@ -264,22 +308,19 @@ MechanicalMatesSolution run_fk_pass(
         for (std::size_t j = i + 1; j < bodies.size(); ++j) {
             if (!bodies[j].collision_enabled) continue;
             if (adj.contains({bodies[i].id, bodies[j].id})) continue;
-            const auto &pi = sol.body_poses[i].world_pos_m;
-            const auto &pj = sol.body_poses[j].world_pos_m;
-            const auto &ei = bodies[i].half_extents_m;
-            const auto &ej = bodies[j].half_extents_m;
-            const double gx = std::abs(pi[0] - pj[0]) - (ei[0] + ej[0]);
-            const double gy = std::abs(pi[1] - pj[1]) - (ei[1] + ej[1]);
-            const double gz = std::abs(pi[2] - pj[2]) - (ei[2] + ej[2]);
-            const double max_sep = std::max({gx, gy, gz});
+            const double max_sep = obb_sat_separation_m(
+                sol.body_poses[i].world_pos_m, sol.body_poses[i].quat_wxyz, bodies[i].half_extents_m,
+                sol.body_poses[j].world_pos_m, sol.body_poses[j].quat_wxyz, bodies[j].half_extents_m);
             sol.min_clearance_mm = std::min(sol.min_clearance_mm, max_sep * 1000.0);
-            if (max_sep < -0.002) { // > 2 mm overlap
+            if (max_sep < -0.002) { // > 2 mm SAT OBB overlap
                 sol.any_interference = true;
                 sol.interference_pairs.emplace_back(bodies[i].id, bodies[j].id);
             }
         }
     }
 
+    sol.swept_min_clearance_mm = sol.min_clearance_mm;
+    sol.swept_interference = sol.any_interference;
     sol.valid = true;
     sol.summary = "Mates: " + std::to_string(sol.active_mates) + " | Free DoF: " + std::to_string(sol.total_free_dof) +
                   (sol.any_limit_violated ? " | LIMIT BREACH" : " | Limits OK") +
@@ -368,6 +409,26 @@ MechanicalMatesSolution solve_mechanical_mates(
     auto out = run_fk_pass(bodies, mates, animate && override_id.empty(), anim_time_s,
                            external_load_scale, override_id, override_val);
     out.max_loop_error_mm = loop_err_mm;
+    // Dynamic travel-sweep clearance envelope across animated joint limits
+    double swept_min_mm = out.min_clearance_mm;
+    bool swept_hit = out.any_interference;
+    bool has_moving = false;
+    for (const auto &m : mates) {
+        if (!m.suppressed && m.kind != MateKind::Rigid && m.kind != MateKind::Gear && m.kind != MateKind::RackPinion) {
+            has_moving = true;
+            break;
+        }
+    }
+    if (has_moving && bodies.size() >= 2 && bodies.size() <= 48) {
+        for (int s = 0; s < 5; ++s) {
+            const double t_probe = static_cast<double>(s) * (3.14159265358979323846 / (2.2 * 4.0));
+            const auto probe = run_fk_pass(bodies, mates, true, t_probe, external_load_scale, "", 0.0);
+            swept_min_mm = std::min(swept_min_mm, probe.min_clearance_mm);
+            swept_hit = swept_hit || probe.any_interference;
+        }
+    }
+    out.swept_min_clearance_mm = swept_min_mm;
+    out.swept_interference = swept_hit;
     return out;
 }
 

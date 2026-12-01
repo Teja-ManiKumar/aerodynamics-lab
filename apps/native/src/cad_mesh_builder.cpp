@@ -2323,6 +2323,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.mates_min_clearance_mm = msol.min_clearance_mm;
     summary.mates_limit_violated = msol.any_limit_violated;
     summary.mates_interference = msol.any_interference;
+    summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
+    summary.mates_swept_interference = msol.swept_interference;
     summary.mates_summary = msol.summary;
     summary.mates_min_fos = 50.0;
     for (const auto &ms : msol.mate_states) {
@@ -2337,8 +2339,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     fh.continuous_current_a = summary.hover_or_cruise_current_a;
     const auto fhr = lab::evaluate_fastener_and_harness_safety(fh);
     summary.bolt_shear_fos = fhr.joint_shear_fos;
+    summary.bolt_torque_nm = fhr.recommended_torque_nm;
+    summary.bolt_bearing_fos = fhr.bearing_fos;
     summary.wire_drop_v = fhr.wire_drop_v;
     summary.wire_ampacity_a = fhr.wire_ampacity_a;
+    summary.harness_derating_factor = fhr.bundle_derating_factor;
     summary.bolt_ok = fhr.bolt_ok;
     summary.wire_ok = fhr.wire_ok;
 
@@ -2698,23 +2703,38 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
     emit_view("FRONT VIEW (YZ SPAN/DIHEDRAL)", 890.0f, 185.0f, 1, 2);
     emit_view("RIGHT SIDE VIEW (XZ PROFILE)", 310.0f, 495.0f, 0, 2);
 
-    // Overall dimension & GD&T Feature Control Frames
-    out << "  <text x=\"630\" y=\"375\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\" fill=\"#0f172a\">GD&amp;T &amp; ENVELOPE SPECIFICATIONS (ISO 1101 / SI mm)</text>\n"
-        << "  <rect x=\"630\" y=\"392\" width=\"240\" height=\"30\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"640\" y=\"412\" font-family=\"monospace\" font-size=\"13\" fill=\"#0f172a\">[ // | 0.05 | A ] MOUNT DATUM</text>\n"
-        << "  <rect x=\"885\" y=\"392\" width=\"250\" height=\"30\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"895\" y=\"412\" font-family=\"monospace\" font-size=\"13\" fill=\"#0f172a\">[ /\\ | 0.10 | B ] ROTOR RUNOUT</text>\n"
+    // Section A-A cut & 45-degree cross-hatch envelope preview + BOM Leader Balloons
+    out << "  <text x=\"630\" y=\"356\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\" fill=\"#0f172a\">SECTION A-A, BOM BALLOONS &amp; ISO 1101 / ASME Y14.5 GD&amp;T</text>\n"
+        << "  <rect x=\"630\" y=\"368\" width=\"110\" height=\"58\" fill=\"#ffffff\" stroke=\"#b91c1c\" stroke-width=\"1.6\"/>\n"
+        << "  <line x1=\"635\" y1=\"426\" x2=\"665\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
+        << "  <line x1=\"655\" y1=\"426\" x2=\"685\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
+        << "  <line x1=\"675\" y1=\"426\" x2=\"705\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
+        << "  <line x1=\"695\" y1=\"426\" x2=\"725\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
+        << "  <rect x=\"752\" y=\"368\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"758\" y=\"385\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ // | 0.05 | A ] MOUNT DATUM</text>\n"
+        << "  <rect x=\"966\" y=\"368\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"972\" y=\"385\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ (+) | O0.10 (M) | A | B ]</text>\n"
+        << "  <rect x=\"752\" y=\"400\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"758\" y=\"417\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ _|_ | 0.03 | A ] HUB AXIS</text>\n"
+        << "  <rect x=\"966\" y=\"400\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
+        << "  <text x=\"972\" y=\"417\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ FLAT | 0.03 ] DATUM A</text>\n"
         << "  <text x=\"630\" y=\"452\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Overall L x W x H: "
-        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm</text>\n"
+        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm | Fastener T=" << summary.bolt_torque_nm << " Nm</text>\n"
         << "  <text x=\"630\" y=\"474\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">CoG (mm): ("
         << (summary.center_of_mass_m[0] * 1000.0) << ", " << (summary.center_of_mass_m[1] * 1000.0) << ", "
         << (summary.center_of_mass_m[2] * 1000.0) << ") | 1st Bending f1: " << summary.modal_f1_hz << " Hz</text>\n"
         << "  <text x=\"630\" y=\"496\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">BOM (" << scene.assembly_parts.size() << " Assemblies): ";
     for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
         if (i > 0) out << ", ";
-        out << scene.assembly_parts[i].name;
+        out << "[" << (i + 1) << "] " << scene.assembly_parts[i].name;
     }
-    out << "</text>\n";
+    out << "</text>\n"
+        << "  <text x=\"630\" y=\"520\" font-family=\"monospace\" font-size=\"11\" fill=\"#475569\">REV TABLE: [REV A | 2026-12-01 | HLR/Section + BOM Balloons + MBD PMI Initial Release]</text>\n";
+    for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
+        const float bx = 645.0f + static_cast<float>(i) * 52.0f;
+        out << "  <circle cx=\"" << bx << "\" cy=\"548\" r=\"11\" fill=\"#ffffff\" stroke=\"#dc2626\" stroke-width=\"1.5\"/>\n"
+            << "  <text x=\"" << (bx - 4.0f) << "\" y=\"552\" font-family=\"monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"#dc2626\">" << (i + 1) << "</text>\n";
+    }
 
     // Title block bottom bar
     out << "  <rect x=\"18\" y=\"640\" width=\"1164\" height=\"182\" fill=\"#f1f5f9\" stroke=\"#1e293b\" stroke-width=\"2\"/>\n"

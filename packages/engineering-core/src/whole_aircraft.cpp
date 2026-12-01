@@ -164,20 +164,35 @@ CreatorArchetypeResult evaluate_creator_archetypes(const CreatorArchetypeParams 
 
 FastenerHarnessResult evaluate_fastener_and_harness_safety(const FastenerHarnessParams &p) {
     FastenerHarnessResult out{};
-    // ISO 4762 M2, M2.5, M3, M4, M5, M6 shear capacities (Grade 12.9 ~720 MPa * stress area) and steel masses (kg)
+    // ISO 4762 M2, M2.5, M3, M4, M5, M6 shear & tensile capacities (Grade 12.9) and steel masses (kg)
     static constexpr double kShear12_9[6] = {1490.0, 2440.0, 3620.0, 6320.0, 10220.0, 14470.0};
+    static constexpr double kTensile12_9[6] = {2530.0, 4130.0, 6140.0, 10700.0, 17300.0, 24500.0};
+    static constexpr double kNomDiaM[6] = {0.0020, 0.0025, 0.0030, 0.0040, 0.0050, 0.0060};
     static constexpr double kMassSteel[6] = {0.000255, 0.000525, 0.001000, 0.002300, 0.004000, 0.007600};
     const int idx = std::clamp(p.screw_size_idx, 0, 5);
     const double mat_shear_scale = p.titanium_grade5 ? 0.79 : 1.0;
     const double mat_mass_scale = p.titanium_grade5 ? 0.57 : 1.0;
 
     out.single_bolt_shear_n = kShear12_9[idx] * mat_shear_scale;
+    const double single_bolt_tensile_n = kTensile12_9[idx] * mat_shear_scale;
     const int n_bolts = std::max(1, p.fasteners_per_joint);
     out.fastener_mass_kg = static_cast<double>(n_bolts) * kMassSteel[idx] * mat_mass_scale * 4.0;
-    out.joint_shear_fos = (out.single_bolt_shear_n * static_cast<double>(n_bolts)) / std::max(0.5, std::abs(p.joint_shear_load_n));
-    out.bolt_ok = out.joint_shear_fos >= 1.50;
+    const double shear_per_bolt = std::abs(p.joint_shear_load_n) / static_cast<double>(n_bolts);
+    const double tension_per_bolt = std::abs(p.axial_tension_load_n) / static_cast<double>(n_bolts);
+    out.joint_shear_fos = out.single_bolt_shear_n / std::max(0.25, shear_per_bolt);
 
-    // AWG 10..22 Silicone copper lookup
+    // Torque-tension preload (VDI 2230 ~65% proof load) and bearing allowable (t * d * sigma_br)
+    out.bolt_preload_n = 0.65 * single_bolt_tensile_n;
+    out.recommended_torque_nm = std::clamp(p.nut_factor_k, 0.08, 0.35) * kNomDiaM[idx] * out.bolt_preload_n;
+    const double bearing_cap_n = std::max(1e-4, p.joint_plate_thickness_m) * kNomDiaM[idx] *
+                                 (std::max(50.0, p.plate_bearing_allow_mpa) * 1e6);
+    out.bearing_fos = bearing_cap_n / std::max(0.25, shear_per_bolt);
+    const double r_v = shear_per_bolt / std::max(1.0, out.single_bolt_shear_n);
+    const double r_t = tension_per_bolt / std::max(1.0, single_bolt_tensile_n);
+    out.combined_interaction_ratio = r_v * r_v + r_t * r_t;
+    out.bolt_ok = (out.joint_shear_fos >= 1.50) && (out.bearing_fos >= 1.25) && (out.combined_interaction_ratio <= 1.0);
+
+    // AWG 10..22 Silicone copper lookup with SAE AS50881 conductor bundle & altitude derating
     struct AwgRow { int awg; double r_per_m; double g_per_m; double amp; };
     static constexpr AwgRow kAwg[] = {
         {10, 0.0033, 75.0, 50.0},
@@ -197,11 +212,18 @@ FastenerHarnessResult evaluate_fastener_and_harness_safety(const FastenerHarness
             sel = row;
         }
     }
+    const double n_cond = static_cast<double>(std::max(1, p.harness_bundle_conductors));
+    const double bundle_k = (n_cond <= 2.0) ? 1.0 : std::clamp(std::pow(n_cond, -0.22), 0.42, 1.0);
+    const double temp_k = std::sqrt(std::clamp((180.0 - p.ambient_temp_c) / 155.0, 0.20, 1.15));
+    const double alt_k = std::clamp(1.0 - std::max(0.0, p.altitude_m) * 1.1e-5, 0.65, 1.0);
+    out.bundle_derating_factor = bundle_k * temp_k * alt_k;
+
     const double wire_len = std::max(0.05, p.harness_length_m);
-    out.wire_drop_v = std::abs(p.continuous_current_a) * sel.r_per_m * wire_len * 2.0; // positive + ground return
+    const double copper_temp_scale = 1.0 + 0.00393 * std::max(-40.0, p.ambient_temp_c - 20.0);
+    out.wire_drop_v = std::abs(p.continuous_current_a) * sel.r_per_m * copper_temp_scale * wire_len * 2.0;
     out.wire_mass_kg = (sel.g_per_m * 0.001) * wire_len * 2.0;
-    out.wire_ampacity_a = sel.amp;
-    out.wire_ok = (std::abs(p.continuous_current_a) <= sel.amp * 1.10) && (out.wire_drop_v <= 0.80);
+    out.wire_ampacity_a = sel.amp * out.bundle_derating_factor;
+    out.wire_ok = (std::abs(p.continuous_current_a) <= out.wire_ampacity_a * 1.10) && (out.wire_drop_v <= 0.80);
     out.valid = true;
     return out;
 }

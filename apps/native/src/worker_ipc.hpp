@@ -44,6 +44,10 @@ public:
     std::string build_project_payload_json(const AircraftDesignParams &params) const;
     std::string build_part_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_drawing_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
+    std::string build_assembly_step_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
+    std::string build_ewis_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary, const std::filesystem::path &export_dir) const;
+    std::string build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
+    std::string build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const;
     std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
     static bool load_project_payload_json(const std::string &json_text, AircraftDesignParams &params);
 

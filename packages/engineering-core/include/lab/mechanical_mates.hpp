@@ -25,6 +25,8 @@ struct RigidBodyNode {
     std::array<double, 3> half_extents_m{0.05, 0.05, 0.02};
     bool grounded = false;
     bool collision_enabled = true;
+    std::string subassembly_id = "root";
+    std::array<double, 4> local_quat_wxyz{1.0, 0.0, 0.0, 0.0};
 };
 
 struct MechanicalMateSpec {
@@ -88,6 +90,8 @@ struct MechanicalMatesSolution {
     std::vector<SolvedMateState> mate_states;
     std::vector<std::pair<std::string, std::string>> interference_pairs;
     std::string summary;
+    double swept_min_clearance_mm = 999.0;
+    bool swept_interference = false;
 };
 
 MechanicalMatesSolution solve_mechanical_mates(

@@ -286,6 +286,22 @@ void AppWorkbench::draw_menu_bar() {
                 export_banner = "Saved 2D Orthographic GD&T Blueprint: " + svg_p;
             }
         }
+        if (ImGui::MenuItem("Export HLR 2D Drawing + Section A-A + MBD PMI (OCCT)")) {
+            ipc_->launch_python_command("drawing-mbd",
+                                        ipc_->build_drawing_mbd_payload_json(params, scene, repo_root_ / ".local" / "tmp" / "native_exports" / "drawing_mbd"));
+        }
+        if (ImGui::MenuItem("Export Assembly XCAF STEP Hierarchy (OCCT)")) {
+            ipc_->launch_python_command("assembly-step",
+                                        ipc_->build_assembly_step_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
+        }
+        if (ImGui::MenuItem("Export EWIS 3D Harness Bundle + Nailboard (SVG/DXF/STEP)")) {
+            ipc_->launch_python_command("ewis-harness",
+                                        ipc_->build_ewis_payload_json(params, evidence, repo_root_ / ".local" / "tmp" / "native_exports" / "ewis"));
+        }
+        if (ImGui::MenuItem("Export ECAD IDF 3.0 (.emn/.emp) + 3D PCB STEP + DRC")) {
+            ipc_->launch_python_command("ecad-mcad",
+                                        ipc_->build_ecad_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports" / "ecad"));
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {
             std::exit(0);
@@ -900,7 +916,9 @@ void AppWorkbench::draw_right_inspector() {
         ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
         ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
         ImGui::Text("Wind: %.1f m/s | Rho: %.3f | FoS: %.2fx", evidence.wind_speed_m_s, evidence.air_density_kg_m3, evidence.structural_fos);
-        ImGui::Text("Bolt: %.1fx | Wire: %.2fV [<=%.0fA]", evidence.bolt_shear_fos, evidence.wire_drop_v, evidence.wire_ampacity_a);
+        ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx) | Wire: %.2fV [<=%.0fA, x%.2f]",
+                    evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
+                    evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
         ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
                     evidence.resonance_safe ? "No Res" : "RES RISK");
         if (params.family == VehicleFamily::RocketSpacecraft) {

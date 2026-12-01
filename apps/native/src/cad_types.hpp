@@ -581,6 +581,11 @@ struct LiveEvidenceSummary {
     lab::SignaturesEmcResult ext_signatures{};
     lab::FaultTolHmiMroResult ext_mro{};
     lab::AltPropulsionResult ext_alt_prop{};
+    double bolt_torque_nm = 0.0;
+    double bolt_bearing_fos = 10.0;
+    double harness_derating_factor = 1.0;
+    double mates_swept_min_clearance_mm = 999.0;
+    bool mates_swept_interference = false;
 };
 
 } // namespace aerolab
