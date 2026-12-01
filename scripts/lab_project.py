@@ -46,6 +46,12 @@ from physics.aerodynamics.aero_sizing_cfd import (  # noqa: E402
     solve_2d_euler_fvm_airfoil,
     solve_3d_vlm_and_trim,
 )
+from physics.structures.wingbox_fea_fsi import (  # noqa: E402
+    export_nastran_bdf_and_calculix_shell,
+    run_two_way_fsi_wing,
+    solve_modal_buckling_and_pk_flutter,
+    solve_wingbox_shell_beam_fea,
+)
 from optimization.bounded_sweep import run_bounded_sweep  # noqa: E402
 from physics.validation.virtual_evidence_scorecard import compute_virtual_evidence_scorecard  # noqa: E402
 from physics.aerodynamics.fixed_wing import run_fixed_wing_mission  # noqa: E402
@@ -119,6 +125,9 @@ def main() -> int:
             "aero-vlm-trim",
             "conceptual-sizing",
             "high-fidelity-cfd",
+            "wingbox-fea",
+            "modal-buckling-flutter",
+            "two-way-fsi",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -559,6 +568,21 @@ def main() -> int:
             out = solve_2d_euler_fvm_airfoil(spec)
             if spec.get("export_dir"):
                 out["cfd_cases"] = export_openfoam_su2_cfd_cases(spec, Path(spec["export_dir"]))
+            write_result(args.output, out)
+        elif args.command == "wingbox-fea":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out = solve_wingbox_shell_beam_fea(spec)
+            if spec.get("export_dir"):
+                out["fea_decks"] = export_nastran_bdf_and_calculix_shell(spec, Path(spec["export_dir"]))
+            write_result(args.output, out)
+        elif args.command == "modal-buckling-flutter":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, solve_modal_buckling_and_pk_flutter(spec))
+        elif args.command == "two-way-fsi":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out = run_two_way_fsi_wing(spec)
+            if spec.get("export_dir"):
+                out["fea_decks"] = export_nastran_bdf_and_calculix_shell(spec, Path(spec["export_dir"]))
             write_result(args.output, out)
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))

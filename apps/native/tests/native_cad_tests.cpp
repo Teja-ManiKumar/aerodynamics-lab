@@ -573,6 +573,24 @@ int main() {
         assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "openfoam" / "constant" / "turbulenceProperties"));
         assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "su2" / "aerolab_rans.cfg"));
         assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "su2" / "domain.su2"));
+
+        // Section 5 verification: Wing-Box Shell/Beam FEM, Modal/Buckling/p-k Flutter, Two-Way FSI + NASTRAN/CalculiX
+        assert(ipc.launch_python_command(
+            "wingbox-fea", "{\"wingspan_m\": 2.4, \"mass_kg\": 14.0, \"load_factor_n\": 3.8}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "modal-buckling-flutter", "{\"wingspan_m\": 2.4, \"airspeed_m_s\": 42.0}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "two-way-fsi", "{\"wingspan_m\": 2.4, \"airspeed_m_s\": 42.0, \"export_dir\": \"" + (sec2_dir / "wingbox_decks").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "wingbox_decks" / "wingbox_nastran.bdf"));
+        assert(std::filesystem::exists(sec2_dir / "wingbox_decks" / "wingbox_shell_s4.inp"));
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack

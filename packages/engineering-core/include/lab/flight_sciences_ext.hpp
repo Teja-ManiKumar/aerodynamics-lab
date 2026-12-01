@@ -108,6 +108,12 @@ struct FlutterFractureParams {
     double web_thickness_m = 0.002;
     double web_shear_n = 4500.0;
     double web_height_m = 0.14;
+    double skin_thickness_m = 0.0018;
+    double rib_pitch_m = 0.20;
+    double e_modulus_pa = 7.1e10;
+    double g_modulus_pa = 2.69e10;
+    double sweep_deg = 12.0;
+    double compressive_skin_mpa = 22.0;
 };
 
 struct FlutterFractureResult {
@@ -123,6 +129,12 @@ struct FlutterFractureResult {
     double shear_center_offset_m = 0.0;
     double diagonal_tension_k = 0.0;
     bool fracture_safe = true;
+    double first_bending_hz = 0.0;
+    double first_torsion_hz = 0.0;
+    double buckling_load_factor = 1.0;
+    bool buckling_safe = true;
+    double aeroelastic_lift_ratio = 1.0;
+    double aileron_effectiveness = 1.0;
 };
 
 OrbitalTransferResult evaluate_orbital_and_transfer(const OrbitalTransferParams &p);
