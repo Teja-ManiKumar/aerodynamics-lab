@@ -553,6 +553,26 @@ int main() {
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         assert(ipc.snapshot_status().last_ok);
         assert(std::filesystem::exists(sec2_dir / "cam_5ax.nc"));
+
+        // Section 4 verification: 3D VLM + Trim, Iterative MTOW Sizing, 2D Riemann CFD + OpenFOAM/SU2 export
+        assert(ipc.launch_python_command(
+            "aero-vlm-trim", "{\"wingspan_m\": 2.2, \"airspeed_m_s\": 28.0, \"mass_kg\": 4.2}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "conceptual-sizing", "{\"propulsion_type\": \"electric\", \"payload_mass_kg\": 2.5, \"cruise_range_km\": 55.0}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "high-fidelity-cfd", "{\"mach\": 0.72, \"export_dir\": \"" + (sec2_dir / "cfd_cases").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "openfoam" / "system" / "snappyHexMeshDict"));
+        assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "openfoam" / "constant" / "turbulenceProperties"));
+        assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "su2" / "aerolab_rans.cfg"));
+        assert(std::filesystem::exists(sec2_dir / "cfd_cases" / "su2" / "domain.su2"));
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack

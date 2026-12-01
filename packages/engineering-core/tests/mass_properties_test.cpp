@@ -412,6 +412,17 @@ int main() {
         std::cerr << "Carpet sizing / ARP4761 1e-9 check failed\n";
         return 41;
     }
+    lab::CarpetSizingSafetyParams sz_turb;
+    sz_turb.turbine_mode = true;
+    sz_turb.payload_mass_kg = 5.0;
+    sz_turb.cruise_range_km = 250.0;
+    const auto sz_jet = lab::evaluate_carpet_sizing_and_safety(sz_turb);
+    if (!sz3.sizing_converged || sz3.converged_mtow_kg <= sz3.empty_weight_kg + sz3.energy_or_fuel_kg ||
+        sz3.y_plus_1_cell_mm <= 0.0 || !sz_jet.sizing_converged || sz_jet.converged_mtow_kg <= 5.0 ||
+        sz_jet.cruise_ld <= 5.0) {
+        std::cerr << "Iterative MTOW closure / y+1 check failed\n";
+        return 411;
+    }
     const auto mfg = lab::evaluate_mfg_and_virtual_test({});
     lab::MfgVirtualTestParams mfg_bad_dfm;
     mfg_bad_dfm.min_internal_radius_mm = 1.0; // smaller than 3 mm tool radius

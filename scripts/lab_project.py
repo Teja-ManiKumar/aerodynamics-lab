@@ -40,6 +40,12 @@ from geometry.ecad_mcad import build_ecad_pcb_occt, export_idf_emn_emp, parse_id
 from geometry.drawing_mbd import export_engineering_drawing_mbd  # noqa: E402
 from geometry.composites_layup import compute_ply_draping_and_flat_patterns, evaluate_composite_laminate  # noqa: E402
 from geometry.cam_manufacturing import analyze_dfm_manufacturability, evaluate_machining_physics, generate_cam_toolpath_and_gcode  # noqa: E402
+from physics.aerodynamics.aero_sizing_cfd import (  # noqa: E402
+    export_openfoam_su2_cfd_cases,
+    run_conceptual_sizing_and_mission,
+    solve_2d_euler_fvm_airfoil,
+    solve_3d_vlm_and_trim,
+)
 from optimization.bounded_sweep import run_bounded_sweep  # noqa: E402
 from physics.validation.virtual_evidence_scorecard import compute_virtual_evidence_scorecard  # noqa: E402
 from physics.aerodynamics.fixed_wing import run_fixed_wing_mission  # noqa: E402
@@ -110,6 +116,9 @@ def main() -> int:
             "drawing-mbd",
             "composites-layup",
             "cam-toolpath",
+            "aero-vlm-trim",
+            "conceptual-sizing",
+            "high-fidelity-cfd",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -539,6 +548,18 @@ def main() -> int:
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / f"{spec.get('part_name', 'AerodynamicsLabCAM')}.nc")
             write_result(args.output, generate_cam_toolpath_and_gcode(spec, output_path=out_nc))
+        elif args.command == "aero-vlm-trim":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, solve_3d_vlm_and_trim(spec))
+        elif args.command == "conceptual-sizing":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, run_conceptual_sizing_and_mission(spec))
+        elif args.command == "high-fidelity-cfd":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out = solve_2d_euler_fvm_airfoil(spec)
+            if spec.get("export_dir"):
+                out["cfd_cases"] = export_openfoam_su2_cfd_cases(spec, Path(spec["export_dir"]))
+            write_result(args.output, out)
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

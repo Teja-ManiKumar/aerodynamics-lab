@@ -71,6 +71,12 @@ struct CarpetSizingSafetyParams {
     int fmea_occurrence = 3;
     int fmea_detection = 2;
     int reg_standard_idx = 0; // 0=UAS/BVLOS, 1=FAR23, 2=FAR25, 3=FAR27
+    double payload_mass_kg = 1.5;
+    double cruise_range_km = 55.0;
+    double battery_wh_per_kg = 240.0;
+    double propulsive_efficiency = 0.74;
+    bool turbine_mode = false;
+    double tsfc_1_hr = 0.65;
 };
 
 struct CarpetSizingSafetyResult {
@@ -90,6 +96,12 @@ struct CarpetSizingSafetyResult {
     bool arp4761_1e9_ok = false;
     double reg_compliance_score_pct = 0.0;
     bool design_assessment_only = true;
+    double converged_mtow_kg = 0.0;
+    double empty_weight_kg = 0.0;
+    double energy_or_fuel_kg = 0.0;
+    double cruise_ld = 0.0;
+    double y_plus_1_cell_mm = 0.0;
+    bool sizing_converged = false;
 };
 
 struct MfgVirtualTestParams {

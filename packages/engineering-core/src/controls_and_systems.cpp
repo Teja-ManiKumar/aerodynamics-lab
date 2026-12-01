@@ -146,6 +146,47 @@ CarpetSizingSafetyResult evaluate_carpet_sizing_and_safety(const CarpetSizingSaf
     out.arp4761_1e9_ok = (out.fta_catastrophic_prob_hr <= 1.0e-9);
     out.reg_compliance_score_pct = out.arp4761_1e9_ok && out.sizing_point_feasible ? 88.0 : 52.0;
     out.design_assessment_only = true;
+
+    // Iterative MTOW closure & CFD wall y+=1 first-cell spacing estimate
+    out.cruise_ld = 1.0 / std::max(1e-4, std::sqrt(4.0 * p.cd0 * k_i));
+    double w0 = std::max(1.0, p.payload_mass_kg * 3.2);
+    double we_f = 0.45, eng_f = 0.20;
+    for (int it = 0; it < 35; ++it) {
+        we_f = std::clamp(0.56 * std::pow(w0, -0.06), 0.32, 0.62);
+        if (p.turbine_mode) {
+            const double ff_cr = std::exp(-(p.cruise_range_km * 1000.0 * (p.tsfc_1_hr / 3600.0)) /
+                                          (std::max(5.0, p.cruise_speed_m_s) * out.cruise_ld));
+            eng_f = 1.03 * (1.0 - 0.97 * 0.985 * ff_cr * 0.995);
+        } else {
+            const double e_spec_j_kg = std::max(80.0, p.battery_wh_per_kg) * 3600.0 * 0.85;
+            const double e_j_per_kg = kGravity * (p.cruise_range_km * 1000.0) /
+                                      (std::max(0.35, p.propulsive_efficiency) * out.cruise_ld);
+            eng_f = (e_j_per_kg / e_spec_j_kg) * 1.15;
+        }
+        const double denom = 1.0 - we_f - eng_f;
+        if (denom <= 0.05) {
+            out.sizing_converged = false;
+            break;
+        }
+        const double w_next = p.payload_mass_kg / denom;
+        if (std::abs(w_next - w0) < 1e-4) {
+            w0 = w_next;
+            out.sizing_converged = true;
+            break;
+        }
+        w0 = 0.5 * w0 + 0.5 * w_next;
+    }
+    out.converged_mtow_kg = w0;
+    out.empty_weight_kg = w0 * we_f;
+    out.energy_or_fuel_kg = w0 * eng_f;
+
+    const double mac_est = std::sqrt(p.wing_area_m2 / std::max(2.0, p.aspect_ratio));
+    const double mu_air = 1.789e-5;
+    const double re = (p.rho_kg_m3 * p.cruise_speed_m_s * mac_est) / mu_air;
+    const double cf = 0.0592 / std::pow(std::max(1e4, re), 0.2);
+    const double u_tau = std::sqrt(0.5 * cf * p.cruise_speed_m_s * p.cruise_speed_m_s);
+    out.y_plus_1_cell_mm = (mu_air / (p.rho_kg_m3 * std::max(1e-3, u_tau))) * 1000.0;
+
     out.valid = true;
     return out;
 }
