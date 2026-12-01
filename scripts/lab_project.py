@@ -66,6 +66,11 @@ from physics.aerodynamics.embedded_3d_cfd_fea import run_embedded_3d_cfd_fea  # 
 from physics.aerodynamics.rotorcraft_vtol import run_helicopter_autorotation_mission, run_vtol_transition_corridor  # noqa: E402
 from physics.aerodynamics.sixdof_fixed_wing import build_derivatives_from_wing, simulate_6dof_fixed_wing  # noqa: E402
 from physics.autonomy.sitl_and_swarms import run_multi_drone_swarm, run_sitl_closed_loop_mission  # noqa: E402
+from physics.autonomy.gnc_autopilot_hil import (  # noqa: E402
+    run_autopilot_hil_sitl_cosim,
+    simulate_closed_loop_gnc_tecs_l1,
+    solve_6dof_trim_and_linearize,
+)
 from physics.dynamics.assembly_layout import build_multirotor_layout_and_bom  # noqa: E402
 from physics.dynamics.slung_load_and_tailsitter import evaluate_failure_atlas_cases, import_electrophysics_powerpack  # noqa: E402
 from physics.environment.adverse_weather import evaluate_icing_and_shedding, evaluate_rain_wet_effects  # noqa: E402
@@ -128,6 +133,9 @@ def main() -> int:
             "wingbox-fea",
             "modal-buckling-flutter",
             "two-way-fsi",
+            "gnc-trim-lqr",
+            "gnc-tecs-l1-sim",
+            "gnc-hil-cosim",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -584,6 +592,15 @@ def main() -> int:
             if spec.get("export_dir"):
                 out["fea_decks"] = export_nastran_bdf_and_calculix_shell(spec, Path(spec["export_dir"]))
             write_result(args.output, out)
+        elif args.command == "gnc-trim-lqr":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, solve_6dof_trim_and_linearize(spec))
+        elif args.command == "gnc-tecs-l1-sim":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, simulate_closed_loop_gnc_tecs_l1(spec))
+        elif args.command == "gnc-hil-cosim":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, run_autopilot_hil_sitl_cosim(spec))
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

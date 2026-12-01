@@ -49,6 +49,11 @@ struct FlightDynamicsControlResult {
     std::vector<double> bode_phase_deg;
     bool modes_stable = true;
     bool control_margins_ok = true;
+    int flying_qualities_level = 1;
+    double tecs_crossover_hz = 0.0;
+    double l1_lookahead_m = 0.0;
+    double ekf15_pos_std_m = 0.0;
+    bool hil_mavlink_ready = true;
 };
 
 struct CarpetSizingSafetyParams {

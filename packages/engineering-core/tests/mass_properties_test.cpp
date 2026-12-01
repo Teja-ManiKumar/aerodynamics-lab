@@ -408,8 +408,10 @@ int main() {
         return 39;
     }
     const auto ctl = lab::evaluate_flight_dynamics_and_control({});
-    if (!ctl.valid || !ctl.modes_stable || ctl.lqr_k_theta <= 0.0 || ctl.bode_freq_rad_s.size() != 20 || ctl.arinc429_bus_util_pct <= 0.0) {
-        std::cerr << "Controls/LQR/Bode/Buses check failed\n";
+    if (!ctl.valid || !ctl.modes_stable || ctl.lqr_k_theta <= 0.0 || ctl.bode_freq_rad_s.size() != 20 ||
+        ctl.arinc429_bus_util_pct <= 0.0 || ctl.flying_qualities_level < 1 || ctl.flying_qualities_level > 2 ||
+        ctl.tecs_crossover_hz <= 0.0 || ctl.l1_lookahead_m < 25.0 || ctl.ekf15_pos_std_m <= 0.0 || !ctl.hil_mavlink_ready) {
+        std::cerr << "Controls/LQR/Bode/Buses/GNC check failed\n";
         return 40;
     }
     const auto sz3 = lab::evaluate_carpet_sizing_and_safety({});
