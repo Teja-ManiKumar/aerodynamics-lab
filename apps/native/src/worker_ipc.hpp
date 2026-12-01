@@ -3,6 +3,7 @@
 #include "cad_types.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -27,7 +28,8 @@ public:
     bool is_busy() const { return busy_.load(); }
     WorkerJobStatus snapshot_status() const;
 
-    // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run
+    // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run (dispatches fixed-wing/jet vs multirotor)
+    void run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
     void run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
 
     // Poll async Python solver output into trajectory/metrics when finished
@@ -50,6 +52,8 @@ private:
 
     std::filesystem::path repo_root_;
     std::filesystem::path tmp_dir_;
+    std::filesystem::path last_out_file_;
+    std::atomic<std::uint64_t> job_seq_{0};
     std::atomic<bool> busy_{false};
     std::atomic<bool> pending_result_{false};
     std::atomic<bool> pending_occt_mesh_{false};

@@ -1,4 +1,5 @@
 #include "freeform_sketch_cad.hpp"
+#include "cad_mesh_builder.hpp"
 
 #include "imgui.h"
 
@@ -6,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
@@ -961,8 +963,10 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
                                                 const LiveEvidenceSummary &summary,
                                                 const std::filesystem::path &field_out_path,
                                                 const std::filesystem::path &export_dir) {
+    const std::uint64_t rev_hash = compute_design_revision_hash(params);
     std::ostringstream oss;
     oss << "{\n"
+        << "  \"design_rev_hash\": " << rev_hash << ",\n"
         << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
         << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
         << "  \"tip_chord_m\": " << params.tip_chord_m << ",\n"
@@ -1013,6 +1017,19 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     cache.n_fluid_cells = static_cast<int>(read_num_field(text, "n_fluid_cells", 0.0));
     cache.n_boundary_cut_cells = static_cast<int>(read_num_field(text, "n_boundary_cut_cells", 0.0));
     cache.n_solid_elems = static_cast<int>(read_num_field(text, "n_solid_elems", 0.0));
+    cache.design_rev_hash = 0;
+    {
+        const auto kp = text.find("\"design_rev_hash\"");
+        if (kp != std::string::npos) {
+            const auto colon = text.find(':', kp + 17);
+            if (colon != std::string::npos) {
+                const char *start = text.c_str() + colon + 1;
+                char *endp = nullptr;
+                const unsigned long long v = std::strtoull(start, &endp, 10);
+                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
+            }
+        }
+    }
     cache.integrated_cl = read_num_field(text, "integrated_cl", 0.0);
     cache.integrated_cd = read_num_field(text, "integrated_cd", 0.0);
     cache.peak_suction_cp = read_num_field(text, "peak_suction_cp", 0.0);
@@ -1062,8 +1079,8 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     }
 
     cache.has_field = true;
-    cache.status_summary = "3D FVM/FEM Solved (" + std::to_string(cache.n_fluid_cells) + " fluid, " +
-                           std::to_string(cache.n_solid_elems) + " C3D8)";
+    cache.status_summary = "3D VLM + C3D8I FEM Solved (" + std::to_string(cache.n_fluid_cells) + " fluid, " +
+                           std::to_string(cache.n_solid_elems) + " hex)";
     return true;
 }
 

@@ -426,6 +426,10 @@ void AppWorkbench::sync_feature_tree() {
 }
 
 void AppWorkbench::rebuild_geometry() {
+    const std::uint64_t cur_rev = compute_design_revision_hash(params);
+    if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash != cur_rev) {
+        cfd_fea_cache = EmbeddedCfdFeaCache{};
+    }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode);
     if (viewport_) {
         viewport_->upload_scene(scene);
@@ -461,9 +465,15 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         rebuild_geometry();
     }
     if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {
-        export_banner = cfd_fea_cache.status_summary;
-        if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
-            shading_mode = ShadingMode::SurfaceCp;
+        const std::uint64_t cur_rev = compute_design_revision_hash(params);
+        if (cfd_fea_cache.design_rev_hash != cur_rev) {
+            cfd_fea_cache = EmbeddedCfdFeaCache{};
+            export_banner = "Discarded stale 3D CFD/FEA job (design edited before solve finished)";
+        } else {
+            export_banner = cfd_fea_cache.status_summary;
+            if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
+                shading_mode = ShadingMode::SurfaceCp;
+            }
         }
         rebuild_geometry();
     }

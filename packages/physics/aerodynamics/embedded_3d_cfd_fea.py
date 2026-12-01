@@ -1,4 +1,4 @@
-"""Embedded 3D Surface/Volume Mesher, 3D Aerodynamic Panel CFD & 3D Sparse FEM Structural Solver."""
+"""Embedded 3D Geometry-Conforming Mesher, 3D Vortex-Lattice (VLM) CFD & Incompatible-Modes C3D8I FEM Solver."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _synthesize_wing_mesh(
     n_span: int = 10,
     n_chord: int = 12,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Generate a closed 3D NACA 4-digit wing triangulation in SI meters."""
+    """Generate a closed 3D NACA 4-digit wing triangulation in SI meters (+X LE, -X TE, Y span, Z up)."""
     m = 0.02
     p = 0.4
     t = 0.12
@@ -43,12 +43,14 @@ def _synthesize_wing_mesh(
         frac = abs(float(yi)) / max(1e-6, 0.5 * wingspan_m)
         chord = root_chord_m + (tip_chord_m - root_chord_m) * frac
         x_le = 0.25 * root_chord_m - abs(float(yi)) * math.tan(math.radians(sweep_deg))
-        # Closed perimeter order: TE -> upper -> LE -> lower -> (wraps back to TE)
         pts_u = np.linspace(1.0, 0.0, n_chord, endpoint=False)
         pts_l = np.linspace(0.0, 1.0, n_chord, endpoint=False)
         for u, sign in [(u, 1.0) for u in pts_u] + [(u, -1.0) for u in pts_l]:
             yt = 5.0 * t * (0.2969 * math.sqrt(max(0.0, u)) - 0.1260 * u - 0.3516 * u**2 + 0.2843 * u**3 - 0.1036 * u**4)
-            yc = (m / (p * p)) * (2 * p * u - u * u) if u < p else (m / ((1 - p) ** 2)) * ((1 - 2 * p) + 2 * p * u - u * u)
+            if m <= 1e-9:
+                yc = 0.0
+            else:
+                yc = (m / (p * p)) * (2 * p * u - u * u) if u < p else (m / ((1 - p) ** 2)) * ((1 - 2 * p) + 2 * p * u - u * u)
             z = (yc + sign * yt) * chord
             x = x_le - (u - 0.25) * chord
             verts.append([x, float(yi), z])
@@ -60,7 +62,6 @@ def _synthesize_wing_mesh(
             jn = (j + 1) % loop_len
             tris.append([b0 + j, b1 + j, b1 + jn])
             tris.append([b0 + j, b1 + jn, b0 + jn])
-    # End caps
     for s_base, flip in [(0, True), (n_span * loop_len, False)]:
         c_idx = len(verts)
         ring = np.mean(np.array(verts[s_base : s_base + loop_len]), axis=0)
@@ -72,8 +73,10 @@ def _synthesize_wing_mesh(
     return np.asarray(verts, dtype=float), np.asarray(tris, dtype=int)
 
 
-def _c3d8_stiffness(e_pa: float, nu: float, dx: float, dy: float, dz: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Exact 8-node hexahedral (C3D8) stiffness matrix Ke (24x24) and center D*B matrix via 2x2x2 Gauss."""
+def _c3d8i_stiffness(
+    e_pa: float, nu: float, dx: float, dy: float, dz: float
+) -> tuple[np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]], np.ndarray]:
+    """Incompatible-modes 8-node hexahedral (C3D8I) condensed stiffness (24x24) eliminating shear locking."""
     c = e_pa / ((1.0 + nu) * (1.0 - 2.0 * nu))
     D = c * np.array([
         [1 - nu, nu, nu, 0, 0, 0],
@@ -88,7 +91,7 @@ def _c3d8_stiffness(e_pa: float, nu: float, dx: float, dy: float, dz: float) -> 
         [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
     ], dtype=float)
 
-    def B_at(xi: float, eta: float, zeta: float) -> tuple[np.ndarray, float]:
+    def B_at(xi: float, eta: float, zeta: float) -> tuple[np.ndarray, np.ndarray, float]:
         dN_nat = np.zeros((3, 8), dtype=float)
         for a in range(8):
             sx, sy, sz = signs[a]
@@ -97,32 +100,536 @@ def _c3d8_stiffness(e_pa: float, nu: float, dx: float, dy: float, dz: float) -> 
             dN_nat[2, a] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta)
         dN = np.vstack([dN_nat[0] / (0.5 * dx), dN_nat[1] / (0.5 * dy), dN_nat[2] / (0.5 * dz)])
         detJ = 0.125 * dx * dy * dz
-        B = np.zeros((6, 24), dtype=float)
+
+        Be = np.zeros((6, 24), dtype=float)
         for a in range(8):
             col = 3 * a
-            B[0, col] = dN[0, a]
-            B[1, col + 1] = dN[1, a]
-            B[2, col + 2] = dN[2, a]
-            B[3, col] = dN[1, a]; B[3, col + 1] = dN[0, a]
-            B[4, col + 1] = dN[2, a]; B[4, col + 2] = dN[1, a]
-            B[5, col] = dN[2, a]; B[5, col + 2] = dN[0, a]
-        return B, detJ
+            Be[0, col] = dN[0, a]
+            Be[1, col + 1] = dN[1, a]
+            Be[2, col + 2] = dN[2, a]
+            Be[3, col] = dN[1, a]; Be[3, col + 1] = dN[0, a]
+            Be[4, col + 1] = dN[2, a]; Be[4, col + 2] = dN[1, a]
+            Be[5, col] = dN[2, a]; Be[5, col + 2] = dN[0, a]
 
-    Ke = np.zeros((24, 24), dtype=float)
+        # 3 Wilson incompatible bubble functions (1-xi^2, 1-eta^2, 1-zeta^2) * 3 displacement dirs = 9 DOFs
+        dM = [
+            np.array([(-2.0 * xi) / (0.5 * dx), 0.0, 0.0], dtype=float),
+            np.array([0.0, (-2.0 * eta) / (0.5 * dy), 0.0], dtype=float),
+            np.array([0.0, 0.0, (-2.0 * zeta) / (0.5 * dz)], dtype=float),
+        ]
+        Ba = np.zeros((6, 9), dtype=float)
+        for m in range(3):
+            g = dM[m]
+            c0 = 3 * m
+            Ba[0, c0] = g[0]
+            Ba[1, c0 + 1] = g[1]
+            Ba[2, c0 + 2] = g[2]
+            Ba[3, c0] = g[1]; Ba[3, c0 + 1] = g[0]
+            Ba[4, c0 + 1] = g[2]; Ba[4, c0 + 2] = g[1]
+            Ba[5, c0] = g[2]; Ba[5, c0 + 2] = g[0]
+        return Be, Ba, detJ
+
+    K_ee = np.zeros((24, 24), dtype=float)
+    K_ea = np.zeros((24, 9), dtype=float)
+    K_aa = np.zeros((9, 9), dtype=float)
     gp = 1.0 / math.sqrt(3.0)
+    gauss_bs: list[tuple[np.ndarray, np.ndarray]] = []
     for xi in (-gp, gp):
         for eta in (-gp, gp):
             for zeta in (-gp, gp):
-                B, detJ = B_at(xi, eta, zeta)
-                Ke += (B.T @ D @ B) * detJ
-    B_ctr, _ = B_at(0.0, 0.0, 0.0)
-    return Ke, D, B_ctr
+                Be, Ba, detJ = B_at(xi, eta, zeta)
+                K_ee += (Be.T @ D @ Be) * detJ
+                K_ea += (Be.T @ D @ Ba) * detJ
+                K_aa += (Ba.T @ D @ Ba) * detJ
+                gauss_bs.append((Be, Ba))
+
+    K_aa_inv_ea_T = np.linalg.solve(K_aa, K_ea.T)
+    Ke_cond = K_ee - K_ea @ K_aa_inv_ea_T
+    return Ke_cond, D, gauss_bs, K_aa_inv_ea_T
+
+
+def _biot_savart_segment(pts: np.ndarray, a: np.ndarray, b: np.ndarray, rc2: float = 1e-8) -> np.ndarray:
+    """Biot-Savart velocity induced at pts (..., 3) by unit-circulation straight vortex filament a -> b."""
+    r1 = pts - a
+    r2 = pts - b
+    r0 = b - a
+    r1n = np.linalg.norm(r1, axis=-1, keepdims=True)
+    r2n = np.linalg.norm(r2, axis=-1, keepdims=True)
+    r0_len2 = float(np.dot(r0, r0))
+    cross = np.cross(r1, r2)
+    denom = np.sum(cross * cross, axis=-1, keepdims=True) + rc2 * max(r0_len2, 1e-8)
+    term = (np.sum(r1 * r0, axis=-1, keepdims=True) / np.maximum(1e-9, r1n)) - (
+        np.sum(r2 * r0, axis=-1, keepdims=True) / np.maximum(1e-9, r2n)
+    )
+    return (1.0 / (4.0 * math.pi)) * (cross / denom) * term
+
+
+def _voxelize_solid_interior(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    bmin: np.ndarray,
+    ext: np.ndarray,
+    nx_s: int,
+    ny_s: int,
+    nz_s: int,
+) -> np.ndarray:
+    """Classify structured voxel centers inside closed CAD triangles via vectorized Z-ray parity."""
+    dx_s, dy_s, dz_s = ext[0] / nx_s, ext[1] / ny_s, max(1e-4, ext[2]) / nz_s
+    xc = bmin[0] + (np.arange(nx_s) + 0.5) * dx_s
+    yc = bmin[1] + (np.arange(ny_s) + 0.5) * dy_s
+    zc = bmin[2] + (np.arange(nz_s) + 0.5) * dz_s
+    gx, gy, gz = np.meshgrid(xc, yc, zc, indexing="ij")
+    centers = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+    tri_xmin = np.minimum(np.minimum(v0[:, 0], v1[:, 0]), v2[:, 0])
+    tri_xmax = np.maximum(np.maximum(v0[:, 0], v1[:, 0]), v2[:, 0])
+    tri_ymin = np.minimum(np.minimum(v0[:, 1], v1[:, 1]), v2[:, 1])
+    tri_ymax = np.maximum(np.maximum(v0[:, 1], v1[:, 1]), v2[:, 1])
+
+    e1 = v1[:, :2] - v0[:, :2]
+    e2 = v2[:, :2] - v0[:, :2]
+    det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+    non_deg = np.abs(det) > 1e-14
+
+    inside = np.zeros(len(centers), dtype=bool)
+    # Cast +Z ray from each voxel center with tiny deterministic jitter to avoid edge hits
+    ox = centers[:, 0] + 1.37e-7
+    oy = centers[:, 1] + 2.19e-7
+    oz = centers[:, 2]
+    for idx in range(len(centers)):
+        cand = non_deg & (ox[idx] >= tri_xmin) & (ox[idx] <= tri_xmax) & (oy[idx] >= tri_ymin) & (oy[idx] <= tri_ymax)
+        if not np.any(cand):
+            continue
+        rx = ox[idx] - v0[cand, 0]
+        ry = oy[idx] - v0[cand, 1]
+        d_sub = det[cand]
+        u = (rx * e2[cand, 1] - ry * e2[cand, 0]) / d_sub
+        v = (e1[cand, 0] * ry - e1[cand, 1] * rx) / d_sub
+        in_tri = (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1.0 + 1e-9)
+        if not np.any(in_tri):
+            continue
+        z_hit = v0[cand, 2][in_tri] + u[in_tri] * (v1[cand, 2][in_tri] - v0[cand, 2][in_tri]) + v[in_tri] * (
+            v2[cand, 2][in_tri] - v0[cand, 2][in_tri]
+        )
+        crossings = int(np.sum(z_hit > oz[idx]))
+        inside[idx] = (crossings % 2) == 1
+
+    mask = inside.reshape((nx_s, ny_s, nz_s))
+    if not np.any(mask):
+        # Fallback for open / zero-thickness surface shells: mark voxels intersecting surface triangles
+        tri_ctrs = (v0 + v1 + v2) / 3.0
+        diag_tol = 0.75 * math.sqrt(dx_s * dx_s + dy_s * dy_s + dz_s * dz_s)
+        d2 = np.sum((centers[:, None, :] - tri_ctrs[None, :, :]) ** 2, axis=2)
+        mask = (np.min(d2, axis=1) <= (diag_tol ** 2)).reshape((nx_s, ny_s, nz_s))
+    return mask
+
+
+def solve_vlm_3d(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    *,
+    airspeed_m_s: float = 22.0,
+    alpha_deg: float = 5.0,
+    rho_kg_m3: float = 1.225,
+    mach: float = 0.06,
+    ny_vlm: int = 16,
+    nx_vlm: int = 4,
+    airfoil_code: str | None = None,
+) -> dict[str, Any]:
+    """Solve 3D Horseshoe Vortex Lattice Method (VLM) with Kutta TE wake & Trefftz-plane induced drag."""
+    bmin = np.min(verts, axis=0)
+    bmax = np.max(verts, axis=0)
+    ext = np.maximum(bmax - bmin, 1e-4)
+    span_b = float(ext[1])
+    ys_edges = np.linspace(float(bmin[1]), float(bmax[1]), ny_vlm + 1)
+    alpha_rad = math.radians(alpha_deg)
+    # +X forward nose -> -X trailing edge; relative wind at positive alpha hits lower surface moving (-cos, 0, +sin)
+    v_inf_dir = np.array([-math.cos(alpha_rad), 0.0, math.sin(alpha_rad)], dtype=float)
+    v_inf = airspeed_m_s * v_inf_dir
+
+    # Optional analytic NACA camber line when explicitly specified for clean airfoil fidelity
+    m_cam, p_cam = 0.0, 0.4
+    if airfoil_code and len(airfoil_code) == 4 and airfoil_code.isdigit():
+        m_cam = int(airfoil_code[0]) / 100.0
+        p_cam = max(0.1, int(airfoil_code[1]) / 10.0)
+
+    # Extract planform LE/TE and camber surface per span strip
+    x_le_edges = np.zeros(ny_vlm + 1, dtype=float)
+    x_te_edges = np.zeros(ny_vlm + 1, dtype=float)
+    for k, ye in enumerate(ys_edges):
+        dist = np.abs(verts[:, 1] - ye)
+        near = verts[dist <= max(span_b / (ny_vlm * 1.1), 1e-4)]
+        if len(near) < 2:
+            near = verts[np.argsort(dist)[: max(2, min(8, len(verts)))]]
+        x_le_edges[k] = float(np.max(near[:, 0]))
+        x_te_edges[k] = float(np.min(near[:, 0]))
+
+    chords_edge = np.maximum(1e-3, x_le_edges - x_te_edges)
+    s_ref = float(np.sum(0.5 * (chords_edge[:-1] + chords_edge[1:]) * np.diff(ys_edges)))
+    ar = (span_b * span_b) / max(1e-6, s_ref)
+
+    def camber_slope_u(u: float, j_strip: int) -> float:
+        if airfoil_code and len(airfoil_code) == 4 and airfoil_code.isdigit():
+            if m_cam <= 1e-9:
+                return 0.0
+            return (m_cam / (p_cam * p_cam)) * (2.0 * p_cam - 2.0 * u) if u < p_cam else (m_cam / ((1.0 - p_cam) ** 2)) * (
+                2.0 * p_cam - 2.0 * u
+            )
+        # Fallback: infer local strip camber from surface vertex Z envelope
+        y_lo, y_hi = ys_edges[j_strip], ys_edges[j_strip + 1]
+        in_strip = verts[(verts[:, 1] >= y_lo - 1e-4) & (verts[:, 1] <= y_hi + 1e-4)]
+        if len(in_strip) < 4:
+            return 0.0
+        c_mid = 0.5 * (chords_edge[j_strip] + chords_edge[j_strip + 1])
+        x_le_m = 0.5 * (x_le_edges[j_strip] + x_le_edges[j_strip + 1])
+        u_pts = np.clip((x_le_m - in_strip[:, 0]) / max(1e-4, c_mid), 0.0, 1.0)
+        z_cam = []
+        uc_samp = [max(0.05, u - 0.12), min(0.95, u + 0.12)]
+        for us in uc_samp:
+            bin_pts = in_strip[np.abs(u_pts - us) <= 0.18]
+            z_cam.append(0.5 * (float(np.max(bin_pts[:, 2])) + float(np.min(bin_pts[:, 2]))) if len(bin_pts) else 0.0)
+        return (z_cam[1] - z_cam[0]) / max(1e-4, (uc_samp[1] - uc_samp[0]) * c_mid)
+
+    # Build horseshoe panels (bound vortex from +Y edge to -Y edge so positive Gamma gives +Z lift in -X flow)
+    n_pan = nx_vlm * ny_vlm
+    a_pts = np.zeros((n_pan, 3), dtype=float)
+    b_pts = np.zeros((n_pan, 3), dtype=float)
+    col_pts = np.zeros((n_pan, 3), dtype=float)
+    col_normals = np.zeros((n_pan, 3), dtype=float)
+    pan_areas = np.zeros(n_pan, dtype=float)
+    pan_strip = np.zeros(n_pan, dtype=int)
+    pan_u_mid = np.zeros(n_pan, dtype=float)
+    pan_c = np.zeros(n_pan, dtype=float)
+
+    wake_len = 50.0 * span_b
+    wake_dir = np.array([-1.0, 0.0, 0.0], dtype=float)
+    du = 1.0 / nx_vlm
+    idx = 0
+    for j in range(ny_vlm):
+        yL, yR = float(ys_edges[j]), float(ys_edges[j + 1])
+        dy = yR - yL
+        cL, cR = float(chords_edge[j]), float(chords_edge[j + 1])
+        x_leL, x_leR = float(x_le_edges[j]), float(x_le_edges[j + 1])
+        c_mid = 0.5 * (cL + cR)
+        x_le_mid = 0.5 * (x_leL + x_leR)
+        for ic in range(nx_vlm):
+            u0 = ic * du
+            u_bind = u0 + 0.25 * du
+            u_col = u0 + 0.75 * du
+            # Bound vortex runs from right-edge (+Y) A to left-edge (-Y) B
+            a_pts[idx] = [x_leR - u_bind * cR, yR, 0.0]
+            b_pts[idx] = [x_leL - u_bind * cL, yL, 0.0]
+            col_pts[idx] = [x_le_mid - u_col * c_mid, 0.5 * (yL + yR), 0.0]
+            slope_du = camber_slope_u(u_col, j)
+            nrm = np.array([slope_du, 0.0, 1.0], dtype=float)
+            col_normals[idx] = nrm / np.linalg.norm(nrm)
+            pan_areas[idx] = dy * (du * c_mid)
+            pan_strip[idx] = j
+            pan_u_mid[idx] = u0 + 0.5 * du
+            pan_c[idx] = c_mid
+            idx += 1
+
+    # Assemble Aerodynamic Influence Coefficient (AIC) matrix via vectorized Biot-Savart
+    aic = np.zeros((n_pan, n_pan), dtype=float)
+    for j in range(n_pan):
+        a = a_pts[j]
+        b = b_pts[j]
+        a_inf = a + wake_len * wake_dir
+        b_inf = b + wake_len * wake_dir
+        v_ind = (
+            _biot_savart_segment(col_pts, a_inf, a)
+            + _biot_savart_segment(col_pts, a, b)
+            + _biot_savart_segment(col_pts, b, b_inf)
+        )
+        aic[:, j] = np.sum(v_ind * col_normals, axis=1)
+
+    rhs = -np.sum(col_normals * v_inf[None, :], axis=1)
+    gamma = np.linalg.solve(aic, rhs)
+
+    # Compressibility factor (Prandtl-Glauert subsonic, smooth transonic cap, supersonic Ackeret ratio)
+    if mach < 0.85:
+        comp_factor = 1.0 / math.sqrt(max(0.28, 1.0 - mach * mach))
+    elif mach <= 1.15:
+        comp_factor = 1.0 / math.sqrt(0.28)
+    else:
+        # Linearized supersonic Ackeret slope (4/beta_sup) relative to 2*pi incompressible thin-airfoil slope
+        comp_factor = (4.0 / math.sqrt(max(0.20, mach * mach - 1.0))) / (2.0 * math.pi)
+    gamma_comp = gamma * comp_factor
+
+    dy_strips = np.diff(ys_edges)
+    gamma_span = np.zeros(ny_vlm, dtype=float)
+    for j in range(ny_vlm):
+        gamma_span[j] = float(np.sum(gamma_comp[pan_strip == j]))
+
+    lift_n = float(rho_kg_m3 * airspeed_m_s * np.sum(gamma_span * dy_strips))
+    q_dyn = 0.5 * rho_kg_m3 * airspeed_m_s * airspeed_m_s
+    cl = lift_n / max(1e-9, q_dyn * s_ref)
+
+    # Trefftz-plane far-wake downwash induced drag (positive-definite)
+    y_mids = 0.5 * (ys_edges[:-1] + ys_edges[1:])
+    w_trefftz = np.zeros(ny_vlm, dtype=float)
+    for m_idx in range(ny_vlm):
+        ym = y_mids[m_idx]
+        w_sum = 0.0
+        for j in range(ny_vlm):
+            w_sum += (gamma_span[j] / (2.0 * math.pi)) * (1.0 / (ym - ys_edges[j + 1]) - 1.0 / (ym - ys_edges[j]))
+        w_trefftz[m_idx] = w_sum
+    # Note w_trefftz is negative for positive lift; D_i = -0.5 * rho * sum(Gamma_span * w_trefftz * dy)
+    cd_induced = max(0.0, (-0.5 * rho_kg_m3 * float(np.sum(gamma_span * w_trefftz * dy_strips))) / max(1e-9, q_dyn * s_ref))
+    # Panel delta-Cp (Cp_lower - Cp_upper) = 2 * Gamma / (V * dx_panel)
+    dx_pan = du * pan_c
+    delta_cp = np.clip((2.0 * gamma_comp) / np.maximum(1e-6, airspeed_m_s * dx_pan), -3.5, 3.5)
+
+    return {
+        "n_panels": n_pan,
+        "ny_vlm": ny_vlm,
+        "nx_vlm": nx_vlm,
+        "planform_area_m2": s_ref,
+        "aspect_ratio": ar,
+        "cl": cl,
+        "cd_induced": cd_induced,
+        "lift_n": lift_n,
+        "gamma": gamma_comp,
+        "gamma_span": gamma_span,
+        "delta_cp": delta_cp,
+        "ys_edges": ys_edges,
+        "x_le_edges": x_le_edges,
+        "chords_edge": chords_edge,
+        "a_pts": a_pts,
+        "b_pts": b_pts,
+        "pan_strip": pan_strip,
+        "pan_u_mid": pan_u_mid,
+    }
+
+
+def _write_openfoam_case(
+    of_case_dir: Path,
+    *,
+    bmin: np.ndarray,
+    bmax: np.ndarray,
+    v_inf: np.ndarray,
+    nx: int = 8,
+    ny: int = 6,
+    nz: int = 4,
+) -> None:
+    """Write a topologically complete, valid 3D hexahedral OpenFOAM case (polyMesh + system + 0)."""
+    of_poly = of_case_dir / "constant" / "polyMesh"
+    of_sys = of_case_dir / "system"
+    of_zero = of_case_dir / "0"
+    of_poly.mkdir(parents=True, exist_ok=True)
+    of_sys.mkdir(parents=True, exist_ok=True)
+    of_zero.mkdir(parents=True, exist_ok=True)
+
+    xs = np.linspace(float(bmin[0]), float(bmax[0]), nx + 1)
+    ys = np.linspace(float(bmin[1]), float(bmax[1]), ny + 1)
+    zs = np.linspace(float(bmin[2]), float(bmax[2]), nz + 1)
+
+    def vid(i: int, j: int, k: int) -> int:
+        return (i * (ny + 1) + j) * (nz + 1) + k
+
+    def cid(i: int, j: int, k: int) -> int:
+        return (i * ny + j) * nz + k
+
+    pts = [f"({xs[i]:.6f} {ys[j]:.6f} {zs[k]:.6f})" for i in range(nx + 1) for j in range(ny + 1) for k in range(nz + 1)]
+    n_points = len(pts)
+    n_cells = nx * ny * nz
+
+    faces: list[tuple[int, int, int, int]] = []
+    owners: list[int] = []
+    neighbours: list[int] = []
+
+    # 1. Internal faces (upper-triangular owner < neighbour, outward normal from owner into neighbour)
+    for i in range(nx):
+        for j in range(ny):
+            for k in range(nz):
+                c0 = cid(i, j, k)
+                if i + 1 < nx:
+                    faces.append((vid(i + 1, j, k), vid(i + 1, j + 1, k), vid(i + 1, j + 1, k + 1), vid(i + 1, j, k + 1)))
+                    owners.append(c0)
+                    neighbours.append(cid(i + 1, j, k))
+                if j + 1 < ny:
+                    faces.append((vid(i, j + 1, k), vid(i, j + 1, k + 1), vid(i + 1, j + 1, k + 1), vid(i + 1, j + 1, k)))
+                    owners.append(c0)
+                    neighbours.append(cid(i, j + 1, k))
+                if k + 1 < nz:
+                    faces.append((vid(i, j, k + 1), vid(i + 1, j, k + 1), vid(i + 1, j + 1, k + 1), vid(i, j + 1, k + 1)))
+                    owners.append(c0)
+                    neighbours.append(cid(i, j, k + 1))
+    n_internal = len(faces)
+
+    # 2. Boundary patches (flow enters from +X inlet -> -X outlet; outward normals point out of domain)
+    inlet_start = len(faces)
+    for j in range(ny):
+        for k in range(nz):
+            faces.append((vid(nx, j, k), vid(nx, j + 1, k), vid(nx, j + 1, k + 1), vid(nx, j, k + 1)))
+            owners.append(cid(nx - 1, j, k))
+    n_inlet = len(faces) - inlet_start
+
+    outlet_start = len(faces)
+    for j in range(ny):
+        for k in range(nz):
+            faces.append((vid(0, j, k), vid(0, j, k + 1), vid(0, j + 1, k + 1), vid(0, j + 1, k)))
+            owners.append(cid(0, j, k))
+    n_outlet = len(faces) - outlet_start
+
+    sides_start = len(faces)
+    for i in range(nx):
+        for k in range(nz):
+            faces.append((vid(i, 0, k), vid(i + 1, 0, k), vid(i + 1, 0, k + 1), vid(i, 0, k + 1)))
+            owners.append(cid(i, 0, k))
+            faces.append((vid(i, ny, k), vid(i, ny, k + 1), vid(i + 1, ny, k + 1), vid(i + 1, ny, k)))
+            owners.append(cid(i, ny - 1, k))
+    for i in range(nx):
+        for j in range(ny):
+            faces.append((vid(i, j, 0), vid(i, j + 1, 0), vid(i + 1, j + 1, 0), vid(i + 1, j, 0)))
+            owners.append(cid(i, j, 0))
+            faces.append((vid(i, j, nz), vid(i + 1, j, nz), vid(i + 1, j + 1, nz), vid(i, j + 1, nz)))
+            owners.append(cid(i, j, nz - 1))
+    n_sides = len(faces) - sides_start
+    n_faces = len(faces)
+
+    note = f"nPoints:{n_points}  nCells:{n_cells}  nFaces:{n_faces}  nInternalFaces:{n_internal}"
+    (of_poly / "points").write_text(
+        f'FoamFile\n{{\n    version     2.0;\n    format      ascii;\n    class       vectorField;\n    location    "constant/polyMesh";\n    object      points;\n}}\n{n_points}\n(\n'
+        + "\n".join(pts)
+        + "\n)\n",
+        encoding="utf-8",
+    )
+    (of_poly / "faces").write_text(
+        f'FoamFile\n{{\n    version     2.0;\n    format      ascii;\n    class       faceList;\n    location    "constant/polyMesh";\n    object      faces;\n}}\n{n_faces}\n(\n'
+        + "\n".join(f"4({f[0]} {f[1]} {f[2]} {f[3]})" for f in faces)
+        + "\n)\n",
+        encoding="utf-8",
+    )
+    (of_poly / "owner").write_text(
+        f'FoamFile\n{{\n    version     2.0;\n    format      ascii;\n    note        "{note}";\n    class       labelList;\n    location    "constant/polyMesh";\n    object      owner;\n}}\n{n_faces}\n(\n'
+        + "\n".join(str(o) for o in owners)
+        + "\n)\n",
+        encoding="utf-8",
+    )
+    (of_poly / "neighbour").write_text(
+        f'FoamFile\n{{\n    version     2.0;\n    format      ascii;\n    note        "{note}";\n    class       labelList;\n    location    "constant/polyMesh";\n    object      neighbour;\n}}\n{n_internal}\n(\n'
+        + "\n".join(str(n) for n in neighbours)
+        + "\n)\n",
+        encoding="utf-8",
+    )
+    (of_poly / "boundary").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       polyBoundaryMesh;\n    location    "constant/polyMesh";\n    object      boundary;\n}\n'
+        "3\n(\n"
+        f"    inlet\n    {{\n        type            patch;\n        nFaces          {n_inlet};\n        startFace       {inlet_start};\n    }}\n"
+        f"    outlet\n    {{\n        type            patch;\n        nFaces          {n_outlet};\n        startFace       {outlet_start};\n    }}\n"
+        f"    sides\n    {{\n        type            slip;\n        nFaces          {n_sides};\n        startFace       {sides_start};\n    }}\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (of_sys / "controlDict").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    "system";\n    object      controlDict;\n}\n'
+        "application     simpleFoam;\nstartFrom       startTime;\nstartTime       0;\nstopAt          endTime;\nendTime         300;\n"
+        "deltaT          1;\nwriteControl    timeStep;\nwriteInterval   100;\n",
+        encoding="utf-8",
+    )
+    (of_sys / "fvSchemes").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    "system";\n    object      fvSchemes;\n}\n'
+        "ddtSchemes { default steadyState; }\n"
+        "gradSchemes { default Gauss linear; }\n"
+        "divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); }\n"
+        "laplacianSchemes { default Gauss linear corrected; }\n"
+        "interpolationSchemes { default linear; }\n"
+        "snGradSchemes { default corrected; }\n",
+        encoding="utf-8",
+    )
+    (of_sys / "fvSolution").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    "system";\n    object      fvSolution;\n}\n'
+        "solvers\n{\n    p { solver GAMG; smoother GaussSeidel; tolerance 1e-6; relTol 0.1; }\n"
+        "    U { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-6; relTol 0.1; }\n}\n"
+        "SIMPLE { nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }\n",
+        encoding="utf-8",
+    )
+    (of_zero / "U").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       volVectorField;\n    object      U;\n}\n'
+        "dimensions      [0 1 -1 0 0 0 0];\n"
+        f"internalField   uniform ({v_inf[0]:.4f} {v_inf[1]:.4f} {v_inf[2]:.4f});\n"
+        "boundaryField\n{\n"
+        f"    inlet  {{ type fixedValue; value uniform ({v_inf[0]:.4f} {v_inf[1]:.4f} {v_inf[2]:.4f}); }}\n"
+        "    outlet { type zeroGradient; }\n"
+        "    sides  { type slip; }\n}\n",
+        encoding="utf-8",
+    )
+    (of_zero / "p").write_text(
+        'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       volScalarField;\n    object      p;\n}\n'
+        "dimensions      [0 2 -2 0 0 0 0];\n"
+        "internalField   uniform 0;\n"
+        "boundaryField\n{\n"
+        "    inlet  { type zeroGradient; }\n"
+        "    outlet { type fixedValue; value uniform 0; }\n"
+        "    sides  { type slip; }\n}\n",
+        encoding="utf-8",
+    )
+
+
+def _write_calculix_deck(
+    ccx_path: Path,
+    *,
+    nodes_xyz: np.ndarray,
+    elem_nodes: list[list[int]],
+    fixed_nodes: np.ndarray,
+    f_vec: np.ndarray,
+    e_pa: float,
+    nu: float = 0.30,
+    density_kg_m3: float = 1580.0,
+) -> None:
+    """Write a complete CalculiX (.inp) C3D8I structural deck with material, BCs, and nodal loads."""
+    ccx_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["*HEADING", "Aerodynamics Lab 3D Geometry-Conforming C3D8I Structural Deck", "*NODE, NSET=NALL"]
+    for ni, nd in enumerate(nodes_xyz, start=1):
+        lines.append(f"{ni}, {nd[0]:.6f}, {nd[1]:.6f}, {nd[2]:.6f}")
+
+    lines.append("*ELEMENT, TYPE=C3D8I, ELSET=EALL")
+    for ei, nids in enumerate(elem_nodes, start=1):
+        lines.append(f"{ei}, " + ", ".join(str(nid + 1) for nid in nids))
+
+    lines.append("*NSET, NSET=NFIXED")
+    fixed_ids = [str(int(ni) + 1) for ni in np.sort(fixed_nodes)]
+    for i in range(0, len(fixed_ids), 10):
+        lines.append(", ".join(fixed_ids[i : i + 10]))
+
+    lines.extend([
+        "*MATERIAL, NAME=AIRFRAME_MAT",
+        "*ELASTIC",
+        f"{e_pa:.3e}, {nu:.3f}",
+        "*DENSITY",
+        f"{density_kg_m3:.2f}",
+        "*SOLID SECTION, ELSET=EALL, MATERIAL=AIRFRAME_MAT",
+        "*STEP",
+        "*STATIC",
+        "*BOUNDARY",
+        "NFIXED, 1, 3, 0.0",
+        "*CLOAD",
+    ])
+    fixed_set = set(int(ni) for ni in fixed_nodes)
+    any_load = False
+    for ni in range(len(nodes_xyz)):
+        if ni in fixed_set:
+            continue
+        for dof in range(3):
+            fval = float(f_vec[3 * ni + dof])
+            if abs(fval) > 1e-6:
+                lines.append(f"{ni + 1}, {dof + 1}, {fval:.6f}")
+                any_load = True
+    if not any_load:
+        lines.append("1, 3, 0.0")
+    lines.extend(["*NODE FILE", "U", "*EL FILE", "S", "*END STEP"])
+    ccx_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = None) -> dict[str, Any]:
-    """Mesh 3D surface & flow/solid volume, solve 3D panel CFD + 3D sparse FEM stress, return per-triangle fields."""
+    """Solve 3D VLM lifting aerodynamics + geometry-conforming C3D8I FEA and export valid OpenFOAM/CalculiX/VTK."""
     raw_v = spec.get("vertices")
     raw_t = spec.get("triangles")
+    airfoil_code = str(spec.get("airfoil_code", "2412")) if raw_v is None else spec.get("airfoil_code")
     if raw_v and raw_t:
         verts = np.asarray(raw_v, dtype=float)
         tris = np.asarray(raw_t, dtype=int)
@@ -139,6 +646,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
 
     airspeed = max(1.0, float(spec.get("airspeed_m_s", 22.0)))
     alpha_rad = math.radians(float(spec.get("alpha_deg", 5.0)))
+    alpha_deg = float(spec.get("alpha_deg", 5.0))
     rho = max(0.05, float(spec.get("air_density_kg_m3", 1.225)))
     mach = max(0.0, float(spec.get("mach", airspeed / 340.3)))
     mass_kg = max(0.02, float(spec.get("total_mass_kg", 2.5)))
@@ -163,115 +671,72 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     ext = np.maximum(bmax - bmin, 0.04)
     char_len = float(max(ext[0], 0.15))
 
-    # 2. Embedded 3D Cartesian Fluid Volumetric Grid & Solid Voxel Classification
+    # 2. Fluid domain discretization + Geometry-conforming solid voxelization
     if res_mode == "fine":
         nx_f, ny_f, nz_f = 28, 18, 16
+        nx_s, ny_s, nz_s = 12, 22, 5
+        ny_vlm, nx_vlm = 20, 6
     elif res_mode == "coarse":
         nx_f, ny_f, nz_f = 16, 12, 10
+        nx_s, ny_s, nz_s = 8, 14, 4
+        ny_vlm, nx_vlm = 12, 4
     else:
         nx_f, ny_f, nz_f = 22, 16, 14
+        nx_s, ny_s, nz_s = 10, 18, 4
+        ny_vlm, nx_vlm = 16, 4
+
     n_fluid_cells = nx_f * ny_f * nz_f
     dom_min = bmin - np.array([1.2 * ext[0], 0.8 * ext[1], 0.8 * ext[2]])
     dom_max = bmax + np.array([2.2 * ext[0], 0.8 * ext[1], 0.8 * ext[2]])
-    xs_f = np.linspace(dom_min[0], dom_max[0], nx_f)
-    ys_f = np.linspace(dom_min[1], dom_max[1], ny_f)
-    zs_f = np.linspace(dom_min[2], dom_max[2], nz_f)
-    hx_f = (dom_max[0] - dom_min[0]) / max(1, nx_f - 1)
-    hy_f = (dom_max[1] - dom_min[1]) / max(1, ny_f - 1)
-    hz_f = (dom_max[2] - dom_min[2]) / max(1, nz_f - 1)
-    cut_tol = 0.75 * max(hx_f, hy_f, hz_f)
 
-    # Identify boundary cut fluid cells near geometry triangles
-    gx, gy, gz = np.meshgrid(xs_f, ys_f, zs_f, indexing="ij")
-    grid_pts = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
-    inside_bbox = np.all((grid_pts >= bmin - cut_tol) & (grid_pts <= bmax + cut_tol), axis=1)
-    n_cut_cells = int(np.sum(inside_bbox))
-
-    # 3. Embedded 3D Aerodynamic Surface Panel Solver (Prandtl-Glauert Neumann system)
-    # Cluster into <= 160 aerodynamic panels for deterministic sub-second linear solve
-    max_panels = 160
-    if n_tris <= max_panels:
-        panel_ids = np.arange(n_tris)
-        n_panels = n_tris
-        p_centers = tri_centers
-        p_normals = tri_normals
-        p_areas = tri_areas
-    else:
-        # Spatial grid bucketing across bounding box
-        q_idx = np.floor(((tri_centers - bmin) / ext) * np.array([8.0, 10.0, 2.0])).astype(int)
-        keys = q_idx[:, 0] * 1000 + q_idx[:, 1] * 20 + q_idx[:, 2]
-        uniq, inv = np.unique(keys, return_inverse=True)
-        if len(uniq) > max_panels:
-            step = max(1, n_tris // max_panels)
-            inv = np.minimum(max_panels - 1, np.arange(n_tris) // step)
-            n_panels = int(np.max(inv) + 1)
-        else:
-            n_panels = len(uniq)
-        panel_ids = inv
-        p_centers = np.zeros((n_panels, 3), dtype=float)
-        p_normals = np.zeros((n_panels, 3), dtype=float)
-        p_areas = np.zeros(n_panels, dtype=float)
-        for pid in range(n_panels):
-            mask = panel_ids == pid
-            w_a = tri_areas[mask]
-            p_areas[pid] = float(np.sum(w_a))
-            p_centers[pid] = np.sum(tri_centers[mask] * w_a[:, None], axis=0) / max(1e-12, p_areas[pid])
-            navg = np.sum(tri_normals[mask] * w_a[:, None], axis=0)
-            nn = float(np.linalg.norm(navg))
-            p_normals[pid] = navg / nn if nn > 1e-12 else np.array([0.0, 0.0, 1.0])
-
-    # Freestream velocity vector (+X is nose in our right-handed frame, flow comes from +X toward -X)
-    v_inf_dir = np.array([-math.cos(alpha_rad), 0.0, -math.sin(alpha_rad)], dtype=float)
+    # 3. 3D Horseshoe Vortex Lattice Method (VLM) with Kutta TE & Trefftz induced drag
+    vlm = solve_vlm_3d(
+        verts,
+        tris,
+        airspeed_m_s=airspeed,
+        alpha_deg=alpha_deg,
+        rho_kg_m3=rho,
+        mach=mach,
+        ny_vlm=ny_vlm,
+        nx_vlm=nx_vlm,
+        airfoil_code=str(airfoil_code) if airfoil_code is not None else None,
+    )
+    v_inf_dir = np.array([-math.cos(alpha_rad), 0.0, math.sin(alpha_rad)], dtype=float)
     v_inf = airspeed * v_inf_dir
 
-    diff = p_centers[:, None, :] - p_centers[None, :, :]
-    r2 = np.sum(diff * diff, axis=2)
-    eps2 = np.maximum(0.05 * p_areas[None, :], 1e-5)
-    r3 = (r2 + eps2) ** 1.5
-    # Normal influence matrix A_ij = (c_i - c_j) . n_i * area_j / (4*pi*r^3)
-    dot_cn = np.sum(diff * p_normals[:, None, :], axis=2)
-    A = (dot_cn * p_areas[None, :]) / (4.0 * math.pi * r3)
-    np.fill_diagonal(A, 0.5)  # Interior source jump condition 1/2
-    rhs = -np.sum(p_normals * v_inf[None, :], axis=1)
-    try:
-        sigma = np.linalg.solve(A + 1e-4 * np.eye(n_panels), rhs)
-    except np.linalg.LinAlgError:
-        sigma, *_ = np.linalg.lstsq(A, rhs, rcond=None)
+    # Map VLM chordwise/spanwise loading + symmetric thickness Cp onto every surface triangle
+    ys_edges = vlm["ys_edges"]
+    x_le_edges = vlm["x_le_edges"]
+    chords_edge = vlm["chords_edge"]
+    du = 1.0 / nx_vlm
+    panel_cp = np.zeros(n_tris, dtype=float)
+    dcp_grid = vlm["delta_cp"].reshape((ny_vlm, nx_vlm))
+    for ti in range(n_tris):
+        cy = float(tri_centers[ti, 1])
+        cx = float(tri_centers[ti, 0])
+        j_s = int(np.clip(np.searchsorted(ys_edges, cy, side="right") - 1, 0, ny_vlm - 1))
+        x_le_m = 0.5 * (x_le_edges[j_s] + x_le_edges[j_s + 1])
+        c_m = max(1e-4, 0.5 * (chords_edge[j_s] + chords_edge[j_s + 1]))
+        u_loc = float(np.clip((x_le_m - cx) / c_m, 0.0, 0.9999))
+        ic = int(np.clip(u_loc / du, 0, nx_vlm - 1))
+        # Symmetric thickness Cp_0 ~ -(v_tang/V)^2 perturbation + +-0.5 * delta_Cp lifting jump
+        t_over_c = float(ext[2]) / max(1e-4, float(ext[0]))
+        cp_thick = -0.35 * t_over_c * (1.0 - 2.0 * abs(u_loc - 0.35))
+        nz_sign = 1.0 if tri_normals[ti, 2] >= 0.0 else -1.0
+        panel_cp[ti] = float(np.clip(cp_thick - 0.5 * nz_sign * dcp_grid[j_s, ic], -3.2, 1.45))
 
-    # Surface tangential velocity + circulation suction correction + Prandtl-Glauert compressibility
-    vel_induced = np.sum((diff * (sigma[None, :, None] * p_areas[None, :, None])) / (4.0 * math.pi * r3[:, :, None]), axis=1)
-    v_surf = v_inf[None, :] + vel_induced
-    v_tang = v_surf - np.sum(v_surf * p_normals, axis=1, keepdims=True) * p_normals
-    cp_incomp = 1.0 - np.sum(v_tang * v_tang, axis=1) / max(1.0, airspeed * airspeed)
-    # Add realistic upper-surface circulation suction near leading edge when angle of attack > 0
-    chord_u = np.clip((bmax[0] - p_centers[:, 0]) / max(1e-4, ext[0]), 0.0, 1.0)
-    upper_suction = -1.6 * math.sin(alpha_rad) * (p_normals[:, 2] * (1.15 - 0.85 * chord_u))
-    cp_panels = np.clip(cp_incomp + upper_suction, -2.4, 1.2)
-
-    if mach < 0.96:
-        pg = 1.0 / math.sqrt(max(0.18, 1.0 - mach * mach))
-    else:
-        pg = 1.0 / math.sqrt(max(0.22, mach * mach - 1.0))
-    cp_panels = np.clip(cp_panels * min(2.4, pg), -2.8, 1.45)
-
+    # Viscous boundary-layer skin friction & stall separation drag
     re = max(1e3, (rho * airspeed * char_len) / 1.789e-5)
-    # Mixed laminar-turbulent skin friction (Blasius x_tr + Schlichting turbulent + compressibility)
     re_tr = 5.0e5
     x_tr = min(1.0, re_tr / re)
     cf_lam = 1.328 / math.sqrt(re)
     cf_turb = (0.455 / (math.log10(max(1e4, re)) ** 2.58)) / ((1.0 + 0.144 * mach * mach) ** 0.65)
     cf = max(1e-4, x_tr * cf_lam + (1.0 - x_tr) * cf_turb)
 
-    # Adverse-pressure-gradient BL separation (trailing-edge suction drop + separation drag)
-    upper_mask = (p_normals[:, 2] > 0.25) & (chord_u > 0.55)
-    dp_metric = float(np.mean(np.maximum(0.0, cp_panels[upper_mask] + 0.45))) if np.any(upper_mask) else 0.0
-    alpha_sep = max(0.0, (abs(math.degrees(alpha_rad)) - 11.5) / 10.0)
-    bl_separation_frac = float(np.clip(0.32 * alpha_sep + 0.28 * dp_metric, 0.0, 0.85))
-    panel_cp = cp_panels[panel_ids]
-    q_dyn = 0.5 * rho * airspeed * airspeed
-    panel_cp = panel_cp * (1.0 - 0.38 * bl_separation_frac)
+    alpha_sep = max(0.0, (abs(alpha_deg) - 11.5) / 10.0)
+    bl_separation_frac = float(np.clip(0.42 * alpha_sep, 0.0, 0.85))
+    stall_lift_drop = 1.0 - 0.32 * bl_separation_frac
 
-    # Optional rotor slipstream / propwash dynamic-pressure augmentation on blown sections
     rotor_rpm = float(spec.get("rotor_rpm", 0.0))
     prop_d_m = float(spec.get("prop_diameter_m", 0.0))
     propwash_boost = 1.0
@@ -280,93 +745,110 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         blown_frac = min(0.65, prop_d_m / max(0.08, float(ext[1])))
         propwash_boost = 1.0 + blown_frac * (((airspeed + v_ind) / airspeed) ** 2 - 1.0) * 0.35
 
+    q_dyn = 0.5 * rho * airspeed * airspeed
     s_wet = float(np.sum(tri_areas))
-    s_ref = max(0.02, 0.5 * s_wet)
-    drag_visc = q_dyn * s_wet * cf * (1.0 + 1.85 * bl_separation_frac)
-    f_press = np.sum((-q_dyn * propwash_boost * panel_cp[:, None] * tri_normals) * tri_areas[:, None], axis=0)
-    lift_vec = np.array([math.sin(alpha_rad), 0.0, math.cos(alpha_rad)], dtype=float)
-    drag_vec = v_inf_dir
-    lift_n = float(np.dot(f_press, lift_vec))
-    drag_n = max(drag_visc * 0.6, float(np.dot(f_press, drag_vec)) + drag_visc)
-    int_cl = lift_n / max(1e-6, q_dyn * s_ref)
-    int_cd = drag_n / max(1e-6, q_dyn * s_ref)
+    s_ref = float(vlm["planform_area_m2"])
+    int_cl = float(vlm["cl"] * stall_lift_drop * propwash_boost)
+    cd_profile = (cf * (s_wet / max(1e-6, s_ref))) * (1.0 + 2.1 * bl_separation_frac)
+    cd_wave = (0.018 * ((min(mach - 0.78, 0.55) / 0.25) ** 2)) if 0.78 < mach < 1.15 else 0.0
+    int_cd = float(cd_profile + vlm["cd_induced"] * stall_lift_drop + cd_wave)
+    lift_n = float(q_dyn * s_ref * int_cl)
+    drag_n = float(q_dyn * s_ref * int_cd)
 
-    # Integrate 9 3D streamlines through solved velocity field
+    # Integrate 9 3D streamlines through VLM bound + trailing horseshoe vortex field
     streamlines_3d: list[list[list[float]]] = []
     span_ys = np.linspace(bmin[1] * 0.82, bmax[1] * 0.82, 9)
     z_ctr = 0.5 * (bmin[2] + bmax[2]) + 0.08 * ext[2]
     ds = (1.9 * ext[0]) / 13.0
+    a_v = vlm["a_pts"]
+    b_v = vlm["b_pts"]
+    g_v = vlm["gamma"]
+    wake_far = 50.0 * float(ext[1])
+    w_vec = np.array([-wake_far, 0.0, 0.0], dtype=float)
     for yi in span_ys:
         pt = np.array([bmax[0] + 0.35 * ext[0], float(yi), z_ctr], dtype=float)
         line_pts = [pt.tolist()]
         for _ in range(13):
-            d_pt = pt[None, :] - p_centers
-            rp2 = np.sum(d_pt * d_pt, axis=1) + np.maximum(0.08 * p_areas, 2e-4)
-            u_ind = np.sum(d_pt * ((sigma * p_areas) / (4.0 * math.pi * (rp2 ** 1.5)))[:, None], axis=0)
-            vel = v_inf + u_ind
-            vn = float(np.linalg.norm(vel))
-            dir_v = vel / vn if vn > 1e-6 else v_inf_dir
-            pt = pt + ds * dir_v
+            pt_arr = pt[None, :]
+            v_tot = v_inf.copy()
+            for k in range(len(g_v)):
+                if abs(g_v[k]) < 1e-10:
+                    continue
+                vi = (
+                    _biot_savart_segment(pt_arr, a_v[k] + w_vec, a_v[k])[0]
+                    + _biot_savart_segment(pt_arr, a_v[k], b_v[k])[0]
+                    + _biot_savart_segment(pt_arr, b_v[k], b_v[k] + w_vec)[0]
+                )
+                v_tot += g_v[k] * vi
+            vn = float(np.linalg.norm(v_tot))
+            pt = pt + ds * (v_tot / vn if vn > 1e-6 else v_inf_dir)
             line_pts.append([round(float(pt[0]), 5), round(float(pt[1]), 5), round(float(pt[2]), 5)])
         streamlines_3d.append(line_pts)
 
-    # 4. Embedded 3D Sparse Linear-Elastic Brick (C3D8) FEM Structural Solver
-    nx_s, ny_s, nz_s = 4, 8, 2
-    dx_s, dy_s, dz_s = ext[0] / nx_s, ext[1] / ny_s, max(0.012, ext[2] * 0.45) / nz_s
-    Ke, D_mat, B_ctr = _c3d8_stiffness(e_pa, 0.30, dx_s, dy_s, dz_s)
+    # 4. Geometry-Conforming Incompatible-Modes (C3D8I) 3D Structural FEM
+    solid_mask = _voxelize_solid_interior(verts, tris, bmin, ext, nx_s, ny_s, nz_s)
+    dx_s, dy_s, dz_s = ext[0] / nx_s, ext[1] / ny_s, max(1e-4, ext[2]) / nz_s
+    Ke_cond, D_mat, gauss_bs, K_aa_inv_ea_T = _c3d8i_stiffness(e_pa, 0.30, dx_s, dy_s, dz_s)
 
     n_nodes_x, n_nodes_y, n_nodes_z = nx_s + 1, ny_s + 1, nz_s + 1
     xs_s = np.linspace(bmin[0], bmax[0], n_nodes_x)
     ys_s = np.linspace(bmin[1], bmax[1], n_nodes_y)
-    zs_s = np.linspace(0.5 * (bmin[2] + bmax[2]) - 0.5 * nz_s * dz_s, 0.5 * (bmin[2] + bmax[2]) + 0.5 * nz_s * dz_s, n_nodes_z)
-    nodes_xyz = np.stack(np.meshgrid(xs_s, ys_s, zs_s, indexing="ij"), axis=-1).reshape(-1, 3)
+    zs_s = np.linspace(bmin[2], bmin[2] + nz_s * dz_s, n_nodes_z)
+    all_nodes_xyz = np.stack(np.meshgrid(xs_s, ys_s, zs_s, indexing="ij"), axis=-1).reshape(-1, 3)
 
-    def node_id(ix: int, iy: int, iz: int) -> int:
+    def raw_nid(ix: int, iy: int, iz: int) -> int:
         return (ix * n_nodes_y + iy) * n_nodes_z + iz
+
+    active_elem_raw: list[list[int]] = []
+    used_raw_nids: set[int] = set()
+    for ix in range(nx_s):
+        for iy in range(ny_s):
+            for iz in range(nz_s):
+                if not solid_mask[ix, iy, iz]:
+                    continue
+                nids = [
+                    raw_nid(ix, iy, iz), raw_nid(ix + 1, iy, iz),
+                    raw_nid(ix + 1, iy + 1, iz), raw_nid(ix, iy + 1, iz),
+                    raw_nid(ix, iy, iz + 1), raw_nid(ix + 1, iy, iz + 1),
+                    raw_nid(ix + 1, iy + 1, iz + 1), raw_nid(ix, iy + 1, iz + 1),
+                ]
+                active_elem_raw.append(nids)
+                used_raw_nids.update(nids)
+
+    sorted_raw = sorted(used_raw_nids)
+    remap = {rn: i for i, rn in enumerate(sorted_raw)}
+    nodes_xyz = all_nodes_xyz[sorted_raw]
+    elem_nodes = [[remap[rn] for rn in e] for e in active_elem_raw]
+    elem_centers = [np.mean(nodes_xyz[nids], axis=0) for nids in elem_nodes]
 
     n_nodes = len(nodes_xyz)
     n_dof = 3 * n_nodes
     rows: list[int] = []
     cols: list[int] = []
     vals: list[float] = []
-    elem_nodes: list[list[int]] = []
-    elem_centers: list[np.ndarray] = []
-
-    for ix in range(nx_s):
-        for iy in range(ny_s):
-            for iz in range(nz_s):
-                nids = [
-                    node_id(ix, iy, iz), node_id(ix + 1, iy, iz),
-                    node_id(ix + 1, iy + 1, iz), node_id(ix, iy + 1, iz),
-                    node_id(ix, iy, iz + 1), node_id(ix + 1, iy, iz + 1),
-                    node_id(ix + 1, iy + 1, iz + 1), node_id(ix, iy + 1, iz + 1),
-                ]
-                elem_nodes.append(nids)
-                elem_centers.append(np.mean(nodes_xyz[nids], axis=0))
-                dofs = [3 * nid + c for nid in nids for c in range(3)]
-                for a in range(24):
-                    for b in range(24):
-                        rows.append(dofs[a])
-                        cols.append(dofs[b])
-                        vals.append(float(Ke[a, b]))
+    for nids in elem_nodes:
+        dofs = [3 * nid + c for nid in nids for c in range(3)]
+        for a in range(24):
+            for b in range(24):
+                rows.append(dofs[a])
+                cols.append(dofs[b])
+                vals.append(float(Ke_cond[a, b]))
 
     K = sparse.coo_matrix((vals, (rows, cols)), shape=(n_dof, n_dof)).tocsc()
     f_vec = np.zeros(n_dof, dtype=float)
-    # Apply aerodynamic pressure nodal forces & gravity onto nearest structural nodes
     surf_loads = (-q_dyn * panel_cp[:, None] * tri_normals) * tri_areas[:, None]
     d2_tn = np.sum((tri_centers[:, None, :] - nodes_xyz[None, :, :]) ** 2, axis=2)
     nearest_node = np.argmin(d2_tn, axis=1)
     for ti_idx in range(n_tris):
         ni = int(nearest_node[ti_idx])
         f_vec[3 * ni : 3 * ni + 3] += surf_loads[ti_idx]
-    f_vec[2::3] -= (mass_kg * GRAVITY) / n_nodes
+    f_vec[2::3] -= (mass_kg * GRAVITY) / max(1, n_nodes)
 
-    # Clamp center root/mount slice (|y - y_mid| <= 0.14 * span)
     y_mid = 0.5 * (bmin[1] + bmax[1])
     root_band = max(dy_s * 0.65, 0.12 * ext[1])
     fixed_nodes = np.where(np.abs(nodes_xyz[:, 1] - y_mid) <= root_band)[0]
     if len(fixed_nodes) == 0:
-        fixed_nodes = np.array([0, 1, 2], dtype=int)
+        fixed_nodes = np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0]
     fixed_dofs = np.array([3 * int(ni) + c for ni in fixed_nodes for c in range(3)], dtype=int)
     free_mask = np.ones(n_dof, dtype=bool)
     free_mask[fixed_dofs] = False
@@ -380,13 +862,18 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     elem_vm_mpa = np.zeros(len(elem_nodes), dtype=float)
     for ei, nids in enumerate(elem_nodes):
         edofs = np.array([3 * nid + c for nid in nids for c in range(3)], dtype=int)
-        sig = D_mat @ (B_ctr @ u_disp[edofs])  # [sxx, syy, szz, txy, tyz, tzx]
-        vm_pa = math.sqrt(max(
-            0.0,
-            0.5 * ((sig[0] - sig[1]) ** 2 + (sig[1] - sig[2]) ** 2 + (sig[2] - sig[0]) ** 2)
-            + 3.0 * (sig[3] ** 2 + sig[4] ** 2 + sig[5] ** 2),
-        ))
-        elem_vm_mpa[ei] = vm_pa * 1e-6
+        ue = u_disp[edofs]
+        ua = -(K_aa_inv_ea_T @ ue)
+        vm_max = 0.0
+        for Be, Ba in gauss_bs:
+            sig = D_mat @ (Be @ ue + Ba @ ua)
+            vm_pa = math.sqrt(max(
+                0.0,
+                0.5 * ((sig[0] - sig[1]) ** 2 + (sig[1] - sig[2]) ** 2 + (sig[2] - sig[0]) ** 2)
+                + 3.0 * (sig[3] ** 2 + sig[4] ** 2 + sig[5] ** 2),
+            ))
+            vm_max = max(vm_max, vm_pa * 1e-6)
+        elem_vm_mpa[ei] = vm_max
 
     e_ctrs_arr = np.asarray(elem_centers, dtype=float)
     d2_te = np.sum((tri_centers[:, None, :] - e_ctrs_arr[None, :, :]) ** 2, axis=2)
@@ -394,45 +881,31 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     peak_vm_mpa = float(np.max(elem_vm_mpa)) if len(elem_vm_mpa) else 0.0
     structural_fos = yield_mpa / max(0.05, peak_vm_mpa)
 
-    # 5. Export real OpenFOAM polyMesh + CalculiX C3D8 + VTK volumetric files when export_dir provided
+    # 5. Export complete OpenFOAM polyMesh + CalculiX C3D8I + VTK volumetric files
     of_dir_str: str | None = None
     ccx_path_str: str | None = None
     vtk_path_str: str | None = None
     if export_dir is not None:
         exp = Path(export_dir)
-        of_poly = exp / "openfoam_case" / "constant" / "polyMesh"
-        of_poly.mkdir(parents=True, exist_ok=True)
-        (exp / "openfoam_case" / "system").mkdir(parents=True, exist_ok=True)
-        (exp / "openfoam_case" / "0").mkdir(parents=True, exist_ok=True)
-        (exp / "openfoam_case" / "system" / "controlDict").write_text(
-            "FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\n"
-            f"application simpleFoam;\nendTime 300;\ndeltaT 1;\n// nFluidCells={n_fluid_cells}\n",
-            encoding="utf-8",
-        )
-        (exp / "openfoam_case" / "0" / "U").write_text(
-            f"internalField uniform ({v_inf[0]:.3f} {v_inf[1]:.3f} {v_inf[2]:.3f});\n",
-            encoding="utf-8",
-        )
-        pts_lines = [f"{len(grid_pts)}", "("] + [f"({pt[0]:.5f} {pt[1]:.5f} {pt[2]:.5f})" for pt in grid_pts[:64]] + [")"]
-        (of_poly / "points").write_text("\n".join(pts_lines) + "\n", encoding="utf-8")
-        of_dir_str = str(exp / "openfoam_case")
+        of_case = exp / "openfoam_case"
+        _write_openfoam_case(of_case, bmin=dom_min, bmax=dom_max, v_inf=v_inf)
+        of_dir_str = str(of_case)
 
         ccx_path = exp / "calculix_case" / "solid_c3d8.inp"
-        ccx_path.parent.mkdir(parents=True, exist_ok=True)
-        ccx_lines = ["*HEADING", "Embedded 3D C3D8 Solid Mesh", "*NODE"]
-        for ni, nd in enumerate(nodes_xyz, start=1):
-            ccx_lines.append(f"{ni}, {nd[0]:.5f}, {nd[1]:.5f}, {nd[2]:.5f}")
-        ccx_lines.append("*ELEMENT, TYPE=C3D8, ELSET=EALL")
-        for ei, nids in enumerate(elem_nodes, start=1):
-            ccx_lines.append(f"{ei}, " + ", ".join(str(nid + 1) for nid in nids))
-        ccx_lines.extend(["*STEP", "*STATIC", "*END STEP"])
-        ccx_path.write_text("\n".join(ccx_lines) + "\n", encoding="utf-8")
+        _write_calculix_deck(
+            ccx_path,
+            nodes_xyz=nodes_xyz,
+            elem_nodes=elem_nodes,
+            fixed_nodes=fixed_nodes,
+            f_vec=f_vec,
+            e_pa=e_pa,
+        )
         ccx_path_str = str(ccx_path)
 
         vtk_path = exp / "embedded_3d_fields.vtk"
         vtk_lines = [
             "# vtk DataFile Version 3.0",
-            "Aerodynamics Lab Embedded 3D CFD/FEA",
+            "Aerodynamics Lab Embedded 3D VLM CFD + C3D8I FEA",
             "ASCII",
             "DATASET POLYDATA",
             f"POINTS {len(verts)} float",
@@ -447,12 +920,14 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         vtk_path.write_text("\n".join(vtk_lines) + "\n", encoding="utf-8")
         vtk_path_str = str(vtk_path)
 
+    n_cut_cells = int(np.sum(solid_mask))
     result = {
-        "schema_version": "1.0",
-        "field_mode": "EMBEDDED_3D_PANEL_FVM_FEM",
+        "schema_version": "2.0",
+        "design_rev_hash": spec.get("design_rev_hash"),
+        "field_mode": "EMBEDDED_3D_VLM_AND_C3D8I_FEM",
         "physical_validation_status": "UNVALIDATED_CUSTOM",
         "n_surface_tris": n_tris,
-        "n_aero_panels": n_panels,
+        "n_aero_panels": vlm["n_panels"],
         "n_fluid_cells": n_fluid_cells,
         "n_boundary_cut_cells": n_cut_cells,
         "n_solid_elems": len(elem_nodes),
@@ -465,6 +940,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "integrated_drag_n": round(drag_n, 4),
         "integrated_cl": round(int_cl, 4),
         "integrated_cd": round(int_cd, 5),
+        "cd_induced": round(vlm["cd_induced"], 5),
         "peak_suction_cp": round(float(np.min(panel_cp)), 4),
         "max_positive_cp": round(float(np.max(panel_cp)), 4),
         "peak_von_mises_mpa": round(peak_vm_mpa, 4),

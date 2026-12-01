@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <numbers>
 #include <unordered_map>
@@ -1171,8 +1172,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true});
     }
 
-    // Apply embedded 3D Panel-FVM CFD & Sparse C3D8 FEM contours onto surface vertices + streamlines
-    if (cfd_fea && cfd_fea->has_field) {
+    // Apply embedded 3D VLM CFD & C3D8I FEM contours ONLY when revision hash matches current design
+    const std::uint64_t cur_rev = compute_design_revision_hash(params);
+    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev) {
         const std::size_t n_tris = out.indices.size() / 3;
         if (cfd_fea->panel_cp.size() == n_tris && !out.vertices.empty()) {
             std::vector<float> accum(out.vertices.size(), 0.0f);
@@ -1358,8 +1360,7 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
 
     const double weight_nom = std::max(0.05, summary.total_mass_kg * 9.80665);
     const double cap_nom = std::max(0.05, weight_nom * std::max(0.2, summary.thrust_to_weight));
-    const double raw_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
-    const double mfg_tol = summary.bench_calibrated ? std::min(raw_tol, 0.015) : raw_tol;
+    const double mfg_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
     const double wind_nom = std::max(0.0, summary.wind_speed_m_s);
     const double turb = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.8);
     const double rain = std::max(0.0, static_cast<double>(params.rain_mm_h));
@@ -1416,11 +1417,12 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
 
     summary.monte_carlo_passed = passed;
     const double mc_pct = (100.0 * static_cast<double>(passed)) / static_cast<double>(kTrials);
+    (void)base_stability_pct;
     if (passed == kTrials) {
-        summary.predicted_readiness_pct = std::clamp(std::max(base_stability_pct, 92.0), 80.0, 99.2);
-        summary.monte_carlo_limiter = "None (200/200 within margin)";
+        summary.predicted_readiness_pct = 100.0;
+        summary.monte_carlo_limiter = "None (200/200 static margins ok)";
     } else {
-        summary.predicted_readiness_pct = std::clamp(mc_pct, 1.0, 99.0);
+        summary.predicted_readiness_pct = std::clamp(mc_pct, 0.5, 99.5);
         int best_f = fail_thrust;
         std::string reason = "Gust Climb / Thrust Margin";
         if (fail_batt > best_f) { best_f = fail_batt; reason = "Battery Sag Below Cutoff"; }
@@ -2286,7 +2288,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double allowable_moment_nm = (params.family == VehicleFamily::CargoUAV) ? 45.0 : 26.0;
     // Manufacturing tolerance derates structural yield safety factor
     summary.structural_fos = (allowable_moment_nm * tol_factor) / root_moment_nm;
-    if (cfd_fea && cfd_fea->has_field) {
+    const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
+    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
         summary.cfd_fea_solved = true;
         summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
         summary.fem_solid_elems = cfd_fea->n_solid_elems;
@@ -2443,10 +2446,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                          summary.center_of_mass_m[1] * summary.center_of_mass_m[1]);
         const double base_stab = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.45 - params.mfg_tolerance_pct * 0.35, 10.0, 98.0);
         if (summary.bench_calibrated) {
-            summary.benchmark_match_pct = 96.0;
-            summary.benchmark_source_tag = "User Lab Bench-Calibrated (Scale/Thrust/IR, Tight UQ +/-1.5%)";
+            summary.benchmark_match_pct = -1.0;
+            summary.benchmark_source_tag = "User Bench Measurements Active (No matched whole-flight receipt)";
             summary.validation_status = "DEVELOPMENT";
-            summary.status_detail = "Tightened 200-MC UQ driven by declared user lab bench measurements";
+            summary.status_detail = "User bench overrides active; run Twin Comparison against frozen source";
         } else if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
             summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
@@ -2519,6 +2522,69 @@ void append_png_chunk(std::vector<std::uint8_t> &out, const char type[4], const 
     append_be32(out, crc);
 }
 } // namespace
+
+std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix_u64 = [&](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    auto mix_f = [&](float v) {
+        std::uint32_t bits = 0;
+        static_assert(sizeof(bits) == sizeof(v));
+        std::memcpy(&bits, &v, sizeof(bits));
+        mix_u64(bits);
+    };
+    auto mix_str = [&](const std::string &s) {
+        mix_u64(s.size());
+        for (unsigned char c : s) mix_u64(c);
+    };
+
+    mix_u64(static_cast<std::uint64_t>(params.family));
+    mix_u64(static_cast<std::uint64_t>(params.rotor_count));
+    mix_u64(static_cast<std::uint64_t>(params.hardware_catalog_idx));
+    mix_u64(static_cast<std::uint64_t>(params.battery_cells_s));
+    mix_u64(static_cast<std::uint64_t>(params.screw_size_idx));
+    mix_u64(params.titanium_screws ? 1ULL : 0ULL);
+    mix_u64(params.attach_custom_part ? 1ULL : 0ULL);
+    mix_f(params.arm_length_m);
+    mix_f(params.frame_width_m);
+    mix_f(params.hub_height_m);
+    mix_f(params.prop_diameter_m);
+    mix_f(params.wingspan_m);
+    mix_f(params.root_chord_m);
+    mix_f(params.tip_chord_m);
+    mix_f(params.sweep_deg);
+    mix_f(params.dihedral_deg);
+    mix_f(params.twist_tip_deg);
+    mix_f(params.frame_mass_kg);
+    mix_f(params.motor_mass_kg);
+    mix_f(params.battery_mass_kg);
+    mix_f(params.payload_mass_kg);
+    mix_f(params.alpha_deg);
+    mix_f(params.airspeed_m_s);
+    mix_f(params.altitude_asl_m);
+    mix_f(params.rotor_rpm);
+    mix_f(params.mfg_tolerance_pct);
+    mix_str(params.airfoil_code);
+    mix_str(params.active_propulsion_part_id);
+    mix_str(params.active_battery_part_id);
+    if (params.attach_custom_part || params.family == VehicleFamily::CustomPart) {
+        mix_u64(static_cast<std::uint64_t>(params.active_part.sketch_kind));
+        mix_f(params.active_part.width_m);
+        mix_f(params.active_part.length_m);
+        mix_f(params.active_part.thickness_m);
+        mix_f(params.active_part.hole_radius_m);
+        mix_f(params.active_part.density_kg_m3);
+        mix_u64(params.active_part.freeform_features.size());
+    }
+    mix_u64(params.inserted_parts.size());
+    for (const auto &ip : params.inserted_parts) {
+        mix_str(ip.catalog_id);
+        mix_f(ip.pos_m[0]); mix_f(ip.pos_m[1]); mix_f(ip.pos_m[2]);
+    }
+    return (h & ((1ULL << 52) - 1ULL)) | (1ULL << 51);
+}
 
 bool write_png_rgba(const std::string &path, int width, int height, const std::vector<std::uint8_t> &rgba_bottom_up) {
     if (width <= 0 || height <= 0 || rgba_bottom_up.size() < static_cast<std::size_t>(width) * height * 4) {

@@ -53,7 +53,12 @@ def test_microburst_gps_multipath_rockets_and_cfd_cli(tmp_path: Path) -> None:
     cfd = export_and_run_detailed_cfd_fea(
         project_name="TestJet", airspeed_m_s=45.0, wingspan_m=1.6, root_chord_m=0.3, mass_kg=3.0, output_dir=tmp_path
     )
-    assert Path(cfd["calculix_deck"]).is_file() and (tmp_path / "openfoam_case" / "system" / "controlDict").is_file()
+    ccx_text = Path(cfd["calculix_deck"]).read_text(encoding="utf-8")
+    assert "*MATERIAL" in ccx_text and "*BEAM SECTION" in ccx_text and "*BOUNDARY" in ccx_text and "*CLOAD" in ccx_text
+    for rel in ("system/controlDict", "system/fvSchemes", "system/fvSolution", "0/U", "0/p",
+                "constant/polyMesh/points", "constant/polyMesh/faces", "constant/polyMesh/owner",
+                "constant/polyMesh/neighbour", "constant/polyMesh/boundary"):
+        assert (tmp_path / "openfoam_case" / rel).is_file()
 
     for cmd in ("multiphysics-audit", "rocket-sim", "cfd-fea-export"):
         inp = tmp_path / f"{cmd}.json"

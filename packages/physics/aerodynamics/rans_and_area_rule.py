@@ -49,6 +49,112 @@ def whitcomb_area_rule_analysis(*, cross_section_areas_m2: list[float], mach: fl
     }
 
 
+def solve_compressible_2d_screening(
+    *,
+    alpha_deg: float = 4.5,
+    mach: float = 0.72,
+    reynolds: float = 3.2e6,
+    thickness_frac: float = 0.12,
+    camber_frac: float = 0.04,
+    vortex_generators: bool = False,
+    n_chord: int = 32,
+    n_normal: int = 12,
+    max_iter: int = 80,
+) -> dict[str, Any]:
+    """2D compressible potential + boundary-layer + supersonic Ackeret screening model (not a Navier-Stokes RANS PDE solver)."""
+    if n_chord < 12 or n_normal < 6 or reynolds <= 100.0:
+        raise ValueError("Invalid 2D flow grid or Reynolds parameters")
+    alpha_rad = math.radians(alpha_deg)
+    mach_c = max(0.02, min(2.6, mach))
+    vg_bonus = 3.8 if vortex_generators else 0.0
+    stall_eff = 14.5 + vg_bonus
+    stall_blend = 1.0 / (1.0 + math.exp((abs(alpha_deg) - stall_eff) * 1.4))
+
+    # Solve split upper/lower 2D potential relaxation on (n_chord x n_normal) domain
+    # using BOTH wall_slope_u and wall_slope_l Neumann boundaries.
+    phi_u = np.zeros((n_chord, n_normal), dtype=float)
+    phi_l = np.zeros((n_chord, n_normal), dtype=float)
+    x_c = (np.arange(n_chord) + 0.5) / n_chord
+    nu_t_ratio = 0.074 * (reynolds ** 0.8) * 1e-4
+
+    # Surface slopes relative to chordline (camber + thickness envelope + AoA)
+    camber_slope = camber_frac * 2.0 * (1.0 - 2.0 * x_c)
+    thick_slope = thickness_frac * (0.6 - 1.1 * x_c)
+    wall_slope_u = (alpha_rad - camber_slope - thick_slope) * stall_blend
+    wall_slope_l = (alpha_rad - camber_slope + thick_slope) * stall_blend
+
+    beta2 = max(0.20, 1.0 - min(0.80, mach_c * mach_c))
+    dn = 1.0 / n_normal
+    residual = 1.0
+    for _ in range(max_iter):
+        phi_u_old = phi_u.copy()
+        phi_u[:, -1] = 0.0
+        phi_l[:, -1] = 0.0
+        phi_u[:, 0] = phi_u[:, 1] - wall_slope_u * dn
+        phi_l[:, 0] = phi_l[:, 1] + wall_slope_l * dn
+        for i in range(1, n_chord - 1):
+            phi_u[i, 1:-1] = (
+                beta2 * (phi_u[i - 1, 1:-1] + phi_u[i + 1, 1:-1]) + phi_u[i, 0:-2] + phi_u[i, 2:]
+            ) / (2.0 * (beta2 + 1.0))
+            phi_l[i, 1:-1] = (
+                beta2 * (phi_l[i - 1, 1:-1] + phi_l[i + 1, 1:-1]) + phi_l[i, 0:-2] + phi_l[i, 2:]
+            ) / (2.0 * (beta2 + 1.0))
+        phi_u[0, 1:-1] = phi_u[1, 1:-1]
+        phi_l[0, 1:-1] = phi_l[1, 1:-1]
+        phi_u[-1, 1:-1] = 0.5 * (phi_u[-2, 1:-1] + phi_u[0, 1:-1])
+        phi_l[-1, 1:-1] = 0.5 * (phi_l[-2, 1:-1] + phi_l[0, 1:-1])
+        residual = float(np.sqrt(np.mean((phi_u - phi_u_old) ** 2)))
+        if residual < 1e-6:
+            break
+
+    if mach_c >= 1.15:
+        # Linearized supersonic Ackeret thin-airfoil theory: Cp = +-2 * local_slope / sqrt(M^2 - 1)
+        beta_sup = math.sqrt(max(0.15, mach_c * mach_c - 1.0))
+        cp_u = -2.0 * wall_slope_u / beta_sup
+        cp_l = 2.0 * wall_slope_l / beta_sup
+        cl = float(np.mean(cp_l - cp_u))
+        cd_wave = float(np.mean(cp_u * wall_slope_u + cp_l * wall_slope_l))
+        # Supersonic transition/expansion weakens classic subsonic TE adverse gradient
+        dcp = np.diff(cp_u, prepend=cp_u[0])
+    else:
+        # Subsonic / transonic Kutta-Glauert circulation + potential-stencil Cp
+        beta_sub = math.sqrt(max(0.20, 1.0 - min(0.80, mach_c * mach_c)))
+        du_dx_u = np.gradient(phi_u[:, 0], 1.0 / n_chord)
+        du_dx_l = np.gradient(phi_l[:, 0], 1.0 / n_chord)
+        # Enforce thin-airfoil chordwise loading ~ sqrt((1-x)/x) matching Kutta TE (Cp_u = Cp_l at x=1)
+        load_shape = (2.0 / math.pi) * np.sqrt(np.maximum(0.0, (1.0 - x_c) / np.maximum(0.02, x_c)))
+        gamma_0 = 2.0 * math.pi * (alpha_rad + 2.0 * camber_frac) * stall_blend
+        t_vel = 1.0 + thickness_frac * (1.25 - 1.45 * x_c)
+        d_vel = 0.25 * gamma_0 * load_shape + 0.08 * (du_dx_u - du_dx_l)
+        cp_u = (1.0 - np.square(t_vel + d_vel)) / beta_sub
+        cp_l = (1.0 - np.square(t_vel - d_vel)) / beta_sub
+        cl = float(np.mean(cp_l - cp_u))
+        cd_wave = (0.018 * ((min(mach_c - 0.78, 0.45) / 0.25) ** 2)) if mach_c > 0.78 else 0.0
+        dcp = np.diff(cp_u, prepend=cp_u[0])
+
+    sep_thresh = 0.25 + (0.08 if vortex_generators else 0.0)
+    sep_idx = np.where((x_c > 0.25) & (dcp > sep_thresh))[0]
+    sep_xc = float(x_c[sep_idx[0]]) if len(sep_idx) > 0 else 1.0
+
+    cf = 0.074 / (max(1.0e4, reynolds) ** 0.2) * (1.0 + 0.01 * min(10.0, nu_t_ratio / 100.0))
+    ff = 1.0 + 2.0 * thickness_frac + 60.0 * (thickness_frac ** 4)
+    cd = 2.0 * cf * ff + 0.032 * cl * cl + max(0.0, cd_wave) + max(0.0, 1.0 - sep_xc) * 0.045 + (1.0 - stall_blend) * 0.14
+    return {
+        "solver_model": "COMPRESSIBLE_POTENTIAL_ACKERET_BL_SCREENING",
+        "rans_pde_solved": False,
+        "cells_total": int(2 * n_chord * n_normal),
+        "residual_l2": residual,
+        "converged": residual < 1e-3,
+        "cl": round(cl, 4),
+        "cd": round(cd, 5),
+        "cf_skin": round(cf, 5),
+        "separation_xc": round(sep_xc, 3),
+        "vortex_generators": vortex_generators,
+        "cp_upper": [round(float(v), 4) for v in cp_u],
+        "cp_lower": [round(float(v), 4) for v in cp_l],
+    }
+
+
 def solve_compressible_rans_2d(
     *,
     alpha_deg: float = 4.5,
@@ -61,74 +167,15 @@ def solve_compressible_rans_2d(
     n_normal: int = 12,
     max_iter: int = 80,
 ) -> dict[str, Any]:
-    """2D finite-volume O-grid pressure-velocity Poisson & Spalart-Allmaras-style eddy-viscosity solver."""
-    if n_chord < 12 or n_normal < 6 or reynolds <= 100.0:
-        raise ValueError("Invalid RANS grid or Reynolds parameters")
-    alpha_rad = math.radians(alpha_deg)
-    mach_c = max(0.02, min(2.6, mach))
-    beta_pg = math.sqrt(max(0.14, 1.0 - mach_c * mach_c)) if mach_c < 0.92 else math.sqrt(max(0.16, abs(mach_c * mach_c - 1.0)))
-    vg_bonus = 3.8 if vortex_generators else 0.0
-    stall_eff = 14.5 + vg_bonus
-    stall_blend = 1.0 / (1.0 + math.exp((abs(alpha_deg) - stall_eff) * 1.4))
-
-    # 2D finite-volume potential/viscous relaxation on (n_chord x n_normal) collar grid
-    phi = np.zeros((n_chord, n_normal), dtype=float)
-    x_c = (np.arange(n_chord) + 0.5) / n_chord
-    nu_t_ratio = 0.074 * (reynolds ** 0.8) * 1e-4  # Algebraic eddy-viscosity ratio scaling
-    residual = 1.0
-
-    # Wall boundary slope injection (camber + thickness + AoA)
-    camber_slope = camber_frac * 2.0 * (1.0 - 2.0 * x_c)
-    wall_slope_u = -(alpha_rad + camber_slope + thickness_frac * (0.6 - 1.1 * x_c)) * stall_blend
-    wall_slope_l = -(alpha_rad + camber_slope - thickness_frac * (0.6 - 1.1 * x_c)) * stall_blend
-
-    for _ in range(max_iter):
-        phi_old = phi.copy()
-        # Farfield Dirichlet j=-1 -> free-stream perturbation 0
-        phi[:, -1] = 0.0
-        # Neumann wall flux at j=0
-        phi[:, 0] = phi[:, 1] - wall_slope_u * (1.0 / n_normal)
-        # Red/black interior FVM 5-point compressible Prandtl-Glauert stencil
-        beta2 = max(0.25, 1.0 - min(0.82, mach_c * mach_c))
-        for i in range(1, n_chord - 1):
-            phi[i, 1:-1] = (
-                beta2 * (phi[i - 1, 1:-1] + phi[i + 1, 1:-1]) + phi[i, 0:-2] + phi[i, 2:]
-            ) / (2.0 * (beta2 + 1.0))
-        phi[0, 1:-1] = phi[1, 1:-1]
-        phi[-1, 1:-1] = 0.5 * (phi[-2, 1:-1] + phi[0, 1:-1])
-        residual = float(np.sqrt(np.mean((phi - phi_old) ** 2)))
-        if residual < 1e-6:
-            break
-
-    du_dx = np.gradient(phi[:, 0], 1.0 / n_chord)
-    thin_load = np.sqrt(np.maximum(0.01, (1.0 - x_c) / np.maximum(0.02, x_c)))
-    t_vel = 1.0 + thickness_frac * (1.35 - 1.6 * x_c)
-    cp_u = 1.0 - np.square(t_vel + (alpha_rad + camber_frac) * thin_load * stall_blend + 0.15 * du_dx)
-    cp_l = 1.0 - np.square(t_vel - (alpha_rad + camber_frac) * thin_load * 0.65 * stall_blend - 0.10 * du_dx)
-    if mach_c < 0.92:
-        cp_u /= beta_pg
-        cp_l /= beta_pg
-
-    cl = float(np.mean(cp_l - cp_u))
-    # Separation onset where adverse dCp/dx > threshold (delayed by VG / high eddy viscosity)
-    dcp = np.diff(cp_u, prepend=cp_u[0])
-    sep_thresh = 0.25 + (0.08 if vortex_generators else 0.0)
-    sep_idx = np.where((x_c > 0.25) & (dcp > sep_thresh))[0]
-    sep_xc = float(x_c[sep_idx[0]]) if len(sep_idx) > 0 else 1.0
-
-    cf = 0.074 / (max(1.0e4, reynolds) ** 0.2) * (1.0 + 0.01 * min(10.0, nu_t_ratio / 100.0))
-    ff = 1.0 + 2.0 * thickness_frac + 60.0 * (thickness_frac ** 4)
-    cd_wave = (0.018 * ((min(mach_c - 0.78, 0.55) / 0.25) ** 2)) if mach_c > 0.78 else 0.0
-    cd = 2.0 * cf * ff + 0.032 * cl * cl + cd_wave + max(0.0, 1.0 - sep_xc) * 0.045 + (1.0 - stall_blend) * 0.14
-    return {
-        "cells_total": int(n_chord * n_normal),
-        "residual_l2": residual,
-        "converged": residual < 1e-3,
-        "cl": round(cl, 4),
-        "cd": round(cd, 5),
-        "cf_skin": round(cf, 5),
-        "separation_xc": round(sep_xc, 3),
-        "vortex_generators": vortex_generators,
-        "cp_upper": [round(float(v), 4) for v in cp_u],
-        "cp_lower": [round(float(v), 4) for v in cp_l],
-    }
+    """Compatibility alias for solve_compressible_2d_screening (potential/Ackeret BL screening; not a Navier-Stokes solver)."""
+    return solve_compressible_2d_screening(
+        alpha_deg=alpha_deg,
+        mach=mach,
+        reynolds=reynolds,
+        thickness_frac=thickness_frac,
+        camber_frac=camber_frac,
+        vortex_generators=vortex_generators,
+        n_chord=n_chord,
+        n_normal=n_normal,
+        max_iter=max_iter,
+    )

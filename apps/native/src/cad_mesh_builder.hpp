@@ -27,6 +27,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                       LiveEvidenceSummary &summary,
                                       const EmbeddedCfdFeaCache *cfd_fea = nullptr);
 
+std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params);
+
 bool write_png_rgba(const std::string &path, int width, int height, const std::vector<std::uint8_t> &rgba_bottom_up);
 
 bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const GeneratedCADScene &scene,
