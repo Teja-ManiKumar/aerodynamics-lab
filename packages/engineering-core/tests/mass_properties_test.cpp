@@ -456,10 +456,12 @@ int main() {
         return 44;
     }
     const auto mro_tmr = lab::evaluate_ft_hmi_and_mro({});
-    lab::FaultTolHmiMroParams mro_simp_p; mro_simp_p.voter_channels = 1;
+    lab::FaultTolHmiMroParams mro_simp_p; mro_simp_p.voter_channels = 1; mro_simp_p.plm_checked_out = true;
     const auto mro_simp = lab::evaluate_ft_hmi_and_mro(mro_simp_p);
-    if (!mro_tmr.valid || !mro_tmr.faulted_channel_isolated || std::abs(mro_tmr.voted_output - 10.2) > 0.2 || mro_simp.faulted_channel_isolated) {
-        std::cerr << "TMR voter / HMI / MRO check failed\n";
+    if (!mro_tmr.valid || !mro_tmr.faulted_channel_isolated || std::abs(mro_tmr.voted_output - 10.2) > 0.2 ||
+        mro_simp.faulted_channel_isolated || !mro_tmr.plm_release_gate_ok || mro_simp.plm_release_gate_ok ||
+        !mro_tmr.offline_release_parity_ok || mro_tmr.physical_acceptance_ready) {
+        std::cerr << "TMR voter / HMI / MRO / PLM Release Gate check failed\n";
         return 45;
     }
 

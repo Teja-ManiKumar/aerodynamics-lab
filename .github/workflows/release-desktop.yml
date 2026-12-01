@@ -30,9 +30,37 @@ jobs:
           Copy-Item -Force $nativeExe.FullName .local\release\AerodynamicsLab.exe
           Copy-Item -Force $nativeExe.FullName apps\native\build\AerodynamicsLab.exe -ErrorAction SilentlyContinue
           python scripts/package_windows_app.py dist\AerodynamicsLab-Stage --zip dist\AerodynamicsLab-Windows-x64.zip
+          python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Stage'); assert r['integrity_ok'], r"
       - uses: actions/upload-artifact@v4
         with:
           name: AerodynamicsLab-Windows-Standalone
           path: |
             .local/release/AerodynamicsLab.exe
             dist/AerodynamicsLab-Windows-x64.zip
+
+  build-linux-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build Standalone Native C++20/OpenGL AerodynamicsLab (Ubuntu)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev
+          cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build apps/native/build --parallel 4
+          ctest --test-dir apps/native/build --output-on-failure
+          xvfb-run -a ./apps/native/build/AerodynamicsLab --smoke-test --4view --screenshot /tmp/linux_smoke.png
+          test -s /tmp/linux_smoke.png
+          python scripts/package_windows_app.py dist/AerodynamicsLab-Linux-Stage --zip dist/AerodynamicsLab-Linux-x64.zip
+          python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Linux-Stage'); assert r['integrity_ok'], r"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AerodynamicsLab-Linux-Standalone
+          path: |
+            apps/native/build/AerodynamicsLab
+            dist/AerodynamicsLab-Linux-x64.zip
+            /tmp/linux_smoke.png
