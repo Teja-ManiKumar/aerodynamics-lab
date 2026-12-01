@@ -385,9 +385,14 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             if (e.kind == FreeformEntityKind::Line) {
                 min_x = std::min({min_x, e.x0, e.x1}); max_x = std::max({max_x, e.x0, e.x1});
                 min_y = std::min({min_y, e.y0, e.y1}); max_y = std::max({max_y, e.y0, e.y1});
-            } else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc) {
+            } else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc ||
+                       e.kind == FreeformEntityKind::Polygon) {
                 min_x = std::min(min_x, e.x0 - e.radius); max_x = std::max(max_x, e.x0 + e.radius);
                 min_y = std::min(min_y, e.y0 - e.radius); max_y = std::max(max_y, e.y0 + e.radius);
+            } else if (e.kind == FreeformEntityKind::Slot) {
+                const float hx = 0.5f * std::max(e.x1, e.width_m);
+                min_x = std::min(min_x, e.x0 - hx); max_x = std::max(max_x, e.x0 + hx);
+                min_y = std::min(min_y, e.y0 - hx); max_y = std::max(max_y, e.y0 + hx);
             } else {
                 for (const auto &pt : e.spline_pts) {
                     min_x = std::min(min_x, pt[0]); max_x = std::max(max_x, pt[0]);

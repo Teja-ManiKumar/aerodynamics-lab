@@ -551,10 +551,57 @@ int main() {
         assert(occt_scene.indices.size() == brep_cache.indices.size());
         assert(occt_scene.custom_part_mass_kg > 0.01);
 
-        // Pick an exact OCCT B-rep face on the rendered solid
+        // Pick an exact OCCT B-rep face on the rendered solid & verify persistent topological ID
         const auto occt_pick = aerolab::pick_face_under_cursor(
             occt_scene, brep_cache, ff_cam, aerolab::ViewportLayout::Single3D, 960, 640, 480.0f, 320.0f);
         assert(occt_pick.hit && occt_pick.face_id >= 0);
+        assert(!occt_pick.workplane.face_topo_id.empty());
+
+        // Verify analytical constraint additions + Slot/Polygon/SheetMetal/Subdiv JSON roundtrip in C++
+        aerolab::CustomPartParams adv_part;
+        adv_part.freeform_mode = true;
+        adv_part.sketch_kind = aerolab::SketchShapeKind::FreeformBrep;
+        adv_part.active_workplane = occt_pick.workplane;
+        aerolab::FreeformSketchEntity slot_e;
+        slot_e.id = "sl0"; slot_e.kind = aerolab::FreeformEntityKind::Slot;
+        slot_e.x0 = 0.0f; slot_e.y0 = 0.0f; slot_e.x1 = 0.06f; slot_e.width_m = 0.018f;
+        aerolab::FreeformSketchEntity poly_e;
+        poly_e.id = "pg0"; poly_e.kind = aerolab::FreeformEntityKind::Polygon;
+        poly_e.x0 = 0.02f; poly_e.y0 = 0.01f; poly_e.radius = 0.012f; poly_e.sides = 6;
+        aerolab::FreeformSketchEntity ln_a{"la", aerolab::FreeformEntityKind::Line, false, true, 0.0f, 0.0f, 0.05f, 0.01f};
+        aerolab::FreeformSketchEntity ln_b{"lb", aerolab::FreeformEntityKind::Line, false, true, 0.0f, 0.0f, 0.03f, 0.04f};
+        adv_part.freeform_sketch.entities = {slot_e, poly_e, ln_a, ln_b};
+        aerolab::FreeformSketchConstraint c_fx{aerolab::FreeformConstraintKind::Fixed, "la", "", 0, 0, 0.0f, 0.0f, 0.0f};
+        aerolab::FreeformSketchConstraint c_hz{aerolab::FreeformConstraintKind::Horizontal, "la", "", 0, 0, 0.0f, 0.0f, 0.0f};
+        aerolab::FreeformSketchConstraint c_ang{aerolab::FreeformConstraintKind::Angle, "la", "lb", 0, 0, 45.0f, 0.0f, 0.0f};
+        aerolab::FreeformSketchConstraint c_con{aerolab::FreeformConstraintKind::Concentric, "sl0", "pg0", 0, 0, 0.0f, 0.0f, 0.0f};
+        adv_part.freeform_sketch.constraints = {c_fx, c_hz, c_ang, c_con};
+        assert(aerolab::solve_sketch_constraints_cpp(adv_part.freeform_sketch));
+        assert(adv_part.freeform_sketch.max_residual < 1e-4);
+
+        aerolab::FreeformCadFeature f_sm;
+        f_sm.op = aerolab::FreeformOpKind::SheetMetalFlange;
+        f_sm.k_factor = 0.42f;
+        f_sm.flange_length_m = 0.030f;
+        f_sm.sketch.workplane = occt_pick.workplane;
+        aerolab::FreeformCadFeature f_mir;
+        f_mir.op = aerolab::FreeformOpKind::MirrorSolid;
+        f_mir.mirror_plane = "XZ";
+        adv_part.freeform_features = {f_sm, f_mir};
+
+        const std::string adv_ser = aerolab::serialize_freeform_part_json(adv_part);
+        aerolab::CustomPartParams adv_rt;
+        assert(aerolab::deserialize_freeform_part_json(adv_ser, adv_rt));
+        assert(adv_rt.active_workplane.face_topo_id == occt_pick.workplane.face_topo_id);
+        assert(adv_rt.freeform_sketch.entities.size() == 4);
+        assert(adv_rt.freeform_sketch.entities[0].kind == aerolab::FreeformEntityKind::Slot);
+        assert(adv_rt.freeform_sketch.entities[1].kind == aerolab::FreeformEntityKind::Polygon);
+        assert(adv_rt.freeform_sketch.entities[1].sides == 6);
+        assert(adv_rt.freeform_features.size() == 2);
+        assert(adv_rt.freeform_features[0].op == aerolab::FreeformOpKind::SheetMetalFlange);
+        assert(std::abs(adv_rt.freeform_features[0].k_factor - 0.42f) < 1e-4f);
+        assert(adv_rt.freeform_features[1].op == aerolab::FreeformOpKind::MirrorSolid);
+        assert(adv_rt.freeform_features[1].mirror_plane == "XZ");
 
         // Attach the OCCT freeform solid onto Multirotor & confirm physics coupling
         aerolab::AircraftDesignParams q_ff = nominal_quad;

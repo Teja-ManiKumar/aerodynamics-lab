@@ -194,3 +194,302 @@ def test_occt_freeform_revolve_loft_chamfer_and_spline(tmp_path: Path) -> None:
     cli_out = json.loads(out_p.read_text(encoding="utf-8"))
     assert cli_out["occt_exact_brep"] is True
     assert cli_out["volume_m3"] > 0.0
+
+
+def test_sketch_primitives_and_analytical_constraints() -> None:
+    from geometry.freeform_cad import expand_entities_with_primitives
+
+    # 1. Parametric primitives & pattern expansion
+    raw = [
+        {"id": "sl", "kind": "slot", "center": [0.0, 0.0], "length_m": 0.06, "width_m": 0.02},
+        {"id": "hx", "kind": "polygon", "center": [0.1, 0.0], "radius_m": 0.015, "sides": 6},
+        {"id": "c0", "kind": "circle", "center": [0.02, 0.01], "radius": 0.005},
+        {"id": "cm", "kind": "mirror", "source_ids": ["c0"], "axis_p0": [0.0, -1.0], "axis_p1": [0.0, 1.0]},
+        {"id": "lp", "kind": "linear_pattern", "source_ids": ["c0"], "count_x": 3, "count_y": 1, "dx_m": 0.02},
+        {"id": "cp", "kind": "circular_pattern", "source_ids": ["c0"], "center": [0.0, 0.0], "count": 4},
+        {"id": "of", "kind": "offset", "source_ids": ["c0"], "distance_m": 0.003},
+    ]
+    exp = expand_entities_with_primitives(raw)
+    exp_by_id = {e["id"]: e for e in exp}
+    assert {"sl_top", "sl_arc2", "sl_bot", "sl_arc1"}.issubset(exp_by_id)
+    assert sum(1 for k in exp_by_id if k.startswith("hx_")) == 6
+    assert abs(exp_by_id["cm_c0"]["center"][0] + 0.02) < 1e-9
+    assert "lp_2_c0" in exp_by_id and abs(exp_by_id["lp_2_c0"]["center"][0] - 0.06) < 1e-9
+    assert sum(1 for k in exp_by_id if k.startswith("cp_")) == 3
+    assert abs(exp_by_id["of_c0"]["radius"] - 0.008) < 1e-9
+
+    # 2. Analytical constraint solver: collinear, angle, midpoint, concentric, symmetric, curvature_g3
+    sk = {
+        "entities": [
+            {"id": "ax", "kind": "line", "p0": [0.0, -0.05], "p1": [0.0, 0.05], "construction": True},
+            {"id": "l0", "kind": "line", "p0": [0.01, 0.01], "p1": [0.04, 0.012]},
+            {"id": "l1", "kind": "line", "p0": [0.05, 0.02], "p1": [0.08, 0.015]},
+            {"id": "l2", "kind": "line", "p0": [0.01, 0.01], "p1": [0.03, 0.035]},
+            {"id": "c1", "kind": "circle", "center": [0.02, 0.03], "radius": 0.008},
+            {"id": "c2", "kind": "circle", "center": [0.026, 0.025], "radius": 0.004},
+            {"id": "pm", "kind": "circle", "center": [0.018, 0.015], "radius": 0.002},
+            {"id": "ps1", "kind": "circle", "center": [0.025, 0.04], "radius": 0.002},
+            {"id": "ps2", "kind": "circle", "center": [-0.015, 0.035], "radius": 0.002},
+            {
+                "id": "sp",
+                "kind": "spline",
+                "closed": False,
+                "points": [[0.0, 0.0], [0.01, 0.002], [0.02, 0.010], [0.03, 0.009]],
+            },
+        ],
+        "constraints": [
+            {"kind": "fixed", "a": "ax", "pt_a": 0, "target_xy": [0.0, -0.05]},
+            {"kind": "fixed", "a": "ax", "pt_a": 1, "target_xy": [0.0, 0.05]},
+            {"kind": "horizontal", "a": "l0"},
+            {"kind": "fixed", "a": "l0", "pt_a": 0, "target_xy": [0.01, 0.01]},
+            {"kind": "collinear", "a": "l0", "b": "l1"},
+            {"kind": "angle", "a": "l0", "b": "l2", "value": 45.0},
+            {"kind": "concentric", "a": "c1", "b": "c2"},
+            {"kind": "midpoint", "a": "pm", "b": "l0"},
+            {"kind": "symmetric", "a": "ps1", "b": "ps2", "axis": "ax"},
+            {"kind": "curvature_g3", "a": "sp", "b": "l0"},
+        ],
+    }
+    res = solve_freeform_sketch(sk)
+    assert res["converged"] is True
+    assert res["max_residual"] < 1e-6
+    assert res["solver_mode"] == "analytical_jacobian_lm"
+    solved = {e["id"]: e for e in res["entities"]}
+    # Check collinear y matches l0.y
+    assert abs(solved["l1"]["p0"][1] - solved["l0"]["p0"][1]) < 1e-6
+    assert abs(solved["l1"]["p1"][1] - solved["l0"]["p0"][1]) < 1e-6
+    # Check angle 45 deg between l0 and l2
+    dx2 = solved["l2"]["p1"][0] - solved["l2"]["p0"][0]
+    dy2 = solved["l2"]["p1"][1] - solved["l2"]["p0"][1]
+    assert abs(math.degrees(math.atan2(dy2, dx2)) - 45.0) < 1e-4
+    # Check concentric & midpoint & symmetric
+    assert math.hypot(solved["c1"]["center"][0] - solved["c2"]["center"][0], solved["c1"]["center"][1] - solved["c2"]["center"][1]) < 1e-6
+    mx = 0.5 * (solved["l0"]["p0"][0] + solved["l0"]["p1"][0])
+    my = 0.5 * (solved["l0"]["p0"][1] + solved["l0"]["p1"][1])
+    assert math.hypot(solved["pm"]["center"][0] - mx, solved["pm"]["center"][1] - my) < 1e-6
+    assert abs(solved["ps1"]["center"][0] + solved["ps2"]["center"][0]) < 1e-6
+    assert abs(solved["ps1"]["center"][1] - solved["ps2"]["center"][1]) < 1e-6
+
+    # 3. Over-constrained detection
+    over_sk = {
+        "entities": [{"id": "b0", "kind": "line", "p0": [0.0, 0.0], "p1": [0.05, 0.0]}],
+        "constraints": [
+            {"kind": "fixed", "a": "b0", "pt_a": 0, "target_xy": [0.0, 0.0]},
+            {"kind": "fixed", "a": "b0", "pt_a": 1, "target_xy": [0.05, 0.0]},
+            {"kind": "length", "a": "b0", "value": 0.09},
+        ],
+    }
+    over_res = solve_freeform_sketch(over_sk)
+    assert over_res["status"] == "over_constrained"
+    assert over_res["redundant_constraints"] >= 1
+
+
+def test_persistent_topological_naming_and_reattachment() -> None:
+    pytest.importorskip("cadquery")
+    base_only = {
+        "part_name": "Topo Block",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.030,
+                "workplane": {"preset": "XY"},
+                "sketch": {"entities": [{"id": "r0", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.08, "height_m": 0.06}]},
+            }
+        ],
+    }
+    r0 = build_freeform_cad_model(base_only)
+    top_faces = [f for f in r0["tessellation"]["faces"] if f["normal"][2] > 0.99]
+    assert len(top_faces) == 1
+    top_topo_id = top_faces[0]["topo_id"]
+    assert ":plane:top:" in top_topo_id
+
+    # Change base block depth (0.030 -> 0.055) while hole feature references persistent face_topo_id
+    cut_on_topo = {
+        "part_name": "Topo Block Deeper",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.055,
+                "workplane": {"preset": "XY"},
+                "sketch": {"entities": [{"id": "r0", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.08, "height_m": 0.06}]},
+            },
+            {
+                "op": "extrude_cut",
+                "depth_m": 0.015,
+                "workplane": {"face_topo_id": top_topo_id, "normal": [0.0, 0.0, 1.0]},
+                "sketch": {"entities": [{"id": "h0", "kind": "circle", "center": [0.0, 0.0], "radius": 0.010}]},
+            },
+        ],
+    }
+    r1 = build_freeform_cad_model(cut_on_topo)
+    assert r1["toponaming_report"][-1]["resolution"] == "EXACT_TOPO_MATCH"
+    assert r1["brep_check_valid"] is True
+
+    # Geometric reattachment fallback when historic tag ID changes
+    cut_reattach = {
+        "part_name": "Topo Reattach",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            cut_on_topo["features"][0],
+            {
+                "op": "extrude_cut",
+                "depth_m": 0.015,
+                "workplane": {"face_topo_id": "legacy_op:plane:top:#999", "normal": [0.0, 0.0, 1.0]},
+                "sketch": {"entities": [{"id": "h0", "kind": "circle", "center": [0.0, 0.0], "radius": 0.010}]},
+            },
+        ],
+    }
+    r2 = build_freeform_cad_model(cut_reattach)
+    assert r2["toponaming_report"][-1]["resolution"] == "REATTACHED_GEOMETRIC"
+
+    # Strict topological failure on vanished/mismatched surface kind
+    cut_lost = {
+        "part_name": "Topo Strict Fail",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            cut_on_topo["features"][0],
+            {
+                "op": "extrude_cut",
+                "depth_m": 0.010,
+                "workplane": {"face_topo_id": "legacy_op:torus:top:#999", "normal": [0.0, 0.0, 1.0], "strict_topo": True},
+                "sketch": {"entities": [{"id": "h0", "kind": "circle", "center": [0.0, 0.0], "radius": 0.008}]},
+            },
+        ],
+    }
+    with pytest.raises(ValueError, match="lost after upstream edit"):
+        build_freeform_cad_model(cut_lost)
+
+
+def test_class_a_aero_loft_sweep_subdiv_and_direct_push_pull(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    # 1. Aero loft (NACA sections + G2 smoothing + XCAF STEP metadata)
+    aero_spec = {
+        "part_name": "Aero Wing Fairing",
+        "density_kg_m3": 1580.0,
+        "density_source": "toray_t700_cfrp",
+        "features": [
+            {
+                "op": "aero_loft",
+                "aero_sections": [
+                    {"airfoil_code": "2412", "chord_m": 0.24, "x_m": 0.0, "y_m": 0.0, "z_m": 0.0, "twist_deg": 0.0},
+                    {"airfoil_code": "0012", "chord_m": 0.14, "x_m": 0.04, "y_m": 0.45, "z_m": 0.03, "twist_deg": -2.5},
+                ],
+            }
+        ],
+    }
+    r_aero = build_freeform_cad_model(aero_spec, export_dir=tmp_path / "aero")
+    assert r_aero["brep_check_valid"] is True and r_aero["volume_m3"] > 0.0
+    step_txt = Path(r_aero["exports"]["step"]).read_text(encoding="utf-8", errors="ignore")
+    assert "Aero Wing Fairing" in step_txt
+    assert "Aerospace_Structural_Material" in step_txt
+
+    # 2. Sweep along 3D spline path
+    sweep_spec = {
+        "part_name": "Pitot Mast Sweep",
+        "density_kg_m3": 1580.0,
+        "density_source": "toray_t700_cfrp",
+        "features": [
+            {
+                "op": "sweep",
+                "path_points_m": [[0.0, 0.0, 0.0], [0.03, 0.0, 0.05], [0.09, 0.01, 0.07]],
+                "sketch": {"entities": [{"id": "c0", "kind": "circle", "center": [0.0, 0.0], "radius": 0.008}]},
+            }
+        ],
+    }
+    r_sweep = build_freeform_cad_model(sweep_spec)
+    assert r_sweep["brep_check_valid"] is True and r_sweep["volume_m3"] > 0.0
+
+    # 3. Catmull-Clark Subdivision shell to watertight B-Rep
+    subdiv_spec = {
+        "part_name": "Subdiv Fuselage Pod",
+        "density_kg_m3": 1580.0,
+        "density_source": "toray_t700_cfrp",
+        "features": [{"op": "subdiv_shell", "length_m": 0.28, "width_m": 0.12, "height_m": 0.09, "subdiv_levels": 2}],
+    }
+    r_sub = build_freeform_cad_model(subdiv_spec)
+    assert r_sub["brep_check_valid"] is True and r_sub["solid_count"] == 1
+    assert r_sub["subdiv_mesh_stats"]["subdivided_quads"] == 6 * 16
+
+    # 4. Sketchless direct push/pull on base block
+    box_spec = {
+        "part_name": "Direct Box Base",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.020,
+                "sketch": {"entities": [{"id": "r0", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.05, "height_m": 0.05}]},
+            }
+        ],
+    }
+    r_box = build_freeform_cad_model(box_spec)
+    top_f = max(r_box["tessellation"]["faces"], key=lambda f: f["center_m"][2])
+    push_spec = {
+        "part_name": "Direct Box Pulled",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            box_spec["features"][0],
+            {
+                "op": "direct_push_pull",
+                "distance_m": 0.015,
+                "workplane": {"face_topo_id": top_f["topo_id"], "normal": top_f["normal"]},
+            },
+        ],
+    }
+    r_pull = build_freeform_cad_model(push_spec)
+    assert r_pull["brep_check_valid"] is True
+    assert r_pull["volume_m3"] > r_box["volume_m3"] * 1.6
+
+
+def test_sheet_metal_weldment_mirror_and_linear_pattern_3d(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    ezdxf = pytest.importorskip("ezdxf")
+
+    # 1. Sheet-metal bend + K-factor flat pattern DXF
+    sm_spec = {
+        "part_name": "IMU Mounting Bracket",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "sheet_metal_flange",
+                "width_m": 0.090,
+                "length_m": 0.050,
+                "thickness_m": 0.002,
+                "flange_length_m": 0.025,
+                "bend_angle_deg": 90.0,
+                "k_factor": 0.44,
+            }
+        ],
+    }
+    r_sm = build_freeform_cad_model(sm_spec, export_dir=tmp_path / "sm")
+    assert r_sm["brep_check_valid"] is True
+    fp_path = Path(r_sm["exports"]["flat_pattern_dxf"])
+    assert fp_path.exists()
+    dxf_doc = ezdxf.readfile(str(fp_path))
+    assert len(list(dxf_doc.modelspace())) >= 5
+
+    # 2. Weldment tube truss + cut list + 3D mirror + 3D linear pattern
+    wf_spec = {
+        "part_name": "Payload Bay Frame",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {"op": "weldment_frame", "tube_od_m": 0.012},
+            {"op": "mirror_solid", "plane": "XY", "merge": False},
+            {"op": "linear_pattern_3d", "count": 2, "dx_m": 0.0, "dy_m": 0.0, "dz_m": 0.06},
+        ],
+    }
+    r_wf = build_freeform_cad_model(wf_spec)
+    assert r_wf["brep_check_valid"] is True
+    assert len(r_wf["cut_list"]) == 4
+    assert all(item["length_mm"] > 0.0 and item["mass_kg"] > 0.0 for item in r_wf["cut_list"])
+

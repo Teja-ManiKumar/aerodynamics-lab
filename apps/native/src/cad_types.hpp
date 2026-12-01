@@ -55,7 +55,7 @@ enum class SketchShapeKind {
     FreeformBrep = 6,
 };
 
-enum class FreeformEntityKind { Line = 0, Circle = 1, Arc = 2, Spline = 3 };
+enum class FreeformEntityKind { Line = 0, Circle = 1, Arc = 2, Spline = 3, Slot = 4, Polygon = 5 };
 enum class FreeformConstraintKind {
     Horizontal = 0,
     Vertical = 1,
@@ -68,6 +68,12 @@ enum class FreeformConstraintKind {
     Tangent = 8,
     Equal = 9,
     Distance = 10,
+    Collinear = 11,
+    Symmetric = 12,
+    Concentric = 13,
+    Midpoint = 14,
+    Angle = 15,
+    CurvatureG3 = 16,
 };
 enum class FreeformOpKind {
     ExtrudeBoss = 0,
@@ -77,6 +83,14 @@ enum class FreeformOpKind {
     Fillet = 4,
     Chamfer = 5,
     Shell = 6,
+    Sweep = 7,
+    AeroLoft = 8,
+    SubdivShell = 9,
+    DirectPushPull = 10,
+    SheetMetalFlange = 11,
+    WeldmentFrame = 12,
+    MirrorSolid = 13,
+    LinearPattern3d = 14,
 };
 
 struct FreeformSketchEntity {
@@ -89,6 +103,8 @@ struct FreeformSketchEntity {
     float radius = 0.015f;
     float start_deg = 0.0f, end_deg = 180.0f;
     std::vector<std::array<float, 2>> spline_pts;
+    float width_m = 0.02f;
+    int sides = 6;
 };
 
 struct FreeformSketchConstraint {
@@ -99,6 +115,7 @@ struct FreeformSketchConstraint {
     int pt_b = 0;
     float value = 0.05f;
     float target_x = 0.0f, target_y = 0.0f;
+    std::string axis;
 };
 
 struct WorkplaneSpec {
@@ -108,6 +125,7 @@ struct WorkplaneSpec {
     std::array<float, 3> normal{0.0f, 0.0f, 1.0f};
     std::array<float, 3> u_axis{1.0f, 0.0f, 0.0f};
     std::array<float, 3> v_axis{0.0f, 1.0f, 0.0f};
+    std::string face_topo_id;
 };
 
 struct FreeformSketchState {
@@ -130,6 +148,11 @@ struct FreeformCadFeature {
     float loft_scale = 0.55f;
     std::vector<int> target_indices;
     FreeformSketchState sketch{};
+    float k_factor = 0.44f;
+    float flange_length_m = 0.025f;
+    std::string mirror_plane = "YZ";
+    int pattern_count = 3;
+    std::array<float, 3> pattern_step_m{0.05f, 0.0f, 0.0f};
 };
 
 struct InsertedLibraryPart {
@@ -363,6 +386,7 @@ struct EdgeVertex {
 
 struct BrepFaceMeta {
     int face_id = 0;
+    std::string topo_id;
     std::string kind = "plane";
     double area_m2 = 0.0;
     std::array<float, 3> center_m{0.0f, 0.0f, 0.0f};

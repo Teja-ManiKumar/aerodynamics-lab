@@ -16,6 +16,8 @@ enum class SketchTool {
     DrawCircle = 3,
     DrawArc = 4,
     DrawSpline = 5,
+    DrawSlot = 6,
+    DrawPolygon = 7,
 };
 
 struct FreeformSketchUiState {
@@ -35,6 +37,9 @@ struct FreeformSketchUiState {
     float op_loft_offset_mm = 60.0f;
     float op_loft_scale = 0.55f;
     bool op_symmetric = false;
+    int poly_sides = 6;
+    float slot_width_mm = 16.0f;
+    float k_factor = 0.44f;
     std::vector<std::array<float, 2>> pending_pts;
 };
 
