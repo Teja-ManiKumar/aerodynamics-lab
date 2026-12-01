@@ -90,6 +90,9 @@ struct FaultTolHmiMroParams {
     double lru_mtbf_hours = 1800.0;
     int series_lrus = 6;
     double lru_swap_min = 25.0;
+    bool plm_checked_out = false;
+    bool plm_has_verification_digest = true;
+    bool external_physical_signoff = false;
 };
 
 struct FaultTolHmiMroResult {
@@ -104,6 +107,9 @@ struct FaultTolHmiMroResult {
     double mttr_minutes = 0.0;
     bool galvanic_corrosion_risk = false;
     double recyclability_pct = 0.0;
+    bool plm_release_gate_ok = false;
+    bool offline_release_parity_ok = true;
+    bool physical_acceptance_ready = false;
 };
 
 AircraftSubsystemsResult evaluate_aircraft_subsystems(const AircraftSubsystemsParams &p);

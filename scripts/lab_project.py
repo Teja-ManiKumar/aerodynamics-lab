@@ -25,6 +25,9 @@ from desktop_worker.project_workflow import (  # noqa: E402
     write_recovery_snapshot,
 )
 from desktop_worker.twin_comparison import compare_frozen_run_and_source, export_labeled_comparison  # noqa: E402
+from desktop_worker.plm_vault import run_plm_vault_workflow  # noqa: E402
+from desktop_worker.windows_packaging import verify_staged_package_integrity  # noqa: E402
+from physics.validation.physical_evidence_pipeline import ingest_and_audit_physical_evidence  # noqa: E402
 from geometry.fixed_wing_cad import ParametricWingSpec, compute_wing_geometry_properties, export_2d_engineering_drawing_svg_dxf  # noqa: E402
 from geometry.part_designer import CustomPartRecipe, build_custom_part, swap_assembly_part  # noqa: E402
 from geometry.freeform_cad import build_freeform_cad_model, solve_freeform_sketch  # noqa: E402
@@ -136,6 +139,9 @@ def main() -> int:
             "gnc-trim-lqr",
             "gnc-tecs-l1-sim",
             "gnc-hil-cosim",
+            "plm-vault-eco",
+            "physical-vv-dossier",
+            "verify-release-bundle",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -601,6 +607,17 @@ def main() -> int:
         elif args.command == "gnc-hil-cosim":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_autopilot_hil_sitl_cosim(spec))
+        elif args.command == "plm-vault-eco":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            vd = Path(spec.get("vault_dir") or (args.output.parent / "plm_vault"))
+            write_result(args.output, run_plm_vault_workflow(spec, vd))
+        elif args.command == "physical-vv-dossier":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            od = Path(spec["out_dir"]) if spec.get("out_dir") else (args.output.parent / "physical_vv")
+            write_result(args.output, ingest_and_audit_physical_evidence(spec, out_dir=od))
+        elif args.command == "verify-release-bundle":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, verify_staged_package_integrity(Path(spec["package_dir"])))
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

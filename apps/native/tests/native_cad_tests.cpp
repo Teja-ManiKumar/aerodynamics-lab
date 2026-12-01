@@ -607,6 +607,20 @@ int main() {
             "gnc-hil-cosim", "{\"firmware_kind\": \"px4\", \"duration_s\": 2.0}"));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         assert(ipc.snapshot_status().last_ok);
+
+        // Section 7 verification: PDM/PLM Vault ECO + BOM Rollup & Physical V&V Dossier
+        assert(ipc.launch_python_command(
+            "plm-vault-eco", "{\"wingspan_m\": 2.1, \"vault_dir\": \"" + (sec2_dir / "plm_vault").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "plm_vault" / "plm_vault.json"));
+
+        assert(ipc.launch_python_command(
+            "physical-vv-dossier", "{\"channel\": \"airspeed_m_s\", \"out_dir\": \"" + (sec2_dir / "physical_vv").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "physical_vv" / "physical_vv_dossier.json"));
+        assert(std::filesystem::exists(sec2_dir / "physical_vv" / "physical_vv_dossier.md"));
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack

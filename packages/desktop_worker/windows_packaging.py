@@ -81,15 +81,24 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
             shutil.copy2(src, dst)
             staged_files.append({"path": rel, "sha256": _file_sha256(dst)})
 
-    native_exe = repo_root / "apps/native/build/AerodynamicsLab.exe"
-    if native_exe.is_file():
-        dst_exe = target_dir / "AerodynamicsLab.exe"
-        shutil.copy2(native_exe, dst_exe)
-        staged_files.append({"path": "AerodynamicsLab.exe", "sha256": _file_sha256(dst_exe)})
+    for binary_rel, staged_name in (
+        ("apps/native/build/AerodynamicsLab.exe", "AerodynamicsLab.exe"),
+        ("apps/native/build/AerodynamicsLab", "AerodynamicsLab"),
+    ):
+        native_bin = repo_root / binary_rel
+        if native_bin.is_file():
+            dst_bin = target_dir / staged_name
+            shutil.copy2(native_bin, dst_bin)
+            staged_files.append({"path": staged_name, "sha256": _file_sha256(dst_bin)})
 
     notice_path = target_dir / "NOTICE_STANDALONE.txt"
     notice_path.write_text(NOTICE_TEXT, encoding="utf-8")
     staged_files.append({"path": "NOTICE_STANDALONE.txt", "sha256": _file_sha256(notice_path)})
+
+    staged_files.sort(key=lambda item: item["path"])
+    sums_path = target_dir / "SHA256SUMS.txt"
+    sums_lines = [f"{item['sha256']}  {item['path']}" for item in staged_files]
+    sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
 
     manifest = {
         "schema_version": "1.0",
@@ -100,7 +109,46 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
     }
     manifest_path = target_dir / "package_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return {"target_dir": str(target_dir), "manifest_path": str(manifest_path), "file_count": len(staged_files)}
+    return {
+        "target_dir": str(target_dir),
+        "manifest_path": str(manifest_path),
+        "sha256sums_path": str(sums_path),
+        "file_count": len(staged_files),
+    }
+
+
+def verify_staged_package_integrity(package_dir: Path) -> dict[str, Any]:
+    """Verify every staged payload file matches package_manifest.json and SHA256SUMS.txt."""
+    pkg = Path(package_dir).resolve()
+    manifest_path = pkg / "package_manifest.json"
+    sums_path = pkg / "SHA256SUMS.txt"
+    if not manifest_path.is_file() or not sums_path.is_file():
+        raise FileNotFoundError("Missing package_manifest.json or SHA256SUMS.txt in staged distribution")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("http_server_required") is not False:
+        raise ValueError("Standalone distribution must declare http_server_required=false")
+    mismatches: list[str] = []
+    verified = 0
+    for rec in manifest.get("files", []):
+        p = pkg / rec["path"]
+        if not p.is_file():
+            mismatches.append(f"missing:{rec['path']}")
+            continue
+        actual = _file_sha256(p)
+        if actual != rec["sha256"]:
+            mismatches.append(f"sha256_mismatch:{rec['path']}")
+        else:
+            verified += 1
+    if not (pkg / "LICENSE").is_file() or not (pkg / "NOTICE_STANDALONE.txt").is_file():
+        mismatches.append("missing_license_or_notice")
+    return {
+        "schema_version": "1.0",
+        "package_dir": str(pkg),
+        "verified_files": verified,
+        "total_listed": len(manifest.get("files", [])),
+        "mismatches": mismatches,
+        "integrity_ok": len(mismatches) == 0 and verified > 0,
+    }
 
 
 def safe_stage_update_or_rollback(

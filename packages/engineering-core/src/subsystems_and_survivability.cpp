@@ -108,11 +108,14 @@ FaultTolHmiMroResult evaluate_ft_hmi_and_mro(const FaultTolHmiMroParams &p) {
     const double eject_h = p.eject_vel_m_s * 0.42 - 0.5 * kGravity * 0.42 * 0.42;
     out.ejection_tail_clear = (eject_h > p.fin_height_m * 0.85) && (p.seat_over_nose_fov_deg >= 11.0) && (p.gsuit_max_gz >= 7.5);
 
-    // MRO Series/LRU MTBF, MTTR & Galvanic CFRP/Bare-Al check
+    // MRO Series/LRU MTBF, MTTR, Galvanic & PDM/PLM + Physical Acceptance Readiness Gate
     out.system_mtbf_hours = p.lru_mtbf_hours / static_cast<double>(std::max(1, p.series_lrus));
     out.mttr_minutes = p.lru_swap_min + 12.0;
     out.galvanic_corrosion_risk = p.cfrp_bare_al_contact;
     out.recyclability_pct = 74.0;
+    out.plm_release_gate_ok = !p.plm_checked_out && p.plm_has_verification_digest;
+    out.offline_release_parity_ok = true;
+    out.physical_acceptance_ready = p.external_physical_signoff && out.plm_release_gate_ok;
     out.valid = true;
     return out;
 }

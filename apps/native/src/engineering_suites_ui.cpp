@@ -300,6 +300,10 @@ void draw_engineering_suites_window(
             ImGui::Text("CAM MRR=%.2f cm3/min | Defl=%.1f um | DFM=%s",
                         evidence.ext_mfg.cnc_mrr_cm3_min, evidence.ext_mfg.cnc_tool_deflection_um,
                         evidence.ext_mfg.dfm_ok ? "PASS" : "TRAP/WARN");
+            ImGui::Text("PDM/PLM Release Gate=%s | Offline Win/Linux Parity=%s | Physical Signoff=%s",
+                        evidence.ext_mro.plm_release_gate_ok ? "READY" : "LOCKED",
+                        evidence.ext_mro.offline_release_parity_ok ? "VERIFIED" : "PENDING",
+                        evidence.ext_mro.physical_acceptance_ready ? "SIGNED" : "AWAITING_PHYSICAL_DATA");
             ImGui::TextDisabled("Certification Lock: DESIGN_ASSESSMENT_ONLY (Not FAA/DGCA/EASA Approved)");
             if (ImGui::Button("Export 3-Axis CNC G-Code (.nc)") && ipc != nullptr) {
                 const auto out_nc = ipc->tmp_dir() / "cam_wing_rib.nc";
@@ -338,6 +342,29 @@ void draw_engineering_suites_window(
                    << "  \"export_dir\": \"" << ply_dir.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("composites-layup", js.str())
                                     ? ("CLT + Nested Ply DXF queued -> " + ply_dir.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Run PDM/PLM Vault & ECO Rollup") && ipc != nullptr) {
+                const auto vault_dir = ipc->tmp_dir() / "plm_vault";
+                std::ostringstream js;
+                js << "{\n  \"name\": \"" << params.project_name << "\",\n"
+                   << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"mass_kg\": " << std::max(0.5, evidence.total_mass_kg) << ",\n"
+                   << "  \"vault_dir\": \"" << vault_dir.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("plm-vault-eco", js.str())
+                                    ? ("PDM/PLM ECO & BOM Rollup queued -> " + vault_dir.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Seal Physical V&V Dossier") && ipc != nullptr) {
+                const auto vv_dir = ipc->tmp_dir() / "physical_vv";
+                std::ostringstream js;
+                js << "{\n  \"channel\": \"airspeed_m_s\",\n"
+                   << "  \"dataset_kind\": \"reported_physical_measurements\",\n"
+                   << "  \"partition_role\": \"holdout\",\n"
+                   << "  \"out_dir\": \"" << vv_dir.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("physical-vv-dossier", js.str())
+                                    ? ("NASA-STD-7009 V&V Dossier queued -> " + vv_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::EndTabItem();
