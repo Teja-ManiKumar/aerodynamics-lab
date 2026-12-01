@@ -34,6 +34,8 @@ public:
     void undo();
     void redo();
     void rebuild_geometry();
+    bool autosave_session();
+    bool restore_last_session();
 
     AircraftDesignParams params;
     ViewportLayout viewport_layout = ViewportLayout::Single3D;
@@ -83,6 +85,8 @@ private:
     std::vector<AircraftDesignParams> redo_stack_;
     int last_vp_w_ = 960;
     int last_vp_h_ = 640;
+    float autosave_accum_s_ = 0.0f;
+    std::uint64_t last_autosaved_rev_ = 0;
 };
 
 } // namespace aerolab

@@ -480,5 +480,16 @@ int main() {
         return 46;
     }
 
+    lab::ActiveFlowInventionParams afcp_on;
+    const auto afc_on = lab::evaluate_active_flow_and_invention(afcp_on);
+    lab::ActiveFlowInventionParams afcp_off = afcp_on;
+    afcp_off.bleed_frac_pct = 0.0;
+    const auto afc_off = lab::evaluate_active_flow_and_invention(afcp_off);
+    if (!afc_on.valid || !afc_on.afc_authority_ok || afc_on.c_mu <= 0.0 || afc_on.delta_cl_afc <= 0.1 ||
+        afc_on.flapless_rcs_delta_dbsm >= 0.0 || afc_on.control_rank_6dof != 6 || afc_off.afc_authority_ok) {
+        std::cerr << "DARPA X-65 Active Flow Control & Universal Inventor C++20 check failed\n";
+        return 47;
+    }
+
     return 0;
 }

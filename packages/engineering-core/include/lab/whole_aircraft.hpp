@@ -147,10 +147,37 @@ struct FastenerHarnessResult {
     double bundle_derating_factor = 1.0;
 };
 
+struct ActiveFlowInventionParams {
+    double airspeed_m_s = 120.0;
+    double air_density_kg_m3 = 0.909;
+    double wing_area_m2 = 3.8;
+    double wingspan_m = 4.2;
+    double sweep_deg = 32.0;
+    int n_afc_slots = 14;
+    double bleed_frac_pct = 4.6;
+    double slot_jet_vel_m_s = 310.0;
+    double core_mass_flow_kg_s = 14.0;
+    bool backup_flaps_locked = true;
+    int n_custom_effectors = 6;
+};
+
+struct ActiveFlowInventionResult {
+    bool valid = false;
+    double c_mu = 0.0;
+    double delta_cl_afc = 0.0;
+    double pitch_authority_cm = 0.0;
+    double roll_authority_cl = 0.0;
+    double thrust_penalty_pct = 0.0;
+    double flapless_rcs_delta_dbsm = 0.0;
+    int control_rank_6dof = 6;
+    bool afc_authority_ok = false;
+};
+
 CoupledJetResult evaluate_coupled_jet_cycle(const CoupledJetParams &p);
 AirlinerPressurizationResult evaluate_airliner_pressurization(const AirlinerPressurizationParams &p);
 CargoSlungLoadResult evaluate_cargo_slung_load(const CargoSlungLoadParams &p);
 CreatorArchetypeResult evaluate_creator_archetypes(const CreatorArchetypeParams &p);
 FastenerHarnessResult evaluate_fastener_and_harness_safety(const FastenerHarnessParams &p);
+ActiveFlowInventionResult evaluate_active_flow_and_invention(const ActiveFlowInventionParams &p);
 
 } // namespace lab

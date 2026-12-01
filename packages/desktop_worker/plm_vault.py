@@ -274,6 +274,9 @@ class PlmEngineeringVault:
 
 def run_plm_vault_workflow(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     """Run deterministic offline PDM/PLM lifecycle, check-in/out, ECO diff, and multi-level BOM rollup."""
+    db_file = Path(work_dir) / "plm_vault.json"
+    if bool(spec.get("reset_vault", True)) and db_file.is_file():
+        db_file.unlink()
     vault = PlmEngineeringVault(work_dir)
     wing_span_a = float(spec.get("wingspan_m", 2.0))
     wing_span_b = float(spec.get("revised_wingspan_m", wing_span_a + 0.25))

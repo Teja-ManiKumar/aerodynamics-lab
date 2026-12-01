@@ -95,6 +95,30 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
     notice_path.write_text(NOTICE_TEXT, encoding="utf-8")
     staged_files.append({"path": "NOTICE_STANDALONE.txt", "sha256": _file_sha256(notice_path)})
 
+    win_install = target_dir / "install_windows.ps1"
+    win_install.write_text(
+        "# Aerodynamics Lab Standalone Offline Windows Installer\n"
+        "$dest = Join-Path $env:LOCALAPPDATA 'AerodynamicsLab'\n"
+        "New-Item -ItemType Directory -Force -Path $dest | Out-Null\n"
+        "Copy-Item -Path (Join-Path $PSScriptRoot '*') -Destination $dest -Recurse -Force\n"
+        "Write-Host \"Installed Aerodynamics Lab offline to $dest\"\n",
+        encoding="utf-8",
+    )
+    staged_files.append({"path": "install_windows.ps1", "sha256": _file_sha256(win_install)})
+
+    lin_install = target_dir / "install_linux.sh"
+    lin_install.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "DEST=\"${HOME}/.local/share/aerodynamics-lab\"\n"
+        "mkdir -p \"${DEST}\"\n"
+        "cp -r \"$(dirname \"$0\")/\"* \"${DEST}/\"\n"
+        "chmod +x \"${DEST}/AerodynamicsLab\" 2>/dev/null || true\n"
+        "echo \"Installed Aerodynamics Lab offline to ${DEST}\"\n",
+        encoding="utf-8",
+    )
+    staged_files.append({"path": "install_linux.sh", "sha256": _file_sha256(lin_install)})
+
     staged_files.sort(key=lambda item: item["path"])
     sums_path = target_dir / "SHA256SUMS.txt"
     sums_lines = [f"{item['sha256']}  {item['path']}" for item in staged_files]

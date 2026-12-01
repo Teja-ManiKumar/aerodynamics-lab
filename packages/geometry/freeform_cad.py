@@ -1571,3 +1571,62 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         )
         exports["mesh_json"] = str(mp)
     return payload
+
+
+def unfold_sheet_metal_flat_pattern(spec: dict[str, Any], *, output_dxf: Path | None = None) -> dict[str, Any]:
+    """Compute exact K-factor Bend Allowance, Bend Deduction, blank envelope & laser-ready 2D Flat-Pattern DXF."""
+    t_m = max(0.0002, float(spec.get("thickness_m", 0.0015)))
+    r_in_m = max(0.0002, float(spec.get("inner_radius_m", t_m)))
+    k_factor = max(0.20, min(0.65, float(spec.get("k_factor", 0.44))))
+    bend_deg = max(5.0, min(175.0, float(spec.get("bend_angle_deg", 90.0))))
+    base_len_m = max(0.01, float(spec.get("base_length_m", 0.12)))
+    base_wid_m = max(0.01, float(spec.get("base_width_m", 0.08)))
+    flanges = [max(0.004, float(v)) for v in (spec.get("flange_lengths_m") or [0.025, 0.025])]
+
+    th_rad = math.radians(bend_deg)
+    ba_m = th_rad * (r_in_m + k_factor * t_m)
+    ossb_m = math.tan(0.5 * th_rad) * (r_in_m + t_m)
+    bd_m = 2.0 * ossb_m - ba_m
+
+    # Total developed flat length across base + bent flanges: sum(outside dims) - sum(BD)
+    flat_len_m = max(0.01, base_len_m + sum(flanges) - len(flanges) * bd_m)
+    bend_lines_x_m: list[float] = []
+    if len(flanges) >= 1:
+        bend_lines_x_m.append(max(0.001, flanges[0] - ossb_m + 0.5 * ba_m))
+    if len(flanges) >= 2:
+        bend_lines_x_m.append(max(0.002, flat_len_m - (flanges[1] - ossb_m + 0.5 * ba_m)))
+
+    dxf_str: str | None = None
+    if output_dxf is not None:
+        output_dxf.parent.mkdir(parents=True, exist_ok=True)
+        doc = ezdxf.new("R2010")
+        msp = doc.modelspace()
+        doc.layers.add("FLAT_OUTLINE", color=7)
+        doc.layers.add("BEND_LINES", color=1, linetype="DASHED")
+        l_mm = flat_len_m * 1000.0
+        w_mm = base_wid_m * 1000.0
+        msp.add_lwpolyline([(0.0, 0.0), (l_mm, 0.0), (l_mm, w_mm), (0.0, w_mm)], close=True, dxfattribs={"layer": "FLAT_OUTLINE"})
+        for bx in bend_lines_x_m:
+            bx_mm = bx * 1000.0
+            msp.add_line((bx_mm, 0.0), (bx_mm, w_mm), dxfattribs={"layer": "BEND_LINES"})
+        msp.add_text(
+            f"SHEET FLAT BLANK {l_mm:.2f}x{w_mm:.2f}mm t={t_m*1000:.2f}mm K={k_factor:.2f} BA={ba_m*1000:.2f}mm BD={bd_m*1000:.2f}mm",
+            height=2.5,
+            dxfattribs={"insert": (0.0, -6.0), "layer": "FLAT_OUTLINE"},
+        )
+        doc.saveas(output_dxf)
+        dxf_str = str(output_dxf)
+
+    return {
+        "schema_version": "1.0",
+        "k_factor": round(k_factor, 4),
+        "bend_angle_deg": round(bend_deg, 2),
+        "thickness_mm": round(t_m * 1000.0, 3),
+        "bend_allowance_mm": round(ba_m * 1000.0, 4),
+        "outside_setback_mm": round(ossb_m * 1000.0, 4),
+        "bend_deduction_mm": round(bd_m * 1000.0, 4),
+        "flat_blank_length_mm": round(flat_len_m * 1000.0, 3),
+        "flat_blank_width_mm": round(base_wid_m * 1000.0, 3),
+        "bend_line_x_mm": [round(bx * 1000.0, 3) for bx in bend_lines_x_m],
+        "flat_pattern_dxf": dxf_str,
+    }

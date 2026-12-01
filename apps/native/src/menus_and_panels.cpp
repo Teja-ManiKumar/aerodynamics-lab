@@ -268,6 +268,9 @@ void AppWorkbench::draw_menu_bar() {
                                                   : ("Save FAILED (" + ec.message() + "): " + path);
             }
         }
+        if (ImGui::MenuItem("Restore Last Autosave Session")) {
+            restore_last_session();
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Build Exact Part STEP/STL/DXF (OCCT Worker)")) {
             ipc_->launch_python_command("build-custom-part",

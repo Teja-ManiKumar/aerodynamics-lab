@@ -369,6 +369,54 @@ void draw_engineering_suites_window(
             }
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Invention & X-65 AFC")) {
+            changed |= ImGui::Checkbox("Enable DARPA X-65 Fluidic Active Flow Control", &params.afc_enabled);
+            changed |= ImGui::SliderInt("AFC Bleed Slots", &params.afc_slots, 2, 28);
+            changed |= ImGui::SliderFloat("Compressor Bleed Flow (%)", &params.afc_bleed_pct, 0.0f, 12.0f, "%.1f%%");
+            changed |= ImGui::Checkbox("Lock Mechanical Backup Flaps (Flapless)", &params.afc_backup_flaps_locked);
+            const char *inv_presets[] = {"X-65 Fluidic Sweeping-Jet Wing", "Hybrid Quad-Tilt + Fluidic Tail"};
+            changed |= ImGui::Combo("Invention Archetype", &params.inventor_preset_idx, inv_presets, 2);
+
+            const auto &ax = evidence.ext_afc_inventor;
+            ImGui::Separator();
+            ImGui::Text("Slot Momentum C_mu = %.5f | dCL_AFC = %.3f | Pitch Cm = %.3f | Roll Cl = %.3f",
+                        ax.c_mu, ax.delta_cl_afc, ax.pitch_authority_cm, ax.roll_authority_cl);
+            ImGui::Text("Bleed Thrust Loss = %.1f%% | Flapless RCS Delta = %.1f dBsm | 6-DoF Rank = %d (%s)",
+                        ax.thrust_penalty_pct, ax.flapless_rcs_delta_dbsm, ax.control_rank_6dof,
+                        ax.afc_authority_ok ? "AUTHORITY OK" : "ENABLE BLEED OR FLAPS");
+            if (ImGui::Button("Run X-65 Fluidic AFC Study") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"airspeed_m_s\": " << std::max(15.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"n_slots\": " << params.afc_slots << ",\n"
+                   << "  \"sweep_deg\": " << params.sweep_deg << ",\n"
+                   << "  \"backup_flaps_locked\": " << (params.afc_backup_flaps_locked ? "true" : "false") << "\n}";
+                export_banner = ipc->launch_python_command("afc-x65-solve", js.str())
+                                    ? "DARPA X-65 Fluidic Active Flow Control study queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Synthesize & Fly Invention") && ipc != nullptr) {
+                const char *p_key = (params.inventor_preset_idx == 0) ? "x65_flapless_crane" : "hybrid_quad_afc_vtol";
+                std::ostringstream js;
+                js << "{\n  \"preset\": \"" << p_key << "\",\n"
+                   << "  \"duration_s\": 2.0\n}";
+                export_banner = ipc->launch_python_command("invent-vehicle-sim", js.str())
+                                    ? "Universal 6-DoF Invention Control Allocator + Flight test queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Unfold Sheet-Metal Flat Pattern (.dxf)") && ipc != nullptr) {
+                const auto dxf_p = ipc->tmp_dir() / "sheet_flat_blank.dxf";
+                std::ostringstream js;
+                js << "{\n  \"k_factor\": 0.44,\n"
+                   << "  \"bend_angle_deg\": 90.0,\n"
+                   << "  \"thickness_m\": 0.0015,\n"
+                   << "  \"output_dxf\": \"" << dxf_p.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("sheet-flat-pattern", js.str())
+                                    ? ("K-Factor Sheet Flat Pattern DXF queued -> " + dxf_p.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
     if (changed) {

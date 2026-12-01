@@ -228,4 +228,26 @@ FastenerHarnessResult evaluate_fastener_and_harness_safety(const FastenerHarness
     return out;
 }
 
+ActiveFlowInventionResult evaluate_active_flow_and_invention(const ActiveFlowInventionParams &p) {
+    ActiveFlowInventionResult out{};
+    if (!std::isfinite(p.airspeed_m_s) || p.airspeed_m_s <= 2.0 || p.wing_area_m2 <= 0.05) {
+        return out;
+    }
+    const double q_dyn = 0.5 * std::max(0.05, p.air_density_kg_m3) * p.airspeed_m_s * p.airspeed_m_s;
+    const double bleed_frac = std::clamp(p.bleed_frac_pct, 0.0, 20.0) * 0.01;
+    const double mdot_bleed = bleed_frac * std::max(0.2, p.core_mass_flow_kg_s);
+    out.c_mu = (mdot_bleed * std::max(20.0, p.slot_jet_vel_m_s)) / std::max(1.0, q_dyn * p.wing_area_m2);
+
+    const double cos_sw = std::max(0.45, std::cos(p.sweep_deg * (kPi / 180.0)));
+    out.delta_cl_afc = cos_sw * (2.9 * std::sqrt(std::max(0.0, out.c_mu)) + 1.8 * out.c_mu);
+    out.pitch_authority_cm = -0.38 * out.delta_cl_afc;
+    out.roll_authority_cl = 0.34 * out.delta_cl_afc * (1.0 - 0.12 / static_cast<double>(std::max(1, p.n_afc_slots / 2)));
+    out.thrust_penalty_pct = std::min(45.0, 185.0 * bleed_frac);
+    out.flapless_rcs_delta_dbsm = (p.backup_flaps_locked && out.c_mu > 1e-4) ? -6.8 : 0.0;
+    out.control_rank_6dof = std::min(6, std::max(3, p.n_custom_effectors));
+    out.afc_authority_ok = (std::abs(out.pitch_authority_cm) >= 0.035 && out.roll_authority_cl >= 0.025) || !p.backup_flaps_locked;
+    out.valid = true;
+    return out;
+}
+
 } // namespace lab

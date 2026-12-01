@@ -27,10 +27,12 @@ from desktop_worker.project_workflow import (  # noqa: E402
 from desktop_worker.twin_comparison import compare_frozen_run_and_source, export_labeled_comparison  # noqa: E402
 from desktop_worker.plm_vault import run_plm_vault_workflow  # noqa: E402
 from desktop_worker.windows_packaging import verify_staged_package_integrity  # noqa: E402
+from physics.aerodynamics.active_flow_control import evaluate_active_flow_control  # noqa: E402
+from physics.dynamics.universal_inventor import synthesize_and_test_invention  # noqa: E402
 from physics.validation.physical_evidence_pipeline import ingest_and_audit_physical_evidence  # noqa: E402
 from geometry.fixed_wing_cad import ParametricWingSpec, compute_wing_geometry_properties, export_2d_engineering_drawing_svg_dxf  # noqa: E402
 from geometry.part_designer import CustomPartRecipe, build_custom_part, swap_assembly_part  # noqa: E402
-from geometry.freeform_cad import build_freeform_cad_model, solve_freeform_sketch  # noqa: E402
+from geometry.freeform_cad import build_freeform_cad_model, solve_freeform_sketch, unfold_sheet_metal_flat_pattern  # noqa: E402
 from geometry.mechanical_mates import export_assembly_step_xcaf, solve_mechanical_mates, sweep_mate_envelope  # noqa: E402
 from geometry.standard_library import (  # noqa: E402
     build_standard_bom_summary,
@@ -142,6 +144,9 @@ def main() -> int:
             "plm-vault-eco",
             "physical-vv-dossier",
             "verify-release-bundle",
+            "afc-x65-solve",
+            "invent-vehicle-sim",
+            "sheet-flat-pattern",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -618,6 +623,16 @@ def main() -> int:
         elif args.command == "verify-release-bundle":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, verify_staged_package_integrity(Path(spec["package_dir"])))
+        elif args.command == "afc-x65-solve":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, evaluate_active_flow_control(spec))
+        elif args.command == "invent-vehicle-sim":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, synthesize_and_test_invention(spec))
+        elif args.command == "sheet-flat-pattern":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_dxf = Path(spec["output_dxf"]) if spec.get("output_dxf") else (args.output.parent / "sheet_flat_blank.dxf")
+            write_result(args.output, unfold_sheet_metal_flat_pattern(spec, output_dxf=out_dxf))
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

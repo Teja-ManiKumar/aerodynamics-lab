@@ -1519,6 +1519,17 @@ void populate_extended_engineering_suites(const AircraftDesignParams &params, Li
     app_alt.cyclorotor_rpm = std::max(100.0, static_cast<double>(params.cyclorotor_rpm));
     app_alt.vehicle_mass_kg = std::max(0.05, summary.total_mass_kg);
     summary.ext_alt_prop = lab::evaluate_alternative_propulsion(app_alt);
+
+    lab::ActiveFlowInventionParams afcp;
+    afcp.airspeed_m_s = std::max(10.0, v);
+    afcp.air_density_kg_m3 = rho;
+    afcp.wing_area_m2 = std::max(0.1, s_ref);
+    afcp.wingspan_m = std::max(0.4, static_cast<double>(params.wingspan_m));
+    afcp.sweep_deg = static_cast<double>(params.sweep_deg);
+    afcp.n_afc_slots = std::clamp(params.afc_slots, 2, 32);
+    afcp.bleed_frac_pct = params.afc_enabled ? static_cast<double>(params.afc_bleed_pct) : 0.0;
+    afcp.backup_flaps_locked = params.afc_backup_flaps_locked;
+    summary.ext_afc_inventor = lab::evaluate_active_flow_and_invention(afcp);
 }
 
 } // namespace
