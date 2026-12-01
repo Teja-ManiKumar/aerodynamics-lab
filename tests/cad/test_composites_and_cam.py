@@ -1,0 +1,166 @@
+"""Verification suite for Section 3: CLT Composites, Hashin/Tsai-Wu, Sandwich, Draping DXF, DFM & 3/5-Axis CAM."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "packages"))
+
+from geometry.cam_manufacturing import (
+    analyze_dfm_manufacturability,
+    evaluate_machining_physics,
+    generate_cam_toolpath_and_gcode,
+)
+from geometry.composites_layup import (
+    compute_ply_draping_and_flat_patterns,
+    evaluate_composite_laminate,
+)
+
+
+def test_clt_quasi_isotropic_unsymmetric_warp_and_sandwich_core() -> None:
+    # 1. Symmetric quasi-isotropic [0/45/-45/90]s CFRP under axial load
+    res = evaluate_composite_laminate({"Nx_n_m": 120000.0, "Mx_nm_m": 12.0})
+    assert res["layup_rules"]["symmetric"] is True
+    assert res["layup_rules"]["balanced_pm45"] is True
+    assert res["layup_rules"]["grouping_ok_le4"] is True
+    assert res["coupling_norm_B"] < 1e-3
+    assert 45.0 < res["Ex_gpa"] < 65.0
+    assert abs(res["Ex_gpa"] - res["Ey_gpa"]) < 2.0
+    assert res["first_ply_reserve_factor"] > 1.5
+    assert res["laminate_safe"] is True
+
+    # 2. Unsymmetric [0/0/90/90] laminate develops non-zero [B] & cure cool-down curvature
+    unsym = evaluate_composite_laminate({
+        "plies": [
+            {"material": "T700_EPOXY_UD", "angle_deg": 0.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 0.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 90.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 90.0},
+        ],
+        "delta_temp_c": -155.0,
+    })
+    assert unsym["layup_rules"]["symmetric"] is False
+    assert unsym["coupling_norm_B"] > 100.0
+    assert abs(unsym["cure_warp_kappa_1_m"][0]) > 0.1
+
+    # 3. Overloaded thin laminate triggers Tsai-Wu / Hashin failure
+    overloaded = evaluate_composite_laminate({"Nx_n_m": 1.6e6})
+    assert overloaded["max_tsai_wu_fi"] > 1.0 or overloaded["max_hashin_fi"] > 1.0
+    assert overloaded["first_ply_reserve_factor"] < 1.0
+    assert overloaded["laminate_safe"] is False
+
+    # 4. Nomex Honeycomb Sandwich Panel: high D11 bending stiffness + core shear / wrinkling check
+    sandwich = evaluate_composite_laminate({
+        "plies": [
+            {"material": "T700_EPOXY_UD", "angle_deg": 0.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 90.0},
+            {"material": "NOMEX_HRH10_CORE", "angle_deg": 0.0, "thickness_mm": 6.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 90.0},
+            {"material": "T700_EPOXY_UD", "angle_deg": 0.0},
+        ],
+        "Nx_n_m": 40000.0,
+        "Vx_n_m": 3200.0,
+    })
+    assert sandwich["D11_nm"] > res["D11_nm"] * 10.0
+    assert sandwich["core_shear_fos"] > 1.5
+    assert sandwich["facesheet_wrinkling_fos"] > 1.5
+
+
+def test_fiber_draping_wrinkle_check_and_nested_ply_dxf(tmp_path: Path) -> None:
+    ezdxf = pytest.importorskip("ezdxf")
+
+    ok_drape = compute_ply_draping_and_flat_patterns({
+        "material": "T300_3K_TWILL",
+        "span_m": 0.70,
+        "chord_m": 0.25,
+        "max_camber_m": 0.015,
+        "ply_angles_deg": [0.0, 45.0, -45.0, 90.0],
+    }, out_dir=tmp_path / "ply_kit")
+    assert ok_drape["wrinkle_risk"] is False
+    assert Path(ok_drape["nested_dxf_path"]).exists()
+    doc = ezdxf.readfile(ok_drape["nested_dxf_path"])
+    layer_names = {ly.dxf.name for ly in doc.layers}
+    assert {"PLY_01_0DEG", "PLY_02_45DEG", "PLY_03_-45DEG", "PLY_04_90DEG"}.issubset(layer_names)
+
+    severe_drape = compute_ply_draping_and_flat_patterns({
+        "material": "T700_EPOXY_UD",
+        "span_m": 0.14,
+        "chord_m": 0.14,
+        "max_camber_m": 0.060,
+    })
+    assert severe_drape["wrinkle_risk"] is True
+    assert severe_drape["max_drape_shear_deg"] > severe_drape["locking_angle_deg"]
+
+
+def test_dfm_audit_machining_physics_and_3_5_axis_cam(tmp_path: Path) -> None:
+    # 1. DFM rules catch corner trap, deep pocket L/D, thin wall, low draft & steep overhang
+    dfm_good = analyze_dfm_manufacturability({
+        "tool_diameter_mm": 6.0, "min_internal_radius_mm": 3.5, "pocket_depth_mm": 12.0,
+        "min_wall_thickness_mm": 2.0, "mold_draft_deg": 2.0, "additive_overhang_deg": 30.0,
+    })
+    assert dfm_good["dfm_passed"] is True
+
+    dfm_bad = analyze_dfm_manufacturability({
+        "tool_diameter_mm": 8.0, "min_internal_radius_mm": 2.0, "pocket_depth_mm": 40.0,
+        "min_wall_thickness_mm": 0.8, "mold_draft_deg": 0.2, "additive_overhang_deg": 60.0,
+    })
+    assert dfm_bad["dfm_passed"] is False
+    assert dfm_bad["finding_count"] == 5
+
+    # 2. Cutting physics: Titanium requires much higher cutting force at given chip load than Al 6061
+    al = evaluate_machining_physics({"stock_material": "AL_6061_T6", "tool_diameter_mm": 6.0})
+    ti = evaluate_machining_physics({"stock_material": "TI_6AL_4V", "tool_diameter_mm": 6.0})
+    assert al["mrr_cm3_min"] > 0.0 and al["tool_deflection_um"] > 0.0
+    assert ti["spindle_rpm"] < al["spindle_rpm"]
+
+    # 3. 3-axis adaptive helical + peck drill vs G41 contour vs 5-axis swarf + clamp collision check
+    nc_adapt = tmp_path / "adapt.nc"
+    g_adapt = generate_cam_toolpath_and_gcode({
+        "part_name": "SparPocket",
+        "strategy": "adaptive_pocket_3axis",
+        "chord_mm": 120.0,
+        "span_mm": 70.0,
+        "cut_depth_mm": 6.0,
+        "holes": [{"x_mm": 15.0, "y_mm": 15.0, "depth_mm": 8.0}],
+    }, output_path=nc_adapt)
+    txt_a = nc_adapt.read_text(encoding="utf-8")
+    assert "G02" in txt_a and "Helical Ramp Entry" in txt_a and "G83" in txt_a
+    assert g_adapt["collision_free"] is True
+
+    nc_g41 = tmp_path / "contour.nc"
+    generate_cam_toolpath_and_gcode({"strategy": "contour_2_5d_g41", "chord_mm": 80.0, "span_mm": 50.0}, output_path=nc_g41)
+    assert "G41 D01" in nc_g41.read_text(encoding="utf-8")
+
+    nc_5ax = tmp_path / "swarf_5ax.nc"
+    g_5ax = generate_cam_toolpath_and_gcode({
+        "strategy": "five_axis_swarf_ac",
+        "fixture_clamps": [{"x_mm": 60.0, "y_mm": 35.0, "radius_mm": 18.0, "height_mm": 15.0}],
+    }, output_path=nc_5ax)
+    txt_5 = nc_5ax.read_text(encoding="utf-8")
+    assert g_5ax["axis_mode"] == "5-Axis (X,Y,Z,A,C)"
+    assert "G43.4" in txt_5 and " A" in txt_5 and " C" in txt_5
+    assert g_5ax["collision_free"] is False  # collided with clamp inside pocket!
+
+
+def test_cli_composites_and_cam_roundtrip(tmp_path: Path) -> None:
+    clt_in = tmp_path / "clt_in.json"
+    clt_out = tmp_path / "clt_out.json"
+    clt_in.write_text(json.dumps({"Nx_n_m": 60000.0, "export_dir": str(tmp_path / "plys")}), encoding="utf-8")
+    p1 = subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "composites-layup", str(clt_in), str(clt_out)], capture_output=True, text=True)
+    assert p1.returncode == 0, p1.stderr
+    c_res = json.loads(clt_out.read_text(encoding="utf-8"))
+    assert c_res["laminate_safe"] is True and Path(c_res["draping"]["nested_dxf_path"]).exists()
+
+    cam_in = tmp_path / "cam_in.json"
+    cam_out = tmp_path / "cam_out.json"
+    cam_in.write_text(json.dumps({"strategy": "five_axis_swarf_ac", "output_path": str(tmp_path / "cli_5ax.nc")}), encoding="utf-8")
+    p2 = subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "cam-toolpath", str(cam_in), str(cam_out)], capture_output=True, text=True)
+    assert p2.returncode == 0, p2.stderr
+    m_res = json.loads(cam_out.read_text(encoding="utf-8"))
+    assert m_res["axis_mode"] == "5-Axis (X,Y,Z,A,C)" and Path(m_res["output_path"]).exists()

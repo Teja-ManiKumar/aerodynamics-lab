@@ -38,6 +38,8 @@ from geometry.standard_library import (  # noqa: E402
 from geometry.ewis_harness import build_ewis_3d_bundle_step, evaluate_ewis_harness, export_ewis_nailboard_svg_dxf  # noqa: E402
 from geometry.ecad_mcad import build_ecad_pcb_occt, export_idf_emn_emp, parse_idf_emn_emp  # noqa: E402
 from geometry.drawing_mbd import export_engineering_drawing_mbd  # noqa: E402
+from geometry.composites_layup import compute_ply_draping_and_flat_patterns, evaluate_composite_laminate  # noqa: E402
+from geometry.cam_manufacturing import analyze_dfm_manufacturability, evaluate_machining_physics, generate_cam_toolpath_and_gcode  # noqa: E402
 from optimization.bounded_sweep import run_bounded_sweep  # noqa: E402
 from physics.validation.virtual_evidence_scorecard import compute_virtual_evidence_scorecard  # noqa: E402
 from physics.aerodynamics.fixed_wing import run_fixed_wing_mission  # noqa: E402
@@ -106,6 +108,8 @@ def main() -> int:
             "ewis-harness",
             "ecad-mcad",
             "drawing-mbd",
+            "composites-layup",
+            "cam-toolpath",
             "hil-probe",
             "evidence-scorecard",
             "phase1-eval",
@@ -521,6 +525,20 @@ def main() -> int:
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             out_dir = Path(spec.get("export_dir") or (args.output.parent / "drawing_mbd"))
             write_result(args.output, export_engineering_drawing_mbd(spec, out_dir, stem=str(spec.get("stem", "engineering_drawing"))))
+        elif args.command == "composites-layup":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out = evaluate_composite_laminate(spec)
+            if spec.get("drape", True) or spec.get("export_dir"):
+                ed = Path(spec["export_dir"]) if spec.get("export_dir") else None
+                drape_spec = dict(spec)
+                if spec.get("plies") and "ply_angles_deg" not in drape_spec:
+                    drape_spec["ply_angles_deg"] = [float(p.get("angle_deg", 0.0)) for p in spec["plies"]]
+                out["draping"] = compute_ply_draping_and_flat_patterns(drape_spec, out_dir=ed)
+            write_result(args.output, out)
+        elif args.command == "cam-toolpath":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / f"{spec.get('part_name', 'AerodynamicsLabCAM')}.nc")
+            write_result(args.output, generate_cam_toolpath_and_gcode(spec, output_path=out_nc))
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))

@@ -413,8 +413,14 @@ int main() {
         return 41;
     }
     const auto mfg = lab::evaluate_mfg_and_virtual_test({});
-    if (!mfg.valid || !mfg.cure_ok || !mfg.vn_ok || mfg.cnc_scallop_ra_um <= 0.0) {
-        std::cerr << "Manufacturing cure/V-n check failed\n";
+    lab::MfgVirtualTestParams mfg_bad_dfm;
+    mfg_bad_dfm.min_internal_radius_mm = 1.0; // smaller than 3 mm tool radius
+    mfg_bad_dfm.ply_angles_deg = {0.0, 0.0, 45.0, 90.0}; // unsymmetric
+    const auto mfg_b = lab::evaluate_mfg_and_virtual_test(mfg_bad_dfm);
+    if (!mfg.valid || !mfg.cure_ok || !mfg.vn_ok || mfg.cnc_scallop_ra_um <= 0.0 ||
+        !mfg.laminate_symmetric || mfg.laminate_ex_gpa < 40.0 || mfg.laminate_fpf_rf < 1.5 ||
+        mfg.cnc_mrr_cm3_min <= 0.0 || !mfg.dfm_ok || mfg_b.dfm_ok || mfg_b.laminate_symmetric) {
+        std::cerr << "Manufacturing cure/V-n/CLT/DFM check failed\n";
         return 42;
     }
     const auto sub = lab::evaluate_aircraft_subsystems({});

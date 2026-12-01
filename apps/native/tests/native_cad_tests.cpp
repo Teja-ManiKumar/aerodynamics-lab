@@ -540,6 +540,19 @@ int main() {
         assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing.svg"));
         assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing.dxf"));
         assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing_mbd_pmi.json"));
+
+        // Section 3 verification: Composites CLT/Draping DXF + 5-Axis CAM Toolpath
+        assert(ipc.launch_python_command(
+            "composites-layup", "{\"Nx_n_m\": 55000.0, \"export_dir\": \"" + (sec2_dir / "ply_kit").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "ply_kit" / "nested_ply_flat_patterns.dxf"));
+
+        assert(ipc.launch_python_command(
+            "cam-toolpath", "{\"strategy\": \"five_axis_swarf_ac\", \"output_path\": \"" + (sec2_dir / "cam_5ax.nc").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "cam_5ax.nc"));
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack
