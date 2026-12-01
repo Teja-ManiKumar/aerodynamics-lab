@@ -591,6 +591,22 @@ int main() {
         assert(ipc.snapshot_status().last_ok);
         assert(std::filesystem::exists(sec2_dir / "wingbox_decks" / "wingbox_nastran.bdf"));
         assert(std::filesystem::exists(sec2_dir / "wingbox_decks" / "wingbox_shell_s4.inp"));
+
+        // Section 6 verification: 6-DoF Trim+LQR, TECS+L1+Dryden Closed-Loop GNC, 15-State ES-EKF + MAVLink HIL Co-Sim
+        assert(ipc.launch_python_command(
+            "gnc-trim-lqr", "{\"wingspan_m\": 2.0, \"airspeed_m_s\": 22.0, \"mass_kg\": 3.5}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "gnc-tecs-l1-sim", "{\"target_airspeed_m_s\": 22.0, \"target_altitude_m\": 125.0, \"duration_s\": 6.0}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "gnc-hil-cosim", "{\"firmware_kind\": \"px4\", \"duration_s\": 2.0}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack

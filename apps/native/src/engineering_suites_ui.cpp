@@ -89,6 +89,37 @@ void draw_engineering_suites_window(
                         c.bode_gain_margin_db, c.bode_phase_margin_deg, c.control_margins_ok ? "OK" : "TIGHT");
             ImGui::Text("Avionics Buses: ARINC 429 = %.1f%% | MIL-STD-1553B = %.1f%%",
                         c.arinc429_bus_util_pct, c.mil1553_bus_util_pct);
+            ImGui::Text("MIL-F-8785C Level %d | TECS BW=%.2f Hz | L1=%.1f m | ES-EKF15=%.2f m",
+                        c.flying_qualities_level, c.tecs_crossover_hz, c.l1_lookahead_m, c.ekf15_pos_std_m);
+            if (ImGui::Button("Solve 6-DoF Trim & LQR") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"airspeed_m_s\": " << std::max(8.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"altitude_m\": " << params.altitude_asl_m << ",\n"
+                   << "  \"mass_kg\": " << std::max(0.5, evidence.total_mass_kg) << "\n}";
+                export_banner = ipc->launch_python_command("gnc-trim-lqr", js.str())
+                                    ? "6-DoF Nonlinear Trim + 12-State MIMO CARE LQR queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Run TECS+L1+Dryden GNC") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"target_airspeed_m_s\": " << std::max(10.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"target_altitude_m\": " << std::max(25.0f, params.altitude_asl_m + 20.0f) << "\n}";
+                export_banner = ipc->launch_python_command("gnc-tecs-l1-sim", js.str())
+                                    ? "Closed-Loop 6-DoF TECS + L1 + Dryden Turbulence GNC queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Run 15-State EKF + MAVLink HIL") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"firmware_kind\": \"px4\",\n"
+                   << "  \"target_airspeed_m_s\": " << std::max(10.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"duration_s\": 3.0\n}";
+                export_banner = ipc->launch_python_command("gnc-hil-cosim", js.str())
+                                    ? "15-State ES-EKF + Closed-Loop MAVLink v2 HIL Co-Sim queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
             draw_bode_and_carpet_chart("Open-Loop Pitch Bode (Mag dB [Blue] & Phase/10 [Red])",
                                        c.bode_freq_rad_s, c.bode_mag_db, c.bode_phase_deg, "freq 0.4..500 rad/s", 0, 0, false);
             ImGui::EndTabItem();
