@@ -106,6 +106,13 @@ struct MfgVirtualTestParams {
     double autoclave_bar = 6.5;
     double cnc_stepover_mm = 0.25;
     double cnc_tool_radius_mm = 3.0;
+    std::vector<double> ply_angles_deg{0.0, 45.0, -45.0, 90.0, 90.0, -45.0, 45.0, 0.0};
+    double ply_thickness_mm = 0.15;
+    double laminate_inplane_nx_n_m = 45000.0;
+    double min_internal_radius_mm = 3.5;
+    double pocket_depth_mm = 12.0;
+    double tool_stickout_mm = 24.0;
+    double mold_draft_deg = 2.0;
 };
 
 struct MfgVirtualTestResult {
@@ -118,6 +125,13 @@ struct MfgVirtualTestResult {
     double cnc_scallop_ra_um = 0.0;
     bool cure_ok = true;
     bool vn_ok = true;
+    double laminate_ex_gpa = 54.0;
+    double laminate_tsai_wu_fi = 0.0;
+    double laminate_fpf_rf = 5.0;
+    bool laminate_symmetric = true;
+    double cnc_mrr_cm3_min = 0.0;
+    double cnc_tool_deflection_um = 0.0;
+    bool dfm_ok = true;
 };
 
 FlightDynamicsControlResult evaluate_flight_dynamics_and_control(const FlightDynamicsControlParams &p);

@@ -171,6 +171,98 @@ MfgVirtualTestResult evaluate_mfg_and_virtual_test(const MfgVirtualTestParams &p
         ((p.cnc_stepover_mm * p.cnc_stepover_mm) / (8.0 * std::max(0.25, p.cnc_tool_radius_mm))) * 1000.0;
     out.cure_ok = (out.resin_degree_of_cure >= 0.90) && (out.void_fraction_pct <= 1.5);
     out.vn_ok = (out.gust_peak_load_g <= p.limit_load_pos_g) && (p.dive_speed_m_s >= p.cruise_speed_m_s * 1.25);
+
+    // T700/Epoxy UD CLT Membrane [A] & Coupling [B] + Tsai-Wu First-Ply Failure
+    const double E1 = 135e9, E2 = 9.2e9, G12 = 5.1e9, nu12 = 0.30;
+    const double nu21 = nu12 * (E2 / E1);
+    const double denom = std::max(1e-6, 1.0 - nu12 * nu21);
+    const double Q11 = E1 / denom, Q22 = E2 / denom, Q12 = nu12 * E2 / denom, Q66 = G12;
+    const std::vector<double> angles = p.ply_angles_deg.empty() ? std::vector<double>{0.0, 45.0, -45.0, 90.0} : p.ply_angles_deg;
+    const double t_ply = std::max(1e-5, p.ply_thickness_mm * 1e-3);
+    const double tot_h = t_ply * static_cast<double>(angles.size());
+
+    double A[3][3]{}, B[3][3]{};
+    auto eval_qbar = [&](double ang_deg, double qb[3][3]) {
+        const double th = ang_deg * (std::numbers::pi_v<double> / 180.0);
+        const double c = std::cos(th), s = std::sin(th);
+        const double c2 = c * c, s2 = s * s, c4 = c2 * c2, s4 = s2 * s2, cs2 = c2 * s2;
+        qb[0][0] = Q11 * c4 + 2.0 * (Q12 + 2.0 * Q66) * cs2 + Q22 * s4;
+        qb[1][1] = Q11 * s4 + 2.0 * (Q12 + 2.0 * Q66) * cs2 + Q22 * c4;
+        qb[0][1] = (Q11 + Q22 - 4.0 * Q66) * cs2 + Q12 * (c4 + s4);
+        qb[1][0] = qb[0][1];
+        qb[0][2] = (Q11 - Q12 - 2.0 * Q66) * c * c2 * s + (Q12 - Q22 + 2.0 * Q66) * c * s * s2;
+        qb[2][0] = qb[0][2];
+        qb[1][2] = (Q11 - Q12 - 2.0 * Q66) * c * s * s2 + (Q12 - Q22 + 2.0 * Q66) * c2 * c * s;
+        qb[2][1] = qb[1][2];
+        qb[2][2] = (Q11 + Q22 - 2.0 * Q12 - 2.0 * Q66) * cs2 + Q66 * (c4 + s4);
+    };
+
+    double zc = -0.5 * tot_h;
+    for (double ang : angles) {
+        const double z0 = zc, z1 = zc + t_ply;
+        zc = z1;
+        double qb[3][3]{};
+        eval_qbar(ang, qb);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                A[i][j] += qb[i][j] * (z1 - z0);
+                B[i][j] += 0.5 * qb[i][j] * (z1 * z1 - z0 * z0);
+            }
+        }
+    }
+    const double detA = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+                        A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                        A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    const double minor00 = A[1][1] * A[2][2] - A[1][2] * A[2][1];
+    const double minor01 = -(A[1][0] * A[2][2] - A[1][2] * A[2][0]);
+    const double minor02 = A[1][0] * A[2][1] - A[1][1] * A[2][0];
+    const double a00_inv = (std::abs(detA) > 1e-9) ? (minor00 / detA) : (1.0 / std::max(1.0, A[0][0]));
+    const double a10_inv = (std::abs(detA) > 1e-9) ? (minor01 / detA) : 0.0;
+    const double a20_inv = (std::abs(detA) > 1e-9) ? (minor02 / detA) : 0.0;
+    out.laminate_ex_gpa = (1.0 / (tot_h * std::max(1e-18, a00_inv))) * 1e-9;
+
+    double b_norm = 0.0;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) b_norm += B[i][j] * B[i][j];
+    out.laminate_symmetric = std::sqrt(b_norm) <= 1e-3 * std::max(1.0, A[0][0] * tot_h);
+
+    const double eps_x = a00_inv * p.laminate_inplane_nx_n_m;
+    const double eps_y = a10_inv * p.laminate_inplane_nx_n_m;
+    const double gam_xy = a20_inv * p.laminate_inplane_nx_n_m;
+    double max_tw = 0.0;
+    const double Xt = 2550e6, Xc = 1470e6, Yt = 62e6, Yc = 240e6, S12 = 98e6;
+    const double F1 = 1.0 / Xt - 1.0 / Xc, F2 = 1.0 / Yt - 1.0 / Yc;
+    const double F11 = 1.0 / (Xt * Xc), F22 = 1.0 / (Yt * Yc), F66 = 1.0 / (S12 * S12);
+    const double F12 = -0.5 * std::sqrt(F11 * F22);
+    for (double ang : angles) {
+        double qb[3][3]{};
+        eval_qbar(ang, qb);
+        const double sx = qb[0][0] * eps_x + qb[0][1] * eps_y + qb[0][2] * gam_xy;
+        const double sy = qb[1][0] * eps_x + qb[1][1] * eps_y + qb[1][2] * gam_xy;
+        const double sxy = qb[2][0] * eps_x + qb[2][1] * eps_y + qb[2][2] * gam_xy;
+        const double th = ang * (std::numbers::pi_v<double> / 180.0);
+        const double c = std::cos(th), s = std::sin(th), c2 = c * c, s2 = s * s;
+        const double s1 = c2 * sx + s2 * sy + 2.0 * s * c * sxy;
+        const double s2l = s2 * sx + c2 * sy - 2.0 * s * c * sxy;
+        const double t12 = -s * c * sx + s * c * sy + (c2 - s2) * sxy;
+        const double fi = std::max(0.0, F1 * s1 + F2 * s2l + F11 * s1 * s1 + F22 * s2l * s2l + F66 * t12 * t12 + 2.0 * F12 * s1 * s2l);
+        max_tw = std::max(max_tw, fi);
+    }
+    out.laminate_tsai_wu_fi = max_tw;
+    out.laminate_fpf_rf = 1.0 / std::max(1e-6, std::sqrt(max_tw));
+
+    // CAM MRR, Carbide Cantilever Endmill Deflection & DFM Corner/Chatter/Draft Gate
+    const double tool_d_mm = std::max(1.0, 2.0 * p.cnc_tool_radius_mm);
+    const double ae_mm = std::max(0.2, p.cnc_stepover_mm);
+    const double ap_mm = 2.0;
+    const double feed_mm_min = 1200.0;
+    out.cnc_mrr_cm3_min = (ap_mm * ae_mm * feed_mm_min) * 1e-3;
+    const double fc_n = 720.0 * ap_mm * 0.05;
+    const double d_eff_m = 0.8 * tool_d_mm * 1e-3;
+    const double i_m4 = std::numbers::pi_v<double> * std::pow(d_eff_m, 4.0) / 64.0;
+    out.cnc_tool_deflection_um = ((fc_n * std::pow(std::max(10.0, p.tool_stickout_mm) * 1e-3, 3.0)) /
+                                  (3.0 * 600e9 * std::max(1e-16, i_m4))) * 1e6;
+    const double ld_ratio = p.pocket_depth_mm / tool_d_mm;
+    out.dfm_ok = (p.min_internal_radius_mm >= p.cnc_tool_radius_mm * 1.02) && (ld_ratio <= 4.0) && (p.mold_draft_deg >= 1.0);
     out.valid = true;
     return out;
 }

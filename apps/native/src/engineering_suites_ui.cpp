@@ -192,6 +192,12 @@ void draw_engineering_suites_window(
             ImGui::Text("Zero-Zero Ejection Tail Clearance: %s | CNC Scallop Ra=%.2f um",
                         evidence.ext_mro.ejection_tail_clear ? "CLEAR" : "STRIKE RISK",
                         evidence.ext_mfg.cnc_scallop_ra_um);
+            ImGui::Text("CLT Quasi-Iso Ex=%.1f GPa | Tsai-Wu FI=%.4f (RF=%.2fx) | Sym=%s",
+                        evidence.ext_mfg.laminate_ex_gpa, evidence.ext_mfg.laminate_tsai_wu_fi,
+                        evidence.ext_mfg.laminate_fpf_rf, evidence.ext_mfg.laminate_symmetric ? "YES" : "NO");
+            ImGui::Text("CAM MRR=%.2f cm3/min | Defl=%.1f um | DFM=%s",
+                        evidence.ext_mfg.cnc_mrr_cm3_min, evidence.ext_mfg.cnc_tool_deflection_um,
+                        evidence.ext_mfg.dfm_ok ? "PASS" : "TRAP/WARN");
             ImGui::TextDisabled("Certification Lock: DESIGN_ASSESSMENT_ONLY (Not FAA/DGCA/EASA Approved)");
             if (ImGui::Button("Export 3-Axis CNC G-Code (.nc)") && ipc != nullptr) {
                 const auto out_nc = ipc->tmp_dir() / "cam_wing_rib.nc";
@@ -204,6 +210,32 @@ void draw_engineering_suites_window(
                    << "  \"output_path\": \"" << out_nc.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("export-gcode", js.str())
                                     ? ("CAM G-Code queued -> " + out_nc.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Adaptive Helical + DFM (.nc)") && ipc != nullptr) {
+                const auto out_nc = ipc->tmp_dir() / "cam_adaptive_5ax.nc";
+                std::ostringstream js;
+                js << "{\n  \"part_name\": \"" << params.project_name << "\",\n"
+                   << "  \"strategy\": \"adaptive_pocket_3axis\",\n"
+                   << "  \"stock_material\": \"AL_6061_T6\",\n"
+                   << "  \"span_mm\": " << (params.wingspan_m * 100.0f) << ",\n"
+                   << "  \"chord_mm\": " << (params.root_chord_m * 500.0f) << ",\n"
+                   << "  \"cut_depth_mm\": 6.0,\n"
+                   << "  \"output_path\": \"" << out_nc.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("cam-toolpath", js.str())
+                                    ? ("Adaptive Helical + DFM CAM queued -> " + out_nc.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Evaluate CLT Layup & Export Ply DXF Kit") && ipc != nullptr) {
+                const auto ply_dir = ipc->tmp_dir() / "ply_flat_kit";
+                std::ostringstream js;
+                js << "{\n  \"span_m\": " << params.wingspan_m * 0.5f << ",\n"
+                   << "  \"chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"Nx_n_m\": 45000.0,\n"
+                   << "  \"export_dir\": \"" << ply_dir.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("composites-layup", js.str())
+                                    ? ("CLT + Nested Ply DXF queued -> " + ply_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::EndTabItem();
