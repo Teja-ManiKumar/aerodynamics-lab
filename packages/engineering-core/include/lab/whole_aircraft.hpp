@@ -121,6 +121,13 @@ struct FastenerHarnessParams {
     int wire_awg = 12; // 10,12,14,16,18,20,22
     double harness_length_m = 0.6;
     double continuous_current_a = 24.0;
+    double axial_tension_load_n = 0.0;
+    double joint_plate_thickness_m = 0.004;
+    double plate_bearing_allow_mpa = 520.0;
+    double nut_factor_k = 0.20;
+    int harness_bundle_conductors = 4;
+    double ambient_temp_c = 25.0;
+    double altitude_m = 0.0;
 };
 
 struct FastenerHarnessResult {
@@ -133,6 +140,11 @@ struct FastenerHarnessResult {
     double wire_ampacity_a = 35.0;
     bool bolt_ok = false;
     bool wire_ok = false;
+    double recommended_torque_nm = 0.0;
+    double bolt_preload_n = 0.0;
+    double bearing_fos = 10.0;
+    double combined_interaction_ratio = 0.0;
+    double bundle_derating_factor = 1.0;
 };
 
 CoupledJetResult evaluate_coupled_jet_cycle(const CoupledJetParams &p);

@@ -570,20 +570,21 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     }
 
     const auto &sol = scene.latest_mates_solution;
-    ImGui::Text("Solver: %d Active Mates | Free DoF: %d | Min FoS: %.2fx | Min Clear: %.1f mm",
+    ImGui::Text("Solver: %d Active Mates | Free DoF: %d | Min FoS: %.2fx | SAT Clr: %.1f mm (Swept %.1f mm)",
                 sol.active_mates, sol.total_free_dof,
                 [&]() {
                     double mn = 99.0;
                     for (const auto &ms : sol.mate_states) mn = std::min(mn, ms.joint_fos);
                     return mn > 50.0 ? 50.0 : mn;
                 }(),
-                sol.min_clearance_mm);
-    if (sol.any_limit_violated || sol.any_interference) {
-        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s",
+                sol.min_clearance_mm, sol.swept_min_clearance_mm);
+    if (sol.any_limit_violated || sol.any_interference || sol.swept_interference) {
+        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s",
                            sol.any_limit_violated ? "Joint stop limit exceeded! " : "",
-                           sol.any_interference ? "Multi-body collision interference detected!" : "");
+                           sol.any_interference ? "SAT OBB interference! " : "",
+                           (!sol.any_interference && sol.swept_interference) ? "Swept travel interference!" : "");
     } else {
-        ImGui::TextColored(ImVec4(0.10f, 0.55f, 0.25f, 1.0f), "Kinematic Tree OK (SE(3) Hamilton wxyz + Collision Clear)");
+        ImGui::TextColored(ImVec4(0.10f, 0.55f, 0.25f, 1.0f), "Kinematic Tree OK (SE(3) Hamilton wxyz + 15-Axis SAT Clear)");
     }
 
     bool changed = false;

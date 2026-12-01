@@ -450,6 +450,99 @@ std::string WorkerIPC::build_drawing_payload_json(const AircraftDesignParams &pa
     return oss.str();
 }
 
+std::string WorkerIPC::build_assembly_step_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
+    const auto step_p = (export_dir / "assembly_xcaf.step").generic_string();
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"assembly_name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"exploded_factor\": " << params.explode_factor << ",\n"
+        << "  \"export_step_path\": \"" << json_escape(step_p) << "\",\n"
+        << "  \"bodies\": [\n";
+    for (std::size_t i = 0; i < params.mate_bodies.size(); ++i) {
+        const auto &b = params.mate_bodies[i];
+        oss << "    {\"id\": \"" << json_escape(b.id) << "\", \"name\": \"" << json_escape(b.name)
+            << "\", \"subassembly_id\": \"" << json_escape(b.subassembly_id)
+            << "\", \"mass_kg\": " << b.mass_kg
+            << ", \"half_extents_m\": [" << b.half_extents_m[0] << ", " << b.half_extents_m[1] << ", " << b.half_extents_m[2]
+            << "], \"grounded\": " << (b.grounded ? "true" : "false") << "}"
+            << (i + 1 < params.mate_bodies.size() ? "," : "") << "\n";
+    }
+    oss << "  ],\n  \"mates\": [\n";
+    for (std::size_t i = 0; i < params.mechanical_mates.size(); ++i) {
+        const auto &m = params.mechanical_mates[i];
+        oss << "    {\"id\": \"" << json_escape(m.id) << "\", \"kind\": \"" << lab::mate_kind_name(m.kind)
+            << "\", \"parent_body\": \"" << json_escape(m.parent_body)
+            << "\", \"child_body\": \"" << json_escape(m.child_body)
+            << "\", \"anchor_parent_m\": [" << m.anchor_parent_m[0] << ", " << m.anchor_parent_m[1] << ", " << m.anchor_parent_m[2]
+            << "], \"anchor_child_m\": [" << m.anchor_child_m[0] << ", " << m.anchor_child_m[1] << ", " << m.anchor_child_m[2]
+            << "], \"axis_local\": [" << m.axis_local[0] << ", " << m.axis_local[1] << ", " << m.axis_local[2]
+            << "], \"drive_value\": " << m.drive_value << "}"
+            << (i + 1 < params.mechanical_mates.size() ? "," : "") << "\n";
+    }
+    oss << "  ]\n}\n";
+    return oss.str();
+}
+
+std::string WorkerIPC::build_ewis_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary, const std::filesystem::path &export_dir) const {
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
+        << "  \"export_3d_step\": true,\n"
+        << "  \"ambient_temp_c\": " << params.oat_c << ",\n"
+        << "  \"altitude_m\": " << params.altitude_asl_m << ",\n"
+        << "  \"nodes\": [\n"
+        << "    {\"id\": \"BATT_XT90\", \"pos_m\": [-0.08, 0.0, 0.01]},\n"
+        << "    {\"id\": \"PDB_ESC\", \"pos_m\": [0.0, 0.0, 0.025]},\n"
+        << "    {\"id\": \"FC_PIXHAWK\", \"pos_m\": [0.03, 0.0, 0.045]},\n"
+        << "    {\"id\": \"GNSS_MAST\", \"pos_m\": [0.05, 0.04, 0.12]}\n"
+        << "  ],\n"
+        << "  \"wires\": [\n"
+        << "    {\"id\": \"PWR_POS\", \"from_node\": \"BATT_XT90\", \"from_pin\": \"+\", \"to_node\": \"PDB_ESC\", \"to_pin\": \"V+\", \"awg\": " << params.wire_awg
+        << ", \"current_a\": " << summary.hover_or_cruise_current_a << ", \"signal_class\": \"POWER_HV\"},\n"
+        << "    {\"id\": \"CAN_GPS\", \"from_node\": \"FC_PIXHAWK\", \"from_pin\": \"CAN1\", \"to_node\": \"GNSS_MAST\", \"to_pin\": \"J1\", \"awg\": 24, \"current_a\": 0.4, \"signal_class\": \"CAN_BUS\", \"shielded\": true}\n"
+        << "  ]\n}\n";
+    return oss.str();
+}
+
+std::string WorkerIPC::build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"board_name\": \"" << json_escape(params.project_name) << "_FC\",\n"
+        << "  \"board_width_mm\": 84.0,\n"
+        << "  \"board_length_mm\": 44.0,\n"
+        << "  \"board_thickness_mm\": 1.6,\n"
+        << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
+        << "  \"export_idf\": true,\n"
+        << "  \"holes\": [\n"
+        << "    {\"diam_mm\": 3.2, \"x_mm\": -36.0, \"y_mm\": -16.0},\n"
+        << "    {\"diam_mm\": 3.2, \"x_mm\": 36.0, \"y_mm\": -16.0},\n"
+        << "    {\"diam_mm\": 3.2, \"x_mm\": 36.0, \"y_mm\": 16.0},\n"
+        << "    {\"diam_mm\": 3.2, \"x_mm\": -36.0, \"y_mm\": 16.0}\n"
+        << "  ],\n"
+        << "  \"components\": [\n"
+        << "    {\"refdes\": \"U1\", \"package\": \"LQFP_100\", \"x_mm\": 0.0, \"y_mm\": 0.0, \"width_mm\": 14.0, \"length_mm\": 14.0, \"height_mm\": 2.2, \"side\": \"TOP\", \"power_w\": 1.2},\n"
+        << "    {\"refdes\": \"J1\", \"package\": \"GH_10PIN\", \"x_mm\": -22.0, \"y_mm\": 0.0, \"width_mm\": 12.0, \"length_mm\": 6.0, \"height_mm\": 4.5, \"side\": \"TOP\", \"power_w\": 0.1}\n"
+        << "  ]\n}\n";
+    return oss.str();
+}
+
+std::string WorkerIPC::build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const {
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"title\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
+        << "  \"mfg_tolerance_pct\": " << params.mfg_tolerance_pct << ",\n"
+        << "  \"bom_items\": [\n";
+    const std::size_t n = std::max<std::size_t>(1, std::min<std::size_t>(6, scene.assembly_parts.size()));
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string nm = (i < scene.assembly_parts.size()) ? scene.assembly_parts[i].name : params.active_part.part_name;
+        oss << "    {\"item\": " << (i + 1) << ", \"part\": \"" << json_escape(nm) << "\", \"qty\": 1, \"material\": \"" << json_escape(params.active_part.material_name) << "\"}"
+            << (i + 1 < n ? "," : "") << "\n";
+    }
+    oss << "  ]\n}\n";
+    return oss.str();
+}
+
 std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const {
     const double hover_ref = (summary.total_mass_kg > 0.1) ? summary.loaded_bus_voltage_v : 22.7;
     const bool has_pinned_ref = (!params.attach_custom_part && params.family == VehicleFamily::Multirotor &&

@@ -166,8 +166,15 @@ int main() {
     fh_thin_wire.wire_awg = 22;
     fh_thin_wire.continuous_current_a = 40.0;
     const auto fh_bad = lab::evaluate_fastener_and_harness_safety(fh_thin_wire);
-    if (!fh_ok.bolt_ok || !fh_ok.wire_ok || fh_bad.wire_ok) {
-        std::cerr << "ISO fastener or AWG harness safety check failed\n";
+    lab::FastenerHarnessParams fh_derate;
+    fh_derate.harness_bundle_conductors = 16;
+    fh_derate.ambient_temp_c = 65.0;
+    fh_derate.altitude_m = 4000.0;
+    const auto fh_der = lab::evaluate_fastener_and_harness_safety(fh_derate);
+    if (!fh_ok.bolt_ok || !fh_ok.wire_ok || fh_bad.wire_ok ||
+        fh_ok.recommended_torque_nm <= 0.5 || fh_ok.bearing_fos < 1.25 ||
+        fh_der.bundle_derating_factor >= 0.85 || fh_der.wire_ampacity_a >= fh_ok.wire_ampacity_a) {
+        std::cerr << "ISO fastener preload/bearing or AWG bundle derating check failed\n";
         return 18;
     }
     std::cout << "Phase 3 & Creator whole-aircraft C++20 kernel checks passed\n";
@@ -273,6 +280,22 @@ int main() {
     if (!mb_sol.valid || mb_sol.active_mates != 4 || mb_sol.any_limit_violated || mb_sol.any_interference ||
         std::abs(mb_sol.body_poses[3].world_pos_m[2] - (0.05 * 3.141592653589793 / 6.0)) > 1e-4) {
         std::cerr << "Multi-Body Mechanical Mates FK/Gear/Rack check failed\n";
+        return 28;
+    }
+
+    // 15-axis SAT OBB rotated bar interference check
+    std::vector<lab::RigidBodyNode> sat_bodies = {
+        {"root", "Root", 1.0, {0.02, 0.02, 0.02}, true, true, "Airframe"},
+        {"bar_a", "Bar A", 0.2, {0.10, 0.015, 0.015}, false, true, "Wing", {0.92388, 0.0, 0.0, 0.38268}},
+        {"bar_b", "Bar B", 0.2, {0.015, 0.10, 0.015}, false, true, "Wing"},
+    };
+    std::vector<lab::MechanicalMateSpec> sat_mates = {
+        {"m_a", lab::MateKind::Revolute, "root", "bar_a", {0.0, 0.20, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, 45.0},
+        {"m_b", lab::MateKind::Rigid, "root", "bar_b", {0.02, 0.20, 0.0}},
+    };
+    const auto sat_sol = lab::solve_mechanical_mates(sat_bodies, sat_mates);
+    if (!sat_sol.valid || !sat_sol.any_interference || sat_sol.interference_pairs.empty()) {
+        std::cerr << "15-axis SAT OBB collision check failed\n";
         return 28;
     }
 

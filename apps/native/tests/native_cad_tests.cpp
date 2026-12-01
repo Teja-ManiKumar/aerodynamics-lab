@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <thread>
 
@@ -501,6 +502,45 @@ int main() {
         "build-custom-part", ipc.build_part_payload_json(roundtrip_in, repo / ".local" / "tmp" / "native_exports")));
     while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     assert(ipc.snapshot_status().last_ok);
+
+    // 8a-ext. Section 2 verification: Blueprint SVG + Assembly XCAF STEP + EWIS Bundle/Nailboard + ECAD IDF/DRC + HLR MBD PMI
+    {
+        const auto bp_scene = aerolab::build_cad_scene(nominal_quad);
+        const auto bp_svg = repo / ".local" / "tmp" / "native_exports" / "test_sec2_blueprint.svg";
+        assert(aerolab::export_vehicle_blueprint_svg(nominal_quad, bp_scene, nom_ev, bp_svg.string()));
+        std::ifstream bp_ifs(bp_svg);
+        const std::string bp_txt((std::istreambuf_iterator<char>(bp_ifs)), std::istreambuf_iterator<char>());
+        assert(bp_txt.find("SECTION A-A") != std::string::npos);
+        assert(bp_txt.find("REV TABLE:") != std::string::npos);
+
+        const auto sec2_dir = repo / ".local" / "tmp" / "native_exports" / "sec2_e2e";
+        std::filesystem::create_directories(sec2_dir);
+
+        aerolab::AircraftDesignParams asm_p = nominal_quad;
+        aerolab::init_default_mates_for_params(asm_p);
+        assert(ipc.launch_python_command("assembly-step", ipc.build_assembly_step_payload_json(asm_p, sec2_dir)));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "assembly_xcaf.step"));
+
+        assert(ipc.launch_python_command("ewis-harness", ipc.build_ewis_payload_json(asm_p, nom_ev, sec2_dir / "ewis")));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "ewis" / "ewis_nailboard.svg"));
+        assert(std::filesystem::exists(sec2_dir / "ewis" / "ewis_nailboard.dxf"));
+        assert(std::filesystem::exists(sec2_dir / "ewis" / "ewis_bundle.step"));
+
+        assert(ipc.launch_python_command("ecad-mcad", ipc.build_ecad_payload_json(asm_p, sec2_dir / "ecad")));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command("drawing-mbd", ipc.build_drawing_mbd_payload_json(asm_p, bp_scene, sec2_dir / "dwg")));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing.svg"));
+        assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing.dxf"));
+        assert(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing_mbd_pmi.json"));
+    }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack
     {
