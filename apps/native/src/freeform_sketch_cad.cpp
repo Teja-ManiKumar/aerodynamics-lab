@@ -120,6 +120,12 @@ const char *constraint_kind_str(FreeformConstraintKind k) {
     case FreeformConstraintKind::Tangent: return "tangent";
     case FreeformConstraintKind::Equal: return "equal";
     case FreeformConstraintKind::Distance: return "distance";
+    case FreeformConstraintKind::Collinear: return "collinear";
+    case FreeformConstraintKind::Symmetric: return "symmetric";
+    case FreeformConstraintKind::Concentric: return "concentric";
+    case FreeformConstraintKind::Midpoint: return "midpoint";
+    case FreeformConstraintKind::Angle: return "angle";
+    case FreeformConstraintKind::CurvatureG3: return "curvature_g3";
     }
     return "length";
 }
@@ -133,6 +139,14 @@ const char *op_kind_str(FreeformOpKind k) {
     case FreeformOpKind::Fillet: return "fillet";
     case FreeformOpKind::Chamfer: return "chamfer";
     case FreeformOpKind::Shell: return "shell";
+    case FreeformOpKind::Sweep: return "sweep";
+    case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::SubdivShell: return "subdiv_shell";
+    case FreeformOpKind::DirectPushPull: return "direct_push_pull";
+    case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
+    case FreeformOpKind::WeldmentFrame: return "weldment_frame";
+    case FreeformOpKind::MirrorSolid: return "mirror_solid";
+    case FreeformOpKind::LinearPattern3d: return "linear_pattern_3d";
     }
     return "extrude_boss";
 }
@@ -146,6 +160,14 @@ const char *op_label_str(FreeformOpKind k) {
     case FreeformOpKind::Fillet: return "Fillet";
     case FreeformOpKind::Chamfer: return "Chamfer";
     case FreeformOpKind::Shell: return "Shell";
+    case FreeformOpKind::Sweep: return "Sweep";
+    case FreeformOpKind::AeroLoft: return "Aero Loft";
+    case FreeformOpKind::SubdivShell: return "Subdiv Cage";
+    case FreeformOpKind::DirectPushPull: return "Push/Pull";
+    case FreeformOpKind::SheetMetalFlange: return "Sheet Flange";
+    case FreeformOpKind::WeldmentFrame: return "Weld Frame";
+    case FreeformOpKind::MirrorSolid: return "Mirror Body";
+    case FreeformOpKind::LinearPattern3d: return "Pattern 3D";
     }
     return "Feature";
 }
@@ -167,6 +189,7 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
     oss << pad << "\"workplane\": {\n"
         << pad << "  \"preset\": \"" << wp.preset << "\",\n"
         << pad << "  \"face_id\": " << wp.picked_face_id << ",\n"
+        << pad << "  \"face_topo_id\": \"" << wp.face_topo_id << "\",\n"
         << pad << "  \"origin_m\": [" << wp.origin_m[0] << ", " << wp.origin_m[1] << ", " << wp.origin_m[2] << "],\n"
         << pad << "  \"normal\": [" << wp.normal[0] << ", " << wp.normal[1] << ", " << wp.normal[2] << "],\n"
         << pad << "  \"u_axis\": [" << wp.u_axis[0] << ", " << wp.u_axis[1] << ", " << wp.u_axis[2] << "]\n"
@@ -182,6 +205,12 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
         } else if (e.kind == FreeformEntityKind::Arc) {
             oss << "\"kind\": \"arc\", \"center\": [" << e.x0 << ", " << e.y0 << "], \"radius\": " << e.radius
                 << ", \"start_deg\": " << e.start_deg << ", \"end_deg\": " << e.end_deg;
+        } else if (e.kind == FreeformEntityKind::Slot) {
+            oss << "\"kind\": \"slot\", \"center\": [" << e.x0 << ", " << e.y0 << "], \"length_m\": " << e.x1
+                << ", \"width_m\": " << e.width_m << ", \"angle_deg\": " << e.start_deg;
+        } else if (e.kind == FreeformEntityKind::Polygon) {
+            oss << "\"kind\": \"polygon\", \"center\": [" << e.x0 << ", " << e.y0 << "], \"radius_m\": " << e.radius
+                << ", \"sides\": " << std::max(3, e.sides) << ", \"rotation_deg\": " << e.start_deg;
         } else {
             oss << "\"kind\": \"spline\", \"closed\": " << (e.closed ? "true" : "false") << ", \"points\": [";
             for (std::size_t k = 0; k < e.spline_pts.size(); ++k) {
@@ -196,6 +225,7 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
         const auto &c = sk.constraints[i];
         oss << pad << "  {\"kind\": \"" << constraint_kind_str(c.kind) << "\", \"a\": \"" << c.a << "\"";
         if (!c.b.empty()) oss << ", \"b\": \"" << c.b << "\"";
+        if (!c.axis.empty()) oss << ", \"axis\": \"" << c.axis << "\"";
         oss << ", \"pt_a\": " << c.pt_a << ", \"pt_b\": " << c.pt_b
             << ", \"value\": " << c.value << ", \"target_xy\": [" << c.target_x << ", " << c.target_y << "]}"
             << (i + 1 < sk.constraints.size() ? "," : "") << "\n";
@@ -260,6 +290,10 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
         } else if (e.kind == FreeformEntityKind::Arc) {
             q.push_back(e.x0); q.push_back(e.y0); q.push_back(std::max(0.0005f, e.radius));
             q.push_back(e.start_deg); q.push_back(e.end_deg);
+        } else if (e.kind == FreeformEntityKind::Slot) {
+            q.push_back(e.x0); q.push_back(e.y0); q.push_back(std::max(0.002f, e.x1)); q.push_back(std::max(0.001f, e.width_m));
+        } else if (e.kind == FreeformEntityKind::Polygon) {
+            q.push_back(e.x0); q.push_back(e.y0); q.push_back(std::max(0.001f, e.radius));
         } else {
             for (const auto &pt : e.spline_pts) {
                 q.push_back(pt[0]); q.push_back(pt[1]);
@@ -276,7 +310,7 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
         if (e.kind == FreeformEntityKind::Line) {
             return (pt_idx == 1) ? std::make_pair(qv[s + 2], qv[s + 3]) : std::make_pair(qv[s], qv[s + 1]);
         }
-        if (e.kind == FreeformEntityKind::Circle) {
+        if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Slot || e.kind == FreeformEntityKind::Polygon) {
             return {qv[s], qv[s + 1]};
         }
         if (e.kind == FreeformEntityKind::Arc) {
@@ -382,6 +416,76 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
                     }
                 }
                 break;
+            case FreeformConstraintKind::Collinear:
+                if (ib != by_id.end() && ea.kind == FreeformEntityKind::Line && sketch.entities[ib->second].kind == FreeformEntityKind::Line) {
+                    const int sb = var_start[ib->second];
+                    const double dxa = qv[sa + 2] - qv[sa], dya = qv[sa + 3] - qv[sa + 1];
+                    const double dxb = qv[sb + 2] - qv[sb], dyb = qv[sb + 3] - qv[sb + 1];
+                    const double la = std::max(1e-9, std::hypot(dxa, dya)), lb = std::max(1e-9, std::hypot(dxb, dyb));
+                    const double uxa = dxa / la, uya = dya / la, uxb = dxb / lb, uyb = dyb / lb;
+                    r.push_back(uxa * uyb - uya * uxb);
+                    r.push_back(uxa * (qv[sb + 1] - qv[sa + 1]) - uya * (qv[sb] - qv[sa]));
+                }
+                break;
+            case FreeformConstraintKind::Symmetric:
+                if (ib != by_id.end()) {
+                    const auto iax = by_id.find(c.axis);
+                    if (iax != by_id.end() && sketch.entities[iax->second].kind == FreeformEntityKind::Line) {
+                        const int sax = var_start[iax->second];
+                        const auto [ax, ay] = get_pt(qv, c.a, c.pt_a);
+                        const auto [bx, by] = get_pt(qv, c.b, c.pt_b);
+                        const double ux = qv[sax + 2] - qv[sax], uy = qv[sax + 3] - qv[sax + 1];
+                        const double lax = std::max(1e-9, std::hypot(ux, uy));
+                        const double tx = ux / lax, ty = uy / lax, nx = -ty, ny = tx;
+                        r.push_back((ax - bx) * tx + (ay - by) * ty);
+                        r.push_back((0.5 * (ax + bx) - qv[sax]) * nx + (0.5 * (ay + by) - qv[sax + 1]) * ny);
+                    }
+                }
+                break;
+            case FreeformConstraintKind::Concentric:
+                if (ib != by_id.end()) {
+                    const auto [ax, ay] = get_pt(qv, c.a, 0);
+                    const auto [bx, by] = get_pt(qv, c.b, 0);
+                    r.push_back(ax - bx);
+                    r.push_back(ay - by);
+                }
+                break;
+            case FreeformConstraintKind::Midpoint:
+                if (ib != by_id.end() && sketch.entities[ib->second].kind == FreeformEntityKind::Line) {
+                    const int sb = var_start[ib->second];
+                    const auto [ax, ay] = get_pt(qv, c.a, c.pt_a);
+                    r.push_back(ax - 0.5 * (qv[sb] + qv[sb + 2]));
+                    r.push_back(ay - 0.5 * (qv[sb + 1] + qv[sb + 3]));
+                }
+                break;
+            case FreeformConstraintKind::Angle:
+                if (ib != by_id.end() && ea.kind == FreeformEntityKind::Line && sketch.entities[ib->second].kind == FreeformEntityKind::Line) {
+                    const int sb = var_start[ib->second];
+                    const double dxa = qv[sa + 2] - qv[sa], dya = qv[sa + 3] - qv[sa + 1];
+                    const double dxb = qv[sb + 2] - qv[sb], dyb = qv[sb + 3] - qv[sb + 1];
+                    const double la = std::max(1e-9, std::hypot(dxa, dya)), lb = std::max(1e-9, std::hypot(dxb, dyb));
+                    const double rad = static_cast<double>(c.value) * (3.14159265358979323846 / 180.0);
+                    const double ct = std::cos(rad), st = std::sin(rad);
+                    const double rxa = (dxa / la) * ct - (dya / la) * st, rya = (dxa / la) * st + (dya / la) * ct;
+                    r.push_back(rxa * (dyb / lb) - rya * (dxb / lb));
+                }
+                break;
+            case FreeformConstraintKind::CurvatureG3:
+                if (ib != by_id.end() && ea.kind == FreeformEntityKind::Spline && ea.spline_pts.size() >= 4 &&
+                    sketch.entities[ib->second].kind == FreeformEntityKind::Line) {
+                    const int sb = var_start[ib->second];
+                    const int npts = static_cast<int>(ea.spline_pts.size());
+                    const int ps = (c.pt_a == 0) ? sa : sa + 2 * (npts - 2);
+                    const int pn = (c.pt_a == 0) ? sa + 2 : sa + 2 * (npts - 1);
+                    const int p2 = (c.pt_a == 0) ? sa + 4 : sa + 2 * (npts - 3);
+                    const double dxa = qv[pn] - qv[ps], dya = qv[pn + 1] - qv[ps + 1];
+                    const double dxb = qv[sb + 2] - qv[sb], dyb = qv[sb + 3] - qv[sb + 1];
+                    const double la = std::max(1e-9, std::hypot(dxa, dya)), lb = std::max(1e-9, std::hypot(dxb, dyb));
+                    const double uxb = dxb / lb, uyb = dyb / lb;
+                    r.push_back((dxa / la) * uyb - (dya / la) * uxb);
+                    r.push_back((qv[p2] - qv[ps]) * (-uyb) + (qv[p2 + 1] - qv[ps + 1]) * uxb);
+                }
+                break;
             }
         }
         return r;
@@ -464,6 +568,12 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
             e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
             e.radius = static_cast<float>(q[s + 2]);
             e.start_deg = static_cast<float>(q[s + 3]); e.end_deg = static_cast<float>(q[s + 4]);
+        } else if (e.kind == FreeformEntityKind::Slot) {
+            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+            e.x1 = static_cast<float>(q[s + 2]); e.width_m = static_cast<float>(q[s + 3]);
+        } else if (e.kind == FreeformEntityKind::Polygon) {
+            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+            e.radius = static_cast<float>(q[s + 2]);
         } else {
             for (std::size_t k = 0; k < e.spline_pts.size(); ++k) {
                 e.spline_pts[k][0] = static_cast<float>(q[s + 2 * k]);
@@ -538,6 +648,7 @@ PickedFaceResult pick_face_under_cursor(const GeneratedCADScene &scene, const Fr
             if (fm.face_id == out.face_id) {
                 out.workplane.preset = "FACE";
                 out.workplane.picked_face_id = out.face_id;
+                out.workplane.face_topo_id = fm.topo_id;
                 out.workplane.origin_m = fm.center_m;
                 out.workplane.normal = fm.normal;
                 out.workplane.u_axis = fm.u_axis;
@@ -578,7 +689,14 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
             << "      \"distance_m\": " << ft.radius_m << ",\n"
             << "      \"thickness_m\": " << ft.radius_m << ",\n"
             << "      \"loft_offset_m\": " << ft.loft_offset_m << ",\n"
-            << "      \"loft_scale\": " << ft.loft_scale << ",\n";
+            << "      \"loft_scale\": " << ft.loft_scale << ",\n"
+            << "      \"k_factor\": " << ft.k_factor << ",\n"
+            << "      \"flange_length_m\": " << ft.flange_length_m << ",\n"
+            << "      \"plane\": \"" << ft.mirror_plane << "\",\n"
+            << "      \"count\": " << ft.pattern_count << ",\n"
+            << "      \"dx_m\": " << ft.pattern_step_m[0] << ",\n"
+            << "      \"dy_m\": " << ft.pattern_step_m[1] << ",\n"
+            << "      \"dz_m\": " << ft.pattern_step_m[2] << ",\n";
         if (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer) {
             oss << "      \"edge_indices\": [";
         } else {
@@ -590,6 +708,7 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
         oss << "],\n      \"workplane\": {\n"
             << "        \"preset\": \"" << wp.preset << "\",\n"
             << "        \"face_id\": " << wp.picked_face_id << ",\n"
+            << "        \"face_topo_id\": \"" << wp.face_topo_id << "\",\n"
             << "        \"origin_m\": [" << wp.origin_m[0] << ", " << wp.origin_m[1] << ", " << wp.origin_m[2] << "],\n"
             << "        \"normal\": [" << wp.normal[0] << ", " << wp.normal[1] << ", " << wp.normal[2] << "],\n"
             << "        \"u_axis\": [" << wp.u_axis[0] << ", " << wp.u_axis[1] << ", " << wp.u_axis[2] << "]\n"
@@ -634,6 +753,18 @@ std::vector<double> parse_number_array_section(const std::string &text, const st
         ++p;
     }
     return nums;
+}
+
+std::string read_str_field(const std::string &obj, const char *key, const char *def_val = "") {
+    const std::string pat = std::string("\"") + key + "\"";
+    const auto kp = obj.find(pat);
+    if (kp == std::string::npos) return def_val;
+    const auto col = obj.find(':', kp + pat.size());
+    if (col == std::string::npos) return def_val;
+    const auto q1 = obj.find('"', col + 1);
+    if (q1 == std::string::npos) return def_val;
+    const auto q2 = obj.find('"', q1 + 1);
+    return (q2 != std::string::npos) ? obj.substr(q1 + 1, q2 - q1 - 1) : def_val;
 }
 } // namespace
 
@@ -706,6 +837,7 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
             const std::string slice = text.substr(idp, brace_end - idp + 1);
             BrepFaceMeta fm;
             fm.face_id = static_cast<int>(std::atoi(slice.c_str() + slice.find(':') + 1));
+            fm.topo_id = read_str_field(slice, "topo_id", "");
             const auto cm = parse_number_array_section(slice, "center_m");
             const auto nm = parse_number_array_section(slice, "normal");
             const auto um = parse_number_array_section(slice, "u_axis");
@@ -746,6 +878,13 @@ std::string serialize_freeform_part_json(const CustomPartParams &part) {
             << "      \"radius_m\": " << ft.radius_m << ",\n"
             << "      \"loft_offset_m\": " << ft.loft_offset_m << ",\n"
             << "      \"loft_scale\": " << ft.loft_scale << ",\n"
+            << "      \"k_factor\": " << ft.k_factor << ",\n"
+            << "      \"flange_length_m\": " << ft.flange_length_m << ",\n"
+            << "      \"plane\": \"" << ft.mirror_plane << "\",\n"
+            << "      \"count\": " << ft.pattern_count << ",\n"
+            << "      \"dx_m\": " << ft.pattern_step_m[0] << ",\n"
+            << "      \"dy_m\": " << ft.pattern_step_m[1] << ",\n"
+            << "      \"dz_m\": " << ft.pattern_step_m[2] << ",\n"
             << "      \"sketch\": {\n";
         write_sketch_json(oss, ft.sketch, ft.sketch.workplane, 8);
         oss << "      }\n"
@@ -807,18 +946,6 @@ std::string find_obj_slice(const std::string &obj, const std::string &key) {
     return {};
 }
 
-std::string read_str_field(const std::string &obj, const char *key, const char *def_val = "") {
-    const std::string pat = std::string("\"") + key + "\"";
-    const auto kp = obj.find(pat);
-    if (kp == std::string::npos) return def_val;
-    const auto col = obj.find(':', kp + pat.size());
-    if (col == std::string::npos) return def_val;
-    const auto q1 = obj.find('"', col + 1);
-    if (q1 == std::string::npos) return def_val;
-    const auto q2 = obj.find('"', q1 + 1);
-    return (q2 != std::string::npos) ? obj.substr(q1 + 1, q2 - q1 - 1) : def_val;
-}
-
 double read_num_field(const std::string &obj, const char *key, double def_val) {
     const std::string pat = std::string("\"") + key + "\"";
     const auto kp = obj.find(pat);
@@ -846,6 +973,7 @@ void parse_sketch_block(const std::string &sk_obj, FreeformSketchState &sk) {
     if (!wp_obj.empty()) {
         sk.workplane.preset = read_str_field(wp_obj, "preset", "XY");
         sk.workplane.picked_face_id = static_cast<int>(read_num_field(wp_obj, "face_id", -1.0));
+        sk.workplane.face_topo_id = read_str_field(wp_obj, "face_topo_id", "");
         const auto om = parse_number_array_section(wp_obj, "origin_m");
         const auto nm = parse_number_array_section(wp_obj, "normal");
         const auto um = parse_number_array_section(wp_obj, "u_axis");
@@ -874,6 +1002,20 @@ void parse_sketch_block(const std::string &sk_obj, FreeformSketchState &sk) {
             e.radius = static_cast<float>(read_num_field(eo, "radius", 0.015));
             e.start_deg = static_cast<float>(read_num_field(eo, "start_deg", 0.0));
             e.end_deg = static_cast<float>(read_num_field(eo, "end_deg", 180.0));
+        } else if (kd == "slot") {
+            e.kind = FreeformEntityKind::Slot;
+            const auto c = parse_number_array_section(eo, "center");
+            if (c.size() >= 2) { e.x0 = static_cast<float>(c[0]); e.y0 = static_cast<float>(c[1]); }
+            e.x1 = static_cast<float>(read_num_field(eo, "length_m", 0.06));
+            e.width_m = static_cast<float>(read_num_field(eo, "width_m", 0.02));
+            e.start_deg = static_cast<float>(read_num_field(eo, "angle_deg", 0.0));
+        } else if (kd == "polygon") {
+            e.kind = FreeformEntityKind::Polygon;
+            const auto c = parse_number_array_section(eo, "center");
+            if (c.size() >= 2) { e.x0 = static_cast<float>(c[0]); e.y0 = static_cast<float>(c[1]); }
+            e.radius = static_cast<float>(read_num_field(eo, "radius_m", 0.03));
+            e.sides = static_cast<int>(read_num_field(eo, "sides", 6.0));
+            e.start_deg = static_cast<float>(read_num_field(eo, "rotation_deg", 0.0));
         } else if (kd == "spline") {
             e.kind = FreeformEntityKind::Spline;
             e.closed = read_bool_field(eo, "closed", true);
@@ -904,9 +1046,16 @@ void parse_sketch_block(const std::string &sk_obj, FreeformSketchState &sk) {
         else if (ck == "tangent") c.kind = FreeformConstraintKind::Tangent;
         else if (ck == "equal") c.kind = FreeformConstraintKind::Equal;
         else if (ck == "distance") c.kind = FreeformConstraintKind::Distance;
+        else if (ck == "collinear") c.kind = FreeformConstraintKind::Collinear;
+        else if (ck == "symmetric") c.kind = FreeformConstraintKind::Symmetric;
+        else if (ck == "concentric") c.kind = FreeformConstraintKind::Concentric;
+        else if (ck == "midpoint") c.kind = FreeformConstraintKind::Midpoint;
+        else if (ck == "angle") c.kind = FreeformConstraintKind::Angle;
+        else if (ck == "curvature_g3" || ck == "g3_flow") c.kind = FreeformConstraintKind::CurvatureG3;
         else c.kind = FreeformConstraintKind::Length;
         c.a = read_str_field(co, "a", "");
         c.b = read_str_field(co, "b", "");
+        c.axis = read_str_field(co, "axis", "");
         c.pt_a = static_cast<int>(read_num_field(co, "pt_a", 0.0));
         c.pt_b = static_cast<int>(read_num_field(co, "pt_b", 0.0));
         c.value = static_cast<float>(read_num_field(co, "value", 0.05));
@@ -940,6 +1089,14 @@ bool deserialize_freeform_part_json(const std::string &json_text, CustomPartPara
             else if (op == "fillet") ft.op = FreeformOpKind::Fillet;
             else if (op == "chamfer") ft.op = FreeformOpKind::Chamfer;
             else if (op == "shell") ft.op = FreeformOpKind::Shell;
+            else if (op == "sweep") ft.op = FreeformOpKind::Sweep;
+            else if (op == "aero_loft") ft.op = FreeformOpKind::AeroLoft;
+            else if (op == "subdiv_shell" || op == "tspline_cage") ft.op = FreeformOpKind::SubdivShell;
+            else if (op == "direct_push_pull") ft.op = FreeformOpKind::DirectPushPull;
+            else if (op == "sheet_metal_flange") ft.op = FreeformOpKind::SheetMetalFlange;
+            else if (op == "weldment_frame") ft.op = FreeformOpKind::WeldmentFrame;
+            else if (op == "mirror_solid") ft.op = FreeformOpKind::MirrorSolid;
+            else if (op == "linear_pattern_3d") ft.op = FreeformOpKind::LinearPattern3d;
             else ft.op = FreeformOpKind::ExtrudeBoss;
             ft.suppressed = read_bool_field(fo, "suppressed", false);
             ft.symmetric = read_bool_field(fo, "symmetric", false);
@@ -948,6 +1105,15 @@ bool deserialize_freeform_part_json(const std::string &json_text, CustomPartPara
             ft.radius_m = static_cast<float>(read_num_field(fo, "radius_m", 0.002));
             ft.loft_offset_m = static_cast<float>(read_num_field(fo, "loft_offset_m", 0.060));
             ft.loft_scale = static_cast<float>(read_num_field(fo, "loft_scale", 0.55));
+            ft.k_factor = static_cast<float>(read_num_field(fo, "k_factor", 0.44));
+            ft.flange_length_m = static_cast<float>(read_num_field(fo, "flange_length_m", 0.025));
+            ft.mirror_plane = read_str_field(fo, "plane", "YZ");
+            ft.pattern_count = static_cast<int>(read_num_field(fo, "count", 3.0));
+            ft.pattern_step_m = {
+                static_cast<float>(read_num_field(fo, "dx_m", 0.05)),
+                static_cast<float>(read_num_field(fo, "dy_m", 0.0)),
+                static_cast<float>(read_num_field(fo, "dz_m", 0.0)),
+            };
             const std::string fsk = find_obj_slice(fo, "sketch");
             if (!fsk.empty()) parse_sketch_block(fsk, ft.sketch);
             part.freeform_features.push_back(std::move(ft));
@@ -1106,7 +1272,12 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     ImGui::Text("Sketch Workplane: %s", part.active_workplane.preset.c_str());
     if (part.active_workplane.picked_face_id >= 0) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.10f, 0.45f, 0.85f, 1.0f), "(Face #%d)", part.active_workplane.picked_face_id);
+        if (!part.active_workplane.face_topo_id.empty()) {
+            ImGui::TextColored(ImVec4(0.10f, 0.45f, 0.85f, 1.0f), "(Face #%d | %s)",
+                               part.active_workplane.picked_face_id, part.active_workplane.face_topo_id.c_str());
+        } else {
+            ImGui::TextColored(ImVec4(0.10f, 0.45f, 0.85f, 1.0f), "(Face #%d)", part.active_workplane.picked_face_id);
+        }
     }
     if (ImGui::SmallButton("XY Plane")) {
         on_push_undo();
@@ -1156,6 +1327,8 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     tool_btn("Circle", SketchTool::DrawCircle);
     tool_btn("3Pt Arc", SketchTool::DrawArc);
     tool_btn("Spline", SketchTool::DrawSpline);
+    tool_btn("Slot", SketchTool::DrawSlot);
+    tool_btn("Poly", SketchTool::DrawPolygon);
     if (ImGui::SmallButton("Clear")) {
         on_push_undo();
         sk.entities.clear();
@@ -1226,6 +1399,29 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                             ImVec2(c.x + rad_px * std::cos(a1), c.y - rad_px * std::sin(a1)), col, thick);
             }
             dl->AddCircleFilled(c, 4.0f, col);
+        } else if (e.kind == FreeformEntityKind::Slot) {
+            const float half_c = std::max(0.0f, 0.5f * e.x1 - 0.5f * e.width_m);
+            const float ang = e.start_deg * kPiF / 180.0f;
+            const float tx = std::cos(ang), ty = std::sin(ang), nx = -ty, ny = tx, r = 0.5f * e.width_m;
+            const ImVec2 a0 = to_px(e.x0 - half_c * tx + r * nx, e.y0 - half_c * ty + r * ny);
+            const ImVec2 a1 = to_px(e.x0 + half_c * tx + r * nx, e.y0 + half_c * ty + r * ny);
+            const ImVec2 b0 = to_px(e.x0 - half_c * tx - r * nx, e.y0 - half_c * ty - r * ny);
+            const ImVec2 b1 = to_px(e.x0 + half_c * tx - r * nx, e.y0 + half_c * ty - r * ny);
+            dl->AddLine(a0, a1, col, thick);
+            dl->AddLine(b0, b1, col, thick);
+            dl->AddLine(a0, b0, col, thick);
+            dl->AddLine(a1, b1, col, thick);
+            dl->AddCircleFilled(to_px(e.x0, e.y0), 4.0f, col);
+        } else if (e.kind == FreeformEntityKind::Polygon) {
+            const int n = std::max(3, e.sides);
+            const float rot = e.start_deg * kPiF / 180.0f;
+            for (int k = 0; k < n; ++k) {
+                const float th0 = rot + 2.0f * kPiF * k / n;
+                const float th1 = rot + 2.0f * kPiF * ((k + 1) % n) / n;
+                dl->AddLine(to_px(e.x0 + e.radius * std::cos(th0), e.y0 + e.radius * std::sin(th0)),
+                            to_px(e.x0 + e.radius * std::cos(th1), e.y0 + e.radius * std::sin(th1)), col, thick);
+            }
+            dl->AddCircleFilled(to_px(e.x0, e.y0), 4.0f, col);
         } else if (e.kind == FreeformEntityKind::Spline && e.spline_pts.size() >= 2) {
             for (std::size_t k = 0; k + 1 < e.spline_pts.size(); ++k) {
                 dl->AddLine(to_px(e.spline_pts[k][0], e.spline_pts[k][1]),
@@ -1256,7 +1452,8 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                         if (d < best_d) { best_d = d; hit_e = ei; hit_pt = pt_id; }
                     };
                     if (e.kind == FreeformEntityKind::Line) { check_pt(e.x0, e.y0, 0); check_pt(e.x1, e.y1, 1); }
-                    else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc) { check_pt(e.x0, e.y0, 0); }
+                    else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc ||
+                             e.kind == FreeformEntityKind::Slot || e.kind == FreeformEntityKind::Polygon) { check_pt(e.x0, e.y0, 0); }
                     else { for (int k = 0; k < static_cast<int>(e.spline_pts.size()); ++k) check_pt(e.spline_pts[k][0], e.spline_pts[k][1], k); }
                 }
                 if (hit_e >= 0) {
@@ -1320,6 +1517,35 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                     ui.pending_pts.clear();
                     solve_sketch_constraints_cpp(sk);
                 }
+            } else if (ui.active_tool == SketchTool::DrawSlot) {
+                ui.pending_pts.push_back(mpt);
+                if (ui.pending_pts.size() == 2) {
+                    on_push_undo();
+                    FreeformSketchEntity se;
+                    se.id = make_next_id(sk, 's'); se.kind = FreeformEntityKind::Slot;
+                    se.x0 = ui.pending_pts[0][0]; se.y0 = ui.pending_pts[0][1];
+                    const float dx = mpt[0] - se.x0, dy = mpt[1] - se.y0;
+                    se.x1 = std::max(0.015f, 2.0f * std::hypot(dx, dy));
+                    se.width_m = std::max(0.004f, ui.slot_width_mm * 0.001f);
+                    se.start_deg = std::atan2(dy, dx) * 180.0f / kPiF;
+                    sk.entities.push_back(se);
+                    ui.pending_pts.clear();
+                    solve_sketch_constraints_cpp(sk);
+                }
+            } else if (ui.active_tool == SketchTool::DrawPolygon) {
+                ui.pending_pts.push_back(mpt);
+                if (ui.pending_pts.size() == 2) {
+                    on_push_undo();
+                    FreeformSketchEntity pe;
+                    pe.id = make_next_id(sk, 'g'); pe.kind = FreeformEntityKind::Polygon;
+                    pe.x0 = ui.pending_pts[0][0]; pe.y0 = ui.pending_pts[0][1];
+                    pe.radius = std::max(0.004f, std::hypot(mpt[0] - pe.x0, mpt[1] - pe.y0));
+                    pe.sides = std::clamp(ui.poly_sides, 3, 16);
+                    pe.start_deg = std::atan2(mpt[1] - pe.y0, mpt[0] - pe.x0) * 180.0f / kPiF;
+                    sk.entities.push_back(pe);
+                    ui.pending_pts.clear();
+                    solve_sketch_constraints_cpp(sk);
+                }
             } else if (ui.active_tool == SketchTool::DrawSpline) {
                 ui.pending_pts.push_back(mpt);
             }
@@ -1329,7 +1555,8 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
             auto &e = sk.entities[ui.drag_entity_idx];
             if (e.kind == FreeformEntityKind::Line) {
                 if (ui.drag_pt_idx == 1) { e.x1 = mpt[0]; e.y1 = mpt[1]; } else { e.x0 = mpt[0]; e.y0 = mpt[1]; }
-            } else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc) {
+            } else if (e.kind == FreeformEntityKind::Circle || e.kind == FreeformEntityKind::Arc ||
+                       e.kind == FreeformEntityKind::Slot || e.kind == FreeformEntityKind::Polygon) {
                 e.x0 = mpt[0]; e.y0 = mpt[1];
             } else if (ui.drag_pt_idx >= 0 && ui.drag_pt_idx < static_cast<int>(e.spline_pts.size())) {
                 e.spline_pts[ui.drag_pt_idx] = mpt;
@@ -1364,7 +1591,9 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 c.kind = ck;
                 c.a = sk.entities[ui.selected_entity_idx].id;
                 if (needs_two) c.b = sk.entities[ui.second_entity_idx].id;
-                c.value = std::max(0.0005f, ui.dim_input_mm * 0.001f);
+                c.value = (ck == FreeformConstraintKind::Angle)
+                              ? ui.dim_input_mm
+                              : std::max(0.0005f, ui.dim_input_mm * 0.001f);
                 c.target_x = sk.entities[ui.selected_entity_idx].x0;
                 c.target_y = sk.entities[ui.selected_entity_idx].y0;
                 sk.constraints.push_back(c);
@@ -1387,6 +1616,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     add_c("Tan", FreeformConstraintKind::Tangent, true); ImGui::SameLine();
     add_c("Eq", FreeformConstraintKind::Equal, true); ImGui::SameLine();
     add_c("Dist", FreeformConstraintKind::Distance, true);
+    add_c("Colin", FreeformConstraintKind::Collinear, true); ImGui::SameLine();
+    add_c("Conc", FreeformConstraintKind::Concentric, true); ImGui::SameLine();
+    add_c("Mid", FreeformConstraintKind::Midpoint, true); ImGui::SameLine();
+    add_c("Ang", FreeformConstraintKind::Angle, true); ImGui::SameLine();
+    add_c("G3", FreeformConstraintKind::CurvatureG3, true);
 
     ImGui::Separator();
     // 5. True B-Rep 3D Operations (Extrude Boss / Cut / Revolve / Loft / Fillet / Chamfer / Shell)
@@ -1406,9 +1640,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         f.loft_offset_m = std::max(0.005f, ui.op_loft_offset_mm * 0.001f);
         f.loft_scale = std::clamp(ui.op_loft_scale, 0.1f, 3.0f);
         f.symmetric = ui.op_symmetric;
+        f.k_factor = std::clamp(ui.k_factor, 0.25f, 0.50f);
+        f.flange_length_m = std::max(0.005f, ui.op_loft_offset_mm * 0.001f);
         f.sketch = sk;
         f.sketch.workplane = part.active_workplane;
-        if (op == FreeformOpKind::Shell && part.picked_face_id >= 0) {
+        if ((op == FreeformOpKind::Shell || op == FreeformOpKind::DirectPushPull) && part.picked_face_id >= 0) {
             f.target_indices.push_back(part.picked_face_id);
         }
         part.freeform_features.push_back(std::move(f));
@@ -1419,6 +1655,14 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     if (ImGui::Button("- Extrude Cut")) push_op(FreeformOpKind::ExtrudeCut); ImGui::SameLine();
     if (ImGui::Button("Revolve")) push_op(FreeformOpKind::Revolve); ImGui::SameLine();
     if (ImGui::Button("Loft")) push_op(FreeformOpKind::Loft);
+    if (ImGui::Button("Sweep")) push_op(FreeformOpKind::Sweep); ImGui::SameLine();
+    if (ImGui::Button("Aero Loft")) push_op(FreeformOpKind::AeroLoft); ImGui::SameLine();
+    if (ImGui::Button("Subdiv Cage")) push_op(FreeformOpKind::SubdivShell); ImGui::SameLine();
+    if (ImGui::Button("Push/Pull")) push_op(FreeformOpKind::DirectPushPull);
+    if (ImGui::Button("Sheet Flange")) push_op(FreeformOpKind::SheetMetalFlange); ImGui::SameLine();
+    if (ImGui::Button("Weld Frame")) push_op(FreeformOpKind::WeldmentFrame); ImGui::SameLine();
+    if (ImGui::Button("Mirror Body")) push_op(FreeformOpKind::MirrorSolid); ImGui::SameLine();
+    if (ImGui::Button("Pattern 3D")) push_op(FreeformOpKind::LinearPattern3d);
     if (ImGui::Button("Fillet Edges")) push_op(FreeformOpKind::Fillet); ImGui::SameLine();
     if (ImGui::Button("Chamfer Edges")) push_op(FreeformOpKind::Chamfer); ImGui::SameLine();
     if (ImGui::Button("Shell Hollow")) push_op(FreeformOpKind::Shell); ImGui::SameLine();
