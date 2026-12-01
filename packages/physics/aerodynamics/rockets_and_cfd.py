@@ -90,27 +90,47 @@ def export_and_run_detailed_cfd_fea(
     mass_kg: float,
     output_dir: Path,
 ) -> dict[str, Any]:
-    """Generate OpenFOAM RANS & CalculiX FEA decks locally; run external binaries if installed or provide analytical proxy."""
+    """Generate complete OpenFOAM polyMesh/case & CalculiX FEA decks locally; run external binaries if installed."""
+    import numpy as np
+    from physics.aerodynamics.embedded_3d_cfd_fea import _write_openfoam_case
+
     out = Path(output_dir)
     of_dir = out / "openfoam_case"
     ccx_dir = out / "calculix_case"
-    (of_dir / "0").mkdir(parents=True, exist_ok=True)
-    (of_dir / "system").mkdir(parents=True, exist_ok=True)
     ccx_dir.mkdir(parents=True, exist_ok=True)
 
-    (of_dir / "system" / "controlDict").write_text(
-        f"FoamFile {{ version 2.0; format ascii; class dictionary; object controlDict; }}\n"
-        f"// {project_name}\napplication simpleFoam;\nendTime 250;\ndeltaT 1;\n",
-        encoding="utf-8",
-    )
-    (of_dir / "0" / "U").write_text(
-        f"internalField uniform ({airspeed_m_s:.3f} 0 0);\n", encoding="utf-8"
-    )
+    bmin = np.array([-1.5 * root_chord_m, -0.75 * wingspan_m, -0.5 * wingspan_m], dtype=float)
+    bmax = np.array([1.2 * root_chord_m, 0.75 * wingspan_m, 0.5 * wingspan_m], dtype=float)
+    v_inf = np.array([-abs(float(airspeed_m_s)), 0.0, 0.0], dtype=float)
+    _write_openfoam_case(of_dir, bmin=bmin, bmax=bmax, v_inf=v_inf)
+
     ccx_inp = ccx_dir / "wing_spar.inp"
     lift_load = mass_kg * GRAVITY * 1.5
     ccx_inp.write_text(
-        f"*HEADING\n{project_name} Wing Spar FEA\n*NODE\n1,0,0,0\n2,{wingspan_m*0.5:.4f},0,0\n"
-        f"*ELEMENT,TYPE=B31\n1,1,2\n*BOUNDARY\n1,1,6\n*CLOAD\n2,3,{lift_load:.2f}\n*STEP\n*STATIC\n*END STEP\n",
+        f"*HEADING\n{project_name} Wing Spar FEA\n"
+        "*NODE, NSET=NALL\n"
+        f"1, 0.0, 0.0, 0.0\n"
+        f"2, {wingspan_m * 0.25:.4f}, 0.0, 0.0\n"
+        f"3, {wingspan_m * 0.5:.4f}, 0.0, 0.0\n"
+        "*ELEMENT, TYPE=B31, ELSET=ESPAR\n"
+        "1, 1, 2\n"
+        "2, 2, 3\n"
+        "*MATERIAL, NAME=ALU_7075_T6\n"
+        "*ELASTIC\n"
+        "7.17e10, 0.33\n"
+        "*DENSITY\n"
+        "2810.0\n"
+        "*BEAM SECTION, ELSET=ESPAR, MATERIAL=ALU_7075_T6, SECTION=RECT\n"
+        "0.020, 0.015\n"
+        "0.0, 0.0, 1.0\n"
+        "*STEP\n"
+        "*STATIC\n"
+        "*BOUNDARY\n"
+        "1, 1, 6, 0.0\n"
+        "*CLOAD\n"
+        f"2, 3, {lift_load * 0.55:.3f}\n"
+        f"3, 3, {lift_load * 0.45:.3f}\n"
+        "*NODE FILE\nU\n*EL FILE\nS\n*END STEP\n",
         encoding="utf-8",
     )
 

@@ -25,6 +25,11 @@ def test_p0b_010_analysis_job_progress_convergence_and_cancellation():
 
 def test_p0b_010_planned_vlm_cfd_backends_cannot_execute_falsely():
     wing = ParametricWingSpec(name="BlockedWing", wingspan_m=1.8, root_chord_m=0.26, tip_chord_m=0.14)
+    vlm_job = run_fixed_wing_analysis_job(wing, backend="vlm_3d", alpha_deg=4.0, airspeed_m_s=18.0)
+    assert vlm_job["status"] == "completed"
+    assert vlm_job["result"]["model_fidelity"] == "vlm_3d_horseshoe"
+    assert 0.25 < vlm_job["result"]["cl"] < 0.70
+
     for backend in ("vlm", "rans_cfd"):
         with pytest.raises(NotImplementedError, match="planned/unimplemented"):
             run_fixed_wing_analysis_job(wing, backend=backend)

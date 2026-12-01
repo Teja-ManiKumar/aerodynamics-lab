@@ -387,6 +387,7 @@ struct FreeformBrepCache {
 
 struct EmbeddedCfdFeaCache {
     bool has_field = false;
+    std::uint64_t design_rev_hash = 0;
     int n_fluid_cells = 0;
     int n_boundary_cut_cells = 0;
     int n_solid_elems = 0;

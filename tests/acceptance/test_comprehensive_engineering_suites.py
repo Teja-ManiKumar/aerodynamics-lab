@@ -37,7 +37,11 @@ def test_comprehensive_engineering_all_solvers_and_gates(tmp_path: Path) -> None
 
     rans = solve_compressible_rans_2d(alpha_deg=5.0, mach=0.72, vortex_generators=True)
     assert rans["converged"] is True
+    assert rans["rans_pde_solved"] is False
     assert rans["cl"] > 0.2 and rans["cd"] > 0.005
+
+    sup = solve_compressible_rans_2d(alpha_deg=5.0, mach=2.0, reynolds=1.0e6, thickness_frac=0.04, camber_frac=0.0)
+    assert 0.18 <= sup["cl"] <= 0.22
 
     flt = solve_pk_flutter_2dof(half_chord_m=0.14, plunging_freq_hz=14.0, torsional_freq_hz=34.0)
     assert flt["flutter_speed_m_s"] > 20.0 and flt["divergence_speed_m_s"] >= flt["flutter_speed_m_s"]

@@ -289,8 +289,8 @@ def run_fixed_wing_analysis_job(
     airspeed_m_s: float = 18.0,
     cancel_requested: bool = False,
 ) -> dict[str, Any]:
-    """Versioned fixed-wing analysis job with declared fidelity, progress steps, cancellation, and explicit VLM/CFD refusal."""
-    supported_backends = ("lifting_line_prandtl_fourier",)
+    """Versioned fixed-wing analysis job supporting lifting_line_prandtl_fourier and vlm_3d (RANS CFD fails closed)."""
+    supported_backends = ("lifting_line_prandtl_fourier", "vlm_3d")
     if backend not in supported_backends:
         raise NotImplementedError(
             f"Backend {backend!r} is planned/unimplemented and cannot execute (supported: {supported_backends})"
@@ -308,7 +308,38 @@ def run_fixed_wing_analysis_job(
         }
     conv = verify_fixed_wing_convergence(wing, alpha_deg=alpha_deg, airspeed_m_s=airspeed_m_s)
     progress_log.append(0.65)
-    aero = solve_lifting_line_wing(wing, alpha_deg=alpha_deg, airspeed_m_s=airspeed_m_s, n_span_stations=32, use_reynolds_polar=True)
+    if backend == "vlm_3d":
+        from physics.aerodynamics.embedded_3d_cfd_fea import _synthesize_wing_mesh, solve_vlm_3d
+
+        verts, tris = _synthesize_wing_mesh(
+            wingspan_m=wing.wingspan_m,
+            root_chord_m=wing.root_chord_m,
+            tip_chord_m=wing.tip_chord_m,
+            sweep_deg=wing.sweep_le_deg,
+            airfoil_code=wing.airfoil_code,
+        )
+        vlm = solve_vlm_3d(
+            verts,
+            tris,
+            airspeed_m_s=airspeed_m_s,
+            alpha_deg=alpha_deg,
+            airfoil_code=wing.airfoil_code,
+        )
+        aero = {
+            "schema_version": "1.0",
+            "model_fidelity": "vlm_3d_horseshoe",
+            "alpha_deg": alpha_deg,
+            "airspeed_m_s": airspeed_m_s,
+            "cl": float(vlm["cl"]),
+            "cd_induced": float(vlm["cd_induced"]),
+            "lift_n": float(vlm["lift_n"]),
+            "planform_area_m2": float(vlm["planform_area_m2"]),
+            "aspect_ratio": float(vlm["aspect_ratio"]),
+            "n_panels": int(vlm["n_panels"]),
+            "physical_validation_status": "UNVALIDATED",
+        }
+    else:
+        aero = solve_lifting_line_wing(wing, alpha_deg=alpha_deg, airspeed_m_s=airspeed_m_s, n_span_stations=32, use_reynolds_polar=True)
     progress_log.append(1.0)
     return {
         "schema_version": "1.0",

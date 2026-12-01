@@ -222,14 +222,19 @@ void AppWorkbench::draw_menu_bar() {
             const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
             if (!path.empty()) {
                 std::ifstream ifs(path);
-                std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                if (!text.empty()) {
-                    push_undo_snapshot();
-                    if (WorkerIPC::load_project_payload_json(text, params)) {
+                if (!ifs.is_open()) {
+                    export_banner = "Open failed (cannot read file): " + path;
+                } else {
+                    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    AircraftDesignParams loaded{};
+                    if (!text.empty() && WorkerIPC::load_project_payload_json(text, loaded)) {
+                        push_undo_snapshot();
+                        params = std::move(loaded);
+                        cfd_fea_cache = EmbeddedCfdFeaCache{};
                         rebuild_geometry();
                         export_banner = "Opened: " + path;
                     } else {
-                        export_banner = "Open failed (unsupported JSON): " + path;
+                        export_banner = "Open failed (corrupted or unsupported JSON): " + path;
                     }
                 }
             }
@@ -237,9 +242,30 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Save Project Copy...")) {
             const auto path = native_save_file_dialog("project.json", "JSON Project", "json");
             if (!path.empty()) {
-                std::ofstream ofs(path);
-                ofs << ipc_->build_project_payload_json(params);
-                export_banner = "Saved project snapshot to " + path;
+                const auto dst = std::filesystem::path(path);
+                const auto tmp = std::filesystem::path(path + ".tmp");
+                std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+                bool write_ok = ofs.is_open();
+                if (write_ok) {
+                    ofs << ipc_->build_project_payload_json(params);
+                    ofs.flush();
+                    write_ok = ofs.good() && !ofs.fail();
+                }
+                ofs.close();
+                if (ofs.fail()) write_ok = false;
+                std::error_code ec;
+                if (write_ok) {
+                    std::filesystem::rename(tmp, dst, ec);
+                    if (ec) {
+                        std::filesystem::copy_file(tmp, dst, std::filesystem::copy_options::overwrite_existing, ec);
+                        std::error_code rm_ec;
+                        std::filesystem::remove(tmp, rm_ec);
+                    }
+                } else {
+                    std::filesystem::remove(tmp, ec);
+                }
+                export_banner = (write_ok && !ec) ? ("Saved project snapshot to " + path)
+                                                  : ("Save FAILED (" + ec.message() + "): " + path);
             }
         }
         ImGui::Separator();
@@ -817,16 +843,22 @@ void AppWorkbench::draw_right_inspector() {
                 push_undo_snapshot();
                 if (params.hardware_catalog_idx == 0) {
                     params.battery_cells_s = 6; params.battery_capacity_ah = 10.0f; params.battery_r0_ohm = 0.025f; params.battery_mass_kg = 1.55f;
+                    params.active_propulsion_part_id = "motor_mn3508_kv380"; params.active_battery_part_id = "bat_6s_10000_hv";
                 } else if (params.hardware_catalog_idx == 1) {
                     params.battery_cells_s = 4; params.battery_capacity_ah = 4.5f; params.battery_r0_ohm = 0.018f; params.battery_mass_kg = 0.55f;
+                    params.active_propulsion_part_id = "motor_ecoii_2807_1300kv"; params.active_battery_part_id = "bat_4s_4500_lipo";
                 } else if (params.hardware_catalog_idx == 2) {
                     params.battery_cells_s = 6; params.battery_capacity_ah = 5.0f; params.battery_r0_ohm = 0.015f; params.battery_mass_kg = 0.78f;
+                    params.active_propulsion_part_id = "edf_70mm_12b_6s"; params.active_battery_part_id = "bat_6s_5000_60c";
                 } else if (params.hardware_catalog_idx == 3) {
                     params.battery_cells_s = 1; params.battery_capacity_ah = 0.5f; params.battery_r0_ohm = 0.065f; params.battery_mass_kg = 0.012f;
+                    params.active_propulsion_part_id = "motor_coreless_7x20_1s"; params.active_battery_part_id = "bat_1s_500mah";
                 } else if (params.hardware_catalog_idx == 4) {
                     params.battery_cells_s = 2; params.battery_capacity_ah = 2.2f; params.battery_r0_ohm = 0.020f; params.battery_mass_kg = 0.90f;
+                    params.active_propulsion_part_id = "turbine_kingtech_k45g4"; params.active_battery_part_id = "tank_jeta1_2500ml";
                 } else {
                     params.battery_cells_s = 3; params.battery_capacity_ah = 3.0f; params.battery_r0_ohm = 0.020f; params.battery_mass_kg = 1.45f;
+                    params.active_propulsion_part_id = "turbine_jetcat_p100rx"; params.active_battery_part_id = "tank_jeta1_2500ml";
                 }
                 changed = true;
             }
@@ -931,27 +963,28 @@ void AppWorkbench::draw_right_inspector() {
                                             : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
         ImGui::TextColored(badge_col, "Status: %s", evidence.validation_status.c_str());
 
-        char ready_buf[64];
-        std::snprintf(ready_buf, sizeof(ready_buf), "Flight Success (200 MC): %.1f%% (%d/%d)",
-                      evidence.predicted_readiness_pct, evidence.monte_carlo_passed, evidence.monte_carlo_trials);
+        char ready_buf[72];
+        std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
+                      evidence.monte_carlo_passed, evidence.monte_carlo_trials, evidence.predicted_readiness_pct);
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
                               evidence.predicted_readiness_pct >= 75.0
                                   ? ImVec4(0.13f, 0.62f, 0.32f, 1.0f)
                                   : (evidence.predicted_readiness_pct > 0.0 ? ImVec4(0.85f, 0.55f, 0.10f, 1.0f) : ImVec4(0.82f, 0.16f, 0.16f, 1.0f)));
         ImGui::ProgressBar(static_cast<float>(evidence.predicted_readiness_pct / 100.0), ImVec2(-1.0f, 18.0f), ready_buf);
         ImGui::PopStyleColor();
+        ImGui::TextDisabled("Static margins only (not calibrated mission probability)");
         if (evidence.monte_carlo_passed < evidence.monte_carlo_trials && evidence.monte_carlo_limiter != "None") {
-            ImGui::TextColored(ImVec4(0.85f, 0.55f, 0.10f, 1.0f), "MC Limiting Gate: %s", evidence.monte_carlo_limiter.c_str());
+            ImGui::TextColored(ImVec4(0.85f, 0.55f, 0.10f, 1.0f), "Margin Limiting Gate: %s", evidence.monte_carlo_limiter.c_str());
         }
 
         if (evidence.benchmark_match_pct >= 0.0) {
-            char bench_buf[48];
-            std::snprintf(bench_buf, sizeof(bench_buf), "Benchmark Match: %.1f%%", evidence.benchmark_match_pct);
+            char bench_buf[56];
+            std::snprintf(bench_buf, sizeof(bench_buf), "Baseline Ref (DEV): %.1f%%", evidence.benchmark_match_pct);
             ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.15f, 0.39f, 0.92f, 1.0f));
             ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
             ImGui::PopStyleColor();
         } else {
-            ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.08f, 1.0f), "Benchmark Match: N/A (%s)", evidence.benchmark_source_tag.c_str());
+            ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.08f, 1.0f), "Baseline Ref: N/A (%s)", evidence.benchmark_source_tag.c_str());
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
     }
@@ -968,7 +1001,7 @@ void AppWorkbench::draw_right_inspector() {
     if (ImGui::CollapsingHeader("Lab Bench Calibration (Override)")) {
         changed |= ImGui::Checkbox("Use Measured Hardware Data", &params.use_bench_calibration);
         if (params.use_bench_calibration) {
-            ImGui::TextColored(ImVec4(0.10f, 0.50f, 0.25f, 1.0f), "Tight UQ +/-1.5%% Active (0=model)");
+            ImGui::TextColored(ImVec4(0.10f, 0.50f, 0.25f, 1.0f), "Measured Overrides Active (0=model)");
             changed |= ImGui::InputFloat("Scale Mass (kg)", &params.cal_measured_mass_kg, 0.05f, 0.5f, "%.3f");
             changed |= ImGui::InputFloat("Bench Thrust (N)", &params.cal_measured_max_thrust_n, 0.5f, 5.0f, "%.2f");
             changed |= ImGui::InputFloat("IR Meter R0 (Ohm)", &params.cal_measured_r0_ohm, 0.002f, 0.01f, "%.3f");

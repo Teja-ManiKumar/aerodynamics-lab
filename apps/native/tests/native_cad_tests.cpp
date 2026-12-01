@@ -859,6 +859,101 @@ int main() {
         assert(ext_loaded.vortex_generators && ext_loaded.use_stealth_ram && ext_loaded.toroidal_prop_enabled);
         assert(std::abs(ext_loaded.ram_thickness_mm - 2.5f) < 1e-4f);
         assert(ext_loaded.redundant_fcc_channels == 4);
+
+        // 15. JSON escaping, dynamic hardware IDs, and true Fixed-Wing/Jet vs Multirotor 6-DoF dispatch
+        aerolab::AircraftDesignParams esc_p;
+        esc_p.project_name = "Test \"Wing\" \\ C:\\Drone";
+        esc_p.active_part.part_name = "Spar \"Main\" \\ v2";
+        esc_p.hardware_catalog_idx = 5;
+        esc_p.battery_cells_s = 12;
+        esc_p.prop_diameter_m = 0.76f;
+        esc_p.active_propulsion_part_id = "motor_p80iii_kv100";
+        esc_p.active_battery_part_id = "bat_12s_22000_semi";
+        const std::string esc_json = ipc.build_project_payload_json(esc_p);
+        assert(esc_json.find("\\\"Wing\\\"") != std::string::npos);
+        assert(esc_json.find("\"selected_catalog_power_id\": \"turbine_jetcat_p100rx\"") != std::string::npos);
+        assert(esc_json.find("\"motor_id\": \"tmotor_p80iii_kv100\"") != std::string::npos);
+        assert(esc_json.find("\"battery_id\": \"generic_12s_22000mah\"") != std::string::npos);
+        aerolab::AircraftDesignParams esc_loaded;
+        assert(aerolab::WorkerIPC::load_project_payload_json(esc_json, esc_loaded));
+        assert(esc_loaded.project_name == esc_p.project_name);
+        assert(esc_loaded.active_part.part_name == esc_p.active_part.part_name);
+
+        // Zero-wind Multirotor hovers vertically while FixedWing & Jet advance forward via aerodynamic lift
+        aerolab::AircraftDesignParams q_hover;
+        q_hover.family = aerolab::VehicleFamily::Multirotor;
+        aerolab::LiveEvidenceSummary q_ev;
+        aerolab::evaluate_live_physics_and_curves(q_hover, aerolab::build_cad_scene(q_hover), q_ev);
+        ipc.run_cpp_rk4_flight(q_hover, q_ev);
+        assert(ipc.snapshot_status().last_ok && std::abs(q_ev.traj_pos_m.back()[0]) < 0.5 && q_ev.max_altitude_m > 3.5);
+
+        aerolab::AircraftDesignParams fw_fly;
+        fw_fly.family = aerolab::VehicleFamily::FixedWing;
+        fw_fly.hardware_catalog_idx = 1;
+        fw_fly.battery_cells_s = 4;
+        fw_fly.battery_capacity_ah = 4.5f;
+        fw_fly.battery_r0_ohm = 0.018f;
+        fw_fly.battery_mass_kg = 0.55f;
+        fw_fly.airspeed_m_s = 18.0f;
+        fw_fly.rotor_rpm = 6200.0f;
+        aerolab::LiveEvidenceSummary fw_ev;
+        aerolab::evaluate_live_physics_and_curves(fw_fly, aerolab::build_cad_scene(fw_fly), fw_ev);
+        ipc.run_cpp_rk4_flight(fw_fly, fw_ev);
+        assert(ipc.snapshot_status().last_ok && fw_ev.traj_pos_m.back()[0] > 35.0 && fw_ev.max_altitude_m > 3.5);
+
+        aerolab::AircraftDesignParams jet_fly;
+        jet_fly.family = aerolab::VehicleFamily::Jet;
+        jet_fly.hardware_catalog_idx = 4;
+        jet_fly.battery_cells_s = 2;
+        jet_fly.battery_capacity_ah = 2.2f;
+        jet_fly.battery_r0_ohm = 0.020f;
+        jet_fly.battery_mass_kg = 0.90f;
+        jet_fly.frame_mass_kg = 2.80f;
+        jet_fly.payload_mass_kg = 0.60f;
+        jet_fly.wingspan_m = 1.35f;
+        jet_fly.root_chord_m = 0.38f;
+        jet_fly.tip_chord_m = 0.14f;
+        jet_fly.airspeed_m_s = 78.0f;
+        jet_fly.jet_throttle_pct = 88.0f;
+        aerolab::LiveEvidenceSummary j_ev;
+        aerolab::evaluate_live_physics_and_curves(jet_fly, aerolab::build_cad_scene(jet_fly), j_ev);
+        ipc.run_cpp_rk4_flight(jet_fly, j_ev);
+        assert(ipc.snapshot_status().last_ok && j_ev.traj_pos_m.back()[0] > 150.0 && j_ev.max_altitude_m > 3.5);
+
+        // 16. Release-blocker regressions: immutable compare ref, stale CFD revision invalidation, unknown/corrupt load refusal
+        aerolab::LiveEvidenceSummary low_v_ev = q_ev;
+        low_v_ev.loaded_bus_voltage_v = 14.2;
+        const std::string cmp_hi = ipc.build_compare_payload_json(q_hover, q_ev);
+        const std::string cmp_lo = ipc.build_compare_payload_json(q_hover, low_v_ev);
+        assert(cmp_hi.find("[22.80, 22.62, 22.48]") != std::string::npos);
+        assert(cmp_lo.find("[22.80, 22.62, 22.48]") != std::string::npos);
+        assert(cmp_lo.find("14.2") != std::string::npos); // model voltage changed, reference remained immutable
+
+        aerolab::AircraftDesignParams cust_cmp = q_hover;
+        cust_cmp.attach_custom_part = true;
+        const std::string cmp_na = ipc.build_compare_payload_json(cust_cmp, q_ev);
+        assert(cmp_na.find("\"source_available\": false") != std::string::npos);
+        assert(cmp_na.find("\"values\": []") != std::string::npos);
+
+        // Stale CFD/FEA cache from design A must be rejected when design B is evaluated
+        aerolab::EmbeddedCfdFeaCache stale_cache;
+        stale_cache.has_field = true;
+        stale_cache.design_rev_hash = aerolab::compute_design_revision_hash(fw_fly);
+        stale_cache.structural_fos = 0.85;
+        stale_cache.n_fluid_cells = 4928;
+        stale_cache.n_solid_elems = 300;
+        aerolab::AircraftDesignParams fw_edited = fw_fly;
+        fw_edited.wingspan_m = 2.45f; // Edited geometry changes revision hash
+        aerolab::LiveEvidenceSummary edited_ev;
+        aerolab::evaluate_live_physics_and_curves(fw_edited, aerolab::build_cad_scene(fw_edited, -1, nullptr, &stale_cache), edited_ev, &stale_cache);
+        assert(!edited_ev.cfd_fea_solved && edited_ev.fem_solid_elems == 0 && edited_ev.structural_fos > 1.2);
+
+        // Corrupted or unknown JSON must return false without mutating params
+        aerolab::AircraftDesignParams untouched = fw_fly;
+        assert(!aerolab::WorkerIPC::load_project_payload_json("{\"aircraft_family\": \"warp_starship\", \"wingspan_m\": 5.0}", untouched));
+        assert(untouched.family == aerolab::VehicleFamily::FixedWing && std::abs(untouched.wingspan_m - fw_fly.wingspan_m) < 1e-6f);
+        assert(!aerolab::WorkerIPC::load_project_payload_json("{\"aircraft_family\": \"multirotor\", \"frame_mass_kg\": -2.0}", untouched));
+        assert(untouched.family == aerolab::VehicleFamily::FixedWing);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";
