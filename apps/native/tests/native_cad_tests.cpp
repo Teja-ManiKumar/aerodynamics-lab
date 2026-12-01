@@ -621,6 +621,23 @@ int main() {
         assert(ipc.snapshot_status().last_ok);
         assert(std::filesystem::exists(sec2_dir / "physical_vv" / "physical_vv_dossier.json"));
         assert(std::filesystem::exists(sec2_dir / "physical_vv" / "physical_vv_dossier.md"));
+
+        // Section 8 (X-65 Active Flow Control, Universal Inventor, Sheet-Metal Flat Unfold)
+        assert(ipc.launch_python_command(
+            "afc-x65-solve", "{\"airspeed_m_s\": 145.0, \"n_slots\": 14, \"bleed_mass_flow_kg_s\": 0.65}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "invent-vehicle-sim", "{\"preset\": \"x65_flapless_crane\", \"duration_s\": 1.5}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command(
+            "sheet-flat-pattern", "{\"k_factor\": 0.44, \"output_dxf\": \"" + (sec2_dir / "sheet_flat.dxf").generic_string() + "\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(ipc.snapshot_status().last_ok);
+        assert(std::filesystem::exists(sec2_dir / "sheet_flat.dxf"));
     }
 
     // 8b. Freeform 2D C++ Constraint Solver, 3D Face Picker, and Live Open CASCADE B-Rep Feature Stack

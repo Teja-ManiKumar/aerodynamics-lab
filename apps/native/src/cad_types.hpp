@@ -5,6 +5,7 @@
 #include "lab/flight_sciences_ext.hpp"
 #include "lab/controls_and_systems.hpp"
 #include "lab/subsystems_and_survivability.hpp"
+#include "lab/whole_aircraft.hpp"
 
 #include <array>
 #include <cstdint>
@@ -325,6 +326,13 @@ struct AircraftDesignParams {
     bool jet_ramjet = false;
     bool rocket_saturn_v_preset = false;
 
+    // X-65 Active Flow Control & Universal Invention Composer
+    bool afc_enabled = false;
+    int afc_slots = 14;
+    float afc_bleed_pct = 4.6f;
+    bool afc_backup_flaps_locked = true;
+    int inventor_preset_idx = 0; // 0=X-65 Fluidic Crane, 1=Hybrid Quad+AFC VTOL
+
     // Phase 2: Human-Scale & Crewed Systems (Pilot mass explicitly distinct from apparatus AUW)
     int human_scale_mode = 0; // 0=eVTOL Redundant, 1=Daedalus HPA, 2=Bio-Human Hover Study
     float pilot_mass_kg = 60.0f;
@@ -581,6 +589,7 @@ struct LiveEvidenceSummary {
     lab::SignaturesEmcResult ext_signatures{};
     lab::FaultTolHmiMroResult ext_mro{};
     lab::AltPropulsionResult ext_alt_prop{};
+    lab::ActiveFlowInventionResult ext_afc_inventor{};
     double bolt_torque_nm = 0.0;
     double bolt_bearing_fos = 10.0;
     double harness_derating_factor = 1.0;

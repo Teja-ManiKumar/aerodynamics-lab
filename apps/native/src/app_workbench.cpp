@@ -3,6 +3,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
+#include <fstream>
+
 namespace aerolab {
 
 bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_root) {
@@ -18,11 +20,68 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
 }
 
 void AppWorkbench::shutdown() {
+    autosave_session();
     if (viewport_) {
         viewport_->shutdown();
         viewport_.reset();
     }
     ipc_.reset();
+}
+
+bool AppWorkbench::autosave_session() {
+    if (!ipc_) return false;
+    const std::uint64_t cur_rev = compute_design_revision_hash(params);
+    if (cur_rev == last_autosaved_rev_ && cur_rev != 0) {
+        return true;
+    }
+    const auto rec_dir = repo_root_ / ".local" / "recovery";
+    std::error_code ec;
+    std::filesystem::create_directories(rec_dir, ec);
+    const auto dst = rec_dir / "autosave_session.json";
+    const auto tmp = rec_dir / "autosave_session.json.tmp";
+    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs << ipc_->build_project_payload_json(params);
+    ofs.flush();
+    const bool ok = ofs.good() && !ofs.fail();
+    ofs.close();
+    if (!ok) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        ec.clear();
+        std::filesystem::copy_file(tmp, dst, std::filesystem::copy_options::overwrite_existing, ec);
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+    }
+    if (!ec) {
+        last_autosaved_rev_ = cur_rev;
+        return true;
+    }
+    return false;
+}
+
+bool AppWorkbench::restore_last_session() {
+    const auto src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
+    std::ifstream ifs(src);
+    if (!ifs.is_open()) {
+        export_banner = "No crash-recovery autosave session found.";
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    AircraftDesignParams loaded{};
+    if (!text.empty() && WorkerIPC::load_project_payload_json(text, loaded)) {
+        push_undo_snapshot();
+        params = std::move(loaded);
+        cfd_fea_cache = EmbeddedCfdFeaCache{};
+        rebuild_geometry();
+        export_banner = "Restored last autosaved session cleanly.";
+        return true;
+    }
+    export_banner = "Autosave restore failed (corrupted snapshot).";
+    return false;
 }
 
 void AppWorkbench::apply_light_cad_theme() {
@@ -460,6 +519,11 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
 void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     (void)fb_w;
     (void)fb_h;
+    autosave_accum_s_ += dt_s;
+    if (autosave_accum_s_ >= 15.0f) {
+        autosave_accum_s_ = 0.0f;
+        autosave_session();
+    }
     if (ipc_ && ipc_->consume_pending_occt_mesh(brep_cache)) {
         export_banner = brep_cache.status_summary;
         rebuild_geometry();
