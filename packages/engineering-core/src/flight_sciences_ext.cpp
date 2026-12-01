@@ -231,6 +231,26 @@ FlutterFractureResult evaluate_flutter_and_fracture(const FlutterFractureParams 
     const double tau_web = p.web_shear_n / std::max(1e-5, p.web_height_m * p.web_thickness_m);
     const double tau_cr_buckling = 4.8e10 * std::pow(p.web_thickness_m / std::max(0.02, p.web_height_m), 2.0);
     out.diagonal_tension_k = (tau_web > tau_cr_buckling) ? std::tanh(0.5 * std::log10(tau_web / std::max(1.0, tau_cr_buckling))) : 0.0;
+
+    // Wing-box modal frequencies, compressed skin/panel Euler buckling (Roark k_c=4.0), and two-way FSI aeroelastic ratios
+    out.first_bending_hz = p.plunging_freq_hz;
+    out.first_torsion_hz = p.torsional_freq_hz;
+    constexpr double kNu = 0.33;
+    const double b_panel = std::max(0.03, std::min(0.42 * 2.0 * p.half_chord_m, p.rib_pitch_m));
+    const double sigma_cr_mpa = (4.0 * kPi * kPi * std::max(1e9, p.e_modulus_pa) /
+                                 (12.0 * (1.0 - kNu * kNu)) *
+                                 std::pow(std::max(0.0002, p.skin_thickness_m) / b_panel, 2.0)) *
+                                1e-6;
+    out.buckling_load_factor = sigma_cr_mpa / std::max(1.0, p.compressive_skin_mpa);
+    out.buckling_safe = (out.buckling_load_factor >= 1.5);
+
+    const double q_dyn = 0.5 * std::max(0.05, p.air_density_kg_m3) * p.airspeed_m_s * p.airspeed_m_s;
+    const double q_div = 0.5 * std::max(0.05, p.air_density_kg_m3) * out.divergence_speed_m_s * out.divergence_speed_m_s;
+    const double q_ratio = std::clamp(q_dyn / std::max(100.0, q_div), 0.0, 0.92);
+    const double sweep_rad = p.sweep_deg * (kPi / 180.0);
+    // Wash-out on swept-back wings relieves lift slightly; unswept/forward-swept increases toward divergence
+    out.aeroelastic_lift_ratio = std::clamp(1.0 / (1.0 - q_ratio * (1.0 - 1.35 * std::sin(sweep_rad))), 0.60, 2.20);
+    out.aileron_effectiveness = std::clamp(1.0 - 1.15 * q_ratio, 0.0, 1.0);
     out.valid = true;
     return out;
 }

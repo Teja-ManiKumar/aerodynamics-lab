@@ -396,8 +396,15 @@ int main() {
         return 38;
     }
     const auto flt = lab::evaluate_flutter_and_fracture({});
-    if (!flt.valid || flt.flutter_speed_m_s <= 20.0 || flt.cycles_to_critical <= 1000.0 || flt.shear_flow_n_m <= 100.0) {
-        std::cerr << "Flutter & Paris fracture check failed\n";
+    lab::FlutterFractureParams flt_thin;
+    flt_thin.skin_thickness_m = 0.0004;
+    flt_thin.compressive_skin_mpa = 180.0;
+    const auto flt_b = lab::evaluate_flutter_and_fracture(flt_thin);
+    if (!flt.valid || flt.flutter_speed_m_s <= 20.0 || flt.cycles_to_critical <= 1000.0 || flt.shear_flow_n_m <= 100.0 ||
+        flt.first_bending_hz <= 0.0 || flt.first_torsion_hz <= flt.first_bending_hz ||
+        flt.buckling_load_factor <= 0.5 || !flt.buckling_safe || flt_b.buckling_safe ||
+        flt.aeroelastic_lift_ratio <= 0.5 || flt.aileron_effectiveness <= 0.0) {
+        std::cerr << "Flutter, Buckling, WingBox Modal & Paris fracture check failed\n";
         return 39;
     }
     const auto ctl = lab::evaluate_flight_dynamics_and_control({});

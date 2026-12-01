@@ -161,6 +161,42 @@ void draw_engineering_suites_window(
             ImGui::Text("Paris Law Fracture: Kc Critical=%.1f mm | Cycles=%.0f | NDI Every=%.0f cyc (%s)",
                         f.critical_crack_mm, f.cycles_to_critical, f.ndi_interval_cycles, f.fracture_safe ? "OK" : "FAIL");
             ImGui::Text("Thin-Wall Bredt Shear Flow=%.0f N/m | Diag Tension k=%.2f", f.shear_flow_n_m, f.diagonal_tension_k);
+            ImGui::Text("WingBox Modes: f1=%.1f Hz | f_tors=%.1f Hz | Buckling LF=%.2fx (%s)",
+                        f.first_bending_hz, f.first_torsion_hz, f.buckling_load_factor,
+                        f.buckling_safe ? "STABLE" : "BUCKLE RISK");
+            ImGui::Text("2-Way Aeroelastic FSI: Lift Ratio=%.3fx | Aileron Eff=%.1f%%",
+                        f.aeroelastic_lift_ratio, f.aileron_effectiveness * 100.0);
+            if (ImGui::Button("Run Wing-Box FEM") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"mass_kg\": " << std::max(0.5, evidence.total_mass_kg) << "\n}";
+                export_banner = ipc->launch_python_command("wingbox-fea", js.str())
+                                    ? "Timoshenko + Bredt Wing-Box FEM queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Run Modal/Buckling/p-k Flutter") && ipc != nullptr) {
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << "\n}";
+                export_banner = ipc->launch_python_command("modal-buckling-flutter", js.str())
+                                    ? "SOL 103 Modal / SOL 105 Buckling / SOL 145 p-k Flutter queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Run Two-Way FSI + NASTRAN/CalculiX") && ipc != nullptr) {
+                const auto fsi_dir = ipc->tmp_dir() / "wingbox_decks";
+                std::ostringstream js;
+                js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
+                   << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
+                   << "  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"alpha_deg\": " << params.alpha_deg << ",\n"
+                   << "  \"export_dir\": \"" << fsi_dir.generic_string() << "\"\n}";
+                export_banner = ipc->launch_python_command("two-way-fsi", js.str())
+                                    ? ("Two-Way Static FSI + NASTRAN .bdf / CalculiX S4 queued -> " + fsi_dir.string())
+                                    : ipc->snapshot_status().summary_line;
+            }
             ImGui::Separator();
             const auto &mro = evidence.ext_mro;
             ImGui::Text("System MTBF=%.0f hr | LRU MTTR=%.0f min | Galvanic Risk=%s | Recycle=%.0f%%",
