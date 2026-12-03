@@ -28,9 +28,20 @@ DEFAULT_SAMPLE_CSV = """t_s,measured,predicted
 
 def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | None = None) -> dict[str, Any]:
     """Ingest flight/bench CSV telemetry, check provenance/clock/holdout gates, compute V&V errors & seal dossier."""
-    csv_text = str(spec.get("csv_text", DEFAULT_SAMPLE_CSV))
-    dataset_kind = str(spec.get("dataset_kind", "reported_physical_measurements")).strip()
-    partition_role = str(spec.get("partition_role", "holdout")).strip().lower()
+    raw_csv = spec.get("csv_text")
+    csv_path_val = spec.get("csv_path")
+    has_external_csv = False
+    if raw_csv is not None and str(raw_csv).strip():
+        csv_text = str(raw_csv)
+        has_external_csv = True
+    elif csv_path_val is not None and str(csv_path_val).strip():
+        csv_text = Path(str(csv_path_val)).read_text(encoding="utf-8")
+        has_external_csv = bool(csv_text.strip())
+    else:
+        csv_text = DEFAULT_SAMPLE_CSV
+
+    dataset_kind = str(spec.get("dataset_kind", "reported_physical_measurements" if has_external_csv else "built_in_example_sample")).strip()
+    partition_role = str(spec.get("partition_role", "holdout" if has_external_csv else "demo_only")).strip().lower()
     channel = str(spec.get("channel", "airspeed_m_s")).strip()
     tol_abs = max(1e-6, float(spec.get("tolerance_abs", 1.0)))
     max_gap_s = max(0.01, float(spec.get("max_sample_gap_s", 1.0)))
@@ -63,10 +74,6 @@ def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | 
     dt_arr = np.diff(np.asarray(ts, dtype=float))
     monotonic_clock = bool(np.all(dt_arr > 0.0))
     observed_max_gap_s = float(np.max(dt_arr))
-    if not monotonic_clock:
-        blockers.append("Non-monotonic telemetry timestamps")
-    if observed_max_gap_s > max_gap_s:
-        blockers.append(f"Telemetry sample gap {observed_max_gap_s:.3f}s exceeds budget {max_gap_s:.3f}s")
 
     m_arr = np.asarray(meas, dtype=float)
     p_arr = np.asarray(pred, dtype=float)
@@ -85,27 +92,34 @@ def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | 
     if upper_limit is not None and float(np.max(m_arr)) > float(upper_limit):
         limit_breaches.append(f"Measured {channel} max {float(np.max(m_arr)):.3f} > limit {float(upper_limit):.3f}")
 
+    non_signoff_blockers: list[str] = []
+    if not has_external_csv:
+        non_signoff_blockers.append("No external telemetry CSV provided; built-in example CSV cannot grant physical acceptance")
+    if not monotonic_clock:
+        non_signoff_blockers.append("Non-monotonic telemetry timestamps")
+    if observed_max_gap_s > max_gap_s:
+        non_signoff_blockers.append(f"Telemetry sample gap {observed_max_gap_s:.3f}s exceeds budget {max_gap_s:.3f}s")
     if dataset_kind != "reported_physical_measurements":
-        blockers.append(f"Dataset kind {dataset_kind!r} is non-physical; synthetic runs cannot authorize acceptance")
+        non_signoff_blockers.append(f"Dataset kind {dataset_kind!r} is non-physical; synthetic or demo runs cannot authorize acceptance")
     if partition_role != "holdout":
-        blockers.append(f"Partition role {partition_role!r} is not independent holdout")
+        non_signoff_blockers.append(f"Partition role {partition_role!r} is not independent holdout")
     if n < min_holdout_samples:
-        blockers.append(f"Sample count {n} < required holdout minimum {min_holdout_samples}")
+        non_signoff_blockers.append(f"Sample count {n} < required holdout minimum {min_holdout_samples}")
     if max_abs_err > tol_abs * 1.5 or within_tol_pct < 90.0:
-        blockers.append(f"Holdout tolerance coverage {within_tol_pct:.1f}% or max_abs_err {max_abs_err:.3f} out of bounds")
+        non_signoff_blockers.append(f"Holdout tolerance coverage {within_tol_pct:.1f}% or max_abs_err {max_abs_err:.3f} out of bounds")
+
+    blockers.extend(non_signoff_blockers)
     if not reviewer_signoff:
         blockers.append("Awaiting external physical reviewer sign-off for acceptance")
 
-    if limit_breaches or (max_abs_err > tol_abs * 2.0):
+    if limit_breaches or (max_abs_err > tol_abs * 1.5) or (within_tol_pct < 90.0):
         verdict = "FAIL"
-    elif dataset_kind != "reported_physical_measurements" or partition_role != "holdout" or n < min_holdout_samples or not monotonic_clock or observed_max_gap_s > max_gap_s:
+    elif non_signoff_blockers:
         verdict = "INCONCLUSIVE"
-    elif within_tol_pct >= 90.0 and reviewer_signoff:
+    elif not blockers and reviewer_signoff:
         verdict = "PASS_PHYSICALLY_VERIFIED_WITH_SIGNOFF"
-    elif within_tol_pct >= 90.0:
-        verdict = "HOLDOUT_WITHIN_TOLERANCE_AWAITING_REVIEW"
     else:
-        verdict = "FAIL"
+        verdict = "HOLDOUT_WITHIN_TOLERANCE_AWAITING_REVIEW"
 
     dossier: dict[str, Any] = {
         "schema_version": "1.0",
@@ -113,6 +127,7 @@ def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | 
         "channel": channel,
         "dataset_kind": dataset_kind,
         "partition_role": partition_role,
+        "external_csv_supplied": has_external_csv,
         "source_csv_sha256": csv_sha256,
         "samples": n,
         "monotonic_clock": monotonic_clock,
@@ -125,7 +140,9 @@ def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | 
         "limit_breaches": limit_breaches,
         "blockers": blockers,
         "verdict": verdict,
-        "physical_validation_accepted": bool(verdict == "PASS_PHYSICALLY_VERIFIED_WITH_SIGNOFF"),
+        "physical_validation_accepted": bool(
+            verdict == "PASS_PHYSICALLY_VERIFIED_WITH_SIGNOFF" and len(blockers) == 0 and len(limit_breaches) == 0
+        ),
     }
     canonical = json.dumps(dossier, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     dossier["dossier_sha256"] = sha256(canonical).hexdigest()

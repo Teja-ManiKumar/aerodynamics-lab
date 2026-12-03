@@ -644,14 +644,25 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
             airfoil_code=str(spec.get("airfoil_code", "2412")),
         )
 
-    airspeed = max(1.0, float(spec.get("airspeed_m_s", 22.0)))
-    alpha_rad = math.radians(float(spec.get("alpha_deg", 5.0)))
+    airspeed = float(spec.get("airspeed_m_s", 22.0))
     alpha_deg = float(spec.get("alpha_deg", 5.0))
-    rho = max(0.05, float(spec.get("air_density_kg_m3", 1.225)))
-    mach = max(0.0, float(spec.get("mach", airspeed / 340.3)))
-    mass_kg = max(0.02, float(spec.get("total_mass_kg", 2.5)))
-    e_pa = max(1e8, float(spec.get("youngs_modulus_pa", 4.2e10)))
-    yield_mpa = max(5.0, float(spec.get("yield_strength_mpa", 240.0)))
+    alpha_rad = math.radians(alpha_deg)
+    rho = float(spec.get("air_density_kg_m3", 1.225))
+    mach = float(spec.get("mach", airspeed / 340.3))
+    mass_kg = float(spec.get("total_mass_kg", 2.5))
+    e_pa = float(spec.get("youngs_modulus_pa", 4.2e10))
+    yield_mpa = float(spec.get("yield_strength_mpa", 240.0))
+    for nm, val in (
+        ("airspeed_m_s", airspeed),
+        ("air_density_kg_m3", rho),
+        ("total_mass_kg", mass_kg),
+        ("youngs_modulus_pa", e_pa),
+        ("yield_strength_mpa", yield_mpa),
+    ):
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"Invalid non-positive or nonfinite physical input: {nm}={val!r}")
+    if not math.isfinite(mach) or mach < 0.0 or not math.isfinite(alpha_deg):
+        raise ValueError(f"Invalid mach or alpha_deg: mach={mach!r}, alpha_deg={alpha_deg!r}")
     res_mode = str(spec.get("mesh_resolution", "medium")).lower()
 
     # 1. Surface triangulation geometry
@@ -750,7 +761,13 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     s_ref = float(vlm["planform_area_m2"])
     int_cl = float(vlm["cl"] * stall_lift_drop * propwash_boost)
     cd_profile = (cf * (s_wet / max(1e-6, s_ref))) * (1.0 + 2.1 * bl_separation_frac)
-    cd_wave = (0.018 * ((min(mach - 0.78, 0.55) / 0.25) ** 2)) if 0.78 < mach < 1.15 else 0.0
+    if mach <= 0.78:
+        cd_wave = 0.0
+    elif mach <= 1.15:
+        cd_wave = 0.018 * (((mach - 0.78) / 0.25) ** 2)
+    else:
+        cd_wave_peak = 0.018 * (((1.15 - 0.78) / 0.25) ** 2)
+        cd_wave = cd_wave_peak * math.sqrt((1.15 * 1.15 - 1.0) / max(0.05, mach * mach - 1.0))
     int_cd = float(cd_profile + vlm["cd_induced"] * stall_lift_drop + cd_wave)
     lift_n = float(q_dyn * s_ref * int_cl)
     drag_n = float(q_dyn * s_ref * int_cd)
@@ -846,17 +863,61 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
 
     y_mid = 0.5 * (bmin[1] + bmax[1])
     root_band = max(dy_s * 0.65, 0.12 * ext[1])
-    fixed_nodes = np.where(np.abs(nodes_xyz[:, 1] - y_mid) <= root_band)[0]
-    if len(fixed_nodes) == 0:
-        fixed_nodes = np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0]
+    fixed_set: set[int] = set(int(ni) for ni in np.where(np.abs(nodes_xyz[:, 1] - y_mid) <= root_band)[0])
+    if not fixed_set:
+        fixed_set = set(int(ni) for ni in np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0])
+
+    # Ensure every disconnected solid voxel component has an unconstrained-DOF-free 4-node root mount (no rigid-body singularity)
+    node_adj: list[set[int]] = [set() for _ in range(n_nodes)]
+    for nids in elem_nodes:
+        for a in nids:
+            for b in nids:
+                if a != b:
+                    node_adj[a].add(b)
+    visited = [False] * n_nodes
+    disconnected_islands_anchored = 0
+    for start_n in range(n_nodes):
+        if visited[start_n]:
+            continue
+        comp: list[int] = []
+        q = [start_n]
+        visited[start_n] = True
+        while q:
+            cur = q.pop()
+            comp.append(cur)
+            for nb in node_adj[cur]:
+                if not visited[nb]:
+                    visited[nb] = True
+                    q.append(nb)
+        if not any(n in fixed_set for n in comp):
+            disconnected_islands_anchored += 1
+            comp_set = set(comp)
+            # Pick the element in this component closest to aircraft center y_mid and fix its inboard 4-node face
+            best_elem = min(
+                (nids for nids in elem_nodes if nids[0] in comp_set),
+                key=lambda nids: float(np.mean(np.abs(nodes_xyz[nids, 1] - y_mid))),
+            )
+            inboard4 = sorted(best_elem, key=lambda ni: abs(float(nodes_xyz[ni, 1]) - y_mid))[:4]
+            fixed_set.update(int(ni) for ni in inboard4)
+
+    fixed_nodes = np.array(sorted(fixed_set), dtype=int)
     fixed_dofs = np.array([3 * int(ni) + c for ni in fixed_nodes for c in range(3)], dtype=int)
     free_mask = np.ones(n_dof, dtype=bool)
     free_mask[fixed_dofs] = False
     free_dofs = np.where(free_mask)[0]
 
     u_disp = np.zeros(n_dof, dtype=float)
+    fea_eq_rel_res = 0.0
     if len(free_dofs) > 0:
-        u_disp[free_dofs] = spsolve(K[free_dofs, :][:, free_dofs], f_vec[free_dofs])
+        K_ff = K[free_dofs, :][:, free_dofs]
+        f_ff = f_vec[free_dofs]
+        u_ff = spsolve(K_ff, f_ff)
+        if not np.all(np.isfinite(u_ff)):
+            raise ValueError("Embedded C3D8I structural solve produced nonfinite displacements (singular or unconstrained system)")
+        fea_eq_rel_res = float(np.linalg.norm(K_ff @ u_ff - f_ff) / max(1e-12, float(np.linalg.norm(f_ff))))
+        if not math.isfinite(fea_eq_rel_res) or fea_eq_rel_res > 1e-4:
+            raise ValueError(f"Embedded C3D8I structural equilibrium residual too high: {fea_eq_rel_res:.3e}")
+        u_disp[free_dofs] = u_ff
 
     max_disp_mm = float(np.max(np.linalg.norm(u_disp.reshape(-1, 3), axis=1))) * 1000.0
     elem_vm_mpa = np.zeros(len(elem_nodes), dtype=float)
@@ -925,7 +986,15 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "schema_version": "2.0",
         "design_rev_hash": spec.get("design_rev_hash"),
         "field_mode": "EMBEDDED_3D_VLM_AND_C3D8I_FEM",
+        "aero_solver_disclosure": "3D_VLM_with_BL_and_Wave_Corrections_not_full_3D_RANS",
+        "boundary_condition_mode": (
+            "center_span_root_clamped_approximation"
+            if disconnected_islands_anchored == 0
+            else f"center_span_plus_{disconnected_islands_anchored}_island_mounts"
+        ),
+        "disconnected_islands_anchored": disconnected_islands_anchored,
         "physical_validation_status": "UNVALIDATED_CUSTOM",
+        "fea_equilibrium_rel_res": round(fea_eq_rel_res, 12),
         "n_surface_tris": n_tris,
         "n_aero_panels": vlm["n_panels"],
         "n_fluid_cells": n_fluid_cells,

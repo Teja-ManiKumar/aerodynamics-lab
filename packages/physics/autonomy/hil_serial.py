@@ -134,12 +134,18 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
     act_pkt = encode_hil_actuator_controls([throttle, throttle, throttle, throttle], time_usec=1004000)
     dec_sensor = decode_mavlink_v2_frame(sensor_pkt)
     dec_act = decode_mavlink_v2_frame(act_pkt)
-    board_connected = (len(ports) > 0) and (mode == "live_serial")
+    serial_rx = spec.get("serial_rx_bytes")
+    mavlink_heartbeat_verified = False
+    if isinstance(serial_rx, (bytes, bytearray)) and len(serial_rx) >= 12:
+        dec_rx = decode_mavlink_v2_frame(bytes(serial_rx))
+        mavlink_heartbeat_verified = bool(dec_rx["crc_ok"] and dec_rx["msg_id"] == 0)
+    board_connected = bool(mavlink_heartbeat_verified and (len(ports) > 0) and (mode == "live_serial"))
 
     return {
         "schema_version": "1.0",
         "hil_mode": mode,
         "physical_board_connected": board_connected,
+        "mavlink_heartbeat_verified": mavlink_heartbeat_verified,
         "physical_validation_status": "UNVALIDATED_HIL_SOFTWARE_PROBE",
         "serial_ports_detected": ports,
         "mavlink_loopback_ok": bool(dec_sensor["crc_ok"] and dec_act["crc_ok"]),
@@ -147,8 +153,12 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         "actuator_frame_bytes": len(act_pkt),
         "decoded_motor_pwm": dec_act["controls"][:4],
         "note": (
-            f"Detected {len(ports)} serial port(s); physical Pixhawk/ArduPilot HIL requires USB connection and sealed bench log for M23."
-            if ports
-            else "MAVLink v2 HIL protocol codec verified cleanly; zero USB Pixhawk/ArduPilot COM ports detected on host."
+            f"Detected {len(ports)} serial port(s); no verified MAVLink HEARTBEAT handshake received (hardware link unconfirmed)."
+            if (ports and not mavlink_heartbeat_verified)
+            else (
+                "MAVLink HEARTBEAT handshake verified over serial; full M23 closed-loop evidence still requires sealed bench log."
+                if board_connected
+                else "MAVLink v2 HIL protocol codec verified cleanly; zero USB Pixhawk/ArduPilot COM ports detected on host."
+            )
         ),
     }

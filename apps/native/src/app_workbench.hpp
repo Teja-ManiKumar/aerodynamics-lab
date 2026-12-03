@@ -5,6 +5,7 @@
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "engineering_suites_ui.hpp"
+#include "stress_boundary_search.hpp"
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
 
@@ -64,6 +65,10 @@ public:
     bool show_part_export_modal = false;
     bool show_equations_modal = false;
     bool show_failure_atlas_modal = false;
+    bool show_boundary_search_window = false;
+    bool boundary_include_mode5 = false;
+    bool boundary_dirty = true;
+    EnvironmentalBoundaryReport boundary_report;
     std::string export_banner;
 
 private:

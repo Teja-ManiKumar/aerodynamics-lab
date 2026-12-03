@@ -199,9 +199,21 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
         r_helix = min(0.4 * tool_d_mm, 2.5)
         cx0, cy0 = 0.5 * chord_mm, 0.5 * span_mm
         for zs in range(1, n_z_steps + 1):
+            z_prev = last_xyz[2]
             z_cur = -min(depth_mm, zs * ap_mm)
             _move("G00", cx0 + r_helix, cy0, 2.0)
             lines.append(f"G02 X{cx0 + r_helix:.3f} Y{cy0:.3f} Z{z_cur:.3f} I{-r_helix:.3f} J0.000 F{plunge_feed} (Helical Ramp Entry)")
+            # Sweep helical arc chords through clamp collision detector
+            n_arc_chk = 16
+            ax_p, ay_p, az_p = cx0 + r_helix, cy0, z_prev
+            for ak in range(1, n_arc_chk + 1):
+                th = 2.0 * math.pi * (ak / n_arc_chk)
+                bx_p = cx0 + r_helix * math.cos(th)
+                by_p = cy0 + r_helix * math.sin(th)
+                bz_p = z_prev + (z_cur - z_prev) * (ak / n_arc_chk)
+                total_path_mm += math.sqrt((bx_p - ax_p) ** 2 + (by_p - ay_p) ** 2 + (bz_p - az_p) ** 2)
+                _check_segment_clamps(ax_p, ay_p, az_p, bx_p, by_p, bz_p)
+                ax_p, ay_p, az_p = bx_p, by_p, bz_p
             last_xyz = (cx0 + r_helix, cy0, z_cur)
             # Expanding rectangular spiral passes outward to pocket boundary
             rings = max(2, int(math.ceil(0.5 * min(chord_mm, span_mm) / stepover_mm)))
@@ -221,6 +233,13 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
         for hl in holes:
             hx, hy = float(hl["x_mm"]), float(hl["y_mm"])
             hz = -abs(float(hl.get("depth_mm", depth_mm)))
+            # Rapid traverse to safe Z above hole + plunge + retract must all clear clamps
+            _check_segment_clamps(last_xyz[0], last_xyz[1], last_xyz[2], hx, hy, safe_z_mm)
+            _check_segment_clamps(hx, hy, safe_z_mm, hx, hy, hz)
+            _check_segment_clamps(hx, hy, hz, hx, hy, safe_z_mm)
+            total_path_mm += math.sqrt((hx - last_xyz[0]) ** 2 + (hy - last_xyz[1]) ** 2 + (safe_z_mm - last_xyz[2]) ** 2)
+            total_path_mm += 2.0 * abs(safe_z_mm - hz)
+            last_xyz = (hx, hy, safe_z_mm)
             lines.append(f"G83 X{hx:.3f} Y{hy:.3f} Z{hz:.3f} R3.000 Q{min(3.0, ap_mm):.3f} F{plunge_feed}")
         lines.append("G80")
 

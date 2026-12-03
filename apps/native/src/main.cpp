@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
     bool cfd_fea_demo = false;
     bool library_demo = false;
     bool mates_demo = false;
+    bool boundary_search_demo = false;
     float override_airspeed = -1.0f;
     float override_explode = -1.0f;
     std::string preset_name;
@@ -70,6 +71,7 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--cfd-fea-demo") == 0) cfd_fea_demo = true;
         else if (std::strcmp(argv[i], "--library-demo") == 0) library_demo = true;
         else if (std::strcmp(argv[i], "--mates-demo") == 0) mates_demo = true;
+        else if (std::strcmp(argv[i], "--boundary-search") == 0) boundary_search_demo = true;
         else if (std::strcmp(argv[i], "--explode") == 0 && i + 1 < argc) override_explode = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--rc-hud") == 0) open_rc_hud = true;
         else if (std::strcmp(argv[i], "--airspeed") == 0 && i + 1 < argc) override_airspeed = static_cast<float>(std::atof(argv[++i]));
@@ -250,9 +252,19 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
+    }
     if (override_explode >= 0.0f) {
         app.params.explode_factor = override_explode;
         app.rebuild_geometry();
+    }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
     }
     if (motion_study) {
         app.params.motion_study_active = true;
@@ -296,6 +308,11 @@ int main(int argc, char **argv) {
         app.camera.distance_m = 0.34f;
         app.rebuild_geometry();
     }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
+    }
     if (stress_view) {
         app.shading_mode = aerolab::ShadingMode::StressVonMises;
     } else if (cp_view) {
@@ -311,6 +328,11 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
+    }
     if (library_demo) {
         app.lib_mates_ui.open_library_window = true;
         if (const auto *b = lab::find_standard_part_by_id("bearing_608zz")) {
@@ -324,6 +346,11 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
+    }
     if (mates_demo) {
         app.lib_mates_ui.open_mates_window = true;
         app.params.show_mate_gizmos = true;
@@ -332,6 +359,11 @@ int main(int argc, char **argv) {
             app.params.mechanical_mates[0].drive_value = 42.0;
         }
         app.rebuild_geometry();
+    }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
     }
 
     auto last_t = std::chrono::steady_clock::now();

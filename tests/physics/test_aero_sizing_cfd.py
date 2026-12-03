@@ -152,7 +152,9 @@ def test_openfoam_and_su2_case_exporters(tmp_path: Path) -> None:
     for field in ("U", "k", "omega", "nut"):
         assert (incomp_dir / "openfoam" / "0" / field).exists()
     assert (incomp_dir / "su2" / "aerolab_rans.cfg").exists()
-    assert (incomp_dir / "su2" / "domain.su2").exists()
+    su2_mesh_txt = (incomp_dir / "su2" / "domain.su2").read_text(encoding="utf-8")
+    assert out_incomp["su2_mesh_points"] > 200 and out_incomp["su2_mesh_elements"] > 400
+    assert "MARKER_TAG= airfoil\nMARKER_ELEMS= 36" in su2_mesh_txt
 
     comp_dir = tmp_path / "comp"
     out_comp = export_openfoam_su2_cfd_cases(

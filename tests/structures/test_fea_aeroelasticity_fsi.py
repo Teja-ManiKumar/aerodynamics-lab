@@ -66,6 +66,14 @@ def test_two_way_fsi_washout_and_forward_sweep() -> None:
     # Forward sweep causes elastic wash-in (higher lift than rigid)
     assert fwd["aeroelastic_lift_ratio"] > 1.0
 
+    # Mesh convergence stability across 8, 16, 32 elements (fixes Prandtl downwash sign divergence)
+    lifts = [
+        run_two_way_fsi_wing({"wingspan_m": 2.4, "sweep_deg": 10.0, "airspeed_m_s": 40.0, "n_elem": ne})["elastic_half_lift_n"]
+        for ne in (8, 16, 32)
+    ]
+    spread_pct = (max(lifts) - min(lifts)) / max(1e-6, lifts[-1]) * 100.0
+    assert spread_pct < 12.0, f"FSI lift unstable across refinement: {lifts}"
+
 
 def test_nastran_bdf_and_calculix_shell_export(tmp_path: Path) -> None:
     out = export_nastran_bdf_and_calculix_shell({"wingspan_m": 2.4, "n_elem": 8}, tmp_path)
