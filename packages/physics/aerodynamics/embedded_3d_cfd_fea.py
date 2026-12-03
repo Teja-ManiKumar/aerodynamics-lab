@@ -411,11 +411,13 @@ def _write_openfoam_case(
     bmin: np.ndarray,
     bmax: np.ndarray,
     v_inf: np.ndarray,
-    nx: int = 8,
-    ny: int = 6,
-    nz: int = 4,
+    nx: int = 12,
+    ny: int = 8,
+    nz: int = 6,
+    body_bmin: np.ndarray | None = None,
+    body_bmax: np.ndarray | None = None,
 ) -> None:
-    """Write a topologically complete, valid 3D hexahedral OpenFOAM case (polyMesh + system + 0)."""
+    """Write a topologically complete, body-carved 3D hexahedral OpenFOAM case (polyMesh w/ aircraft_wall + system + 0)."""
     of_poly = of_case_dir / "constant" / "polyMesh"
     of_sys = of_case_dir / "system"
     of_zero = of_case_dir / "0"
@@ -430,65 +432,111 @@ def _write_openfoam_case(
     def vid(i: int, j: int, k: int) -> int:
         return (i * (ny + 1) + j) * (nz + 1) + k
 
-    def cid(i: int, j: int, k: int) -> int:
-        return (i * ny + j) * nz + k
+    solid = np.zeros((nx, ny, nz), dtype=bool)
+    if body_bmin is not None and body_bmax is not None:
+        xc = 0.5 * (xs[:-1] + xs[1:])
+        yc = 0.5 * (ys[:-1] + ys[1:])
+        zc = 0.5 * (zs[:-1] + zs[1:])
+        for i in range(1, nx - 1):
+            for j in range(1, ny - 1):
+                for k in range(1, nz - 1):
+                    if (body_bmin[0] <= xc[i] <= body_bmax[0]
+                            and body_bmin[1] <= yc[j] <= body_bmax[1]
+                            and body_bmin[2] <= zc[k] <= body_bmax[2]):
+                        solid[i, j, k] = True
+    if not np.any(solid):
+        solid[nx // 3 : nx // 2 + 1, ny // 3 : 2 * ny // 3, nz // 2] = True
+
+    active_cid = np.full((nx, ny, nz), -1, dtype=int)
+    n_cells = 0
+    for i in range(nx):
+        for j in range(ny):
+            for k in range(nz):
+                if not solid[i, j, k]:
+                    active_cid[i, j, k] = n_cells
+                    n_cells += 1
 
     pts = [f"({xs[i]:.6f} {ys[j]:.6f} {zs[k]:.6f})" for i in range(nx + 1) for j in range(ny + 1) for k in range(nz + 1)]
     n_points = len(pts)
-    n_cells = nx * ny * nz
 
     faces: list[tuple[int, int, int, int]] = []
     owners: list[int] = []
     neighbours: list[int] = []
+    wall_faces: list[tuple[int, int, int, int]] = []
+    wall_owners: list[int] = []
 
-    # 1. Internal faces (upper-triangular owner < neighbour, outward normal from owner into neighbour)
     for i in range(nx):
         for j in range(ny):
             for k in range(nz):
-                c0 = cid(i, j, k)
+                c0 = int(active_cid[i, j, k])
+                if c0 < 0:
+                    if i + 1 < nx and int(active_cid[i + 1, j, k]) >= 0:
+                        wall_faces.append((vid(i + 1, j, k), vid(i + 1, j, k + 1), vid(i + 1, j + 1, k + 1), vid(i + 1, j + 1, k)))
+                        wall_owners.append(int(active_cid[i + 1, j, k]))
+                    if j + 1 < ny and int(active_cid[i, j + 1, k]) >= 0:
+                        wall_faces.append((vid(i, j + 1, k), vid(i + 1, j + 1, k), vid(i + 1, j + 1, k + 1), vid(i, j + 1, k + 1)))
+                        wall_owners.append(int(active_cid[i, j + 1, k]))
+                    if k + 1 < nz and int(active_cid[i, j, k + 1]) >= 0:
+                        wall_faces.append((vid(i, j, k + 1), vid(i, j + 1, k + 1), vid(i + 1, j + 1, k + 1), vid(i + 1, j, k + 1)))
+                        wall_owners.append(int(active_cid[i, j, k + 1]))
+                    continue
+
                 if i + 1 < nx:
-                    faces.append((vid(i + 1, j, k), vid(i + 1, j + 1, k), vid(i + 1, j + 1, k + 1), vid(i + 1, j, k + 1)))
-                    owners.append(c0)
-                    neighbours.append(cid(i + 1, j, k))
+                    c1 = int(active_cid[i + 1, j, k])
+                    f_x = (vid(i + 1, j, k), vid(i + 1, j + 1, k), vid(i + 1, j + 1, k + 1), vid(i + 1, j, k + 1))
+                    if c1 >= 0:
+                        faces.append(f_x); owners.append(c0); neighbours.append(c1)
+                    else:
+                        wall_faces.append(f_x); wall_owners.append(c0)
                 if j + 1 < ny:
-                    faces.append((vid(i, j + 1, k), vid(i, j + 1, k + 1), vid(i + 1, j + 1, k + 1), vid(i + 1, j + 1, k)))
-                    owners.append(c0)
-                    neighbours.append(cid(i, j + 1, k))
+                    c1 = int(active_cid[i, j + 1, k])
+                    f_y = (vid(i, j + 1, k), vid(i, j + 1, k + 1), vid(i + 1, j + 1, k + 1), vid(i + 1, j + 1, k))
+                    if c1 >= 0:
+                        faces.append(f_y); owners.append(c0); neighbours.append(c1)
+                    else:
+                        wall_faces.append(f_y); wall_owners.append(c0)
                 if k + 1 < nz:
-                    faces.append((vid(i, j, k + 1), vid(i + 1, j, k + 1), vid(i + 1, j + 1, k + 1), vid(i, j + 1, k + 1)))
-                    owners.append(c0)
-                    neighbours.append(cid(i, j, k + 1))
+                    c1 = int(active_cid[i, j, k + 1])
+                    f_z = (vid(i, j, k + 1), vid(i + 1, j, k + 1), vid(i + 1, j + 1, k + 1), vid(i, j + 1, k + 1))
+                    if c1 >= 0:
+                        faces.append(f_z); owners.append(c0); neighbours.append(c1)
+                    else:
+                        wall_faces.append(f_z); wall_owners.append(c0)
     n_internal = len(faces)
 
-    # 2. Boundary patches (flow enters from +X inlet -> -X outlet; outward normals point out of domain)
     inlet_start = len(faces)
     for j in range(ny):
         for k in range(nz):
             faces.append((vid(nx, j, k), vid(nx, j + 1, k), vid(nx, j + 1, k + 1), vid(nx, j, k + 1)))
-            owners.append(cid(nx - 1, j, k))
+            owners.append(int(active_cid[nx - 1, j, k]))
     n_inlet = len(faces) - inlet_start
 
     outlet_start = len(faces)
     for j in range(ny):
         for k in range(nz):
             faces.append((vid(0, j, k), vid(0, j, k + 1), vid(0, j + 1, k + 1), vid(0, j + 1, k)))
-            owners.append(cid(0, j, k))
+            owners.append(int(active_cid[0, j, k]))
     n_outlet = len(faces) - outlet_start
 
     sides_start = len(faces)
     for i in range(nx):
         for k in range(nz):
             faces.append((vid(i, 0, k), vid(i + 1, 0, k), vid(i + 1, 0, k + 1), vid(i, 0, k + 1)))
-            owners.append(cid(i, 0, k))
+            owners.append(int(active_cid[i, 0, k]))
             faces.append((vid(i, ny, k), vid(i, ny, k + 1), vid(i + 1, ny, k + 1), vid(i + 1, ny, k)))
-            owners.append(cid(i, ny - 1, k))
+            owners.append(int(active_cid[i, ny - 1, k]))
     for i in range(nx):
         for j in range(ny):
             faces.append((vid(i, j, 0), vid(i, j + 1, 0), vid(i + 1, j + 1, 0), vid(i + 1, j, 0)))
-            owners.append(cid(i, j, 0))
+            owners.append(int(active_cid[i, j, 0]))
             faces.append((vid(i, j, nz), vid(i + 1, j, nz), vid(i + 1, j + 1, nz), vid(i, j + 1, nz)))
-            owners.append(cid(i, j, nz - 1))
+            owners.append(int(active_cid[i, j, nz - 1]))
     n_sides = len(faces) - sides_start
+
+    wall_start = len(faces)
+    faces.extend(wall_faces)
+    owners.extend(wall_owners)
+    n_wall = len(faces) - wall_start
     n_faces = len(faces)
 
     note = f"nPoints:{n_points}  nCells:{n_cells}  nFaces:{n_faces}  nInternalFaces:{n_internal}"
@@ -518,10 +566,11 @@ def _write_openfoam_case(
     )
     (of_poly / "boundary").write_text(
         'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       polyBoundaryMesh;\n    location    "constant/polyMesh";\n    object      boundary;\n}\n'
-        "3\n(\n"
+        "4\n(\n"
         f"    inlet\n    {{\n        type            patch;\n        nFaces          {n_inlet};\n        startFace       {inlet_start};\n    }}\n"
         f"    outlet\n    {{\n        type            patch;\n        nFaces          {n_outlet};\n        startFace       {outlet_start};\n    }}\n"
         f"    sides\n    {{\n        type            slip;\n        nFaces          {n_sides};\n        startFace       {sides_start};\n    }}\n"
+        f"    aircraft_wall\n    {{\n        type            wall;\n        nFaces          {n_wall};\n        startFace       {wall_start};\n    }}\n"
         ")\n",
         encoding="utf-8",
     )
@@ -555,7 +604,8 @@ def _write_openfoam_case(
         "boundaryField\n{\n"
         f"    inlet  {{ type fixedValue; value uniform ({v_inf[0]:.4f} {v_inf[1]:.4f} {v_inf[2]:.4f}); }}\n"
         "    outlet { type zeroGradient; }\n"
-        "    sides  { type slip; }\n}\n",
+        "    sides  { type slip; }\n"
+        "    aircraft_wall { type noSlip; }\n}\n",
         encoding="utf-8",
     )
     (of_zero / "p").write_text(
@@ -565,9 +615,33 @@ def _write_openfoam_case(
         "boundaryField\n{\n"
         "    inlet  { type zeroGradient; }\n"
         "    outlet { type fixedValue; value uniform 0; }\n"
-        "    sides  { type slip; }\n}\n",
+        "    sides  { type slip; }\n"
+        "    aircraft_wall { type zeroGradient; }\n}\n",
         encoding="utf-8",
     )
+
+
+def execute_external_openfoam_or_calculix(case_dir: Path, *, solver_bin: str = "simpleFoam", timeout_s: int = 30) -> dict[str, Any]:
+    """Invoke external OpenFOAM/CalculiX binary if locally installed; otherwise report export-only honestly."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which(solver_bin)
+    if not exe:
+        return {
+            "executed": False,
+            "solver_bin": solver_bin,
+            "status": "EXECUTABLE_NOT_INSTALLED_EXPORTED_DECK",
+            "case_dir": str(case_dir),
+        }
+    proc = subprocess.run([exe, "-case", str(case_dir)], capture_output=True, text=True, timeout=timeout_s)
+    return {
+        "executed": proc.returncode == 0,
+        "solver_bin": exe,
+        "status": "EXECUTED_OK" if proc.returncode == 0 else "EXECUTION_FAILED",
+        "returncode": int(proc.returncode),
+        "stdout_tail": (proc.stdout or "")[-400:],
+    }
 
 
 def _write_calculix_deck(
@@ -837,18 +911,47 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     K = sparse.coo_matrix((vals, (rows, cols)), shape=(n_dof, n_dof)).tocsc()
     f_vec = np.zeros(n_dof, dtype=float)
     surf_loads = (-q_dyn * panel_cp[:, None] * tri_normals) * tri_areas[:, None]
+    # Conservative k=4 inverse-distance weighted nodal force distribution (preserves exact net force vector)
     d2_tn = np.sum((tri_centers[:, None, :] - nodes_xyz[None, :, :]) ** 2, axis=2)
-    nearest_node = np.argmin(d2_tn, axis=1)
+    k_nbr = min(4, n_nodes)
+    k_idx = np.argpartition(d2_tn, k_nbr - 1, axis=1)[:, :k_nbr]
     for ti_idx in range(n_tris):
-        ni = int(nearest_node[ti_idx])
-        f_vec[3 * ni : 3 * ni + 3] += surf_loads[ti_idx]
+        cand = k_idx[ti_idx]
+        w_loc = 1.0 / np.maximum(1e-8, d2_tn[ti_idx, cand])
+        w_loc /= np.sum(w_loc)
+        for ci_loc, ni_id in enumerate(cand):
+            f_vec[3 * int(ni_id) : 3 * int(ni_id) + 3] += w_loc[ci_loc] * surf_loads[ti_idx]
+    aero_force_sum = np.sum(surf_loads, axis=0)
+    struct_force_sum = np.sum(f_vec.reshape(-1, 3), axis=0)
+    load_transfer_err_n = float(np.linalg.norm(struct_force_sum - aero_force_sum))
     f_vec[2::3] -= (mass_kg * GRAVITY) / max(1, n_nodes)
 
-    y_mid = 0.5 * (bmin[1] + bmax[1])
-    root_band = max(dy_s * 0.65, 0.12 * ext[1])
-    fixed_nodes = np.where(np.abs(nodes_xyz[:, 1] - y_mid) <= root_band)[0]
-    if len(fixed_nodes) == 0:
-        fixed_nodes = np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0]
+    # User-authored FEA boundary conditions or symmetric wing-root fixture
+    bc_regions = spec.get("bc_regions") or []
+    fixed_set: set[int] = set()
+    bc_labels: list[str] = []
+    for bc in bc_regions:
+        patch = str(bc.get("patch", "")).lower()
+        if patch == "xmin":
+            sel = np.where(nodes_xyz[:, 0] <= float(np.min(nodes_xyz[:, 0])) + dx_s * 0.65)[0]
+        elif patch == "ymin":
+            sel = np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0]
+        elif patch == "box" and "box_min" in bc and "box_max" in bc:
+            bm0, bm1 = np.asarray(bc["box_min"], dtype=float), np.asarray(bc["box_max"], dtype=float)
+            sel = np.where(np.all((nodes_xyz >= bm0) & (nodes_xyz <= bm1), axis=1))[0]
+        else:
+            sel = np.array([], dtype=int)
+        fixed_set.update(int(x) for x in sel)
+        bc_labels.append(patch or "custom")
+    if not fixed_set:
+        y_mid = 0.5 * (bmin[1] + bmax[1])
+        root_band = max(dy_s * 0.65, 0.12 * ext[1])
+        fixed_nodes = np.where(np.abs(nodes_xyz[:, 1] - y_mid) <= root_band)[0]
+        if len(fixed_nodes) == 0:
+            fixed_nodes = np.where(nodes_xyz[:, 1] <= float(np.min(nodes_xyz[:, 1])) + dy_s * 0.65)[0]
+        bc_labels.append("root_band_clamped")
+    else:
+        fixed_nodes = np.array(sorted(fixed_set), dtype=int)
     fixed_dofs = np.array([3 * int(ni) + c for ni in fixed_nodes for c in range(3)], dtype=int)
     free_mask = np.ones(n_dof, dtype=bool)
     free_mask[fixed_dofs] = False
@@ -888,7 +991,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     if export_dir is not None:
         exp = Path(export_dir)
         of_case = exp / "openfoam_case"
-        _write_openfoam_case(of_case, bmin=dom_min, bmax=dom_max, v_inf=v_inf)
+        _write_openfoam_case(of_case, bmin=dom_min, bmax=dom_max, v_inf=v_inf, body_bmin=bmin, body_bmax=bmax)
         of_dir_str = str(of_case)
 
         ccx_path = exp / "calculix_case" / "solid_c3d8.inp"
@@ -946,6 +1049,8 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "peak_von_mises_mpa": round(peak_vm_mpa, 4),
         "max_disp_mm": round(max_disp_mm, 5),
         "structural_fos": round(structural_fos, 3),
+        "load_transfer_force_error_n": round(load_transfer_err_n, 10),
+        "bc_summary": bc_labels,
         "panel_cp": [round(float(c), 4) for c in panel_cp],
         "panel_von_mises_mpa": [round(float(v), 4) for v in panel_vm_mpa],
         "streamlines_3d": streamlines_3d,

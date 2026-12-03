@@ -1,8 +1,17 @@
 #include "app_workbench.hpp"
+#include "logo_assets.hpp"
+#include "pro_panels_ui.hpp"
+#include "viewport_post_and_sharing.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
+#include "lab/conformal_volume_mesher.hpp"
+#include "lab/fea_enterprise_pro.hpp"
+#include "lab/live_aero_vlm_cad.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
 
+#include <algorithm>
 #include <fstream>
 
 namespace aerolab {
@@ -12,8 +21,20 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     repo_root_ = repo_root;
     viewport_ = std::make_unique<ViewportGL>();
     if (!viewport_->init(gl_)) return false;
+    if (gl_ && gl_->GenTextures) {
+        gl_->GenTextures(1, &logo_tex_);
+        gl_->BindTexture(gl33::GL_TEXTURE_2D_V, logo_tex_);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_MIN_FILTER_V, gl33::GL_LINEAR_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_MAG_FILTER_V, gl33::GL_LINEAR_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_WRAP_S_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_WRAP_T_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->TexImage2D(gl33::GL_TEXTURE_2D_V, 0, gl33::GL_RGBA8_V, kLogoEmblemSize, kLogoEmblemSize, 0,
+                        gl33::GL_RGBA_V, gl33::GL_UNSIGNED_BYTE_V, logo_emblem_rgba());
+        gl_->BindTexture(gl33::GL_TEXTURE_2D_V, 0);
+    }
     ipc_ = std::make_unique<WorkerIPC>(repo_root_);
     init_default_mates_for_params(params);
+    load_or_init_keymap();
     apply_light_cad_theme();
     rebuild_geometry();
     return true;
@@ -21,11 +42,23 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
 
 void AppWorkbench::shutdown() {
     autosave_session();
+    if (gl_ && logo_tex_) {
+        gl_->DeleteTextures(1, &logo_tex_);
+        logo_tex_ = 0;
+    }
     if (viewport_) {
         viewport_->shutdown();
         viewport_.reset();
     }
     ipc_.reset();
+}
+
+void AppWorkbench::recenter_section_cut() {
+    if (!viewport_) return;
+    std::array<float, 3> bmin{}, bmax{};
+    viewport_->scene_bounds(bmin, bmax);
+    const int a = static_cast<int>(section_cut.axis);
+    section_cut.offset_m = 0.5f * (bmin[a] + bmax[a]);
 }
 
 bool AppWorkbench::autosave_session() {
@@ -390,6 +423,9 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         params.screw_size_idx = 5;
         params.wire_awg = 10;
         camera.distance_m = 4.80f;
+    } else if (family == VehicleFamily::Benchmark2000) {
+        params.project_name = "2,000-Part Instanced Wingbox Benchmark";
+        camera.distance_m = 2.40f;
     } else {
         params.project_name = "Part Designer Studio";
         camera.distance_m = 0.75f;
@@ -475,6 +511,9 @@ void AppWorkbench::sync_feature_tree() {
         feature_tree.push_back({"hs_cage", "Roll Cage + Energy-Absorbing Seat", "Fuselage"});
         feature_tree.push_back({"hs_pilot", "60kg Pilot + 4-Pt Harness + BRS Pack", "Solid"});
         feature_tree.push_back({"hs_rotors", "N-1 Fault-Tolerant Propulsion Array", "RotorArray"});
+    } else if (params.family == VehicleFamily::Benchmark2000) {
+        feature_tree.push_back({"b2k_struct", "180 Wing Ribs, Spars, Stringers & Frames", "WingLoft"});
+        feature_tree.push_back({"b2k_inst", "1,820 GPU-Instanced ISO Fasteners + SpatialBVH", "Standards"});
     }
     const char *m_names[] = {"M2", "M2.5", "M3", "M4", "M5", "M6"};
     const int sidx = (params.screw_size_idx < 0) ? 0 : (params.screw_size_idx > 5 ? 5 : params.screw_size_idx);
@@ -486,15 +525,48 @@ void AppWorkbench::sync_feature_tree() {
 
 void AppWorkbench::rebuild_geometry() {
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
-    if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash != cur_rev) {
+    if ((cfd_fea_cache.has_field || cfd_fea_cache.has_viscous_3d || cfd_fea_cache.has_nonlinear_fea) &&
+        cfd_fea_cache.design_rev_hash != cur_rev) {
         cfd_fea_cache = EmbeddedCfdFeaCache{};
     }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode);
     if (viewport_) {
         viewport_->upload_scene(scene);
+        if (params.show_isosurface && cfd_fea_cache.has_field) {
+            build_volume_marching_tets_isosurface(scene, params, cfd_fea_cache, viewport_.get());
+        }
     }
     evaluate_live_physics_and_curves(params, scene, evidence, &cfd_fea_cache);
+    {
+        lab::LiveVlmWingSpec ws;
+        ws.wingspan_m = std::max(0.25, static_cast<double>(params.wingspan_m));
+        ws.root_chord_m = std::max(0.06, static_cast<double>(params.root_chord_m));
+        ws.tip_chord_m = std::max(0.04, static_cast<double>(params.tip_chord_m));
+        ws.sweep_deg = static_cast<double>(params.sweep_deg);
+        ws.alpha_deg = static_cast<double>(params.alpha_deg);
+        ws.airspeed_m_s = std::max(2.0, static_cast<double>(params.airspeed_m_s));
+        cfd_fea_cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
+    }
     sync_feature_tree();
+}
+
+void AppWorkbench::set_no_python_mode(bool enabled) {
+    params.no_python_mode = enabled;
+    if (ipc_) {
+        ipc_->set_no_python_mode(enabled);
+    }
+    if (enabled) {
+        export_banner = "Zero-Python C++20 Mode Active (--no-python): CAD, VLM, CFD, FEA, Controls & Sharing 100% Native.";
+    }
+}
+
+void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
+    for (const auto &p : paths) {
+        if (import_external_file_cpp(p, params, scene, cfd_fea_cache, viewport_.get(), export_banner,
+                                     [this]() { rebuild_geometry(); })) {
+            push_undo_snapshot();
+        }
+    }
 }
 
 void AppWorkbench::trigger_freeform_occt_build() {
@@ -514,6 +586,256 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running 3D panel CFD + C3D8 FEM...")) {
         export_banner = "Running 3D Mesher + FVM/FEM Solver...";
     }
+}
+
+void AppWorkbench::run_viscous_3d_cfd_cpp() {
+    std::vector<std::array<float, 3>> v_pos;
+    v_pos.reserve(scene.vertices.size());
+    for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
+    if (v_pos.empty() || scene.indices.size() < 6) {
+        export_banner = "No surface mesh loaded for 3D Viscous CFD.";
+        return;
+    }
+
+    lab::ViscousCfdConfig cfg;
+    cfg.closure = static_cast<lab::ViscousClosureMode>(std::clamp(params.viscous_cfd_closure, 0, 3));
+    if (params.viscous_cfd_res == 0) { cfg.nx = 24; cfg.ny = 14; cfg.nz = 12; cfg.max_outer_iters = 28; }
+    else if (params.viscous_cfd_res == 2) { cfg.nx = 44; cfg.ny = 24; cfg.nz = 18; cfg.max_outer_iters = 56; }
+    else { cfg.nx = 32; cfg.ny = 18; cfg.nz = 14; cfg.max_outer_iters = 40; }
+    cfg.airspeed_m_s = std::max(1.5, static_cast<double>(params.airspeed_m_s));
+    cfg.alpha_deg = static_cast<double>(params.alpha_deg);
+    cfg.air_density_kg_m3 = std::max(0.05, evidence.air_density_kg_m3);
+    cfg.temperature_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
+    cfg.wall_heat_flux_w_m2 = static_cast<double>(params.wall_heat_flux_w_m2);
+    cfg.turbulence_intensity = std::clamp(static_cast<double>(params.cfd_turbulence_intensity_pct) * 0.01, 0.001, 0.25);
+    cfg.wall_roughness_m = std::max(0.0, static_cast<double>(params.cfd_wall_roughness_mm) * 0.001);
+    cfg.outlet_gauge_pressure_pa = static_cast<double>(params.cfd_outlet_gauge_pa);
+    cfg.chord_ref_m = std::max(0.05, static_cast<double>(params.root_chord_m));
+    cfg.ref_area_m2 = std::max(0.02, scene.reference_area_m2);
+    cfg.slice_axis = static_cast<int>(section_cut.axis);
+    if (viewport_) {
+        std::array<float, 3> bmin{}, bmax{};
+        viewport_->scene_bounds(bmin, bmax);
+        const int a = cfg.slice_axis;
+        cfg.slice_norm = std::clamp(
+            static_cast<double>(section_cut.offset_m - bmin[a]) / std::max(1e-4, static_cast<double>(bmax[a] - bmin[a])),
+            0.0, 1.0);
+    }
+    if (params.cfd_include_rotors && (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::VTOL)) {
+        const int nr = std::clamp(params.rotor_count, 1, 8);
+        for (int i = 0; i < nr; ++i) {
+            const float ang = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(nr);
+            lab::RotorActuatorDisk rd;
+            rd.center_m = {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.04};
+            rd.radius_m = std::max(0.04, 0.5 * params.prop_diameter_m);
+            rd.thrust_n = std::max(2.0, (evidence.total_mass_kg * 9.81 * evidence.thrust_to_weight) / nr);
+            cfg.rotor_disks.push_back(rd);
+        }
+    }
+
+    const auto r = lab::solve_viscous_3d_cfd(v_pos, scene.indices, cfg);
+    cfd_fea_cache.has_field = true;
+    cfd_fea_cache.has_viscous_3d = true;
+    cfd_fea_cache.design_rev_hash = compute_design_revision_hash(params);
+    cfd_fea_cache.n_fluid_cells = r.total_cells;
+    cfd_fea_cache.n_boundary_cut_cells = r.solid_cells;
+    cfd_fea_cache.integrated_cl = r.cl;
+    cfd_fea_cache.integrated_cd = r.cd_total;
+    cfd_fea_cache.panel_cp = r.tri_cp;
+    cfd_fea_cache.panel_cf = r.tri_cf;
+    cfd_fea_cache.panel_y_plus = r.tri_y_plus;
+    cfd_fea_cache.streamlines_3d = r.streamlines_3d;
+    cfd_fea_cache.viscous_res = r;
+    if (!r.tri_cp.empty()) {
+        cfd_fea_cache.peak_suction_cp = *std::min_element(r.tri_cp.begin(), r.tri_cp.end());
+    }
+    char msg[220];
+    std::snprintf(msg, sizeof(msg), "3D Viscous %s: CL=%.3f CD=%.4f (Cf=%.5f y+=%.1f, %d cells)",
+                  r.closure_name.c_str(), r.cl, r.cd_total, r.mean_cf, r.mean_y_plus, r.total_cells);
+    cfd_fea_cache.status_summary = msg;
+    export_banner = msg;
+    shading_mode = ShadingMode::SurfaceCp;
+    record_macro_action("session.solve_viscous_cfd(airspeed_m_s=" + std::to_string(params.airspeed_m_s) +
+                        ", alpha_deg=" + std::to_string(params.alpha_deg) + ")");
+    rebuild_geometry();
+}
+
+void AppWorkbench::run_nonlinear_fea_cpp() {
+    std::vector<std::array<float, 3>> v_pos;
+    v_pos.reserve(scene.vertices.size());
+    for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
+    if (v_pos.empty() || scene.indices.size() < 6) {
+        export_banner = "No mesh loaded for Nonlinear FEA.";
+        return;
+    }
+
+    lab::NonlinearFeaConfig cfg;
+    cfg.mode = static_cast<lab::NonlinearFeaMode>(std::clamp(params.nonlinear_fea_mode, 0, 3));
+    cfg.load_factor_g = static_cast<double>(params.fea_load_factor_g);
+    cfg.aero_lift_n = std::max(15.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81);
+    cfg.impact_velocity_m_s = static_cast<double>(params.bird_velocity_m_s);
+    cfg.impactor_mass_kg = static_cast<double>(params.bird_mass_kg);
+    cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
+    cfg.plies = params.composite_plies;
+    if (cfd_fea_cache.has_field && cfd_fea_cache.panel_cp.size() == scene.indices.size() / 3) {
+        cfg.tri_cp = cfd_fea_cache.panel_cp;
+    }
+
+    const auto r = lab::solve_nonlinear_fea_and_composites(v_pos, scene.indices, cfg);
+    cfd_fea_cache.has_field = true;
+    cfd_fea_cache.has_nonlinear_fea = true;
+    cfd_fea_cache.design_rev_hash = compute_design_revision_hash(params);
+    cfd_fea_cache.n_solid_elems = r.n_elements;
+    cfd_fea_cache.peak_vm_mpa = r.peak_von_mises_mpa;
+    cfd_fea_cache.max_disp_mm = r.max_disp_mm;
+    cfd_fea_cache.structural_fos = r.structural_fos;
+    cfd_fea_cache.panel_vm_mpa = r.tri_vm_mpa;
+    cfd_fea_cache.panel_plastic_strain = r.tri_plastic_strain;
+    cfd_fea_cache.panel_damage_fi = r.tri_damage_fi;
+    cfd_fea_cache.nonlinear_res = r;
+
+    char msg[220];
+    std::snprintf(msg, sizeof(msg), "%s: VM=%.1f MPa, Disp=%.2f mm, FPF=%.2fx / LPF=%.2fx, Imp=%.0f N",
+                  r.solver_name.c_str(), r.peak_von_mises_mpa, r.max_disp_mm,
+                  r.fpf_load_factor, r.lpf_ultimate_factor, r.peak_contact_force_n);
+    cfd_fea_cache.status_summary = msg;
+    export_banner = msg;
+    shading_mode = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||
+                    cfg.mode == lab::NonlinearFeaMode::J2ElastoPlastic)
+                       ? ShadingMode::PlasticCompositeDamage
+                       : ShadingMode::StressVonMises;
+    rebuild_geometry();
+}
+
+void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
+    std::vector<std::array<float, 3>> v_pos;
+    v_pos.reserve(scene.vertices.size());
+    for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
+    if (v_pos.empty() || scene.indices.size() < 6) {
+        export_banner = "No surface mesh loaded for Arbitrary-3D Conformal Solve.";
+        return;
+    }
+
+    int cfd_nx = 20, cfd_ny = 12, cfd_nz = 10;
+    int fea_nx = 10, fea_ny = 6, fea_nz = 5;
+    if (params.conformal_mesh_tier == 0) { cfd_nx = 14; cfd_ny = 9; cfd_nz = 8; fea_nx = 7; fea_ny = 4; fea_nz = 4; }
+    else if (params.conformal_mesh_tier == 2) { cfd_nx = 28; cfd_ny = 16; cfd_nz = 14; fea_nx = 14; fea_ny = 8; fea_nz = 6; }
+
+    const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
+        v_pos, scene.indices, scene.tri_face_ids,
+        std::max(2.0, static_cast<double>(params.airspeed_m_s)), 0.004, cfd_nx, cfd_ny, cfd_nz);
+    const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
+        cfd_mesh, v_pos, scene.indices, params.cfd_inlet_face_ids, params.cfd_outlet_face_ids,
+        std::max(2.0, static_cast<double>(params.airspeed_m_s)), static_cast<double>(params.alpha_deg));
+
+    const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
+        v_pos, scene.indices, scene.tri_face_ids, fea_nx, fea_ny, fea_nz);
+    const double lift_n = std::max(25.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81 * params.fea_load_factor_g);
+    const auto fea_res = lab::solve_fea_on_conformal_mesh(
+        fea_mesh, params.fea_fixed_face_ids, params.fea_loaded_face_ids,
+        {0.15 * lift_n, 0.0, lift_n}, 70.0e9, 0.33);
+
+    cfd_fea_cache.has_field = cfd_res.valid || fea_res.valid;
+    cfd_fea_cache.design_rev_hash = compute_design_revision_hash(params);
+    cfd_fea_cache.last_cfd_mesh = cfd_mesh;
+    if (cfd_res.valid) {
+        cfd_fea_cache.live_residuals.clear();
+        cfd_cancel_flag.store(false);
+        cfd_fea_cache.cfd_running = true;
+        cfd_fea_cache.cfd_progress_frac = 0.0f;
+        lab::UnstructuredCompRansConfig rcfg;
+        rcfg.linear_solver = lab::RansLinearSolver::BlockLusgs;
+        rcfg.max_iters = 24;
+        rcfg.mach_freestream = std::max(0.05, static_cast<double>(params.airspeed_m_s) / 340.3);
+        rcfg.alpha_deg = static_cast<double>(params.alpha_deg);
+        rcfg.progress_cb = [&](const lab::LiveRansProgress &prog) -> bool {
+            cfd_fea_cache.live_residuals.push_back(prog);
+            cfd_fea_cache.cfd_progress_frac = static_cast<float>(prog.iter) / static_cast<float>(std::max(1, rcfg.max_iters));
+            return !cfd_cancel_flag.load();
+        };
+        cfd_fea_cache.last_unstruct_rans =
+            lab::solve_unstructured_compressible_rans(cfd_mesh, v_pos, scene.indices, rcfg);
+        cfd_fea_cache.cfd_running = false;
+        cfd_fea_cache.cfd_progress_frac = 1.0f;
+
+        cfd_fea_cache.has_viscous_3d = true;
+        cfd_fea_cache.n_fluid_cells = cfd_res.n_cells;
+        cfd_fea_cache.n_boundary_cut_cells = cfd_mesh.prism_bl_cells;
+        cfd_fea_cache.integrated_cl = cfd_res.cl;
+        cfd_fea_cache.integrated_cd = cfd_res.cd;
+        cfd_fea_cache.peak_suction_cp = cfd_res.peak_suction_cp;
+        cfd_fea_cache.panel_cp = cfd_res.tri_cp;
+        // Trace 6 live 3D velocity streamlines through conformal FVM cell_vel_m_s so ViewportGL draws flow vectors
+        cfd_fea_cache.streamlines_3d.clear();
+        if (!cfd_res.cell_vel_m_s.empty() && !cfd_mesh.cells.empty()) {
+            std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
+            for (const auto &vp_pt : v_pos) {
+                for (int d = 0; d < 3; ++d) { bmin[d] = std::min<double>(bmin[d], vp_pt[d]); bmax[d] = std::max<double>(bmax[d], vp_pt[d]); }
+            }
+            const double char_l = std::max(0.1, bmax[0] - bmin[0]);
+            for (int sy_i = -1; sy_i <= 1; ++sy_i) {
+                for (int sz_i = 0; sz_i <= 1; ++sz_i) {
+                    std::vector<std::array<float, 3>> line;
+                    std::array<double, 3> p{bmin[0] - 0.15 * char_l, 0.5 * (bmin[1] + bmax[1]) + sy_i * 0.28 * (bmax[1] - bmin[1]), 0.5 * (bmin[2] + bmax[2]) + (sz_i - 0.5) * 0.12};
+                    for (int step = 0; step < 18; ++step) {
+                        line.push_back({static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])});
+                        int best_c = 0;
+                        double bd2 = 1e18;
+                        for (int ci = 0; ci < static_cast<int>(cfd_mesh.cells.size()); ++ci) {
+                            const auto &cc = cfd_mesh.cells[ci].centroid_m;
+                            const double d2 = (cc[0] - p[0]) * (cc[0] - p[0]) + (cc[1] - p[1]) * (cc[1] - p[1]) + (cc[2] - p[2]) * (cc[2] - p[2]);
+                            if (d2 < bd2) { bd2 = d2; best_c = ci; }
+                        }
+                        const auto &uv = cfd_res.cell_vel_m_s[best_c];
+                        const double um = std::max(0.5, std::sqrt(uv[0] * uv[0] + uv[1] * uv[1] + uv[2] * uv[2]));
+                        const double ds = (0.09 * char_l) / um;
+                        p[0] += uv[0] * ds; p[1] += uv[1] * ds; p[2] += uv[2] * ds;
+                    }
+                    cfd_fea_cache.streamlines_3d.push_back(std::move(line));
+                }
+            }
+        }
+    }
+    if (fea_res.valid && !fea_mesh.quad_faces.empty()) {
+        cfd_fea_cache.has_nonlinear_fea = true;
+        cfd_fea_cache.n_solid_elems = fea_res.n_elements;
+        cfd_fea_cache.peak_vm_mpa = fea_res.peak_von_mises_mpa;
+        cfd_fea_cache.max_disp_mm = fea_res.max_disp_mm;
+        const std::size_t n_tris = scene.indices.size() / 3;
+        cfd_fea_cache.panel_vm_mpa.assign(n_tris, 0.0f);
+        std::vector<std::array<double, 3>> qctr(fea_mesh.quad_faces.size());
+        for (std::size_t q = 0; q < fea_mesh.quad_faces.size(); ++q) {
+            const auto &qf = fea_mesh.quad_faces[q];
+            for (int d = 0; d < 3; ++d) {
+                qctr[q][d] = 0.25 * (fea_mesh.nodes_m[qf[0]][d] + fea_mesh.nodes_m[qf[1]][d] +
+                                     fea_mesh.nodes_m[qf[2]][d] + fea_mesh.nodes_m[qf[3]][d]);
+            }
+        }
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &a = v_pos[scene.indices[3 * t]];
+            const auto &b = v_pos[scene.indices[3 * t + 1]];
+            const auto &c = v_pos[scene.indices[3 * t + 2]];
+            const double cx = (a[0] + b[0] + c[0]) / 3.0, cy = (a[1] + b[1] + c[1]) / 3.0, cz = (a[2] + b[2] + c[2]) / 3.0;
+            double best_d2 = 1e18;
+            std::size_t best_q = 0;
+            for (std::size_t q = 0; q < qctr.size(); ++q) {
+                const double d2 = (qctr[q][0] - cx) * (qctr[q][0] - cx) +
+                                  (qctr[q][1] - cy) * (qctr[q][1] - cy) +
+                                  (qctr[q][2] - cz) * (qctr[q][2] - cz);
+                if (d2 < best_d2) { best_d2 = d2; best_q = q; }
+            }
+            cfd_fea_cache.panel_vm_mpa[t] = fea_res.quad_vm_mpa[best_q];
+        }
+    }
+    char msg[240];
+    std::snprintf(msg, sizeof(msg),
+                  "Arbitrary 3D Conformal: CFD=%d cells (CL=%.3f CD=%.4f) | FEA=%d H8 elems (VM=%.1f MPa, Disp=%.2f mm, minJ=%.2e)",
+                  cfd_res.n_cells, cfd_res.cl, cfd_res.cd, fea_res.n_elements,
+                  fea_res.peak_von_mises_mpa, fea_res.max_disp_mm, fea_mesh.min_jacobian);
+    cfd_fea_cache.status_summary = msg;
+    export_banner = msg;
+    shading_mode = ShadingMode::StressVonMises;
+    rebuild_geometry();
 }
 
 void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
@@ -630,10 +952,101 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_engineering_suites_window(
-        params, evidence, ipc_.get(), export_banner,
+        params, evidence, cfd_fea_cache, scene, shading_mode, ipc_.get(), export_banner,
+        [this]() { push_undo_snapshot(); },
+        [this]() { rebuild_geometry(); },
+        [this]() { run_viscous_3d_cfd_cpp(); },
+        [this]() { run_nonlinear_fea_cpp(); },
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
+    draw_unified_workflow_panel(
+        params, scene, freeform_ui, cfd_fea_cache, shading_mode, viewport_.get(), ipc_.get(), export_banner,
+        [this]() { rebuild_geometry(); },
+        [this]() { trigger_embedded_cfd_fea_solve(); },
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
+    draw_control_node_editor_window(params, ipc_.get(), export_banner);
+    draw_y145_drawing_sheet_window(params, scene, ipc_.get(), export_banner);
+    draw_parametric_variables_window(
+        params,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
+    draw_python_console_window(params, ipc_.get(), export_banner);
+    draw_live_polar_and_convergence_window(params, cfd_fea_cache, cfd_cancel_flag);
+    draw_peer_sharing_and_hub_window(params, scene, export_banner, [this]() { rebuild_geometry(); });
+    draw_tutorial_gallery_window(
+        params, scene, evidence, cfd_fea_cache, viewport_.get(), ipc_.get(), export_banner,
+        [this]() { push_undo_snapshot(); },
+        [this]() { rebuild_geometry(); },
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
     draw_modals();
+}
+
+void AppWorkbench::record_macro_action(const std::string &py_stmt) {
+    if (!py_stmt.empty() && macro_journal_.size() < 256) {
+        macro_journal_.push_back(py_stmt);
+    }
+}
+
+bool AppWorkbench::save_macro_script() const {
+    const auto jdir = repo_root_ / ".local" / "journals";
+    std::error_code ec;
+    std::filesystem::create_directories(jdir, ec);
+    const auto dst = jdir / "session_macro.py";
+    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs << "\"\"\"Recorded Aerodynamics Lab SDK Macro Journal.\"\"\"\n"
+        << "from aerolab import AerolabSession\n\n"
+        << "session = AerolabSession()\n";
+    if (macro_journal_.empty()) {
+        ofs << "res_cfd = session.solve_viscous_cfd(airspeed_m_s=" << params.airspeed_m_s << ", alpha_deg=" << params.alpha_deg << ")\n";
+        ofs << "res_fea = session.solve_nonlinear_fea()\n";
+    } else {
+        for (const auto &line : macro_journal_) {
+            ofs << line << "\n";
+        }
+    }
+    ofs << "session.export_html_report({'project_name': '" << params.project_name
+        << "', 'wingspan_m': " << params.wingspan_m << ", 'airspeed_m_s': " << params.airspeed_m_s << "})\n";
+    return ofs.good();
+}
+
+bool AppWorkbench::save_keymap() const {
+    const auto cfg_dir = repo_root_ / ".local" / "config";
+    std::error_code ec;
+    std::filesystem::create_directories(cfg_dir, ec);
+    const auto dst = cfg_dir / "keymap.json";
+    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs << "{\n"
+        << "  \"command_palette\": \"Ctrl+K\",\n"
+        << "  \"cut_view\": \"" << key_cut_view << "\",\n"
+        << "  \"zebra\": \"" << key_zebra << "\",\n"
+        << "  \"viscous_cfd\": \"" << key_viscous_cfd << "\",\n"
+        << "  \"nonlinear_fea\": \"" << key_nl_fea << "\"\n"
+        << "}\n";
+    return ofs.good();
+}
+
+void AppWorkbench::load_or_init_keymap() {
+    const auto src = repo_root_ / ".local" / "config" / "keymap.json";
+    std::ifstream ifs(src);
+    if (!ifs.is_open()) {
+        save_keymap();
+        return;
+    }
+    const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    auto extract_val = [&](const char *k, std::string &dst) {
+        const std::string pat = std::string("\"") + k + "\"";
+        const auto pos = txt.find(pat);
+        if (pos == std::string::npos) return;
+        const auto q1 = txt.find('"', txt.find(':', pos) + 1);
+        if (q1 == std::string::npos) return;
+        const auto q2 = txt.find('"', q1 + 1);
+        if (q2 != std::string::npos && q2 > q1 + 1) dst = txt.substr(q1 + 1, q2 - q1 - 1);
+    };
+    extract_val("cut_view", key_cut_view);
+    extract_val("zebra", key_zebra);
+    extract_val("viscous_cfd", key_viscous_cfd);
+    extract_val("nonlinear_fea", key_nl_fea);
 }
 
 bool AppWorkbench::export_viewport_png(const std::string &path) {

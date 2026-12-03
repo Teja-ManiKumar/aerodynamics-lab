@@ -79,3 +79,103 @@ def run_ekf_fusion_verification(*, seed: int = 42, duration_s: float = 2.0, dt_s
         "mean_ekf_err_m": sum(ekf_errors) / max(1, len(ekf_errors)),
         "final_covariance_trace": float(np.trace(ekf.P)),
     }
+
+
+class EsEkf15:
+    """15-state Error-State EKF: [dp(3), dv(3), dtheta(3), bg(3), ba(3)] with Hamilton wxyz quaternion."""
+
+    def __init__(self, *, sigma_gyro: float = 0.004, sigma_acc: float = 0.08, sigma_bg: float = 1e-4, sigma_ba: float = 5e-4) -> None:
+        self.p = np.zeros(3, dtype=float)
+        self.v = np.zeros(3, dtype=float)
+        self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)  # w, x, y, z
+        self.bg = np.zeros(3, dtype=float)
+        self.ba = np.zeros(3, dtype=float)
+        self.P = np.diag([1.0]*3 + [0.5]*3 + [0.05]*3 + [1e-4]*3 + [1e-3]*3)
+        self.q_proc = np.diag([sigma_acc**2]*3 + [sigma_gyro**2]*3 + [sigma_bg**2]*3 + [sigma_ba**2]*3)
+
+    @staticmethod
+    def _q_to_R(q: np.ndarray) -> np.ndarray:
+        w, x, y, z = q
+        return np.array([
+            [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
+            [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
+            [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
+        ], dtype=float)
+
+    def predict(self, gyro_rad_s: np.ndarray, accel_body_m_s2: np.ndarray, dt_s: float) -> None:
+        w = np.asarray(gyro_rad_s, dtype=float) - self.bg
+        a_b = np.asarray(accel_body_m_s2, dtype=float) - self.ba
+        R = self._q_to_R(self.q)
+        a_w = R @ a_b + np.array([0.0, 0.0, -9.80665])
+        self.p += self.v * dt_s + 0.5 * a_w * (dt_s ** 2)
+        self.v += a_w * dt_s
+        ang = float(np.linalg.norm(w) * dt_s)
+        if ang > 1e-12:
+            ax = (w * dt_s) / ang
+            dq = np.array([math.cos(0.5 * ang), *(math.sin(0.5 * ang) * ax)])
+            w0, x0, y0, z0 = self.q
+            w1, x1, y1, z1 = dq
+            self.q = np.array([
+                w0*w1 - x0*x1 - y0*y1 - z0*z1,
+                w0*x1 + x0*w1 + y0*z1 - z0*y1,
+                w0*y1 - x0*z1 + y0*w1 + z0*x1,
+                w0*z1 + x0*y1 - y0*x1 + z0*w1,
+            ], dtype=float)
+            self.q /= max(1e-12, float(np.linalg.norm(self.q)))
+        F = np.eye(15, dtype=float)
+        F[0:3, 3:6] = np.eye(3) * dt_s
+        ax_skew = np.array([[0, -a_b[2], a_b[1]], [a_b[2], 0, -a_b[0]], [-a_b[1], a_b[0], 0]], dtype=float)
+        F[3:6, 6:9] = -R @ ax_skew * dt_s
+        F[3:6, 12:15] = -R * dt_s
+        F[6:9, 9:12] = -np.eye(3) * dt_s
+        G = np.zeros((15, 12), dtype=float)
+        G[3:6, 0:3] = -R * dt_s
+        G[6:9, 3:6] = -np.eye(3) * dt_s
+        G[9:12, 6:9] = np.eye(3) * math.sqrt(dt_s)
+        G[12:15, 9:12] = np.eye(3) * math.sqrt(dt_s)
+        self.P = F @ self.P @ F.T + G @ self.q_proc @ G.T
+
+    def update_gps_baro(self, pos_meas: np.ndarray, pos_std_m: float = 0.5) -> None:
+        H = np.zeros((3, 15), dtype=float)
+        H[0:3, 0:3] = np.eye(3)
+        R = np.eye(3) * (pos_std_m ** 2)
+        y = np.asarray(pos_meas, dtype=float) - self.p
+        S = H @ self.P @ H.T + R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        dx = K @ y
+        self.p += dx[0:3]
+        self.v += dx[3:6]
+        self.bg += dx[9:12]
+        self.ba += dx[12:15]
+        I_kh = np.eye(15) - K @ H
+        self.P = I_kh @ self.P @ I_kh.T + K @ R @ K.T
+
+
+def run_es_ekf15_verification(*, seed: int = 11, duration_s: float = 4.0, dt_s: float = 0.01) -> dict[str, Any]:
+    """Verify 15-state ES-EKF tracking across biased IMU + GPS outage recovery."""
+    rng = np.random.default_rng(np.random.PCG64(seed))
+    ekf = EsEkf15()
+    bias_a = np.array([0.08, -0.05, 0.06])
+    errs = []
+    steps = int(round(duration_s / dt_s))
+    for k in range(1, steps + 1):
+        t = k * dt_s
+        p_true = np.array([2.0 * math.sin(0.6 * t), 1.5 * (1.0 - math.cos(0.6 * t)), 0.4 * t])
+        a_true = np.array([-0.72 * math.sin(0.6 * t), 0.54 * math.cos(0.6 * t), 0.0])
+        a_meas = a_true + np.array([0.0, 0.0, 9.80665]) + bias_a + rng.normal(0.0, 0.06, 3)
+        w_meas = rng.normal(0.0, 0.002, 3)
+        ekf.predict(w_meas, a_meas, dt_s)
+        outage = (2.0 <= t <= 2.8)
+        if not outage and (k % 5 == 0):
+            ekf.update_gps_baro(p_true + rng.normal(0.0, 0.45, 3), pos_std_m=0.45)
+        elif k % 2 == 0:
+            z_only = np.array([ekf.p[0], ekf.p[1], p_true[2] + rng.normal(0.0, 0.2)])
+            ekf.update_gps_baro(z_only, pos_std_m=2.5)
+        if t > 3.2:
+            errs.append(float(np.linalg.norm(ekf.p - p_true)))
+    return {
+        "schema_version": "1.0",
+        "states": 15,
+        "post_outage_mean_err_m": round(sum(errs) / max(1, len(errs)), 4),
+        "estimated_accel_bias": [round(float(v), 4) for v in ekf.ba],
+    }

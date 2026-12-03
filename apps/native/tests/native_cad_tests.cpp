@@ -4,7 +4,15 @@
 #include "cad_mesh_builder.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
+#include "logo_assets.hpp"
+#include "viewport_post_and_sharing.hpp"
 #include "worker_ipc.hpp"
+#include "lab/ecosystem_bridges.hpp"
+#include "lab/nonlinear_fea.hpp"
+#include "lab/viscous_3d_cfd.hpp"
+#include "lab/conformal_volume_mesher.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
+#include "lab/fea_enterprise_pro.hpp"
 
 #include <cassert>
 #include <chrono>
@@ -1139,6 +1147,222 @@ int main() {
         assert(untouched.family == aerolab::VehicleFamily::FixedWing && std::abs(untouched.wingspan_m - fw_fly.wingspan_m) < 1e-6f);
         assert(!aerolab::WorkerIPC::load_project_payload_json("{\"aircraft_family\": \"multirotor\", \"frame_mass_kg\": -2.0}", untouched));
         assert(untouched.family == aerolab::VehicleFamily::FixedWing);
+    }
+
+    // 17. Live 3D Section Cut plane equations & embedded logo assets
+    {
+        aerolab::SectionCutState cut;
+        cut.enabled = true;
+        cut.axis = aerolab::SectionCutAxis::Y;
+        cut.offset_m = 0.25f;
+        cut.flip = false;
+        const auto py = cut.plane_equation();
+        assert(std::abs(py[0]) < 1e-6f && std::abs(py[1] + 1.0f) < 1e-6f && std::abs(py[2]) < 1e-6f);
+        assert(std::abs(py[3] - 0.25f) < 1e-6f);
+        assert(py[1] * 0.10f + py[3] > 0.0f);  // y <= 0.25 kept
+        assert(py[1] * 0.40f + py[3] < 0.0f);  // y > 0.25 clipped
+
+        cut.flip = true;
+        const auto py_flip = cut.plane_equation();
+        assert(std::abs(py_flip[1] - 1.0f) < 1e-6f && std::abs(py_flip[3] + 0.25f) < 1e-6f);
+        assert(py_flip[1] * 0.40f + py_flip[3] > 0.0f);
+        assert(py_flip[1] * 0.10f + py_flip[3] < 0.0f);
+
+        cut.axis = aerolab::SectionCutAxis::X;
+        cut.offset_m = -0.15f;
+        cut.flip = false;
+        const auto px = cut.plane_equation();
+        assert(std::abs(px[0] + 1.0f) < 1e-6f && std::abs(px[3] - (-0.15f)) < 1e-6f);
+        assert(px[0] * (-0.30f) + px[3] > 0.0f);
+        assert(px[0] * 0.05f + px[3] < 0.0f);
+
+        assert(aerolab::logo_icon_32_rgba() != nullptr);
+        assert(aerolab::logo_icon_64_rgba() != nullptr);
+        assert(aerolab::logo_emblem_rgba() != nullptr);
+        assert(aerolab::logo_icon_32_bytes() == static_cast<std::size_t>(aerolab::kLogoIcon32Size) * aerolab::kLogoIcon32Size * 4);
+        assert(aerolab::logo_icon_64_bytes() == static_cast<std::size_t>(aerolab::kLogoIcon64Size) * aerolab::kLogoIcon64Size * 4);
+        assert(aerolab::logo_emblem_bytes() == static_cast<std::size_t>(aerolab::kLogoEmblemSize) * aerolab::kLogoEmblemSize * 4);
+
+        const auto *emblem = aerolab::logo_emblem_rgba();
+        std::size_t transparent_px = 0, opaque_px = 0;
+        for (std::size_t i = 0; i < aerolab::logo_emblem_bytes(); i += 4) {
+            if (emblem[i + 3] == 0) ++transparent_px;
+            else if (emblem[i + 3] > 200) ++opaque_px;
+        }
+        assert(transparent_px > 1000 && opaque_px > 1000);
+    }
+
+    // 18. 2,000-part GPU-instanced assembly + BVH + Class-A Gordon surface + Mean Curvature + WorkerIPC enterprise routing
+    {
+        const auto b2k = aerolab::build_2000part_benchmark_scene(-1);
+        assert(b2k.assembly_parts.size() == 2000);
+        assert(b2k.instances.size() == 1820);
+        assert(!b2k.instance_proto_verts.empty() && !b2k.instance_proto_indices.empty());
+
+        aerolab::AircraftDesignParams ca_p;
+        ca_p.family = aerolab::VehicleFamily::Jet;
+        ca_p.show_class_a_gordon = true;
+        const auto s_curv = aerolab::build_cad_scene(ca_p, -1, nullptr, nullptr, aerolab::ShadingMode::SurfaceCurvature);
+        assert(!s_curv.vertices.empty() && !s_curv.indices.empty());
+        bool has_nonzero_curv = false;
+        for (const auto &v : s_curv.vertices) {
+            if (std::abs(v.cp + 0.30f) > 1e-4f) {
+                has_nonzero_curv = true;
+                break;
+            }
+        }
+        assert(has_nonzero_curv);
+
+        const auto repo = aerolab::detect_repo_root();
+        aerolab::WorkerIPC ipc(repo);
+        assert(std::filesystem::exists(repo / ".local" / "logs" / "aerolab.log"));
+        assert(ipc.launch_python_command("viscous-3d-cfd", "{\"airspeed_m_s\": 45.0, \"alpha_deg\": 4.0, \"closure\": \"RANS_KW_SST\"}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command("nonlinear-fea", "{\"mode\": \"progressive_composite_cdm\", \"aero_lift_n\": 240.0}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        assert(ipc.snapshot_status().last_ok);
+
+        assert(ipc.launch_python_command("class-a-surface", "{\"length_m\": 1.1, \"width_m\": 0.42}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        assert(ipc.snapshot_status().last_ok);
+    }
+
+    // 19. Transactional Crash-Recovery (corrupted autosave rejection & clean JSON roundtrip) + V&V Dossier API check
+    {
+        const auto repo = aerolab::detect_repo_root();
+        aerolab::AircraftDesignParams orig;
+        orig.family = aerolab::VehicleFamily::Jet;
+        orig.wingspan_m = 2.15f;
+        orig.sweep_deg = 29.0f;
+        aerolab::WorkerIPC ipc(repo);
+        const std::string valid_json = ipc.build_project_payload_json(orig);
+        aerolab::AircraftDesignParams restored;
+        assert(aerolab::WorkerIPC::load_project_payload_json(valid_json, restored));
+        assert(std::abs(restored.wingspan_m - 2.15f) < 1e-4f);
+
+        // Corrupt JSON payload must be rejected safely without partial overwrite
+        aerolab::AircraftDesignParams guard = orig;
+        assert(!aerolab::WorkerIPC::load_project_payload_json("{CORRUPT_TRUNCATED_BYTES", guard));
+        assert(std::abs(guard.wingspan_m - 2.15f) < 1e-4f);
+    }
+
+    // 20. Deep Software Stress: All 17 VehicleFamilies x 9 ShadingModes, Extreme Boundary Fuzzing & Worker Cancel Recovery
+    {
+        const aerolab::VehicleFamily all_fams[] = {
+            aerolab::VehicleFamily::Multirotor,      aerolab::VehicleFamily::FixedWing,
+            aerolab::VehicleFamily::Helicopter,      aerolab::VehicleFamily::VTOL,
+            aerolab::VehicleFamily::Benchmark200,    aerolab::VehicleFamily::Seaplane,
+            aerolab::VehicleFamily::Jet,             aerolab::VehicleFamily::InsectFlapper,
+            aerolab::VehicleFamily::MorphingWing,    aerolab::VehicleFamily::CargoUAV,
+            aerolab::VehicleFamily::Tailsitter,      aerolab::VehicleFamily::FlyingWing,
+            aerolab::VehicleFamily::RocketSpacecraft, aerolab::VehicleFamily::Airliner,
+            aerolab::VehicleFamily::HumanScale,      aerolab::VehicleFamily::CustomPart,
+            aerolab::VehicleFamily::Benchmark2000,
+        };
+        const aerolab::ShadingMode all_shades[] = {
+            aerolab::ShadingMode::ShadedEdges,          aerolab::ShadingMode::ShadedOnly,
+            aerolab::ShadingMode::Wireframe,            aerolab::ShadingMode::SurfaceCp,
+            aerolab::ShadingMode::StressVonMises,       aerolab::ShadingMode::ZebraStripes,
+            aerolab::ShadingMode::SurfaceCurvature,     aerolab::ShadingMode::PlasticCompositeDamage,
+            aerolab::ShadingMode::ViscousYPlusThermal,
+        };
+        for (auto fam : all_fams) {
+            aerolab::AircraftDesignParams fp;
+            fp.family = fam;
+            for (auto sh : all_shades) {
+                const auto sc = aerolab::build_cad_scene(fp, -1, nullptr, nullptr, sh);
+                assert(!sc.vertices.empty() && !sc.indices.empty());
+                for (const auto &v : sc.vertices) {
+                    assert(std::isfinite(v.px) && std::isfinite(v.py) && std::isfinite(v.pz));
+                    assert(std::isfinite(v.cp));
+                }
+            }
+            aerolab::LiveEvidenceSummary ev;
+            const auto sc_main = aerolab::build_cad_scene(fp);
+            aerolab::evaluate_live_physics_and_curves(fp, sc_main, ev);
+            assert(std::isfinite(ev.total_mass_kg) && ev.total_mass_kg > 0.0);
+            assert(std::isfinite(ev.predicted_readiness_pct));
+        }
+
+        // Pathological solver boundaries must stay finite and crash-free
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(0.25, 0.05, 0.03, 0.0, 0.12, wv, wi);
+        for (double spd : {0.0, 2500.0}) {
+            lab::ViscousCfdConfig cfd_edge;
+            cfd_edge.nx = 16; cfd_edge.ny = 12; cfd_edge.nz = 12;
+            cfd_edge.max_outer_iters = 12;
+            cfd_edge.airspeed_m_s = spd;
+            cfd_edge.alpha_deg = (spd == 0.0) ? -85.0 : 85.0;
+            const auto cres = lab::solve_viscous_3d_cfd(wv, wi, cfd_edge);
+            assert(cres.valid && std::isfinite(cres.cl) && std::isfinite(cres.cd_total));
+        }
+        lab::NonlinearFeaConfig fea_edge;
+        fea_edge.nx = 4; fea_edge.ny = 6; fea_edge.nz = 2;
+        fea_edge.aero_lift_n = 0.0;
+        fea_edge.plies.clear(); // empty plies fallback must not crash or NaN
+        const auto fres = lab::solve_nonlinear_fea_and_composites(wv, wi, fea_edge);
+        assert(fres.valid && std::isfinite(fres.max_disp_mm) && std::isfinite(fres.peak_von_mises_mpa));
+
+        // Active worker cancel + immediate recovery execution check
+        aerolab::WorkerIPC ipc(aerolab::detect_repo_root());
+        assert(ipc.launch_python_command("viscous-3d-cfd", "{\"airspeed_m_s\": 55.0, \"nx\": 36, \"ny\": 20, \"nz\": 16}"));
+        ipc.cancel_active_job();
+        for (int wait_it = 0; wait_it < 100 && ipc.is_busy(); ++wait_it) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        assert(!ipc.is_busy());
+        assert(ipc.launch_python_command("class-a-surface", "{\"length_m\": 0.9, \"width_m\": 0.35}"));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        assert(ipc.snapshot_status().last_ok);
+
+        // End-to-end Arbitrary Wing Mesh -> Conformal 3D Mesher -> 3D CFD & 3D FEA mapping check
+        const auto cfd_m = lab::generate_conformal_cfd_volume_mesh(wv, wi, {}, 28.0, 0.004, 14, 9, 8);
+        assert(cfd_m.valid && cfd_m.watertight_sealed);
+        const auto cfd_s = lab::solve_cfd_on_conformal_mesh(cfd_m, wv, wi, {}, {}, 28.0, 4.0);
+        assert(cfd_s.valid && cfd_s.tri_cp.size() == wi.size() / 3);
+        const auto fea_m = lab::generate_conformal_solid_fea_mesh(wv, wi, {}, 7, 4, 4);
+        assert(fea_m.valid && fea_m.min_jacobian > 0.0);
+        const auto fea_s = lab::solve_fea_on_conformal_mesh(fea_m, {}, {}, {0.0, 0.0, 120.0}, 70.0e9, 0.33);
+        assert(fea_s.valid && fea_s.peak_von_mises_mpa > 0.01);
+
+        // 9. Zero-Python --no-python WorkerIPC guard, Ray-Picked Gizmo Axis, Volume Marching-Tets & Nav Presets
+        aerolab::WorkerIPC ipc_nopy(aerolab::detect_repo_root());
+        ipc_nopy.set_no_python_mode(true);
+        assert(ipc_nopy.no_python_mode());
+        assert(!ipc_nopy.launch_python_command("viscous-3d-cfd", "{}"));
+        assert(ipc_nopy.snapshot_status().last_ok);
+
+        aerolab::AircraftDesignParams pro_p;
+        pro_p.nav_preset = aerolab::CadNavPreset::Fusion360;
+        pro_p.show_isosurface = true;
+        pro_p.iso_threshold = -0.15f;
+        const auto pro_scene = aerolab::build_cad_scene(pro_p);
+        aerolab::EmbeddedCfdFeaCache pro_cache;
+        pro_cache.has_field = true;
+        pro_cache.last_cfd_mesh = cfd_m;
+        pro_cache.last_unstruct_rans = lab::solve_unstructured_compressible_rans(cfd_m, wv, wi);
+        aerolab::build_volume_marching_tets_isosurface(pro_scene, pro_p, pro_cache, nullptr);
+        for (const auto &iv : pro_cache.isosurface_verts) {
+            assert(std::isfinite(iv.px) && std::isfinite(iv.py) && std::isfinite(iv.pz));
+        }
+        const int gax = aerolab::pick_gizmo_axis_under_cursor(
+            aerolab::CameraOrbitState{}, aerolab::ViewportLayout::Single3D, 960, 640, 480.0f, 320.0f, {0, 0, 0});
+        assert(gax >= -1 && gax <= 2);
+
+        const auto tmp_vsp = std::filesystem::temp_directory_path() / "aerolab_drop_test.vsp3";
+        {
+            std::ofstream ofs(tmp_vsp);
+            ofs << lab::export_openvsp_vsp3_cpp("DropWing", 2.6, 0.30, 0.14, 15.0, 0.35);
+        }
+        aerolab::GeneratedCADScene drop_sc;
+        std::string drop_banner;
+        bool rebuilt = false;
+        assert(aerolab::import_external_file_cpp(tmp_vsp.string(), pro_p, drop_sc, pro_cache, nullptr, drop_banner, [&]() { rebuilt = true; }));
+        assert(rebuilt && std::abs(pro_p.wingspan_m - 2.6f) < 1e-3f);
+        std::filesystem::remove(tmp_vsp);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

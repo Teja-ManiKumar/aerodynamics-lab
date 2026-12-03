@@ -1,4 +1,7 @@
 #include "app_workbench.hpp"
+#include "logo_assets.hpp"
+#include "viewport_post_and_sharing.hpp"
+#include "lab/unstructured_poly_fvm.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -297,6 +300,21 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("assembly-step",
                                         ipc_->build_assembly_step_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
         }
+        if (ImGui::MenuItem("Export PBR Surface glTF 2.0 & Wavefront .obj (C++20)")) {
+            const auto out_dir = repo_root_ / ".local" / "tmp" / "native_exports";
+            std::filesystem::create_directories(out_dir);
+            std::vector<std::array<float, 3>> vp, vn;
+            vp.reserve(scene.vertices.size());
+            vn.reserve(scene.vertices.size());
+            for (const auto &v : scene.vertices) {
+                vp.push_back({v.px, v.py, v.pz});
+                vn.push_back({v.nx, v.ny, v.nz});
+            }
+            const auto stem = (out_dir / "vehicle_pbr").string();
+            if (lab::export_surface_gltf2_and_obj(vp, vn, scene.indices, stem)) {
+                export_banner = "Exported glTF 2.0 + BIN + OBJ -> " + stem + ".gltf";
+            }
+        }
         if (ImGui::MenuItem("Export EWIS 3D Harness Bundle + Nailboard (SVG/DXF/STEP)")) {
             ipc_->launch_python_command("ewis-harness",
                                         ipc_->build_ewis_payload_json(params, evidence, repo_root_ / ".local" / "tmp" / "native_exports" / "ewis"));
@@ -304,6 +322,25 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Export ECAD IDF 3.0 (.emn/.emp) + 3D PCB STEP + DRC")) {
             ipc_->launch_python_command("ecad-mcad",
                                         ipc_->build_ecad_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports" / "ecad"));
+        }
+        if (ImGui::MenuItem("Export Traceable HTML Engineering Report (.html)")) {
+            const auto rep_p = repo_root_ / ".local" / "reports" / "aerodynamics_lab_report.html";
+            std::ostringstream js;
+            js << "{\n  \"project_name\": \"" << params.project_name << "\",\n"
+               << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
+               << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
+               << "  \"mass_kg\": " << std::max(0.1, evidence.total_mass_kg) << ",\n"
+               << "  \"cl\": " << evidence.cl << ",\n"
+               << "  \"cd\": " << std::max(0.01, evidence.cd) << ",\n"
+               << "  \"structural_fos\": " << evidence.structural_fos << ",\n"
+               << "  \"output_html\": \"" << rep_p.generic_string() << "\"\n}";
+            ipc_->launch_python_command("export-html-report", js.str());
+            export_banner = "Exported HTML Engineering Report -> " + rep_p.string();
+        }
+        if (ImGui::MenuItem("Save Session Python Macro (.py)")) {
+            export_banner = save_macro_script()
+                                ? "Saved SDK Macro -> .local/journals/session_macro.py"
+                                : "Failed writing session macro script";
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {
@@ -342,11 +379,44 @@ void AppWorkbench::draw_menu_bar() {
             shading_mode = ShadingMode::StressVonMises;
             rebuild_geometry();
         }
+        if (ImGui::MenuItem("Class-A Zebra Reflection Stripes", nullptr, shading_mode == ShadingMode::ZebraStripes)) {
+            shading_mode = ShadingMode::ZebraStripes;
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("Class-A Mean Curvature Heatmap", nullptr, shading_mode == ShadingMode::SurfaceCurvature)) {
+            shading_mode = ShadingMode::SurfaceCurvature;
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("3D Viscous CFD Cf / y+ Map", nullptr, shading_mode == ShadingMode::ViscousYPlusThermal)) {
+            shading_mode = ShadingMode::ViscousYPlusThermal;
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("Nonlinear Plasticity / Composite Damage", nullptr, shading_mode == ShadingMode::PlasticCompositeDamage)) {
+            shading_mode = ShadingMode::PlasticCompositeDamage;
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("Load 2,000-Part GPU-Instanced Wingbox", nullptr, params.family == VehicleFamily::Benchmark2000)) {
+            switch_family(VehicleFamily::Benchmark2000);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Section / Cut View (3D Clip Plane)", nullptr, section_cut.enabled)) {
+            section_cut.enabled = !section_cut.enabled;
+            if (section_cut.enabled) recenter_section_cut();
+        }
+        ImGui::MenuItem("Flip Section Cut Side", nullptr, &section_cut.flip, section_cut.enabled);
+        ImGui::MenuItem("Show Section Plane Frame", nullptr, &section_cut.show_plane_guide, section_cut.enabled);
         ImGui::Separator();
         ImGui::MenuItem("Show Vortex & 3D CFD Streamlines", nullptr, &params.show_streamlines);
         ImGui::MenuItem("Show Vortex Wake Lines", nullptr, &show_wake);
         ImGui::MenuItem("Show CoG Datum", nullptr, &show_cog);
         ImGui::MenuItem("Dark Viewport Canvas", nullptr, &dark_canvas);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Display Units: Metric (SI)", nullptr, params.unit_system == DisplayUnitSystem::MetricSI)) {
+            params.unit_system = DisplayUnitSystem::MetricSI;
+        }
+        if (ImGui::MenuItem("Display Units: Aviation Imperial (ft / kts / lbf)", nullptr, params.unit_system == DisplayUnitSystem::AviationImperial)) {
+            params.unit_system = DisplayUnitSystem::AviationImperial;
+        }
         ImGui::EndMenu();
     }
 
@@ -403,7 +473,7 @@ void AppWorkbench::draw_menu_bar() {
     }
 
     if (ImGui::BeginMenu("Model")) {
-        if (ImGui::MenuItem("Standard Part & Propulsion Library (81 Items)", nullptr, lib_mates_ui.open_library_window)) {
+        if (ImGui::MenuItem("Standard Part & Propulsion Library (170 Items)", nullptr, lib_mates_ui.open_library_window)) {
             lib_mates_ui.open_library_window = !lib_mates_ui.open_library_window;
         }
         if (ImGui::MenuItem("Multi-Body Mechanical Mates & Kinematics", nullptr, lib_mates_ui.open_mates_window)) {
@@ -478,6 +548,11 @@ void AppWorkbench::draw_menu_bar() {
 
     if (ImGui::BeginMenu("Verification")) {
         if (ImGui::MenuItem("Open Verification & Benchmark Scorecard")) show_verification_modal = true;
+        if (ImGui::MenuItem("Open MMS / GCI / AMR / Adjoint V&V Suite")) {
+            params.show_engineering_suites = true;
+            params.suites_active_tab = 3;
+        }
+        if (ImGui::MenuItem("Command Palette (Search & Remap Keys)", "Ctrl+K")) show_command_palette = true;
         if (ImGui::MenuItem("Open Failure Atlas (10 Curated Crash Cases)")) show_failure_atlas_modal = true;
         if (ImGui::MenuItem("Run Twin % Source Comparison")) {
             ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
@@ -486,6 +561,52 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("bounded-sweep", ipc_->build_project_payload_json(params));
         }
         if (ImGui::MenuItem("Equations & Physical Limits Reference")) show_equations_modal = true;
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Pro Tools")) {
+        if (ImGui::MenuItem("Unified CAE Workflow & Post-Processor", nullptr, params.open_unified_workflow)) {
+            params.open_unified_workflow = !params.open_unified_workflow;
+        }
+        if (ImGui::MenuItem("Visual Control Node Editor (MISRA-C)", nullptr, params.open_node_editor)) {
+            params.open_node_editor = !params.open_node_editor;
+        }
+        if (ImGui::MenuItem("Interactive 2D Y14.5 Drawing Sheet", nullptr, params.open_drawing_sheet)) {
+            params.open_drawing_sheet = !params.open_drawing_sheet;
+        }
+        if (ImGui::MenuItem("Parametric Variables & Config Table", nullptr, params.open_variables_window)) {
+            params.open_variables_window = !params.open_variables_window;
+        }
+        if (ImGui::MenuItem("Embedded Python Console (AerolabSession)", nullptr, params.open_python_console)) {
+            params.open_python_console = !params.open_python_console;
+        }
+        if (ImGui::MenuItem("Verified Reference Tutorial Gallery", nullptr, params.open_tutorial_gallery)) {
+            params.open_tutorial_gallery = !params.open_tutorial_gallery;
+        }
+        if (ImGui::MenuItem("Live VLM Polars & CFD Convergence", nullptr, params.open_polar_convergence)) {
+            params.open_polar_convergence = !params.open_polar_convergence;
+        }
+        if (ImGui::MenuItem("Serverless Peer Sharing (.aerobundle)", nullptr, params.open_peer_sharing)) {
+            params.open_peer_sharing = !params.open_peer_sharing;
+        }
+        ImGui::Separator();
+        bool no_py = params.no_python_mode;
+        if (ImGui::MenuItem("Zero-Python C++20 Engine Mode (--no-python)", nullptr, &no_py)) {
+            set_no_python_mode(no_py);
+        }
+        if (ImGui::BeginMenu("CAD Navigation Preset")) {
+            if (ImGui::MenuItem("Standard (L/R Orbit, Shift Pan)", nullptr, params.nav_preset == CadNavPreset::Standard))
+                params.nav_preset = CadNavPreset::Standard;
+            if (ImGui::MenuItem("Fusion 360 (MMB Pan, Shift+MMB Orbit)", nullptr, params.nav_preset == CadNavPreset::Fusion360))
+                params.nav_preset = CadNavPreset::Fusion360;
+            if (ImGui::MenuItem("SolidWorks (MMB Orbit, Ctrl+MMB Pan)", nullptr, params.nav_preset == CadNavPreset::SolidWorks))
+                params.nav_preset = CadNavPreset::SolidWorks;
+            if (ImGui::MenuItem("Blender (MMB Orbit, Shift+MMB Pan)", nullptr, params.nav_preset == CadNavPreset::Blender))
+                params.nav_preset = CadNavPreset::Blender;
+            if (ImGui::MenuItem("Siemens NX (MMB Orbit, Shift/RMB Pan)", nullptr, params.nav_preset == CadNavPreset::SiemensNX))
+                params.nav_preset = CadNavPreset::SiemensNX;
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
 
@@ -540,9 +661,18 @@ void AppWorkbench::draw_quick_toolstrip() {
         freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
     }
     ImGui::SameLine();
+    const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load", "CFD Inlet", "CFD Outlet"};
+    ImGui::SetNextItemWidth(92.0f);
+    ImGui::Combo("##PickAction", &params.pick_face_action, pick_acts, 5);
+    ImGui::SameLine();
     if (ImGui::Button(params.explode_factor > 0.1f ? "Assemble" : "Explode")) {
         params.explode_factor = (params.explode_factor > 0.1f) ? 0.0f : 1.0f;
         rebuild_geometry();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(section_cut.enabled ? "Cut View: ON" : "Cut View")) {
+        section_cut.enabled = !section_cut.enabled;
+        if (section_cut.enabled) recenter_section_cut();
     }
     ImGui::SameLine();
     if (ImGui::Button(params.motion_study_active ? "Motion: ON" : "Motion")) {
@@ -570,12 +700,25 @@ void AppWorkbench::draw_quick_toolstrip() {
         trigger_embedded_cfd_fea_solve();
     }
     ImGui::SameLine();
+    if (ImGui::Button("Viscous 3D")) {
+        run_viscous_3d_cfd_cpp();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("NL FEA")) {
+        run_nonlinear_fea_cpp();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(shading_mode == ShadingMode::ZebraStripes ? "Zebra: ON" : "Zebra")) {
+        shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
+        rebuild_geometry();
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Run 6-DoF")) {
         ipc_->run_cpp_rk4_multirotor(params, evidence);
         if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
     }
     ImGui::SameLine();
-    if (ImGui::Button(lib_mates_ui.open_library_window ? "Library: ON" : "Library (81)")) {
+    if (ImGui::Button(lib_mates_ui.open_library_window ? "Library: ON" : "Library (170)")) {
         lib_mates_ui.open_library_window = !lib_mates_ui.open_library_window;
     }
     ImGui::SameLine();
@@ -600,6 +743,11 @@ void AppWorkbench::draw_quick_toolstrip() {
 
 void AppWorkbench::draw_left_feature_tree() {
     ImGui::Begin("Model & Feature Tree");
+    if (logo_tex_) {
+        ImGui::Image(static_cast<ImTextureID>(logo_texture_id()), ImVec2(24.0f, 24.0f));
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    }
     ImGui::Text("Project: %s", params.project_name.c_str());
     ImGui::Separator();
 
@@ -617,20 +765,43 @@ void AppWorkbench::draw_left_feature_tree() {
 
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Assembly Components", ImGuiTreeNodeFlags_DefaultOpen)) {
-        for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
-            const auto &part = scene.assembly_parts[i];
-            const ImVec4 badge = part.is_custom_part
-                                     ? ImVec4(0.14f, 0.65f, 0.38f, 1.0f)
-                                     : (i % 3 == 0 ? ImVec4(0.18f, 0.44f, 0.86f, 1.0f)
-                                                   : (i % 3 == 1 ? ImVec4(0.88f, 0.56f, 0.14f, 1.0f)
-                                                                 : ImVec4(0.42f, 0.48f, 0.58f, 1.0f)));
-            ImGui::ColorButton("##p_swatch", badge, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10.0f, 10.0f));
-            ImGui::SameLine();
-            char label[160];
-            std::snprintf(label, sizeof(label), "%s  (%.3f kg)", part.name.c_str(), part.mass_kg);
-            if (ImGui::Selectable(label, selected_part_idx == i)) {
-                selected_part_idx = (selected_part_idx == i) ? -1 : i;
-                rebuild_geometry();
+        if (!scene.instances.empty()) {
+            ImGui::TextDisabled("GPU-Instanced: %zu | BVH Overlaps: %d", scene.instances.size(), scene.bvh_overlap_pairs);
+        }
+        const int n_parts = static_cast<int>(scene.assembly_parts.size());
+        if (n_parts > 48) {
+            if (ImGui::BeginChild("##parts_clip_list", ImVec2(0.0f, 180.0f), true)) {
+                ImGuiListClipper clipper;
+                clipper.Begin(n_parts);
+                while (clipper.Step()) {
+                    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                        const auto &part = scene.assembly_parts[i];
+                        char label[160];
+                        std::snprintf(label, sizeof(label), "%s  (%.3f kg)##p%d", part.name.c_str(), part.mass_kg, i);
+                        if (ImGui::Selectable(label, selected_part_idx == i)) {
+                            selected_part_idx = (selected_part_idx == i) ? -1 : i;
+                            rebuild_geometry();
+                        }
+                    }
+                }
+            }
+            ImGui::EndChild();
+        } else {
+            for (int i = 0; i < n_parts; ++i) {
+                const auto &part = scene.assembly_parts[i];
+                const ImVec4 badge = part.is_custom_part
+                                         ? ImVec4(0.14f, 0.65f, 0.38f, 1.0f)
+                                         : (i % 3 == 0 ? ImVec4(0.18f, 0.44f, 0.86f, 1.0f)
+                                                       : (i % 3 == 1 ? ImVec4(0.88f, 0.56f, 0.14f, 1.0f)
+                                                                     : ImVec4(0.42f, 0.48f, 0.58f, 1.0f)));
+                ImGui::ColorButton("##p_swatch", badge, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10.0f, 10.0f));
+                ImGui::SameLine();
+                char label[160];
+                std::snprintf(label, sizeof(label), "%s  (%.3f kg)", part.name.c_str(), part.mass_kg);
+                if (ImGui::Selectable(label, selected_part_idx == i)) {
+                    selected_part_idx = (selected_part_idx == i) ? -1 : i;
+                    rebuild_geometry();
+                }
             }
         }
     }
@@ -641,6 +812,9 @@ void AppWorkbench::draw_left_feature_tree() {
         ImGui::TextColored(st.last_ok ? ImVec4(0.10f, 0.42f, 0.25f, 1.0f) : ImVec4(0.80f, 0.16f, 0.16f, 1.0f),
                            "%s", st.last_ok ? "Worker Ready / OK" : "Worker Warning / Error");
         ImGui::TextWrapped("%s", st.summary_line.c_str());
+        if (st.running && ImGui::Button("Cancel Active Job")) {
+            ipc_->cancel_active_job();
+        }
         if (!export_banner.empty()) {
             ImGui::Separator();
             ImGui::TextWrapped("%s", export_banner.c_str());
@@ -667,50 +841,245 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         v_quat = evidence.traj_quat_wxyz[idx];
     }
 
+    if (section_cut.enabled) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+        if (ImGui::BeginChild("##section_cut_strip", ImVec2(0.0f, 34.0f), false,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ImVec4(0.84f, 0.36f, 0.04f, 1.0f), "Section Cut:");
+            ImGui::SameLine();
+            auto axis_btn = [&](const char *lbl, SectionCutAxis ax) {
+                const bool active = (section_cut.axis == ax);
+                if (active) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.39f, 0.92f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                }
+                if (ImGui::Button(lbl, ImVec2(26.0f, 0.0f))) {
+                    section_cut.axis = ax;
+                    recenter_section_cut();
+                }
+                if (active) ImGui::PopStyleColor(2);
+                ImGui::SameLine();
+            };
+            axis_btn("X", SectionCutAxis::X);
+            axis_btn("Y", SectionCutAxis::Y);
+            axis_btn("Z", SectionCutAxis::Z);
+
+            std::array<float, 3> bmin{-0.6f, -0.6f, -0.3f}, bmax{0.6f, 0.6f, 0.3f};
+            if (viewport_) viewport_->scene_bounds(bmin, bmax);
+            const int a = static_cast<int>(section_cut.axis);
+            const float span = std::max(0.05f, bmax[a] - bmin[a]);
+            const float pad = 0.05f * span;
+            ImGui::SetNextItemWidth(std::max(110.0f, std::min(220.0f, ImGui::GetContentRegionAvail().x - 245.0f)));
+            ImGui::SliderFloat("##cut_offset", &section_cut.offset_m, bmin[a] - pad, bmax[a] + pad, "%.3f m");
+            ImGui::SameLine();
+            ImGui::Checkbox("Flip", &section_cut.flip);
+            ImGui::SameLine();
+            ImGui::Checkbox("Frame", &section_cut.show_plane_guide);
+            ImGui::SameLine();
+            if (ImGui::Button("Center")) recenter_section_cut();
+            ImGui::SameLine();
+            if (ImGui::Button("Off")) section_cut.enabled = false;
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+    }
+
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bar_h = evidence.has_trajectory ? 34.0f : 0.0f;
     last_vp_w_ = std::max(64, static_cast<int>(avail.x));
     last_vp_h_ = std::max(64, static_cast<int>(avail.y - bar_h));
 
+    const std::array<float, 3> gizmo_anchor{
+        static_cast<float>(evidence.center_of_mass_m[0]) + params.transform_offset_m[0],
+        static_cast<float>(evidence.center_of_mass_m[1]) + params.transform_offset_m[1],
+        static_cast<float>(evidence.center_of_mass_m[2]) + params.transform_offset_m[2],
+    };
     viewport_->render(last_vp_w_, last_vp_h_, camera, viewport_layout, shading_mode, dark_canvas,
-                      show_wake, show_cog, evidence.center_of_mass_m, v_pos, v_quat, cfd_fea_cache.has_field);
+                      show_wake, show_cog, evidence.center_of_mass_m, v_pos, v_quat,
+                      cfd_fea_cache.has_field, section_cut,
+                      params.show_isosurface, params.show_velocity_vectors,
+                      params.show_transform_gizmo, gizmo_anchor, params.gizmo_axis);
 
     const ImVec2 vp_pos = ImGui::GetCursorScreenPos();
     const ImVec2 vp_size(static_cast<float>(last_vp_w_), static_cast<float>(last_vp_h_));
     ImGui::Image(static_cast<ImTextureID>(viewport_->texture_id()), vp_size, ImVec2(0, 1), ImVec2(1, 0));
 
+    static int dragging_gizmo_ax = -1;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        dragging_gizmo_ax = -1;
+    }
+
     if (ImGui::IsItemHovered()) {
         const ImGuiIO &io = ImGui::GetIO();
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
+            std::array<float, 3> bmin{}, bmax{};
+            viewport_->scene_bounds(bmin, bmax);
+            camera.target_m = {0.5f * (bmin[0] + bmax[0]), 0.5f * (bmin[1] + bmax[1]), 0.5f * (bmin[2] + bmax[2])};
+            const float dx = bmax[0] - bmin[0], dy = bmax[1] - bmin[1], dz = bmax[2] - bmin[2];
+            const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+            camera.distance_m = std::clamp(std::max(0.45f, diag * 1.45f), 0.35f, 14.0f);
+            export_banner = "Framed camera onto scene bounds (F).";
+        }
         if ((freeform_ui.pick_face_mode || io.KeyCtrl) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const auto hit = pick_face_under_cursor(
                 scene, brep_cache, camera, viewport_layout, last_vp_w_, last_vp_h_,
                 io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y);
             if (hit.hit) {
                 push_undo_snapshot();
-                params.active_part.picked_face_id = hit.face_id;
-                params.active_part.active_workplane = hit.workplane;
-                params.active_part.freeform_sketch.workplane = hit.workplane;
-                freeform_ui.open_window = true;
+                auto toggle_face = [&](std::vector<int> &vec) {
+                    auto it = std::find(vec.begin(), vec.end(), hit.face_id);
+                    if (it != vec.end()) vec.erase(it);
+                    else vec.push_back(hit.face_id);
+                };
+                if (params.pick_face_action == 1) {
+                    toggle_face(params.fea_fixed_face_ids);
+                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as FEA Fixed SPC";
+                } else if (params.pick_face_action == 2) {
+                    toggle_face(params.fea_loaded_face_ids);
+                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as FEA Force Load";
+                } else if (params.pick_face_action == 3) {
+                    toggle_face(params.cfd_inlet_face_ids);
+                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as CFD Inlet";
+                } else if (params.pick_face_action == 4) {
+                    toggle_face(params.cfd_outlet_face_ids);
+                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as CFD Outlet";
+                } else {
+                    params.active_part.picked_face_id = hit.face_id;
+                    params.active_part.active_workplane = hit.workplane;
+                    params.active_part.freeform_sketch.workplane = hit.workplane;
+                    freeform_ui.open_window = true;
+                    export_banner = "Picked 3D Face #" + std::to_string(hit.face_id) + " as active sketch plane";
+                }
                 freeform_ui.pick_face_mode = false;
-                export_banner = "Picked 3D Face #" + std::to_string(hit.face_id) + " as active sketch plane";
                 rebuild_geometry();
             }
+        } else if (params.show_transform_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const int ax = pick_gizmo_axis_under_cursor(
+                camera, viewport_layout, last_vp_w_, last_vp_h_,
+                io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y, gizmo_anchor);
+            if (ax >= 0 && ax <= 2) {
+                params.gizmo_axis = ax;
+                dragging_gizmo_ax = ax;
+                push_undo_snapshot();
+                static const char *kAxisLbl[3] = {"X", "Y", "Z"};
+                export_banner = std::string("Dragging 3D Gizmo ") + kAxisLbl[ax] + " axis";
+            }
         }
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) || ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-            if (!io.KeyShift) {
+
+        if (dragging_gizmo_ax >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
+            params.transform_offset_m[dragging_gizmo_ax] =
+                std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
+        } else {
+            const bool drag_l = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
+            const bool drag_r = ImGui::IsMouseDragging(ImGuiMouseButton_Right);
+            const bool drag_m = ImGui::IsMouseDragging(ImGuiMouseButton_Middle);
+            bool do_orbit = false, do_pan = false, do_zoom_drag = false;
+            switch (params.nav_preset) {
+            case CadNavPreset::Fusion360:
+                if (drag_m && io.KeyShift) do_orbit = true;
+                else if (drag_m) do_pan = true;
+                else if (drag_l || drag_r) { do_orbit = !io.KeyShift; do_pan = io.KeyShift; }
+                break;
+            case CadNavPreset::SolidWorks:
+                if (drag_m && io.KeyCtrl) do_pan = true;
+                else if (drag_m && io.KeyShift) do_zoom_drag = true;
+                else if (drag_m || drag_r || drag_l) do_orbit = true;
+                break;
+            case CadNavPreset::Blender:
+                if (drag_m && io.KeyShift) do_pan = true;
+                else if (drag_m || drag_r || drag_l) do_orbit = true;
+                break;
+            case CadNavPreset::SiemensNX:
+                if (drag_m && (drag_r || io.KeyShift)) do_pan = true;
+                else if (drag_m || drag_r || drag_l) do_orbit = true;
+                break;
+            case CadNavPreset::Standard:
+            default:
+                if (drag_r || drag_l) {
+                    if (params.show_transform_gizmo && io.KeyShift) {
+                        const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
+                        params.transform_offset_m[params.gizmo_axis] =
+                            std::clamp(params.transform_offset_m[params.gizmo_axis] + delta_m, -2.0f, 2.0f);
+                    } else if (!io.KeyShift) {
+                        do_orbit = true;
+                    } else {
+                        do_pan = true;
+                    }
+                } else if (drag_m) {
+                    do_pan = true;
+                }
+                break;
+            }
+            if (do_orbit) {
                 camera.yaw_deg -= io.MouseDelta.x * 0.45f;
                 camera.pitch_deg = std::clamp(camera.pitch_deg + io.MouseDelta.y * 0.40f, -82.0f, 82.0f);
-            } else {
-                camera.target_m[2] += io.MouseDelta.y * 0.002f;
+            } else if (do_pan) {
+                const float yaw_r = camera.yaw_deg * kPi / 180.0f;
+                const float scale = 0.0022f * camera.distance_m;
+                camera.target_m[0] += (-std::sin(yaw_r) * io.MouseDelta.x) * scale;
+                camera.target_m[1] += (std::cos(yaw_r) * io.MouseDelta.x) * scale;
+                camera.target_m[2] += io.MouseDelta.y * scale;
+            } else if (do_zoom_drag) {
+                camera.distance_m = std::clamp(camera.distance_m * (1.0f + io.MouseDelta.y * 0.008f), 0.35f, 14.0f);
             }
         }
         if (io.MouseWheel != 0.0f) {
             camera.distance_m = std::clamp(camera.distance_m * std::pow(0.90f, io.MouseWheel), 0.35f, 14.0f);
         }
+        if (io.KeyAlt && cfd_fea_cache.has_field) {
+            const auto h_probe = pick_face_under_cursor(
+                scene, brep_cache, camera, viewport_layout, last_vp_w_, last_vp_h_,
+                io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y);
+            if (h_probe.hit) {
+                ImGui::BeginTooltip();
+                ImGui::Text("Field Probe | Face #%d | XYZ=(%.3f, %.3f, %.3f) m",
+                            h_probe.face_id, h_probe.hit_pos_m[0], h_probe.hit_pos_m[1], h_probe.hit_pos_m[2]);
+                ImGui::Text("CL=%.3f CD=%.4f Cp_min=%.2f | VM_max=%.1f MPa Disp=%.2f mm",
+                            cfd_fea_cache.integrated_cl, cfd_fea_cache.integrated_cd, cfd_fea_cache.peak_suction_cp,
+                            cfd_fea_cache.peak_vm_mpa, cfd_fea_cache.max_disp_mm);
+                ImGui::EndTooltip();
+            }
+        }
     }
 
     draw_view_cube_and_triad(ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout);
     draw_pfd_hud_overlay(params, evidence, vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
+
+    // Compact CAE Scalar Colorbar Legend when contour or iso-surface visualization is active
+    if (shading_mode == ShadingMode::SurfaceCp || shading_mode == ShadingMode::StressVonMises ||
+        shading_mode == ShadingMode::ViscousYPlusThermal || shading_mode == ShadingMode::PlasticCompositeDamage ||
+        params.show_isosurface) {
+        ImDrawList *vdl = ImGui::GetWindowDrawList();
+        const float bx = vp_pos.x + vp_size.x - 92.0f;
+        const float by = vp_pos.y + 115.0f;
+        const float bw = 14.0f, bh = 130.0f;
+        vdl->AddRectFilled(ImVec2(bx - 10.0f, by - 22.0f), ImVec2(bx + 82.0f, by + bh + 22.0f), IM_COL32(250, 252, 255, 220), 6.0f);
+        const int bands = 16;
+        for (int b = 0; b < bands; ++b) {
+            const float t0 = 1.0f - static_cast<float>(b) / bands;
+            const float t1 = 1.0f - static_cast<float>(b + 1) / bands;
+            const ImU32 col = IM_COL32(
+                static_cast<int>(255.0f * std::clamp(1.6f * t0, 0.1f, 0.95f)),
+                static_cast<int>(255.0f * std::clamp(1.0f - std::abs(t0 - 0.5f) * 1.6f, 0.15f, 0.92f)),
+                static_cast<int>(255.0f * std::clamp(1.6f * (1.0f - t0), 0.1f, 0.95f)),
+                255);
+            vdl->AddRectFilled(ImVec2(bx, by + (1.0f - t0) * bh), ImVec2(bx + bw, by + (1.0f - t1) * bh + 0.5f), col);
+        }
+        vdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(30, 41, 59, 255));
+        const char *hdr = (shading_mode == ShadingMode::StressVonMises) ? "VM (MPa)" : "Scalar Cp";
+        const float vmax = (shading_mode == ShadingMode::StressVonMises) ? static_cast<float>(std::max(1.0, cfd_fea_cache.peak_vm_mpa)) : params.scalar_range_max;
+        const float vmin = (shading_mode == ShadingMode::StressVonMises) ? 0.0f : params.scalar_range_min;
+        char s_max[24], s_mid[24], s_min[24];
+        std::snprintf(s_max, sizeof(s_max), "%.2f", vmax);
+        std::snprintf(s_mid, sizeof(s_mid), "%.2f", 0.5f * (vmax + vmin));
+        std::snprintf(s_min, sizeof(s_min), "%.2f", vmin);
+        vdl->AddText(ImVec2(bx - 4.0f, by - 18.0f), IM_COL32(15, 23, 42, 255), hdr);
+        vdl->AddText(ImVec2(bx + bw + 6.0f, by - 4.0f), IM_COL32(15, 23, 42, 255), s_max);
+        vdl->AddText(ImVec2(bx + bw + 6.0f, by + 0.5f * bh - 6.0f), IM_COL32(15, 23, 42, 255), s_mid);
+        vdl->AddText(ImVec2(bx + bw + 6.0f, by + bh - 10.0f), IM_COL32(15, 23, 42, 255), s_min);
+    }
 
     if (evidence.has_trajectory) {
         ImGui::SetCursorPos(ImVec2(8.0f, vp_size.y + 6.0f));
@@ -915,10 +1284,20 @@ void AppWorkbench::draw_right_inspector() {
 
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("C++20 Physics & Electronics", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Text("Mass: %.3f kg | T/W: %.2fx", evidence.total_mass_kg, evidence.thrust_to_weight);
+        if (params.unit_system == DisplayUnitSystem::AviationImperial) {
+            ImGui::Text("Mass: %.2f lb | T/W: %.2fx (Lift: %.1f lbf)",
+                        evidence.total_mass_kg * 2.20462, evidence.thrust_to_weight, evidence.lift_n * 0.224809);
+            ImGui::Text("Span: %.2f ft | Speed: %.1f kts (%.1f ft/s)",
+                        params.wingspan_m * 3.28084, params.airspeed_m_s * 1.94384, params.airspeed_m_s * 3.28084);
+        } else {
+            ImGui::Text("Mass: %.3f kg | T/W: %.2fx", evidence.total_mass_kg, evidence.thrust_to_weight);
+        }
         ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
         ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
-        ImGui::Text("Wind: %.1f m/s | Rho: %.3f | FoS: %.2fx", evidence.wind_speed_m_s, evidence.air_density_kg_m3, evidence.structural_fos);
+        ImGui::Text("Wind: %.1f %s | Rho: %.3f | FoS: %.2fx",
+                    (params.unit_system == DisplayUnitSystem::AviationImperial) ? (evidence.wind_speed_m_s * 1.94384) : evidence.wind_speed_m_s,
+                    (params.unit_system == DisplayUnitSystem::AviationImperial) ? "kts" : "m/s",
+                    evidence.air_density_kg_m3, evidence.structural_fos);
         ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx) | Wire: %.2fV [<=%.0fA, x%.2f]",
                     evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
                     evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
@@ -1169,9 +1548,18 @@ void AppWorkbench::draw_modals() {
         show_about_modal = false;
     }
     if (ImGui::BeginPopupModal("About Aerodynamics Lab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Aerodynamics Lab — Standalone Zero-Engine Engineering Workbench");
+        if (logo_tex_) {
+            ImGui::Image(static_cast<ImTextureID>(logo_texture_id()), ImVec2(104.0f, 104.0f));
+            ImGui::SameLine();
+        }
+        ImGui::BeginGroup();
+        ImGui::Text("Aerodynamics Lab - Standalone Zero-Engine Engineering Workbench");
+        ImGui::Spacing();
         ImGui::Text("Stack: C++20 + OpenGL 3.3 Core + Dear ImGui Docking + lab_core + Open CASCADE / Python");
-        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+        ImGui::Text("Capabilities: Parametric & OCCT CAD, Live 3D Section Cut, C3D8I FEA, Fluid-Mesh CFD, 6-DoF RK4");
+        ImGui::Spacing();
+        if (ImGui::Button("Close", ImVec2(110.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        ImGui::EndGroup();
         ImGui::EndPopup();
     }
 
@@ -1262,6 +1650,95 @@ void AppWorkbench::draw_modals() {
             rebuild_geometry();
             ImGui::CloseCurrentPopup();
         }
+        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // Global CAD Command Palette + Configurable Keymap (Ctrl+K, F2/F3/F4/F6)
+    const ImGuiIO &io = ImGui::GetIO();
+    if (!io.WantTextInput) {
+        if ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+            show_command_palette = true;
+        }
+        auto match_fkey = [](const std::string &k) -> bool {
+            if (k == "F2") return ImGui::IsKeyPressed(ImGuiKey_F2, false);
+            if (k == "F3") return ImGui::IsKeyPressed(ImGuiKey_F3, false);
+            if (k == "F4") return ImGui::IsKeyPressed(ImGuiKey_F4, false);
+            if (k == "F6") return ImGui::IsKeyPressed(ImGuiKey_F6, false);
+            if (k == "F7") return ImGui::IsKeyPressed(ImGuiKey_F7, false);
+            if (k == "F8") return ImGui::IsKeyPressed(ImGuiKey_F8, false);
+            return false;
+        };
+        if (match_fkey(key_cut_view)) {
+            section_cut.enabled = !section_cut.enabled;
+            if (section_cut.enabled) recenter_section_cut();
+        }
+        if (match_fkey(key_zebra)) {
+            shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
+            rebuild_geometry();
+        }
+        if (match_fkey(key_viscous_cfd)) run_viscous_3d_cfd_cpp();
+        if (match_fkey(key_nl_fea)) run_nonlinear_fea_cpp();
+    }
+
+    if (show_command_palette) {
+        ImGui::OpenPopup("Command Palette & Keymap");
+        show_command_palette = false;
+    }
+    if (ImGui::BeginPopupModal("Command Palette & Keymap", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::InputTextWithHint("##cmd_search", "Search command (CFD, FEA, Zebra, V&V, AMR, Cut, PDM)...", palette_query, sizeof(palette_query));
+        ImGui::Separator();
+        std::string q_low = palette_query;
+        for (char &ch : q_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        auto match_cmd = [&](const char *lbl) -> bool {
+            if (q_low.empty()) return true;
+            std::string l_low = lbl;
+            for (char &ch : l_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return l_low.find(q_low) != std::string::npos;
+        };
+        if (match_cmd("Solve 3D Viscous Navier-Stokes CFD") && ImGui::Selectable("Solve 3D Viscous Navier-Stokes CFD")) {
+            run_viscous_3d_cfd_cpp();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Run Nonlinear Composite & Impact FEA") && ImGui::Selectable("Run Nonlinear Composite & Impact FEA")) {
+            run_nonlinear_fea_cpp();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Open MMS / GCI / AMR / Adjoint V&V Suite") && ImGui::Selectable("Open MMS / GCI / AMR / Adjoint V&V Suite")) {
+            params.show_engineering_suites = true;
+            params.suites_active_tab = 3;
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Toggle Class-A Zebra Reflection Stripes") && ImGui::Selectable("Toggle Class-A Zebra Reflection Stripes")) {
+            shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
+            rebuild_geometry();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Toggle 3D Section / Cut View") && ImGui::Selectable("Toggle 3D Section / Cut View")) {
+            section_cut.enabled = !section_cut.enabled;
+            if (section_cut.enabled) recenter_section_cut();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Load 2,000-Part GPU-Instanced Assembly") && ImGui::Selectable("Load 2,000-Part GPU-Instanced Assembly")) {
+            switch_family(VehicleFamily::Benchmark2000);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("Customizable Keybindings (.local/config/keymap.json):");
+        char b_cut[16], b_zeb[16], b_cfd[16], b_fea[16];
+        std::snprintf(b_cut, sizeof(b_cut), "%s", key_cut_view.c_str());
+        std::snprintf(b_zeb, sizeof(b_zeb), "%s", key_zebra.c_str());
+        std::snprintf(b_cfd, sizeof(b_cfd), "%s", key_viscous_cfd.c_str());
+        std::snprintf(b_fea, sizeof(b_fea), "%s", key_nl_fea.c_str());
+        if (ImGui::InputText("Cut View Key", b_cut, sizeof(b_cut))) key_cut_view = b_cut;
+        if (ImGui::InputText("Zebra Key", b_zeb, sizeof(b_zeb))) key_zebra = b_zeb;
+        if (ImGui::InputText("Viscous CFD Key", b_cfd, sizeof(b_cfd))) key_viscous_cfd = b_cfd;
+        if (ImGui::InputText("Nonlinear FEA Key", b_fea, sizeof(b_fea))) key_nl_fea = b_fea;
+        if (ImGui::Button("Save Keymap")) {
+            save_keymap();
+            export_banner = "Saved custom keybindings -> .local/config/keymap.json";
+        }
+        ImGui::SameLine();
         if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }

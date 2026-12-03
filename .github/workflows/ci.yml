@@ -66,7 +66,8 @@ jobs:
           cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
           cmake --build apps/native/build --parallel 2
           ctest --test-dir apps/native/build --output-on-failure
-          xvfb-run -a ./apps/native/build/AerodynamicsLab --smoke-test --4view --screenshot /tmp/native_smoke.png
+          xvfb-run -a ./apps/native/build/AerodynamicsLab --smoke-test --no-python --4view --screenshot /tmp/native_smoke.png
+          python3 scripts/package_unix_app.py dist/unix_linux --platform linux --tar dist/AerodynamicsLab-linux-x86_64.tar.gz
           test -s /tmp/native_smoke.png
           cmake -S packages/engineering-core -B packages/engineering-core/build -DCMAKE_BUILD_TYPE=Release -DLAB_BUILD_GDEXTENSION=OFF
           cmake --build packages/engineering-core/build --parallel 2
@@ -100,6 +101,8 @@ jobs:
           python scripts/check_master_plan.py --check
           python scripts/reconcile_registry.py --check
           python scripts/export_contracts.py --check
+          python scripts/build_scientific_dossier.py --check
+          python scripts/generate_capability_matrix.py --check
       - name: Run pytest (physics, integration, regression)
         run: pytest
 
@@ -158,3 +161,15 @@ jobs:
       - name: Clean up the test stack
         if: always()
         run: docker compose --project-name aeroforge-e2e down --volumes
+
+  macos-native:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test C++20 lab_core and native workbench (macOS)
+        run: |
+          cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build apps/native/build --parallel 4
+          ctest --test-dir apps/native/build -R "engineering_|native_cad_tests" --output-on-failure
+          python3 scripts/package_unix_app.py dist/unix_macos --platform macos

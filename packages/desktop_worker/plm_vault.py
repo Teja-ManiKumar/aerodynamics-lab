@@ -342,3 +342,120 @@ def run_plm_vault_workflow(spec: dict[str, Any], work_dir: Path) -> dict[str, An
         "eco": eco,
         "bom_rollup": rollup,
     }
+
+
+def run_plm_vault_action(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
+    """Stateful CLI action for native PDM Vault panel: init/inspect/checkout/checkin/promote/eco."""
+    vault = PlmEngineeringVault(work_dir)
+    item_id = str(spec.get("item_id", "AIRFRAME-TOP")).strip() or "AIRFRAME-TOP"
+    user = str(spec.get("user", "lead_eng")).strip() or "lead_eng"
+    action = str(spec.get("action", "inspect")).lower()
+
+    if item_id not in vault.db["items"] and action != "import_delta_pack":
+        vault.register_or_revise(
+            item_id,
+            name=str(spec.get("name", "AerodynamicsLab_UAV")),
+            revision="A",
+            payload={"wingspan_m": float(spec.get("wingspan_m", 1.65)), "family": str(spec.get("family", "multirotor"))},
+            unit_mass_kg=float(spec.get("mass_kg", 3.5)),
+            unit_cost_usd=float(spec.get("cost_usd", 420.0)),
+            author=user,
+            note="Initial CAD Vault baseline",
+        )
+
+    msg = f"Inspected {item_id}"
+    if action == "checkout":
+        vault.checkout(item_id, user=user)
+        msg = f"Checked out {item_id} lock -> {user}"
+    elif action == "checkin":
+        entry = vault.db["items"][item_id]
+        cur_rev = entry["latest_rev"]
+        next_rev = chr(min(ord("Z"), ord(cur_rev[0]) + 1)) if len(cur_rev) == 1 and cur_rev.isalpha() else f"{cur_rev}_R"
+        rec = vault.checkin(
+            item_id,
+            user=user,
+            new_revision=next_rev,
+            payload={"wingspan_m": float(spec.get("wingspan_m", 1.65)), "family": str(spec.get("family", "multirotor"))},
+            unit_mass_kg=float(spec.get("mass_kg", 3.5)),
+            note=str(spec.get("note", "Engineering design update")),
+        )
+        msg = f"Checked in {item_id} Rev {next_rev} (sha256={rec['content_sha256'][:12]})"
+    elif action == "promote":
+        entry = vault.db["items"][item_id]
+        rev_id = str(spec.get("revision") or entry["latest_rev"]).upper()
+        cur_state = entry["revisions"][rev_id]["lifecycle"]
+        target = "IN_REVIEW" if cur_state == "IN_WORK" else ("RELEASED" if cur_state == "IN_REVIEW" else cur_state)
+        if target != cur_state:
+            rec = vault.transition_lifecycle(
+                item_id,
+                revision=rev_id,
+                target_state=target,
+                reviewer=user,
+                verification_digest=entry["revisions"][rev_id]["content_sha256"] if target == "RELEASED" else None,
+            )
+            msg = f"Promoted {item_id}:{rev_id} -> {rec['lifecycle']}"
+    elif action == "eco":
+        entry = vault.db["items"][item_id]
+        revs = sorted(entry["revisions"].keys())
+        from_rev = revs[-2] if len(revs) >= 2 else revs[0]
+        to_rev = revs[-1]
+        if from_rev != to_rev:
+            eco = vault.create_eco_change_order(
+                item_id,
+                from_rev=from_rev,
+                to_rev=to_rev,
+                rationale=str(spec.get("note", "Design revision & BOM release update")),
+                approver=user,
+            )
+            msg = f"Created ECO {eco['eco_id']} ({from_rev}->{to_rev}, dMass={eco['unit_mass_delta_kg']:+.3f} kg)"
+        else:
+            msg = "Need >= 2 revisions to emit ECO diff (Check-In a new rev first)"
+    elif action == "export_delta_pack":
+        pack_path = Path(spec.get("pack_path") or (work_dir / f"{item_id}_sync.aeropdm"))
+        pack_path.parent.mkdir(parents=True, exist_ok=True)
+        pack_body = {
+            "schema_version": "aeropdm-1.0",
+            "source_vault": str(work_dir),
+            "item_id": item_id,
+            "item": vault.db["items"][item_id],
+            "ecos": [e for e in vault.db.get("ecos", []) if e.get("item_id") == item_id],
+        }
+        canon = json.dumps(pack_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        pack_body["bundle_sha256"] = sha256(canon).hexdigest()
+        pack_path.write_text(json.dumps(pack_body, indent=2), encoding="utf-8")
+        msg = f"Exported air-gapped .aeropdm sync bundle -> {pack_path.name} ({pack_body['bundle_sha256'][:12]})"
+    elif action == "import_delta_pack":
+        pack_path = Path(spec["pack_path"])
+        raw = json.loads(pack_path.read_text(encoding="utf-8"))
+        claimed_sha = raw.pop("bundle_sha256", "")
+        recomputed_sha = sha256(json.dumps(raw, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        if claimed_sha != recomputed_sha:
+            raise ValueError(".aeropdm delta bundle SHA-256 verification failed: bundle corrupted or tampered")
+        imp_id = str(raw["item_id"])
+        imp_revs = raw["item"]["revisions"]
+        local_entry = vault.db["items"].setdefault(imp_id, raw["item"])
+        merged = 0
+        for r_id, r_rec in imp_revs.items():
+            if r_id in local_entry["revisions"]:
+                if local_entry["revisions"][r_id]["content_sha256"] != r_rec["content_sha256"]:
+                    raise ValueError(f"Offline PDM replication conflict on {imp_id}:{r_id}: divergent revision hash")
+            else:
+                local_entry["revisions"][r_id] = r_rec
+                merged += 1
+        local_entry["latest_rev"] = sorted(local_entry["revisions"].keys())[-1]
+        vault._save()
+        msg = f"Imported & verified .aeropdm bundle for {imp_id} (+{merged} new revisions, 0 conflicts)"
+
+    entry = vault.db["items"][item_id]
+    latest = entry["revisions"][entry["latest_rev"]]
+    return {
+        "schema_version": "1.0",
+        "item_id": item_id,
+        "checked_out_by": entry["checked_out_by"],
+        "latest_rev": entry["latest_rev"],
+        "lifecycle": latest["lifecycle"],
+        "sha256": latest["content_sha256"],
+        "revision_count": len(entry["revisions"]),
+        "eco_count": len(vault.db.get("ecos", [])),
+        "message": msg,
+    }

@@ -8,7 +8,7 @@
 - **Registered external sources:** `70` (`data/registry.json`)
 - **Tracked empirical campaigns:** `20` (all `DEVELOPMENT`; zero physical acceptance claims)
 - **Clean-room Apache-2.0 airfoil coordinate sets bundled:** `3` (`data/airfoils/airfoil_manifest.json`)
-- **CycloneDX-subset SBOM components:** `363` (PyPI backend `40`, PyPI CAD `76`, npm web `247`)
+- **CycloneDX-subset SBOM components:** `367` (PyPI backend `40`, PyPI CAD `76`, npm web `247`)
 
 ## 2. Core Physics & Estimation Kernels (Strict SI, Right-Handed Z-Up, Hamilton `wxyz`)
 
@@ -35,4 +35,4 @@
 
 - **Core component & multirotor (`data/research/frozen_protocols.json`):** `P0A026-PROP-BATTERY-COMPONENT-V1`, `P0A026-QUAD-MN3508-FLIGHT-V1`
 - **Extended 4-family & weather/autonomy (`data/research/extended_protocols.json`):** `P0B012-FIXEDWING-GLIDER-V1`, `P0C014-ROTORCRAFT-VTOL-V1`, `P0D009-ADVERSE-WEATHER-V1`, `P0D019-AUTONOMY-SITL-V1`
-<!-- dossier_sha256_prefix: 8f3a6efca9f6bf80 -->
+<!-- dossier_sha256_prefix: e12cb5ead7210f2a -->

@@ -8560,8 +8560,8 @@
     },
     {
       "path": "data/components/standards/standard_library_catalog.json",
-      "bytes_hashed": 23604,
-      "sha256": "5843933baf1f110852d5eee56889bfce0df83c6d80505fc7911482d57b4f3ad2",
+      "bytes_hashed": 49639,
+      "sha256": "216896981c7077e1c50c8d462f7f3b3f6c1c4ef55a42b6bfc1b1ef7f41ca25bb",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

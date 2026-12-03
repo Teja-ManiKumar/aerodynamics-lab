@@ -1,0 +1,77 @@
+{
+  "schema": "aerodynamics_lab.do330_qualification_kit.v1",
+  "epistemic_status": "USER_ENVIRONMENT_QUALIFICATION_TEMPLATE",
+  "certification_disclaimer": "NOT FAA/EASA pre-certified. Provides PSAC/TQP/TOR structure and bidirectional requirement traceability for user-environment qualification.",
+  "documents": {
+    "PSAC": {
+      "title": "Plan for Software Aspects of Certification (Template)",
+      "dal_scope": "DAL-C / DAL-B Template Mapping",
+      "target_runtime": "Standalone C++20/C99 deterministic offline execution"
+    },
+    "TQP": {
+      "title": "Tool Qualification Plan (DO-330 TQL-5 Verification / Template)",
+      "code_generator": "packages/physics/autonomy/misra_codegen.py",
+      "verification_oracle": "verify_sil_compiled_equivalence (< 1e-11 Nm SIL parity)"
+    },
+    "TOR": {
+      "title": "Tool Operational Requirements (MISRA-C:2012 Attitude Controller)",
+      "operational_bounds": [
+        "Finite inputs (dt_s > 0, max_torque_nm > 0)",
+        "Zero heap allocation (no malloc/calloc/free)",
+        "No recursion or goto",
+        "Fail-closed torque_cmd_nm = 0.0 with fault_code = 1U on non-finite input"
+      ]
+    }
+  },
+  "traceability_matrix": [
+    {
+      "req_id": "REQ-FC-001",
+      "title": "Use deterministic fixed-step dt_s > 0 with finite state/reference checks (fail-closed zero torque on non-finite input).",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: aero_fc_step",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_sil_compiled_equivalence_and_nan_fail_closed",
+      "tql_target": "TQL-5 (Verification) / Template TQL-1"
+    },
+    {
+      "req_id": "REQ-FC-002",
+      "title": "Compute pitch tracking error e_theta = ref_theta_rad - theta_rad and rate error e_q = ref_q_rad_s - q_rad_s in radians.",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: aero_fc_step",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_sil_compiled_equivalence_and_nan_fail_closed",
+      "tql_target": "TQL-5"
+    },
+    {
+      "req_id": "REQ-FC-003",
+      "title": "Accumulate bounded anti-windup integral state within [-max_integral_rad_s, +max_integral_rad_s].",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: aero_fc_clamp",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_anti_windup_and_torque_saturation",
+      "tql_target": "TQL-5"
+    },
+    {
+      "req_id": "REQ-FC-004",
+      "title": "Evaluate PID/PD-like control law u = kp_theta * e_theta + kd_q * e_q + ki_theta * integral_err.",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: aero_fc_step",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_sil_compiled_equivalence_and_nan_fail_closed",
+      "tql_target": "TQL-5"
+    },
+    {
+      "req_id": "REQ-FC-005",
+      "title": "Saturate delivered pitch torque command strictly within [-max_torque_nm, +max_torque_nm].",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: aero_fc_clamp",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_anti_windup_and_torque_saturation",
+      "tql_target": "TQL-5"
+    },
+    {
+      "req_id": "REQ-FC-006",
+      "title": "Avoid dynamic memory allocation, recursion, goto, and unbounded loops.",
+      "implementation": "packages/physics/autonomy/misra_codegen.py :: audit_misra_c2012_rules",
+      "verification": "tests/unit/test_misra_codegen_and_do330.py :: test_misra_static_rules_and_traceability",
+      "tql_target": "TQL-5"
+    },
+    {
+      "req_id": "REQ-SOLVER-001",
+      "title": "FVM RANS PDE, HLLC compressible shock, Mortar load transfer, and CZM/CMS solvers satisfy conservation checks.",
+      "implementation": "packages/physics/aerodynamics/rans_and_area_rule.py + packages/engineering-core/src/solver_upgrades_g04_g30.cpp + packages/engineering-core/src/fea_enterprise_pro.cpp",
+      "verification": "ctest: engineering_g04_g30_solvers, engineering_enterprise_nx_pro + pytest: test_comprehensive_engineering_suites.py",
+      "tql_target": "TQL-5"
+    }
+  ]
+}

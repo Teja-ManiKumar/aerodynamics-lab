@@ -6,6 +6,13 @@
 #include "lab/controls_and_systems.hpp"
 #include "lab/subsystems_and_survivability.hpp"
 #include "lab/whole_aircraft.hpp"
+#include "lab/viscous_3d_cfd.hpp"
+#include "lab/nonlinear_fea.hpp"
+#include "lab/spatial_bvh.hpp"
+#include "lab/industrial_extensions.hpp"
+#include "lab/live_aero_vlm_cad.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
+#include "lab/control_compiler_pro.hpp"
 
 #include <array>
 #include <cstdint>
@@ -31,6 +38,7 @@ enum class VehicleFamily {
     RocketSpacecraft = 13,
     Airliner = 14,
     HumanScale = 15,
+    Benchmark2000 = 16,
 };
 
 enum class ViewportLayout {
@@ -44,6 +52,38 @@ enum class ShadingMode {
     Wireframe = 2,
     SurfaceCp = 3,
     StressVonMises = 4,
+    ZebraStripes = 5,
+    SurfaceCurvature = 6,
+    PlasticCompositeDamage = 7,
+    ViscousYPlusThermal = 8,
+};
+
+enum class DisplayUnitSystem {
+    MetricSI = 0,
+    AviationImperial = 1,
+};
+
+enum class CadNavPreset {
+    Standard = 0,
+    Fusion360 = 1,
+    SolidWorks = 2,
+    Blender = 3,
+    SiemensNX = 4,
+};
+
+struct VisualCtrlNodeState {
+    int id = 0;
+    std::string block_id;
+    std::string kind;
+    float x = 40.0f;
+    float y = 80.0f;
+    double p0 = 1.0;
+    double p1 = 0.0;
+    double p2 = 0.0;
+    int in0 = -1;
+    int in1 = -1;
+    int in2 = -1;
+    int in3 = -1;
 };
 
 enum class SketchShapeKind {
@@ -290,7 +330,13 @@ struct AircraftDesignParams {
 
     // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
     bool show_engineering_suites = false;
+    int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
     bool show_pfd_hud = false;
+    DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
+    bool show_cfd_isosurface = false;
+    int isosurface_field_kind = 1; // 0=Mach, 1=Cp
+    float isosurface_value = -0.04f;
+    std::array<float, 3> probe_pos_m{0.05f, 0.25f, 0.08f};
     bool vortex_generators = false;
     bool use_stealth_ram = true;
     float ram_thickness_mm = 1.8f;
@@ -363,6 +409,72 @@ struct AircraftDesignParams {
     float mate_anim_time_s = 0.0f;
     std::string active_propulsion_part_id = "motor_mn3508_kv380";
     std::string active_battery_part_id = "bat_6s_10000_hv";
+
+    // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
+    int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
+    int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (34x20x16), 2=Fine (46x26x20)
+    float wall_heat_flux_w_m2 = 0.0f;
+    float cfd_turbulence_intensity_pct = 1.5f;
+    float cfd_wall_roughness_mm = 0.0f;
+    float cfd_outlet_gauge_pa = 0.0f;
+    bool cfd_include_rotors = true;
+    int nonlinear_fea_mode = 2;  // 0=TotalLagrangian, 1=J2Plastic, 2=ProgressiveCompositeCDM, 3=BirdStrikeContact
+    float fea_load_factor_g = 4.5f;
+    float bird_velocity_m_s = 45.0f;
+    float bird_mass_kg = 0.45f;
+    bool show_class_a_gordon = false;
+    std::vector<lab::CompositePlySpec> composite_plies{
+        {"T700_EPOXY_UD", 0.0, 0.15},   {"T700_EPOXY_UD", 45.0, 0.15},
+        {"T700_EPOXY_UD", -45.0, 0.15}, {"T700_EPOXY_UD", 90.0, 0.15},
+        {"T700_EPOXY_UD", 90.0, 0.15},  {"T700_EPOXY_UD", -45.0, 0.15},
+        {"T700_EPOXY_UD", 45.0, 0.15},  {"T700_EPOXY_UD", 0.0, 0.15},
+    };
+    std::string pdm_user = "lead_eng";
+    std::string pdm_status_line = "Vault idle (Rev A IN_WORK)";
+
+    // Arbitrary-3D Conformal Mesh & Viewport Face-Picked BC Assignments
+    int pick_face_action = 0; // 0=SketchPlane, 1=FeaFixedSPC, 2=FeaLoadFace, 3=CfdInlet, 4=CfdOutlet
+    int conformal_mesh_tier = 1; // 0=Coarse, 1=Medium (~25k adaptive), 2=Fine
+    std::vector<int> fea_fixed_face_ids{};
+    std::vector<int> fea_loaded_face_ids{};
+    std::vector<int> cfd_inlet_face_ids{};
+    std::vector<int> cfd_outlet_face_ids{};
+
+    // Interactive Post-Processing, Transform Gizmos & Pro Productivity Windows
+    bool show_transform_gizmo = false;
+    int gizmo_axis = 0; // 0=X, 1=Y, 2=Z
+    std::array<float, 3> transform_offset_m{0.0f, 0.0f, 0.0f};
+    bool show_isosurface = false;
+    float iso_threshold = -0.35f;
+    bool show_velocity_vectors = true;
+    bool lock_scalar_range = false;
+    float scalar_range_min = -1.2f;
+    float scalar_range_max = 1.0f;
+    int transient_frame_idx = 0;
+    bool open_unified_workflow = false;
+    bool open_node_editor = false;
+    bool open_drawing_sheet = false;
+    bool open_variables_window = false;
+    bool open_python_console = false;
+    bool open_tutorial_gallery = false;
+    bool open_polar_convergence = false;
+    bool open_peer_sharing = false;
+    bool no_python_mode = false;
+    CadNavPreset nav_preset = CadNavPreset::Standard;
+    std::vector<VisualCtrlNodeState> ctrl_nodes{
+        {0, "theta_ref", "input", 36.0f, 52.0f, 0.2, 0.0, 0.0, -1, -1, -1, -1},
+        {1, "theta", "input", 36.0f, 134.0f, 0.0, 0.0, 0.0, -1, -1, -1, -1},
+        {2, "airspeed", "input", 36.0f, 216.0f, 18.0, 0.0, 0.0, -1, -1, -1, -1},
+        {3, "fsm_enable", "input", 36.0f, 294.0f, 1.0, 0.0, 0.0, -1, -1, -1, -1},
+        {4, "err_sum", "sum", 210.0f, 92.0f, 1.0, -1.0, 0.0, 0, 1, -1, -1},
+        {5, "kp_gain", "gain", 376.0f, 56.0f, 2.4, 0.0, 0.0, 4, -1, -1, -1},
+        {6, "ki_int", "integrator", 376.0f, 146.0f, 0.45, -0.35, 0.35, 4, -1, -1, -1},
+        {7, "pid_mix", "sum", 538.0f, 96.0f, 1.0, 1.0, 0.0, 5, 6, -1, -1},
+        {8, "zero_cmd", "constant", 376.0f, 240.0f, 0.0, 0.0, 0.0, -1, -1, -1, -1},
+        {9, "fsm_gate", "mode_switch", 698.0f, 152.0f, 8.0, 0.0, 0.0, 2, 3, 7, 8},
+        {10, "act_sat", "saturation", 864.0f, 152.0f, -0.85, 0.85, 0.0, 9, -1, -1, -1},
+    };
+    int ctrl_output_node_id = 10;
 };
 
 struct FeatureNode {
@@ -419,6 +531,8 @@ struct FreeformBrepCache {
 
 struct EmbeddedCfdFeaCache {
     bool has_field = false;
+    bool has_viscous_3d = false;
+    bool has_nonlinear_fea = false;
     std::uint64_t design_rev_hash = 0;
     int n_fluid_cells = 0;
     int n_boundary_cut_cells = 0;
@@ -431,8 +545,32 @@ struct EmbeddedCfdFeaCache {
     double structural_fos = 5.0;
     std::vector<float> panel_cp;
     std::vector<float> panel_vm_mpa;
+    std::vector<float> panel_cf;
+    std::vector<float> panel_y_plus;
+    std::vector<float> panel_damage_fi;
+    std::vector<float> panel_plastic_strain;
     std::vector<std::vector<std::array<float, 3>>> streamlines_3d;
-    std::string status_summary = "Analytical proxy (click Run 3D CFD/FEA)";
+    std::vector<EdgeVertex> velocity_cone_lines;
+    std::vector<MeshVertex> isosurface_verts;
+    std::vector<std::uint32_t> isosurface_indices;
+    std::vector<std::vector<float>> transient_cp_frames;
+    std::vector<float> transient_times_s;
+    lab::ViscousCfdResult viscous_res{};
+    lab::NonlinearFeaResult nonlinear_res{};
+    lab::GordonSurfaceContinuity gordon_patch{};
+    lab::ConformalCfdMesh last_cfd_mesh{};
+    lab::UnstructuredCompRansResult last_unstruct_rans{};
+    lab::LivePolarResult live_vlm_polar{};
+    std::vector<lab::LiveRansProgress> live_residuals{};
+    bool cfd_running = false;
+    float cfd_progress_frac = 0.0f;
+    std::string status_summary = "C++20 VLM & HLLC/LU-SGS Ready";
+};
+
+struct InstanceXform {
+    float pos_m[3]{0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+    float color[3]{0.72f, 0.76f, 0.82f};
 };
 
 struct GeneratedCADScene {
@@ -442,6 +580,10 @@ struct GeneratedCADScene {
     std::vector<EdgeVertex> cad_edges;
     std::vector<EdgeVertex> wake_lines;
     std::vector<EdgeVertex> path_lines;
+    std::vector<MeshVertex> instance_proto_verts;
+    std::vector<std::uint32_t> instance_proto_indices;
+    std::vector<InstanceXform> instances;
+    int bvh_overlap_pairs = 0;
     std::vector<AssemblyPartSummary> assembly_parts;
     double custom_part_volume_m3 = 0.0;
     double custom_part_mass_kg = 0.0;
@@ -455,6 +597,31 @@ struct CameraOrbitState {
     float pitch_deg = 28.0f;
     float distance_m = 1.85f;
     std::array<float, 3> target_m{0.0f, 0.0f, 0.05f};
+};
+
+enum class SectionCutAxis {
+    X = 0, // Fore-Aft station plane
+    Y = 1, // Lateral / symmetry plane
+    Z = 2, // Vertical / waterline plane
+};
+
+struct SectionCutState {
+    bool enabled = false;
+    SectionCutAxis axis = SectionCutAxis::Y;
+    float offset_m = 0.0f;
+    bool flip = false;
+    bool show_plane_guide = true;
+
+    // Local-space half-space (nx, ny, nz, d) keeping points where dot(n, p) + d >= 0.
+    // Default (flip == false) slices off the camera-facing (+X/+Y/+Z) half so interior opens toward the iso eye.
+    std::array<float, 4> plane_equation() const noexcept {
+        const float s = flip ? 1.0f : -1.0f;
+        const int a = static_cast<int>(axis);
+        const float nx = (a == 0) ? s : 0.0f;
+        const float ny = (a == 1) ? s : 0.0f;
+        const float nz = (a == 2) ? s : 0.0f;
+        return {nx, ny, nz, -s * offset_m};
+    }
 };
 
 struct LiveEvidenceSummary {

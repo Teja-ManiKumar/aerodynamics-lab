@@ -45,6 +45,7 @@ constexpr GLenum GL_SCISSOR_TEST_V = 0x0C11u;
 constexpr GLenum GL_MULTISAMPLE_V = 0x809Du;
 constexpr GLenum GL_LINE_SMOOTH_V = 0x0B20u;
 constexpr GLenum GL_POLYGON_OFFSET_FILL_V = 0x8037u;
+constexpr GLenum GL_CLIP_DISTANCE0_V = 0x3000u;
 constexpr GLenum GL_SRC_ALPHA_V = 0x0302u;
 constexpr GLenum GL_ONE_MINUS_SRC_ALPHA_V = 0x0303u;
 constexpr GLenum GL_FLOAT_V = 0x1406u;
@@ -93,6 +94,8 @@ struct Dispatch {
     void(APIENTRY *LineWidth)(GLfloat) = nullptr;
     void(APIENTRY *DrawArrays)(GLenum, GLint, GLsizei) = nullptr;
     void(APIENTRY *DrawElements)(GLenum, GLsizei, GLenum, const void *) = nullptr;
+    void(APIENTRY *DrawElementsInstanced)(GLenum, GLsizei, GLenum, const void *, GLsizei) = nullptr;
+    void(APIENTRY *VertexAttribDivisor)(GLuint, GLuint) = nullptr;
     void(APIENTRY *ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *) = nullptr;
 
     void(APIENTRY *GenTextures)(GLsizei, GLuint *) = nullptr;
@@ -142,6 +145,7 @@ struct Dispatch {
     GLint(APIENTRY *GetUniformLocation)(GLuint, const GLchar *) = nullptr;
     void(APIENTRY *UniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat *) = nullptr;
     void(APIENTRY *Uniform3fv)(GLint, GLsizei, const GLfloat *) = nullptr;
+    void(APIENTRY *Uniform4fv)(GLint, GLsizei, const GLfloat *) = nullptr;
     void(APIENTRY *Uniform1f)(GLint, GLfloat) = nullptr;
     void(APIENTRY *Uniform1i)(GLint, GLint) = nullptr;
 
@@ -162,6 +166,8 @@ struct Dispatch {
         LineWidth = reinterpret_cast<decltype(LineWidth)>(get("glLineWidth"));
         DrawArrays = reinterpret_cast<decltype(DrawArrays)>(get("glDrawArrays"));
         DrawElements = reinterpret_cast<decltype(DrawElements)>(get("glDrawElements"));
+        DrawElementsInstanced = reinterpret_cast<decltype(DrawElementsInstanced)>(get("glDrawElementsInstanced"));
+        VertexAttribDivisor = reinterpret_cast<decltype(VertexAttribDivisor)>(get("glVertexAttribDivisor"));
         ReadPixels = reinterpret_cast<decltype(ReadPixels)>(get("glReadPixels"));
         GenTextures = reinterpret_cast<decltype(GenTextures)>(get("glGenTextures"));
         DeleteTextures = reinterpret_cast<decltype(DeleteTextures)>(get("glDeleteTextures"));
@@ -206,9 +212,10 @@ struct Dispatch {
         GetUniformLocation = reinterpret_cast<decltype(GetUniformLocation)>(get("glGetUniformLocation"));
         UniformMatrix4fv = reinterpret_cast<decltype(UniformMatrix4fv)>(get("glUniformMatrix4fv"));
         Uniform3fv = reinterpret_cast<decltype(Uniform3fv)>(get("glUniform3fv"));
+        Uniform4fv = reinterpret_cast<decltype(Uniform4fv)>(get("glUniform4fv"));
         Uniform1f = reinterpret_cast<decltype(Uniform1f)>(get("glUniform1f"));
         Uniform1i = reinterpret_cast<decltype(Uniform1i)>(get("glUniform1i"));
-        return Viewport && CreateShader && GenVertexArrays && GenFramebuffers && ReadPixels;
+        return Viewport && CreateShader && GenVertexArrays && GenFramebuffers && ReadPixels && Uniform4fv;
     }
 };
 

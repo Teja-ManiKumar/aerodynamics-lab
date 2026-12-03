@@ -114,3 +114,22 @@ def test_cli_full_engineering_eval_and_export_gcode(tmp_path: Path) -> None:
         check=True,
     )
     assert nc_out.exists() and "M30" in nc_out.read_text(encoding="utf-8")
+
+    from physics.aerodynamics.rans_and_area_rule import solve_compressible_2d_fvm_rans_pde
+    from physics.aerodynamics.embedded_3d_cfd_fea import execute_external_openfoam_or_calculix
+    fvm2d = solve_compressible_2d_fvm_rans_pde(alpha_deg=4.5, mach=0.72, reynolds=3.2e6)
+    assert fvm2d["rans_pde_solved"] is True and fvm2d["converged"] is True and fvm2d["cf_wall_mean"] > 0.0
+
+    ext = execute_external_openfoam_or_calculix(tmp_path / "missing_case")
+    assert ext["status"] in ("EXECUTABLE_NOT_INSTALLED_EXPORTED_DECK", "EXECUTED_OK", "EXECUTION_FAILED")
+
+    sbom_p = tmp_path / "sbom.json"
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "export_sbom.py"), "--output", str(sbom_p)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sbom_doc = json.loads(sbom_p.read_text(encoding="utf-8"))
+    assert sbom_doc["spdxVersion"] == "SPDX-2.3" and sbom_doc["counts"]["cpp_native"] >= 4

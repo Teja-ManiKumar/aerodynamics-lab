@@ -166,3 +166,11 @@ def test_embedded_3d_cfd_fea_compressibility_and_cli_roundtrip(tmp_path: Path) -
     assert field_p.is_file()
     data = json.loads(field_p.read_text(encoding="utf-8"))
     assert data["n_solid_elems"] > 64 and data["field_mode"] == "EMBEDDED_3D_VLM_AND_C3D8I_FEM"
+    assert data["load_transfer_force_error_n"] < 1e-8
+    exp_of = tmp_path / "exp" / "openfoam_case"
+    assert "aircraft_wall" in (exp_of / "constant/polyMesh/boundary").read_text(encoding="utf-8")
+    assert "aircraft_wall { type noSlip; }" in (exp_of / "0/U").read_text(encoding="utf-8")
+
+    # User-authored FEA boundary condition override (xmin clamp)
+    bc_res = run_embedded_3d_cfd_fea({"airspeed_m_s": 22.0, "alpha_deg": 5.0, "bc_regions": [{"patch": "xmin"}]})
+    assert bc_res["bc_summary"] == ["xmin"] and bc_res["peak_von_mises_mpa"] > 0.0

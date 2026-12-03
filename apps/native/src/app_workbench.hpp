@@ -8,6 +8,7 @@
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,6 +47,7 @@ public:
     int selected_part_idx = -1;
 
     CameraOrbitState camera;
+    SectionCutState section_cut;
     GeneratedCADScene scene;
     LiveEvidenceSummary evidence;
     std::vector<FeatureNode> feature_tree;
@@ -56,7 +58,16 @@ public:
 
     void trigger_freeform_occt_build();
     void trigger_embedded_cfd_fea_solve();
+    void run_viscous_3d_cfd_cpp();
+    void run_nonlinear_fea_cpp();
+    void run_conformal_3d_arbitrary_solve_cpp();
+    void set_no_python_mode(bool enabled);
+    void on_files_dropped(const std::vector<std::string> &paths);
+    void recenter_section_cut();
     WorkerIPC *worker() { return ipc_.get(); }
+    std::uint64_t logo_texture_id() const { return static_cast<std::uint64_t>(logo_tex_); }
+
+    std::atomic<bool> cfd_cancel_flag{false};
 
     // Modals (kept cleanly off the main toolbar)
     bool show_about_modal = false;
@@ -64,6 +75,17 @@ public:
     bool show_part_export_modal = false;
     bool show_equations_modal = false;
     bool show_failure_atlas_modal = false;
+    bool show_command_palette = false;
+    char palette_query[96]{};
+    std::string key_cut_view = "F2";
+    std::string key_zebra = "F3";
+    std::string key_viscous_cfd = "F4";
+    std::string key_nl_fea = "F6";
+    void load_or_init_keymap();
+    bool save_keymap() const;
+    void record_macro_action(const std::string &py_stmt);
+    bool save_macro_script() const;
+    std::vector<std::string> macro_journal_;
     std::string export_banner;
 
 private:
@@ -87,6 +109,7 @@ private:
     int last_vp_h_ = 640;
     float autosave_accum_s_ = 0.0f;
     std::uint64_t last_autosaved_rev_ = 0;
+    gl33::GLuint logo_tex_ = 0;
 };
 
 } // namespace aerolab

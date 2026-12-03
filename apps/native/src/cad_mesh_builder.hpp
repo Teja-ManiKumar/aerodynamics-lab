@@ -22,6 +22,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                                   ShadingMode shading = ShadingMode::ShadedEdges);
 
 GeneratedCADScene build_200part_benchmark_scene(int selected_part_idx = -1);
+GeneratedCADScene build_2000part_benchmark_scene(int selected_part_idx = -1);
 
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary,

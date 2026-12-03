@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #else
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -124,6 +125,24 @@ void WorkerIPC::append_log(const std::string &line) {
     if (status_.log_lines.size() > 200) {
         status_.log_lines.erase(status_.log_lines.begin());
     }
+    std::error_code ec;
+    const auto log_dir = repo_root_ / ".local" / "logs";
+    std::filesystem::create_directories(log_dir, ec);
+    const auto log_path = log_dir / "aerolab.log";
+    if (std::filesystem::exists(log_path, ec) && std::filesystem::file_size(log_path, ec) > 262144) {
+        std::filesystem::rename(log_path, log_dir / "aerolab.log.1", ec);
+    }
+    std::ofstream lfs(log_path, std::ios::app);
+    if (lfs.is_open()) {
+        lfs << line << "\n";
+    }
+}
+
+bool WorkerIPC::cancel_active_job() {
+    if (!busy_.load()) return false;
+    cancel_requested_.store(true);
+    append_log("Cancellation requested by user for active worker job.");
+    return true;
 }
 
 WorkerJobStatus WorkerIPC::snapshot_status() const {
@@ -782,9 +801,19 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
 }
 
 bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note) {
+    if (no_python_mode_.load()) {
+        std::lock_guard lock(mu_);
+        status_.running = false;
+        status_.last_ok = true;
+        status_.active_command.clear();
+        status_.summary_line = "No-Python Mode (--no-python): skipped Python worker for '" + cmd + "' (using C++20 core).";
+        status_.log_lines.push_back(status_.summary_line);
+        return false;
+    }
     if (busy_.exchange(true)) {
         return false;
     }
+    cancel_requested_.store(false);
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
@@ -827,6 +856,7 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
         const std::string script = (repo_root_ / "scripts" / "lab_project.py").string();
         int rc = -1;
         bool timed_out = false;
+        bool cancelled = false;
 #ifdef _WIN32
         auto win_quote = [](const std::string &arg) -> std::string {
             std::string q = "\"";
@@ -849,13 +879,24 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
         std::string cmdline = shell.str();
         if (CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                            repo_root_.string().c_str(), &si, &pi)) {
-            const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 120000);
-            if (wait_rc == WAIT_TIMEOUT) {
+            DWORD wait_rc = WAIT_TIMEOUT;
+            for (int ms = 0; ms < 120000; ms += 50) {
+                if (cancel_requested_.load()) {
+                    cancelled = true;
+                    TerminateProcess(pi.hProcess, 130);
+                    WaitForSingleObject(pi.hProcess, 1000);
+                    rc = 130;
+                    break;
+                }
+                wait_rc = WaitForSingleObject(pi.hProcess, 50);
+                if (wait_rc != WAIT_TIMEOUT) break;
+            }
+            if (!cancelled && wait_rc == WAIT_TIMEOUT) {
                 timed_out = true;
                 TerminateProcess(pi.hProcess, 124);
                 WaitForSingleObject(pi.hProcess, 2000);
                 rc = 124;
-            } else {
+            } else if (!cancelled) {
                 DWORD exit_code = 1;
                 GetExitCodeProcess(pi.hProcess, &exit_code);
                 rc = static_cast<int>(exit_code);
@@ -885,15 +926,29 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
             _exit(127);
         } else if (pid > 0) {
             int status = 0;
-            if (waitpid(pid, &status, 0) > 0) {
-                rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+            for (int ms = 0; ms < 120000; ms += 50) {
+                if (cancel_requested_.load()) {
+                    cancelled = true;
+                    kill(pid, SIGTERM);
+                    waitpid(pid, &status, 0);
+                    rc = 130;
+                    break;
+                }
+                const pid_t wr = waitpid(pid, &status, WNOHANG);
+                if (wr > 0) {
+                    rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
 #endif
         std::lock_guard lock(mu_);
         status_.running = false;
-        status_.last_ok = (rc == 0) && !timed_out;
-        if (rc == 0 && !timed_out) {
+        status_.last_ok = (rc == 0) && !timed_out && !cancelled;
+        if (cancelled) {
+            status_.summary_line = "Worker cancelled cleanly on " + cmd;
+        } else if (rc == 0 && !timed_out) {
             last_out_file_ = out_file;
             status_.summary_line = "Worker finished: " + cmd + " -> " + job_dir.filename().string() + "/" + out_file.filename().string();
             if (cmd == "freeform-cad") {

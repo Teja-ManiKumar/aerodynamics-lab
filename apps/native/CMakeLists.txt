@@ -56,10 +56,13 @@ add_library(lab_native_engine STATIC
     src/freeform_sketch_cad.cpp
     src/library_and_mates_ui.cpp
     src/engineering_suites_ui.cpp
+    src/pro_panels_ui.cpp
     src/viewport_gl.cpp
+    src/viewport_post_and_sharing.cpp
     src/worker_ipc.cpp
     src/menus_and_panels.cpp
     src/app_workbench.cpp
+    src/logo_assets.cpp
 )
 target_include_directories(lab_native_engine PUBLIC src)
 target_link_libraries(lab_native_engine PUBLIC lab_core imgui_docking glfw OpenGL::GL Threads::Threads)
@@ -69,7 +72,24 @@ if(WIN32)
     target_link_libraries(lab_native_engine PUBLIC comdlg32 shell32 dwmapi psapi)
 endif()
 
-add_executable(AerodynamicsLab src/main.cpp)
+if(WIN32)
+    if(MINGW)
+        set(AEROLAB_RC_OBJ "${CMAKE_CURRENT_BINARY_DIR}/aerodynamics_lab_rc.obj")
+        add_custom_command(
+            OUTPUT "${AEROLAB_RC_OBJ}"
+            COMMAND "${CMAKE_RC_COMPILER}" -O coff -i aerodynamics_lab.rc -o "${AEROLAB_RC_OBJ}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/aerodynamics_lab.rc" "${CMAKE_CURRENT_SOURCE_DIR}/src/aerodynamics_lab.ico"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            COMMENT "Compiling Windows icon resource (aerodynamics_lab.rc)"
+        )
+        set_source_files_properties("${AEROLAB_RC_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        add_executable(AerodynamicsLab src/main.cpp "${AEROLAB_RC_OBJ}")
+    else()
+        add_executable(AerodynamicsLab src/main.cpp src/aerodynamics_lab.rc)
+    endif()
+else()
+    add_executable(AerodynamicsLab src/main.cpp)
+endif()
 target_link_libraries(AerodynamicsLab PRIVATE lab_native_engine)
 if(MINGW)
     target_link_options(AerodynamicsLab PRIVATE "-static" "-mwindows")

@@ -25,8 +25,12 @@ from desktop_worker.project_workflow import (  # noqa: E402
     write_recovery_snapshot,
 )
 from desktop_worker.twin_comparison import compare_frozen_run_and_source, export_labeled_comparison  # noqa: E402
-from desktop_worker.plm_vault import run_plm_vault_workflow  # noqa: E402
+from desktop_worker.plm_vault import run_plm_vault_action, run_plm_vault_workflow  # noqa: E402
+from desktop_worker.html_report import generate_traceable_html_report  # noqa: E402
 from desktop_worker.windows_packaging import verify_staged_package_integrity  # noqa: E402
+from geometry.class_a_surfacing import evaluate_gordon_class_a_network  # noqa: E402
+from physics.aerodynamics.viscous_3d_cfd import run_viscous_3d_navier_stokes  # noqa: E402
+from physics.structures.nonlinear_composites_fea import solve_nonlinear_composite_impact_fea  # noqa: E402
 from physics.aerodynamics.active_flow_control import evaluate_active_flow_control  # noqa: E402
 from physics.dynamics.universal_inventor import synthesize_and_test_invention  # noqa: E402
 from physics.validation.physical_evidence_pipeline import ingest_and_audit_physical_evidence  # noqa: E402
@@ -87,6 +91,17 @@ from physics.validation.phase2_dataset_eval import evaluate_all_phase2_datasets 
 from physics.systems.comprehensive_engineering import evaluate_all_comprehensive_engineering, generate_cnc_gcode  # noqa: E402
 from physics.aerodynamics.phase3_phase4_eval import evaluate_all_phase3_and_phase4_benchmarks  # noqa: E402
 from physics.autonomy.hil_serial import run_hil_bridge_probe  # noqa: E402
+from physics.autonomy.control_block_compiler import (  # noqa: E402
+    ControlBlock,
+    ControlGraph,
+    compile_control_graph_to_misra_c,
+    verify_compiled_graph_sil_and_mcdc,
+)
+from physics.bridges.opensource_ecosystem import (  # noqa: E402
+    export_openvsp_vsp3,
+    export_paraview_pvd,
+    parse_openvsp_vsp3,
+)
 from physics.validation.protocol_registry import load_frozen_protocol_catalog, register_validation_protocol  # noqa: E402
 
 
@@ -142,6 +157,11 @@ def main() -> int:
             "gnc-tecs-l1-sim",
             "gnc-hil-cosim",
             "plm-vault-eco",
+            "plm-vault-action",
+            "class-a-surface",
+            "viscous-3d-cfd",
+            "nonlinear-fea",
+            "export-html-report",
             "physical-vv-dossier",
             "verify-release-bundle",
             "afc-x65-solve",
@@ -160,6 +180,11 @@ def main() -> int:
             "cfd-fea-export",
             "embedded-cfd-fea",
             "phase3-4-eval",
+            "compile-control-graph",
+            "run-python-session",
+            "export-y145-svg",
+            "import-vsp3",
+            "export-pvd",
             "run",
         ),
     )
@@ -616,6 +641,24 @@ def main() -> int:
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             vd = Path(spec.get("vault_dir") or (args.output.parent / "plm_vault"))
             write_result(args.output, run_plm_vault_workflow(spec, vd))
+        elif args.command == "plm-vault-action":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            vd = Path(spec.get("vault_dir") or (args.output.parent / "plm_vault"))
+            write_result(args.output, run_plm_vault_action(spec, vd))
+        elif args.command == "class-a-surface":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            ed = Path(spec["export_dir"]) if spec.get("export_dir") else None
+            write_result(args.output, evaluate_gordon_class_a_network(spec, export_dir=ed))
+        elif args.command == "viscous-3d-cfd":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, run_viscous_3d_navier_stokes(spec, repo_root=ROOT))
+        elif args.command == "nonlinear-fea":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            write_result(args.output, solve_nonlinear_composite_impact_fea(spec))
+        elif args.command == "export-html-report":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_h = Path(spec.get("output_html") or (args.output.parent / "aerodynamics_lab_report.html"))
+            write_result(args.output, generate_traceable_html_report(spec, out_h))
         elif args.command == "physical-vv-dossier":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             od = Path(spec["out_dir"]) if spec.get("out_dir") else (args.output.parent / "physical_vv")
@@ -636,6 +679,98 @@ def main() -> int:
         elif args.command == "hil-probe":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, run_hil_bridge_probe(spec))
+        elif args.command == "compile-control-graph":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            raw_blocks = spec.get("blocks") or []
+            if raw_blocks:
+                blocks = [
+                    ControlBlock(
+                        str(b["block_id"]),
+                        str(b["kind"]),
+                        tuple(str(x) for x in b.get("inputs", ())),
+                        dict(b.get("params") or {}),
+                    )
+                    for b in raw_blocks
+                ]
+                graph = ControlGraph(
+                    name=str(spec.get("name", "gui_control_graph")),
+                    dt_s=float(spec.get("dt_s", 0.005)),
+                    blocks=blocks,
+                    output_block_id=str(spec.get("output_block_id") or blocks[-1].block_id),
+                )
+            else:
+                graph = None
+            res = verify_compiled_graph_sil_and_mcdc(graph)
+            emitted = compile_control_graph_to_misra_c(graph) if graph is not None else compile_control_graph_to_misra_c()
+            res["c_header_lines"] = len(emitted["aero_ctrl_graph.h"].splitlines())
+            res["c_source_lines"] = len(emitted["aero_ctrl_graph.c"].splitlines())
+            res["c_source_preview"] = "\n".join(emitted["aero_ctrl_graph.c"].splitlines()[:28])
+            write_result(args.output, res)
+        elif args.command == "run-python-session":
+            import contextlib
+            import io
+            import math
+            from aerolab.sdk import AerolabSession, UnitConverter
+
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            code = str(spec.get("code", "print('AerolabSession ready')"))
+            buf = io.StringIO()
+            session = AerolabSession(ROOT)
+            env_ns = {
+                "__builtins__": __builtins__,
+                "session": session,
+                "units": UnitConverter,
+                "math": math,
+                "ROOT": ROOT,
+            }
+            with contextlib.redirect_stdout(buf):
+                exec(compile(code, "<aerolab_console>", "exec"), env_ns, env_ns)
+            write_result(
+                args.output,
+                {
+                    "status": "OK",
+                    "stdout": buf.getvalue(),
+                    "history_len": len(session.history),
+                },
+            )
+        elif args.command == "export-y145-svg":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_svg = Path(spec.get("output_svg") or (args.output.parent / "y145_drawing_sheet.svg"))
+            out_svg.parent.mkdir(parents=True, exist_ok=True)
+            items = spec.get("annotations") or []
+            elems = [
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760">',
+                '<rect width="1100" height="760" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>',
+                '<rect x="20" y="20" width="1060" height="720" fill="none" stroke="#334155" stroke-width="1.5"/>',
+                f'<text x="40" y="56" font-family="Consolas" font-size="20" fill="#0f172a">ASME Y14.5 ENGINEERING DRAWING — {spec.get("title", "Aerodynamics Lab Part")}</text>',
+                '<rect x="140" y="130" width="640" height="380" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>',
+            ]
+            for it in items:
+                x = float(it.get("x", 300.0))
+                y = float(it.get("y", 280.0))
+                label = str(it.get("label", "DATUM A")).replace("<", "").replace(">", "")
+                elems.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="#0284c7" stroke="#0f172a" stroke-width="1.5"/>')
+                elems.append(f'<text x="{x + 20:.1f}" y="{y + 5:.1f}" font-family="Consolas" font-size="14" fill="#0f172a">{label}</text>')
+            elems.append('<rect x="740" y="610" width="320" height="110" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>')
+            elems.append('<text x="755" y="640" font-family="Consolas" font-size="13">THIRD ANGLE PROJECTION (SI mm)</text>')
+            elems.append('<text x="755" y="665" font-family="Consolas" font-size="13">GD&amp;T TRUE POS: [PHI 0.05 | A | B | C]</text>')
+            elems.append("</svg>")
+            out_svg.write_text("\n".join(elems), encoding="utf-8")
+            write_result(args.output, {"status": "EXPORTED", "svg_path": str(out_svg), "annotations": len(items)})
+        elif args.command == "import-vsp3":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            if spec.get("export"):
+                xml_txt = export_openvsp_vsp3(spec)
+                write_result(args.output, {"status": "EXPORTED", "vsp3_xml": xml_txt})
+            else:
+                xml_txt = spec.get("xml_text") or Path(spec["vsp3_path"]).read_text(encoding="utf-8")
+                write_result(args.output, parse_openvsp_vsp3(xml_txt))
+        elif args.command == "export-pvd":
+            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            out_pvd = Path(spec.get("output_pvd") or (args.output.parent / "transient_collection.pvd"))
+            frames = [(float(f["t"]), str(f["file"])) for f in (spec.get("frames") or [{"t": 0.0, "file": "frame_000.vtu"}])]
+            xml_txt = export_paraview_pvd(frames, out_pvd)
+            write_result(args.output, {"status": "EXPORTED", "pvd_path": str(out_pvd), "frames": len(frames), "bytes": len(xml_txt)})
         elif args.command == "import-legacy":
             raw = json.loads(args.input.read_text(encoding="utf-8"))
             project = import_legacy_project(raw)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 namespace lab {
@@ -154,5 +155,80 @@ struct MfgVirtualTestResult {
 FlightDynamicsControlResult evaluate_flight_dynamics_and_control(const FlightDynamicsControlParams &p);
 CarpetSizingSafetyResult evaluate_carpet_sizing_and_safety(const CarpetSizingSafetyParams &p);
 MfgVirtualTestResult evaluate_mfg_and_virtual_test(const MfgVirtualTestParams &p);
+
+struct EsEkf15Result {
+    bool valid = false;
+    int steps = 0;
+    double raw_gps_rmse_m = 0.0;
+    double esekf_pos_rmse_m = 0.0;
+    double post_outage_err_m = 0.0;
+    double est_accel_bias_norm_m_s2 = 0.0;
+    bool converged = false;
+};
+
+struct Swarm3dResult {
+    bool valid = false;
+    int num_agents = 0;
+    double min_interagent_sep_m = 0.0;
+    double max_goal_error_m = 0.0;
+    bool collision_free = false;
+};
+
+// 15-state Error-State EKF fusing biased 200 Hz IMU, Baro, Mag & delayed GPS with outage window
+EsEkf15Result run_es_ekf15_sensor_fusion(
+    double duration_s = 6.0,
+    double dt_s = 0.005,
+    double gps_outage_start_s = 2.5,
+    double gps_outage_end_s = 4.0);
+
+// Binary MAVLink v2 (0xFD) serializer & X.25 CRC-16 validator
+std::vector<unsigned char> encode_mavlink_v2_frame(
+    unsigned char seq,
+    unsigned char sys_id,
+    unsigned char comp_id,
+    unsigned int msg_id,
+    const std::vector<unsigned char> &payload);
+bool verify_mavlink_v2_crc(const std::vector<unsigned char> &frame);
+
+// 3D reciprocal velocity-obstacle multi-UAV swarm crossing corridor simulation
+Swarm3dResult simulate_multi_uav_swarm_3d(
+    int num_agents = 8,
+    double corridor_m = 22.0,
+    double min_sep_req_m = 1.6);
+
+struct MavlinkHilTelemetry {
+    double time_usec = 0.0;
+    float xacc_m_s2 = 0.0f, yacc_m_s2 = 0.0f, zacc_m_s2 = -9.80665f;
+    float xgyro_rad_s = 0.0f, ygyro_rad_s = 0.0f, zgyro_rad_s = 0.0f;
+    float pressure_alt_m = 100.0f;
+};
+
+struct MavlinkHilActuatorCmd {
+    bool valid = false;
+    double time_usec = 0.0;
+    float controls[4]{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+struct MavlinkHilLoopbackResult {
+    bool valid = false;
+    bool crc_all_ok = false;
+    bool hardware_connected = false;
+    int frames_exchanged = 0;
+    double mean_loop_latency_ms = 0.0;
+    double final_pitch_err_rad = 0.0;
+    std::string status_tag = "SOFTWARE_LOOPBACK_ONLY";
+};
+
+// Binary MAVLink v2 (0xFD) HIL_SENSOR (ID 107) serializer & HIL_ACTUATOR_CONTROLS (ID 93) parser
+std::vector<unsigned char> encode_mavlink_hil_sensor_v2(
+    unsigned char seq,
+    const MavlinkHilTelemetry &telem);
+bool decode_mavlink_hil_actuator_controls_v2(
+    const std::vector<unsigned char> &frame,
+    MavlinkHilActuatorCmd &out_cmd);
+bool probe_serial_com_port(const std::string &port_name);
+MavlinkHilLoopbackResult run_mavlink_hil_loopback_step(
+    int n_frames = 50,
+    const std::string &port_name = "LOOPBACK");
 
 } // namespace lab

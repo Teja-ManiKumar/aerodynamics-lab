@@ -26,6 +26,8 @@ public:
     ~WorkerIPC();
 
     bool is_busy() const { return busy_.load(); }
+    void set_no_python_mode(bool enabled) { no_python_mode_.store(enabled); }
+    bool no_python_mode() const { return no_python_mode_.load(); }
     WorkerJobStatus snapshot_status() const;
 
     // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run (dispatches fixed-wing/jet vs multirotor)
@@ -40,6 +42,7 @@ public:
 
     // Background subprocess invocation of scripts/lab_project.py
     bool launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note = "");
+    bool cancel_active_job();
 
     std::string build_project_payload_json(const AircraftDesignParams &params) const;
     std::string build_part_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
@@ -59,6 +62,8 @@ private:
     std::filesystem::path last_out_file_;
     std::atomic<std::uint64_t> job_seq_{0};
     std::atomic<bool> busy_{false};
+    std::atomic<bool> cancel_requested_{false};
+    std::atomic<bool> no_python_mode_{false};
     std::atomic<bool> pending_result_{false};
     std::atomic<bool> pending_occt_mesh_{false};
     std::atomic<bool> pending_cfd_fea_{false};
