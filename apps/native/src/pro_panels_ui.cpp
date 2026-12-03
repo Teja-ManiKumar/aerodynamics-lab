@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <vector>
 
 namespace aerolab {
@@ -458,18 +459,68 @@ void draw_y145_drawing_sheet_window(
         annots.push_back({"[" + std::to_string(annots.size() + 1) + "] GD&T CALLOUT", 0.50f, 0.50f});
     }
     ImGui::SameLine();
-    if (ImGui::Button("Export Y14.5 Vector SVG (C++20)")) {
+    if (ImGui::Button("Export Y14.5 Vector SVG + DXF (C++20)")) {
         std::filesystem::create_directories(".local/exports");
         std::ofstream sf(".local/exports/y145_drawing_sheet.svg", std::ios::trunc);
-        sf << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1100\" height=\"760\">\n"
-           << "<rect width=\"1100\" height=\"760\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"3\"/>\n"
-           << "<text x=\"40\" y=\"56\" font-family=\"Consolas\" font-size=\"20\" fill=\"#0f172a\">ASME Y14.5 DRAWING — " << title_buf << "</text>\n";
+        std::ofstream df(".local/exports/y145_drawing_sheet.dxf", std::ios::trunc);
+        sf << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1180\" height=\"820\">\n"
+           << "<rect width=\"1180\" height=\"820\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"3\"/>\n"
+           << "<rect x=\"18\" y=\"18\" width=\"1144\" height=\"784\" fill=\"none\" stroke=\"#0f172a\" stroke-width=\"1.5\"/>\n"
+           << "<text x=\"40\" y=\"52\" font-family=\"Consolas\" font-size=\"20\" fill=\"#0f172a\">ASME Y14.5 DRAWING — " << title_buf << "</text>\n";
+        df << "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n"
+           << "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n3\n"
+           << "0\nLAYER\n2\nVISIBLE\n70\n0\n62\n7\n6\nCONTINUOUS\n"
+           << "0\nLAYER\n2\nHIDDEN\n70\n0\n62\n8\n6\nDASHED\n"
+           << "0\nLAYER\n2\nGDT\n70\n0\n62\n5\n6\nCONTINUOUS\n"
+           << "0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+
+        if (!scene.vertices.empty()) {
+            lab::BrepBody hlr_b;
+            hlr_b.indices = scene.indices;
+            hlr_b.tri_face_ids = scene.tri_face_ids;
+            for (const auto &v : scene.vertices) hlr_b.verts.push_back({v.px, v.py, v.pz});
+            for (std::size_t t = 0; t + 2 < scene.indices.size(); t += 3) {
+                hlr_b.crease_edges.push_back({scene.indices[t], scene.indices[t + 1], 0, 1});
+            }
+            if (hlr_b.crease_edges.size() > 1400) hlr_b.crease_edges.resize(1400);
+            hlr_b.valid = true;
+            auto emit_view = [&](int axis, float vx_c, float vy_c, float vw, float vh, const char *vname) {
+                const auto segs = lab::project_orthographic_hlr(hlr_b, axis);
+                float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f;
+                for (const auto &s : segs) {
+                    umin = std::min({umin, s.p0[0], s.p1[0]}); umax = std::max({umax, s.p0[0], s.p1[0]});
+                    vmin = std::min({vmin, s.p0[1], s.p1[1]}); vmax = std::max({vmax, s.p0[1], s.p1[1]});
+                }
+                const float sc = std::min(vw / std::max(0.05f, umax - umin), vh / std::max(0.05f, vmax - vmin));
+                const float uc = 0.5f * (umin + umax), vc = 0.5f * (vmin + vmax);
+                for (const auto &s : segs) {
+                    const float x0 = vx_c + (s.p0[0] - uc) * sc, y0 = vy_c - (s.p0[1] - vc) * sc;
+                    const float x1 = vx_c + (s.p1[0] - uc) * sc, y1 = vy_c - (s.p1[1] - vc) * sc;
+                    sf << "<line x1=\"" << x0 << "\" y1=\"" << y0 << "\" x2=\"" << x1 << "\" y2=\"" << y1
+                       << "\" stroke=\"" << (s.hidden ? "#94a3b8" : "#0f172a") << "\" stroke-width=\"" << (s.hidden ? "0.9" : "1.4") << "\""
+                       << (s.hidden ? " stroke-dasharray=\"4,3\"" : "") << "/>\n";
+                    df << "0\nLINE\n8\n" << (s.hidden ? "HIDDEN" : "VISIBLE") << "\n10\n" << x0 << "\n20\n" << (820.0f - y0) << "\n30\n0.0\n11\n" << x1 << "\n21\n" << (820.0f - y1) << "\n31\n0.0\n";
+                }
+                sf << "<text x=\"" << (vx_c - 65.0f) << "\" y=\"" << (vy_c + vh * 0.54f) << "\" font-family=\"Consolas\" font-size=\"13\" fill=\"#334155\">"
+                   << vname << " [" << (umax - umin) * 1000.0f << " x " << (vmax - vmin) * 1000.0f << " mm]</text>\n";
+                df << "0\nTEXT\n8\nGDT\n10\n" << (vx_c - 65.0f) << "\n20\n" << (820.0f - (vy_c + vh * 0.54f)) << "\n30\n0.0\n40\n9.0\n1\n" << vname << "\n";
+            };
+            emit_view(2, 330.0f, 290.0f, 440.0f, 360.0f, "TOP VIEW (HLR)");
+            emit_view(0, 860.0f, 250.0f, 360.0f, 260.0f, "FRONT VIEW (HLR)");
+            emit_view(1, 330.0f, 640.0f, 440.0f, 220.0f, "SIDE VIEW (HLR)");
+        }
+        sf << "<rect x=\"760\" y=\"690\" width=\"390\" height=\"104\" fill=\"#f1f5f9\" stroke=\"#0f172a\" stroke-width=\"1.5\"/>\n"
+           << "<text x=\"775\" y=\"718\" font-family=\"Consolas\" font-size=\"14\" fill=\"#0f172a\">" << title_buf << "</text>\n"
+           << "<text x=\"775\" y=\"742\" font-family=\"Consolas\" font-size=\"12\" fill=\"#334155\">ASME Y14.5M-2018 | 3RD ANGLE | SI (mm) | TOL +/-0.10mm</text>\n"
+           << "<text x=\"775\" y=\"766\" font-family=\"Consolas\" font-size=\"12\" fill=\"#334155\">SPAN=" << params.wingspan_m * 1000.0f << "mm  CHORD=" << params.root_chord_m * 1000.0f << "mm</text>\n";
         for (const auto &an : annots) {
-            sf << "<circle cx=\"" << (an.nx * 1000.0f) << "\" cy=\"" << (an.ny * 700.0f) << "\" r=\"14\" fill=\"#0284c7\"/>\n"
-               << "<text x=\"" << (an.nx * 1000.0f + 20.0f) << "\" y=\"" << (an.ny * 700.0f + 5.0f) << "\" font-family=\"Consolas\" font-size=\"14\">" << an.label << "</text>\n";
+            sf << "<circle cx=\"" << (an.nx * 1100.0f) << "\" cy=\"" << (an.ny * 760.0f) << "\" r=\"14\" fill=\"#0284c7\"/>\n"
+               << "<text x=\"" << (an.nx * 1100.0f + 20.0f) << "\" y=\"" << (an.ny * 760.0f + 5.0f) << "\" font-family=\"Consolas\" font-size=\"13\">" << an.label << "</text>\n";
+            df << "0\nTEXT\n8\nGDT\n10\n" << (an.nx * 1100.0f) << "\n20\n" << (820.0f - an.ny * 760.0f) << "\n30\n0.0\n40\n8.0\n1\n" << an.label << "\n";
         }
         sf << "</svg>\n";
-        export_banner = "C++20 Exported Y14.5 Vector SVG -> .local/exports/y145_drawing_sheet.svg";
+        df << "0\nENDSEC\n0\nEOF\n";
+        export_banner = "Exported ASME Y14.5 SVG & AutoCAD DXF -> .local/exports/y145_drawing_sheet.{svg,dxf}";
     }
 
     ImGui::BeginChild("SheetCanvas", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_NoScrollbar);
@@ -507,8 +558,9 @@ void draw_y145_drawing_sheet_window(
             }
             dl->AddText(ImVec2(cx - 48.0f, cy + bh * 0.52f), IM_COL32(30, 41, 59, 255), lbl);
         };
-        draw_hlr_view(2, org.x + sz.x * 0.30f, org.y + sz.y * 0.45f, sz.x * 0.36f, sz.y * 0.60f, "TOP VIEW (HLR)");
-        draw_hlr_view(0, org.x + sz.x * 0.72f, org.y + sz.y * 0.35f, sz.x * 0.28f, sz.y * 0.40f, "FRONT VIEW (HLR)");
+        draw_hlr_view(2, org.x + sz.x * 0.28f, org.y + sz.y * 0.36f, sz.x * 0.34f, sz.y * 0.44f, "TOP VIEW (HLR)");
+        draw_hlr_view(0, org.x + sz.x * 0.72f, org.y + sz.y * 0.34f, sz.x * 0.28f, sz.y * 0.36f, "FRONT VIEW (HLR)");
+        draw_hlr_view(1, org.x + sz.x * 0.28f, org.y + sz.y * 0.76f, sz.x * 0.34f, sz.y * 0.24f, "SIDE VIEW (HLR)");
     }
 
     // ANSI Title Block
@@ -607,37 +659,126 @@ void draw_python_console_window(
     WorkerIPC *ipc,
     std::string &export_banner) {
     if (!params.open_python_console) return;
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 400.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Embedded AerolabSession Python Console", &params.open_python_console)) {
+    ImGui::SetNextWindowSize(ImVec2(680.0f, 470.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Parametric Scripting & Native C++20 Batch Sweep Console", &params.open_python_console)) {
         ImGui::End();
         return;
     }
 
     static char script_buf[2048] =
-        "print('Units check:', round(units.mpa_to_ksi(100.0), 2), 'ksi |', round(units.meters_to_feet(1.65), 2), 'ft')\n"
-        "res = session.solve_viscous_cfd(airspeed_m_s=45.0, alpha_deg=4.0)\n"
-        "print('Viscous 3D CFD CD=', res.get('cd_total'), 'y+=', res.get('y_plus_first_cell'))\n";
-    static std::string last_run_note = "Ready (local offline Python interpreter via WorkerIPC)";
+        "# Native C++20 Batch DSL (runs directly with --no-python) or Python SDK:\n"
+        "set airspeed 28.0\n"
+        "set alpha 4.5\n"
+        "sweep wingspan 1.10 2.70 0.20\n"
+        "solve vlm\n"
+        "export csv\n";
+    static std::string last_run_note = "Ready: Native C++20 Sweep DSL (0 ms startup) or Python AerolabSession worker";
+    static std::vector<float> sweep_x, sweep_cl, sweep_cd, sweep_fsi_mm;
+    static std::string sweep_var_label = "x";
 
-    if (ImGui::Button("Run Script Offline") && ipc) {
-        std::string escaped;
-        escaped.reserve(std::strlen(script_buf) * 2);
-        for (const char *p = script_buf; *p; ++p) {
-            if (*p == '\\') escaped += "\\\\";
-            else if (*p == '"') escaped += "\\\"";
-            else if (*p == '\n') escaped += "\\n";
-            else if (*p != '\r') escaped += *p;
+    if (ImGui::Button("Run Native C++20 Sweep (No-Python)")) {
+        sweep_x.clear(); sweep_cl.clear(); sweep_cd.clear(); sweep_fsi_mm.clear();
+        double base_span = params.wingspan_m;
+        double base_alpha = params.alpha_deg;
+        double base_speed = params.airspeed_m_s;
+        double sw_start = base_span, sw_end = base_span, sw_step = 0.2;
+        std::string sw_var = "wingspan";
+        bool do_vlm = true, do_fsi = false, do_csv = false;
+
+        std::istringstream ss(script_buf);
+        std::string line;
+        while (std::getline(ss, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ls(line);
+            std::string cmd;
+            ls >> cmd;
+            if (cmd == "set") {
+                std::string k; double v = 0.0;
+                if (ls >> k >> v) {
+                    if (k == "airspeed") base_speed = std::clamp(v, 2.0, 350.0);
+                    else if (k == "alpha") base_alpha = std::clamp(v, -12.0, 22.0);
+                    else if (k == "wingspan") base_span = std::clamp(v, 0.2, 40.0);
+                }
+            } else if (cmd == "sweep") {
+                if (ls >> sw_var >> sw_start >> sw_end >> sw_step) {
+                    sw_step = std::max(0.05, std::abs(sw_step));
+                }
+            } else if (cmd == "solve") {
+                std::string kind;
+                if (ls >> kind) {
+                    if (kind == "fsi") { do_fsi = true; do_vlm = true; }
+                    else if (kind == "vlm") do_vlm = true;
+                }
+            } else if (cmd == "export") {
+                do_csv = true;
+            }
         }
-        ipc->launch_python_command("run-python-session", "{\"code\": \"" + escaped + "\"}");
-        last_run_note = "Submitted script to offline AerolabSession worker (check Status Footer)";
+        sweep_var_label = sw_var;
+        if (do_vlm) {
+            std::ofstream cf;
+            if (do_csv) {
+                std::filesystem::create_directories(".local/exports");
+                cf.open(".local/exports/batch_sweep_results.csv", std::ios::trunc);
+                cf << sw_var << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm\n";
+            }
+            for (double v = sw_start; v <= sw_end + 1e-6 && sweep_x.size() < 64; v += sw_step) {
+                lab::LiveVlmWingSpec ws;
+                ws.wingspan_m = (sw_var == "wingspan") ? v : base_span;
+                ws.root_chord_m = params.root_chord_m;
+                ws.tip_chord_m = params.tip_chord_m;
+                ws.sweep_deg = (sw_var == "sweep") ? v : params.sweep_deg;
+                ws.airspeed_m_s = (sw_var == "airspeed") ? v : base_speed;
+                ws.alpha_deg = (sw_var == "alpha") ? v : base_alpha;
+                const auto r = lab::solve_vlm_live_polar(ws);
+                double tip_mm = 0.0;
+                if (do_fsi) {
+                    lab::CoupledFsiThermalConfig fcfg;
+                    fcfg.aero = ws;
+                    tip_mm = lab::solve_coupled_fsi_thermal_mission(fcfg).wingtip_deflection_mm;
+                }
+                sweep_x.push_back(static_cast<float>(v));
+                sweep_cl.push_back(static_cast<float>(r.cl));
+                sweep_cd.push_back(static_cast<float>(r.cd_total));
+                sweep_fsi_mm.push_back(static_cast<float>(tip_mm));
+                if (cf.is_open()) {
+                    cf << v << "," << r.cl << "," << r.cd_total << "," << (r.cl / std::max(1e-5, r.cd_total))
+                       << "," << r.static_margin_pct << "," << tip_mm << "\n";
+                }
+            }
+            last_run_note = "Executed C++20 sweep (" + std::to_string(sweep_x.size()) + " pts over " + sw_var + ")" +
+                            (do_csv ? " -> .local/exports/batch_sweep_results.csv" : "");
+            export_banner = last_run_note;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Run Python Script") && ipc) {
+        if (ipc->no_python_mode()) {
+            last_run_note = "Python disabled in --no-python mode; use 'Run Native C++20 Sweep' above.";
+        } else {
+            std::string escaped;
+            escaped.reserve(std::strlen(script_buf) * 2);
+            for (const char *p = script_buf; *p; ++p) {
+                if (*p == '\\') escaped += "\\\\";
+                else if (*p == '"') escaped += "\\\"";
+                else if (*p == '\n') escaped += "\\n";
+                else if (*p != '\r') escaped += *p;
+            }
+            ipc->launch_python_command("run-python-session", "{\"code\": \"" + escaped + "\"}");
+            last_run_note = "Submitted script to offline AerolabSession worker (check Status Footer)";
+        }
         export_banner = last_run_note;
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton("Snippet: Structural FEA")) {
+    if (ImGui::SmallButton("Preset: AoA Polar + FSI")) {
         std::snprintf(script_buf, sizeof(script_buf),
-                      "res = session.solve_nonlinear_fea()\nprint('NL FEA peak VM=', res.get('max_von_mises_mpa'))\n");
+                      "set wingspan %.2f\nset airspeed %.1f\nsweep alpha -4 14 2\nsolve fsi\nexport csv\n",
+                      params.wingspan_m, params.airspeed_m_s);
     }
     ImGui::TextWrapped("%s", last_run_note.c_str());
+    if (!sweep_cl.empty()) {
+        ImGui::PlotLines(("CL vs " + sweep_var_label).c_str(), sweep_cl.data(), static_cast<int>(sweep_cl.size()),
+                         0, nullptr, -0.4f, 1.5f, ImVec2(-1.0f, 68.0f));
+    }
     ImGui::InputTextMultiline("##PyScript", script_buf, sizeof(script_buf), ImVec2(-1.0f, -1.0f));
     ImGui::End();
 }

@@ -103,9 +103,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
         return res;
     }
 
-    const int nx = std::clamp(cfg.nx, 16, 72);
-    const int ny = std::clamp(cfg.ny, 12, 48);
-    const int nz = std::clamp(cfg.nz, 12, 48);
+    const int nx = std::clamp(cfg.nx, 16, 192);
+    const int ny = std::clamp(cfg.ny, 12, 128);
+    const int nz = std::clamp(cfg.nz, 12, 128);
     res.nx = nx;
     res.ny = ny;
     res.nz = nz;

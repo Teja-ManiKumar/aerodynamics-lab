@@ -65,8 +65,13 @@ OpenVspWingSummary parse_openvsp_vsp3_cpp(const std::string &xml_text) {
                 out.sweep_deg = extract_xml_parm_value(blk, "Sweep", 0.0);
             }
             out.wing_area_m2 += area;
+        } else if (tname.find("Fuselage") != std::string::npos || tname.find("Pod") != std::string::npos) {
+            out.fuselage_length_m = std::max(out.fuselage_length_m, extract_xml_parm_value(blk, "Length", 0.0));
+            const double d = extract_xml_parm_value(blk, "Diameter", 0.0);
+            if (d > 0.0) out.fuselage_radius_m = std::max(out.fuselage_radius_m, 0.5 * d);
         } else if (tname.find("Prop") != std::string::npos || tname.find("prop") != std::string::npos) {
             out.prop_diameter_m = std::max(out.prop_diameter_m, extract_xml_parm_value(blk, "Diameter", 0.0));
+            out.prop_blades = std::clamp(static_cast<int>(extract_xml_parm_value(blk, "NumBlade", 2.0)), 2, 6);
         }
     }
     if (out.wing_area_m2 > 1e-6) out.aspect_ratio = (out.wingspan_m * out.wingspan_m) / out.wing_area_m2;

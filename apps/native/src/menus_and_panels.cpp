@@ -661,6 +661,14 @@ void AppWorkbench::draw_quick_toolstrip() {
         freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
     }
     ImGui::SameLine();
+    if (ImGui::Button(freeform_ui.canvas_3d_sketch_mode ? "3D Sketch: ON" : "3D Sketch")) {
+        freeform_ui.canvas_3d_sketch_mode = !freeform_ui.canvas_3d_sketch_mode;
+        if (freeform_ui.canvas_3d_sketch_mode) {
+            init_default_freeform_sketch(params.active_part);
+            if (freeform_ui.active_tool == SketchTool::SelectDrag) freeform_ui.active_tool = SketchTool::DrawLine;
+        }
+    }
+    ImGui::SameLine();
     const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load", "CFD Inlet", "CFD Outlet"};
     ImGui::SetNextItemWidth(92.0f);
     ImGui::Combo("##PickAction", &params.pick_face_action, pick_acts, 5);
@@ -912,6 +920,14 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     if (ImGui::IsItemHovered()) {
         const ImGuiIO &io = ImGui::GetIO();
+        if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+            if (io.KeyShift) redo();
+            else undo();
+            export_banner = io.KeyShift ? "Redo applied (Ctrl+Shift+Z)" : "Undo applied (Ctrl+Z)";
+        } else if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+            redo();
+            export_banner = "Redo applied (Ctrl+Y)";
+        }
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
             std::array<float, 3> bmin{}, bmax{};
             viewport_->scene_bounds(bmin, bmax);
@@ -920,6 +936,106 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
             camera.distance_m = std::clamp(std::max(0.45f, diag * 1.45f), 0.35f, 14.0f);
             export_banner = "Framed camera onto scene bounds (F).";
+        }
+        if (freeform_ui.canvas_3d_sketch_mode) {
+            const float yaw_r = camera.yaw_deg * kPi / 180.0f;
+            const float pit_r = std::clamp(camera.pitch_deg, -85.0f, 85.0f) * kPi / 180.0f;
+            const std::array<float, 3> eye{
+                camera.target_m[0] + camera.distance_m * std::cos(pit_r) * std::cos(yaw_r),
+                camera.target_m[1] + camera.distance_m * std::cos(pit_r) * std::sin(yaw_r),
+                camera.target_m[2] + camera.distance_m * std::sin(pit_r),
+            };
+            const float sub_w = (viewport_layout == ViewportLayout::Single3D) ? vp_size.x : 0.5f * vp_size.x;
+            const float sub_h = (viewport_layout == ViewportLayout::Single3D) ? vp_size.y : 0.5f * vp_size.y;
+            const float nx = 2.0f * ((io.MousePos.x - vp_pos.x) / std::max(1.0f, sub_w)) - 1.0f;
+            const float ny = 1.0f - 2.0f * ((io.MousePos.y - vp_pos.y) / std::max(1.0f, sub_h));
+            auto norm3f = [](std::array<float, 3> v) {
+                const float l = std::max(1e-6f, std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]));
+                return std::array<float, 3>{v[0]/l, v[1]/l, v[2]/l};
+            };
+            auto cross3f = [](std::array<float, 3> a, std::array<float, 3> b) {
+                return std::array<float, 3>{a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]};
+            };
+            const auto fwd = norm3f({camera.target_m[0] - eye[0], camera.target_m[1] - eye[1], camera.target_m[2] - eye[2]});
+            const auto right = norm3f(cross3f(fwd, {0, 0, 1}));
+            const auto up = cross3f(right, fwd);
+            const float tan_half = std::tan(21.0f * kPi / 180.0f);
+            const float asp = sub_w / std::max(1.0f, sub_h);
+            const auto rdir = norm3f({
+                fwd[0] + nx * asp * tan_half * right[0] + ny * tan_half * up[0],
+                fwd[1] + nx * asp * tan_half * right[1] + ny * tan_half * up[1],
+                fwd[2] + nx * asp * tan_half * right[2] + ny * tan_half * up[2],
+            });
+            const auto &wp = params.active_part.active_workplane;
+            const float denom = rdir[0]*wp.normal[0] + rdir[1]*wp.normal[1] + rdir[2]*wp.normal[2];
+            if (std::abs(denom) > 1e-4f) {
+                const float num = (wp.origin_m[0]-eye[0])*wp.normal[0] + (wp.origin_m[1]-eye[1])*wp.normal[1] + (wp.origin_m[2]-eye[2])*wp.normal[2];
+                const float t_hit = num / denom;
+                if (t_hit > 0.01f && t_hit < 30.0f) {
+                    const std::array<float, 3> hp{eye[0] + t_hit*rdir[0], eye[1] + t_hit*rdir[1], eye[2] + t_hit*rdir[2]};
+                    const std::array<float, 3> dp{hp[0] - wp.origin_m[0], hp[1] - wp.origin_m[1], hp[2] - wp.origin_m[2]};
+                    float u = dp[0]*wp.u_axis[0] + dp[1]*wp.u_axis[1] + dp[2]*wp.u_axis[2];
+                    float v = dp[0]*wp.v_axis[0] + dp[1]*wp.v_axis[1] + dp[2]*wp.v_axis[2];
+                    freeform_ui.active_snap_tag.clear();
+                    float best_d2 = 0.008f * 0.008f;
+                    for (const auto &ent : params.active_part.freeform_sketch.entities) {
+                        const std::array<float, 2> ea{ent.x0, ent.y0};
+                        const std::array<float, 2> eb{ent.x1, ent.y1};
+                        for (const auto &pt : {ea, eb}) {
+                            const float d2 = (u - pt[0])*(u - pt[0]) + (v - pt[1])*(v - pt[1]);
+                            if (d2 < best_d2) { best_d2 = d2; u = pt[0]; v = pt[1]; freeform_ui.active_snap_tag = "END"; }
+                        }
+                        if (ent.kind == FreeformEntityKind::Line) {
+                            const float mx_ = 0.5f * (ent.x0 + ent.x1);
+                            const float my_ = 0.5f * (ent.y0 + ent.y1);
+                            const float d2 = (u - mx_)*(u - mx_) + (v - my_)*(v - my_);
+                            if (d2 < best_d2) { best_d2 = d2; u = mx_; v = my_; freeform_ui.active_snap_tag = "MID"; }
+                        }
+                    }
+                    if (freeform_ui.active_snap_tag.empty() && !freeform_ui.pending_pts.empty()) {
+                        const auto &p0 = freeform_ui.pending_pts.back();
+                        if (std::abs(u - p0[0]) < 0.006f) { u = p0[0]; freeform_ui.active_snap_tag = "VERT"; }
+                        else if (std::abs(v - p0[1]) < 0.006f) { v = p0[1]; freeform_ui.active_snap_tag = "HORIZ"; }
+                    }
+                    if (freeform_ui.active_snap_tag.empty() && freeform_ui.snap_grid) {
+                        const float g = std::max(0.001f, freeform_ui.grid_step_m);
+                        u = std::round(u / g) * g;
+                        v = std::round(v / g) * g;
+                    }
+                    freeform_ui.hover_sketch_uv = {u, v};
+                    freeform_ui.has_hover_uv = true;
+
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyCtrl) {
+                        if (freeform_ui.pending_pts.empty()) {
+                            freeform_ui.pending_pts.push_back({u, v});
+                        } else {
+                            push_undo_snapshot();
+                            const auto p0 = freeform_ui.pending_pts.back();
+                            FreeformSketchEntity ent;
+                            ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
+                            ent.kind = (freeform_ui.active_tool == SketchTool::DrawCircle) ? FreeformEntityKind::Circle : FreeformEntityKind::Line;
+                            ent.x0 = p0[0]; ent.y0 = p0[1];
+                            ent.x1 = u; ent.y1 = v;
+                            ent.radius = std::max(0.002f, std::hypot(u - p0[0], v - p0[1]));
+                            params.active_part.freeform_sketch.entities.push_back(ent);
+                            params.active_part.freeform_mode = true;
+                            params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
+                            if (params.family == VehicleFamily::Multirotor) params.attach_custom_part = true;
+                            solve_sketch_constraints_cpp(params.active_part.freeform_sketch);
+                            freeform_ui.pending_pts.clear();
+                            if (ent.kind == FreeformEntityKind::Line) freeform_ui.pending_pts.push_back({u, v});
+                            rebuild_geometry();
+                            export_banner = "3D Canvas Sketch added entity (" + std::to_string(static_cast<int>(ent.radius * 1000.0f)) + " mm)";
+                        }
+                    }
+                    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+                        ImGui::OpenPopup("##LiveSketchDimPopup");
+                    }
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        freeform_ui.pending_pts.clear();
+                    }
+                }
+            }
         }
         if ((freeform_ui.pick_face_mode || io.KeyCtrl) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const auto hit = pick_face_under_cursor(
@@ -969,8 +1085,15 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
         if (dragging_gizmo_ax >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
             const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
-            params.transform_offset_m[dragging_gizmo_ax] =
-                std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
+            if (dragging_gizmo_ax == 2 && params.active_part.freeform_mode && !params.active_part.freeform_features.empty()) {
+                auto &ft = params.active_part.freeform_features.back();
+                ft.depth_m = std::clamp(ft.depth_m + delta_m, 0.002f, 0.50f);
+                rebuild_geometry();
+                export_banner = "3D Push-Pull Depth: " + std::to_string(static_cast<int>(ft.depth_m * 1000.0f)) + " mm";
+            } else {
+                params.transform_offset_m[dragging_gizmo_ax] =
+                    std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
+            }
         } else {
             const bool drag_l = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
             const bool drag_r = ImGui::IsMouseDragging(ImGuiMouseButton_Right);
@@ -1046,6 +1169,85 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     draw_view_cube_and_triad(ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout);
     draw_pfd_hud_overlay(params, evidence, vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
+
+    if (freeform_ui.canvas_3d_sketch_mode) {
+        ImDrawList *vdl = ImGui::GetWindowDrawList();
+        const float yaw_r = camera.yaw_deg * kPi / 180.0f;
+        const float pit_r = std::clamp(camera.pitch_deg, -85.0f, 85.0f) * kPi / 180.0f;
+        const std::array<float, 3> eye{
+            camera.target_m[0] + camera.distance_m * std::cos(pit_r) * std::cos(yaw_r),
+            camera.target_m[1] + camera.distance_m * std::cos(pit_r) * std::sin(yaw_r),
+            camera.target_m[2] + camera.distance_m * std::sin(pit_r),
+        };
+        const float sub_w = (viewport_layout == ViewportLayout::Single3D) ? vp_size.x : 0.5f * vp_size.x;
+        const float sub_h = (viewport_layout == ViewportLayout::Single3D) ? vp_size.y : 0.5f * vp_size.y;
+        const Mat4 vp_mat = mat4_mul(
+            mat4_perspective(42.0f * kPi / 180.0f, sub_w / std::max(1.0f, sub_h), 0.04f, 80.0f),
+            mat4_look_at(eye, camera.target_m, {0.0f, 0.0f, 1.0f}));
+        const auto &wp = params.active_part.active_workplane;
+        auto wp_to_screen = [&](float u, float v) -> ImVec2 {
+            const float wx = wp.origin_m[0] + u * wp.u_axis[0] + v * wp.v_axis[0];
+            const float wy = wp.origin_m[1] + u * wp.u_axis[1] + v * wp.v_axis[1];
+            const float wz = wp.origin_m[2] + u * wp.u_axis[2] + v * wp.v_axis[2];
+            const float cx = vp_mat.m[0]*wx + vp_mat.m[4]*wy + vp_mat.m[8]*wz + vp_mat.m[12];
+            const float cy = vp_mat.m[1]*wx + vp_mat.m[5]*wy + vp_mat.m[9]*wz + vp_mat.m[13];
+            const float cw = std::max(1e-4f, vp_mat.m[3]*wx + vp_mat.m[7]*wy + vp_mat.m[11]*wz + vp_mat.m[15]);
+            return ImVec2(vp_pos.x + 0.5f * (cx / cw + 1.0f) * sub_w, vp_pos.y + 0.5f * (1.0f - cy / cw) * sub_h);
+        };
+        for (const auto &ent : params.active_part.freeform_sketch.entities) {
+            const ImVec2 sa = wp_to_screen(ent.x0, ent.y0);
+            const ImVec2 sb = wp_to_screen(ent.x1, ent.y1);
+            if (ent.kind == FreeformEntityKind::Circle) {
+                const float r_px = std::max(6.0f, std::hypot(sb.x - sa.x, sb.y - sa.y));
+                vdl->AddCircle(sa, r_px, IM_COL32(2, 132, 199, 240), 28, 2.0f);
+            } else {
+                vdl->AddLine(sa, sb, IM_COL32(2, 132, 199, 240), 2.2f);
+            }
+            vdl->AddCircleFilled(sa, 3.2f, IM_COL32(16, 185, 129, 255));
+            vdl->AddCircleFilled(sb, 3.2f, IM_COL32(16, 185, 129, 255));
+        }
+        if (freeform_ui.has_hover_uv) {
+            const ImVec2 sh = wp_to_screen(freeform_ui.hover_sketch_uv[0], freeform_ui.hover_sketch_uv[1]);
+            vdl->AddCircle(sh, 6.0f, IM_COL32(234, 88, 12, 255), 16, 2.0f);
+            if (!freeform_ui.pending_pts.empty()) {
+                const auto &p0 = freeform_ui.pending_pts.back();
+                const ImVec2 s0 = wp_to_screen(p0[0], p0[1]);
+                vdl->AddLine(s0, sh, IM_COL32(234, 88, 12, 240), 2.0f);
+                const float len_mm = 1000.0f * std::hypot(freeform_ui.hover_sketch_uv[0] - p0[0], freeform_ui.hover_sketch_uv[1] - p0[1]);
+                char dim_lbl[48];
+                std::snprintf(dim_lbl, sizeof(dim_lbl), "%.1f mm %s", len_mm, freeform_ui.active_snap_tag.c_str());
+                vdl->AddRectFilled(ImVec2(sh.x + 10.0f, sh.y - 22.0f), ImVec2(sh.x + 112.0f, sh.y - 2.0f), IM_COL32(15, 23, 42, 220), 4.0f);
+                vdl->AddText(ImVec2(sh.x + 14.0f, sh.y - 20.0f), IM_COL32(255, 255, 255, 255), dim_lbl);
+            } else if (!freeform_ui.active_snap_tag.empty()) {
+                vdl->AddText(ImVec2(sh.x + 10.0f, sh.y - 16.0f), IM_COL32(16, 185, 129, 255), freeform_ui.active_snap_tag.c_str());
+            }
+        }
+        if (ImGui::BeginPopup("##LiveSketchDimPopup")) {
+            ImGui::TextUnformatted("Direct Sketch Length (mm):");
+            ImGui::SetNextItemWidth(110.0f);
+            ImGui::InputFloat("##DimMM", &freeform_ui.dim_input_mm, 1.0f, 10.0f, "%.1f");
+            if (ImGui::Button("Apply") && !freeform_ui.pending_pts.empty() && freeform_ui.has_hover_uv) {
+                push_undo_snapshot();
+                const auto p0 = freeform_ui.pending_pts.back();
+                const float dx = freeform_ui.hover_sketch_uv[0] - p0[0];
+                const float dy = freeform_ui.hover_sketch_uv[1] - p0[1];
+                const float l = std::max(1e-5f, std::hypot(dx, dy));
+                const float tgt_m = std::max(0.002f, freeform_ui.dim_input_mm * 0.001f);
+                const std::array<float, 2> p1{p0[0] + (dx / l) * tgt_m, p0[1] + (dy / l) * tgt_m};
+                FreeformSketchEntity ent;
+                ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
+                ent.kind = FreeformEntityKind::Line; ent.x0 = p0[0]; ent.y0 = p0[1]; ent.x1 = p1[0]; ent.y1 = p1[1]; ent.radius = tgt_m;
+                params.active_part.freeform_sketch.entities.push_back(ent);
+                params.active_part.freeform_mode = true;
+                params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
+                freeform_ui.pending_pts.clear();
+                freeform_ui.pending_pts.push_back(p1);
+                rebuild_geometry();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
 
     // Compact CAE Scalar Colorbar Legend when contour or iso-surface visualization is active
     if (shading_mode == ShadingMode::SurfaceCp || shading_mode == ShadingMode::StressVonMises ||

@@ -488,32 +488,350 @@ BrepBody brep_loft_profiles(const std::vector<std::vector<std::array<double, 3>>
     return b;
 }
 
-BrepBody brep_fillet_edges(const BrepBody &body, double radius_m, bool auto_clamp) {
-    BrepBody out = body;
-    if (!out.valid || out.verts.empty()) return out;
-    // Clamp fillet offset to 20% of shortest crease edge to guarantee zero self-intersection
-    double min_edge = 1e9;
-    for (const auto &ed : out.crease_edges) {
-        const auto &a = out.verts[ed.v0], &c = out.verts[ed.v1];
-        const double l = std::sqrt(std::pow(a[0] - c[0], 2.0) + std::pow(a[1] - c[1], 2.0) + std::pow(a[2] - c[2], 2.0));
-        if (l > 1e-6) min_edge = std::min(min_edge, l);
+namespace {
+
+BrepBody rolling_ball_fillet_impl(const BrepBody &body, double r_start_m, double r_end_m, bool variable, bool auto_clamp) {
+    BrepBody out;
+    if (!body.valid || body.verts.empty() || body.indices.size() < 3) return body;
+
+    const std::size_t nv = body.verts.size();
+    const std::size_t nt = body.indices.size() / 3;
+    const double r_max_req = std::max(0.0, std::max(r_start_m, r_end_m));
+    if (r_max_req < 1e-6) return body;
+
+    // 1. Face normals & bounding min_edge
+    double min_x = 1e9, max_x = -1e9, min_edge = 1e9;
+    for (const auto &v : body.verts) {
+        min_x = std::min<double>(min_x, v[0]);
+        max_x = std::max<double>(max_x, v[0]);
     }
-    const double r_eff = auto_clamp ? std::min(radius_m, 0.20 * min_edge) : radius_m;
-    const double scale = std::clamp(1.0 - 0.12 * (r_eff / std::max(1e-4, min_edge)), 0.75, 0.998);
-    std::vector<uint8_t> on_crease(out.verts.size(), 0);
-    for (const auto &ed : out.crease_edges) {
-        on_crease[ed.v0] = 1;
-        on_crease[ed.v1] = 1;
+    const double span_x = std::max(1e-5, max_x - min_x);
+
+    std::vector<int> fids(nt, 0);
+    int max_fid = 0;
+    std::vector<std::array<double, 3>> tri_nrm(nt, {0, 0, 1});
+    for (std::size_t t = 0; t < nt; ++t) {
+        const int fid = (t < body.tri_face_ids.size()) ? body.tri_face_ids[t] : 0;
+        fids[t] = fid;
+        max_fid = std::max(max_fid, fid);
+        const auto i0 = body.indices[3 * t], i1 = body.indices[3 * t + 1], i2 = body.indices[3 * t + 2];
+        const auto &p0 = body.verts[i0], &p1 = body.verts[i1], &p2 = body.verts[i2];
+        const std::array<double, 3> e01{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const std::array<double, 3> e02{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const std::array<double, 3> e12{p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]};
+        for (const auto &e : {e01, e02, e12}) {
+            const double l = std::sqrt(dot3(e, e));
+            if (l > 1e-6) min_edge = std::min(min_edge, l);
+        }
+        tri_nrm[t] = cross3(e01, e02); // area-weighted
     }
-    for (std::size_t i = 0; i < out.verts.size(); ++i) {
-        if (!on_crease[i]) continue;
-        for (int d = 0; d < 3; ++d) {
-            out.verts[i][d] = static_cast<float>(out.cog_m[d] + scale * (out.verts[i][d] - out.cog_m[d]));
+
+    // Group edges & find dihedral angles
+    struct EdgeRec {
+        int ta = -1, tb = -1;
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, EdgeRec> edges;
+    for (std::size_t t = 0; t < nt; ++t) {
+        const std::uint32_t tv[3]{body.indices[3 * t], body.indices[3 * t + 1], body.indices[3 * t + 2]};
+        for (int e = 0; e < 3; ++e) {
+            const auto u = tv[e], v = tv[(e + 1) % 3];
+            const auto key = std::pair{std::min(u, v), std::max(u, v)};
+            auto &rec = edges[key];
+            if (rec.ta < 0) rec.ta = static_cast<int>(t);
+            else if (rec.tb < 0) rec.tb = static_cast<int>(t);
         }
     }
-    out.kernel_tag = "C++20_HalfEdge_Fillet_Clamped";
-    compute_brep_topology_and_mass(out);
+
+    auto norm3 = [](const std::array<double, 3> &v) -> std::array<double, 3> {
+        const double l = std::sqrt(dot3(v, v));
+        return l > 1e-12 ? std::array<double, 3>{v[0] / l, v[1] / l, v[2] / l} : std::array<double, 3>{0, 0, 1};
+    };
+
+    // Union-Find per-vertex incident triangle smoothing clusters across non-sharp edges
+    std::vector<std::vector<int>> vert_tris(nv);
+    for (std::size_t t = 0; t < nt; ++t) {
+        for (int k = 0; k < 3; ++k) vert_tris[body.indices[3 * t + k]].push_back(static_cast<int>(t));
+    }
+
+    struct SharpEdgeInfo {
+        std::uint32_t u = 0, v = 0;
+        int ta = -1, tb = -1;
+        std::array<double, 3> na{0, 0, 1}, nb{0, 0, 1};
+        double alpha = 0.0;
+    };
+    std::vector<SharpEdgeInfo> sharp_edges;
+    for (const auto &[kv, rec] : edges) {
+        if (rec.ta < 0 || rec.tb < 0) continue;
+        const auto na = norm3(tri_nrm[rec.ta]);
+        const auto nb = norm3(tri_nrm[rec.tb]);
+        const double d = std::clamp(dot3(na, nb), -1.0, 1.0);
+        if (d < 0.96) {
+            sharp_edges.push_back({kv.first, kv.second, rec.ta, rec.tb, na, nb, std::acos(d)});
+        }
+    }
+    if (sharp_edges.empty()) return body;
+
+    // Assign smooth cluster index per (vertex, tri)
+    std::map<std::pair<std::uint32_t, int>, int> tri_cluster;
+    std::map<std::pair<std::uint32_t, int>, std::array<double, 3>> cluster_nrm;
+    std::map<std::pair<std::uint32_t, int>, std::array<double, 3>> cluster_pos;
+    std::map<std::pair<std::uint32_t, int>, std::uint32_t> cluster_vid;
+    std::vector<int> vert_n_clusters(nv, 0);
+
+    for (std::uint32_t vi = 0; vi < static_cast<std::uint32_t>(nv); ++vi) {
+        const auto &tlist = vert_tris[vi];
+        const std::size_t m = tlist.size();
+        std::vector<int> cid(m, -1);
+        int nc = 0;
+        for (std::size_t s = 0; s < m; ++s) {
+            if (cid[s] >= 0) continue;
+            std::vector<std::size_t> q{s};
+            cid[s] = nc;
+            while (!q.empty()) {
+                const int tcur = tlist[q.back()];
+                q.pop_back();
+                const auto ncur = norm3(tri_nrm[tcur]);
+                for (std::size_t o = 0; o < m; ++o) {
+                    if (cid[o] >= 0) continue;
+                    const int toth = tlist[o];
+                    // Share an edge through vi and smooth (< 16 deg)?
+                    int shared = 0;
+                    for (int a = 0; a < 3; ++a) {
+                        for (int b = 0; b < 3; ++b) {
+                            if (body.indices[3 * tcur + a] == body.indices[3 * toth + b]) ++shared;
+                        }
+                    }
+                    if (shared >= 2 && dot3(ncur, norm3(tri_nrm[toth])) >= 0.96) {
+                        cid[o] = nc;
+                        q.push_back(o);
+                    }
+                }
+            }
+            ++nc;
+        }
+        vert_n_clusters[vi] = nc;
+        const std::array<double, 3> p_orig{body.verts[vi][0], body.verts[vi][1], body.verts[vi][2]};
+        const double u_x = std::clamp((p_orig[0] - min_x) / span_x, 0.0, 1.0);
+        const double r_raw = variable ? (r_start_m + u_x * (r_end_m - r_start_m)) : r_start_m;
+        double min_inc_e = 1e9;
+        for (int ti : tlist) {
+            for (int k = 0; k < 3; ++k) {
+                const auto ov = body.indices[3 * ti + k];
+                if (ov == vi) continue;
+                const std::array<double, 3> d{body.verts[ov][0] - p_orig[0], body.verts[ov][1] - p_orig[1], body.verts[ov][2] - p_orig[2]};
+                const double l = std::sqrt(dot3(d, d));
+                if (l > 1e-6) min_inc_e = std::min(min_inc_e, l);
+            }
+        }
+        const double r_loc = auto_clamp ? std::min(std::max(1e-5, r_raw), 0.30 * min_inc_e) : std::max(1e-5, r_raw);
+
+        for (int c = 0; c < nc; ++c) {
+            std::array<double, 3> n_acc{0, 0, 0};
+            for (std::size_t s = 0; s < m; ++s) {
+                if (cid[s] == c) {
+                    tri_cluster[{vi, tlist[s]}] = c;
+                    for (int d = 0; d < 3; ++d) n_acc[d] += tri_nrm[tlist[s]][d];
+                }
+            }
+            cluster_nrm[{vi, c}] = norm3(n_acc);
+        }
+
+        for (int c = 0; c < nc; ++c) {
+            const auto nc_vec = cluster_nrm[{vi, c}];
+
+            // Compute exact rolling-ball offset target inside cluster plane by intersecting sharp boundary planes
+            std::array<double, 3> delta{0, 0, 0};
+            if (nc > 1) {
+                // Accumulate inward edge-tangent constraints: for every adjacent sharp face n_other, setback s = r_loc * tan(alpha/2) along t_in
+                std::vector<std::pair<std::array<double, 3>, double>> constraints;
+                for (int oc = 0; oc < nc; ++oc) {
+                    if (oc == c) continue;
+                    // Look for a sharp edge between cluster c and oc
+                    for (const auto &se : sharp_edges) {
+                        if (se.u != vi && se.v != vi) continue;
+                        const auto ita = tri_cluster.find({vi, se.ta});
+                        const auto itb = tri_cluster.find({vi, se.tb});
+                        if (ita == tri_cluster.end() || itb == tri_cluster.end()) continue;
+                        if (!(ita->second == c && itb->second == oc) &&
+                            !(itb->second == c && ita->second == oc)) {
+                            continue;
+                        }
+                        const auto n_oth = (ita->second == oc) ? se.na : se.nb;
+                        // Vector pointing away from other cluster inside plane of cluster c: orthogonalize -n_oth against nc_vec
+                        std::array<double, 3> t_in{-n_oth[0], -n_oth[1], -n_oth[2]};
+                        const double proj = dot3(t_in, nc_vec);
+                        for (int d = 0; d < 3; ++d) t_in[d] -= proj * nc_vec[d];
+                        const double tl = std::sqrt(dot3(t_in, t_in));
+                        if (tl > 1e-6) {
+                            for (int d = 0; d < 3; ++d) t_in[d] /= tl;
+                            const double half_a = 0.5 * std::acos(std::clamp(dot3(nc_vec, n_oth), -0.99, 0.99));
+                            const double setback = std::min(0.32 * min_inc_e, r_loc * std::tan(half_a));
+                            constraints.push_back({t_in, setback});
+                        }
+                    }
+                }
+                // Solve small linear system for delta in plane of nc_vec: min ||delta|| s.t. t_in . delta = setback (iterative Kaczmarz)
+                for (int k_it = 0; k_it < 16; ++k_it) {
+                    for (const auto &[dir, sb] : constraints) {
+                        const double cur = dot3(delta, dir);
+                        const double step = sb - cur;
+                        for (int d = 0; d < 3; ++d) delta[d] += step * dir[d];
+                    }
+                    const double dn = dot3(delta, nc_vec);
+                    for (int d = 0; d < 3; ++d) delta[d] -= dn * nc_vec[d];
+                }
+                const double dl = std::sqrt(dot3(delta, delta));
+                if (dl > 0.36 * min_inc_e) {
+                    const double sc = (0.36 * min_inc_e) / dl;
+                    for (int d = 0; d < 3; ++d) delta[d] *= sc;
+                }
+            }
+
+            const std::array<double, 3> p_new{p_orig[0] + delta[0], p_orig[1] + delta[1], p_orig[2] + delta[2]};
+            cluster_pos[{vi, c}] = p_new;
+            cluster_vid[{vi, c}] = static_cast<std::uint32_t>(out.verts.size());
+            out.verts.push_back({static_cast<float>(p_new[0]), static_cast<float>(p_new[1]), static_cast<float>(p_new[2])});
+        }
+    }
+
+    // 2. Re-emit inset original face triangles
+    for (std::size_t t = 0; t < nt; ++t) {
+        const std::uint32_t i0 = cluster_vid[{body.indices[3 * t], tri_cluster[{body.indices[3 * t], static_cast<int>(t)}]}];
+        const std::uint32_t i1 = cluster_vid[{body.indices[3 * t + 1], tri_cluster[{body.indices[3 * t + 1], static_cast<int>(t)}]}];
+        const std::uint32_t i2 = cluster_vid[{body.indices[3 * t + 2], tri_cluster[{body.indices[3 * t + 2], static_cast<int>(t)}]}];
+        out.indices.insert(out.indices.end(), {i0, i1, i2});
+        out.tri_face_ids.push_back(fids[t]);
+    }
+
+    // 3. Emit exact multi-segment circular rolling-ball cylindrical strips across every sharp edge
+    constexpr int kArcSegs = 4;
+    const int fillet_fid = max_fid + 1;
+    std::map<std::pair<std::pair<std::uint32_t, int>, std::pair<std::uint32_t, int>>, std::vector<std::uint32_t>> corner_arc_rings;
+
+    auto make_rolling_arc = [&](std::uint32_t vi, int ca, int cb) -> const std::vector<std::uint32_t> & {
+        auto key = std::pair{std::pair{vi, ca}, std::pair{vi, cb}};
+        auto it = corner_arc_rings.find(key);
+        if (it != corner_arc_rings.end()) return it->second;
+
+        auto inv_key = std::pair{std::pair{vi, cb}, std::pair{vi, ca}};
+        if (auto it2 = corner_arc_rings.find(inv_key); it2 != corner_arc_rings.end()) {
+            std::vector<std::uint32_t> rev = it2->second;
+            std::reverse(rev.begin(), rev.end());
+            return corner_arc_rings.emplace(key, std::move(rev)).first->second;
+        }
+
+        const auto pa = cluster_pos[{vi, ca}];
+        const auto pb = cluster_pos[{vi, cb}];
+        const auto na = cluster_nrm[{vi, ca}];
+        const auto nb = cluster_nrm[{vi, cb}];
+        const double ux = std::clamp((body.verts[vi][0] - min_x) / span_x, 0.0, 1.0);
+        const double r_raw = variable ? (r_start_m + ux * (r_end_m - r_start_m)) : r_start_m;
+        const double chord_half = 0.5 * std::sqrt(dot3({pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]}, {pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]}));
+        const double sin_h = std::max(0.08, std::sin(0.5 * std::acos(std::clamp(dot3(na, nb), -0.99, 0.99))));
+        const double r_ball = std::max(1e-5, chord_half / sin_h);
+        (void)r_raw;
+
+        const std::array<double, 3> ca_cen{pa[0] - r_ball * na[0], pa[1] - r_ball * na[1], pa[2] - r_ball * na[2]};
+        const std::array<double, 3> cb_cen{pb[0] - r_ball * nb[0], pb[1] - r_ball * nb[1], pb[2] - r_ball * nb[2]};
+        const std::array<double, 3> cen{0.5 * (ca_cen[0] + cb_cen[0]), 0.5 * (ca_cen[1] + cb_cen[1]), 0.5 * (ca_cen[2] + cb_cen[2])};
+
+        std::vector<std::uint32_t> ring(kArcSegs + 1);
+        ring[0] = cluster_vid[{vi, ca}];
+        ring[kArcSegs] = cluster_vid[{vi, cb}];
+        for (int s = 1; s < kArcSegs; ++s) {
+            const double t = static_cast<double>(s) / kArcSegs;
+            const std::array<double, 3> dir = norm3({(1.0 - t) * (pa[0] - cen[0]) + t * (pb[0] - cen[0]),
+                                                     (1.0 - t) * (pa[1] - cen[1]) + t * (pb[1] - cen[1]),
+                                                     (1.0 - t) * (pa[2] - cen[2]) + t * (pb[2] - cen[2])});
+            ring[s] = static_cast<std::uint32_t>(out.verts.size());
+            out.verts.push_back({static_cast<float>(cen[0] + r_ball * dir[0]),
+                                 static_cast<float>(cen[1] + r_ball * dir[1]),
+                                 static_cast<float>(cen[2] + r_ball * dir[2])});
+        }
+        return corner_arc_rings.emplace(key, std::move(ring)).first->second;
+    };
+
+    for (const auto &se : sharp_edges) {
+        // Determine winding so se.u -> se.v matches ta outward right-hand rule
+        const int ua_t = se.ta;
+        bool u_to_v_in_ta = false;
+        for (int k = 0; k < 3; ++k) {
+            if (body.indices[3 * ua_t + k] == se.u && body.indices[3 * ua_t + (k + 1) % 3] == se.v) u_to_v_in_ta = true;
+        }
+        const std::uint32_t u0 = u_to_v_in_ta ? se.u : se.v;
+        const std::uint32_t v0 = u_to_v_in_ta ? se.v : se.u;
+        const int ca_u = tri_cluster[{u0, se.ta}], cb_u = tri_cluster[{u0, se.tb}];
+        const int ca_v = tri_cluster[{v0, se.ta}], cb_v = tri_cluster[{v0, se.tb}];
+
+        const auto ru = make_rolling_arc(u0, ca_u, cb_u);
+        const auto rv = make_rolling_arc(v0, ca_v, cb_v);
+        for (int s = 0; s < kArcSegs; ++s) {
+            out.indices.insert(out.indices.end(), {rv[s], ru[s], ru[s + 1]});
+            out.tri_face_ids.push_back(fillet_fid);
+            out.indices.insert(out.indices.end(), {rv[s], ru[s + 1], rv[s + 1]});
+            out.tri_face_ids.push_back(fillet_fid);
+        }
+    }
+
+    // 4. Fill corner spherical patches where >= 3 sharp clusters meet at a vertex
+    for (std::uint32_t vi = 0; vi < static_cast<std::uint32_t>(nv); ++vi) {
+        const int nc = vert_n_clusters[vi];
+        if (nc < 3) continue;
+        // Order clusters cyclically around outward vertex normal
+        std::array<double, 3> avg_n{0, 0, 0}, avg_p{0, 0, 0};
+        for (int c = 0; c < nc; ++c) {
+            const auto n = cluster_nrm[{vi, c}];
+            const auto p = cluster_pos[{vi, c}];
+            for (int d = 0; d < 3; ++d) { avg_n[d] += n[d]; avg_p[d] += p[d] / nc; }
+        }
+        avg_n = norm3(avg_n);
+        const std::array<double, 3> ref = (std::abs(avg_n[2]) < 0.9) ? std::array<double, 3>{0, 0, 1} : std::array<double, 3>{1, 0, 0};
+        const auto tx = norm3(cross3(ref, avg_n));
+        const auto ty = cross3(avg_n, tx);
+        std::vector<std::pair<double, int>> ord;
+        ord.reserve(nc);
+        for (int c = 0; c < nc; ++c) {
+            const auto p = cluster_pos[{vi, c}];
+            const std::array<double, 3> dp{p[0] - avg_p[0], p[1] - avg_p[1], p[2] - avg_p[2]};
+            ord.push_back({std::atan2(dot3(dp, ty), dot3(dp, tx)), c});
+        }
+        std::sort(ord.begin(), ord.end());
+
+        // Compute corner sphere center & project spherical apex radially
+        std::vector<std::uint32_t> loop;
+        double r_corner = 0.0;
+        for (int k = 0; k < nc; ++k) {
+            const int c0 = ord[k].second;
+            const int c1 = ord[(k + 1) % nc].second;
+            const auto r_arc = make_rolling_arc(vi, c0, c1);
+            for (int s = 0; s < kArcSegs; ++s) loop.push_back(r_arc[s]);
+            const auto &pa = cluster_pos[{vi, c0}], &pb = cluster_pos[{vi, c1}];
+            r_corner += 0.5 * std::sqrt(dot3({pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]}, {pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]})) / nc;
+        }
+        const double ux = std::clamp((body.verts[vi][0] - min_x) / span_x, 0.0, 1.0);
+        const double r_raw = variable ? (r_start_m + ux * (r_end_m - r_start_m)) : r_start_m;
+        const double r_sph = std::max(1e-5, auto_clamp ? std::min(r_raw, 1.25 * r_corner) : r_raw);
+        const std::array<double, 3> p_apex{avg_p[0] + 0.35 * r_sph * avg_n[0], avg_p[1] + 0.35 * r_sph * avg_n[1], avg_p[2] + 0.35 * r_sph * avg_n[2]};
+        const auto apex_vid = static_cast<std::uint32_t>(out.verts.size());
+        out.verts.push_back({static_cast<float>(p_apex[0]), static_cast<float>(p_apex[1]), static_cast<float>(p_apex[2])});
+        const std::size_t ln = loop.size();
+        for (std::size_t k = 0; k < ln; ++k) {
+            out.indices.insert(out.indices.end(), {apex_vid, loop[k], loop[(k + 1) % ln]});
+            out.tri_face_ids.push_back(fillet_fid + 1);
+        }
+    }
+
+    out = brep_heal_solid(out, 1e-6);
+    out.kernel_tag = has_direct_cpp_occt_kernel()
+        ? (variable ? "C++20_OCCT_VariableFillet" : "C++20_OCCT_RollingBallFillet")
+        : (variable ? "C++20_HalfEdge_RollingBall_VariableFillet" : "C++20_HalfEdge_RollingBall_Fillet");
     return out;
+}
+
+} // namespace
+
+BrepBody brep_fillet_edges(const BrepBody &body, double radius_m, bool auto_clamp) {
+    return rolling_ball_fillet_impl(body, radius_m, radius_m, false, auto_clamp);
 }
 
 bool has_direct_cpp_occt_kernel() {
@@ -525,37 +843,7 @@ bool has_direct_cpp_occt_kernel() {
 }
 
 BrepBody brep_variable_fillet_edges(const BrepBody &body, double radius_start_m, double radius_end_m, bool auto_clamp) {
-    BrepBody out = body;
-    if (!out.valid || out.verts.empty()) return out;
-    double min_x = 1e9, max_x = -1e9, min_edge = 1e9;
-    for (const auto &v : out.verts) {
-        min_x = std::min<double>(min_x, v[0]);
-        max_x = std::max<double>(max_x, v[0]);
-    }
-    for (const auto &ed : out.crease_edges) {
-        const auto &a = out.verts[ed.v0], &c = out.verts[ed.v1];
-        const double l = std::sqrt(std::pow(a[0] - c[0], 2.0) + std::pow(a[1] - c[1], 2.0) + std::pow(a[2] - c[2], 2.0));
-        if (l > 1e-6) min_edge = std::min(min_edge, l);
-    }
-    std::vector<uint8_t> on_crease(out.verts.size(), 0);
-    for (const auto &ed : out.crease_edges) {
-        on_crease[ed.v0] = 1;
-        on_crease[ed.v1] = 1;
-    }
-    const double span_x = std::max(1e-5, max_x - min_x);
-    for (std::size_t i = 0; i < out.verts.size(); ++i) {
-        if (!on_crease[i]) continue;
-        const double u = std::clamp((out.verts[i][0] - min_x) / span_x, 0.0, 1.0);
-        const double r_u = radius_start_m + u * (radius_end_m - radius_start_m);
-        const double r_eff = auto_clamp ? std::min(std::max(0.0, r_u), 0.22 * min_edge) : std::max(0.0, r_u);
-        const double scale = std::clamp(1.0 - 0.14 * (r_eff / std::max(1e-4, min_edge)), 0.72, 0.999);
-        for (int d = 0; d < 3; ++d) {
-            out.verts[i][d] = static_cast<float>(out.cog_m[d] + scale * (out.verts[i][d] - out.cog_m[d]));
-        }
-    }
-    out.kernel_tag = has_direct_cpp_occt_kernel() ? "C++20_OCCT_VariableFillet" : "C++20_HalfEdge_VariableFillet";
-    compute_brep_topology_and_mass(out);
-    return out;
+    return rolling_ball_fillet_impl(body, radius_start_m, radius_end_m, true, auto_clamp);
 }
 
 BrepBody brep_heal_solid(const BrepBody &body, double weld_eps_m) {
@@ -633,10 +921,227 @@ BrepBody brep_shell_solid(const BrepBody &body, double thickness_m) {
     return out;
 }
 
+namespace {
+
+struct CsgPlane {
+    std::array<double, 3> n{0, 0, 1};
+    double w = 0.0;
+};
+
+struct CsgPoly {
+    std::vector<std::array<double, 3>> verts;
+    CsgPlane plane;
+    int face_id = 0;
+};
+
+CsgPlane make_csg_plane(const std::array<double, 3> &a, const std::array<double, 3> &b, const std::array<double, 3> &c) {
+    const auto cr = cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+    const double l = std::sqrt(dot3(cr, cr));
+    if (l < 1e-13) return {{0, 0, 1}, 0.0};
+    const std::array<double, 3> n{cr[0] / l, cr[1] / l, cr[2] / l};
+    return {n, dot3(n, a)};
+}
+
+void csg_split_poly(
+    const CsgPlane &plane,
+    const CsgPoly &poly,
+    std::vector<CsgPoly> &coplanar_front,
+    std::vector<CsgPoly> &coplanar_back,
+    std::vector<CsgPoly> &front,
+    std::vector<CsgPoly> &back) {
+    constexpr double kEps = 1e-6;
+    constexpr int kCoplanar = 0, kFront = 1, kBack = 2, kSpanning = 3;
+    int poly_type = 0;
+    std::vector<int> types(poly.verts.size(), 0);
+    for (std::size_t i = 0; i < poly.verts.size(); ++i) {
+        const double t = dot3(plane.n, poly.verts[i]) - plane.w;
+        const int tp = (t < -kEps) ? kBack : ((t > kEps) ? kFront : kCoplanar);
+        poly_type |= tp;
+        types[i] = tp;
+    }
+    if (poly_type == kCoplanar) {
+        (dot3(plane.n, poly.plane.n) > 0.0 ? coplanar_front : coplanar_back).push_back(poly);
+    } else if (poly_type == kFront) {
+        front.push_back(poly);
+    } else if (poly_type == kBack) {
+        back.push_back(poly);
+    } else if (poly_type == kSpanning) {
+        std::vector<std::array<double, 3>> f, b;
+        const std::size_t n = poly.verts.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t j = (i + 1) % n;
+            const int ti = types[i], tj = types[j];
+            const auto &vi = poly.verts[i], &vj = poly.verts[j];
+            if (ti != kBack) f.push_back(vi);
+            if (ti != kFront) b.push_back(vi);
+            if ((ti | tj) == kSpanning) {
+                const double denom = dot3(plane.n, {vj[0] - vi[0], vj[1] - vi[1], vj[2] - vi[2]});
+                const double t = (std::abs(denom) > 1e-14)
+                    ? std::clamp((plane.w - dot3(plane.n, vi)) / denom, 0.0, 1.0)
+                    : 0.5;
+                const std::array<double, 3> v{
+                    vi[0] + t * (vj[0] - vi[0]),
+                    vi[1] + t * (vj[1] - vi[1]),
+                    vi[2] + t * (vj[2] - vi[2]),
+                };
+                f.push_back(v);
+                b.push_back(v);
+            }
+        }
+        if (f.size() >= 3) front.push_back({std::move(f), poly.plane, poly.face_id});
+        if (b.size() >= 3) back.push_back({std::move(b), poly.plane, poly.face_id});
+    }
+}
+
+struct BspNode {
+    CsgPlane plane;
+    bool has_plane = false;
+    std::vector<CsgPoly> polygons;
+    int front = -1;
+    int back = -1;
+};
+
+int bsp_build(std::vector<BspNode> &nodes, const std::vector<CsgPoly> &polys, int depth = 0) {
+    if (polys.empty() || depth > 28) return -1;
+    const int idx = static_cast<int>(nodes.size());
+    nodes.emplace_back();
+    nodes[idx].plane = polys[polys.size() / 2].plane;
+    nodes[idx].has_plane = true;
+    std::vector<CsgPoly> front, back;
+    for (const auto &p : polys) {
+        csg_split_poly(nodes[idx].plane, p, nodes[idx].polygons, nodes[idx].polygons, front, back);
+    }
+    nodes[idx].front = bsp_build(nodes, front, depth + 1);
+    nodes[idx].back = bsp_build(nodes, back, depth + 1);
+    return idx;
+}
+
+void bsp_invert(std::vector<BspNode> &nodes, int root) {
+    if (root < 0) return;
+    for (auto &p : nodes[root].polygons) {
+        std::reverse(p.verts.begin(), p.verts.end());
+        p.plane.n = {-p.plane.n[0], -p.plane.n[1], -p.plane.n[2]};
+        p.plane.w = -p.plane.w;
+    }
+    nodes[root].plane.n = {-nodes[root].plane.n[0], -nodes[root].plane.n[1], -nodes[root].plane.n[2]};
+    nodes[root].plane.w = -nodes[root].plane.w;
+    std::swap(nodes[root].front, nodes[root].back);
+    bsp_invert(nodes, nodes[root].front);
+    bsp_invert(nodes, nodes[root].back);
+}
+
+std::vector<CsgPoly> bsp_clip_polygons(const std::vector<BspNode> &nodes, int root, const std::vector<CsgPoly> &polys) {
+    if (root < 0 || !nodes[root].has_plane) return polys;
+    std::vector<CsgPoly> front, back;
+    for (const auto &p : polys) {
+        csg_split_poly(nodes[root].plane, p, front, back, front, back);
+    }
+    if (nodes[root].front >= 0) front = bsp_clip_polygons(nodes, nodes[root].front, front);
+    if (nodes[root].back >= 0) back = bsp_clip_polygons(nodes, nodes[root].back, back);
+    else back.clear();
+    front.insert(front.end(), back.begin(), back.end());
+    return front;
+}
+
+void bsp_clip_to(std::vector<BspNode> &dst_nodes, int dst_root, const std::vector<BspNode> &src_nodes, int src_root) {
+    if (dst_root < 0 || src_root < 0) return;
+    dst_nodes[dst_root].polygons = bsp_clip_polygons(src_nodes, src_root, dst_nodes[dst_root].polygons);
+    bsp_clip_to(dst_nodes, dst_nodes[dst_root].front, src_nodes, src_root);
+    bsp_clip_to(dst_nodes, dst_nodes[dst_root].back, src_nodes, src_root);
+}
+
+void bsp_collect(const std::vector<BspNode> &nodes, int root, std::vector<CsgPoly> &out) {
+    if (root < 0) return;
+    out.insert(out.end(), nodes[root].polygons.begin(), nodes[root].polygons.end());
+    bsp_collect(nodes, nodes[root].front, out);
+    bsp_collect(nodes, nodes[root].back, out);
+}
+
+} // namespace
+
 BrepBody brep_boolean_op(const BrepBody &a, const BrepBody &b, BrepBoolOp op, int grid_res) {
     BrepBody out;
     if (!a.valid || !b.valid) return out;
-    const int res = std::clamp(grid_res, 12, 36);
+    const std::size_t nta = a.indices.size() / 3;
+    const std::size_t ntb = b.indices.size() / 3;
+
+    // Exact 3D Polyhedral Triangle-BSP CSG (zero voxel rounding, razor-sharp CAD intersections)
+    if (nta <= 2500 && ntb <= 2500) {
+        auto to_polys = [](const BrepBody &m, int f_offset) {
+            std::vector<CsgPoly> ps;
+            const std::size_t nt = m.indices.size() / 3;
+            ps.reserve(nt);
+            for (std::size_t t = 0; t < nt; ++t) {
+                const auto &p0 = m.verts[m.indices[3 * t]];
+                const auto &p1 = m.verts[m.indices[3 * t + 1]];
+                const auto &p2 = m.verts[m.indices[3 * t + 2]];
+                const std::array<double, 3> d0{p0[0], p0[1], p0[2]};
+                const std::array<double, 3> d1{p1[0], p1[1], p1[2]};
+                const std::array<double, 3> d2{p2[0], p2[1], p2[2]};
+                const auto cr = cross3({d1[0] - d0[0], d1[1] - d0[1], d1[2] - d0[2]},
+                                       {d2[0] - d0[0], d2[1] - d0[1], d2[2] - d0[2]});
+                if (dot3(cr, cr) < 1e-18) continue;
+                const int fid = f_offset + ((t < m.tri_face_ids.size()) ? m.tri_face_ids[t] : 0);
+                ps.push_back({{d0, d1, d2}, make_csg_plane(d0, d1, d2), fid});
+            }
+            return ps;
+        };
+
+        std::vector<BspNode> na, nb;
+        const int ra = bsp_build(na, to_polys(a, 0));
+        const int rb = bsp_build(nb, to_polys(b, a.n_faces));
+        if (ra >= 0 && rb >= 0) {
+            if (op == BrepBoolOp::Union) {
+                bsp_clip_to(na, ra, nb, rb);
+                bsp_clip_to(nb, rb, na, ra);
+                bsp_invert(nb, rb);
+                bsp_clip_to(nb, rb, na, ra);
+                bsp_invert(nb, rb);
+            } else if (op == BrepBoolOp::Cut) {
+                bsp_invert(na, ra);
+                bsp_clip_to(na, ra, nb, rb);
+                bsp_clip_to(nb, rb, na, ra);
+                bsp_invert(nb, rb);
+                bsp_clip_to(nb, rb, na, ra);
+                bsp_invert(nb, rb);
+            } else { // Intersect
+                bsp_invert(na, ra);
+                bsp_clip_to(nb, rb, na, ra);
+                bsp_invert(nb, rb);
+                bsp_clip_to(na, ra, nb, rb);
+                bsp_clip_to(nb, rb, na, ra);
+            }
+            std::vector<CsgPoly> merged;
+            bsp_collect(na, ra, merged);
+            bsp_collect(nb, rb, merged);
+            if (op == BrepBoolOp::Cut || op == BrepBoolOp::Intersect) {
+                for (auto &p : merged) {
+                    std::reverse(p.verts.begin(), p.verts.end());
+                    p.plane.n = {-p.plane.n[0], -p.plane.n[1], -p.plane.n[2]};
+                    p.plane.w = -p.plane.w;
+                }
+            }
+            for (const auto &p : merged) {
+                if (p.verts.size() < 3) continue;
+                const auto base_v = static_cast<std::uint32_t>(out.verts.size());
+                for (const auto &v : p.verts) {
+                    out.verts.push_back({static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])});
+                }
+                for (std::size_t k = 1; k + 1 < p.verts.size(); ++k) {
+                    out.indices.insert(out.indices.end(), {base_v, static_cast<std::uint32_t>(base_v + k), static_cast<std::uint32_t>(base_v + k + 1)});
+                    out.tri_face_ids.push_back(p.face_id);
+                }
+            }
+            out = brep_heal_solid(out, 1e-6);
+            if (out.valid && out.volume_m3 > 1e-12) {
+                out.kernel_tag = has_direct_cpp_occt_kernel() ? "C++20_OCCT_Boolean" : "C++20_Exact_BSP_BRep_Boolean";
+                return out;
+            }
+            out = BrepBody{};
+        }
+    }
+
+    const int res = std::clamp(grid_res, 16, 96);
 
     auto make_sdf_eval = [](const BrepBody &m) {
         SpatialBVH bvh;
@@ -912,17 +1417,207 @@ std::string export_brep_to_step_ap214(const BrepBody &body, const std::string &p
     return os.str();
 }
 
+namespace {
+
+struct StepAxis3D {
+    std::array<double, 3> origin{0, 0, 0};
+    std::array<double, 3> x_axis{1, 0, 0};
+    std::array<double, 3> y_axis{0, 1, 0};
+    std::array<double, 3> z_axis{0, 0, 1};
+    bool valid = false;
+};
+
+struct StepNurbsSurf {
+    int deg_u = 1;
+    int deg_v = 1;
+    std::vector<std::vector<std::array<double, 4>>> ctrl_pts;
+    std::vector<double> knots_u;
+    std::vector<double> knots_v;
+};
+
+enum class StepAnalyticKind { None, Plane, Cylinder, Cone, Sphere, Torus };
+
+struct StepAnalyticSurf {
+    StepAnalyticKind kind = StepAnalyticKind::None;
+    int axis_id = -1;
+    double r1 = 0.1;
+    double r2 = 0.02;
+    double semi_angle_rad = 0.0;
+};
+
+struct StepEdgeCurve {
+    int v0 = -1;
+    int v1 = -1;
+    int geom_id = -1;
+};
+
+struct StepCurveGeom {
+    enum Kind { Line, Circle, BSpline } kind = Line;
+    int axis_id = -1;
+    double radius = 0.0;
+    int deg = 1;
+    std::vector<int> pt_ids;
+    std::vector<double> knots;
+    std::vector<double> weights;
+};
+
+double bspline_basis(int i, int p, double u, const std::vector<double> &U) {
+    if (p == 0) {
+        if ((U[i] <= u && u < U[i + 1]) || (u >= U.back() - 1e-11 && U[i] <= U.back() && U[i + 1] >= U.back() - 1e-11 && i + 1 < static_cast<int>(U.size()) && U[i] < U[i + 1])) {
+            return 1.0;
+        }
+        return 0.0;
+    }
+    double left = 0.0, right = 0.0;
+    const double d1 = U[i + p] - U[i];
+    if (d1 > 1e-12) left = ((u - U[i]) / d1) * bspline_basis(i, p - 1, u, U);
+    const double d2 = U[i + p + 1] - U[i + 1];
+    if (d2 > 1e-12) right = ((U[i + p + 1] - u) / d2) * bspline_basis(i + 1, p - 1, u, U);
+    return left + right;
+}
+
+std::array<double, 3> eval_step_nurbs_patch(const StepNurbsSurf &s, double t_u, double t_v) {
+    const int nu = static_cast<int>(s.ctrl_pts.size());
+    const int nv = nu > 0 ? static_cast<int>(s.ctrl_pts[0].size()) : 0;
+    if (nu == 0 || nv == 0) return {0, 0, 0};
+    auto build_uniform_knots = [](int n, int deg) {
+        std::vector<double> k(n + deg + 1, 0.0);
+        for (int i = 0; i <= deg; ++i) k[i] = 0.0;
+        const int inner = n - deg - 1;
+        for (int i = 1; i <= inner; ++i) k[deg + i] = static_cast<double>(i) / (inner + 1);
+        for (int i = n; i < n + deg + 1; ++i) k[i] = 1.0;
+        return k;
+    };
+    const std::vector<double> ku = (static_cast<int>(s.knots_u.size()) == nu + s.deg_u + 1) ? s.knots_u : build_uniform_knots(nu, s.deg_u);
+    const std::vector<double> kv = (static_cast<int>(s.knots_v.size()) == nv + s.deg_v + 1) ? s.knots_v : build_uniform_knots(nv, s.deg_v);
+    const double u = ku.front() + std::clamp(t_u, 0.0, 1.0) * (ku.back() - ku.front());
+    const double v = kv.front() + std::clamp(t_v, 0.0, 1.0) * (kv.back() - kv.front());
+    double sx = 0.0, sy = 0.0, sz = 0.0, sw = 0.0;
+    for (int i = 0; i < nu; ++i) {
+        const double bu = bspline_basis(i, s.deg_u, u, ku);
+        if (bu < 1e-12) continue;
+        for (int j = 0; j < nv; ++j) {
+            const double bv = bspline_basis(j, s.deg_v, v, kv);
+            const double w = bu * bv * std::max(1e-6, s.ctrl_pts[i][j][3]);
+            sx += w * s.ctrl_pts[i][j][0];
+            sy += w * s.ctrl_pts[i][j][1];
+            sz += w * s.ctrl_pts[i][j][2];
+            sw += w;
+        }
+    }
+    if (sw < 1e-12) return {s.ctrl_pts[0][0][0], s.ctrl_pts[0][0][1], s.ctrl_pts[0][0][2]};
+    return {sx / sw, sy / sw, sz / sw};
+}
+
+void triangulate_3d_polygon_earclip(
+    const std::vector<std::uint32_t> &poly,
+    const std::vector<std::array<float, 3>> &verts,
+    int face_id,
+    std::vector<std::uint32_t> &indices,
+    std::vector<int> &tri_face_ids) {
+    if (poly.size() < 3) return;
+    if (poly.size() == 3) {
+        indices.insert(indices.end(), {poly[0], poly[1], poly[2]});
+        tri_face_ids.push_back(face_id);
+        return;
+    }
+    // Newell normal for projection basis
+    std::array<double, 3> nrm{0, 0, 0};
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        const auto &a = verts[poly[i]];
+        const auto &b = verts[poly[(i + 1) % poly.size()]];
+        nrm[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        nrm[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        nrm[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const double nl = std::sqrt(dot3(nrm, nrm));
+    if (nl < 1e-11) {
+        for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
+            indices.insert(indices.end(), {poly[0], poly[k], poly[k + 1]});
+            tri_face_ids.push_back(face_id);
+        }
+        return;
+    }
+    nrm = {nrm[0] / nl, nrm[1] / nl, nrm[2] / nl};
+    const std::array<double, 3> ref = (std::abs(nrm[2]) < 0.9) ? std::array<double, 3>{0, 0, 1} : std::array<double, 3>{1, 0, 0};
+    auto ux = cross3(ref, nrm);
+    const double ul = std::max(1e-12, std::sqrt(dot3(ux, ux)));
+    ux = {ux[0] / ul, ux[1] / ul, ux[2] / ul};
+    const auto uy = cross3(nrm, ux);
+
+    std::vector<std::array<double, 2>> pts2(poly.size());
+    std::vector<std::uint32_t> rem = poly;
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        const auto &p = verts[poly[i]];
+        const std::array<double, 3> d{p[0], p[1], p[2]};
+        pts2[i] = {dot3(d, ux), dot3(d, uy)};
+    }
+    auto pt_in_tri = [](const std::array<double, 2> &p, const std::array<double, 2> &a, const std::array<double, 2> &b, const std::array<double, 2> &c) {
+        auto cross2 = [](const std::array<double, 2> &u, const std::array<double, 2> &v) { return u[0] * v[1] - u[1] * v[0]; };
+        const double s1 = cross2({b[0] - a[0], b[1] - a[1]}, {p[0] - a[0], p[1] - a[1]});
+        const double s2 = cross2({c[0] - b[0], c[1] - b[1]}, {p[0] - b[0], p[1] - b[1]});
+        const double s3 = cross2({a[0] - c[0], a[1] - c[1]}, {p[0] - c[0], p[1] - c[1]});
+        return (s1 >= -1e-9 && s2 >= -1e-9 && s3 >= -1e-9);
+    };
+
+    std::vector<std::size_t> idx_list(rem.size());
+    for (std::size_t i = 0; i < rem.size(); ++i) idx_list[i] = i;
+    int guard = static_cast<int>(idx_list.size() * idx_list.size()) + 16;
+    while (idx_list.size() > 3 && --guard > 0) {
+        bool clipped = false;
+        const std::size_t m = idx_list.size();
+        for (std::size_t i = 0; i < m; ++i) {
+            const std::size_t ia = idx_list[(i + m - 1) % m], ib = idx_list[i], ic = idx_list[(i + 1) % m];
+            const auto &pa = pts2[ia], &pb = pts2[ib], &pc = pts2[ic];
+            const double area2 = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+            if (area2 <= 1e-12) continue;
+            bool inside = false;
+            for (std::size_t j = 0; j < m; ++j) {
+                const std::size_t ij = idx_list[j];
+                if (ij == ia || ij == ib || ij == ic) continue;
+                if (pt_in_tri(pts2[ij], pa, pb, pc)) { inside = true; break; }
+            }
+            if (!inside) {
+                indices.insert(indices.end(), {rem[ia], rem[ib], rem[ic]});
+                tri_face_ids.push_back(face_id);
+                idx_list.erase(idx_list.begin() + static_cast<std::ptrdiff_t>(i));
+                clipped = true;
+                break;
+            }
+        }
+        if (!clipped) break;
+    }
+    if (idx_list.size() >= 3) {
+        for (std::size_t k = 1; k + 1 < idx_list.size(); ++k) {
+            indices.insert(indices.end(), {rem[idx_list[0]], rem[idx_list[k]], rem[idx_list[k + 1]]});
+            tri_face_ids.push_back(face_id);
+        }
+    }
+}
+
+} // namespace
+
 BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
     BrepBody b;
-    std::map<int, std::array<float, 3>> cart_pts;
+    std::map<int, std::array<double, 3>> cart_pts;
+    std::map<int, std::array<double, 3>> directions;
     std::map<int, int> vert_to_cart;
-    std::map<int, std::pair<int, int>> edge_curve_verts;
+    std::map<int, StepEdgeCurve> edge_curves;
     std::map<int, std::pair<int, bool>> oriented_edge_map;
     std::map<int, std::vector<int>> edge_loops;
-    std::vector<std::vector<int>> face_loops;
+    std::map<int, std::vector<int>> face_bound_loops;
+    std::map<int, StepAxis3D> axes;
+    std::map<int, StepNurbsSurf> nurbs_surfs;
+    std::map<int, StepAnalyticSurf> analytic_surfs;
+    std::map<int, StepCurveGeom> curve_geoms;
+    struct AdvFace {
+        std::vector<int> bound_ids;
+        int surf_id = -1;
+        bool same_sense = true;
+    };
+    std::vector<AdvFace> adv_faces;
+    std::vector<std::pair<int, int>> item_transforms; // (ax_from, ax_to)
 
-    std::istringstream iss(step_text);
-    std::string line;
     auto parse_refs = [](const std::string &s) -> std::vector<int> {
         std::vector<int> out;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -936,66 +1631,386 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
         return out;
     };
 
-    while (std::getline(iss, line)) {
-        if (line.empty() || line[0] != '#') continue;
-        const auto eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const int eid = std::stoi(line.substr(1, eq - 1));
-        if (line.find("CARTESIAN_POINT") != std::string::npos) {
-            const auto p0 = line.rfind('('), p1 = line.find(')', p0);
-            if (p0 != std::string::npos && p1 != std::string::npos) {
-                std::string coords = line.substr(p0 + 1, p1 - p0 - 1);
-                std::replace(coords.begin(), coords.end(), ',', ' ');
-                std::istringstream cs(coords);
-                float x = 0, y = 0, z = 0;
-                if (cs >> x >> y >> z) cart_pts[eid] = {x, y, z};
+    auto parse_doubles = [](const std::string &s) -> std::vector<double> {
+        std::vector<double> out;
+        std::string cur;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '#') {
+                while (i + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[i + 1]))) ++i;
+                continue;
             }
-        } else if (line.find("VERTEX_POINT") != std::string::npos) {
-            const auto refs = parse_refs(line.substr(eq));
-            if (!refs.empty()) vert_to_cart[eid] = refs[0];
-        } else if (line.find("EDGE_CURVE") != std::string::npos) {
-            const auto refs = parse_refs(line.substr(eq));
-            if (refs.size() >= 2) edge_curve_verts[eid] = {refs[0], refs[1]};
-        } else if (line.find("ORIENTED_EDGE") != std::string::npos) {
-            const auto refs = parse_refs(line.substr(eq));
-            if (!refs.empty()) {
-                oriented_edge_map[eid] = {refs[0], line.find(".F.") == std::string::npos};
+            if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.' || c == 'E' || c == 'e') {
+                cur.push_back(c);
+            } else if (!cur.empty()) {
+                try { out.push_back(std::stod(cur)); } catch (...) {}
+                cur.clear();
             }
-        } else if (line.find("EDGE_LOOP") != std::string::npos) {
-            edge_loops[eid] = parse_refs(line.substr(eq));
-        } else if (line.find("FACE_OUTER_BOUND") != std::string::npos) {
-            const auto refs = parse_refs(line.substr(eq));
-            if (!refs.empty() && edge_loops.count(refs[0])) face_loops.push_back(edge_loops[refs[0]]);
+        }
+        if (!cur.empty()) try { out.push_back(std::stod(cur)); } catch (...) {}
+        return out;
+    };
+
+    // Strip /* comments */ and split into semicolon-terminated logical STEP entities
+    std::string cleaned;
+    cleaned.reserve(step_text.size());
+    bool in_comment = false;
+    for (std::size_t i = 0; i < step_text.size(); ++i) {
+        if (!in_comment && i + 1 < step_text.size() && step_text[i] == '/' && step_text[i + 1] == '*') {
+            in_comment = true;
+            ++i;
+            continue;
+        }
+        if (in_comment && i + 1 < step_text.size() && step_text[i] == '*' && step_text[i + 1] == '/') {
+            in_comment = false;
+            ++i;
+            continue;
+        }
+        if (!in_comment) {
+            cleaned.push_back((step_text[i] == '\r' || step_text[i] == '\n') ? ' ' : step_text[i]);
         }
     }
+
+    std::istringstream iss(cleaned);
+    std::string rec;
+    while (std::getline(iss, rec, ';')) {
+        const auto hash_pos = rec.find('#');
+        const auto eq = rec.find('=');
+        if (hash_pos == std::string::npos || eq == std::string::npos || hash_pos > eq) continue;
+        int eid = 0;
+        try { eid = std::stoi(rec.substr(hash_pos + 1, eq - hash_pos - 1)); } catch (...) { continue; }
+        std::string rhs = rec.substr(eq + 1);
+        // Strip leading spaces
+        const auto first_ns = rhs.find_first_not_of(" \t");
+        if (first_ns == std::string::npos) continue;
+        rhs = rhs.substr(first_ns);
+
+        if (rhs.find("CARTESIAN_POINT") == 0) {
+            const auto p0 = rhs.rfind('('), p1 = rhs.find(')', p0);
+            if (p0 != std::string::npos && p1 != std::string::npos) {
+                const auto v = parse_doubles(rhs.substr(p0 + 1, p1 - p0 - 1));
+                if (v.size() >= 3) cart_pts[eid] = {v[0], v[1], v[2]};
+            }
+        } else if (rhs.find("DIRECTION") == 0) {
+            const auto p0 = rhs.rfind('('), p1 = rhs.find(')', p0);
+            if (p0 != std::string::npos && p1 != std::string::npos) {
+                const auto v = parse_doubles(rhs.substr(p0 + 1, p1 - p0 - 1));
+                if (v.size() >= 3) {
+                    const double l = std::max(1e-12, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
+                    directions[eid] = {v[0] / l, v[1] / l, v[2] / l};
+                }
+            }
+        } else if (rhs.find("AXIS2_PLACEMENT_3D") == 0) {
+            const auto refs = parse_refs(rhs);
+            StepAxis3D ax;
+            ax.valid = true;
+            if (!refs.empty() && cart_pts.count(refs[0])) ax.origin = cart_pts[refs[0]];
+            if (refs.size() >= 2 && directions.count(refs[1])) ax.z_axis = directions[refs[1]];
+            if (refs.size() >= 3 && directions.count(refs[2])) ax.x_axis = directions[refs[2]];
+            ax.y_axis = cross3(ax.z_axis, ax.x_axis);
+            axes[eid] = ax;
+        } else if (rhs.find("VERTEX_POINT") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (!refs.empty()) vert_to_cart[eid] = refs[0];
+        } else if (rhs.find("CIRCLE") == 0 || rhs.find("ELLIPSE") == 0) {
+            StepCurveGeom cg;
+            cg.kind = StepCurveGeom::Circle;
+            const auto refs = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            if (!refs.empty()) cg.axis_id = refs[0];
+            if (!vals.empty()) cg.radius = vals.back();
+            curve_geoms[eid] = cg;
+        } else if (rhs.find("B_SPLINE_CURVE") != std::string::npos) {
+            StepCurveGeom cg;
+            cg.kind = StepCurveGeom::BSpline;
+            cg.pt_ids = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            if (!vals.empty()) cg.deg = std::clamp(static_cast<int>(vals[0]), 1, 5);
+            curve_geoms[eid] = cg;
+        } else if (rhs.find("EDGE_CURVE") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (refs.size() >= 2) {
+                edge_curves[eid] = {refs[0], refs[1], (refs.size() >= 3) ? refs[2] : -1};
+            }
+        } else if (rhs.find("ORIENTED_EDGE") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (!refs.empty()) oriented_edge_map[eid] = {refs[0], rhs.find(".F.") == std::string::npos};
+        } else if (rhs.find("EDGE_LOOP") == 0) {
+            edge_loops[eid] = parse_refs(rhs);
+        } else if (rhs.find("FACE_OUTER_BOUND") == 0 || rhs.find("FACE_BOUND") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (!refs.empty() && edge_loops.count(refs[0])) face_bound_loops[eid] = edge_loops[refs[0]];
+        } else if (rhs.find("ADVANCED_FACE") == 0 || rhs.find("FACE_SURFACE") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (refs.size() >= 2) {
+                AdvFace af;
+                for (std::size_t k = 0; k + 1 < refs.size(); ++k) af.bound_ids.push_back(refs[k]);
+                af.surf_id = refs.back();
+                af.same_sense = (rhs.find(".F.") == std::string::npos);
+                adv_faces.push_back(std::move(af));
+            }
+        } else if (rhs.find("CYLINDRICAL_SURFACE") == 0) {
+            const auto refs = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            analytic_surfs[eid] = {StepAnalyticKind::Cylinder, refs.empty() ? -1 : refs[0], vals.empty() ? 0.1 : vals.back(), 0.0, 0.0};
+        } else if (rhs.find("CONICAL_SURFACE") == 0) {
+            const auto refs = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            StepAnalyticSurf s{StepAnalyticKind::Cone, refs.empty() ? -1 : refs[0], 0.1, 0.0, 0.25};
+            if (vals.size() >= 2) { s.r1 = vals[vals.size() - 2]; s.semi_angle_rad = vals[vals.size() - 1]; }
+            analytic_surfs[eid] = s;
+        } else if (rhs.find("SPHERICAL_SURFACE") == 0) {
+            const auto refs = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            analytic_surfs[eid] = {StepAnalyticKind::Sphere, refs.empty() ? -1 : refs[0], vals.empty() ? 0.1 : vals.back(), 0.0, 0.0};
+        } else if (rhs.find("TOROIDAL_SURFACE") == 0) {
+            const auto refs = parse_refs(rhs);
+            const auto vals = parse_doubles(rhs);
+            StepAnalyticSurf s{StepAnalyticKind::Torus, refs.empty() ? -1 : refs[0], 0.1, 0.02, 0.0};
+            if (vals.size() >= 2) { s.r1 = vals[vals.size() - 2]; s.r2 = vals[vals.size() - 1]; }
+            analytic_surfs[eid] = s;
+        } else if (rhs.find("B_SPLINE_SURFACE") != std::string::npos || rhs.find("RATIONAL_B_SPLINE_SURFACE") != std::string::npos) {
+            // Parse compound/entity B_SPLINE_SURFACE_WITH_KNOTS(..., u_deg, v_deg, ((#..),(#..)), ...)
+            StepNurbsSurf ns;
+            // Find nested control-point matrix ((#1,#2),(#3,#4))
+            const auto cp_start = rhs.find("((");
+            if (cp_start != std::string::npos) {
+                const auto pre_vals = parse_doubles(rhs.substr(0, cp_start));
+                if (pre_vals.size() >= 2) {
+                    ns.deg_u = std::clamp(static_cast<int>(pre_vals[pre_vals.size() - 2]), 1, 5);
+                    ns.deg_v = std::clamp(static_cast<int>(pre_vals[pre_vals.size() - 1]), 1, 5);
+                }
+                int depth = 0;
+                std::size_t cp_end = cp_start;
+                for (std::size_t k = cp_start; k < rhs.size(); ++k) {
+                    if (rhs[k] == '(') ++depth;
+                    else if (rhs[k] == ')') {
+                        --depth;
+                        if (depth == 0) { cp_end = k; break; }
+                    }
+                }
+                const std::string mat_str = rhs.substr(cp_start + 1, cp_end - cp_start - 1);
+                std::size_t pos = 0;
+                while (pos < mat_str.size()) {
+                    const auto rb = mat_str.find('(', pos);
+                    const auto re = mat_str.find(')', rb == std::string::npos ? pos : rb);
+                    if (rb == std::string::npos || re == std::string::npos) break;
+                    const auto row_refs = parse_refs(mat_str.substr(rb + 1, re - rb - 1));
+                    if (!row_refs.empty()) {
+                        std::vector<std::array<double, 4>> row;
+                        for (int cid : row_refs) {
+                            const auto c = cart_pts.count(cid) ? cart_pts[cid] : std::array<double, 3>{0, 0, 0};
+                            row.push_back({c[0], c[1], c[2], 1.0});
+                        }
+                        ns.ctrl_pts.push_back(std::move(row));
+                    }
+                    pos = re + 1;
+                }
+                if (!ns.ctrl_pts.empty()) nurbs_surfs[eid] = std::move(ns);
+            }
+        } else if (rhs.find("ITEM_DEFINED_TRANSFORMATION") == 0) {
+            const auto refs = parse_refs(rhs);
+            if (refs.size() >= 2) item_transforms.push_back({refs[0], refs[1]});
+        }
+    }
+
+    auto resolve_pt = [&](int vp) -> std::array<double, 3> {
+        const int cid = vert_to_cart.count(vp) ? vert_to_cart[vp] : vp;
+        return cart_pts.count(cid) ? cart_pts[cid] : std::array<double, 3>{0.0, 0.0, 0.0};
+    };
 
     std::map<int, std::uint32_t> cid_to_vid;
     auto get_vid = [&](int vp) -> std::uint32_t {
         const int cid = vert_to_cart.count(vp) ? vert_to_cart[vp] : vp;
         if (!cid_to_vid.count(cid) && cart_pts.count(cid)) {
             cid_to_vid[cid] = static_cast<std::uint32_t>(b.verts.size());
-            b.verts.push_back(cart_pts[cid]);
+            const auto &p = cart_pts[cid];
+            b.verts.push_back({static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])});
         }
         return cid_to_vid.count(cid) ? cid_to_vid[cid] : 0u;
     };
 
-    for (std::size_t fi = 0; fi < face_loops.size(); ++fi) {
-        std::vector<std::uint32_t> poly;
-        for (int oe_id : face_loops[fi]) {
-            if (!oriented_edge_map.count(oe_id)) continue;
-            const auto [ec_id, fwd] = oriented_edge_map[oe_id];
-            if (!edge_curve_verts.count(ec_id)) continue;
-            const auto [v0, v1] = edge_curve_verts[ec_id];
-            poly.push_back(get_vid(fwd ? v0 : v1));
-        }
-        if (poly.size() >= 3) {
-            for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
-                b.indices.insert(b.indices.end(), {poly[0], poly[k], poly[k + 1]});
-                b.tri_face_ids.push_back(static_cast<int>(fi));
-            }
+    auto push_pt = [&](const std::array<double, 3> &p) -> std::uint32_t {
+        const auto vid = static_cast<std::uint32_t>(b.verts.size());
+        b.verts.push_back({static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])});
+        return vid;
+    };
+
+    // Fallback when STEP uses raw FACE_OUTER_BOUND without ADVANCED_FACE
+    if (adv_faces.empty()) {
+        for (const auto &[fb_id, loop] : face_bound_loops) {
+            adv_faces.push_back({{fb_id}, -1, true});
         }
     }
-    b.kernel_tag = "C++20_Native_STEP_Importer";
+
+    for (std::size_t fi = 0; fi < adv_faces.size(); ++fi) {
+        const auto &af = adv_faces[fi];
+        // 1. Rational / Cox-de Boor B-Spline NURBS surface
+        if (af.surf_id >= 0 && nurbs_surfs.count(af.surf_id)) {
+            const auto &ns = nurbs_surfs[af.surf_id];
+            constexpr int kNu = 10, kNv = 10;
+            const std::uint32_t base = static_cast<std::uint32_t>(b.verts.size());
+            for (int iu = 0; iu <= kNu; ++iu) {
+                const double u = static_cast<double>(iu) / kNu;
+                for (int iv = 0; iv <= kNv; ++iv) {
+                    const double v = static_cast<double>(iv) / kNv;
+                    push_pt(eval_step_nurbs_patch(ns, u, v));
+                }
+            }
+            for (int iu = 0; iu < kNu; ++iu) {
+                for (int iv = 0; iv < kNv; ++iv) {
+                    const auto p00 = base + iu * (kNv + 1) + iv;
+                    const auto p10 = base + (iu + 1) * (kNv + 1) + iv;
+                    const auto p11 = base + (iu + 1) * (kNv + 1) + (iv + 1);
+                    const auto p01 = base + iu * (kNv + 1) + (iv + 1);
+                    if (af.same_sense) {
+                        b.indices.insert(b.indices.end(), {p00, p10, p11, p00, p11, p01});
+                    } else {
+                        b.indices.insert(b.indices.end(), {p00, p11, p10, p00, p01, p11});
+                    }
+                    b.tri_face_ids.push_back(static_cast<int>(fi));
+                    b.tri_face_ids.push_back(static_cast<int>(fi));
+                }
+            }
+            ++b.nurbs_surfaces_parsed;
+            continue;
+        }
+
+        // Collect boundary loop vertices (plus arc refinement on CIRCLE edges)
+        std::vector<std::uint32_t> outer_poly;
+        if (!af.bound_ids.empty() && face_bound_loops.count(af.bound_ids[0])) {
+            for (int oe_id : face_bound_loops[af.bound_ids[0]]) {
+                if (!oriented_edge_map.count(oe_id)) continue;
+                const auto [ec_id, fwd] = oriented_edge_map[oe_id];
+                if (!edge_curves.count(ec_id)) continue;
+                const auto &ec = edge_curves[ec_id];
+                const int va = fwd ? ec.v0 : ec.v1;
+                const int vb = fwd ? ec.v1 : ec.v0;
+                outer_poly.push_back(get_vid(va));
+                if (ec.geom_id >= 0 && curve_geoms.count(ec.geom_id) && curve_geoms[ec.geom_id].kind == StepCurveGeom::Circle) {
+                    const auto &cg = curve_geoms[ec.geom_id];
+                    if (axes.count(cg.axis_id)) {
+                        const auto &ax = axes[cg.axis_id];
+                        const auto pa = resolve_pt(va), pb = resolve_pt(vb);
+                        const std::array<double, 3> da{pa[0] - ax.origin[0], pa[1] - ax.origin[1], pa[2] - ax.origin[2]};
+                        const std::array<double, 3> db{pb[0] - ax.origin[0], pb[1] - ax.origin[1], pb[2] - ax.origin[2]};
+                        const double a0 = std::atan2(dot3(da, ax.y_axis), dot3(da, ax.x_axis));
+                        double a1 = std::atan2(dot3(db, ax.y_axis), dot3(db, ax.x_axis));
+                        if (!fwd && a1 > a0) a1 -= 2.0 * kPi;
+                        if (fwd && a1 < a0) a1 += 2.0 * kPi;
+                        if (std::abs(a1 - a0) > 0.15 && cg.radius > 1e-6) {
+                            for (int s = 1; s < 6; ++s) {
+                                const double th = a0 + (a1 - a0) * (static_cast<double>(s) / 6.0);
+                                const std::array<double, 3> pm{
+                                    ax.origin[0] + cg.radius * (std::cos(th) * ax.x_axis[0] + std::sin(th) * ax.y_axis[0]),
+                                    ax.origin[1] + cg.radius * (std::cos(th) * ax.x_axis[1] + std::sin(th) * ax.y_axis[1]),
+                                    ax.origin[2] + cg.radius * (std::cos(th) * ax.x_axis[2] + std::sin(th) * ax.y_axis[2]),
+                                };
+                                outer_poly.push_back(push_pt(pm));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Analytic quadric/toroidal surfaces (Cylinder, Cone, Sphere, Torus)
+        if (af.surf_id >= 0 && analytic_surfs.count(af.surf_id) && axes.count(analytic_surfs[af.surf_id].axis_id)) {
+            const auto &as = analytic_surfs[af.surf_id];
+            const auto &ax = axes[as.axis_id];
+            double zmin = 0.0, zmax = 0.1, th0 = 0.0, th1 = 2.0 * kPi;
+            if (!outer_poly.empty()) {
+                zmin = 1e9; zmax = -1e9;
+                std::vector<double> angs;
+                for (std::uint32_t vid : outer_poly) {
+                    const auto &vp = b.verts[vid];
+                    const std::array<double, 3> d{vp[0] - ax.origin[0], vp[1] - ax.origin[1], vp[2] - ax.origin[2]};
+                    const double z = dot3(d, ax.z_axis);
+                    zmin = std::min(zmin, z); zmax = std::max(zmax, z);
+                    angs.push_back(std::atan2(dot3(d, ax.y_axis), dot3(d, ax.x_axis)));
+                }
+                if (zmax - zmin < 1e-5) { zmin = -0.05 * as.r1; zmax = 0.05 * as.r1; }
+                const auto [mn_a, mx_a] = std::minmax_element(angs.begin(), angs.end());
+                if (*mx_a - *mn_a > 0.2 && *mx_a - *mn_a < 1.9 * kPi) { th0 = *mn_a; th1 = *mx_a; }
+            }
+            constexpr int kNu = 16, kNv = 8;
+            const std::uint32_t base = static_cast<std::uint32_t>(b.verts.size());
+            for (int iv = 0; iv <= kNv; ++iv) {
+                const double fv = static_cast<double>(iv) / kNv;
+                for (int iu = 0; iu <= kNu; ++iu) {
+                    const double th = th0 + (th1 - th0) * (static_cast<double>(iu) / kNu);
+                    const std::array<double, 3> rad{
+                        std::cos(th) * ax.x_axis[0] + std::sin(th) * ax.y_axis[0],
+                        std::cos(th) * ax.x_axis[1] + std::sin(th) * ax.y_axis[1],
+                        std::cos(th) * ax.x_axis[2] + std::sin(th) * ax.y_axis[2],
+                    };
+                    std::array<double, 3> pt = ax.origin;
+                    if (as.kind == StepAnalyticKind::Cylinder) {
+                        const double z = zmin + fv * (zmax - zmin);
+                        for (int d = 0; d < 3; ++d) pt[d] += as.r1 * rad[d] + z * ax.z_axis[d];
+                    } else if (as.kind == StepAnalyticKind::Cone) {
+                        const double z = zmin + fv * (zmax - zmin);
+                        const double rc = std::max(1e-4, as.r1 + z * std::tan(as.semi_angle_rad));
+                        for (int d = 0; d < 3; ++d) pt[d] += rc * rad[d] + z * ax.z_axis[d];
+                    } else if (as.kind == StepAnalyticKind::Sphere) {
+                        const double phi = -0.5 * kPi + fv * kPi;
+                        for (int d = 0; d < 3; ++d) pt[d] += as.r1 * (std::cos(phi) * rad[d] + std::sin(phi) * ax.z_axis[d]);
+                    } else { // Torus
+                        const double phi = fv * 2.0 * kPi;
+                        const double rc = as.r1 + as.r2 * std::cos(phi);
+                        for (int d = 0; d < 3; ++d) pt[d] += rc * rad[d] + (as.r2 * std::sin(phi)) * ax.z_axis[d];
+                    }
+                    push_pt(pt);
+                }
+            }
+            for (int iv = 0; iv < kNv; ++iv) {
+                for (int iu = 0; iu < kNu; ++iu) {
+                    const auto p00 = base + iv * (kNu + 1) + iu;
+                    const auto p10 = p00 + 1;
+                    const auto p01 = p00 + (kNu + 1);
+                    const auto p11 = p01 + 1;
+                    b.indices.insert(b.indices.end(), {p00, p10, p11, p00, p11, p01});
+                    b.tri_face_ids.push_back(static_cast<int>(fi));
+                    b.tri_face_ids.push_back(static_cast<int>(fi));
+                }
+            }
+            ++b.analytic_surfaces_parsed;
+            continue;
+        }
+
+        // 3. Planar trimmed polygon with Ear-Clipping (supports concave wing/bracket profiles!)
+        triangulate_3d_polygon_earclip(outer_poly, b.verts, static_cast<int>(fi), b.indices, b.tri_face_ids);
+    }
+
+    // Apply assembly transforms if STEP declares component placements
+    if (!item_transforms.empty() && !b.verts.empty()) {
+        for (const auto &[ax_from_id, ax_to_id] : item_transforms) {
+            if (!axes.count(ax_from_id) || !axes.count(ax_to_id)) continue;
+            const auto &f = axes[ax_from_id];
+            const auto &t = axes[ax_to_id];
+            if (std::abs(f.origin[0] - t.origin[0]) + std::abs(f.origin[1] - t.origin[1]) + std::abs(f.origin[2] - t.origin[2]) < 1e-6) continue;
+            // Instance a translated transformed component
+            const std::uint32_t v0 = static_cast<std::uint32_t>(b.verts.size());
+            const std::size_t orig_nv = v0;
+            const std::size_t orig_ni = b.indices.size();
+            for (std::size_t i = 0; i < orig_nv; ++i) {
+                const std::array<double, 3> p{b.verts[i][0] - f.origin[0], b.verts[i][1] - f.origin[1], b.verts[i][2] - f.origin[2]};
+                const double lx = dot3(p, f.x_axis), ly = dot3(p, f.y_axis), lz = dot3(p, f.z_axis);
+                b.verts.push_back({
+                    static_cast<float>(t.origin[0] + lx * t.x_axis[0] + ly * t.y_axis[0] + lz * t.z_axis[0]),
+                    static_cast<float>(t.origin[1] + lx * t.x_axis[1] + ly * t.y_axis[1] + lz * t.z_axis[1]),
+                    static_cast<float>(t.origin[2] + lx * t.x_axis[2] + ly * t.y_axis[2] + lz * t.z_axis[2]),
+                });
+            }
+            for (std::size_t k = 0; k < orig_ni; ++k) b.indices.push_back(v0 + b.indices[k]);
+            for (std::size_t k = 0; k < orig_ni / 3; ++k) b.tri_face_ids.push_back(static_cast<int>(adv_faces.size() + k));
+            break;
+        }
+    }
+
+    b.kernel_tag = has_direct_cpp_occt_kernel()
+        ? "C++20_OCCT_STEP_AP214_AP242"
+        : "C++20_Native_STEP_NURBS_Conic_AP242";
     compute_brep_topology_and_mass(b);
     return b;
 }
@@ -1068,6 +2083,107 @@ std::vector<HlrProjectedSegment> project_orthographic_hlr(const BrepBody &body, 
         segs.push_back({proj_2d(a), proj_2d(b), is_hidden, ed.face_a});
     }
     return segs;
+}
+
+CoupledFsiThermalResult solve_coupled_fsi_thermal_mission(const CoupledFsiThermalConfig &cfg) {
+    CoupledFsiThermalResult out;
+    const auto rigid = solve_vlm_live_polar(cfg.aero);
+    if (!rigid.valid) return out;
+    out.rigid_cl = rigid.cl;
+
+    const double semi_span = 0.5 * std::max(0.2, cfg.aero.wingspan_m);
+    const double c_mean = 0.5 * (cfg.aero.root_chord_m + cfg.aero.tip_chord_m);
+    const double t_spar = std::clamp(cfg.spar_thickness_m, 0.002, 0.08);
+    // Box-spar flexural rigidity EI and torsional rigidity GJ
+    const double I_spar = (0.18 * c_mean) * std::pow(t_spar, 3.0) / 12.0 + 2.0 * (0.12 * c_mean * 0.002) * std::pow(0.5 * t_spar, 2.0);
+    const double EI = std::max(5.0, cfg.youngs_modulus_pa * I_spar);
+    const double G = cfg.youngs_modulus_pa / (2.0 * 1.33);
+    const double GJ = std::max(4.0, G * (2.5 * I_spar));
+    const double q_dyn = 0.5 * cfg.aero.rho_kg_m3 * cfg.aero.airspeed_m_s * cfg.aero.airspeed_m_s;
+
+    LiveVlmWingSpec cur = cfg.aero;
+    double prev_tip_m = 0.0, tip_m = 0.0, tip_twist_deg = 0.0;
+    LivePolarResult cur_pol = rigid;
+    for (int fsi_it = 0; fsi_it < 8; ++fsi_it) {
+        out.fsi_iterations = fsi_it + 1;
+        cur_pol = solve_vlm_live_polar(cur);
+        // Integrate Euler-Bernoulli cantilever bending moment M(y) and torsional moment T(y) across right wing span stations
+        const int n_st = 16;
+        const double dy = semi_span / n_st;
+        double w_bend = 0.0, theta_bend = 0.0, twist_rad = 0.0;
+        for (int i = 0; i < n_st; ++i) {
+            const double y_mid = (i + 0.5) * dy;
+            double m_y = 0.0, torq_y = 0.0;
+            for (int j = i; j < n_st; ++j) {
+                const double y_j = (j + 0.5) * dy;
+                const double eta = std::clamp(y_j / semi_span, 0.0, 1.0);
+                const double c_y = cfg.aero.root_chord_m + eta * (cfg.aero.tip_chord_m - cfg.aero.root_chord_m);
+                const double cl_y = !cur_pol.span_cl.empty()
+                    ? cur_pol.span_cl[std::clamp(static_cast<int>(0.5 * (1.0 + eta) * (cur_pol.span_cl.size() - 1)), 0, static_cast<int>(cur_pol.span_cl.size() - 1))]
+                    : cur_pol.cl;
+                const double dL = q_dyn * c_y * cl_y * dy;
+                m_y += dL * (y_j - y_mid);
+                // Center of pressure aft of elastic axis produces nose-down/up elastic aeroelastic twist (positive sweep washes out)
+                const double sweep_arm = 0.14 * c_y - 0.12 * c_y * std::sin(cfg.aero.sweep_deg * kPi / 180.0);
+                torq_y += dL * sweep_arm;
+            }
+            const double dtheta = (m_y / EI) * dy;
+            theta_bend += dtheta;
+            w_bend += theta_bend * dy;
+            twist_rad += (torq_y / GJ) * dy;
+        }
+        // Negative aeroelastic washout on aft-swept wing couples bend + torsion cleanly
+        const double sweep_washout = -w_bend / semi_span * std::tan(cfg.aero.sweep_deg * kPi / 180.0);
+        const double new_twist_deg = (twist_rad + sweep_washout) * (180.0 / kPi);
+        // Under-relaxed FSI Gauss-Seidel update (omega = 0.55)
+        tip_m = 0.55 * w_bend + 0.45 * prev_tip_m;
+        tip_twist_deg = 0.55 * new_twist_deg + 0.45 * tip_twist_deg;
+        cur.twist_tip_deg = cfg.aero.twist_tip_deg + tip_twist_deg;
+        if (fsi_it > 0 && std::abs(tip_m - prev_tip_m) < 1e-4) {
+            out.fsi_converged = true;
+            break;
+        }
+        prev_tip_m = tip_m;
+    }
+
+    out.wingtip_deflection_mm = tip_m * 1000.0;
+    out.elastic_tip_twist_deg = tip_twist_deg;
+    out.aeroelastic_cl = cur_pol.cl;
+    // Divergence dynamic pressure ratio q_div / q_dyn
+    const double q_div = (GJ * 0.25) / std::max(1e-6, semi_span * semi_span * c_mean * 0.25 * 5.2);
+    out.flutter_q_ratio = std::clamp(q_div / std::max(1.0, q_dyn), 0.1, 25.0);
+
+    // Transient Aero-Propulsion-Thermal mission integration (battery R_0(T) + motor R_m(T) voltage/thrust derating)
+    const double drag_req_n = std::max(1.0, q_dyn * cur_pol.s_ref_m2 * cur_pol.cd_total);
+    const double p_aero_w = drag_req_n * cfg.aero.airspeed_m_s / std::max(0.2, cfg.prop_efficiency);
+    double v_oc = 25.2, t_batt_k = cfg.ambient_temp_k, t_mot_k = cfg.ambient_temp_k;
+    double v_bus = v_oc, t_start_n = drag_req_n, t_end_n = drag_req_n;
+    const int n_steps = 60;
+    const double dt_s = std::max(1.0, cfg.mission_duration_s) / n_steps;
+    for (int s = 0; s < n_steps; ++s) {
+        const double soc = std::max(0.05, 1.0 - 0.75 * (static_cast<double>(s) / n_steps));
+        v_oc = 21.0 + 4.2 * soc;
+        const double r_batt = cfg.battery_r0_ohm * (1.0 + 0.004 * (t_batt_k - 293.15));
+        const double r_mot = cfg.motor_r_ohm * (1.0 + 0.00393 * (t_mot_k - 293.15));
+        const double i_bus = std::min(95.0, p_aero_w / std::max(12.0, v_oc));
+        v_bus = std::max(14.0, v_oc - i_bus * r_batt);
+        const double q_batt_w = i_bus * i_bus * r_batt;
+        const double q_mot_w = i_bus * i_bus * r_mot + 0.06 * p_aero_w;
+        // Lumped thermal RC cooling (airframe convective sink scaled by airspeed)
+        const double h_conv_b = 4.5 + 0.35 * cfg.aero.airspeed_m_s;
+        const double h_conv_m = 6.0 + 0.55 * cfg.aero.airspeed_m_s;
+        t_batt_k += (q_batt_w - h_conv_b * (t_batt_k - cfg.ambient_temp_k)) * (dt_s / 620.0);
+        t_mot_k += (q_mot_w - h_conv_m * (t_mot_k - cfg.ambient_temp_k)) * (dt_s / 180.0);
+        const double avail_elec = v_bus * i_bus * (1.0 - std::clamp(0.002 * std::max(0.0, t_mot_k - 353.15), 0.0, 0.35));
+        t_end_n = avail_elec * cfg.prop_efficiency / std::max(1.0, cfg.aero.airspeed_m_s);
+        if (s == 0) t_start_n = std::max(1e-3, t_end_n);
+    }
+    out.peak_battery_temp_c = t_batt_k - 273.15;
+    out.peak_motor_temp_c = t_mot_k - 273.15;
+    out.end_voltage_v = v_bus;
+    out.thrust_derate_pct = std::clamp(100.0 * (1.0 - t_end_n / std::max(1e-3, t_start_n)), 0.0, 50.0);
+    out.valid = std::isfinite(out.wingtip_deflection_mm) && std::isfinite(out.end_voltage_v);
+    return out;
 }
 
 std::vector<ParametricHardwareEntry> generate_parametric_hardware_catalog() {

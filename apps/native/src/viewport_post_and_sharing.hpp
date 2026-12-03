@@ -2,6 +2,7 @@
 
 #include "cad_types.hpp"
 #include "viewport_gl.hpp"
+#include "worker_ipc.hpp"
 
 #include <atomic>
 #include <functional>
@@ -34,10 +35,12 @@ void draw_live_polar_and_convergence_window(
     EmbeddedCfdFeaCache &cache,
     std::atomic<bool> &cfd_cancel_flag);
 
-// Serverless $0/month .aerobundle Peer Sharing, Ancestry Diff & Static Community Hub fetcher.
+// Serverless $0/month .aerobundle Peer Sharing, Ancestry Diff & Static Community Hub browser.
 void draw_peer_sharing_and_hub_window(
     AircraftDesignParams &params,
     const GeneratedCADScene &scene,
+    EmbeddedCfdFeaCache &cache,
+    WorkerIPC *ipc,
     std::string &export_banner,
     const std::function<void()> &rebuild_cb);
 

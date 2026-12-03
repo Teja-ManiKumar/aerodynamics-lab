@@ -69,6 +69,12 @@ private:
     gl33::GLuint prog_mesh_ = 0;
     gl33::GLuint prog_line_ = 0;
     gl33::GLuint prog_sky_ = 0;
+    gl33::GLuint prog_shadow_ = 0;
+    gl33::GLuint shadow_fbo_ = 0;
+    gl33::GLuint shadow_depth_tex_ = 0;
+    gl33::GLuint env_cubemap_tex_ = 0;
+    Mat4 light_vp_{};
+    bool has_shadow_map_ = false;
 
     gl33::GLuint vao_mesh_ = 0, vbo_mesh_ = 0, ebo_mesh_ = 0;
     gl33::GLsizei mesh_index_count_ = 0;

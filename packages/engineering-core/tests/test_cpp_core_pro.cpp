@@ -208,15 +208,18 @@ int main() {
         const auto u_sol = lab::brep_boolean_op(box_a, box_b, lab::BrepBoolOp::Union, 20);
         const auto c_sol = lab::brep_boolean_op(box_a, box_b, lab::BrepBoolOp::Cut, 20);
         const auto i_sol = lab::brep_boolean_op(box_a, box_b, lab::BrepBoolOp::Intersect, 20);
+        // Exact analytical volumes: A = 0.20*0.12*0.08 = 0.00192, B = 0.18*0.12*0.08 = 0.001728, A∩B = 0.10*0.08*0.08 = 0.00064
         CHECK(u_sol.valid && c_sol.valid && i_sol.valid);
-        CHECK(u_sol.volume_m3 > box_a.volume_m3);
-        CHECK(c_sol.volume_m3 < box_a.volume_m3 && c_sol.volume_m3 > 0.0);
-        CHECK(i_sol.volume_m3 > 0.0 && i_sol.volume_m3 < box_a.volume_m3);
+        CHECK(std::abs(u_sol.volume_m3 - 0.003008) < 8e-5);
+        CHECK(std::abs(c_sol.volume_m3 - 0.001280) < 6e-5);
+        CHECK(std::abs(i_sol.volume_m3 - 0.000640) < 5e-5);
+        CHECK(u_sol.kernel_tag.find("BSP") != std::string::npos);
 
         const auto sh = lab::brep_shell_solid(box_a, 0.008);
         const auto vf = lab::brep_variable_fillet_edges(box_a, 0.002, 0.006, true);
         CHECK(sh.valid && sh.volume_m3 < box_a.volume_m3);
-        CHECK(vf.valid && vf.volume_m3 > 0.0);
+        CHECK(vf.valid && vf.volume_m3 > 0.0 && vf.volume_m3 < box_a.volume_m3);
+        CHECK(vf.verts.size() > box_a.verts.size());
 
         // Multi-part dirty mesh with overlapping boxes + degenerate zero-area shard
         auto dirty_v = box_a.verts;
@@ -251,6 +254,90 @@ int main() {
         CHECK(!lab::probe_serial_com_port("COM99_NONEXISTENT"));
         std::cout << "[PASS] MAVLink v2 HIL Loopback & Serial Probe | pkts=" << hil.frames_exchanged
                   << " lat_ms=" << hil.mean_loop_latency_ms << " status=" << hil.status_tag << "\n";
+    }
+
+    // 11. Pure C++20 Multiline STEP NURBS + Conic Surface Parser & 2-Way FSI Aero-Thermal Mission
+    {
+        const std::string nurbs_cyl_step =
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('',(0.0,0.0,0.0));\n"
+            "#2=CARTESIAN_POINT('',(0.5,0.0,0.05));\n"
+            "#3=CARTESIAN_POINT('',(1.0,0.0,0.0));\n"
+            "#4=CARTESIAN_POINT('',(0.0,0.5,0.02));\n"
+            "#5=CARTESIAN_POINT('',(0.5,0.5,0.12));\n"
+            "#6=CARTESIAN_POINT('',(1.0,0.5,0.02));\n"
+            "#7=B_SPLINE_SURFACE_WITH_KNOTS('',1,2,\n((#1,#2,#3),(#4,#5,#6)),\n.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(3,3),(0.0,1.0),(0.0,1.0),.UNSPECIFIED.);\n"
+            "#8=ADVANCED_FACE('',(#99),#7,.T.);\n"
+            "#10=DIRECTION('',(0.0,0.0,1.0));\n"
+            "#11=DIRECTION('',(1.0,0.0,0.0));\n"
+            "#12=AXIS2_PLACEMENT_3D('',#1,#10,#11);\n"
+            "#13=CYLINDRICAL_SURFACE('',#12,0.08);\n"
+            "#14=ADVANCED_FACE('',(#98),#13,.T.);\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n";
+        const auto step_body = lab::import_step_ap214_to_mesh(nurbs_cyl_step);
+        CHECK(step_body.valid && step_body.nurbs_surfaces_parsed == 1 && step_body.analytic_surfaces_parsed == 1);
+        CHECK(step_body.verts.size() > 120);
+
+        lab::CoupledFsiThermalConfig fcfg;
+        fcfg.aero.wingspan_m = 2.1;
+        fcfg.aero.sweep_deg = 22.0;
+        fcfg.aero.airspeed_m_s = 38.0;
+        fcfg.mission_duration_s = 180.0;
+        const auto fsi = lab::solve_coupled_fsi_thermal_mission(fcfg);
+        CHECK(fsi.valid && fsi.fsi_iterations >= 2 && fsi.wingtip_deflection_mm > 0.1);
+        CHECK(fsi.peak_motor_temp_c > 20.0 && fsi.end_voltage_v < 25.2);
+        std::cout << "[PASS] NURBS+Conic STEP + 2-Way FSI-Thermal | nurbs_tris=" << step_body.indices.size() / 3
+                  << " tip_w=" << fsi.wingtip_deflection_mm << "mm Tmot=" << fsi.peak_motor_temp_c << "C\n";
+    }
+
+    // 12. Ensure & Verify Community Hub Starter .aerobundle Archives in examples/bundles/
+    {
+        std::filesystem::path bdir;
+        for (const auto &cand : {std::filesystem::path("examples/bundles"),
+                                 std::filesystem::path("../../../examples/bundles"),
+                                 std::filesystem::path("../../../../examples/bundles")}) {
+            if (std::filesystem::exists(cand.parent_path().parent_path() / "data" / "community_hub_index.json")) {
+                bdir = cand;
+                break;
+            }
+        }
+        if (!bdir.empty()) {
+            std::filesystem::create_directories(bdir);
+            struct SeedDef { const char *id; const char *title; const char *status; double span; double rc; double tc; double swp; };
+            const SeedDef seeds[] = {
+                {"swept_uav_misra_starter", "Swept Fixed-Wing UAV + MISRA-C Pitch Hold", "UNVALIDATED_CUSTOM", 1.80, 0.30, 0.14, 18.0},
+                {"ducted_vtol_mrf_seed", "Coaxial Ducted VTOL Tiltrotor + MRF RANS Seed", "UNVALIDATED_CUSTOM", 1.40, 0.24, 0.16, 6.0},
+                {"crm_airfoil_vsp3_benchmark", "Transonic Airfoil + OpenVSP .vsp3 Geometry Seed", "DEVELOPMENT", 2.40, 0.42, 0.14, 35.0},
+            };
+            const auto graph = lab::build_default_flight_control_graph();
+            const auto ctrl = lab::compile_control_graph_c99(graph);
+            for (const auto &sd : seeds) {
+                const auto fpath = (bdir / (std::string(sd.id) + ".aerobundle")).string();
+                if (!std::filesystem::exists(fpath)) {
+                    lab::PeerBundleManifest man;
+                    man.project_name = sd.title;
+                    man.author_handle = "aerolab_core";
+                    man.note = sd.title;
+                    man.validation_status = sd.status;
+                    const auto wbox = lab::brep_extrude_profile({{0, 0}, {sd.rc, 0}, {sd.tc, sd.span * 0.5}, {0, sd.span * 0.5}}, 0.03);
+                    const std::string pj = "{\"project_name\": \"" + std::string(sd.title) +
+                                           "\", \"wingspan_m\": " + std::to_string(sd.span) +
+                                           ", \"root_chord_m\": " + std::to_string(sd.rc) +
+                                           ", \"tip_chord_m\": " + std::to_string(sd.tc) +
+                                           ", \"sweep_deg\": " + std::to_string(sd.swp) + "}";
+                    CHECK(lab::export_aerobundle_file(fpath, man, {
+                        {"design/params.json", pj},
+                        {"cad/active_scene.step", lab::export_brep_to_step_ap214(wbox, sd.id)},
+                        {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(sd.title, sd.span, sd.rc, sd.tc, sd.swp, 0.38)},
+                        {"controls/aero_ctrl_graph.c", ctrl.source_c},
+                        {"controls/aero_ctrl_graph.h", ctrl.header_h},
+                    }));
+                }
+                const auto ver = lab::import_and_verify_aerobundle_file(fpath);
+                CHECK(ver.valid && ver.integrity_verified && ver.manifest.project_name == sd.title);
+            }
+            std::cout << "[PASS] Community Hub Starter .aerobundle Packs Verified (" << bdir.string() << ")\n";
+        }
     }
 
     return 0;

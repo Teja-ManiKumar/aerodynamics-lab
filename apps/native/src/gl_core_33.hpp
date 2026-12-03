@@ -54,6 +54,8 @@ constexpr GLenum GL_UNSIGNED_BYTE_V = 0x1401u;
 constexpr GLenum GL_RGBA_V = 0x1908u;
 constexpr GLenum GL_RGBA8_V = 0x8058u;
 constexpr GLenum GL_RGB_V = 0x1907u;
+constexpr GLenum GL_DEPTH_COMPONENT_V = 0x1902u;
+constexpr GLenum GL_NONE_V = 0u;
 constexpr GLenum GL_DEPTH_COMPONENT24_V = 0x81A6u;
 constexpr GLenum GL_DEPTH_ATTACHMENT_V = 0x8D00u;
 constexpr GLenum GL_COLOR_ATTACHMENT0_V = 0x8CE0u;
@@ -64,10 +66,16 @@ constexpr GLenum GL_RENDERBUFFER_V = 0x8D41u;
 constexpr GLenum GL_FRAMEBUFFER_COMPLETE_V = 0x8CD5u;
 constexpr GLenum GL_NEAREST_V = 0x2600u;
 constexpr GLenum GL_TEXTURE_2D_V = 0x0DE1u;
+constexpr GLenum GL_TEXTURE_CUBE_MAP_V = 0x8513u;
+constexpr GLenum GL_TEXTURE_CUBE_MAP_POSITIVE_X_V = 0x8515u;
 constexpr GLenum GL_TEXTURE_MIN_FILTER_V = 0x2801u;
 constexpr GLenum GL_TEXTURE_MAG_FILTER_V = 0x2800u;
 constexpr GLenum GL_TEXTURE_WRAP_S_V = 0x2802u;
 constexpr GLenum GL_TEXTURE_WRAP_T_V = 0x2803u;
+constexpr GLenum GL_TEXTURE_WRAP_R_V = 0x8072u;
+constexpr GLenum GL_TEXTURE0_V = 0x84C0u;
+constexpr GLenum GL_TEXTURE1_V = 0x84C1u;
+constexpr GLenum GL_TEXTURE2_V = 0x84C2u;
 constexpr GLenum GL_LINEAR_V = 0x2601u;
 constexpr GLenum GL_CLAMP_TO_EDGE_V = 0x812Fu;
 constexpr GLenum GL_ARRAY_BUFFER_V = 0x8892u;
@@ -98,11 +106,15 @@ struct Dispatch {
     void(APIENTRY *VertexAttribDivisor)(GLuint, GLuint) = nullptr;
     void(APIENTRY *ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *) = nullptr;
 
+    void(APIENTRY *ActiveTexture)(GLenum) = nullptr;
     void(APIENTRY *GenTextures)(GLsizei, GLuint *) = nullptr;
     void(APIENTRY *DeleteTextures)(GLsizei, const GLuint *) = nullptr;
     void(APIENTRY *BindTexture)(GLenum, GLuint) = nullptr;
     void(APIENTRY *TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *) = nullptr;
     void(APIENTRY *TexParameteri)(GLenum, GLenum, GLint) = nullptr;
+
+    void(APIENTRY *DrawBuffer)(GLenum) = nullptr;
+    void(APIENTRY *ReadBuffer)(GLenum) = nullptr;
 
     void(APIENTRY *GenFramebuffers)(GLsizei, GLuint *) = nullptr;
     void(APIENTRY *DeleteFramebuffers)(GLsizei, const GLuint *) = nullptr;
@@ -169,11 +181,14 @@ struct Dispatch {
         DrawElementsInstanced = reinterpret_cast<decltype(DrawElementsInstanced)>(get("glDrawElementsInstanced"));
         VertexAttribDivisor = reinterpret_cast<decltype(VertexAttribDivisor)>(get("glVertexAttribDivisor"));
         ReadPixels = reinterpret_cast<decltype(ReadPixels)>(get("glReadPixels"));
+        ActiveTexture = reinterpret_cast<decltype(ActiveTexture)>(get("glActiveTexture"));
         GenTextures = reinterpret_cast<decltype(GenTextures)>(get("glGenTextures"));
         DeleteTextures = reinterpret_cast<decltype(DeleteTextures)>(get("glDeleteTextures"));
         BindTexture = reinterpret_cast<decltype(BindTexture)>(get("glBindTexture"));
         TexImage2D = reinterpret_cast<decltype(TexImage2D)>(get("glTexImage2D"));
         TexParameteri = reinterpret_cast<decltype(TexParameteri)>(get("glTexParameteri"));
+        DrawBuffer = reinterpret_cast<decltype(DrawBuffer)>(get("glDrawBuffer"));
+        ReadBuffer = reinterpret_cast<decltype(ReadBuffer)>(get("glReadBuffer"));
         GenFramebuffers = reinterpret_cast<decltype(GenFramebuffers)>(get("glGenFramebuffers"));
         DeleteFramebuffers = reinterpret_cast<decltype(DeleteFramebuffers)>(get("glDeleteFramebuffers"));
         BindFramebuffer = reinterpret_cast<decltype(BindFramebuffer)>(get("glBindFramebuffer"));

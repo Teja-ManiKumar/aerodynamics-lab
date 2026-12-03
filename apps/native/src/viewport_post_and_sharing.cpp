@@ -211,12 +211,112 @@ void build_volume_marching_tets_isosurface(
     if (viewport) viewport->upload_isosurface(cache.isosurface_verts, cache.isosurface_indices);
 }
 
+void draw_interactive_xy_chart(
+    const char *id,
+    const char *x_lbl,
+    const char *y_lbl,
+    const std::vector<float> &xs,
+    const std::vector<float> &y1,
+    const std::vector<float> &y2,
+    const char *s1_name,
+    const char *s2_name,
+    float height_px) {
+    if (xs.empty() || y1.empty()) return;
+    static std::map<std::string, float> zoom_map;
+    float &zoom = zoom_map[id];
+    if (zoom <= 0.1f) zoom = 1.0f;
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float w = std::max(180.0f, avail.x);
+    const ImVec2 org = ImGui::GetCursorScreenPos();
+    const ImVec2 sz(w, height_px);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(org, ImVec2(org.x + sz.x, org.y + sz.y), IM_COL32(248, 250, 252, 255), 4.0f);
+    dl->AddRect(org, ImVec2(org.x + sz.x, org.y + sz.y), IM_COL32(203, 213, 225, 255), 4.0f);
+
+    const float pad_l = 42.0f, pad_r = 12.0f, pad_t = 18.0f, pad_b = 22.0f;
+    const float pw = std::max(40.0f, sz.x - pad_l - pad_r);
+    const float ph = std::max(30.0f, sz.y - pad_t - pad_b);
+    const ImVec2 p0(org.x + pad_l, org.y + pad_t);
+    const ImVec2 p1(p0.x + pw, p0.y + ph);
+
+    float xmin = *std::min_element(xs.begin(), xs.end());
+    float xmax = *std::max_element(xs.begin(), xs.end());
+    float ymin = *std::min_element(y1.begin(), y1.end());
+    float ymax = *std::max_element(y1.begin(), y1.end());
+    if (!y2.empty()) {
+        ymin = std::min(ymin, *std::min_element(y2.begin(), y2.end()));
+        ymax = std::max(ymax, *std::max_element(y2.begin(), y2.end()));
+    }
+    if (xmax - xmin < 1e-4f) { xmin -= 1.0f; xmax += 1.0f; }
+    if (ymax - ymin < 1e-4f) { ymin -= 0.5f; ymax += 0.5f; }
+    const float xmid = 0.5f * (xmin + xmax), ymid = 0.5f * (ymin + ymax);
+    const float hx = 0.55f * (xmax - xmin) / zoom, hy = 0.58f * (ymax - ymin) / zoom;
+    xmin = xmid - hx; xmax = xmid + hx; ymin = ymid - hy; ymax = ymid + hy;
+
+    for (int g = 0; g <= 4; ++g) {
+        const float f = static_cast<float>(g) / 4.0f;
+        const float gx = p0.x + f * pw;
+        const float gy = p1.y - f * ph;
+        dl->AddLine(ImVec2(gx, p0.y), ImVec2(gx, p1.y), IM_COL32(226, 232, 240, 255));
+        dl->AddLine(ImVec2(p0.x, gy), ImVec2(p1.x, gy), IM_COL32(226, 232, 240, 255));
+        char ybuf[16]; std::snprintf(ybuf, sizeof(ybuf), "%.2f", ymin + f * (ymax - ymin));
+        dl->AddText(ImVec2(org.x + 4.0f, gy - 6.0f), IM_COL32(71, 85, 105, 255), ybuf);
+        if (g % 2 == 0) {
+            char xbuf[16]; std::snprintf(xbuf, sizeof(xbuf), "%.1f", xmin + f * (xmax - xmin));
+            dl->AddText(ImVec2(gx - 12.0f, p1.y + 3.0f), IM_COL32(71, 85, 105, 255), xbuf);
+        }
+    }
+    auto map_pt = [&](float xv, float yv) -> ImVec2 {
+        const float tx = std::clamp((xv - xmin) / (xmax - xmin), 0.0f, 1.0f);
+        const float ty = std::clamp((yv - ymin) / (ymax - ymin), 0.0f, 1.0f);
+        return ImVec2(p0.x + tx * pw, p1.y - ty * ph);
+    };
+    const std::size_t n = std::min(xs.size(), y1.size());
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        dl->AddLine(map_pt(xs[i], y1[i]), map_pt(xs[i + 1], y1[i + 1]), IM_COL32(37, 99, 235, 255), 2.2f);
+        dl->AddCircleFilled(map_pt(xs[i], y1[i]), 3.0f, IM_COL32(37, 99, 235, 255));
+    }
+    if (n > 0) dl->AddCircleFilled(map_pt(xs[n - 1], y1[n - 1]), 3.0f, IM_COL32(37, 99, 235, 255));
+
+    const std::size_t n2 = std::min(xs.size(), y2.size());
+    for (std::size_t i = 0; i + 1 < n2; ++i) {
+        dl->AddLine(map_pt(xs[i], y2[i]), map_pt(xs[i + 1], y2[i + 1]), IM_COL32(220, 38, 38, 255), 2.0f);
+    }
+    dl->AddText(ImVec2(p0.x + 6.0f, org.y + 2.0f), IM_COL32(15, 23, 42, 255),
+                (std::string(y_lbl) + " vs " + x_lbl + "  [" + s1_name + (y2.empty() ? "]" : std::string(" / ") + s2_name + "]")).c_str());
+
+    ImGui::InvisibleButton(id, sz);
+    if (ImGui::IsItemHovered()) {
+        const ImGuiIO &io = ImGui::GetIO();
+        if (io.MouseWheel != 0.0f) {
+            zoom = std::clamp(zoom * std::pow(1.12f, io.MouseWheel), 0.5f, 6.0f);
+        }
+        const float ux = std::clamp((io.MousePos.x - p0.x) / pw, 0.0f, 1.0f);
+        const float x_curs = xmin + ux * (xmax - xmin);
+        std::size_t best_i = 0;
+        float best_d = 1e9f;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float d = std::abs(xs[i] - x_curs);
+            if (d < best_d) { best_d = d; best_i = i; }
+        }
+        const ImVec2 hp = map_pt(xs[best_i], y1[best_i]);
+        dl->AddLine(ImVec2(hp.x, p0.y), ImVec2(hp.x, p1.y), IM_COL32(100, 116, 139, 180));
+        dl->AddCircle(hp, 5.5f, IM_COL32(234, 88, 12, 255), 16, 2.0f);
+        ImGui::BeginTooltip();
+        ImGui::Text("%s=%.2f | %s=%.4f", x_lbl, xs[best_i], s1_name, y1[best_i]);
+        if (best_i < n2) ImGui::Text("%s=%.4f", s2_name, y2[best_i]);
+        ImGui::TextDisabled("Scroll wheel to zoom (%.1fx)", zoom);
+        ImGui::EndTooltip();
+    }
+}
+
 void draw_live_polar_and_convergence_window(
     AircraftDesignParams &params,
     EmbeddedCfdFeaCache &cache,
     std::atomic<bool> &cfd_cancel_flag) {
     if (!params.open_polar_convergence) return;
-    ImGui::SetNextWindowSize(ImVec2(520.0f, 380.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(580.0f, 440.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Live VLM Polars & CFD Convergence Monitor", &params.open_polar_convergence)) {
         ImGui::End();
         return;
@@ -235,13 +335,22 @@ void draw_live_polar_and_convergence_window(
     cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
 
     const auto &vp = cache.live_vlm_polar;
-    ImGui::Text("C++20 Live VLM (%.2f ms): CL=%.3f  CD=%.4f  e=%.3f  Static Margin=%.1f%% MAC",
-                vp.elapsed_ms, vp.cl, vp.cd_total, vp.oswald_e, vp.static_margin_pct);
+    ImGui::Text("C++20 Live VLM (%.2f ms): CL=%.3f  CD=%.4f  L/D=%.1f  e=%.3f  SM=%.1f%% MAC",
+                vp.elapsed_ms, vp.cl, vp.cd_total, vp.cl / std::max(1e-5, vp.cd_total), vp.oswald_e, vp.static_margin_pct);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Export Polar CSV")) {
+        std::filesystem::create_directories(".local/exports");
+        std::ofstream pf(".local/exports/vlm_polar.csv", std::ios::trunc);
+        pf << "alpha_deg,CL,CD,Cm\n";
+        for (std::size_t i = 0; i < vp.alpha_sweep_deg.size(); ++i) {
+            pf << vp.alpha_sweep_deg[i] << "," << vp.cl_sweep[i] << "," << vp.cd_sweep[i] << "," << vp.cm_sweep[i] << "\n";
+        }
+    }
     if (!vp.cl_sweep.empty()) {
-        ImGui::PlotLines("CL (alpha -6..+16)", vp.cl_sweep.data(), static_cast<int>(vp.cl_sweep.size()),
-                         0, nullptr, -0.4f, 1.5f, ImVec2(-1.0f, 75.0f));
-        ImGui::PlotLines("CD (alpha -6..+16)", vp.cd_sweep.data(), static_cast<int>(vp.cd_sweep.size()),
-                         0, nullptr, 0.0f, 0.25f, ImVec2(-1.0f, 65.0f));
+        std::vector<float> cd_scaled(vp.cd_sweep.size());
+        for (std::size_t i = 0; i < vp.cd_sweep.size(); ++i) cd_scaled[i] = 10.0f * vp.cd_sweep[i];
+        draw_interactive_xy_chart("##PolarChart", "Alpha(deg)", "CL / 10*CD",
+                                  vp.alpha_sweep_deg, vp.cl_sweep, cd_scaled, "CL", "10*CD", 145.0f);
     }
 
     ImGui::Separator();
@@ -255,52 +364,181 @@ void draw_live_polar_and_convergence_window(
         ImGui::Text("3D RANS Convergence History (%zu iterations)", cache.live_residuals.size());
     }
     if (!cache.live_residuals.empty()) {
-        std::vector<float> r_mass, r_en;
-        for (const auto &pt : cache.live_residuals) {
-            r_mass.push_back(static_cast<float>(pt.log10_mass_res));
-            r_en.push_back(static_cast<float>(pt.log10_energy_res));
+        std::vector<float> iters, r_mass, r_en;
+        for (std::size_t i = 0; i < cache.live_residuals.size(); ++i) {
+            iters.push_back(static_cast<float>(cache.live_residuals[i].iter));
+            r_mass.push_back(static_cast<float>(cache.live_residuals[i].log10_mass_res));
+            r_en.push_back(static_cast<float>(cache.live_residuals[i].log10_energy_res));
         }
-        ImGui::PlotLines("log10(Mass Res)", r_mass.data(), static_cast<int>(r_mass.size()),
-                         0, nullptr, -6.0f, 1.0f, ImVec2(-1.0f, 70.0f));
+        draw_interactive_xy_chart("##ResChart", "Iter", "log10(Residual)",
+                                  iters, r_mass, r_en, "Mass", "Energy", 125.0f);
     }
     ImGui::End();
 }
 
+namespace {
+
+struct HubPackItem {
+    std::string id;
+    std::string title;
+    std::string author;
+    std::string validation_status;
+    std::string summary;
+    std::string download_url;
+};
+
+std::vector<HubPackItem> parse_hub_index_json(const std::string &json_txt) {
+    std::vector<HubPackItem> items;
+    auto extr_field = [](const std::string &obj, const char *key) -> std::string {
+        const std::string pat = std::string("\"") + key + "\"";
+        const auto p = obj.find(pat);
+        if (p == std::string::npos) return {};
+        const auto col = obj.find(':', p + pat.size());
+        if (col == std::string::npos) return {};
+        const auto q0 = obj.find('"', col + 1);
+        if (q0 == std::string::npos) return {};
+        const auto q1 = obj.find('"', q0 + 1);
+        return (q1 != std::string::npos) ? obj.substr(q0 + 1, q1 - q0 - 1) : std::string{};
+    };
+    std::size_t pos = json_txt.find("\"packs\"");
+    if (pos == std::string::npos) pos = 0;
+    while (true) {
+        const auto p_id = json_txt.find("\"id\"", pos);
+        if (p_id == std::string::npos) break;
+        const auto b0 = json_txt.rfind('{', p_id);
+        const auto b1 = json_txt.find('}', p_id);
+        if (b0 == std::string::npos || b1 == std::string::npos) break;
+        const std::string obj = json_txt.substr(b0, b1 - b0 + 1);
+        pos = b1 + 1;
+        HubPackItem it;
+        it.id = extr_field(obj, "id");
+        it.title = extr_field(obj, "title");
+        it.author = extr_field(obj, "author_handle");
+        it.validation_status = extr_field(obj, "validation_status");
+        it.summary = extr_field(obj, "summary");
+        it.download_url = extr_field(obj, "download_url");
+        if (!it.id.empty()) items.push_back(std::move(it));
+    }
+    return items;
+}
+
+bool apply_aerobundle_archive(
+    const lab::PeerBundleArchive &arch,
+    AircraftDesignParams &params,
+    GeneratedCADScene &scene,
+    EmbeddedCfdFeaCache &cache,
+    ViewportGL *viewport,
+    const std::function<void()> &rebuild_cb,
+    std::string &out_msg) {
+    if (!arch.valid || !arch.integrity_verified) {
+        out_msg = arch.status_message;
+        return false;
+    }
+    bool applied_full = false;
+    auto it_full = arch.files.find("design/project_full.json");
+    if (it_full != arch.files.end()) {
+        AircraftDesignParams loaded = params;
+        if (WorkerIPC::load_project_payload_json(it_full->second, loaded)) {
+            params = std::move(loaded);
+            applied_full = true;
+        }
+    }
+    if (!applied_full) {
+        auto it_p = arch.files.find("design/params.json");
+        if (it_p != arch.files.end()) {
+            const auto &pj = it_p->second;
+            auto rd_f = [&](const char *k, float &dst) {
+                const auto p = pj.find(k);
+                if (p != std::string::npos) {
+                    const auto col = pj.find(':', p);
+                    if (col != std::string::npos) try { dst = std::stof(pj.substr(col + 1)); } catch (...) {}
+                }
+            };
+            rd_f("\"wingspan_m\"", params.wingspan_m);
+            rd_f("\"root_chord_m\"", params.root_chord_m);
+            rd_f("\"tip_chord_m\"", params.tip_chord_m);
+            rd_f("\"sweep_deg\"", params.sweep_deg);
+            rd_f("\"airspeed_m_s\"", params.airspeed_m_s);
+            rd_f("\"alpha_deg\"", params.alpha_deg);
+        }
+    }
+    if (auto it_r = arch.files.find("results/cae_evidence.json"); it_r != arch.files.end()) {
+        const auto &rj = it_r->second;
+        auto rd_d = [&](const char *k, double &dst) {
+            const auto p = rj.find(k);
+            if (p != std::string::npos) {
+                const auto col = rj.find(':', p);
+                if (col != std::string::npos) try { dst = std::stod(rj.substr(col + 1)); } catch (...) {}
+            }
+        };
+        rd_d("\"integrated_cl\"", cache.integrated_cl);
+        rd_d("\"integrated_cd\"", cache.integrated_cd);
+        rd_d("\"peak_vm_mpa\"", cache.peak_vm_mpa);
+        rd_d("\"max_disp_mm\"", cache.max_disp_mm);
+    }
+    if (!applied_full && arch.files.count("cad/active_scene.step")) {
+        const auto b = lab::import_step_ap214_to_mesh(arch.files.at("cad/active_scene.step"));
+        if (b.valid && scene.vertices.empty()) {
+            for (const auto &v : b.verts) scene.vertices.push_back({v[0], v[1], v[2], 0, 0, 1, 0.72f, 0.78f, 0.86f, 0.0f});
+            scene.indices = b.indices;
+            scene.tri_face_ids = b.tri_face_ids;
+            if (viewport) viewport->upload_scene(scene);
+        }
+    }
+    rebuild_cb();
+    out_msg = "Loaded verified .aerobundle '" + arch.manifest.project_name + "' [@" + arch.manifest.author_handle +
+              ", " + arch.manifest.validation_status + "] (" + std::to_string(arch.files.size()) + " entries)";
+    return true;
+}
+
+} // namespace
+
 void draw_peer_sharing_and_hub_window(
     AircraftDesignParams &params,
     const GeneratedCADScene &scene,
+    EmbeddedCfdFeaCache &cache,
+    WorkerIPC *ipc,
     std::string &export_banner,
     const std::function<void()> &rebuild_cb) {
     if (!params.open_peer_sharing) return;
-    ImGui::SetNextWindowSize(ImVec2(580.0f, 430.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(660.0f, 520.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Serverless Peer Sharing (.aerobundle) & Community Hub", &params.open_peer_sharing)) {
         ImGui::End();
         return;
     }
 
     static char author_buf[64] = "aerolab_engineer";
-    static char note_buf[128] = "Swept wing + MISRA-C flight law handoff";
+    static char note_buf[128] = "Complete multi-part assembly + MISRA-C control law handoff";
     static char local_path_buf[256] = ".local/shared_peer.aerobundle";
     static char remote_url_buf[256] = "https://raw.githubusercontent.com/god88844-hub/aerodynamics-lab/main/data/community_hub_index.json";
     static std::string last_bundle_sha = "root";
     static std::string status_line = "Zero-server P2P handoff ready ($0/mo — share via GitHub/Drive/Discord/USB)";
     static lab::PeerBundleArchive base_arch{}, next_arch{};
     static lab::PeerBundleDiff last_diff{};
+    static std::vector<HubPackItem> hub_packs;
+    static bool hub_init = false;
+    if (!hub_init) {
+        hub_init = true;
+        std::ifstream hifs("data/community_hub_index.json");
+        if (hifs.is_open()) {
+            const std::string htxt((std::istreambuf_iterator<char>(hifs)), std::istreambuf_iterator<char>());
+            hub_packs = parse_hub_index_json(htxt);
+        }
+    }
 
     ImGui::InputText("Author Handle", author_buf, sizeof(author_buf));
     ImGui::InputText("Handoff Note", note_buf, sizeof(note_buf));
     ImGui::InputText("Local Bundle Path", local_path_buf, sizeof(local_path_buf));
 
-    if (ImGui::Button("Export .aerobundle (C++20 SHA-256)")) {
+    if (ImGui::Button("Export Complete .aerobundle (C++20 SHA-256)")) {
         lab::PeerBundleManifest man;
         man.project_name = params.project_name;
         man.author_handle = author_buf;
         man.note = note_buf;
-        man.validation_status = "UNVALIDATED_CUSTOM";
+        man.validation_status = cache.has_field ? "DEVELOPMENT" : "UNVALIDATED_CUSTOM";
         man.parent_sha256 = last_bundle_sha;
         if (last_bundle_sha != "root") man.ancestry.push_back(last_bundle_sha);
 
-        // Compile active ControlGraph & generate STEP geometry purely in C++20
         lab::ControlGraphSpec gs;
         gs.name = params.project_name;
         for (const auto &cn : params.ctrl_nodes) {
@@ -315,26 +553,50 @@ void draw_peer_sharing_and_hub_window(
             gs.blocks.push_back(bs);
         }
         const auto ctrl_rep = lab::compile_control_graph_c99(gs);
-        const auto box = lab::brep_extrude_profile({{0, 0}, {params.root_chord_m, 0}, {params.tip_chord_m, params.wingspan_m * 0.5}, {0, params.wingspan_m * 0.5}}, 0.025);
-        const std::string step_str = lab::export_brep_to_step_ap214(box, params.project_name);
 
-        std::ostringstream ps;
+        lab::BrepBody scene_brep;
+        const std::size_t max_tris = std::min<std::size_t>(scene.indices.size() / 3, 1200);
+        if (!scene.vertices.empty() && max_tris > 0) {
+            scene_brep.verts.reserve(scene.vertices.size());
+            for (const auto &v : scene.vertices) scene_brep.verts.push_back({v.px, v.py, v.pz});
+            scene_brep.indices.assign(scene.indices.begin(), scene.indices.begin() + static_cast<std::ptrdiff_t>(max_tris * 3));
+        } else {
+            scene_brep = lab::brep_extrude_profile(
+                {{0, 0}, {params.root_chord_m, 0}, {params.tip_chord_m, params.wingspan_m * 0.5}, {0, params.wingspan_m * 0.5}}, 0.025);
+        }
+        const std::string step_str = lab::export_brep_to_step_ap214(scene_brep, params.project_name);
+        const std::string full_proj_json = ipc ? ipc->build_project_payload_json(params) : std::string("{}");
+
+        std::ostringstream ps, rs;
         ps << "{\"wingspan_m\": " << params.wingspan_m << ", \"root_chord_m\": " << params.root_chord_m
            << ", \"tip_chord_m\": " << params.tip_chord_m << ", \"sweep_deg\": " << params.sweep_deg
-           << ", \"airspeed_m_s\": " << params.airspeed_m_s << ", \"alpha_deg\": " << params.alpha_deg << "}\n";
+           << ", \"airspeed_m_s\": " << params.airspeed_m_s << ", \"alpha_deg\": " << params.alpha_deg
+           << ", \"assembly_parts\": " << scene.assembly_parts.size()
+           << ", \"mates\": " << params.mechanical_mates.size() << "}\n";
+        rs << "{\"validation_status\": \"" << man.validation_status
+           << "\", \"integrated_cl\": " << cache.integrated_cl
+           << ", \"integrated_cd\": " << cache.integrated_cd
+           << ", \"peak_vm_mpa\": " << cache.peak_vm_mpa
+           << ", \"max_disp_mm\": " << cache.max_disp_mm
+           << ", \"n_fluid_cells\": " << cache.n_fluid_cells
+           << ", \"n_solid_elems\": " << cache.n_solid_elems << "}\n";
 
         std::filesystem::path outp(local_path_buf);
         if (outp.has_parent_path()) std::filesystem::create_directories(outp.parent_path());
         std::string new_sha;
         if (lab::export_aerobundle_file(local_path_buf, man, {
+                {"design/project_full.json", full_proj_json},
                 {"design/params.json", ps.str()},
-                {"cad/model.step", step_str},
+                {"cad/active_scene.step", step_str},
+                {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.prop_diameter_m)},
                 {"controls/aero_ctrl_graph.c", ctrl_rep.source_c},
+                {"controls/aero_ctrl_graph.h", ctrl_rep.header_h},
+                {"results/cae_evidence.json", rs.str()},
             }, &new_sha)) {
             base_arch = next_arch;
             next_arch = lab::import_and_verify_aerobundle_file(local_path_buf);
             last_bundle_sha = new_sha;
-            status_line = "Exported signed .aerobundle SHA-256: " + new_sha.substr(0, 16) + "... (" + std::to_string(scene.indices.size() / 3) + " tris)";
+            status_line = "Exported full signed .aerobundle SHA-256: " + new_sha.substr(0, 16) + "... (" + std::to_string(scene.indices.size() / 3) + " tris)";
             export_banner = status_line;
         }
     }
@@ -342,35 +604,53 @@ void draw_peer_sharing_and_hub_window(
     if (ImGui::Button("Import & Verify .aerobundle")) {
         base_arch = next_arch;
         next_arch = lab::import_and_verify_aerobundle_file(local_path_buf);
-        if (next_arch.valid && next_arch.integrity_verified) {
-            status_line = "Verified peer bundle from @" + next_arch.manifest.author_handle + " (" + next_arch.status_message + ")";
+        GeneratedCADScene dummy_sc = scene;
+        if (apply_aerobundle_archive(next_arch, params, dummy_sc, cache, nullptr, rebuild_cb, status_line)) {
             if (base_arch.valid) last_diff = lab::compare_aerobundles(base_arch, next_arch);
-            // Apply numeric wing params from design/params.json seamlessly
-            if (next_arch.files.count("design/params.json")) {
-                const auto &pj = next_arch.files["design/params.json"];
-                auto rd_f = [&](const char *k, float &dst) {
-                    const auto p = pj.find(k);
-                    if (p != std::string::npos) {
-                        const auto col = pj.find(':', p);
-                        if (col != std::string::npos) try { dst = std::stof(pj.substr(col + 1)); } catch (...) {}
-                    }
-                };
-                rd_f("\"wingspan_m\"", params.wingspan_m);
-                rd_f("\"root_chord_m\"", params.root_chord_m);
-                rd_f("\"tip_chord_m\"", params.tip_chord_m);
-                rd_f("\"sweep_deg\"", params.sweep_deg);
-                rebuild_cb();
-            }
-        } else {
-            status_line = next_arch.status_message;
+            export_banner = status_line;
         }
     }
 
     ImGui::Separator();
-    ImGui::InputText("Online Hub / URL", remote_url_buf, sizeof(remote_url_buf));
-    if (ImGui::Button("Fetch Online Hub / Peer URL (Optional)")) {
+    ImGui::InputText("Community Hub Index URL", remote_url_buf, sizeof(remote_url_buf));
+    if (ImGui::Button("Refresh Online Hub Catalog")) {
         const auto fr = lab::fetch_https_optional(remote_url_buf);
-        status_line = fr.ok ? ("Fetched " + std::to_string(fr.body.size()) + " bytes cleanly via HTTPS") : fr.error_msg;
+        if (fr.ok) {
+            auto parsed = parse_hub_index_json(fr.body);
+            if (!parsed.empty()) hub_packs = std::move(parsed);
+            status_line = "Refreshed HTTPS Community Hub (" + std::to_string(hub_packs.size()) + " packs)";
+        } else {
+            status_line = fr.error_msg + " (showing local catalog)";
+        }
+    }
+    if (!hub_packs.empty()) {
+        ImGui::BeginChild("CommunityHubList", ImVec2(0.0f, 155.0f), true);
+        for (const auto &pk : hub_packs) {
+            ImGui::PushID(pk.id.c_str());
+            ImGui::Text("%s  [%s | @%s]", pk.title.c_str(), pk.validation_status.c_str(), pk.author.c_str());
+            ImGui::TextDisabled("%s", pk.summary.c_str());
+            if (ImGui::SmallButton("Load & Fork Starter Pack")) {
+                std::string chosen_path = "examples/bundles/" + pk.id + ".aerobundle";
+                if (!std::filesystem::exists(chosen_path)) {
+                    const auto dl_res = lab::fetch_https_optional(pk.download_url);
+                    if (dl_res.ok && !dl_res.body.empty()) {
+                        std::filesystem::create_directories(".local/hub_cache");
+                        chosen_path = ".local/hub_cache/" + pk.id + ".aerobundle";
+                        std::ofstream bfs(chosen_path, std::ios::binary | std::ios::trunc);
+                        bfs.write(dl_res.body.data(), static_cast<std::streamsize>(dl_res.body.size()));
+                    }
+                }
+                base_arch = next_arch;
+                next_arch = lab::import_and_verify_aerobundle_file(chosen_path);
+                GeneratedCADScene dummy_sc = scene;
+                apply_aerobundle_archive(next_arch, params, dummy_sc, cache, nullptr, rebuild_cb, status_line);
+                if (base_arch.valid && next_arch.valid) last_diff = lab::compare_aerobundles(base_arch, next_arch);
+                export_banner = status_line;
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
     }
     ImGui::TextWrapped("%s", status_line.c_str());
     if (last_diff.valid) {
@@ -398,22 +678,25 @@ bool import_external_file_cpp(
 
     if (ext_l == ".aerobundle" || ext_l == ".zip") {
         const auto b = lab::import_and_verify_aerobundle_file(file_path);
-        export_banner = b.valid ? ("Loaded verified peer bundle: " + b.manifest.project_name + " [@" + b.manifest.author_handle + "]")
-                                : b.status_message;
-        return b.valid;
+        return apply_aerobundle_archive(b, params, scene, cache, viewport, rebuild_cb, export_banner);
     }
 
     const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     if (ext_l == ".vsp3") {
         const auto vsp = lab::parse_openvsp_vsp3_cpp(txt);
-        if (vsp.valid && vsp.wingspan_m > 0.05) {
+        if (vsp.valid && (vsp.wingspan_m > 0.05 || vsp.fuselage_length_m > 0.05 || vsp.prop_diameter_m > 0.03)) {
             params.family = VehicleFamily::FixedWing;
-            params.wingspan_m = static_cast<float>(vsp.wingspan_m);
+            if (vsp.wingspan_m > 0.05) params.wingspan_m = static_cast<float>(vsp.wingspan_m);
             if (vsp.root_chord_m > 0.01) params.root_chord_m = static_cast<float>(vsp.root_chord_m);
             if (vsp.tip_chord_m > 0.01) params.tip_chord_m = static_cast<float>(vsp.tip_chord_m);
+            if (vsp.fuselage_length_m > 0.05) params.fuselage_length_m = static_cast<float>(vsp.fuselage_length_m);
+            if (vsp.fuselage_radius_m > 0.01) params.fuselage_radius_m = static_cast<float>(vsp.fuselage_radius_m);
+            if (vsp.prop_diameter_m > 0.03) params.prop_diameter_m = static_cast<float>(vsp.prop_diameter_m);
+            if (vsp.prop_blades >= 2) params.prop_blades = vsp.prop_blades;
             params.sweep_deg = static_cast<float>(vsp.sweep_deg);
             rebuild_cb();
-            export_banner = "C++20 Imported OpenVSP .vsp3: span=" + std::to_string(vsp.wingspan_m) + "m AR=" + std::to_string(vsp.aspect_ratio);
+            export_banner = "C++20 Imported OpenVSP .vsp3 (" + std::to_string(vsp.component_count) + " comps): span=" +
+                            std::to_string(vsp.wingspan_m) + "m fuse=" + std::to_string(vsp.fuselage_length_m) + "m";
             return true;
         }
     } else if (ext_l == ".msh") {

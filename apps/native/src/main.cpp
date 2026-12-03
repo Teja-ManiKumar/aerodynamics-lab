@@ -124,11 +124,21 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_SAMPLES, 0);
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
     if (smoke_test) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
 
-    GLFWwindow *window = glfwCreateWindow(1360, 840, "Aerodynamics Lab — Engineering CAD & Flight Workbench", nullptr, nullptr);
+    int init_w = 1360, init_h = 840;
+    if (GLFWmonitor *pmon = glfwGetPrimaryMonitor()) {
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        glfwGetMonitorWorkarea(pmon, &wx, &wy, &ww, &wh);
+        if (ww >= 1920 && wh >= 1080) {
+            init_w = std::min(ww - 64, 1600);
+            init_h = std::min(wh - 64, 960);
+        }
+    }
+    GLFWwindow *window = glfwCreateWindow(init_w, init_h, "Aerodynamics Lab — Engineering CAD & Flight Workbench", nullptr, nullptr);
     if (!window) {
         std::fprintf(stderr, "Failed to create OpenGL 3.3 Core window\n");
         glfwTerminate();
@@ -158,6 +168,31 @@ int main(int argc, char **argv) {
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr; // deterministic docked CAD layout on launch
 
+    float dpi_x = 1.0f, dpi_y = 1.0f;
+    glfwGetWindowContentScale(window, &dpi_x, &dpi_y);
+    const float dpi_scale = std::clamp(std::max(dpi_x, dpi_y), 1.0f, 2.5f);
+    ImFont *loaded_ttf = nullptr;
+    const char *ttf_candidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+    };
+    for (const char *fp : ttf_candidates) {
+        if (std::filesystem::exists(fp)) {
+            ImFontConfig fcfg;
+            fcfg.OversampleH = 2;
+            fcfg.OversampleV = 2;
+            fcfg.PixelSnapH = true;
+            loaded_ttf = io.Fonts->AddFontFromFileTTF(fp, 15.0f * dpi_scale, &fcfg);
+            if (loaded_ttf) break;
+        }
+    }
+    if (!loaded_ttf) {
+        io.Fonts->AddFontDefault();
+        io.FontGlobalScale = dpi_scale;
+    }
+
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
@@ -170,6 +205,9 @@ int main(int argc, char **argv) {
         glfwDestroyWindow(window);
         glfwTerminate();
         return 4;
+    }
+    if (dpi_scale > 1.05f) {
+        ImGui::GetStyle().ScaleAllSizes(dpi_scale);
     }
     if (no_python_mode) {
         app.set_no_python_mode(true);

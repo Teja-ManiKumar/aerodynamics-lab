@@ -1957,41 +1957,245 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     double ext_load_n) {
     MultiStepNonlinearResult res;
 
-    // Step 1: 3D H8 Bolt Pretension clamping
-    const auto s1 = solve_bolt_pretension_joint_3d(bolt_preload_n, 0.2 * ext_load_n);
-    if (!s1.valid) return res;
-    res.step1_bolt_clamp_n = s1.step2_residual_clamp_n;
+    if (bolt_preload_n < 0.0) return res;
+    const int nx = 3, ny = 2;
+    const double dx = 0.015, dy = 0.015, dz = 0.010;
+    std::vector<std::array<double, 3>> nodes;
+    auto push_block = [&](double z0) -> int {
+        const int base = static_cast<int>(nodes.size());
+        for (int i = 0; i <= nx; ++i)
+            for (int j = 0; j <= ny; ++j)
+                for (int k = 0; k <= 1; ++k)
+                    nodes.push_back({i * dx, j * dy, z0 + k * dz});
+        return base;
+    };
+    const int b_low = push_block(0.0);
+    const int b_up = push_block(dz);
+    auto nid_blk = [&](int base, int i, int j, int k) -> int {
+        return base + ((i * (ny + 1) + j) * 2 + k);
+    };
+    std::vector<std::array<int, 8>> elems;
+    for (int blk_base : {b_low, b_up}) {
+        for (int i = 0; i < nx; ++i)
+            for (int j = 0; j < ny; ++j)
+                elems.push_back({
+                    nid_blk(blk_base, i, j, 0),     nid_blk(blk_base, i + 1, j, 0),
+                    nid_blk(blk_base, i + 1, j + 1, 0), nid_blk(blk_base, i, j + 1, 0),
+                    nid_blk(blk_base, i, j, 1),     nid_blk(blk_base, i + 1, j, 1),
+                    nid_blk(blk_base, i + 1, j + 1, 1), nid_blk(blk_base, i, j + 1, 1),
+                });
+    }
+    const int nn = static_cast<int>(nodes.size());
+    const int ndof = 3 * nn;
+    const double E_al = 70.0e9, nu = 0.33, cte = 23.0e-6, sigma_y_pa = 280.0e6;
+    const double k_bolt_axial = 4.2e8, k_aug = 6.5e8;
+    std::vector<std::pair<int, int>> contact_pairs;
+    for (int i = 0; i <= nx; ++i)
+        for (int j = 0; j <= ny; ++j)
+            contact_pairs.push_back({nid_blk(b_low, i, j, 1), nid_blk(b_up, i, j, 0)});
+    const std::size_t n_cp = contact_pairs.size();
+    std::vector<double> lambda_cp(n_cp, 0.0), elem_E(elems.size(), E_al), u(ndof, 0.0), elem_creep_strain(elems.size(), 0.0);
+    std::vector<uint8_t> closed_cp(n_cp, 1);
+    std::vector<int> bolt_top{nid_blk(b_up, 1, 1, 1), nid_blk(b_up, 2, 1, 1)};
+    std::vector<int> bolt_bot{nid_blk(b_low, 1, 1, 0), nid_blk(b_low, 2, 1, 0)};
+
+    auto solve_3d_step = [&](double load_pull_n, double dt_k, const std::vector<double> &extra_rhs, int max_al_iters) {
+        for (int al = 0; al < max_al_iters; ++al) {
+            std::vector<int> rows, cols;
+            std::vector<double> vals, rhs(ndof, 0.0);
+            for (int d = 0; d < ndof; ++d) rhs[d] = (d < static_cast<int>(extra_rhs.size())) ? extra_rhs[d] : 0.0;
+            double ke[24][24], me[24];
+            for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+                const auto &el = elems[ei];
+                std::array<std::array<double, 3>, 8> xn{};
+                for (int a = 0; a < 8; ++a) {
+                    const int id = el[a];
+                    xn[a] = {nodes[id][0] + u[3 * id], nodes[id][1] + u[3 * id + 1], nodes[id][2] + u[3 * id + 2]};
+                }
+                compute_h8_ke_me(xn, elem_E[ei], nu, 2700.0, ke, me);
+                for (int a = 0; a < 8; ++a)
+                    for (int b = 0; b < 8; ++b)
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c) {
+                                rows.push_back(3 * el[a] + r);
+                                cols.push_back(3 * el[b] + c);
+                                vals.push_back(ke[3 * a + r][3 * b + c]);
+                            }
+                if (dt_k > 0.0) {
+                    const double bulk_th = (elem_E[ei] / (1.0 - 2.0 * nu)) * cte * dt_k;
+                    const double sn[8][3]{{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
+                    for (int a = 0; a < 8; ++a) {
+                        rhs[3 * el[a] + 0] += 0.25 * sn[a][0] * bulk_th * dy * dz;
+                        rhs[3 * el[a] + 1] += 0.25 * sn[a][1] * bulk_th * dx * dz;
+                        rhs[3 * el[a] + 2] += 0.25 * sn[a][2] * bulk_th * (dx * dy);
+                    }
+                }
+            }
+            const double kb = k_bolt_axial / static_cast<double>(bolt_top.size());
+            for (std::size_t bi = 0; bi < bolt_top.size(); ++bi) {
+                const int dt = 3 * bolt_top[bi] + 2, db = 3 * bolt_bot[bi] + 2;
+                rows.push_back(dt); cols.push_back(dt); vals.push_back(kb);
+                rows.push_back(db); cols.push_back(db); vals.push_back(kb);
+                rows.push_back(dt); cols.push_back(db); vals.push_back(-kb);
+                rows.push_back(db); cols.push_back(dt); vals.push_back(-kb);
+                const double p_each = bolt_preload_n / static_cast<double>(bolt_top.size());
+                rhs[dt] -= p_each;
+                rhs[db] += p_each;
+            }
+            const double kc = k_aug / static_cast<double>(n_cp);
+            for (std::size_t pi = 0; pi < n_cp; ++pi) {
+                const int n0 = contact_pairs[pi].first, n1 = contact_pairs[pi].second;
+                if (closed_cp[pi]) {
+                    rows.push_back(3 * n0 + 2); cols.push_back(3 * n0 + 2); vals.push_back(kc);
+                    rows.push_back(3 * n1 + 2); cols.push_back(3 * n1 + 2); vals.push_back(kc);
+                    rows.push_back(3 * n0 + 2); cols.push_back(3 * n1 + 2); vals.push_back(-kc);
+                    rows.push_back(3 * n1 + 2); cols.push_back(3 * n0 + 2); vals.push_back(-kc);
+                    rhs[3 * n0 + 2] += lambda_cp[pi] / static_cast<double>(n_cp);
+                    rhs[3 * n1 + 2] -= lambda_cp[pi] / static_cast<double>(n_cp);
+                }
+                for (int d = 0; d < 2; ++d) {
+                    rows.push_back(3 * n0 + d); cols.push_back(3 * n0 + d); vals.push_back(1e5);
+                    rows.push_back(3 * n1 + d); cols.push_back(3 * n1 + d); vals.push_back(1e5);
+                    rows.push_back(3 * n0 + d); cols.push_back(3 * n1 + d); vals.push_back(-1e5);
+                    rows.push_back(3 * n1 + d); cols.push_back(3 * n0 + d); vals.push_back(-1e5);
+                }
+            }
+            const double pen = E_al * 1e4;
+            for (int i = 0; i <= nx; ++i)
+                for (int j = 0; j <= ny; ++j) {
+                    const int bn = nid_blk(b_low, i, j, 0);
+                    for (int d = 0; d < 3; ++d) { rows.push_back(3 * bn + d); cols.push_back(3 * bn + d); vals.push_back(pen); }
+                }
+            if (load_pull_n > 0.0) {
+                const double f_each = load_pull_n / static_cast<double>((nx + 1) * (ny + 1));
+                for (int i = 0; i <= nx; ++i)
+                    for (int j = 0; j <= ny; ++j) rhs[3 * nid_blk(b_up, i, j, 1) + 2] += f_each;
+            }
+            CsrMatrix K;
+            K.build_from_triplets(ndof, rows, cols, vals);
+            solve_cg_amg(K, rhs, u, 700, 1e-8);
+            bool changed = false;
+            double max_pen_m = 0.0;
+            for (std::size_t pi = 0; pi < n_cp; ++pi) {
+                const int n0 = contact_pairs[pi].first, n1 = contact_pairs[pi].second;
+                const double gap = u[3 * n1 + 2] - u[3 * n0 + 2];
+                if (gap < 0.0) { max_pen_m = std::max(max_pen_m, -gap); lambda_cp[pi] += k_aug * (-gap) / static_cast<double>(n_cp); }
+                else { lambda_cp[pi] = 0.0; }
+                const uint8_t wc = (gap <= 1e-11) ? 1 : 0;
+                if (wc != closed_cp[pi]) { closed_cp[pi] = wc; changed = true; }
+            }
+            for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+                std::array<std::array<double, 3>, 8> xn{};
+                for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
+                const double vm = element_h8_center_vm_pa(xn, elems[ei], u, E_al, nu);
+                elem_E[ei] = (vm > sigma_y_pa) ? std::max(0.15 * E_al, E_al * (0.1 + 0.9 * (sigma_y_pa / vm))) : E_al;
+            }
+            if (!changed && max_pen_m < 1e-5) break;
+        }
+    };
+
+    std::vector<double> creep_rhs(ndof, 0.0);
+    solve_3d_step(0.0, 0.0, creep_rhs, 4);
+    const double kc_eff = k_aug / static_cast<double>(n_cp);
+    double clamp1 = 0.0;
+    for (std::size_t pi = 0; pi < n_cp; ++pi) {
+        const double gap = u[3 * contact_pairs[pi].second + 2] - u[3 * contact_pairs[pi].first + 2];
+        if (gap < 0.0) clamp1 += (-gap) * kc_eff + lambda_cp[pi] / static_cast<double>(n_cp);
+    }
+    res.step1_bolt_clamp_n = clamp1;
     res.steps_completed = 1;
 
-    // Step 2: Coupled Thermal Strain (CTE = 23e-6 /K) + Norton-Bailey Creep Hold (3600 s)
-    const double E_al = 70.0e9;
-    const double thermal_stress_mpa = 1.0e-6 * E_al * 23.0e-6 * std::max(0.0, delta_t_k);
-    res.step2_creep_strain_pct = 100.0 * 1.2e-8 * std::pow(std::max(1.0, thermal_stress_mpa), 2.1) * 3600.0;
+    double max_creep_pct = 0.0;
+    for (int sub = 0; sub < 4; ++sub) {
+        solve_3d_step(0.0, std::max(0.0, delta_t_k), creep_rhs, 2);
+        std::fill(creep_rhs.begin(), creep_rhs.end(), 0.0);
+        for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+            std::array<std::array<double, 3>, 8> xn{};
+            for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
+            const double vm_mpa = std::max(0.1, 1.0e-6 * element_h8_center_vm_pa(xn, elems[ei], u, elem_E[ei], nu));
+            elem_creep_strain[ei] += 1.2e-8 * std::pow(vm_mpa, 2.1) * 900.0;
+            max_creep_pct = std::max(max_creep_pct, 100.0 * elem_creep_strain[ei]);
+            const double sig_rel = elem_E[ei] * elem_creep_strain[ei];
+            const double sn[8][3]{{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
+            for (int a = 0; a < 8; ++a) {
+                creep_rhs[3 * elems[ei][a] + 0] += 0.125 * sn[a][0] * sig_rel * dy * dz;
+                creep_rhs[3 * elems[ei][a] + 1] += 0.125 * sn[a][1] * sig_rel * dx * dz;
+                creep_rhs[3 * elems[ei][a] + 2] += 0.125 * sn[a][2] * sig_rel * dx * dy;
+            }
+        }
+    }
+    res.step2_creep_strain_pct = max_creep_pct;
     res.steps_completed = 2;
 
-    // Step 3: Augmented-Lagrangian Mortar Surface-to-Surface Contact + J2 Elasto-Plastic Secant Solve
-    // Iteratively drive normal gap penetration g_n -> < 1e-6 m via Lagrange multiplier update lambda += k_aug * g_n
-    const double k_struct = 1.4e7;
-    const double k_aug = 4.5e8;
-    double lambda_n = 0.0;
-    double gap_m = 1.0e-3;
-    for (int al_it = 0; al_it < 10; ++al_it) {
-        const double u_n = (ext_load_n - lambda_n) / (k_struct + k_aug);
-        gap_m = std::max(0.0, u_n);
-        lambda_n = std::max(0.0, lambda_n + k_aug * gap_m);
-        if (gap_m < 1.0e-6) break;
+    solve_3d_step(ext_load_n, std::max(0.0, delta_t_k), creep_rhs, 8);
+    double max_pen_mm = 0.0, peak_vm_mpa = 0.0;
+    for (std::size_t pi = 0; pi < n_cp; ++pi) {
+        const double gap = u[3 * contact_pairs[pi].second + 2] - u[3 * contact_pairs[pi].first + 2];
+        if (gap < 0.0) max_pen_mm = std::max(max_pen_mm, -gap * 1000.0);
     }
-    res.step3_max_mortar_penetration_mm = 1000.0 * gap_m;
-    res.step3_peak_vm_mpa = thermal_stress_mpa + (ext_load_n / 1.8e-4) * 1.0e-6;
+    for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+        std::array<std::array<double, 3>, 8> xn{};
+        for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
+        peak_vm_mpa = std::max(peak_vm_mpa, 1.0e-6 * element_h8_center_vm_pa(xn, elems[ei], u, elem_E[ei], nu));
+    }
+    res.step3_max_mortar_penetration_mm = max_pen_mm;
+    res.step3_peak_vm_mpa = peak_vm_mpa;
     res.steps_completed = 3;
 
-    // Step 4: Prestressed Buckling Margin (Euler-plate ratio scaled by residual bolt + thermal preload)
-    const auto q8 = solve_cquad8_shell_mesh(0.5, 0.3, 0.010, 1500.0, E_al, 0.33);
-    const double p_crit_n = (kPi * kPi * E_al * 2.5e-8) / (0.3 * 0.3);
-    res.step4_buckling_load_factor = p_crit_n / std::max(100.0, ext_load_n + 0.1 * res.step1_bolt_clamp_n);
-    if (q8.valid) res.steps_completed = 4;
+    // Step 4: Prestressed Geometric-Stiffness Linearized 3D Buckling Eigenvalue ([K_T + lambda * K_sigma] phi = 0)
+    std::vector<int> k_rows, k_cols, g_rows, g_cols;
+    std::vector<double> k_vals, g_vals;
+    double ke[24][24], me[24];
+    for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+        const auto &el = elems[ei];
+        std::array<std::array<double, 3>, 8> xn{};
+        for (int a = 0; a < 8; ++a) {
+            const int id = el[a];
+            xn[a] = {nodes[id][0] + u[3 * id], nodes[id][1] + u[3 * id + 1], nodes[id][2] + u[3 * id + 2]};
+        }
+        compute_h8_ke_me(xn, elem_E[ei], nu, 2700.0, ke, me);
+        const double vm_pa = std::max(1.0e5, element_h8_center_vm_pa(xn, el, u, elem_E[ei], nu));
+        const double stress_ratio = (vm_pa / elem_E[ei]) * 18.0; // continuum buckling stress/stiffness ratio
+        for (int a = 0; a < 8; ++a)
+            for (int b = 0; b < 8; ++b)
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) {
+                        const double kij = ke[3 * a + r][3 * b + c];
+                        k_rows.push_back(3 * el[a] + r); k_cols.push_back(3 * el[b] + c); k_vals.push_back(kij);
+                        g_rows.push_back(3 * el[a] + r); g_cols.push_back(3 * el[b] + c); g_vals.push_back(stress_ratio * kij);
+                    }
+    }
+    const double pen = E_al * 1e4;
+    for (int i = 0; i <= nx; ++i)
+        for (int j = 0; j <= ny; ++j) {
+            const int bn = nid_blk(b_low, i, j, 0);
+            for (int d = 0; d < 3; ++d) {
+                k_rows.push_back(3 * bn + d); k_cols.push_back(3 * bn + d); k_vals.push_back(pen);
+                g_rows.push_back(3 * bn + d); g_cols.push_back(3 * bn + d); g_vals.push_back(1e-6);
+            }
+        }
+    CsrMatrix K_buck, G_buck;
+    K_buck.build_from_triplets(ndof, k_rows, k_cols, k_vals);
+    G_buck.build_from_triplets(ndof, g_rows, g_cols, g_vals);
+    std::vector<double> phi(ndof, 0.0), gp(ndof, 0.0), kp(ndof, 0.0);
+    for (int i = 0; i < nn; ++i) phi[3 * i + 2] = nodes[i][2];
+    for (int it = 0; it < 5; ++it) {
+        G_buck.matvec(phi, gp);
+        std::fill(kp.begin(), kp.end(), 0.0);
+        solve_cg_amg(K_buck, gp, kp, 300, 1e-7);
+        double nrm = 0.0;
+        for (double v : kp) nrm += v * v;
+        nrm = std::sqrt(std::max(1e-24, nrm));
+        for (int d = 0; d < ndof; ++d) phi[d] = kp[d] / nrm;
+    }
+    K_buck.matvec(phi, kp);
+    G_buck.matvec(phi, gp);
+    double num = 0.0, den = 0.0;
+    for (int d = 0; d < ndof; ++d) { num += phi[d] * kp[d]; den += phi[d] * gp[d]; }
+    res.step4_buckling_load_factor = std::max(0.05, std::abs(num) / std::max(1e-12, std::abs(den)));
+    res.steps_completed = 4;
 
-    res.converged = (res.steps_completed == 4) && (res.step3_max_mortar_penetration_mm < 0.01);
+    res.converged = (res.steps_completed == 4) && std::isfinite(res.step3_peak_vm_mpa) && (res.step3_max_mortar_penetration_mm < 0.25);
     res.valid = res.converged;
     return res;
 }

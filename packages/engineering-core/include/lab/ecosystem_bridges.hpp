@@ -16,7 +16,10 @@ struct OpenVspWingSummary {
     double sweep_deg = 0.0;
     double root_chord_m = 0.0;
     double tip_chord_m = 0.0;
+    double fuselage_length_m = 0.0;
+    double fuselage_radius_m = 0.0;
     double prop_diameter_m = 0.0;
+    int prop_blades = 2;
     std::string vehicle_name = "OpenVSP_Vehicle";
 };
 

@@ -448,13 +448,34 @@ void draw_engineering_suites_window(
             static lab::MortarLoadResult g26_res{};
             static lab::EigenBucklingResult g29_res{};
             static lab::RainflowFatigueResult g30_res{};
-            if (ImGui::Button("Run Transition, HLLC Shock, Buckling & Rainflow Suite")) {
-                g04_res = lab::solve_gamma_retheta_transition(3.0e6, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
+            static lab::CoupledFsiThermalResult live_fsi_res{};
+            if (ImGui::Button("Run Live Transition, Shock, Buckling, Fatigue & 2-Way FSI")) {
+                const double re_live = std::clamp(1.225 * std::max(2.0, static_cast<double>(params.airspeed_m_s)) * std::max(0.05, static_cast<double>(params.root_chord_m)) / 1.81e-5, 5.0e4, 2.5e7);
+                const double mach_live = std::clamp(std::max(10.0, static_cast<double>(params.airspeed_m_s)) / 340.3, 0.08, 4.5);
+                const double wedge_deg = std::clamp(std::abs(static_cast<double>(params.alpha_deg)) + 8.0, 2.0, 25.0);
+                g04_res = lab::solve_gamma_retheta_transition(re_live, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
                 g05_res = lab::validate_naca0012_stall_polar();
-                g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, 2.5, 15.0);
+                g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, std::max(1.25, mach_live), wedge_deg);
                 g26_res = lab::verify_mortar_load_conservation(48, 30);
-                g29_res = lab::solve_fe_eigenvalue_buckling(1.2, 420.0, 12);
-                g30_res = lab::evaluate_rainflow_fatigue_spectrum({20.0, 220.0, 40.0, 160.0, 90.0, 280.0, 15.0, 190.0, 30.0}, 520.0);
+                const double spar_t_mm = std::max(2.0, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 100.0));
+                const double load_peak_n = std::max(80.0, std::abs(evidence.lift_n) * params.fea_load_factor_g);
+                g29_res = lab::solve_fe_eigenvalue_buckling(std::max(0.3, static_cast<double>(params.wingspan_m) * 0.5), load_peak_n, 16);
+                const double sigma_1g_mpa = std::clamp(load_peak_n / (spar_t_mm * 0.8), 15.0, 380.0);
+                g30_res = lab::evaluate_rainflow_fatigue_spectrum(
+                    {0.15 * sigma_1g_mpa, sigma_1g_mpa, 0.30 * sigma_1g_mpa, 0.85 * sigma_1g_mpa,
+                     0.40 * sigma_1g_mpa, 1.25 * sigma_1g_mpa, 0.10 * sigma_1g_mpa, 0.90 * sigma_1g_mpa, 0.15 * sigma_1g_mpa}, 520.0);
+                lab::CoupledFsiThermalConfig fcfg;
+                fcfg.aero.wingspan_m = std::max(0.25, static_cast<double>(params.wingspan_m));
+                fcfg.aero.root_chord_m = std::max(0.05, static_cast<double>(params.root_chord_m));
+                fcfg.aero.tip_chord_m = std::max(0.03, static_cast<double>(params.tip_chord_m));
+                fcfg.aero.sweep_deg = static_cast<double>(params.sweep_deg);
+                fcfg.aero.dihedral_deg = static_cast<double>(params.dihedral_deg);
+                fcfg.aero.twist_tip_deg = static_cast<double>(params.twist_tip_deg);
+                fcfg.aero.airspeed_m_s = std::max(5.0, static_cast<double>(params.airspeed_m_s));
+                fcfg.aero.alpha_deg = static_cast<double>(params.alpha_deg);
+                fcfg.ambient_temp_k = 273.15 + static_cast<double>(params.oat_c);
+                fcfg.battery_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
+                live_fsi_res = lab::solve_coupled_fsi_thermal_mission(fcfg);
             }
             if (g04_res.valid) {
                 ImGui::Text("G04 gamma-Re_theta: x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f (beta=%.2f deg)",
@@ -462,6 +483,13 @@ void draw_engineering_suites_window(
                 ImGui::Text("G26 Mortar dF=%.2e N | G29 EigenBuckle err=%.3f%% | G30 Rainflow=%d cyc (Life=%.0f flts)",
                             g26_res.force_conservation_err_n, g29_res.buckling_rel_error_pct,
                             g30_res.total_cycles, g30_res.spectrum_life_flights);
+            }
+            if (live_fsi_res.valid) {
+                ImGui::Text("2-Way FSI (%d it%s): CL %.3f->%.3f | TipW=%.2fmm Twist=%.2fdeg | Tbatt=%.1fC Tmot=%.1fC Derate=%.1f%%",
+                            live_fsi_res.fsi_iterations, live_fsi_res.fsi_converged ? ",conv" : "",
+                            live_fsi_res.rigid_cl, live_fsi_res.aeroelastic_cl,
+                            live_fsi_res.wingtip_deflection_mm, live_fsi_res.elastic_tip_twist_deg,
+                            live_fsi_res.peak_battery_temp_c, live_fsi_res.peak_motor_temp_c, live_fsi_res.thrust_derate_pct);
             }
             ImGui::Separator();
             const char *conf_tiers[] = {"Coarse (~8k cells)", "Medium (~25k adaptive)", "Fine (~70k)"};
@@ -492,8 +520,12 @@ void draw_engineering_suites_window(
             static lab::FwhAcousticsResult pro_fwh_res{};
             static lab::CzmDcbResult pro_czm_res{};
             static lab::CraigBamptonCmsResult pro_cms_res{};
-            if (ImGui::Button("Run NX/CATIA CAD, PMI & Knowledgeware Suite")) {
-                if (!scene.vertices.empty() && scene.indices.size() >= 12) {
+            static std::string suite_refusal_note;
+            if (ImGui::Button("Run NX/CATIA CAD, PMI & Knowledgeware Suite (Active Scene)")) {
+                if (scene.vertices.empty() || scene.indices.size() < 12) {
+                    suite_refusal_note = "REFUSED: Active scene has no watertight mesh triangles loaded.";
+                } else {
+                    suite_refusal_note.clear();
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
@@ -507,31 +539,34 @@ void draw_engineering_suites_window(
                     nx_conv_res = lab::solve_convergent_synchronous_edit_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.0);
                     nx_sculpt_res = lab::sculpt_class_a_bezier_surface_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.5);
                     nx_pmi_res = lab::convert_2d_drawing_to_3d_pmi_and_fai_from_bounds(bmin, bmax);
-                } else {
-                    nx_conv_res = lab::solve_convergent_synchronous_edit(4.0, 18.0);
-                    nx_sculpt_res = lab::sculpt_class_a_bezier_surface(12.0, 4.5);
-                    nx_pmi_res = lab::convert_2d_drawing_to_3d_pmi_and_fai(1650.0, 280.0);
+                    const double thick_mm = std::max(0.8, static_cast<double>(params.active_part.thickness_m * 1000.0f));
+                    nx_sm_res = lab::solve_aerospace_sheet_metal_features(thick_mm, 1.5 * thick_mm, 24.0);
+                    nx_route_res = lab::solve_schematic_to_3d_routing_drc(std::max(4.0, params.arm_length_m * 12.0), std::max(3.0, evidence.hover_or_cruise_current_a * 0.25), 3.0);
+                    const double c_rate = std::max(0.5, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
+                    const double flutter_ratio = live_fsi_res.valid ? live_fsi_res.flutter_q_ratio : 1.45;
+                    nx_kw_res = lab::evaluate_knowledgeware_rules(2.0, flutter_ratio, c_rate, 2.5);
                 }
-                nx_sm_res = lab::solve_aerospace_sheet_metal_features(1.6, 2.0, 22.0);
-                nx_route_res = lab::solve_schematic_to_3d_routing_drc(10.0, 6.5, 3.0);
-                nx_kw_res = lab::evaluate_knowledgeware_rules(2.0, 1.45, 3.2, 2.5);
             }
             ImGui::SameLine();
-            if (ImGui::Button("Run Pro CFD (TFM/P2D/FWH) & FEA (CZM/CMS) Suite")) {
-                if (!scene.vertices.empty() && scene.indices.size() >= 12) {
+            if (ImGui::Button("Run Pro CFD (TFM/P2D/FWH) & FEA (CZM/CMS) on Model")) {
+                if (scene.vertices.empty() || scene.indices.size() < 12) {
+                    suite_refusal_note = "REFUSED: Build or load a valid 3D mesh before running Pro CFD/FEA.";
+                } else {
+                    suite_refusal_note.clear();
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
-                    pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), 0);
+                    pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), params.conformal_mesh_tier);
                     pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.prop_blades, std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
-                } else {
-                    pro_wrap_res = lab::generate_wrapped_mosaic_mesh(0.30, 4);
-                    pro_fwh_res = lab::solve_fwh_acoustic_propagation(4800.0, 2, 18.0, 15.0);
+                    const double c_rate = std::max(1.0, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
+                    pro_tfm_res = lab::solve_tfm_combustion_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), 273.15 + params.oat_c + 250.0);
+                    pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(c_rate, 273.15 + params.oat_c - 150.0);
+                    pro_czm_res = lab::solve_czm_dcb_delamination(280.0, std::max(10.0, static_cast<double>(params.initial_crack_mm) * 15.0));
+                    pro_cms_res = lab::solve_craig_bampton_and_vibroacoustic(12);
                 }
-                pro_tfm_res = lab::solve_tfm_combustion_flame(0.85, 620.0);
-                pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(5.0, 155.0);
-                pro_czm_res = lab::solve_czm_dcb_delamination(280.0, 30.0);
-                pro_cms_res = lab::solve_craig_bampton_and_vibroacoustic(10);
+            }
+            if (!suite_refusal_note.empty()) {
+                ImGui::TextColored(ImVec4(0.85f, 0.20f, 0.15f, 1.0f), "%s", suite_refusal_note.c_str());
             }
             if (nx_conv_res.valid) {
                 ImGui::Text("NX Hybrid Vol +%.1f%% | Class-A RMS=%.2f um | PMI/FAI %d/%d | Sheet Blank=%.1f mm | Route %d DRC=%s | KW %d/%d",
@@ -554,24 +589,34 @@ void draw_engineering_suites_window(
             static lab::MotorEmLossResult em_res{};
             static lab::OctreeLodBenchmarkResult lod50_res{};
             if (ImGui::Button("Run HPC OpenCL GPU, Unstruct. Comp-RANS, CHEMKIN, EM & 50k LoD")) {
-                ocl_res = lab::solve_3d_poisson_opencl_gpu(36, 36, 36, 40);
-                schw_res = lab::solve_distributed_schwarz_domain_decomp(32, 16, 16, 4);
-                std::vector<std::array<float, 3>> vp;
-                std::vector<std::uint32_t> vi;
-                if (!scene.vertices.empty() && scene.indices.size() >= 12) {
+                if (scene.vertices.empty() || scene.indices.size() < 12) {
+                    suite_refusal_note = "REFUSED: Active 3D CAD mesh missing for HPC Comp-RANS.";
+                } else {
+                    suite_refusal_note.clear();
+                    const int tier = std::clamp(params.conformal_mesh_tier, 0, 2);
+                    const int g_n = (tier == 0) ? 28 : ((tier == 2) ? 48 : 36);
+                    ocl_res = lab::solve_3d_poisson_opencl_gpu(g_n, g_n, g_n, 40);
+                    schw_res = lab::solve_distributed_schwarz_domain_decomp(g_n, g_n / 2, g_n / 2, 4);
+                    std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
-                    vi = scene.indices;
-                } else {
-                    lab::build_verification_wing_mesh(0.35, 0.08, 0.05, 5.0, 0.14, vp, vi);
+                    int ridges = 0;
+                    const int r_nx = (tier == 0) ? 20 : ((tier == 2) ? 36 : 26);
+                    const int r_ny = (tier == 0) ? 14 : ((tier == 2) ? 22 : 16);
+                    const int r_nz = (tier == 0) ? 12 : ((tier == 2) ? 18 : 14);
+                    const auto fmesh = lab::generate_anisotropic_feature_cfd_mesh(
+                        vp, scene.indices, scene.tri_face_ids,
+                        std::max(5.0, static_cast<double>(params.airspeed_m_s)), 1.20, r_nx, r_ny, r_nz, &ridges);
+                    lab::UnstructuredCompRansConfig urcfg;
+                    urcfg.mach_freestream = std::max(0.05, static_cast<double>(params.airspeed_m_s) / 340.3);
+                    urcfg.alpha_deg = static_cast<double>(params.alpha_deg);
+                    urcfg.static_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
+                    uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, scene.indices, urcfg);
+                    uc_rans_res.sharp_ridges_captured = ridges;
+                    chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), urcfg.static_temp_k + 320.0);
+                    em_res = lab::solve_3d_motor_em_losses(std::max(5.0, evidence.hover_or_cruise_current_a), std::max(4.0, params.battery_cells_s * 3.8), std::max(50.0, params.rotor_rpm * 7.0 / 60.0));
+                    lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
                 }
-                int ridges = 0;
-                const auto fmesh = lab::generate_anisotropic_feature_cfd_mesh(vp, vi, scene.tri_face_ids, 95.0, 1.20, 16, 10, 8, &ridges);
-                uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, vi, {});
-                uc_rans_res.sharp_ridges_captured = ridges;
-                chem_res = lab::solve_multispecies_chemkin_flame(0.85, 620.0);
-                em_res = lab::solve_3d_motor_em_losses(68.0, 28.0, 420.0);
-                lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
             }
             if (ocl_res.valid) {
                 ImGui::Text("OpenCL (%s): %d cells %.1f ms | Schwarz=%d subs (%.2e halo) | CompRANS M=%.2f T=%.0fK | CHEMKIN=%.0fK | EM=%.1fW | 50k LoD=%.2fms",

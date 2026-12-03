@@ -971,7 +971,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); });
     draw_python_console_window(params, ipc_.get(), export_banner);
     draw_live_polar_and_convergence_window(params, cfd_fea_cache, cfd_cancel_flag);
-    draw_peer_sharing_and_hub_window(params, scene, export_banner, [this]() { rebuild_geometry(); });
+    draw_peer_sharing_and_hub_window(params, scene, cfd_fea_cache, ipc_.get(), export_banner, [this]() { rebuild_geometry(); });
     draw_tutorial_gallery_window(
         params, scene, evidence, cfd_fea_cache, viewport_.get(), ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },

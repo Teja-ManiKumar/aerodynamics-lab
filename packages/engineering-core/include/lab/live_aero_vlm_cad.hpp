@@ -62,6 +62,8 @@ struct BrepBody {
     bool euler_watertight = false;
     int euler_characteristic = 2; // V - E + F
     int n_faces = 0;
+    int nurbs_surfaces_parsed = 0;
+    int analytic_surfaces_parsed = 0;
     double volume_m3 = 0.0;
     double surface_area_m2 = 0.0;
     std::array<double, 3> cog_m{0.0, 0.0, 0.0};
@@ -122,6 +124,35 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text);
 std::vector<HlrProjectedSegment> project_orthographic_hlr(
     const BrepBody &body,
     int view_axis = 2); // 0=Front(+X), 1=Side(+Y), 2=Top(+Z)
+
+// Coupled 2-Way Aero-Structural FSI + Electro-Thermal Propulsion Mission Loop (C++20)
+struct CoupledFsiThermalConfig {
+    LiveVlmWingSpec aero;
+    double youngs_modulus_pa = 70.0e9;
+    double spar_thickness_m = 0.008;
+    double ambient_temp_k = 293.15;
+    double battery_r0_ohm = 0.032;
+    double motor_r_ohm = 0.045;
+    double mission_duration_s = 120.0;
+    double prop_efficiency = 0.74;
+};
+
+struct CoupledFsiThermalResult {
+    bool valid = false;
+    bool fsi_converged = false;
+    int fsi_iterations = 0;
+    double wingtip_deflection_mm = 0.0;
+    double elastic_tip_twist_deg = 0.0;
+    double rigid_cl = 0.0;
+    double aeroelastic_cl = 0.0;
+    double flutter_q_ratio = 1.0;
+    double peak_battery_temp_c = 20.0;
+    double peak_motor_temp_c = 20.0;
+    double end_voltage_v = 22.2;
+    double thrust_derate_pct = 0.0;
+};
+
+CoupledFsiThermalResult solve_coupled_fsi_thermal_mission(const CoupledFsiThermalConfig &cfg);
 
 // Expanded parametric C++ hardware catalog (1,250+ ISO/AN/MS/NAS/Bearing/UAV items).
 std::vector<ParametricHardwareEntry> generate_parametric_hardware_catalog();

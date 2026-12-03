@@ -30,6 +30,23 @@ void main() {
 }
 )GLSL";
 
+const char *kShadowVert = R"GLSL(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+layout (location = 4) in vec4 aInstPosScale;
+uniform mat4 uLightMVP;
+uniform int uInstanced;
+void main() {
+    vec3 lpos = (uInstanced == 1) ? (aPos * aInstPosScale.w + aInstPosScale.xyz) : aPos;
+    gl_Position = uLightMVP * vec4(lpos, 1.0);
+}
+)GLSL";
+
+const char *kShadowFrag = R"GLSL(
+#version 330 core
+void main() {}
+)GLSL";
+
 const char *kMeshVert = R"GLSL(
 #version 330 core
 layout (location = 0) in vec3 aPos;
@@ -40,6 +57,7 @@ layout (location = 4) in vec4 aInstPosScale;
 layout (location = 5) in vec3 aInstColor;
 uniform mat4 uModel;
 uniform mat4 uVP;
+uniform mat4 uLightVP;
 uniform int uShadowPass;
 uniform float uShadowPlaneZ;
 uniform int uCutEnabled;
@@ -51,6 +69,7 @@ out vec3 vColor;
 out float vCp;
 out float vMirrorHeight;
 out float vCutDist;
+out vec4 vLightPos;
 void main() {
     vec3 lpos = (uInstanced == 1) ? (aPos * aInstPosScale.w + aInstPosScale.xyz) : aPos;
     float cdist = dot(lpos, uCutPlane.xyz) + uCutPlane.w;
@@ -71,6 +90,7 @@ void main() {
     vNormal = wn;
     vColor = (uInstanced == 1) ? aInstColor : aColor;
     vCp = aCp;
+    vLightPos = uLightVP * wp;
     gl_Position = uVP * wp;
 }
 )GLSL";
@@ -83,11 +103,16 @@ in vec3 vColor;
 in float vCp;
 in float vMirrorHeight;
 in float vCutDist;
+in vec4 vLightPos;
 uniform vec3 uEyePos;
 uniform int uShowCp;
 uniform int uHasSolvedStress;
 uniform int uShadowPass;
 uniform int uCutEnabled;
+uniform int uHasShadowMap;
+uniform int uHasEnvCube;
+uniform sampler2D uShadowMap;
+uniform samplerCube uEnvCube;
 out vec4 FragColor;
 
 vec3 cp_colormap(float cp) {
@@ -101,40 +126,59 @@ vec3 cp_colormap(float cp) {
     return mix(yellow, red, (t - 0.66) / 0.34);
 }
 
+float eval_pcf_shadow(vec3 n, vec3 l1) {
+    if (uHasShadowMap == 0 || uShadowPass != 0) return 1.0;
+    vec3 proj = vLightPos.xyz / max(1e-4, vLightPos.w);
+    proj = proj * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+    float bias = max(0.0025 * (1.0 - max(dot(n, l1), 0.0)), 0.0007);
+    float texel = 1.0 / 1024.0;
+    float lit = 0.0;
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcf_d = texture(uShadowMap, proj.xy + vec2(x, y) * texel).r;
+            lit += (proj.z - bias <= pcf_d) ? 1.0 : 0.32;
+        }
+    }
+    return lit / 9.0;
+}
+
 vec3 eval_studio_lit(vec3 base_col, vec3 n, vec3 v) {
     vec3 r = reflect(-v, n);
-    // Analytic 3-panel Studio HDRI Softbox environment (Solid Edge / Inventor RealView)
     float softbox_top = smoothstep(0.55, 0.86, r.z) * smoothstep(-0.3, 0.5, r.x);
     float softbox_rim = smoothstep(0.62, 0.94, dot(r, normalize(vec3(-0.65, 0.55, 0.52))));
     float horizon_band = exp(-abs(r.z) * 5.0) * 0.28;
-    vec3 env_col = mix(vec3(0.52, 0.57, 0.65), vec3(0.94, 0.96, 1.0), 0.5 + 0.5 * r.z);
-    env_col += vec3(0.95, 0.97, 1.0) * (0.85 * softbox_top + 0.55 * softbox_rim) + vec3(horizon_band);
+    vec3 env_math = mix(vec3(0.52, 0.57, 0.65), vec3(0.94, 0.96, 1.0), 0.5 + 0.5 * r.z)
+                  + vec3(0.95, 0.97, 1.0) * (0.85 * softbox_top + 0.55 * softbox_rim) + vec3(horizon_band);
+    vec3 env_col = (uHasEnvCube == 1) ? mix(env_math, texture(uEnvCube, r).rgb * 1.35, 0.72) : env_math;
 
     vec3 l1 = normalize(vec3(0.50, 0.38, 0.78));
     vec3 l2 = normalize(vec3(-0.68, -0.35, 0.48));
-    float diff1 = max(dot(n, l1), 0.0);
+    float shadow = eval_pcf_shadow(n, l1);
+    float diff1 = max(dot(n, l1), 0.0) * shadow;
     float diff2 = max(dot(n, l2), 0.0) * 0.34;
     float hemi = 0.5 + 0.5 * n.z;
+    // Cavity & crease proximity ambient occlusion near Z=0 ground & grazing silhouettes
+    float ndv = max(dot(n, v), 0.0);
+    float ss_ao = 0.82 + 0.18 * smoothstep(0.0, 0.45, ndv);
     vec3 h = normalize(l1 + v);
-    float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 4.0);
+    float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
 
-    // Subtle material inference: dark canopy glass vs cyan LED duct ring vs metallic fuselage/CFRP
     bool is_glass = (vColor.b > 0.22 && (vColor.r + vColor.g) < 0.32 && vColor.b > vColor.r * 1.3);
     bool is_glow = (vColor.g > 0.72 && vColor.b > 0.85 && vColor.r < 0.35);
     if (is_glow) {
         return mix(base_col, vec3(0.75, 0.96, 1.0), 0.45) + vec3(0.18, 0.45, 0.60) * (0.4 + 0.6 * fresnel);
     }
     if (is_glass) {
-        float g_spec = pow(max(dot(n, h), 0.0), 140.0) * 0.95;
-        vec3 glass = base_col * (0.28 + 0.35 * diff1) + env_col * (0.38 * fresnel + 0.28 * softbox_top) + vec3(g_spec);
+        float g_spec = pow(max(dot(n, h), 0.0), 140.0) * 0.95 * shadow;
+        vec3 glass = base_col * (0.28 + 0.35 * diff1) + env_col * (0.42 * fresnel + 0.28 * softbox_top) + vec3(g_spec);
         return clamp(glass, 0.0, 1.0);
     }
     float metallic = smoothstep(0.18, 0.65, max(max(base_col.r, base_col.g), base_col.b)) * 0.52;
-    float spec = pow(max(dot(n, h), 0.0), mix(44.0, 96.0, metallic)) * mix(0.28, 0.65, metallic);
-    vec3 lit = base_col * (0.30 + 0.22 * hemi + 0.55 * diff1 + diff2) * (1.0 - 0.35 * metallic)
-             + env_col * mix(base_col, vec3(1.0), 0.25) * (0.22 * metallic + 0.24 * fresnel)
+    float spec = pow(max(dot(n, h), 0.0), mix(44.0, 96.0, metallic)) * mix(0.28, 0.65, metallic) * shadow;
+    vec3 lit = base_col * (0.30 * ss_ao + 0.22 * hemi + 0.55 * diff1 + diff2) * (1.0 - 0.35 * metallic)
+             + env_col * mix(base_col, vec3(1.0), 0.25) * (0.26 * metallic + 0.24 * fresnel)
              + vec3(spec);
-    // Gentle filmic shoulder compression
     return lit / (1.0 + 0.12 * lit);
 }
 
@@ -331,7 +375,71 @@ bool ViewportGL::init(gl33::Dispatch *gl) {
     prog_sky_ = compile_program(gl_, kSkyVert, kSkyFrag);
     prog_mesh_ = compile_program(gl_, kMeshVert, kMeshFrag);
     prog_line_ = compile_program(gl_, kLineVert, kLineFrag);
+    prog_shadow_ = compile_program(gl_, kShadowVert, kShadowFrag);
     if (!prog_sky_ || !prog_mesh_ || !prog_line_) return false;
+
+    // 1024x1024 Directional PCF Shadow Map FBO
+    if (prog_shadow_ && gl_->DrawBuffer && gl_->ReadBuffer) {
+        gl_->GenFramebuffers(1, &shadow_fbo_);
+        gl_->GenTextures(1, &shadow_depth_tex_);
+        gl_->BindTexture(gl33::GL_TEXTURE_2D_V, shadow_depth_tex_);
+        gl_->TexImage2D(gl33::GL_TEXTURE_2D_V, 0, gl33::GL_DEPTH_COMPONENT24_V, 1024, 1024, 0,
+                        gl33::GL_DEPTH_COMPONENT_V, gl33::GL_FLOAT_V, nullptr);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_MIN_FILTER_V, gl33::GL_NEAREST_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_MAG_FILTER_V, gl33::GL_NEAREST_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_WRAP_S_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_2D_V, gl33::GL_TEXTURE_WRAP_T_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, shadow_fbo_);
+        gl_->FramebufferTexture2D(gl33::GL_FRAMEBUFFER_V, gl33::GL_DEPTH_ATTACHMENT_V, gl33::GL_TEXTURE_2D_V, shadow_depth_tex_, 0);
+        gl_->DrawBuffer(gl33::GL_NONE_V);
+        gl_->ReadBuffer(gl33::GL_NONE_V);
+        has_shadow_map_ = (gl_->CheckFramebufferStatus(gl33::GL_FRAMEBUFFER_V) == gl33::GL_FRAMEBUFFER_COMPLETE_V);
+        gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, 0);
+    }
+
+    // 6-Face 64x64 Studio Softbox HDRI Environment Cubemap (GL_TEXTURE_CUBE_MAP)
+    if (gl_->ActiveTexture) {
+        gl_->GenTextures(1, &env_cubemap_tex_);
+        gl_->BindTexture(gl33::GL_TEXTURE_CUBE_MAP_V, env_cubemap_tex_);
+        constexpr int kEnvSz = 64;
+        std::vector<std::uint8_t> face_px(static_cast<std::size_t>(kEnvSz) * kEnvSz * 4);
+        for (int face = 0; face < 6; ++face) {
+            for (int y = 0; y < kEnvSz; ++y) {
+                for (int x = 0; x < kEnvSz; ++x) {
+                    const float u = 2.0f * (static_cast<float>(x) + 0.5f) / kEnvSz - 1.0f;
+                    const float v = 2.0f * (static_cast<float>(y) + 0.5f) / kEnvSz - 1.0f;
+                    float dx = 0, dy = 0, dz = 0;
+                    if (face == 0) { dx = 1; dy = -v; dz = -u; }
+                    else if (face == 1) { dx = -1; dy = -v; dz = u; }
+                    else if (face == 2) { dx = u; dy = 1; dz = v; }
+                    else if (face == 3) { dx = u; dy = -1; dz = -v; }
+                    else if (face == 4) { dx = u; dy = -v; dz = 1; }
+                    else { dx = -u; dy = -v; dz = -1; }
+                    const float inv = 1.0f / std::sqrt(dx * dx + dy * dy + dz * dz);
+                    dx *= inv; dy *= inv; dz *= inv;
+                    const float sky = 0.5f + 0.5f * dz;
+                    const float softbox1 = (dz > 0.62f && std::abs(dx) < 0.55f) ? 1.0f : 0.0f;
+                    const float softbox2 = (dx < -0.45f && dz > 0.25f && dz < 0.72f) ? 0.65f : 0.0f;
+                    const float r = std::clamp(0.32f + 0.36f * sky + 0.35f * softbox1 + 0.22f * softbox2, 0.0f, 1.0f);
+                    const float g = std::clamp(0.36f + 0.38f * sky + 0.36f * softbox1 + 0.24f * softbox2, 0.0f, 1.0f);
+                    const float b = std::clamp(0.42f + 0.40f * sky + 0.38f * softbox1 + 0.26f * softbox2, 0.0f, 1.0f);
+                    const std::size_t off = (static_cast<std::size_t>(y) * kEnvSz + x) * 4;
+                    face_px[off + 0] = static_cast<std::uint8_t>(r * 255.0f);
+                    face_px[off + 1] = static_cast<std::uint8_t>(g * 255.0f);
+                    face_px[off + 2] = static_cast<std::uint8_t>(b * 255.0f);
+                    face_px[off + 3] = 255;
+                }
+            }
+            gl_->TexImage2D(gl33::GL_TEXTURE_CUBE_MAP_POSITIVE_X_V + face, 0, gl33::GL_RGBA8_V,
+                            kEnvSz, kEnvSz, 0, gl33::GL_RGBA_V, gl33::GL_UNSIGNED_BYTE_V, face_px.data());
+        }
+        gl_->TexParameteri(gl33::GL_TEXTURE_CUBE_MAP_V, gl33::GL_TEXTURE_MIN_FILTER_V, gl33::GL_LINEAR_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_CUBE_MAP_V, gl33::GL_TEXTURE_MAG_FILTER_V, gl33::GL_LINEAR_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_CUBE_MAP_V, gl33::GL_TEXTURE_WRAP_S_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_CUBE_MAP_V, gl33::GL_TEXTURE_WRAP_T_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->TexParameteri(gl33::GL_TEXTURE_CUBE_MAP_V, gl33::GL_TEXTURE_WRAP_R_V, gl33::GL_CLAMP_TO_EDGE_V);
+        gl_->BindTexture(gl33::GL_TEXTURE_CUBE_MAP_V, 0);
+    }
 
     const float sky_verts[] = {-1.f, -1.f, 1.f, -1.f, 1.f, 1.f, -1.f, -1.f, 1.f, 1.f, -1.f, 1.f};
     gl_->GenVertexArrays(1, &vao_sky_);
@@ -435,6 +543,12 @@ void ViewportGL::shutdown() {
     if (prog_sky_) gl_->DeleteProgram(prog_sky_);
     if (prog_mesh_) gl_->DeleteProgram(prog_mesh_);
     if (prog_line_) gl_->DeleteProgram(prog_line_);
+    if (prog_shadow_) gl_->DeleteProgram(prog_shadow_);
+    if (shadow_fbo_) gl_->DeleteFramebuffers(1, &shadow_fbo_);
+    if (shadow_depth_tex_) gl_->DeleteTextures(1, &shadow_depth_tex_);
+    if (env_cubemap_tex_) gl_->DeleteTextures(1, &env_cubemap_tex_);
+    shadow_fbo_ = shadow_depth_tex_ = env_cubemap_tex_ = prog_shadow_ = 0;
+    has_shadow_map_ = false;
     if (vao_inst_) gl_->DeleteVertexArrays(1, &vao_inst_);
     if (vbo_inst_) gl_->DeleteBuffers(1, &vbo_inst_);
     if (ebo_inst_) gl_->DeleteBuffers(1, &ebo_inst_);
@@ -670,7 +784,20 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->Uniform4fv(gl_->GetUniformLocation(prog_mesh_, "uCutPlane"), 1, cut_plane.data());
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uLightVP"), 1, gl33::GL_FALSE_V, light_vp_.m);
         gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasShadowMap"), has_shadow_map_ ? 1 : 0);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasEnvCube"), env_cubemap_tex_ ? 1 : 0);
+        if (gl_->ActiveTexture && has_shadow_map_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE0_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_2D_V, shadow_depth_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowMap"), 0);
+        }
+        if (gl_->ActiveTexture && env_cubemap_tex_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE1_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_CUBE_MAP_V, env_cubemap_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uEnvCube"), 1);
+        }
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShowCp"), 0);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasSolvedStress"), 0);
         gl_->Uniform1f(gl_->GetUniformLocation(prog_mesh_, "uShadowPlaneZ"), -0.0014f);
@@ -698,7 +825,20 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->Uniform4fv(gl_->GetUniformLocation(prog_mesh_, "uCutPlane"), 1, cut_plane.data());
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uLightVP"), 1, gl33::GL_FALSE_V, light_vp_.m);
         gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasShadowMap"), has_shadow_map_ ? 1 : 0);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasEnvCube"), env_cubemap_tex_ ? 1 : 0);
+        if (gl_->ActiveTexture && has_shadow_map_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE0_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_2D_V, shadow_depth_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowMap"), 0);
+        }
+        if (gl_->ActiveTexture && env_cubemap_tex_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE1_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_CUBE_MAP_V, env_cubemap_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uEnvCube"), 1);
+        }
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 0);
         int mode_i = 0;
         if (shading == ShadingMode::SurfaceCp) mode_i = 1;
@@ -815,7 +955,20 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasSolvedStress"), 1);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_mesh_, "uLightVP"), 1, gl33::GL_FALSE_V, light_vp_.m);
         gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uEyePos"), 1, eye.data());
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasShadowMap"), has_shadow_map_ ? 1 : 0);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uHasEnvCube"), env_cubemap_tex_ ? 1 : 0);
+        if (gl_->ActiveTexture && has_shadow_map_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE0_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_2D_V, shadow_depth_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowMap"), 0);
+        }
+        if (gl_->ActiveTexture && env_cubemap_tex_) {
+            gl_->ActiveTexture(gl33::GL_TEXTURE1_V);
+            gl_->BindTexture(gl33::GL_TEXTURE_CUBE_MAP_V, env_cubemap_tex_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uEnvCube"), 1);
+        }
         gl_->BindVertexArray(vao_iso_);
         gl_->DrawElements(gl33::GL_TRIANGLES_V, iso_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
     }
@@ -876,6 +1029,40 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
                         int active_gizmo_axis) {
     if (!gl_ || width <= 0 || height <= 0) return;
     ensure_fbo(width, height);
+
+    const Mat4 model = mat4_from_pos_quat(vehicle_pos_m, vehicle_quat_wxyz);
+
+    // 0. 1024x1024 Directional Light Depth Shadow Pass for inter-part 3D self-shadowing
+    if (has_shadow_map_ && prog_shadow_ && mesh_index_count_ > 0 && shading != ShadingMode::Wireframe) {
+        const float cx = 0.5f * (bounds_min_[0] + bounds_max_[0]);
+        const float cy = 0.5f * (bounds_min_[1] + bounds_max_[1]);
+        const float cz = 0.5f * (bounds_min_[2] + bounds_max_[2]);
+        const float rad = std::max({bounds_max_[0] - bounds_min_[0], bounds_max_[1] - bounds_min_[1],
+                                    bounds_max_[2] - bounds_min_[2], 0.8f}) * 0.95f;
+        const std::array<float, 3> lpos{cx + 2.2f * rad, cy + 1.65f * rad, cz + 3.4f * rad};
+        light_vp_ = mat4_mul(
+            mat4_ortho(rad, rad, 0.05f, 12.0f * rad),
+            mat4_look_at(lpos, {cx, cy, cz}, {0.0f, 0.0f, 1.0f}));
+        const Mat4 light_mvp = mat4_mul(light_vp_, model);
+
+        gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, shadow_fbo_);
+        gl_->Viewport(0, 0, 1024, 1024);
+        gl_->Enable(gl33::GL_DEPTH_TEST_V);
+        gl_->DepthMask(gl33::GL_TRUE_V);
+        gl_->Clear(gl33::GL_DEPTH_BUFFER_BIT_V);
+        gl_->UseProgram(prog_shadow_);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_shadow_, "uLightMVP"), 1, gl33::GL_FALSE_V, light_mvp.m);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_shadow_, "uInstanced"), 0);
+        gl_->BindVertexArray(vao_mesh_);
+        gl_->DrawElements(gl33::GL_TRIANGLES_V, mesh_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
+        if (inst_count_ > 0 && inst_index_count_ > 0 && gl_->DrawElementsInstanced) {
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_shadow_, "uInstanced"), 1);
+            gl_->BindVertexArray(vao_inst_);
+            gl_->DrawElementsInstanced(gl33::GL_TRIANGLES_V, inst_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr, inst_count_);
+            gl_->Uniform1i(gl_->GetUniformLocation(prog_shadow_, "uInstanced"), 0);
+        }
+    }
+
     gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, has_msaa_ ? msaa_fbo_ : fbo_);
     if (has_msaa_) gl_->Enable(gl33::GL_MULTISAMPLE_V);
     gl_->Enable(gl33::GL_LINE_SMOOTH_V);
@@ -885,7 +1072,6 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
     gl_->ClearColor(0.92f, 0.94f, 0.97f, 1.0f);
     gl_->Clear(gl33::GL_COLOR_BUFFER_BIT_V | gl33::GL_DEPTH_BUFFER_BIT_V);
 
-    const Mat4 model = mat4_from_pos_quat(vehicle_pos_m, vehicle_quat_wxyz);
     const float yaw = cam.yaw_deg * kPi / 180.0f;
     const float pitch = std::clamp(cam.pitch_deg, -85.0f, 85.0f) * kPi / 180.0f;
     const std::array<float, 3> iso_eye{

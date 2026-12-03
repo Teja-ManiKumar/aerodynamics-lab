@@ -165,7 +165,7 @@ void CsrMatrix::build_from_triplets(int size, const std::vector<int> &rows, cons
 void CsrMatrix::matvec(const std::vector<double> &x, std::vector<double> &y) const {
     y.assign(n, 0.0);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (n > 512)
+#pragma omp parallel for schedule(static) if (n >= 8192)
 #endif
     for (int r = 0; r < n; ++r) {
         double sum = 0.0;
