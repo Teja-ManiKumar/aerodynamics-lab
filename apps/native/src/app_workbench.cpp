@@ -494,6 +494,7 @@ void AppWorkbench::rebuild_geometry() {
         viewport_->upload_scene(scene);
     }
     evaluate_live_physics_and_curves(params, scene, evidence, &cfd_fea_cache);
+    boundary_dirty = true;
     sync_feature_tree();
 }
 
@@ -631,6 +632,11 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); });
     draw_engineering_suites_window(
         params, evidence, ipc_.get(), export_banner,
+        [this]() { push_undo_snapshot(); },
+        [this]() { rebuild_geometry(); });
+    draw_boundary_search_window(
+        show_boundary_search_window, boundary_include_mode5,
+        params, scene, &cfd_fea_cache, boundary_report, boundary_dirty, export_banner,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_modals();

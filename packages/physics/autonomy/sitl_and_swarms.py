@@ -239,8 +239,10 @@ def run_sitl_closed_loop_mission(
     min_lidar_clearance_m = float("inf")
     ekf_errs = []
     p_true = np.array([float(start_xy[0]), float(start_xy[1]), 2.0], dtype=float)
+    last_pwm = [0.5, 0.5, 0.5, 0.5]
     for step_idx, wp in enumerate(path[1:], start=1):
         tgt = np.array([float(wp[0]), float(wp[1]), 2.0], dtype=float)
+        a_cmd = np.zeros(3, dtype=float)
         # 18 sub-steps per waypoint segment so diagonal corner-cutting stays outside obstacle clearance
         for _ in range(18):
             a_cmd = np.clip(2.0 * (tgt - p_true), -3.0, 3.0)
@@ -250,17 +252,26 @@ def run_sitl_closed_loop_mission(
             ekf_errs.append(float(np.linalg.norm(ekf.x[0:3] - p_true)))
         scan = generate_synthetic_lidar_scan(sensor_pos_m=(float(p_true[0]), float(p_true[1]), 2.0), obstacles=obs_list, n_rays=18)
         min_lidar_clearance_m = min(min_lidar_clearance_m, min(scan["ranges_m"]))
+        pwm_base = max(0.20, min(0.92, 0.50 + 0.06 * float(a_cmd[2]) + 0.02 * float(np.hypot(a_cmd[0], a_cmd[1]))))
+        last_pwm = [
+            round(max(0.10, min(0.98, pwm_base + 0.04 * float(a_cmd[0]))), 4),
+            round(max(0.10, min(0.98, pwm_base - 0.04 * float(a_cmd[0]))), 4),
+            round(max(0.10, min(0.98, pwm_base + 0.04 * float(a_cmd[1]))), 4),
+            round(max(0.10, min(0.98, pwm_base - 0.04 * float(a_cmd[1]))), 4),
+        ]
         pkt = bridge.step_packet(
             pos_ned_m=(float(ekf.x[0]), float(ekf.x[1]), -float(ekf.x[2])),
             vel_ned_m_s=(float(ekf.x[3]), float(ekf.x[4]), -float(ekf.x[5])),
             bus_voltage_v=24.8,
-            pwm_commands=[0.55, 0.55, 0.55, 0.55],
+            pwm_commands=last_pwm,
         )
         packets.append(pkt)
 
     return {
         "schema_version": "1.0",
         "firmware_kind": firmware_kind,
+        "controller_runtime": "internal_aerolab_closed_loop_sitl",
+        "external_firmware_binary_executed": False,
         "waypoint_count": len(path),
         "packet_count": len(packets),
         "mean_ekf_position_error_m": round(sum(ekf_errs) / max(1, len(ekf_errs)), 4),

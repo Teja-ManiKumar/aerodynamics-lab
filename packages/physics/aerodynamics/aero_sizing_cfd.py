@@ -609,13 +609,86 @@ def export_openfoam_su2_cfd_cases(spec: dict[str, Any], out_dir: Path) -> dict[s
         "MESH_FILENAME= domain.su2\nOUTPUT_FILES= (RESTART, PARAVIEW, SURFACE_CSV)\n",
         encoding="utf-8",
     )
-    su2_mesh.write_text(
-        "NDIME= 2\nNPOIN= 4\n-1.0 -1.0 0\n2.0 -1.0 1\n2.0 1.0 2\n-1.0 1.0 3\n"
-        "NELEM= 2\n5 0 1 2 0\n5 0 2 3 1\n"
-        "NMARK= 2\nMARKER_TAG= airfoil\nMARKER_ELEMS= 1\n3 0 1\n"
-        "MARKER_TAG= farfield\nMARKER_ELEMS= 3\n3 1 2\n3 2 3\n3 3 0\n",
-        encoding="utf-8",
-    )
+    # Build genuine 2D NACA 4-digit airfoil O-grid triangulated into valid SU2 format
+    airfoil_code = "".join(ch for ch in str(spec.get("airfoil_code", "2412")) if ch.isdigit())
+    if len(airfoil_code) != 4:
+        airfoil_code = "2412"
+    m_cam = int(airfoil_code[0]) * 0.01
+    p_cam = max(0.1, int(airfoil_code[1]) * 0.1)
+    t_max = max(0.04, int(airfoil_code[2:]) * 0.01)
+
+    n_theta = 36
+    n_radial = 8
+    r_far = 8.0 * chord_m
+    xc_ctr = 0.5 * chord_m
+
+    airfoil_ring: list[tuple[float, float]] = []
+    for k in range(n_theta):
+        th = 2.0 * math.pi * (k / n_theta)
+        if th <= math.pi:
+            # Upper surface TE -> LE
+            x_u = 0.5 * (1.0 + math.cos(th))
+            side = 1.0
+        else:
+            # Lower surface LE -> TE
+            x_u = 0.5 * (1.0 + math.cos(th))
+            side = -1.0
+        yt = 5.0 * t_max * (
+            0.2969 * math.sqrt(max(0.0, x_u))
+            - 0.1260 * x_u
+            - 0.3516 * (x_u ** 2)
+            + 0.2843 * (x_u ** 3)
+            - 0.1036 * (x_u ** 4)
+        )
+        if m_cam > 0.0:
+            if x_u < p_cam:
+                yc = (m_cam / (p_cam ** 2)) * (2.0 * p_cam * x_u - x_u * x_u)
+                dyc = (2.0 * m_cam / (p_cam ** 2)) * (p_cam - x_u)
+            else:
+                yc = (m_cam / ((1.0 - p_cam) ** 2)) * ((1.0 - 2.0 * p_cam) + 2.0 * p_cam * x_u - x_u * x_u)
+                dyc = (2.0 * m_cam / ((1.0 - p_cam) ** 2)) * (p_cam - x_u)
+        else:
+            yc, dyc = 0.0, 0.0
+        ang_c = math.atan(dyc)
+        px = (x_u - side * yt * math.sin(ang_c)) * chord_m
+        pz = (yc + side * yt * math.cos(ang_c)) * chord_m
+        airfoil_ring.append((px, pz))
+
+    pts_su2: list[tuple[float, float]] = []
+    for j in range(n_radial + 1):
+        eta = ((math.exp(2.8 * (j / n_radial)) - 1.0) / (math.exp(2.8) - 1.0)) if j > 0 else 0.0
+        for k in range(n_theta):
+            th = 2.0 * math.pi * (k / n_theta)
+            ax, az = airfoil_ring[k]
+            fx = xc_ctr + r_far * math.cos(th)
+            fz = r_far * math.sin(th)
+            pts_su2.append(((1.0 - eta) * ax + eta * fx, (1.0 - eta) * az + eta * fz))
+
+    elems_su2: list[tuple[int, int, int]] = []
+    for j in range(n_radial):
+        for k in range(n_theta):
+            kn = (k + 1) % n_theta
+            i00 = j * n_theta + k
+            i10 = j * n_theta + kn
+            i01 = (j + 1) * n_theta + k
+            i11 = (j + 1) * n_theta + kn
+            elems_su2.append((i00, i10, i11))
+            elems_su2.append((i00, i11, i01))
+
+    su2_lines = ["NDIME= 2", f"NPOIN= {len(pts_su2)}"]
+    for idx_p, (px, pz) in enumerate(pts_su2):
+        su2_lines.append(f"{px:.6f} {pz:.6f} {idx_p}")
+    su2_lines.append(f"NELEM= {len(elems_su2)}")
+    for idx_e, (a, b, c) in enumerate(elems_su2):
+        su2_lines.append(f"5 {a} {b} {c} {idx_e}")
+    su2_lines.extend(["NMARK= 2", "MARKER_TAG= airfoil", f"MARKER_ELEMS= {n_theta}"])
+    for k in range(n_theta):
+        su2_lines.append(f"3 {k} {(k + 1) % n_theta}")
+    su2_lines.extend(["MARKER_TAG= farfield", f"MARKER_ELEMS= {n_theta}"])
+    outer_off = n_radial * n_theta
+    for k in range(n_theta):
+        su2_lines.append(f"3 {outer_off + k} {outer_off + ((k + 1) % n_theta)}")
+    su2_mesh.write_text("\n".join(su2_lines) + "\n", encoding="utf-8")
 
     return {
         "schema_version": "1.0",
@@ -624,6 +697,9 @@ def export_openfoam_su2_cfd_cases(spec: dict[str, Any], out_dir: Path) -> dict[s
         "openfoam_dir": str(of_dir),
         "su2_cfg_path": str(su2_cfg),
         "su2_mesh_path": str(su2_mesh),
+        "su2_mesh_points": len(pts_su2),
+        "su2_mesh_elements": len(elems_su2),
+        "airfoil_code": airfoil_code,
         "mach": round(mach, 4),
         "reynolds": round(reynolds, 0),
     }

@@ -2457,8 +2457,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.predicted_readiness_pct = 0.0;
         summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Outside attached-flow / Mach <= 0.30 envelope";
-        summary.validation_status = "FAIL";
-        summary.status_detail = "OUT OF ENVELOPE: Stall |alpha| > 14 deg or Mach > 0.30";
+        summary.validation_status = "OUT_OF_ENVELOPE";
+        summary.status_detail = "OUT_OF_ENVELOPE: Stall |alpha| > 14 deg or Mach > 0.30 (unvalidated model domain)";
     } else {
         const double aero_margin = (params.family == VehicleFamily::Multirotor)
                                        ? std::clamp((summary.min_tip_clearance_m - 0.020) * 600.0 + 78.0 + std::min(12.0, (summary.thrust_to_weight - 1.1) * 8.0), 55.0, 97.5)

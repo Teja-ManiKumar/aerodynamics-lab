@@ -58,6 +58,7 @@ add_library(lab_native_engine STATIC
     src/engineering_suites_ui.cpp
     src/viewport_gl.cpp
     src/worker_ipc.cpp
+    src/stress_boundary_search.cpp
     src/menus_and_panels.cpp
     src/app_workbench.cpp
 )

@@ -56,21 +56,30 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
     cad_deps = _parse_pip_lock(repo_root / "apps/desktop/requirements-cad.lock", "cad_worker")
     web_deps = _parse_npm_lock(repo_root / "apps/web/package-lock.json")
 
+    native_deps = [
+        {"name": "glfw", "version": "3.4", "ecosystem": "c_cpp", "license": "Zlib", "lock_group": "native_workbench"},
+        {"name": "dear-imgui", "version": "1.91-docking", "ecosystem": "c_cpp", "license": "MIT", "lock_group": "native_workbench"},
+    ]
+
     license_file = repo_root / "LICENSE"
     notices = ["LICENSE"]
+    if (repo_root / "NOTICE").is_file():
+        notices.append("NOTICE")
     if (repo_root / "apps/desktop/bin/godot-cpp-LICENSE.txt").is_file():
         notices.append("apps/desktop/bin/godot-cpp-LICENSE.txt")
 
-    all_components = api_deps + cad_deps + web_deps
+    all_components = native_deps + api_deps + cad_deps + web_deps
     doc = {
         "bomFormat": "CycloneDX-Subset",
         "specVersion": "1.5",
         "project": "Aerodynamics Lab",
+        "copyright": "Copyright 2026 Aerodynamics Lab Contributors",
         "project_license": "Apache-2.0",
         "license_sha256": sha256(license_file.read_bytes()).hexdigest() if license_file.is_file() else None,
         "notice_files": notices,
         "counts": {
             "total": len(all_components),
+            "c_cpp_native": len(native_deps),
             "pypi_backend": len(api_deps),
             "pypi_cad": len(cad_deps),
             "npm_web": len(web_deps),

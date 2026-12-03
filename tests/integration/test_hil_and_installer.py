@@ -31,6 +31,11 @@ def test_mavlink_v2_hil_codec_and_probe() -> None:
     assert probe["mavlink_loopback_ok"] is True
     assert probe["decoded_motor_pwm"] == [0.62, 0.62, 0.62, 0.62]
 
+    # Live serial without verified MAVLink HEARTBEAT rx bytes must never claim physical board connected
+    unverified_live = run_hil_bridge_probe({"mode": "live_serial", "rc_throttle": 0.50})
+    assert unverified_live["physical_board_connected"] is False
+    assert unverified_live["mavlink_heartbeat_verified"] is False
+
 
 def test_cli_hil_probe_and_release_installer(tmp_path: Path) -> None:
     inp = tmp_path / "hil_in.json"
@@ -47,6 +52,10 @@ def test_cli_hil_probe_and_release_installer(tmp_path: Path) -> None:
     assert (rel_dir / "AerodynamicsLab.iss").is_file()
     assert (rel_dir / "Install-AerodynamicsLab.ps1").is_file()
     assert (rel_dir / "LICENSES_AND_NOTICES.txt").is_file()
+    lic_txt = (rel_dir / "LICENSES_AND_NOTICES.txt").read_text(encoding="utf-8")
+    assert "Copyright 2026 Aerodynamics Lab Contributors" in lic_txt and "Dear ImGui" in lic_txt and "GLFW" in lic_txt
     assert (rel_dir / "SHA256SUMS.txt").is_file()
     assert (rel_dir / "SBOM_CycloneDX.json").is_file()
+    sbom_data = json.loads((rel_dir / "SBOM_CycloneDX.json").read_text(encoding="utf-8"))
+    assert "NOTICE" in sbom_data["notice_files"] and sbom_data["counts"]["c_cpp_native"] >= 2
     assert zip_out.is_file() and bundle["checksum_files_count"] >= 250

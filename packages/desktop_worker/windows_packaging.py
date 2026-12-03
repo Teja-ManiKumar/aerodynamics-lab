@@ -40,13 +40,17 @@ PACKAGE_TREE_ITEMS = (
     "data/research/frozen_protocols.json",
     "data/research/electrophysics_powerpack_contract.json",
     "LICENSE",
+    "NOTICE",
 )
 
 NOTICE_TEXT = (
     "Aerodynamics Lab Standalone Offline Desktop Distribution\n"
+    "Copyright 2026 Aerodynamics Lab Contributors — Licensed under Apache-2.0 (see LICENSE and NOTICE).\n"
     "- Zero third-party game engine or HTTP server required.\n"
-    "- Bundles native C++20/OpenGL workbench sources (plus built AerodynamicsLab.exe when present), Open CASCADE/Python worker scripts, shared schemas, and reference component/design data.\n"
-    "- See LICENSE for Apache-2.0 repository terms; external benchmark sources retain their declared licenses.\n"
+    "- Bundles native C++20/OpenGL workbench sources (plus built AerodynamicsLab.exe when present),\n"
+    "  GLFW 3.4 (zlib/libpng) and Dear ImGui (MIT), Open CASCADE/Python worker scripts, shared schemas,\n"
+    "  and reference component/design data.\n"
+    "- External benchmark sources and optional Open CASCADE (LGPL-2.1 w/ OCCT Exception) retain their declared terms.\n"
 )
 
 
@@ -124,10 +128,14 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
     sums_lines = [f"{item['sha256']}  {item['path']}" for item in staged_files]
     sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
 
+    native_binary_bundled = any(item["path"] in ("AerodynamicsLab.exe", "AerodynamicsLab") for item in staged_files)
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
         "http_server_required": False,
+        "native_binary_bundled": native_binary_bundled,
+        "python_venv_bundled": False,
+        "optional_python_worker_runtime_required_for_occt": True,
         "file_count": len(staged_files),
         "files": staged_files,
     }
@@ -137,6 +145,8 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
         "target_dir": str(target_dir),
         "manifest_path": str(manifest_path),
         "sha256sums_path": str(sums_path),
+        "native_binary_bundled": native_binary_bundled,
+        "python_venv_bundled": False,
         "file_count": len(staged_files),
     }
 
@@ -163,7 +173,7 @@ def verify_staged_package_integrity(package_dir: Path) -> dict[str, Any]:
             mismatches.append(f"sha256_mismatch:{rec['path']}")
         else:
             verified += 1
-    if not (pkg / "LICENSE").is_file() or not (pkg / "NOTICE_STANDALONE.txt").is_file():
+    if not (pkg / "LICENSE").is_file() or not (pkg / "NOTICE").is_file() or not (pkg / "NOTICE_STANDALONE.txt").is_file():
         mismatches.append("missing_license_or_notice")
     return {
         "schema_version": "1.0",

@@ -147,6 +147,17 @@ def test_dfm_audit_machining_physics_and_3_5_axis_cam(tmp_path: Path) -> None:
     assert "G43.4" in txt_5 and " A" in txt_5 and " C" in txt_5
     assert g_5ax["collision_free"] is False  # collided with clamp inside pocket!
 
+    # Counterexample regression: G83 peck drilling straight into a fixture clamp must flag collision
+    g_drill_hit = generate_cam_toolpath_and_gcode({
+        "strategy": "contour_2_5d_g41",
+        "chord_mm": 120.0,
+        "span_mm": 80.0,
+        "holes": [{"x_mm": 70.0, "y_mm": 45.0, "depth_mm": 10.0}],
+        "fixture_clamps": [{"x_mm": 70.0, "y_mm": 45.0, "radius_mm": 12.0, "height_mm": 15.0}],
+    })
+    assert g_drill_hit["collision_free"] is False
+    assert len(g_drill_hit["collision_alerts"]) >= 1
+
 
 def test_cli_composites_and_cam_roundtrip(tmp_path: Path) -> None:
     clt_in = tmp_path / "clt_in.json"

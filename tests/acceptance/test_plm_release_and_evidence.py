@@ -95,12 +95,40 @@ def test_plm_vault_locking_lifecycle_eco_and_where_used(tmp_path: Path) -> None:
 
 
 def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
-    synth = ingest_and_audit_physical_evidence({"dataset_kind": "synthetic", "partition_role": "holdout"})
+    sample_csv = (
+        "t_s,measured,predicted\n"
+        "0.0,12.10,12.00\n0.5,14.85,14.90\n1.0,18.20,18.05\n1.5,21.40,21.50\n"
+        "2.0,22.05,22.00\n2.5,22.10,22.00\n3.0,21.92,22.00\n3.5,22.04,22.00\n"
+    )
+
+    # Counterexample 1: signoff alone without supplied external measurements must NEVER grant acceptance
+    no_csv = ingest_and_audit_physical_evidence({"external_reviewer_signoff": "arbitrary text"})
+    assert no_csv["verdict"] == "INCONCLUSIVE"
+    assert no_csv["physical_validation_accepted"] is False
+    assert any("No external telemetry CSV" in b for b in no_csv["blockers"])
+
+    # Counterexample 2: an out-of-bounds max error blocker must NEVER coexist with physical acceptance
+    spike_rows = ["t_s,measured,predicted"] + [f"{i * 0.5:.1f},10.0,10.0" for i in range(9)] + ["4.5,11.75,10.0"]
+    spike = ingest_and_audit_physical_evidence(
+        {
+            "csv_text": "\n".join(spike_rows),
+            "dataset_kind": "reported_physical_measurements",
+            "partition_role": "holdout",
+            "tolerance_abs": 1.0,
+            "external_reviewer_signoff": "Flight Test Authority #2026-01",
+        }
+    )
+    assert spike["verdict"] == "FAIL"
+    assert spike["physical_validation_accepted"] is False
+    assert any("out of bounds" in b for b in spike["blockers"])
+
+    synth = ingest_and_audit_physical_evidence({"csv_text": sample_csv, "dataset_kind": "synthetic", "partition_role": "holdout"})
     assert synth["verdict"] == "INCONCLUSIVE"
     assert synth["physical_validation_accepted"] is False
 
     breach = ingest_and_audit_physical_evidence(
         {
+            "csv_text": sample_csv,
             "dataset_kind": "reported_physical_measurements",
             "partition_role": "holdout",
             "physical_min_limit": 15.0,
@@ -111,6 +139,7 @@ def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
 
     awaiting = ingest_and_audit_physical_evidence(
         {
+            "csv_text": sample_csv,
             "dataset_kind": "reported_physical_measurements",
             "partition_role": "holdout",
             "tolerance_abs": 1.0,
@@ -124,6 +153,7 @@ def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
 
     signed = ingest_and_audit_physical_evidence(
         {
+            "csv_text": sample_csv,
             "dataset_kind": "reported_physical_measurements",
             "partition_role": "holdout",
             "tolerance_abs": 1.0,

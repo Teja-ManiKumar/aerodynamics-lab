@@ -1,0 +1,42 @@
+Aerodynamics Lab
+Copyright 2026 Aerodynamics Lab Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Third-Party Software & Dependency Notices
+================================================================================
+
+1. Native Desktop Workbench (apps/native/)
+   - GLFW (v3.4)
+     Copyright (c) 2002-2006 Marcus Geelnard
+     Copyright (c) 2006-2019 Camilla Löwy
+     License: zlib/libpng License
+
+   - Dear ImGui (Docking branch)
+     Copyright (c) 2014-2025 Omar Cornut
+     License: MIT License
+
+2. Optional Compatibility & Geometry Worker Stack
+   - godot-cpp (legacy apps/desktop/ compatibility bridge only)
+     Copyright (c) 2007-2025 Juan Linietsky, Ariel Manzur, Godot Engine contributors
+     License: MIT License (bundled as apps/desktop/bin/godot-cpp-LICENSE.txt when built)
+
+   - Python Backend & CAD Worker Dependencies
+     Pinned and hash-verified via apps/api/requirements.lock and
+     apps/desktop/requirements-cad.lock. Optional Open CASCADE / CadQuery (OCP)
+     geometry components remain under their upstream Apache-2.0 and LGPL-2.1
+     (with OCCT Exception) terms. See generated SBOM_CycloneDX.json for full
+     package inventory.
+
+3. Public Reference Benchmark Extracts (data/benchmarks/public/)
+   - Quadplane BATT.csv extract: CC BY 4.0 (Adam Dony)
+   - CMU AirLab M100 extract: CC BY 4.0
+   - NanoBench extract: BSD-3-Clause
+   - Kotarski Setup 3 extract: CC0 1.0 Public Domain Dedication
+
+   Cited-only external sources whose licenses restrict redistribution or require
+   upstream approval (including UIUC GPLv2 airfoil files, Oxford Battery ODbL,
+   and NASA NTRS restricted archives) are NOT bundled or redistributed in base
+   installers; see data/registry.json and docs/SOURCES.md for full attribution
+   and scope boundaries.

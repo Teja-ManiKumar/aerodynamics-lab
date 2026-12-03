@@ -4,6 +4,7 @@
 #include "cad_mesh_builder.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
+#include "stress_boundary_search.hpp"
 #include "worker_ipc.hpp"
 
 #include <cassert>
@@ -159,14 +160,14 @@ int main() {
     assert(!gcp_ev.clearance_ok);
     assert(gcp_ev.validation_status == "FAIL");
 
-    // 4. Out-of-envelope stall alpha must fail closed
+    // 4. Out-of-envelope stall alpha must report OUT_OF_ENVELOPE distinct from physical FAIL
     aerolab::AircraftDesignParams stall;
     stall.family = aerolab::VehicleFamily::FixedWing;
     stall.alpha_deg = 16.0f;
     const auto stall_scene = aerolab::build_cad_scene(stall);
     aerolab::LiveEvidenceSummary stall_ev;
     aerolab::evaluate_live_physics_and_curves(stall, stall_scene, stall_ev);
-    assert(stall_ev.validation_status == "FAIL");
+    assert(stall_ev.validation_status == "OUT_OF_ENVELOPE");
 
     // 5. Overweight payload & weak battery overload sag must fail closed + abort 6-DoF RK4
     aerolab::AircraftDesignParams overweight;
@@ -1139,6 +1140,45 @@ int main() {
         assert(untouched.family == aerolab::VehicleFamily::FixedWing && std::abs(untouched.wingspan_m - fw_fly.wingspan_m) < 1e-6f);
         assert(!aerolab::WorkerIPC::load_project_payload_json("{\"aircraft_family\": \"multirotor\", \"frame_mass_kg\": -2.0}", untouched));
         assert(untouched.family == aerolab::VehicleFamily::FixedWing);
+    }
+
+    // 17. Progressive Worst-Case Environmental Boundary Search & Modes 1-5 Verification
+    {
+        aerolab::AircraftDesignParams q_nom;
+        q_nom.family = aerolab::VehicleFamily::Multirotor;
+        const auto q_scene = aerolab::build_cad_scene(q_nom);
+        const auto rep_nom = aerolab::run_progressive_environmental_boundary_search(q_nom, q_scene, nullptr, true);
+        assert(rep_nom.valid);
+        assert(rep_nom.modes.size() == 5);
+        assert(rep_nom.modes[0].passed); // Mode 1 (Ideal) passes baseline
+        assert(!rep_nom.axis_boundaries.empty() && rep_nom.axis_boundaries.size() == 5);
+        assert(rep_nom.wind_limit_m_s > 5.0 && rep_nom.wind_limit_m_s < 50.0);
+        assert(!rep_nom.failure_sequence.empty());
+        // Failure onset sequence must be monotonically non-decreasing in severity
+        for (std::size_t k = 1; k < rep_nom.failure_sequence.size(); ++k) {
+            assert(rep_nom.failure_sequence[k].severity_ratio >= rep_nom.failure_sequence[k - 1].severity_ratio);
+            assert(rep_nom.failure_sequence[k].sequence_order == static_cast<int>(k) + 1);
+        }
+        // Mode 5 (20% mfg tol + aged R0 + poor cooling + N-1 rotor) must degrade minimum margin vs Mode 1 (Ideal)
+        assert(rep_nom.modes[4].min_margin_pct < rep_nom.modes[0].min_margin_pct);
+
+        // Physical causality: heavier payload must shrink max safe headwind boundary
+        aerolab::AircraftDesignParams q_heavy = q_nom;
+        q_heavy.payload_mass_kg = 2.6f;
+        const auto q_heavy_scene = aerolab::build_cad_scene(q_heavy);
+        const auto rep_heavy = aerolab::run_progressive_environmental_boundary_search(q_heavy, q_heavy_scene, nullptr, false);
+        assert(rep_heavy.valid && rep_heavy.wind_limit_m_s < rep_nom.wind_limit_m_s);
+
+        // Verify CSV report generation
+        const std::string csv_tmp = (std::filesystem::temp_directory_path() / "aerolab_boundary_test.csv").string();
+        assert(aerolab::export_boundary_report_csv(rep_nom, csv_tmp));
+        {
+            std::ifstream ifs(csv_tmp);
+            std::string csv_text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            assert(csv_text.find("Mode,Mode 1: Ideal Specified") != std::string::npos);
+            assert(csv_text.find("FailureSequence,#1") != std::string::npos);
+        }
+        std::filesystem::remove(csv_tmp);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";
