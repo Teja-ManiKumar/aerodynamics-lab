@@ -12,10 +12,16 @@ class WorkerIPC;
 void draw_engineering_suites_window(
     AircraftDesignParams &params,
     const LiveEvidenceSummary &evidence,
+    const EmbeddedCfdFeaCache &cfd_fea,
+    const GeneratedCADScene &scene,
+    ShadingMode &shading_mode,
     WorkerIPC *ipc,
     std::string &export_banner,
     const std::function<void()> &push_undo,
-    const std::function<void()> &rebuild_geometry);
+    const std::function<void()> &rebuild_geometry,
+    const std::function<void()> &run_viscous_3d_cfd,
+    const std::function<void()> &run_nonlinear_fea,
+    const std::function<void()> &run_conformal_3d_solve = nullptr);
 
 void draw_pfd_hud_overlay(
     const AircraftDesignParams &params,

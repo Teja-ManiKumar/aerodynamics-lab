@@ -1,0 +1,86 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace lab {
+
+enum class PolyPatchType {
+    Interior = -1,
+    Inlet = 0,
+    Outlet = 1,
+    Wall = 2,
+    Symmetry = 3,
+};
+
+struct UnstructuredFace {
+    std::vector<std::uint32_t> node_indices;
+    int owner = -1;
+    int neighbor = -1; // <0 means boundary face
+    PolyPatchType patch = PolyPatchType::Interior;
+    std::array<double, 3> centroid_m{0.0, 0.0, 0.0};
+    std::array<double, 3> normal_area_m2{0.0, 0.0, 0.0}; // points owner -> neighbor (or outward)
+    double area_m2 = 0.0;
+};
+
+struct UnstructuredCell {
+    std::vector<std::uint32_t> node_indices;
+    std::vector<int> face_indices;
+    std::array<double, 3> centroid_m{0.0, 0.0, 0.0};
+    double volume_m3 = 0.0;
+    int cell_type_vtk = 10; // 10=VTK_TETRA, 12=VTK_HEXAHEDRON, 42=VTK_POLYHEDRON
+};
+
+struct UnstructuredFvmConfig {
+    int nx_div = 10;
+    int ny_div = 6;
+    int nz_div = 5;
+    double domain_len_m = 1.6;
+    double domain_width_m = 0.8;
+    double domain_height_m = 0.6;
+    double airspeed_m_s = 32.0;
+    double air_density_kg_m3 = 1.225;
+    double viscosity_pa_s = 1.8e-5;
+    int max_iters = 45;
+    bool dual_polyhedral_mode = true; // builds split tetrahedral + clipped dual polyhedral boundary cells
+};
+
+struct UnstructuredFvmResult {
+    bool valid = false;
+    bool converged = false;
+    int n_nodes = 0;
+    int n_cells = 0;
+    int n_faces = 0;
+    int n_tet_cells = 0;
+    int n_poly_cells = 0;
+    double green_gauss_linear_error = 1.0;
+    double mass_flux_imbalance_pct = 100.0;
+    double pressure_drop_pa = 0.0;
+    double mean_wall_shear_pa = 0.0;
+    double residual_l2 = 1.0;
+
+    std::vector<std::array<float, 3>> nodes_m;
+    std::vector<UnstructuredCell> cells;
+    std::vector<UnstructuredFace> faces;
+    std::vector<double> cell_p_pa;
+    std::vector<std::array<double, 3>> cell_vel_m_s;
+};
+
+// Solve 3D FVM on arbitrary unstructured tetrahedral / dual-polyhedral connectivity with Green-Gauss gradients + Barth-Jespersen limiter.
+UnstructuredFvmResult solve_unstructured_poly_fvm(const UnstructuredFvmConfig &cfg);
+
+// Export unstructured FVM mesh and solution fields (p_Pa, Velocity) to ParaView XML UnstructuredGrid (.vtu).
+bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string &vtu_path);
+
+// Export 3D surface mesh to spec-compliant glTF 2.0 (.gltf + .bin) with PBR material and Wavefront (.obj).
+bool export_surface_gltf2_and_obj(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::array<float, 3>> &normals,
+    const std::vector<std::uint32_t> &indices,
+    const std::string &stem_path,
+    double metallic_factor = 0.25,
+    double roughness_factor = 0.42);
+
+} // namespace lab

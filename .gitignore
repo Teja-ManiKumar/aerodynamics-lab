@@ -15,6 +15,7 @@ apps/web/test-results/
 
 # Local state / outputs
 .local/
+dist/
 data/local/
 *.sqlite3
 *.db

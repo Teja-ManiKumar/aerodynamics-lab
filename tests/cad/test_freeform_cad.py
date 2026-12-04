@@ -493,3 +493,124 @@ def test_sheet_metal_weldment_mirror_and_linear_pattern_3d(tmp_path: Path) -> No
     assert len(r_wf["cut_list"]) == 4
     assert all(item["length_mm"] > 0.0 and item["mass_kg"] > 0.0 for item in r_wf["cut_list"])
 
+    # 3. Variable-radius fillet + draft angle + guide-curve loft + STEP export
+    adv_spec = {
+        "part_name": "Drafted Variable-Fillet Pod",
+        "density_kg_m3": 1580.0,
+        "density_source": "cf_epoxy_ud_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.04,
+                "sketch": {
+                    "entities": [
+                        {"id": "p0", "kind": "rect", "origin": [-0.03, -0.02], "width": 0.06, "height": 0.04}
+                    ],
+                    "constraints": [],
+                },
+            },
+            {"op": "draft", "angle_deg": 4.0, "pull_direction": [0.0, 0.0, 1.0], "neutral_origin_m": [0.0, 0.0, 0.0]},
+            {"op": "fillet", "radius_start_m": 0.002, "radius_end_m": 0.005, "edge_indices": [0]},
+        ],
+    }
+    r_adv = build_freeform_cad_model(adv_spec, export_dir=tmp_path / "adv")
+    assert r_adv["brep_check_valid"] is True
+    assert any("draft:4.00deg" in s for s in r_adv["feature_history"])
+    assert any("fillet_var:2.00->5.00mm" in s for s in r_adv["feature_history"])
+    assert Path(r_adv["exports"]["step"]).exists()
+    from geometry.freeform_cad import import_iges_shape
+    iges_p = Path(r_adv["exports"]["iges"])
+    assert iges_p.exists()
+    iges_rt = import_iges_shape(iges_p)
+    assert iges_rt["valid"] is True and iges_rt["volume_m3"] > 0.0
+
+    guide_loft_spec = {
+        "part_name": "Guide-Curve Loft Nacelle",
+        "density_kg_m3": 1580.0,
+        "density_source": "cf_epoxy_ud_asm",
+        "features": [
+            {
+                "op": "loft",
+                "stations": [
+                    {
+                        "workplane": {"origin_m": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+                        "entities": [{"id": "c0", "kind": "circle", "center": [0.0, 0.0], "radius": 0.025}],
+                        "constraints": [],
+                    },
+                    {
+                        "workplane": {"origin_m": [0.16, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+                        "entities": [{"id": "c1", "kind": "circle", "center": [0.0, 0.0], "radius": 0.015}],
+                        "constraints": [],
+                    },
+                ],
+                "guide_points_m": [[0.0, 0.0, 0.0], [0.08, 0.01, 0.008], [0.16, 0.0, 0.0]],
+                "guide_mid_scale": 1.25,
+            }
+        ],
+    }
+    r_gl = build_freeform_cad_model(guide_loft_spec, export_dir=tmp_path / "guide_loft")
+    assert r_gl["brep_check_valid"] is True
+    assert any("+guide" in s for s in r_gl["feature_history"])
+    assert Path(r_gl["exports"]["step"]).exists()
+
+
+def test_occt_class_a_sculpt_and_live_pmi(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    spec = {
+        "part_name": "Sculpted Fairing Block",
+        "density_kg_m3": 1580.0,
+        "density_source": "cf_epoxy_ud_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.025,
+                "workplane": {"preset": "XY"},
+                "sketch": {"entities": [{"id": "base", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.09, "height_m": 0.06}]},
+            },
+            {
+                "op": "class_a_sculpt_face",
+                "workplane": {"origin_m": [0.0, 0.0, 0.025], "normal": [0.0, 0.0, 1.0]},
+                "bump_mm": 0.85,
+            },
+        ],
+    }
+    res = build_freeform_cad_model(spec, export_dir=tmp_path / "sculpt")
+    assert res["brep_check_valid"] is True
+    assert any("class_a_sculpt:+0.850mm" in s for s in res["feature_history"])
+    assert len(res["pmi_fai_table"]) >= 3
+    assert res["volume_m3"] > 0.09 * 0.06 * 0.025
+    assert Path(res["exports"]["step"]).exists()
+
+
+def test_occt_fillet_fallback_and_feature_rollback(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    spec = {
+        "part_name": "Rollback Clamp Block",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.012,
+                "workplane": {"preset": "XY"},
+                "sketch": {"entities": [{"id": "b", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.06, "height_m": 0.04}]},
+            },
+            {
+                "op": "fillet",
+                "radius_m": 0.011, # too big for 12 mm plate without auto_clamp_fallback
+                "auto_clamp_fallback": True,
+            },
+        ],
+    }
+    res = build_freeform_cad_model(spec, export_dir=tmp_path / "fb")
+    assert res["brep_check_valid"] is True
+    assert len(res["rollback_checkpoints"]) == 2
+    assert any("fillet:" in s for s in res["feature_history"])
+
+    # Rollback to feature index 0 removes the fillet feature cleanly
+    rb_spec = dict(spec, rollback_to_feature_idx=0)
+    res_rb = build_freeform_cad_model(rb_spec)
+    assert len(res_rb["rollback_checkpoints"]) == 1
+    assert abs(res_rb["volume_m3"] - 0.06 * 0.04 * 0.012) < 1e-9
+
+

@@ -35,7 +35,7 @@ def test_cpp20_core_builds_and_passes_native_rk4_ctest(tmp_path):
     if cmake is None:
         pytest.skip("cmake not installed on this host")
     build_dir = tmp_path / "cpp_build"
-    cfg_cmd = [cmake, "-S", str(ENG_CORE), "-B", str(build_dir)]
+    cfg_cmd = [cmake, "-S", str(ENG_CORE), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
     if shutil.which("ninja"):
         cfg_cmd.extend(["-G", "Ninja"])
     subprocess.run(cfg_cmd, check=True, cwd=ROOT)

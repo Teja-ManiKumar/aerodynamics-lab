@@ -14,6 +14,7 @@ from physics.autonomy.hil_serial import (
     encode_hil_actuator_controls,
     encode_hil_sensor,
     encode_mavlink_v2,
+    run_udp_lockstep_hil_roundtrip,
     scan_serial_ports,
 )
 from physics.constants import STANDARD_GRAVITY
@@ -524,9 +525,14 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
     steps = max(1, math.ceil(duration_s / dt_s))
     frames_verified = 0
     link_loss_events = 0
+    saturated_steps = 0
+    sensor_delay_steps = max(0, min(4, int(spec.get("sensor_delay_steps", 1))))
+    imu_ring: list[tuple[np.ndarray, np.ndarray]] = []
     ekf_pos_errs: list[float] = []
     nis_list: list[float] = []
     ports = scan_serial_ports()
+    udp_probe = run_udp_lockstep_hil_roundtrip(inject_disconnect=False)
+    udp_disconnect_probe = run_udp_lockstep_hil_roundtrip(timeout_s=0.005, inject_disconnect=True)
     ctrl_plant = {"aileron_rad": 0.0, "elevator_rad": -0.02, "thrust_n": weight_n * 0.14, "rudder_rad": 0.0}
 
     for idx in range(steps):
@@ -559,8 +565,10 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
         if dec_sens["crc_ok"] and dec_hb["crc_ok"]:
             frames_verified += 2
 
-        # 2. 15-State ES-EKF prediction + GPS/Baro measurement update
-        ekf.predict(imu_acc, imu_gyro, dt_s)
+        # 2. Sensor transport delay injection + 15-State ES-EKF prediction + GPS/Baro update
+        imu_ring.append((imu_acc.copy(), imu_gyro.copy()))
+        delayed_acc, delayed_gyro = imu_ring[-1 - min(sensor_delay_steps, len(imu_ring) - 1)]
+        ekf.predict(delayed_acc, delayed_gyro, dt_s)
         if idx % 2 == 0:
             gps_meas = pos_true + rng.normal(0.0, 0.45, size=3)
             baro_meas = float(pos_true[2]) + float(rng.normal(0.0, 0.25))
@@ -579,10 +587,15 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
             alt_est = float(ekf.p[2])
             spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
             pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
-            de_norm = max(-1.0, min(1.0, -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_true[1]))))
-            da_norm = max(-1.0, min(1.0, -1.8 * roll_est - 0.3 * float(om_true[0])))
+            de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_true[1]))
+            da_raw = -1.8 * roll_est - 0.3 * float(om_true[0])
+            thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
+            de_norm = max(-1.0, min(1.0, de_raw))
+            da_norm = max(-1.0, min(1.0, da_raw))
             dr_norm = 0.0
-            thr_norm = max(0.0, min(1.0, 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)))
+            thr_norm = max(0.0, min(1.0, thr_raw))
+            if de_norm != de_raw or da_norm != da_raw or thr_norm != thr_raw:
+                saturated_steps += 1
 
         act_frame = encode_hil_actuator_controls([da_norm, de_norm, thr_norm, dr_norm], time_usec=t_usec + 2000, seq=idx & 0xFF)
         dec_act = decode_mavlink_v2_frame(act_frame)
@@ -616,10 +629,21 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
         "expected_frames": 3 * steps,
         "all_frames_crc_ok": bool(frames_verified == 3 * steps),
         "link_loss_failsafe_steps": link_loss_events,
+        "sensor_delay_ms": round(sensor_delay_steps * dt_s * 1000.0, 2),
+        "actuator_saturated_steps": saturated_steps,
+        "udp_loopback_ok": bool(udp_probe["socket_transport_ok"]),
+        "udp_measured_rtt_ms": udp_probe["measured_rtt_ms"],
+        "udp_disconnect_timeout_caught": bool(udp_disconnect_probe["disconnect_triggered"]),
         "ekf_mean_pos_err_m": round(float(np.mean(ekf_pos_errs)), 4),
         "ekf_mean_nis": round(float(np.mean(nis_list)) if nis_list else 0.0, 3),
         "ekf_final_bg_norm_rad_s": round(float(np.linalg.norm(ekf.bg)), 6),
         "final_altitude_m": round(float(state[2]), 2),
         "final_airspeed_m_s": round(float(np.linalg.norm(state[3:6])), 2),
-        "cosim_stable": bool(frames_verified == 3 * steps and float(np.mean(ekf_pos_errs)) < 2.5 and float(state[2]) > 5.0),
+        "cosim_stable": bool(
+            frames_verified == 3 * steps
+            and udp_probe["socket_transport_ok"]
+            and udp_disconnect_probe["disconnect_triggered"]
+            and float(np.mean(ekf_pos_errs)) < 2.5
+            and float(state[2]) > 5.0
+        ),
     }

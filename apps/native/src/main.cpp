@@ -1,5 +1,6 @@
 #include "app_workbench.hpp"
 #include "gl_core_33.hpp"
+#include "logo_assets.hpp"
 
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -42,6 +43,7 @@ static void pace_compositor_frame(std::chrono::steady_clock::time_point frame_st
 int main(int argc, char **argv) {
     bool smoke_test = false;
     bool benchmark_200 = false;
+    bool benchmark_2000 = false;
     int benchmark_frames = 600;
     std::string benchmark_out;
     std::string screenshot_path;
@@ -54,6 +56,21 @@ int main(int argc, char **argv) {
     bool cfd_fea_demo = false;
     bool library_demo = false;
     bool mates_demo = false;
+    bool cut_view = false;
+    int cut_axis = 1;
+    bool has_cut_offset = false;
+    float cut_offset = 0.0f;
+    bool cut_flip = false;
+    bool open_about = false;
+    bool viscous_cfd_demo = false;
+    bool nonlinear_fea_demo = false;
+    bool zebra_view = false;
+    bool curvature_view = false;
+    bool class_a_gordon = false;
+    bool open_suites = false;
+    bool vv_audit = false;
+    bool opt_icing_demo = false;
+    bool no_python_mode = false;
     bool boundary_search_demo = false;
     float override_airspeed = -1.0f;
     float override_explode = -1.0f;
@@ -61,6 +78,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--smoke-test") == 0) smoke_test = true;
         else if (std::strcmp(argv[i], "--benchmark-200") == 0) benchmark_200 = true;
+        else if (std::strcmp(argv[i], "--benchmark-2000") == 0) { benchmark_200 = true; benchmark_2000 = true; }
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) benchmark_frames = std::max(30, std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--output") == 0 && i + 1 < argc) benchmark_out = argv[++i];
         else if (std::strcmp(argv[i], "--4view") == 0 || std::strcmp(argv[i], "--four-view") == 0) four_view = true;
@@ -71,6 +89,26 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--cfd-fea-demo") == 0) cfd_fea_demo = true;
         else if (std::strcmp(argv[i], "--library-demo") == 0) library_demo = true;
         else if (std::strcmp(argv[i], "--mates-demo") == 0) mates_demo = true;
+        else if (std::strcmp(argv[i], "--cut") == 0 || std::strcmp(argv[i], "--cut-view") == 0) cut_view = true;
+        else if (std::strcmp(argv[i], "--cut-flip") == 0) cut_flip = true;
+        else if (std::strcmp(argv[i], "--cut-axis") == 0 && i + 1 < argc) {
+            const char *ax = argv[++i];
+            if (ax[0] == 'x' || ax[0] == 'X') cut_axis = 0;
+            else if (ax[0] == 'z' || ax[0] == 'Z') cut_axis = 2;
+            else cut_axis = 1;
+        } else if (std::strcmp(argv[i], "--cut-offset") == 0 && i + 1 < argc) {
+            has_cut_offset = true;
+            cut_offset = static_cast<float>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--about") == 0) open_about = true;
+        else if (std::strcmp(argv[i], "--viscous-cfd") == 0) viscous_cfd_demo = true;
+        else if (std::strcmp(argv[i], "--nonlinear-fea") == 0) nonlinear_fea_demo = true;
+        else if (std::strcmp(argv[i], "--zebra") == 0) zebra_view = true;
+        else if (std::strcmp(argv[i], "--curvature") == 0) curvature_view = true;
+        else if (std::strcmp(argv[i], "--class-a-gordon") == 0) class_a_gordon = true;
+        else if (std::strcmp(argv[i], "--suites") == 0) open_suites = true;
+        else if (std::strcmp(argv[i], "--vv-audit") == 0) { vv_audit = true; open_suites = true; }
+        else if (std::strcmp(argv[i], "--opt-icing") == 0) { opt_icing_demo = true; open_suites = true; }
+        else if (std::strcmp(argv[i], "--no-python") == 0) no_python_mode = true;
         else if (std::strcmp(argv[i], "--boundary-search") == 0) boundary_search_demo = true;
         else if (std::strcmp(argv[i], "--explode") == 0 && i + 1 < argc) override_explode = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--rc-hud") == 0) open_rc_hud = true;
@@ -88,15 +126,32 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_SAMPLES, 0);
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
     if (smoke_test) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
 
-    GLFWwindow *window = glfwCreateWindow(1360, 840, "Aerodynamics Lab — Engineering CAD & Flight Workbench", nullptr, nullptr);
+    int init_w = 1360, init_h = 840;
+    if (GLFWmonitor *pmon = glfwGetPrimaryMonitor()) {
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        glfwGetMonitorWorkarea(pmon, &wx, &wy, &ww, &wh);
+        if (ww >= 1920 && wh >= 1080) {
+            init_w = std::min(ww - 64, 1600);
+            init_h = std::min(wh - 64, 960);
+        }
+    }
+    GLFWwindow *window = glfwCreateWindow(init_w, init_h, "Aerodynamics Lab — Engineering CAD & Flight Workbench", nullptr, nullptr);
     if (!window) {
         std::fprintf(stderr, "Failed to create OpenGL 3.3 Core window\n");
         glfwTerminate();
         return 2;
+    }
+    {
+        GLFWimage win_icons[2]{
+            {aerolab::kLogoIcon64Size, aerolab::kLogoIcon64Size, const_cast<unsigned char *>(aerolab::logo_icon_64_rgba())},
+            {aerolab::kLogoIcon32Size, aerolab::kLogoIcon32Size, const_cast<unsigned char *>(aerolab::logo_icon_32_rgba())},
+        };
+        glfwSetWindowIcon(window, 2, win_icons);
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(0);
@@ -115,6 +170,31 @@ int main(int argc, char **argv) {
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr; // deterministic docked CAD layout on launch
 
+    float dpi_x = 1.0f, dpi_y = 1.0f;
+    glfwGetWindowContentScale(window, &dpi_x, &dpi_y);
+    const float dpi_scale = std::clamp(std::max(dpi_x, dpi_y), 1.0f, 2.5f);
+    ImFont *loaded_ttf = nullptr;
+    const char *ttf_candidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+    };
+    for (const char *fp : ttf_candidates) {
+        if (std::filesystem::exists(fp)) {
+            ImFontConfig fcfg;
+            fcfg.OversampleH = 2;
+            fcfg.OversampleV = 2;
+            fcfg.PixelSnapH = true;
+            loaded_ttf = io.Fonts->AddFontFromFileTTF(fp, 15.0f * dpi_scale, &fcfg);
+            if (loaded_ttf) break;
+        }
+    }
+    if (!loaded_ttf) {
+        io.Fonts->AddFontDefault();
+        io.FontGlobalScale = dpi_scale;
+    }
+
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
@@ -128,6 +208,23 @@ int main(int argc, char **argv) {
         glfwTerminate();
         return 4;
     }
+    if (dpi_scale > 1.05f) {
+        ImGui::GetStyle().ScaleAllSizes(dpi_scale);
+    }
+    if (no_python_mode) {
+        app.set_no_python_mode(true);
+    }
+    glfwSetWindowUserPointer(window, &app);
+    glfwSetDropCallback(window, [](GLFWwindow *win, int count, const char **paths) {
+        auto *wb = static_cast<aerolab::AppWorkbench *>(glfwGetWindowUserPointer(win));
+        if (!wb || !paths || count <= 0) return;
+        std::vector<std::string> files;
+        files.reserve(static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            if (paths[i]) files.emplace_back(paths[i]);
+        }
+        wb->on_files_dropped(files);
+    });
 
     auto render_one_frame = [&](float dt_s) -> int {
         int fb_w = 1360, fb_h = 840;
@@ -150,9 +247,9 @@ int main(int argc, char **argv) {
     };
 
     if (benchmark_200) {
-        app.params.project_name = "200-Part Assembly Benchmark";
-        app.params.family = aerolab::VehicleFamily::Benchmark200;
-        app.camera.distance_m = 2.1f;
+        app.params.project_name = benchmark_2000 ? "2000-Part Instanced Assembly Benchmark" : "200-Part Assembly Benchmark";
+        app.params.family = benchmark_2000 ? aerolab::VehicleFamily::Benchmark2000 : aerolab::VehicleFamily::Benchmark200;
+        app.camera.distance_m = benchmark_2000 ? 2.4f : 2.1f;
         app.rebuild_geometry();
 
         for (int w = 0; w < 90; ++w) {
@@ -252,19 +349,9 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
-    if (boundary_search_demo) {
-        app.show_boundary_search_window = true;
-        app.boundary_include_mode5 = true;
-        app.boundary_dirty = true;
-    }
     if (override_explode >= 0.0f) {
         app.params.explode_factor = override_explode;
         app.rebuild_geometry();
-    }
-    if (boundary_search_demo) {
-        app.show_boundary_search_window = true;
-        app.boundary_include_mode5 = true;
-        app.boundary_dirty = true;
     }
     if (motion_study) {
         app.params.motion_study_active = true;
@@ -308,11 +395,6 @@ int main(int argc, char **argv) {
         app.camera.distance_m = 0.34f;
         app.rebuild_geometry();
     }
-    if (boundary_search_demo) {
-        app.show_boundary_search_window = true;
-        app.boundary_include_mode5 = true;
-        app.boundary_dirty = true;
-    }
     if (stress_view) {
         app.shading_mode = aerolab::ShadingMode::StressVonMises;
     } else if (cp_view) {
@@ -328,11 +410,6 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
-    if (boundary_search_demo) {
-        app.show_boundary_search_window = true;
-        app.boundary_include_mode5 = true;
-        app.boundary_dirty = true;
-    }
     if (library_demo) {
         app.lib_mates_ui.open_library_window = true;
         if (const auto *b = lab::find_standard_part_by_id("bearing_608zz")) {
@@ -346,11 +423,6 @@ int main(int argc, char **argv) {
         }
         app.rebuild_geometry();
     }
-    if (boundary_search_demo) {
-        app.show_boundary_search_window = true;
-        app.boundary_include_mode5 = true;
-        app.boundary_dirty = true;
-    }
     if (mates_demo) {
         app.lib_mates_ui.open_mates_window = true;
         app.params.show_mate_gizmos = true;
@@ -359,6 +431,49 @@ int main(int argc, char **argv) {
             app.params.mechanical_mates[0].drive_value = 42.0;
         }
         app.rebuild_geometry();
+    }
+    if (cut_view) {
+        app.section_cut.enabled = true;
+        app.section_cut.axis = static_cast<aerolab::SectionCutAxis>(cut_axis);
+        app.section_cut.flip = cut_flip;
+        if (has_cut_offset) {
+            app.section_cut.offset_m = cut_offset;
+        } else {
+            app.recenter_section_cut();
+        }
+    }
+    if (open_about) {
+        app.show_about_modal = true;
+    }
+    if (class_a_gordon) {
+        app.params.show_class_a_gordon = true;
+        app.rebuild_geometry();
+    }
+    if (viscous_cfd_demo || opt_icing_demo) {
+        app.run_viscous_3d_cfd_cpp();
+    }
+    if (opt_icing_demo) {
+        app.params.show_cfd_isosurface = true;
+        app.params.isosurface_field_kind = 1;
+        app.params.isosurface_value = -0.04f;
+        app.rebuild_geometry();
+    }
+    if (nonlinear_fea_demo) {
+        app.run_nonlinear_fea_cpp();
+    }
+    if (zebra_view) {
+        app.shading_mode = aerolab::ShadingMode::ZebraStripes;
+        app.rebuild_geometry();
+    } else if (curvature_view) {
+        app.shading_mode = aerolab::ShadingMode::SurfaceCurvature;
+        app.rebuild_geometry();
+    }
+    if (open_suites) {
+        app.params.show_engineering_suites = true;
+        if (opt_icing_demo) app.params.suites_active_tab = 4;
+        else if (vv_audit) app.params.suites_active_tab = 3;
+        else if (nonlinear_fea_demo) app.params.suites_active_tab = 1;
+        else if (viscous_cfd_demo) app.params.suites_active_tab = 0;
     }
     if (boundary_search_demo) {
         app.show_boundary_search_window = true;

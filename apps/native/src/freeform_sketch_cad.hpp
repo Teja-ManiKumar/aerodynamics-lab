@@ -23,6 +23,10 @@ enum class SketchTool {
 struct FreeformSketchUiState {
     bool open_window = false;
     bool pick_face_mode = false;
+    bool canvas_3d_sketch_mode = false;
+    bool has_hover_uv = false;
+    std::array<float, 2> hover_sketch_uv{0.0f, 0.0f};
+    std::string active_snap_tag;
     SketchTool active_tool = SketchTool::SelectDrag;
     int selected_entity_idx = -1;
     int second_entity_idx = -1;

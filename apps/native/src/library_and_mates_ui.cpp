@@ -448,7 +448,7 @@ void draw_standard_library_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     if (!ui.open_library_window) return;
     ImGui::SetNextWindowSize(ImVec2(510.0f, 560.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(290.0f, 92.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Standard Part & Propulsion Library (81 ISO/DIN/UAV Items)", &ui.open_library_window)) {
+    if (!ImGui::Begin("Standard Part & Propulsion Library (170 ISO/DIN/UAV Items)", &ui.open_library_window)) {
         ImGui::End();
         return;
     }

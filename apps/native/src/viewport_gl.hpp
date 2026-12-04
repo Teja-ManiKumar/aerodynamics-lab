@@ -27,11 +27,21 @@ public:
     void upload_scene(const GeneratedCADScene &scene);
     void upload_trajectory_path(const std::vector<std::array<double, 3>> &traj_pos_m);
     void upload_grid_and_bounds(float extent_m = 2.0f, float step_m = 0.25f);
+    void upload_isosurface(const std::vector<MeshVertex> &verts, const std::vector<std::uint32_t> &indices);
+    void upload_velocity_vectors(const std::vector<EdgeVertex> &cones);
 
     void render(int width, int height, const CameraOrbitState &cam, ViewportLayout layout, ShadingMode shading,
                 bool dark_canvas, bool show_wake, bool show_cog, const std::array<double, 3> &cog_m,
                 const std::array<double, 3> &vehicle_pos_m, const std::array<double, 4> &vehicle_quat_wxyz,
-                bool has_solved_stress = false);
+                bool has_solved_stress = false, const SectionCutState &section_cut = SectionCutState{},
+                bool show_isosurface = false, bool show_velocity_vectors = true,
+                bool show_transform_gizmo = false, std::array<float, 3> gizmo_anchor = {0.0f, 0.0f, 0.0f},
+                int active_gizmo_axis = 0);
+
+    void scene_bounds(std::array<float, 3> &out_min, std::array<float, 3> &out_max) const noexcept {
+        out_min = bounds_min_;
+        out_max = bounds_max_;
+    }
 
     std::uint64_t texture_id() const { return static_cast<std::uint64_t>(color_tex_); }
     bool read_fbo_rgba(int width, int height, std::vector<std::uint8_t> &out_rgba);
@@ -40,7 +50,10 @@ private:
     void ensure_fbo(int width, int height);
     void render_single_camera(const Mat4 &vp, const std::array<float, 3> &eye, const Mat4 &model,
                               ShadingMode shading, bool dark_canvas, bool show_wake, bool show_cog,
-                              const std::array<double, 3> &cog_m, bool has_solved_stress = false);
+                              const std::array<double, 3> &cog_m, bool has_solved_stress,
+                              const SectionCutState &section_cut, bool show_isosurface,
+                              bool show_velocity_vectors, bool show_transform_gizmo,
+                              std::array<float, 3> gizmo_anchor, int active_gizmo_axis);
 
     gl33::Dispatch *gl_ = nullptr;
     gl33::GLuint fbo_ = 0;
@@ -56,9 +69,19 @@ private:
     gl33::GLuint prog_mesh_ = 0;
     gl33::GLuint prog_line_ = 0;
     gl33::GLuint prog_sky_ = 0;
+    gl33::GLuint prog_shadow_ = 0;
+    gl33::GLuint shadow_fbo_ = 0;
+    gl33::GLuint shadow_depth_tex_ = 0;
+    gl33::GLuint env_cubemap_tex_ = 0;
+    Mat4 light_vp_{};
+    bool has_shadow_map_ = false;
 
     gl33::GLuint vao_mesh_ = 0, vbo_mesh_ = 0, ebo_mesh_ = 0;
     gl33::GLsizei mesh_index_count_ = 0;
+
+    gl33::GLuint vao_inst_ = 0, vbo_inst_ = 0, ebo_inst_ = 0, vbo_inst_data_ = 0;
+    gl33::GLsizei inst_index_count_ = 0;
+    gl33::GLsizei inst_count_ = 0;
 
     gl33::GLuint vao_edges_ = 0, vbo_edges_ = 0;
     gl33::GLsizei edge_vert_count_ = 0;
@@ -74,6 +97,12 @@ private:
 
     gl33::GLuint vao_sky_ = 0, vbo_sky_ = 0;
     gl33::GLuint vao_gizmo_ = 0, vbo_gizmo_ = 0;
+    gl33::GLuint vao_iso_ = 0, vbo_iso_ = 0, ebo_iso_ = 0;
+    gl33::GLsizei iso_index_count_ = 0;
+    gl33::GLuint vao_vec_ = 0, vbo_vec_ = 0;
+    gl33::GLsizei vec_vert_count_ = 0;
+    std::array<float, 3> bounds_min_{-0.6f, -0.6f, -0.3f};
+    std::array<float, 3> bounds_max_{0.6f, 0.6f, 0.3f};
 };
 
 Mat4 mat4_perspective(float fov_y_rad, float aspect, float z_near, float z_far);

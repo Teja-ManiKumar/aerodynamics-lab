@@ -1,35 +1,41 @@
 # Aerodynamics Lab
 
-An open-source, 100% standalone offline aerospace CAD, multiphysics, and flight-simulation workbench built with **C++20 + OpenGL 3.3 Core + Dear ImGui Docking** ([`apps/native/`](apps/native/CMakeLists.txt)), coupled directly with the `lab_core` double-precision C++20 physics/CAD kernel ([`packages/engineering-core/`](packages/engineering-core/CMakeLists.txt)) and local Python + Open CASCADE (`cadquery` / `OCP`) geometry & CFD/FEA workers ([`packages/`](packages/)).
+An open-source, **100% standalone, local, offline** aerospace CAD, multiphysics CFD/FEA, GNC, and flight-simulation workbench built with **C++20 + OpenGL 3.3 Core + Dear ImGui Docking** ([`apps/native/`](apps/native/CMakeLists.txt)), powered by the zero-Python `--no-python`-capable `lab_core` double-precision C++20 engineering kernel (`80+` C++20 source/header/test files in [`packages/engineering-core/`](packages/engineering-core/CMakeLists.txt) and `apps/native/`) alongside optional Python + Open CASCADE (`cadquery` / `OCP`) extensions ([`packages/`](packages/)).
 
-Legacy `apps/desktop/` (Godot compatibility bridge) and `apps/web/` / `apps/api/` HTTP stacks require **zero runtime dependency** for `AerodynamicsLab.exe`. Start with [AGENTS.md](AGENTS.md), [ROADMAP](docs/ROADMAP.md), [MASTER_PLAN](docs/MASTER_PLAN.md), and [ACCEPTANCE_LEDGER](docs/ACCEPTANCE_LEDGER.md) (Entries 28–39 record current software & benchmark status).
+Legacy `apps/desktop/` (Godot compatibility bridge, slated for retirement once multi-OS native CI finishes green) and frozen legacy `apps/web/` / `apps/api/` HTTP stacks require **zero runtime dependency** for `AerodynamicsLab.exe`. Documentation entry points: [AGENTS.md](AGENTS.md), [USER_MANUAL.md](docs/USER_MANUAL.md), [API_REFERENCE.md](docs/API_REFERENCE.md), [ROADMAP](docs/ROADMAP.md), [MASTER_PLAN](docs/MASTER_PLAN.md), and [ACCEPTANCE_LEDGER](docs/ACCEPTANCE_LEDGER.md).
 
-## Core Capabilities Implemented on `main`
+## Implemented Software Capabilities
 
-- **15 Aerospace Vehicle & Part Studios:** Multirotor (1–32 rotors: Mono/Bicopter/Tri/Quad/Hex/Octo/10–32 Heavy-Lift & eVTOL), Fixed-Wing Trainer, Helicopter (VRS + tail-rotor gyro), Tiltrotor VTOL, Twin-Float Seaplane (Savitsky 1964 planing + hump drag), Jet (MIL-E-5008B inlet/nozzle, Afterburner, Mach 2–6 Ramjet adiabatic skin thermal), Insect Micro-Flapper MAV (Theodorsen/Wagner/LEV), Morphing-Wing Glider, Cargo Slung-Load Hex, VTOL Tailsitter, Reflex Flying Wing, Multi-Stage Rocket / Saturn V / Hypersonic Re-entry (Sutton-Graves + Knudsen), NASA CRM Transonic Airliner, 200-Part Stress Benchmark, and Part Designer Studio.
-- **Commercial-Grade CAD Modeling & Multi-Body Mates:**
-  - **Parametric + Freeform 2D Constrained Sketcher & Open CASCADE B-Rep Studio:** `H`/`V`/`Len`/`Rad`/`Fix`/`Coinc`/`Perp`/`Par`/`Tan`/`Equal`/`Dist`/`Const` Levenberg-Marquardt constraint solver, `Extrude Boss/Cut`, `Revolve`, `Loft`, `Fillet`, `Chamfer`, `Shell`, 3D Face Picking (`Ctrl+Click`), feature tree suppress/delete, Undo/Redo, lossless JSON roundtrip, and exact `STEP`/`STL`/`DXF` export.
-  - **Expanded Standard Part & Propulsion Library (`81` ISO/DIN/UAV Items):** Brushless motors, micro-turbojets, EDFs, propellers, batteries/fuel cells, ESCs/autopilots/LiDAR/servos, ISO 4762 cap screws (`M1.6`–`M10`), DIN 625 ball bearings & linear bushings, and carbon/Alu structural tubes — browse, apply specs, or insert live 3D hardware into assemblies with automatic CoG/inertia/BOM updates.
-  - **Full Multi-Body Mechanical Mates & Kinematic Solver:** `Rigid`, `Revolute`, `Prismatic`, `Cylindrical`, `Spherical`, `Gear`, `RackPinion`, and `Planar` constraints with topological `SE(3)` Hamilton `wxyz` kinematics, stop-limit checks, joint reaction forces & bearing FoS, closed-loop 4-bar refinement, OBB/AABB interference detection, and 3D joint axis gizmos.
-- **Embedded 3D Surface/Volume Mesher & Panel FVM + Sparse C3D8 FEM:** Meshes active aircraft or OCCT B-Rep parts (Cartesian fluid cut-cell grid + `C3D8` hex solid mesh), solves 3D aerodynamic surface $C_p$, integrated `CL`/`CD`, 9 3D streamlines, and sparse Von Mises stress / `structural_fos`, streaming contours back into OpenGL 3.3 and exporting OpenFOAM `polyMesh`, CalculiX `.inp`, and VTK PolyData decks.
-- **Live Controls, HIL & Evidence:** 6-DoF double-precision RK4 flight simulation, Virtual Dual-Stick + USB HID RC Controller, MAVLink USB/COM serial HIL bridge (`packages/physics/autonomy/hil_serial.py`), 10-case Failure Atlas, and Dual Digital-Twin benchmark comparisons.
+- **17 Aerospace & Benchmark Presets:** Multirotor (Mono/Bicopter/Tri/Quad/Hex/Octo/Heavy-Lift & eVTOL), Fixed-Wing Trainer, Helicopter (VRS + tail-rotor gyro), Tiltrotor VTOL, Twin-Float Seaplane (2-Phase Eulerian VOF + Savitsky planing), Jet (MIL-E-5008B inlet/nozzle, Afterburner, Mach 2–6 Ramjet + 5-species equilibrium hypersonics), Insect Micro-Flapper MAV (Theodorsen/Wagner/LEV), Morphing-Wing Glider, Slung-Load Hex, VTOL Tailsitter, Flying Wing, Multi-Stage Rocket / Re-entry (Fay-Riddell + Tauber-Sutton + Knudsen), Transonic Airliner, 200-Part & GPU-Instanced **2,000-Part Stress Benchmarks (`~60 FPS`)**, and Part Designer Studio.
+- **Commercial-Grade CAD, Surfacing, Drafting & Interchange:**
+  - **Constrained & Enterprise CAD:** Constrained 2D sketcher (`H`/`V`/`Len`/`Rad`/`Fix`/`Coinc`/`Perp`/`Par`/`Tan`/`Equal`/`Dist`/`G3 Curvature`), **Zero-Python Pure C++20 B-Rep (`Extrude`, `Revolve`, `Loft`, `BVH_SDF` CSG `Union`/`Cut`/`Intersect` Booleans, `Shell`, `VariableFillet`, `Heal`, STEP AP214 Roundtrip, optional `LAB_HAS_OCCT`)**, **Class-A Gordon NURBS ($G^0/G^1/G^2$) + 5x5 Micron Bezier Sculpting**, **Convergent Facet+B-Rep Synchronous Push/Pull**, **2D->3D PMI & AS9102 FAI**, **Aerospace Rib/Joggle Sheet Metal**, **Obstacle A* 3D Pipe/Harness Routing + DRC**, **No-Code Knowledgeware Rules**, live **Zebra Stripes & Mean Curvature $H$** shaders, weldments + cut-lists, and ECAD IDF 3.0.
+  - **2D Orthographic Blueprints, OCCT HLR + Section A-A + Automated ISO 128/ASME Y14.5 Multi-View & BOM Balloon Drawings + GD&T & Tolerance Stack-Up (`drawing-mbd`, `cad_drafting_plm_pro`)** alongside neutral **STEP AP242/AP214**, **IGES (`.igs`)**, **glTF 2.0 (`.gltf`/`.bin`)**, **Wavefront `.obj`**, **STL**, **DXF**, and **ParaView `.vtk` / `.vtu`** exports.
+  - **Expanded Aerospace Hardware Catalog (`1,425` Parametric + `170` Detailed ISO/DIN/AN/MS/NAS/UAV Items)** across 8 categories + **Dynamic Multi-Body Mates (`Rigid`, `Revolute`, `Prismatic`, `Cylindrical`, `Spherical`, `Gear`, `RackPinion`, `Planar`)** + **50,000-Part Octree Frustum LoD (`< 16 ms`)**.
+  - **Pro Productivity, Interactive Viewport & Serverless Peer Sharing:** Unified CAE Workflow Panel, **Ray-Picked 3D XYZ Transform Gizmos**, **CAD Navigation Presets** (Fusion 360 / SolidWorks / Blender / Siemens NX), **Drag-and-Drop Multi-Format Import**, `<1 ms` **Live VLM Polars & Live CFD Residual Convergence Charts + Cancel**, Volumetric Marching-Tetrahedra Iso-Surfaces, 3D Velocity Cones, Scalar Colorbar Legend, GUI Visual Control Node Editor (`ControlGraph` -> MISRA-C:2012 + PX4/STM32 + `(A,B,C,D)` Linearizer), Interactive 2D Y14.5 HLR Drawing Sheet, Parametric Variables Table, `$0/month` **Serverless `.aerobundle` Peer Sharing** (ZIP + SHA-256 ancestry + diff + static hub fetch), and native **C++20 Open-Source Bridges** (`.vsp3`, `.pol`, `.msh`, `.param`, `.csv`, `.pvd`).
+- **High-Fidelity C++20 & OpenCL GPU Multiphysics CFD, Nonlinear/Composite FEA & Optimization:**
+  - **Runtime OpenCL GPU Compute + GPU-Resident CSR SpMV (`solve_csr_opencl_gpu`) + `1,000,000`-DOF 5-Level Multigrid (`solve_large_scale_csr_1m_dof`, `~96 ms` / `26.2 MiB`) + Multi-Part Dirty-CAD BVH Shrink-Wrapper (`heal_and_mesh_multi_part_dirty_cad`) + Overlapping Schwarz / `LAB_HAS_MPI` / `LAB_HAS_CUDA` Hooks**, **3D Viscous FVM Navier-Stokes**, **Coupled Implicit 2nd-Order MUSCL + Spalding Wall-Function + Reacting Compressible HLLC + SST RANS**, **Curved Body-Fitted Multi-Layer Prism BL Inflation ($y^+ < 1$) + Sharp-Ridge (>35°) Meshing**, **6-Species CHEMKIN Flame**, **3D Battery Pack P2D Thermal Propagation**, **3D Tank SPH+CHT**, **3D BVH Ray-Traced S2S Radiosity**, **3D Stator Maxwell EM Steinmetz Losses**, **Farassat 1A FW-H Acoustics**, and **Zero-Disk In-Situ Derived Pipeline**.
+  - **Body-Fitted Unstructured Tetrahedral & Dual-Polyhedral FVM** with Green-Gauss linear-exact gradients, Rusanov/Rhie-Chow flux limiting, and XML `.vtu` export + **2:1 Balanced Octree AMR & Boundary-Layer Prisms** ($y^+ \approx 1.0$) + **OpenMP / Galerkin AMG-PCG / BiCGSTAB** sparse solvers.
+  - **5-Species Equilibrium Hypersonic Real-Gas Aerothermodynamics** & **2-Phase Eulerian VOF Seaplane Planing/Spray**.
+  - **Nonlinear & Enterprise FEA:** Total Lagrangian H8, J2 radial-return plasticity, Hashin / Tsai-Wu progressive composite CDM, explicit bird-strike & progressive **3D BVH Self-Contact Crush**, **2-Stage 3D H8 Bolt Pretension**, **3D Bilinear CZM Mode-I Delamination**, **3D Hermitian Bloch-Floquet Cyclic Sector Modes**, **3D Ogden-Mullins + Prony**, **3D Craig-Bampton CMS**, extended **`.bdf`/`.inp` ingestion (`GRID`, `CTETRA`, `CHEXA`, `RBE2`, `MAT8`, `PCOMP`, `CBUSH`, `*CONTACT PAIR`)**, `C3D10`, `MITC4`, Riks, Hertzian contact, Generalized **Eigen-Buckling**, **ASTM E1049 Rainflow Fatigue**, **AGARD 445.6 flutter**, **Discrete Adjoint $\mathrm{d}C_D/\mathrm{d}t$**, **SIMP 3D Topology Optimization + TPMS Gyroid**, and **4-Way Coupled Aero-FEA-Thermal-Powertrain FSI**.
+  - **V&V & UQ:** Formal 4-grid MMS ($p \approx 2.00$), NASA TMR flat plate & TM-4074 3-grid GCI dossiers, Saltelli Sobol UQ, and volumetric Marching-Tetrahedra iso-surfaces + live 3D viewport field probes.
+- **Flight Dynamics, 15-State ES-EKF, Control Graph Compiler, DO-330 Template Kit & Python SDK:**
+  - Double-precision 6-DoF RK4, **15-State Error-State EKF (`EsEkf15`)** with biased IMU/GPS outage recovery + Baro/Mag fusion, **binary MAVLink v2 (`0xFD`) X.25 CRC-16** framing, **3D Multi-UAV Swarm collision avoidance**, MIL-F-8785C / LQR / ARINC 429 / MIL-STD-1553B analysis, deterministic UDP HIL jitter monitor, **MISRA-C:2012 Attitude & Arbitrary DAG+FSM Visual Control-Block Compiler with Compiled C99 SIL Equivalence (`< 1e-11`) & `100%` MC/DC Coverage**, and **DO-330/DO-178C User-Environment Qualification Kit** (`scripts/generate_do330_qual_kit.py`).
+  - Offline PDM Vault (immutable revisions, checkout locks, ECOs, **air-gapped SHA-256 `.aeropdm` replication packs**), `Ctrl+K` Command Palette, live SI / Aviation Imperial UI toggle, crash recovery, macro recording, **public `aerolab` Python SDK** (`AerolabSession`, `UnitConverter`), and self-contained SVG + tabular HTML dossiers.
 
 ## Verification & Honesty Policy
 
-All preloaded public datasets and campaigns remain strictly classified **`DEVELOPMENT`** (with exact publisher SHA-256 verification), and user-modified CAD or CFD/FEA runs remain **`UNVALIDATED_CUSTOM`** until matched third-party physical rig and flight-test receipts exist under [`data/registry.json`](data/registry.json).
+All preloaded public datasets and campaigns remain strictly classified **`DEVELOPMENT`** (with exact publisher SHA-256 verification), and user-modified CAD or CFD/FEA runs remain **`UNVALIDATED_CUSTOM`** until matched third-party physical rig and flight-test receipts exist under [`data/registry.json`](data/registry.json). Software exits prove mathematical/software verification, never physical airworthiness certification.
 
 ## Quickstart & Build
 
-### Native C++20 Workbench (`AerodynamicsLab.exe` — Primary)
-
 ```powershell
 cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
-cmake --build apps/native/build --config Release --parallel
-ctest --test-dir apps/native/build -C Release --output-on-failure
+cmake --build apps/native/build -j
+ctest --test-dir apps/native/build --output-on-failure
 .\apps\native\build\AerodynamicsLab.exe
 ```
 
-### Tests, Contracts & Offline Packaging
+### Tests, Contracts & Packaging
 
 ```powershell
 python -m pytest -q
@@ -37,14 +43,7 @@ python scripts/check_master_plan.py --check
 python scripts/reconcile_registry.py --check
 python scripts/export_contracts.py --check
 python scripts/package_windows_app.py dist/AerodynamicsLab --zip dist/AerodynamicsLab-win64.zip
-```
-
-### Optional Offline External Datasets (`data/local/`)
-
-Compact benchmark extracts live under `data/benchmarks/public/`. Multi-hundred-MB raw external research archives (CMU AirLab M100 `flights.csv` and Zenodo IDF-DS fixed-wing archives) can be downloaded on demand via:
-
-```powershell
-python scripts/fetch_open_datasets.py --list
+python scripts/package_unix_app.py dist/unix --platform both
 ```
 
 ## License

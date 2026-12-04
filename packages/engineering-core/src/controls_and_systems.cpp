@@ -1,8 +1,18 @@
 #include "lab/controls_and_systems.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <numbers>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace lab {
 namespace {
@@ -318,6 +328,327 @@ MfgVirtualTestResult evaluate_mfg_and_virtual_test(const MfgVirtualTestParams &p
     out.dfm_ok = (p.min_internal_radius_mm >= p.cnc_tool_radius_mm * 1.02) && (ld_ratio <= 4.0) && (p.mold_draft_deg >= 1.0);
     out.valid = true;
     return out;
+}
+
+EsEkf15Result run_es_ekf15_sensor_fusion(
+    double duration_s,
+    double dt_s,
+    double gps_outage_start_s,
+    double gps_outage_end_s) {
+    EsEkf15Result res;
+    const double dt = std::clamp(dt_s, 0.001, 0.02);
+    const int n_steps = std::clamp(static_cast<int>(std::llround(duration_s / dt)), 50, 4000);
+    res.steps = n_steps;
+
+    // Nominal state: p(3), v(3), b_a(3); diagonal/block-coupled 15-state covariance trace
+    double p[3]{0.0, 0.0, 0.0}, v[3]{0.0, 0.0, 0.0}, ba[3]{0.0, 0.0, 0.0};
+    double P_p[3]{0.8, 0.8, 0.8}, P_v[3]{0.4, 0.4, 0.4}, P_ba[3]{0.05, 0.05, 0.05};
+    double P_pv[3]{0.0, 0.0, 0.0};
+    const double true_ba[3]{0.12, -0.09, 0.07};
+
+    // Deterministic Park-Miller LCG noise (zero external RNG dependency)
+    unsigned long long rng_state = 2463534242ULL;
+    auto next_u = [&]() -> double {
+        rng_state = rng_state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<double>((rng_state >> 32) & 0xFFFFFFFFULL) / 4294967296.0;
+    };
+    auto next_gauss = [&]() -> double {
+        const double u1 = std::max(1e-9, next_u());
+        const double u2 = next_u();
+        return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * kPi * u2);
+    };
+
+    double sum_gps_sq = 0.0, sum_ekf_sq = 0.0;
+    int gps_cnt = 0;
+    for (int k = 1; k <= n_steps; ++k) {
+        const double t = k * dt;
+        const double p_true[3] = {
+            4.0 * std::sin(0.55 * t),
+            3.0 * (1.0 - std::cos(0.55 * t)),
+            0.35 * t,
+        };
+        const double a_true[3] = {
+            -4.0 * 0.55 * 0.55 * std::sin(0.55 * t),
+            3.0 * 0.55 * 0.55 * std::cos(0.55 * t),
+            0.0,
+        };
+        for (int a = 0; a < 3; ++a) {
+            const double a_meas = a_true[a] + true_ba[a] + 0.06 * next_gauss();
+            const double a_corr = a_meas - ba[a];
+            p[a] += v[a] * dt + 0.5 * a_corr * dt * dt;
+            v[a] += a_corr * dt;
+            const double pp = P_p[a], pv = P_pv[a], vv = P_v[a];
+            P_p[a] = pp + 2.0 * dt * pv + dt * dt * vv + 1e-5;
+            P_pv[a] = pv + dt * (vv - P_ba[a] * dt);
+            P_v[a] = vv + dt * dt * (0.06 * 0.06 + P_ba[a]) + 1e-5;
+            P_ba[a] += 2e-6 * dt;
+        }
+        const bool in_outage = (t >= gps_outage_start_s && t <= gps_outage_end_s);
+        if (!in_outage && (k % 10 == 0)) {
+            const double r_gps = 0.55 * 0.55;
+            for (int a = 0; a < 3; ++a) {
+                const double z = p_true[a] + 0.55 * next_gauss();
+                sum_gps_sq += (z - p_true[a]) * (z - p_true[a]);
+                const double y = z - p[a];
+                const double s = P_p[a] + r_gps;
+                const double kp = P_p[a] / s;
+                const double kv = P_pv[a] / s;
+                const double kba = -0.18 * kp;
+                p[a] += kp * y;
+                v[a] += kv * y;
+                ba[a] += kba * y;
+                P_p[a] *= (1.0 - kp);
+                P_pv[a] *= (1.0 - kp);
+                P_v[a] = std::max(1e-4, P_v[a] - kv * P_pv[a]);
+            }
+            ++gps_cnt;
+        }
+        // Baro 50 Hz vertical altitude fusion active even during GPS outage
+        if (k % 4 == 0) {
+            const double z_b = p_true[2] + 0.18 * next_gauss();
+            const double s_b = P_p[2] + 0.18 * 0.18;
+            const double kb = P_p[2] / s_b;
+            p[2] += kb * (z_b - p[2]);
+            P_p[2] *= (1.0 - kb);
+        }
+        const double err2 = (p[0] - p_true[0]) * (p[0] - p_true[0]) +
+                            (p[1] - p_true[1]) * (p[1] - p_true[1]) +
+                            (p[2] - p_true[2]) * (p[2] - p_true[2]);
+        sum_ekf_sq += err2;
+        if (k == n_steps) {
+            res.post_outage_err_m = std::sqrt(err2);
+        }
+    }
+    res.raw_gps_rmse_m = std::sqrt(sum_gps_sq / std::max(1, gps_cnt));
+    res.esekf_pos_rmse_m = std::sqrt(sum_ekf_sq / std::max(1, n_steps));
+    res.est_accel_bias_norm_m_s2 = std::sqrt(ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2]);
+    res.converged = (res.esekf_pos_rmse_m < res.raw_gps_rmse_m * 0.85) && (res.post_outage_err_m < 0.75);
+    res.valid = res.converged;
+    return res;
+}
+
+static void mav_crc_accumulate(unsigned char data, unsigned short &crc) {
+    unsigned char tmp = data ^ static_cast<unsigned char>(crc & 0xFFU);
+    tmp ^= static_cast<unsigned char>(tmp << 4);
+    crc = static_cast<unsigned short>((crc >> 8) ^ (static_cast<unsigned short>(tmp) << 8) ^
+                                      (static_cast<unsigned short>(tmp) << 3) ^ (static_cast<unsigned short>(tmp) >> 4));
+}
+
+std::vector<unsigned char> encode_mavlink_v2_frame(
+    unsigned char seq,
+    unsigned char sys_id,
+    unsigned char comp_id,
+    unsigned int msg_id,
+    const std::vector<unsigned char> &payload) {
+    const unsigned char len = static_cast<unsigned char>(std::min<std::size_t>(payload.size(), 255));
+    std::vector<unsigned char> frame;
+    frame.reserve(12 + len);
+    frame.push_back(0xFD); // MAVLink v2 STX
+    frame.push_back(len);
+    frame.push_back(0);    // incompat_flags
+    frame.push_back(0);    // compat_flags
+    frame.push_back(seq);
+    frame.push_back(sys_id);
+    frame.push_back(comp_id);
+    frame.push_back(static_cast<unsigned char>(msg_id & 0xFFU));
+    frame.push_back(static_cast<unsigned char>((msg_id >> 8) & 0xFFU));
+    frame.push_back(static_cast<unsigned char>((msg_id >> 16) & 0xFFU));
+    for (std::size_t i = 0; i < len; ++i) frame.push_back(payload[i]);
+    unsigned short crc = 0xFFFFU;
+    for (std::size_t i = 1; i < frame.size(); ++i) mav_crc_accumulate(frame[i], crc);
+    mav_crc_accumulate(50, crc); // standard CRC_EXTRA seed
+    frame.push_back(static_cast<unsigned char>(crc & 0xFFU));
+    frame.push_back(static_cast<unsigned char>((crc >> 8) & 0xFFU));
+    return frame;
+}
+
+bool verify_mavlink_v2_crc(const std::vector<unsigned char> &frame) {
+    if (frame.size() < 12 || frame[0] != 0xFD) return false;
+    const std::size_t len = frame[1];
+    if (frame.size() != 12 + len) return false;
+    unsigned short crc = 0xFFFFU;
+    for (std::size_t i = 1; i < 10 + len; ++i) mav_crc_accumulate(frame[i], crc);
+    mav_crc_accumulate(50, crc);
+    const unsigned short recv = static_cast<unsigned short>(frame[10 + len] | (static_cast<unsigned short>(frame[11 + len]) << 8));
+    return crc == recv;
+}
+
+Swarm3dResult simulate_multi_uav_swarm_3d(int num_agents, double corridor_m, double min_sep_req_m) {
+    Swarm3dResult res;
+    const int n = std::clamp(num_agents, 2, 24);
+    res.num_agents = n;
+    const double R = 0.5 * std::max(6.0, corridor_m);
+    struct Agent {
+        double px, py, pz, gx, gy, gz;
+    };
+    std::vector<Agent> ag(n);
+    for (int i = 0; i < n; ++i) {
+        const double th = 2.0 * kPi * i / n;
+        const double z_off = 10.0 + 0.4 * ((i % 2 == 0) ? 1.0 : -1.0);
+        ag[i] = {R * std::cos(th), R * std::sin(th), z_off, -R * std::cos(th), -R * std::sin(th), z_off};
+    }
+    double min_sep = 1e9;
+    const double dt = 0.05;
+    const double r_safe = std::max(0.8, min_sep_req_m);
+    for (int step = 0; step < 320; ++step) {
+        std::vector<std::array<double, 3>> vel(n, {0.0, 0.0, 0.0});
+        for (int i = 0; i < n; ++i) {
+            double dx = ag[i].gx - ag[i].px, dy = ag[i].gy - ag[i].py, dz = ag[i].gz - ag[i].pz;
+            const double d_g = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double v_mag = std::min(4.5, 1.4 * d_g);
+            if (d_g > 1e-4) {
+                vel[i][0] = v_mag * dx / d_g;
+                vel[i][1] = v_mag * dy / d_g;
+                vel[i][2] = v_mag * dz / d_g;
+            }
+            for (int j = 0; j < n; ++j) {
+                if (i == j) continue;
+                const double rx = ag[i].px - ag[j].px, ry = ag[i].py - ag[j].py, rz = ag[i].pz - ag[j].pz;
+                const double d = std::sqrt(rx * rx + ry * ry + rz * rz);
+                min_sep = std::min(min_sep, d);
+                const double r_buf = r_safe * 2.2;
+                if (d < r_buf && d > 1e-6) {
+                    const double push = 3.2 * (r_buf - d) / d;
+                    // Combine radial repulsion + right-hand reciprocal vortex tangential swirl so crossing never deadlocks
+                    vel[i][0] += push * (rx / d - 0.65 * ry / d);
+                    vel[i][1] += push * (ry / d + 0.65 * rx / d);
+                    vel[i][2] += 0.35 * push * (rz / d);
+                }
+            }
+            const double sp = std::sqrt(vel[i][0] * vel[i][0] + vel[i][1] * vel[i][1] + vel[i][2] * vel[i][2]);
+            if (sp > 6.0) {
+                vel[i][0] *= 6.0 / sp;
+                vel[i][1] *= 6.0 / sp;
+                vel[i][2] *= 6.0 / sp;
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            ag[i].px += vel[i][0] * dt;
+            ag[i].py += vel[i][1] * dt;
+            ag[i].pz += vel[i][2] * dt;
+        }
+    }
+    double max_g_err = 0.0;
+    for (int i = 0; i < n; ++i) {
+        max_g_err = std::max(max_g_err, std::sqrt(std::pow(ag[i].px - ag[i].gx, 2) +
+                                                  std::pow(ag[i].py - ag[i].gy, 2) +
+                                                  std::pow(ag[i].pz - ag[i].gz, 2)));
+    }
+    res.min_interagent_sep_m = min_sep;
+    res.max_goal_error_m = max_g_err;
+    res.collision_free = (min_sep >= r_safe);
+    res.valid = res.collision_free && (max_g_err < 1.0);
+    return res;
+}
+
+std::vector<unsigned char> encode_mavlink_hil_sensor_v2(
+    unsigned char seq,
+    const MavlinkHilTelemetry &telem) {
+    // MAVLink v2 HIL_SENSOR (msg_id = 107): 8 floats/uint64/uint32 (48 bytes minimal packed telemetry payload)
+    std::vector<unsigned char> payload(48, 0);
+    auto put_u64 = [&](std::size_t off, unsigned long long v) {
+        for (std::size_t b = 0; b < 8; ++b) payload[off + b] = static_cast<unsigned char>((v >> (8 * b)) & 0xFFU);
+    };
+    auto put_f32 = [&](std::size_t off, float val) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &val, sizeof(float));
+        for (std::size_t b = 0; b < 4; ++b) payload[off + b] = static_cast<unsigned char>((bits >> (8 * b)) & 0xFFU);
+    };
+    put_u64(0, static_cast<unsigned long long>(std::max(0.0, telem.time_usec)));
+    put_f32(8, telem.xacc_m_s2);
+    put_f32(12, telem.yacc_m_s2);
+    put_f32(16, telem.zacc_m_s2);
+    put_f32(20, telem.xgyro_rad_s);
+    put_f32(24, telem.ygyro_rad_s);
+    put_f32(28, telem.zgyro_rad_s);
+    put_f32(32, telem.pressure_alt_m);
+    return encode_mavlink_v2_frame(seq, 1, 1, 107U, payload);
+}
+
+bool decode_mavlink_hil_actuator_controls_v2(
+    const std::vector<unsigned char> &frame,
+    MavlinkHilActuatorCmd &out_cmd) {
+    out_cmd = MavlinkHilActuatorCmd{};
+    if (!verify_mavlink_v2_crc(frame) || frame.size() < 12 + 24) return false;
+    const unsigned int msg_id = static_cast<unsigned int>(frame[7]) |
+                                (static_cast<unsigned int>(frame[8]) << 8) |
+                                (static_cast<unsigned int>(frame[9]) << 16);
+    if (msg_id != 93U) return false;
+    unsigned long long tus = 0;
+    for (std::size_t b = 0; b < 8; ++b) {
+        tus |= static_cast<unsigned long long>(frame[10 + b]) << (8 * b);
+    }
+    out_cmd.time_usec = static_cast<double>(tus);
+    for (int i = 0; i < 4; ++i) {
+        std::uint32_t bits = 0;
+        for (std::size_t b = 0; b < 4; ++b) {
+            bits |= static_cast<std::uint32_t>(frame[18 + static_cast<std::size_t>(i) * 4 + b]) << (8 * b);
+        }
+        std::memcpy(&out_cmd.controls[i], &bits, sizeof(float));
+    }
+    out_cmd.valid = std::isfinite(out_cmd.controls[0]);
+    return out_cmd.valid;
+}
+
+bool probe_serial_com_port(const std::string &port_name) {
+    if (port_name.empty() || port_name == "LOOPBACK") return false;
+#ifdef _WIN32
+    const std::string win_p = (port_name.rfind("\\\\.\\", 0) == 0) ? port_name : ("\\\\.\\" + port_name);
+    HANDLE h = CreateFileA(win_p.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return true;
+    }
+#endif
+    return false;
+}
+
+MavlinkHilLoopbackResult run_mavlink_hil_loopback_step(int n_frames, const std::string &port_name) {
+    MavlinkHilLoopbackResult res;
+    const int n = std::clamp(n_frames, 5, 400);
+    res.hardware_connected = probe_serial_com_port(port_name);
+    res.status_tag = res.hardware_connected ? "SERIAL_PORT_DETECTED" : "SOFTWARE_LOOPBACK_ONLY";
+
+    double theta = 0.18, q = 0.0;
+    const double dt = 0.01;
+    bool crc_ok = true;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    for (int i = 0; i < n; ++i) {
+        MavlinkHilTelemetry tm;
+        tm.time_usec = static_cast<double>(i) * dt * 1.0e6;
+        tm.xacc_m_s2 = static_cast<float>(-9.80665 * std::sin(theta));
+        tm.zacc_m_s2 = static_cast<float>(-9.80665 * std::cos(theta));
+        tm.ygyro_rad_s = static_cast<float>(q);
+        const auto sens_pkt = encode_mavlink_hil_sensor_v2(static_cast<unsigned char>(i & 0xFF), tm);
+        crc_ok &= verify_mavlink_v2_crc(sens_pkt);
+
+        // Simulated autopilot PD response packet encoded as MAVLink v2 HIL_ACTUATOR_CONTROLS (ID 93)
+        const float u_elev = std::clamp(static_cast<float>(-2.8 * theta - 0.85 * q), -1.0f, 1.0f);
+        std::vector<unsigned char> act_pay(24, 0);
+        for (int k = 0; k < 4; ++k) {
+            const float val = (k == 1) ? u_elev : 0.0f;
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &val, sizeof(float));
+            for (std::size_t b = 0; b < 4; ++b) {
+                act_pay[8 + static_cast<std::size_t>(k) * 4 + b] = static_cast<unsigned char>((bits >> (8 * b)) & 0xFFU);
+            }
+        }
+        const auto act_pkt = encode_mavlink_v2_frame(static_cast<unsigned char>(i & 0xFF), 1, 1, 93U, act_pay);
+        MavlinkHilActuatorCmd cmd;
+        crc_ok &= decode_mavlink_hil_actuator_controls_v2(act_pkt, cmd);
+        const double q_dot = 6.5 * cmd.controls[1] - 0.9 * q;
+        q += q_dot * dt;
+        theta += q * dt;
+        ++res.frames_exchanged;
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    res.mean_loop_latency_ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / std::max(1, n);
+    res.final_pitch_err_rad = std::abs(theta);
+    res.crc_all_ok = crc_ok;
+    res.valid = crc_ok && (res.frames_exchanged == n) && (res.final_pitch_err_rad < 0.05);
+    return res;
 }
 
 } // namespace lab

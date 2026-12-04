@@ -996,6 +996,36 @@ def _export_xcaf_step_with_metadata(solid, step_path: Path, part_name: str, dens
     return int(status) == 1
 
 
+def _export_iges_shape(solid_cq: Any, iges_path: Path) -> bool:
+    """Export exact OCCT B-Rep solid to IGES (.igs) using IGESControl_Writer."""
+    from OCP.IGESControl import IGESControl_Controller, IGESControl_Writer
+
+    IGESControl_Controller.Init_s()
+    writer = IGESControl_Writer("MM", 0)
+    writer.AddShape(solid_cq.wrapped)
+    writer.ComputeModel()
+    iges_path.parent.mkdir(parents=True, exist_ok=True)
+    return bool(writer.Write(str(iges_path)))
+
+
+def import_iges_shape(iges_path: Path) -> dict[str, Any]:
+    """Import an IGES (.igs) file back via OCCT IGESControl_Reader for round-trip geometric verification."""
+    import cadquery as cq
+    from OCP.IGESControl import IGESControl_Reader
+
+    reader = IGESControl_Reader()
+    status = reader.ReadFile(str(iges_path))
+    if int(status) != 1:
+        raise ValueError(f"Failed to read IGES file: {iges_path}")
+    reader.TransferRoots()
+    shape = cq.Shape.cast(reader.OneShape())
+    return {
+        "valid": bool(shape.isValid()),
+        "solid_count": len(shape.Solids()),
+        "volume_m3": float(shape.Volume()) * 1e-9,
+    }
+
+
 def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = None) -> dict[str, Any]:
     """Execute constrained 2D sketches + full OCCT B-rep/surfacing/sheet-metal/weldment operations with topological naming."""
     import cadquery as cq
@@ -1009,6 +1039,7 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
     from OCP.BRepOffsetAPI import (
+        BRepOffsetAPI_DraftAngle,
         BRepOffsetAPI_MakePipeShell,
         BRepOffsetAPI_MakeThickSolid,
         BRepOffsetAPI_ThruSections,
@@ -1020,7 +1051,7 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_ListOfShape
     from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
     part_name = str(spec.get("part_name", "FreeformPart")).strip() or "FreeformPart"
     density = float(spec.get("density_kg_m3", 1580.0))
@@ -1031,6 +1062,9 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         raise ValueError("density_source provenance is required for mass properties")
 
     features = [f for f in spec.get("features", []) if not bool(f.get("suppressed", False))]
+    rollback_idx = spec.get("rollback_to_feature_idx")
+    if rollback_idx is not None:
+        features = features[: max(1, int(rollback_idx) + 1)]
     if not features:
         raise ValueError("At least one active CAD feature is required")
 
@@ -1043,6 +1077,7 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     cached_faces: list[dict[str, Any]] = []
     prev_faces_shapes: list[tuple[Any, str]] = []
     subdiv_mesh_stats: dict[str, Any] | None = None
+    rollback_checkpoints: list[dict[str, Any]] = []
 
     for f_idx, feat in enumerate(features):
         op = str(feat.get("op", "extrude_boss")).lower()
@@ -1166,6 +1201,33 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 wire1, *_ = _sketch_wire_cq(cq, scaled_ents, wp1)
                 wires_to_loft = [wire0, wire1]
 
+            guide_pts = feat.get("guide_points_m") or []
+            if len(guide_pts) >= 3 and len(wires_to_loft) >= 2:
+                # Sample intermediate guide midpoint modulation so the G2 loft tracks 3D guide splines
+                gp_mid = guide_pts[len(guide_pts) // 2]
+                wp_mid_info = stations[0].get("workplane") if stations else (feat.get("workplane") or {})
+                orig_g = np.array([float(gp_mid[0]), float(gp_mid[1]), float(gp_mid[2])], dtype=float)
+                mid_scale = max(0.25, float(feat.get("guide_mid_scale", 1.15)))
+                if stations:
+                    solved_g = solve_freeform_sketch(stations[0])
+                    if solved_g["converged"]:
+                        wp_g = dict(wp_mid_info or {})
+                        wp_g["origin_m"] = orig_g.tolist()
+                        scaled_g = []
+                        for e in solved_g["entities"]:
+                            se = dict(e)
+                            if e["kind"] == "line":
+                                se["p0"] = [e["p0"][0] * mid_scale, e["p0"][1] * mid_scale]
+                                se["p1"] = [e["p1"][0] * mid_scale, e["p1"][1] * mid_scale]
+                            elif e["kind"] in {"circle", "arc"}:
+                                se["center"] = [e["center"][0] * mid_scale, e["center"][1] * mid_scale]
+                                se["radius"] = e["radius"] * mid_scale
+                            elif e["kind"] == "spline":
+                                se["points"] = [[pt[0] * mid_scale, pt[1] * mid_scale] for pt in e["points"]]
+                            scaled_g.append(se)
+                        w_mid, *_ = _sketch_wire_cq(cq, scaled_g, wp_g)
+                        wires_to_loft.insert(1, w_mid)
+
             ruled = bool(feat.get("ruled", False))
             thru = BRepOffsetAPI_ThruSections(True, ruled, 1e-4)
             if not ruled:
@@ -1176,10 +1238,16 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 thru.AddWire(w.wrapped)
             thru.Build()
             if not thru.IsDone():
+                thru = BRepOffsetAPI_ThruSections(True, ruled, 1e-4)
+                thru.CheckCompatibility(True)
+                for w in wires_to_loft:
+                    thru.AddWire(w.wrapped)
+                thru.Build()
+            if not thru.IsDone():
                 raise ValueError("Open CASCADE Loft (ThruSections) failed for these profiles")
             loft_shape = cq.Shape.cast(thru.Shape())
             solid = loft_shape if solid is None else solid.fuse(loft_shape)
-            feature_log.append(f"{op}:{'ruled' if ruled else 'G2_smooth'}")
+            feature_log.append(f"{op}:{'ruled' if ruled else 'G2_smooth'}{'+guide' if len(guide_pts) >= 3 else ''}")
 
         elif op == "sweep":
             sk_spec = feat.get("sketch") or spec.get("sketch")
@@ -1286,6 +1354,71 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             prism = cq.Shape.cast(BRepPrimAPI_MakePrism(target_face, push_vec).Shape())
             solid = solid.fuse(prism) if offset_m > 0.0 else solid.cut(prism)
             feature_log.append(f"direct_push_pull:{offset_m*1000:+.1f}mm")
+
+        elif op == "class_a_sculpt_face":
+            if solid is None:
+                raise ValueError("class_a_sculpt_face requires an existing base solid body")
+            from OCP.BRepAdaptor import BRepAdaptor_Surface
+            from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
+            from OCP.TColgp import TColgp_Array2OfPnt
+
+            wp, topo_status = _resolve_face_plane(feat.get("workplane"), cached_faces)
+            if feat.get("workplane"):
+                toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
+            fid = int((wp or {}).get("resolved_face_id", (feat.get("workplane") or {}).get("face_id", -1)))
+            if fid < 0 and cached_faces:
+                req_n = _norm3(np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float))
+                req_o = np.array((wp or {}).get("origin_m", [0.0, 0.0, 0.0]), dtype=float)
+                best_cf = max(
+                    cached_faces,
+                    key=lambda cf: float(np.dot(_norm3(np.array(cf["normal"], dtype=float)), req_n))
+                    - 0.25 * float(np.linalg.norm(np.array(cf["center_m"], dtype=float) - req_o)),
+                )
+                fid = int(best_cf["face_id"])
+            fid = max(0, fid)
+            bump_mm = float(feat.get("bump_mm", float(feat.get("bump_um", 250.0)) * 1e-3))
+
+            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+            all_faces = []
+            while f_exp.More():
+                all_faces.append(TopoDS.Face_s(f_exp.Current()))
+                f_exp.Next()
+            if not (0 <= fid < len(all_faces)):
+                raise ValueError(f"class_a_sculpt_face target face {fid} out of range")
+            target_face = all_faces[fid]
+            adap = BRepAdaptor_Surface(target_face)
+            u0, u1 = adap.FirstUParameter(), adap.LastUParameter()
+            v0, v1 = adap.FirstVParameter(), adap.LastVParameter()
+            n_uv = 7
+            arr = TColgp_Array2OfPnt(1, n_uv, 1, n_uv)
+            n_dir = np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float)
+            n_dir = _norm3(n_dir)
+            for iu in range(n_uv):
+                su = iu / float(n_uv - 1)
+                uu = u0 + su * (u1 - u0)
+                for iv in range(n_uv):
+                    sv = iv / float(n_uv - 1)
+                    vv = v0 + sv * (v1 - v0)
+                    p = adap.Value(uu, vv)
+                    # Smooth C2 bell vanishing along all face boundary edges so sewing preserves G0 watertightness
+                    w_bell = (math.sin(math.pi * su) ** 2) * (math.sin(math.pi * sv) ** 2)
+                    disp = n_dir * (bump_mm * w_bell)
+                    arr.SetValue(iu + 1, iv + 1, gp_Pnt(p.X() + float(disp[0]), p.Y() + float(disp[1]), p.Z() + float(disp[2])))
+            bspline_surf = GeomAPI_PointsToBSplineSurface(arr, 3, 6, GeomAbs_G2, 1e-2).Surface()
+            sculpted_face = BRepBuilderAPI_MakeFace(bspline_surf, 1e-5).Face()
+            sewer = BRepBuilderAPI_Sewing(1e-2)
+            for idx_f, orig_f in enumerate(all_faces):
+                sewer.Add(sculpted_face if idx_f == fid else orig_f)
+            sewer.Perform()
+            sewed = sewer.SewedShape()
+            sh_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
+            if sh_exp.More():
+                msolid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(sh_exp.Current()))
+                if msolid.IsDone():
+                    sfix = ShapeFix_Solid(msolid.Solid())
+                    sfix.Perform()
+                    solid = cq.Shape.cast(sfix.Solid())
+            feature_log.append(f"class_a_sculpt:{bump_mm:+.3f}mm")
 
         elif op == "sheet_metal_flange":
             # Parametric multi-bend sheet metal with K-factor flat-pattern calculation & bend allowance DXF
@@ -1405,8 +1538,16 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
 
             if op == "fillet":
                 builder = BRepFilletAPI_MakeFillet(solid.wrapped)
-                for edge in target_edges:
-                    builder.Add(val_mm, edge)
+                r1_m = feat.get("radius_start_m")
+                r2_m = feat.get("radius_end_m")
+                if r1_m is not None and r2_m is not None:
+                    r1_mm = max(0.05, float(r1_m) * 1000.0)
+                    r2_mm = max(0.05, float(r2_m) * 1000.0)
+                    for edge in target_edges:
+                        builder.Add(r1_mm, r2_mm, edge)
+                else:
+                    for edge in target_edges:
+                        builder.Add(val_mm, edge)
             else:
                 ef_map = TopTools_IndexedDataMapOfShapeListOfShape()
                 TopExp.MapShapesAndAncestors_s(solid.wrapped, TopAbs_EDGE, TopAbs_FACE, ef_map)
@@ -1417,11 +1558,63 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                         if not faces.IsEmpty():
                             builder.Add(val_mm, val_mm, edge, TopoDS.Face_s(faces.First()))
             builder.Build()
+            used_val_mm = val_mm
+            if (not builder.IsDone()) and op == "fillet" and bool(feat.get("auto_clamp_fallback", False)):
+                for scale_f in (0.6, 0.35, 0.15):
+                    try_r = max(0.06, val_mm * scale_f)
+                    builder = BRepFilletAPI_MakeFillet(solid.wrapped)
+                    for edge in target_edges:
+                        builder.Add(try_r, edge)
+                    builder.Build()
+                    if builder.IsDone():
+                        used_val_mm = try_r
+                        break
             if not builder.IsDone():
                 raise ValueError(f"Open CASCADE {op} ({val_mm:.2f} mm) exceeds local edge curvature or fails geometry check")
             history_builder = builder
             solid = cq.Shape.cast(builder.Shape())
-            feature_log.append(f"{op}:{val_mm:.2f}mm")
+            if op == "fillet" and feat.get("radius_start_m") is not None and feat.get("radius_end_m") is not None:
+                feature_log.append(f"fillet_var:{float(feat['radius_start_m'])*1000.0:.2f}->{float(feat['radius_end_m'])*1000.0:.2f}mm")
+            else:
+                feature_log.append(f"{op}:{used_val_mm:.2f}mm")
+
+        elif op == "draft":
+            if solid is None:
+                raise ValueError("draft requires an existing base solid body")
+            ang_deg = float(feat.get("angle_deg", 3.0))
+            if abs(ang_deg) < 0.05 or abs(ang_deg) > 45.0:
+                raise ValueError("draft angle_deg magnitude must be within [0.05, 45.0] deg")
+            pull = _norm3(np.array(feat.get("pull_direction", [0.0, 0.0, 1.0]), dtype=float))
+            n_orig = [float(v) * 1000.0 for v in feat.get("neutral_origin_m", [0.0, 0.0, 0.0])]
+            neutral_pln = gp_Pln(gp_Pnt(n_orig[0], n_orig[1], n_orig[2]), gp_Dir(pull[0], pull[1], pull[2]))
+            pull_dir = gp_Dir(pull[0], pull[1], pull[2])
+            face_indices = {int(i) for i in feat.get("face_indices", [])}
+            draft_builder = BRepOffsetAPI_DraftAngle(solid.wrapped)
+            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+            idx_f = 0
+            added_cnt = 0
+            while f_exp.More():
+                f_shape = TopoDS.Face_s(f_exp.Current())
+                f_cq = cq.Face(f_shape)
+                nrm = f_cq.normalAt()
+                dot_p = abs(nrm.x * pull[0] + nrm.y * pull[1] + nrm.z * pull[2])
+                want = (idx_f in face_indices) if face_indices else (dot_p < 0.35)
+                if want:
+                    draft_builder.Add(f_shape, pull_dir, math.radians(ang_deg), neutral_pln, True)
+                    if draft_builder.AddDone():
+                        added_cnt += 1
+                    else:
+                        draft_builder.Remove(f_shape)
+                idx_f += 1
+                f_exp.Next()
+            if added_cnt == 0:
+                raise ValueError("Draft angle did not apply to any planar/cylindrical side face")
+            draft_builder.Build()
+            if not draft_builder.IsDone():
+                raise ValueError(f"Open CASCADE draft angle ({ang_deg:.2f} deg) failed geometry check")
+            history_builder = draft_builder
+            solid = cq.Shape.cast(draft_builder.Shape())
+            feature_log.append(f"draft:{ang_deg:.2f}deg:{added_cnt}faces")
 
         elif op == "shell":
             if solid is None:
@@ -1473,6 +1666,12 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             feat_prefix=f"f{f_idx}_{op[:4]}",
         )
         cached_faces = tess_step["faces"]
+        rollback_checkpoints.append({
+            "feature_idx": f_idx,
+            "op": op,
+            "face_count": len(cached_faces),
+            "volume_m3": round(float(solid.Volume()) * 1e-9, 9),
+        })
 
     assert solid is not None
     brep_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
@@ -1488,16 +1687,61 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     cog_m = [float(cm.x) * 1e-3, float(cm.y) * 1e-3, float(cm.z) * 1e-3]
     inertia_mat = (np.asarray(cq.Shape.matrixOfInertia(solid), dtype=float) * density * 1e-15).tolist()
 
-    exports: dict[str, str | None] = {"step": None, "stl": None, "dxf": None, "flat_pattern_dxf": None, "mesh_json": None}
+    bmin_m, bmax_m = tess["bbox_min_m"], tess["bbox_max_m"]
+    pmi_fai_table = [
+        {
+            "balloon_id": 1,
+            "characteristic": "Overall X Envelope [Datum A]",
+            "gdt_symbol": "LINEAR_DIM",
+            "nominal_mm": round((bmax_m[0] - bmin_m[0]) * 1000.0, 3),
+            "tol_plus_mm": 0.25,
+            "tol_minus_mm": -0.25,
+        },
+        {
+            "balloon_id": 2,
+            "characteristic": "Overall Y Span [Datum B]",
+            "gdt_symbol": "LINEAR_DIM",
+            "nominal_mm": round((bmax_m[1] - bmin_m[1]) * 1000.0, 3),
+            "tol_plus_mm": 0.25,
+            "tol_minus_mm": -0.25,
+        },
+        {
+            "balloon_id": 3,
+            "characteristic": "Overall Z Thickness [Datum C]",
+            "gdt_symbol": "LINEAR_DIM",
+            "nominal_mm": round((bmax_m[2] - bmin_m[2]) * 1000.0, 3),
+            "tol_plus_mm": 0.15,
+            "tol_minus_mm": -0.15,
+        },
+    ]
+    for fmeta in tess["faces"]:
+        if len(pmi_fai_table) >= 12:
+            break
+        if fmeta["kind"] == "cylinder":
+            r_mm = math.sqrt(max(1e-8, fmeta["area_m2"] / (2.0 * math.pi))) * 1000.0
+            pmi_fai_table.append({
+                "balloon_id": len(pmi_fai_table) + 1,
+                "characteristic": f"Cylindrical Feature {fmeta['topo_id']} Est Dia",
+                "gdt_symbol": "TRUE_POS [A|B|C]",
+                "nominal_mm": round(2.0 * r_mm, 3),
+                "tol_plus_mm": 0.08,
+                "tol_minus_mm": -0.08,
+            })
+
+    exports: dict[str, str | None] = {"step": None, "iges": None, "stl": None, "dxf": None, "flat_pattern_dxf": None, "mesh_json": None}
     slug = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in part_name.lower()).strip("_") or "freeform_part"
     if export_dir is not None:
         export_dir.mkdir(parents=True, exist_ok=True)
         step_p = Path(spec.get("export_step_path") or (export_dir / f"{slug}.step"))
+        iges_p = Path(spec.get("export_iges_path") or (export_dir / f"{slug}.igs"))
         stl_p = Path(spec.get("export_stl_path") or (export_dir / f"{slug}.stl"))
         step_p.parent.mkdir(parents=True, exist_ok=True)
+        iges_p.parent.mkdir(parents=True, exist_ok=True)
         stl_p.parent.mkdir(parents=True, exist_ok=True)
         if not _export_xcaf_step_with_metadata(solid, step_p, part_name, density, density_source):
             cq.exporters.export(solid, str(step_p))
+        if _export_iges_shape(solid, iges_p):
+            exports["iges"] = str(iges_p)
         cq.exporters.export(solid, str(stl_p))
         exports["step"] = str(step_p)
         exports["stl"] = str(stl_p)
@@ -1550,6 +1794,8 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         "face_count": len(tess["faces"]),
         "edge_count": len(tess["edges"]),
         "triangle_count": len(tess["indices"]) // 3,
+        "pmi_fai_table": pmi_fai_table,
+        "rollback_checkpoints": rollback_checkpoints,
         "exports": exports,
         "physical_validation_status": "UNVALIDATED_CUSTOM",
         "tessellation": tess,

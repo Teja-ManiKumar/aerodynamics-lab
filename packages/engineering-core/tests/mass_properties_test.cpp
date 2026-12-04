@@ -9,6 +9,9 @@
 #include "lab/flight_sciences_ext.hpp"
 #include "lab/controls_and_systems.hpp"
 #include "lab/subsystems_and_survivability.hpp"
+#include "lab/viscous_3d_cfd.hpp"
+#include "lab/nonlinear_fea.hpp"
+#include "lab/spatial_bvh.hpp"
 
 #include <array>
 #include <cmath>
@@ -489,6 +492,132 @@ int main() {
         afc_on.flapless_rcs_delta_dbsm >= 0.0 || afc_on.control_rank_6dof != 6 || afc_off.afc_authority_ok) {
         std::cerr << "DARPA X-65 Active Flow Control & Universal Inventor C++20 check failed\n";
         return 47;
+    }
+
+    // Full 3D Viscous FVM Navier-Stokes (RANS k-omega SST + DDES-LES + CHT) Verification
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+
+        lab::ViscousCfdConfig cfd_a0;
+        cfd_a0.nx = 26; cfd_a0.ny = 16; cfd_a0.nz = 14;
+        cfd_a0.max_outer_iters = 36;
+        cfd_a0.airspeed_m_s = 32.0;
+        cfd_a0.alpha_deg = 0.0;
+        cfd_a0.chord_ref_m = 0.22;
+        cfd_a0.ref_area_m2 = 0.33;
+        const auto r_a0 = lab::solve_viscous_3d_cfd(wv, wi, cfd_a0);
+
+        lab::ViscousCfdConfig cfd_a6 = cfd_a0;
+        cfd_a6.alpha_deg = 6.0;
+        const auto r_a6 = lab::solve_viscous_3d_cfd(wv, wi, cfd_a6);
+
+        if (!r_a0.valid || !r_a6.valid || r_a6.cl <= r_a0.cl || r_a6.cd_friction <= 0.0 ||
+            r_a6.cd_pressure <= 0.0 || r_a6.mean_y_plus <= 0.0 || r_a6.streamlines_3d.empty() ||
+            r_a6.slice_cells.empty() || r_a6.tri_cp.size() != wi.size() / 3) {
+            std::cerr << "3D Viscous FVM RANS SST wing check failed (cl0=" << r_a0.cl << ", cl6=" << r_a6.cl
+                      << ", cdf=" << r_a6.cd_friction << ", cdp=" << r_a6.cd_pressure << ")\n";
+            return 48;
+        }
+
+        lab::ViscousCfdConfig cfd_trans = cfd_a6;
+        cfd_trans.airspeed_m_s = 290.0; // Mach ~0.85 transonic
+        cfd_trans.wall_heat_flux_w_m2 = 1200.0;
+        const auto r_tr = lab::solve_viscous_3d_cfd(wv, wi, cfd_trans);
+        if (!r_tr.valid || r_tr.cd_wave <= 0.0 || r_tr.peak_local_mach < 0.80 || r_tr.max_wall_temp_k <= cfd_trans.temperature_k) {
+            std::cerr << "3D Transonic + CHT thermal check failed\n";
+            return 49;
+        }
+
+        std::vector<std::array<float, 3>> cv;
+        std::vector<std::uint32_t> ci;
+        lab::build_verification_cylinder_mesh(0.08, 0.60, cv, ci);
+        lab::ViscousCfdConfig cfd_des;
+        cfd_des.closure = lab::ViscousClosureMode::DDES_SST;
+        cfd_des.nx = 24; cfd_des.ny = 14; cfd_des.nz = 14;
+        cfd_des.max_outer_iters = 24;
+        cfd_des.transient_steps = 6;
+        cfd_des.airspeed_m_s = 24.0;
+        cfd_des.chord_ref_m = 0.16;
+        cfd_des.ref_area_m2 = 0.096;
+        const auto r_des = lab::solve_viscous_3d_cfd(cv, ci, cfd_des);
+        if (!r_des.valid || r_des.strouhal_estimate <= 0.01 || r_des.cd_total <= 0.05) {
+            std::cerr << "3D DDES cylinder shedding check failed\n";
+            return 50;
+        }
+    }
+
+    // Nonlinear Structural FEA (Total Lagrangian, J2 Plasticity, Progressive Composite CDM, Explicit Bird-Strike Contact)
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+
+        lab::NonlinearFeaConfig comp_cfg;
+        comp_cfg.mode = lab::NonlinearFeaMode::ProgressiveCompositeCDM;
+        comp_cfg.nx = 5; comp_cfg.ny = 10; comp_cfg.nz = 2;
+        comp_cfg.aero_lift_n = 280.0;
+        comp_cfg.load_factor_g = 6.0;
+        const auto r_comp = lab::solve_nonlinear_fea_and_composites(wv, wi, comp_cfg);
+        if (!r_comp.valid || !r_comp.converged || r_comp.max_disp_mm <= 0.0 ||
+            r_comp.ply_report.size() != 8 || r_comp.eff_ex_gpa < 35.0 ||
+            r_comp.lpf_ultimate_factor < r_comp.fpf_load_factor) {
+            std::cerr << "Progressive Composite CDM FEA check failed (valid=" << r_comp.valid
+                      << ", conv=" << r_comp.converged << ", res=" << r_comp.newton_final_residual
+                      << ", disp=" << r_comp.max_disp_mm << ", ex=" << r_comp.eff_ex_gpa
+                      << ", fpf=" << r_comp.fpf_load_factor << ", lpf=" << r_comp.lpf_ultimate_factor << ")\n";
+            return 51;
+        }
+
+        lab::NonlinearFeaConfig j2_cfg = comp_cfg;
+        j2_cfg.mode = lab::NonlinearFeaMode::J2ElastoPlastic;
+        j2_cfg.youngs_modulus_pa = 69.0e9;
+        j2_cfg.yield_strength_mpa = 2.0; // low yield threshold to exercise J2 radial return path
+        j2_cfg.aero_lift_n = 3500.0;
+        const auto r_j2 = lab::solve_nonlinear_fea_and_composites(wv, wi, j2_cfg);
+        if (!r_j2.valid || r_j2.peak_eq_plastic_strain <= 0.0 || r_j2.peak_von_mises_mpa <= 0.0) {
+            std::cerr << "J2 Elasto-Plastic FEA check failed (vm=" << r_j2.peak_von_mises_mpa
+                      << ", ep=" << r_j2.peak_eq_plastic_strain << ")\n";
+            return 52;
+        }
+
+        lab::NonlinearFeaConfig imp_cfg = comp_cfg;
+        imp_cfg.mode = lab::NonlinearFeaMode::ExplicitBirdStrikeContact;
+        imp_cfg.impact_velocity_m_s = 65.0;
+        imp_cfg.impactor_mass_kg = 0.80;
+        imp_cfg.explicit_steps = 45;
+        const auto r_imp = lab::solve_nonlinear_fea_and_composites(wv, wi, imp_cfg);
+        if (!r_imp.valid || r_imp.peak_contact_force_n <= 0.0 || r_imp.peak_impact_accel_g <= 0.0) {
+            std::cerr << "Explicit Bird-Strike Contact FEA check failed\n";
+            return 53;
+        }
+    }
+
+    // Large-Assembly Spatial BVH (2,000 parts) + Class-A Gordon Continuity & Discrete Curvature
+    {
+        std::vector<lab::AabbItem> items;
+        items.reserve(2000);
+        for (int i = 0; i < 2000; ++i) {
+            const float x = static_cast<float>(i) * 0.05f;
+            const float xmax = (i == 0) ? 0.08f : (x + 0.02f); // intentionally overlap item 0 & 1
+            items.push_back({i, {x, -0.01f, -0.01f}, {xmax, 0.01f, 0.01f}});
+        }
+        lab::SpatialBVH bvh;
+        bvh.build(std::move(items));
+        const auto pairs = bvh.find_all_overlapping_pairs();
+        if (bvh.item_count() != 2000 || bvh.node_count() < 100 || pairs.size() != 1 ||
+            pairs[0].first != 0 || pairs[0].second != 1) {
+            std::cerr << "SpatialBVH 2000-part broadphase check failed (pairs=" << pairs.size() << ")\n";
+            return 54;
+        }
+
+        const auto gordon = lab::build_class_a_gordon_patch(1.2, 0.45, 0.14, 0.25, 16, 12);
+        if (!gordon.valid || !gordon.g2_class_a_ok || gordon.points.size() != 192 || gordon.tri_indices.empty()) {
+            std::cerr << "Class-A Gordon continuity check failed (gap_mm=" << gordon.max_g0_gap_mm
+                      << ", kink_deg=" << gordon.max_g1_kink_deg << ")\n";
+            return 55;
+        }
     }
 
     return 0;

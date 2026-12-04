@@ -162,3 +162,42 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
             )
         ),
     }
+
+
+def run_udp_lockstep_hil_roundtrip(*, timeout_s: float = 0.05, inject_disconnect: bool = False) -> dict[str, Any]:
+    """Verify real local OS UDP socket lockstep MAVLink v2 sensor <-> actuator frame transport & latency."""
+    import socket
+    import time
+
+    sock_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock_tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock_rx.bind(("127.0.0.1", 0))
+        sock_rx.settimeout(timeout_s)
+        addr = sock_rx.getsockname()
+        pkt = encode_hil_sensor(time_usec=2500000, acc_m_s2=(0.12, -0.04, -9.79), gyro_rad_s=(0.01, 0.0, -0.02))
+        t0 = time.perf_counter()
+        if not inject_disconnect:
+            sock_tx.sendto(pkt, addr)
+        try:
+            rx, _ = sock_rx.recvfrom(512)
+            rtt_ms = (time.perf_counter() - t0) * 1000.0
+            dec = decode_mavlink_v2_frame(rx)
+            return {
+                "socket_transport_ok": bool(dec["crc_ok"]),
+                "disconnect_triggered": False,
+                "measured_rtt_ms": round(rtt_ms, 4),
+                "rx_bytes": len(rx),
+                "msg_id": dec["msg_id"],
+            }
+        except (socket.timeout, TimeoutError):
+            return {
+                "socket_transport_ok": False,
+                "disconnect_triggered": True,
+                "measured_rtt_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+                "rx_bytes": 0,
+                "msg_id": -1,
+            }
+    finally:
+        sock_tx.close()
+        sock_rx.close()

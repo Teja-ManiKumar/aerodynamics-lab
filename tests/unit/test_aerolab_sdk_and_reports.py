@@ -1,0 +1,88 @@
+"""Public Aerolab Python SDK, UnitConverter & Self-Contained HTML Engineering Report Tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aerolab import AerolabSession, UnitConverter
+
+
+def test_unit_converter_exact_identities() -> None:
+    assert abs(UnitConverter.meters_to_feet(UnitConverter.feet_to_meters(125.0)) - 125.0) < 1e-9
+    assert abs(UnitConverter.mps_to_knots(UnitConverter.knots_to_mps(85.0)) - 85.0) < 1e-9
+    assert abs(UnitConverter.kg_to_lbm(1.0) - 2.20462262185) < 1e-9
+    assert abs(UnitConverter.newtons_to_lbf(100.0) - 22.480894387) < 1e-6
+    assert abs(UnitConverter.mpa_to_ksi(100.0) - 14.50377377) < 1e-6
+
+
+def test_aerolab_sdk_batch_sweep_and_html_report(tmp_path: Path) -> None:
+    session = AerolabSession(workspace_dir=tmp_path / "sdk_ws")
+    sweep = session.run_parametric_sweep([24.0, 42.0], alpha_deg=4.5)
+    assert len(sweep) == 2
+    assert sweep[0]["cl_3d"] > 0.2 and sweep[1]["reynolds"] > sweep[0]["reynolds"]
+
+    ca = session.build_class_a_surface(length_m=1.15, width_m=0.40)
+    assert ca["class_a_g2_pass"] is True
+
+    rep_path = tmp_path / "report.html"
+    rep = session.export_html_report(
+        {
+            "project_name": "SDK Validation UAV",
+            "aircraft_family": "fixed_wing",
+            "mass_kg": 2.45,
+            "wingspan_m": 1.80,
+            "airspeed_m_s": 32.0,
+            "cl": sweep[0]["cl_3d"],
+            "cd": sweep[0]["cd_total"],
+            "structural_fos": 2.65,
+        },
+        output_html=rep_path,
+    )
+    assert rep_path.is_file() and rep["size_bytes"] > 1500
+    assert len(rep["report_sha256"]) == 64
+    html_txt = rep_path.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in html_txt
+    assert "<svg" in html_txt
+    assert "DEVELOPMENT" in html_txt
+    assert "SDK Validation UAV" in html_txt
+    assert len(session.history) == 4
+
+
+def test_offline_aeropdm_delta_sync_and_tamper_guard(tmp_path: Path) -> None:
+    import json
+    import pytest
+    from desktop_worker.plm_vault import run_plm_vault_action
+
+    v_src = tmp_path / "vault_site_a"
+    v_dst = tmp_path / "vault_site_b"
+    pack_p = tmp_path / "sync" / "airframe.aeropdm"
+
+    run_plm_vault_action({"action": "inspect", "item_id": "WING-MAIN", "mass_kg": 1.8}, v_src)
+    run_plm_vault_action({"action": "checkout", "item_id": "WING-MAIN", "user": "alice"}, v_src)
+    run_plm_vault_action({"action": "checkin", "item_id": "WING-MAIN", "user": "alice", "mass_kg": 1.65}, v_src)
+    exp = run_plm_vault_action({"action": "export_delta_pack", "item_id": "WING-MAIN", "pack_path": str(pack_p)}, v_src)
+    assert pack_p.is_file() and ".aeropdm" in exp["message"]
+
+    imp = run_plm_vault_action({"action": "import_delta_pack", "item_id": "WING-MAIN", "pack_path": str(pack_p)}, v_dst)
+    assert imp["latest_rev"] == "B" and imp["revision_count"] >= 2
+
+    # Tamper detection on offline .aeropdm bundle
+    bad_pack = tmp_path / "sync" / "tampered.aeropdm"
+    doc = json.loads(pack_p.read_text(encoding="utf-8"))
+    doc["item"]["revisions"]["B"]["unit_mass_kg"] = 999.0
+    bad_pack.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 verification failed"):
+        run_plm_vault_action({"action": "import_delta_pack", "item_id": "WING-MAIN", "pack_path": str(bad_pack)}, v_dst)
+
+
+def test_es_ekf15_outage_and_catalog_expansion() -> None:
+    from geometry.standard_library import load_standard_library
+    from physics.autonomy.ekf_estimator import run_es_ekf15_verification
+
+    ekf_res = run_es_ekf15_verification(seed=11, duration_s=4.0, dt_s=0.01)
+    assert ekf_res["states"] == 15
+    assert ekf_res["post_outage_mean_err_m"] < 0.75
+
+    cat = load_standard_library()
+    assert len(cat["items"]) >= 150
+    assert len({it["id"] for it in cat["items"]}) == len(cat["items"])
