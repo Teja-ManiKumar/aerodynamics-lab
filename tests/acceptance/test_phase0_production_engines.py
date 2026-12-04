@@ -98,7 +98,7 @@ def test_sbom_exporter_covers_all_lockfiles(tmp_path):
     out = tmp_path / "sbom.json"
     subprocess.run([sys.executable, str(ROOT / "scripts/export_sbom.py"), "--output", str(out)], check=True, cwd=ROOT)
     sbom = json.loads(out.read_text(encoding="utf-8"))
-    assert sbom["project_license"] == "Apache-2.0"
+    assert sbom["project_license"] == "Elastic-2.0"
     assert sbom["counts"]["pypi_backend"] > 10
     assert sbom["counts"]["pypi_cad"] > 10
     assert sbom["counts"]["npm_web"] > 50

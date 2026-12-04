@@ -19,7 +19,7 @@ from package_windows_app import create_reproducible_installer_archive  # noqa: E
 INNO_TEMPLATE = """[Setup]
 AppName=Aerodynamics Lab
 AppVersion=1.0.0
-AppPublisher=Aerodynamics Lab Contributors
+AppPublisher=Teja-ManiKumar
 DefaultDirName={autopf}\\AerodynamicsLab
 DefaultGroupName=Aerodynamics Lab
 OutputBaseFilename=AerodynamicsLab-Setup-1.0.0-win64

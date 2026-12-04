@@ -49,4 +49,4 @@ python scripts/fetch_open_datasets.py --list
 
 ## License
 
-[Apache License 2.0](LICENSE) — Copyright 2026 Contributors.
+[Elastic License 2.0 (ELv2)](LICENSE) — Copyright 2026 Teja-ManiKumar (see [NOTICE](NOTICE) for third-party component and dataset attributions).

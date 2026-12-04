@@ -53,7 +53,7 @@ def test_cli_hil_probe_and_release_installer(tmp_path: Path) -> None:
     assert (rel_dir / "Install-AerodynamicsLab.ps1").is_file()
     assert (rel_dir / "LICENSES_AND_NOTICES.txt").is_file()
     lic_txt = (rel_dir / "LICENSES_AND_NOTICES.txt").read_text(encoding="utf-8")
-    assert "Copyright 2026 Aerodynamics Lab Contributors" in lic_txt and "Dear ImGui" in lic_txt and "GLFW" in lic_txt
+    assert "Copyright 2026 Teja-ManiKumar" in lic_txt and "Elastic License 2.0" in lic_txt and "Dear ImGui" in lic_txt and "GLFW" in lic_txt
     assert (rel_dir / "SHA256SUMS.txt").is_file()
     assert (rel_dir / "SBOM_CycloneDX.json").is_file()
     sbom_data = json.loads((rel_dir / "SBOM_CycloneDX.json").read_text(encoding="utf-8"))
