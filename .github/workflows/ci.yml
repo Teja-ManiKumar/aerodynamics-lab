@@ -170,9 +170,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install Python worker dependencies
+      - name: Install Python CAD and worker dependencies
         run: |
-          python -m pip install --require-hashes --only-binary=:all: -r apps/api/requirements.lock
+          python -m pip install --require-hashes --only-binary=:all: -r apps/desktop/requirements-cad.lock
           python -m pip check
       - name: Build and test C++20 lab_core and native workbench (macOS)
         run: |

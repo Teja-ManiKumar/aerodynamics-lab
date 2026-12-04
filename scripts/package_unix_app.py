@@ -96,7 +96,11 @@ def stage_linux_appdir(
                 src_p,
                 share_dir / pack,
                 dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "build", ".git", "*.obj", "*.a", "*.pdb", "*.exe", "*.zip", "*.tar.gz", "raw", "external"),
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", "*.pyc", "build", "build*", ".git",
+                    "*.obj", "*.o", "*.a", "*.pdb", "*.exe", "*.zip", "*.tar.gz",
+                    "raw", "external", "local", "cache",
+                ),
             )
 
     sbom = build_sbom(repo_root)
@@ -193,14 +197,16 @@ def main() -> int:
     parser.add_argument("target_dir", type=Path)
     parser.add_argument("--platform", choices=("linux", "macos", "both"), default="both")
     parser.add_argument("--version", default="0.2.0")
+    parser.add_argument("--tar", type=Path, default=None)
     args = parser.parse_args()
 
     out: dict[str, object] = {}
     if args.platform in ("linux", "both"):
+        tar_dest = args.tar if args.tar is not None else (args.target_dir / f"AerodynamicsLab-linux-x64-{args.version}.tar.gz")
         out["linux"] = stage_linux_appdir(
             args.target_dir / "linux",
             version=args.version,
-            tar_path=args.target_dir / f"AerodynamicsLab-linux-x64-{args.version}.tar.gz",
+            tar_path=tar_dest,
         )
     if args.platform in ("macos", "both"):
         out["macos"] = stage_macos_app_bundle(args.target_dir / "macos", version=args.version)

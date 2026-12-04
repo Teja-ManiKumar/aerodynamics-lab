@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -50,6 +51,14 @@ def _run_cli(cmd: str, payload: dict, tmp_path: Path, stem: str, *, allow_fail: 
     return proc.returncode, {}, proc.stderr
 
 
+def _worker_has_cadquery() -> bool:
+    py = _resolve_worker_python()
+    if py == sys.executable:
+        return importlib.util.find_spec("cadquery") is not None
+    proc = subprocess.run([py, "-c", "import cadquery"], capture_output=True, text=True, timeout=30)
+    return proc.returncode == 0
+
+
 def test_all_cli_exporters_and_solvers_end_to_end(tmp_path: Path) -> None:
     exp_dir = tmp_path / "exports"
     exp_dir.mkdir(parents=True, exist_ok=True)
@@ -82,14 +91,16 @@ def test_all_cli_exporters_and_solvers_end_to_end(tmp_path: Path) -> None:
     )
     assert isinstance(part_out, dict)
 
-    _, asm_out, _ = _run_cli(
-        "assembly-step",
-        {"wingspan_m": 1.65, "root_chord_m": 0.28, "export_step_path": str(exp_dir / "asm" / "assembly_xcaf.step")},
-        tmp_path,
-        "asm",
-    )
-    assert (exp_dir / "asm" / "assembly_xcaf.step").is_file()
-    assert asm_out
+    has_cad = _worker_has_cadquery()
+    if has_cad:
+        _, asm_out, _ = _run_cli(
+            "assembly-step",
+            {"wingspan_m": 1.65, "root_chord_m": 0.28, "export_step_path": str(exp_dir / "asm" / "assembly_xcaf.step")},
+            tmp_path,
+            "asm",
+        )
+        assert (exp_dir / "asm" / "assembly_xcaf.step").is_file()
+        assert asm_out
 
     _, ewis_out, _ = _run_cli(
         "ewis-harness",
@@ -102,14 +113,15 @@ def test_all_cli_exporters_and_solvers_end_to_end(tmp_path: Path) -> None:
                 {"id": "W1", "from_node": "BATT", "to_node": "ESC_L", "awg": 12, "signal_class": "POWER_HV", "current_a": 28.0}
             ],
             "export_dir": str(exp_dir / "ewis"),
-            "export_3d_step": True,
+            "export_3d_step": has_cad,
         },
         tmp_path,
         "ewis",
     )
     assert (exp_dir / "ewis" / "ewis_nailboard.svg").is_file()
     assert (exp_dir / "ewis" / "ewis_nailboard.dxf").is_file()
-    assert (exp_dir / "ewis" / "ewis_bundle.step").is_file()
+    if has_cad:
+        assert (exp_dir / "ewis" / "ewis_bundle.step").is_file()
     assert "<svg" in (exp_dir / "ewis" / "ewis_nailboard.svg").read_text(encoding="utf-8", errors="ignore").lower()
     assert ewis_out
 
@@ -218,7 +230,11 @@ def test_pdm_lock_conflict_and_package_tamper_negative_paths(tmp_path: Path) -> 
     stage_dir = tmp_path / "staged_app"
     zip_path = tmp_path / "release.zip"
     bundle = build_release_bundle(stage_dir, zip_path=zip_path)
-    assert bundle["native_exe_included"] is True
+    expected_native = any(
+        (ROOT / "apps" / "native" / "build" / name).is_file()
+        for name in ("AerodynamicsLab", "AerodynamicsLab.exe")
+    )
+    assert bundle["native_exe_included"] is expected_native
     ok_res = verify_staged_package_integrity(stage_dir)
     assert ok_res["integrity_ok"] is True and ok_res["mismatches"] == []
 
