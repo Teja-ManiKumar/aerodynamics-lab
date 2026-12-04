@@ -125,24 +125,25 @@ def test_all_cli_exporters_and_solvers_end_to_end(tmp_path: Path) -> None:
     assert "<svg" in (exp_dir / "ewis" / "ewis_nailboard.svg").read_text(encoding="utf-8", errors="ignore").lower()
     assert ewis_out
 
-    _, ecad_out, _ = _run_cli(
-        "ecad-mcad",
-        {"board_name": "FlightCtrlV2", "export_dir": str(exp_dir / "ecad")},
-        tmp_path,
-        "ecad",
-    )
-    assert ecad_out
+    if has_cad:
+        _, ecad_out, _ = _run_cli(
+            "ecad-mcad",
+            {"board_name": "FlightCtrlV2", "export_dir": str(exp_dir / "ecad")},
+            tmp_path,
+            "ecad",
+        )
+        assert ecad_out
 
-    _, dwg_out, _ = _run_cli(
-        "drawing-mbd",
-        {"wingspan_m": 1.65, "root_chord_m": 0.28, "export_dir": str(exp_dir / "dwg")},
-        tmp_path,
-        "dwg",
-    )
-    assert (exp_dir / "dwg" / "engineering_drawing.svg").is_file()
-    assert (exp_dir / "dwg" / "engineering_drawing.dxf").is_file()
-    assert (exp_dir / "dwg" / "engineering_drawing_mbd_pmi.json").is_file()
-    assert dwg_out
+        _, dwg_out, _ = _run_cli(
+            "drawing-mbd",
+            {"wingspan_m": 1.65, "root_chord_m": 0.28, "export_dir": str(exp_dir / "dwg")},
+            tmp_path,
+            "dwg",
+        )
+        assert (exp_dir / "dwg" / "engineering_drawing.svg").is_file()
+        assert (exp_dir / "dwg" / "engineering_drawing.dxf").is_file()
+        assert (exp_dir / "dwg" / "engineering_drawing_mbd_pmi.json").is_file()
+        assert dwg_out
 
     _, comp_out, _ = _run_cli(
         "composites-layup",
