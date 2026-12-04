@@ -276,9 +276,6 @@ OpenClGpuSolveResult solve_3d_poisson_opencl_gpu(int nx_in, int ny_in, int nz_in
             for (int i = 1; i < nx - 1; ++i) {
                 for (int j = 1; j < ny - 1; ++j) {
                     const int base = (i * ny + j) * nz;
-#ifdef _OPENMP
-#pragma omp simd
-#endif
                     for (int k = 1; k < nz - 1; ++k) {
                         const int gid = base + k;
                         const int sx = ny * nz;

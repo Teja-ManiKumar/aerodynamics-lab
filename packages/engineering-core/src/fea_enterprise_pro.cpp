@@ -435,6 +435,54 @@ double solve_hermitian_lowest_hz(const std::vector<std::complex<double>> &Kh, co
     return freqs.empty() ? 0.0 : freqs.front();
 }
 
+// Deterministic Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite 3-DOF elasticity.
+bool solve_spd_jacobi_cg(
+    const CsrMatrix &K,
+    const std::vector<double> &rhs,
+    std::vector<double> &u,
+    int max_iters = 2000,
+    double rel_tol = 1e-10) {
+    const int n = K.n;
+    if (n <= 0 || static_cast<int>(rhs.size()) != n) return false;
+    u.assign(n, 0.0);
+    const std::vector<double> diag = K.diagonal();
+    std::vector<double> inv_d(n, 1.0);
+    for (int i = 0; i < n; ++i) {
+        inv_d[i] = (diag[i] > 1e-18) ? (1.0 / diag[i]) : 1.0;
+    }
+    auto dot = [&](const std::vector<double> &a, const std::vector<double> &b) {
+        double s = 0.0;
+        for (int i = 0; i < n; ++i) s += a[i] * b[i];
+        return s;
+    };
+    double b2 = dot(rhs, rhs);
+    if (b2 < 1e-30) return true;
+    const double tol2 = rel_tol * rel_tol * b2;
+
+    std::vector<double> r = rhs, z(n, 0.0), p(n, 0.0), kp(n, 0.0);
+    for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
+    p = z;
+    double rz = dot(r, z);
+    for (int it = 0; it < max_iters; ++it) {
+        K.matvec(p, kp);
+        const double pkp = dot(p, kp);
+        if (pkp <= 1e-30) break;
+        const double alpha = rz / pkp;
+        for (int i = 0; i < n; ++i) {
+            u[i] += alpha * p[i];
+            r[i] -= alpha * kp[i];
+        }
+        if (dot(r, r) <= tol2) return true;
+        for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
+        const double rz_next = dot(r, z);
+        if (rz <= 1e-36) break;
+        const double beta = rz_next / rz;
+        for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
+        rz = rz_next;
+    }
+    return dot(r, r) <= 1e-12 * b2;
+}
+
 } // namespace
 
 ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
@@ -1052,7 +1100,7 @@ Quad8ShellResult solve_cquad8_shell_mesh(
 BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double external_pull_n) {
     BoltPretensionResult res;
     // Build a 3D 2-flange + M8 bolt-shank H8 finite element sub-assembly (two 2x2x1 H8 stacked plates clamped at z=0.01m)
-    const int nx = 3, ny = 2, nz = 2; // lower flange k=0, upper flange k=1 split by unilateral gap interface
+    const int nx = 3, ny = 2; // lower flange k=0, upper flange k=1 split by unilateral gap interface
     const double dx = 0.015, dy = 0.015, dz = 0.010;
     std::vector<std::array<double, 3>> nodes;
     auto push_block = [&](double z0) -> int {
@@ -2052,8 +2100,8 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
                     rows.push_back(3 * n1 + 2); cols.push_back(3 * n1 + 2); vals.push_back(kc);
                     rows.push_back(3 * n0 + 2); cols.push_back(3 * n1 + 2); vals.push_back(-kc);
                     rows.push_back(3 * n1 + 2); cols.push_back(3 * n0 + 2); vals.push_back(-kc);
-                    rhs[3 * n0 + 2] += lambda_cp[pi] / static_cast<double>(n_cp);
-                    rhs[3 * n1 + 2] -= lambda_cp[pi] / static_cast<double>(n_cp);
+                    rhs[3 * n0 + 2] -= lambda_cp[pi];
+                    rhs[3 * n1 + 2] += lambda_cp[pi];
                 }
                 for (int d = 0; d < 2; ++d) {
                     rows.push_back(3 * n0 + d); cols.push_back(3 * n0 + d); vals.push_back(1e5);
@@ -2062,20 +2110,41 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
                     rows.push_back(3 * n1 + d); cols.push_back(3 * n0 + d); vals.push_back(-1e5);
                 }
             }
-            const double pen = E_al * 1e4;
+            std::vector<uint8_t> is_fixed(ndof, 0);
             for (int i = 0; i <= nx; ++i)
                 for (int j = 0; j <= ny; ++j) {
                     const int bn = nid_blk(b_low, i, j, 0);
-                    for (int d = 0; d < 3; ++d) { rows.push_back(3 * bn + d); cols.push_back(3 * bn + d); vals.push_back(pen); }
+                    for (int d = 0; d < 3; ++d) is_fixed[3 * bn + d] = 1;
                 }
             if (load_pull_n > 0.0) {
                 const double f_each = load_pull_n / static_cast<double>((nx + 1) * (ny + 1));
                 for (int i = 0; i <= nx; ++i)
                     for (int j = 0; j <= ny; ++j) rhs[3 * nid_blk(b_up, i, j, 1) + 2] += f_each;
             }
+            std::vector<int> f_rows, f_cols;
+            std::vector<double> f_vals;
+            f_rows.reserve(rows.size() + ndof);
+            f_cols.reserve(cols.size() + ndof);
+            f_vals.reserve(vals.size() + ndof);
+            const double k_dir = E_al * dx;
+            for (std::size_t k = 0; k < rows.size(); ++k) {
+                if (!is_fixed[rows[k]] && !is_fixed[cols[k]]) {
+                    f_rows.push_back(rows[k]);
+                    f_cols.push_back(cols[k]);
+                    f_vals.push_back(vals[k]);
+                }
+            }
+            for (int d = 0; d < ndof; ++d) {
+                if (is_fixed[d]) {
+                    f_rows.push_back(d);
+                    f_cols.push_back(d);
+                    f_vals.push_back(k_dir);
+                    rhs[d] = 0.0;
+                }
+            }
             CsrMatrix K;
-            K.build_from_triplets(ndof, rows, cols, vals);
-            solve_cg_amg(K, rhs, u, 700, 1e-8);
+            K.build_from_triplets(ndof, f_rows, f_cols, f_vals);
+            solve_spd_jacobi_cg(K, rhs, u, 3000, 1e-10);
             bool changed = false;
             double max_pen_m = 0.0;
             for (std::size_t pi = 0; pi < n_cp; ++pi) {
@@ -2102,7 +2171,7 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     double clamp1 = 0.0;
     for (std::size_t pi = 0; pi < n_cp; ++pi) {
         const double gap = u[3 * contact_pairs[pi].second + 2] - u[3 * contact_pairs[pi].first + 2];
-        if (gap < 0.0) clamp1 += (-gap) * kc_eff + lambda_cp[pi] / static_cast<double>(n_cp);
+        if (gap < 0.0) clamp1 += (-gap) * kc_eff + lambda_cp[pi];
     }
     res.step1_bolt_clamp_n = clamp1;
     res.steps_completed = 1;
@@ -2115,7 +2184,8 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
             std::array<std::array<double, 3>, 8> xn{};
             for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
             const double vm_mpa = std::max(0.1, 1.0e-6 * element_h8_center_vm_pa(xn, elems[ei], u, elem_E[ei], nu));
-            elem_creep_strain[ei] += 1.2e-8 * std::pow(vm_mpa, 2.1) * 900.0;
+            // Aluminum Norton power-law creep rate (~1.2e-11 MPa^-2.1 s^-1 -> ~0.1-0.5%/hr at ~200-300 MPa)
+            elem_creep_strain[ei] += 1.2e-11 * std::pow(vm_mpa, 2.1) * 900.0;
             max_creep_pct = std::max(max_creep_pct, 100.0 * elem_creep_strain[ei]);
             const double sig_rel = elem_E[ei] * elem_creep_strain[ei];
             const double sn[8][3]{{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
@@ -2167,24 +2237,58 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
                         g_rows.push_back(3 * el[a] + r); g_cols.push_back(3 * el[b] + c); g_vals.push_back(stress_ratio * kij);
                     }
     }
-    const double pen = E_al * 1e4;
+    const double kb_buck = k_bolt_axial / static_cast<double>(bolt_top.size());
+    for (std::size_t bi = 0; bi < bolt_top.size(); ++bi) {
+        const int dt = 3 * bolt_top[bi] + 2, db = 3 * bolt_bot[bi] + 2;
+        k_rows.push_back(dt); k_cols.push_back(dt); k_vals.push_back(kb_buck);
+        k_rows.push_back(db); k_cols.push_back(db); k_vals.push_back(kb_buck);
+        k_rows.push_back(dt); k_cols.push_back(db); k_vals.push_back(-kb_buck);
+        k_rows.push_back(db); k_cols.push_back(dt); k_vals.push_back(-kb_buck);
+    }
+    for (std::size_t pi = 0; pi < n_cp; ++pi) {
+        const int n0 = contact_pairs[pi].first, n1 = contact_pairs[pi].second;
+        for (int d = 0; d < 2; ++d) {
+            k_rows.push_back(3 * n0 + d); k_cols.push_back(3 * n0 + d); k_vals.push_back(1e5);
+            k_rows.push_back(3 * n1 + d); k_cols.push_back(3 * n1 + d); k_vals.push_back(1e5);
+            k_rows.push_back(3 * n0 + d); k_cols.push_back(3 * n1 + d); k_vals.push_back(-1e5);
+            k_rows.push_back(3 * n1 + d); k_cols.push_back(3 * n0 + d); k_vals.push_back(-1e5);
+        }
+    }
+    std::vector<uint8_t> is_fixed_buck(ndof, 0);
     for (int i = 0; i <= nx; ++i)
         for (int j = 0; j <= ny; ++j) {
             const int bn = nid_blk(b_low, i, j, 0);
-            for (int d = 0; d < 3; ++d) {
-                k_rows.push_back(3 * bn + d); k_cols.push_back(3 * bn + d); k_vals.push_back(pen);
-                g_rows.push_back(3 * bn + d); g_cols.push_back(3 * bn + d); g_vals.push_back(1e-6);
-            }
+            for (int d = 0; d < 3; ++d) is_fixed_buck[3 * bn + d] = 1;
         }
+    std::vector<int> fk_rows, fk_cols, fg_rows, fg_cols;
+    std::vector<double> fk_vals, fg_vals;
+    const double k_dir_b = E_al * dx;
+    for (std::size_t k = 0; k < k_rows.size(); ++k) {
+        if (!is_fixed_buck[k_rows[k]] && !is_fixed_buck[k_cols[k]]) {
+            fk_rows.push_back(k_rows[k]); fk_cols.push_back(k_cols[k]); fk_vals.push_back(k_vals[k]);
+        }
+    }
+    for (std::size_t k = 0; k < g_rows.size(); ++k) {
+        if (!is_fixed_buck[g_rows[k]] && !is_fixed_buck[g_cols[k]]) {
+            fg_rows.push_back(g_rows[k]); fg_cols.push_back(g_cols[k]); fg_vals.push_back(g_vals[k]);
+        }
+    }
+    for (int d = 0; d < ndof; ++d) {
+        if (is_fixed_buck[d]) {
+            fk_rows.push_back(d); fk_cols.push_back(d); fk_vals.push_back(k_dir_b);
+            fg_rows.push_back(d); fg_cols.push_back(d); fg_vals.push_back(1e-12);
+        }
+    }
     CsrMatrix K_buck, G_buck;
-    K_buck.build_from_triplets(ndof, k_rows, k_cols, k_vals);
-    G_buck.build_from_triplets(ndof, g_rows, g_cols, g_vals);
+    K_buck.build_from_triplets(ndof, fk_rows, fk_cols, fk_vals);
+    G_buck.build_from_triplets(ndof, fg_rows, fg_cols, fg_vals);
     std::vector<double> phi(ndof, 0.0), gp(ndof, 0.0), kp(ndof, 0.0);
-    for (int i = 0; i < nn; ++i) phi[3 * i + 2] = nodes[i][2];
+    for (int i = 0; i < nn; ++i) {
+        if (!is_fixed_buck[3 * i + 2]) phi[3 * i + 2] = nodes[i][2];
+    }
     for (int it = 0; it < 5; ++it) {
         G_buck.matvec(phi, gp);
-        std::fill(kp.begin(), kp.end(), 0.0);
-        solve_cg_amg(K_buck, gp, kp, 300, 1e-7);
+        solve_spd_jacobi_cg(K_buck, gp, kp, 1500, 1e-9);
         double nrm = 0.0;
         for (double v : kp) nrm += v * v;
         nrm = std::sqrt(std::max(1e-24, nrm));
@@ -2239,6 +2343,54 @@ QuadraticC3d10Mesh generate_quadratic_c3d10_mesh(const ConformalFeaMesh &hex_mes
     out.n_c3d10_elements = static_cast<int>(out.c3d10_elements.size());
     out.valid = (out.n_c3d10_elements > 0);
     return out;
+}
+
+// Deterministic Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite 3-DOF elasticity.
+bool solve_spd_jacobi_cg(
+    const CsrMatrix &K,
+    const std::vector<double> &rhs,
+    std::vector<double> &u,
+    int max_iters = 2000,
+    double rel_tol = 1e-10) {
+    const int n = K.n;
+    if (n <= 0 || static_cast<int>(rhs.size()) != n) return false;
+    u.assign(n, 0.0);
+    const std::vector<double> diag = K.diagonal();
+    std::vector<double> inv_d(n, 1.0);
+    for (int i = 0; i < n; ++i) {
+        inv_d[i] = (diag[i] > 1e-18) ? (1.0 / diag[i]) : 1.0;
+    }
+    auto dot = [&](const std::vector<double> &a, const std::vector<double> &b) {
+        double s = 0.0;
+        for (int i = 0; i < n; ++i) s += a[i] * b[i];
+        return s;
+    };
+    double b2 = dot(rhs, rhs);
+    if (b2 < 1e-30) return true;
+    const double tol2 = rel_tol * rel_tol * b2;
+
+    std::vector<double> r = rhs, z(n, 0.0), p(n, 0.0), kp(n, 0.0);
+    for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
+    p = z;
+    double rz = dot(r, z);
+    for (int it = 0; it < max_iters; ++it) {
+        K.matvec(p, kp);
+        const double pkp = dot(p, kp);
+        if (pkp <= 1e-30) break;
+        const double alpha = rz / pkp;
+        for (int i = 0; i < n; ++i) {
+            u[i] += alpha * p[i];
+            r[i] -= alpha * kp[i];
+        }
+        if (dot(r, r) <= tol2) return true;
+        for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
+        const double rz_next = dot(r, z);
+        if (rz <= 1e-36) break;
+        const double beta = rz_next / rz;
+        for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
+        rz = rz_next;
+    }
+    return dot(r, r) <= 1e-12 * b2;
 }
 
 } // namespace lab
