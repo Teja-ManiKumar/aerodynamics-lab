@@ -10,18 +10,45 @@ int main() {
     // 1. CAD Enterprise NX / CATIA / ICEM Surf Suite
     const auto conv = lab::solve_convergent_synchronous_edit(4.0, 18.0);
     assert(conv.valid && conv.watertight);
+    assert(conv.boundary_edges == 0 && conv.non_manifold_edges == 0 && conv.degenerate_facets == 0);
     assert(conv.merged_facets > 100);
     assert(conv.edited_volume_cm3 > conv.base_volume_cm3);
     assert(conv.volume_delta_pct > 1.0);
+
+    // Open-mesh watertightness regression guard: cube missing top face (10 triangles) must be rejected
+    {
+        const std::vector<std::array<float, 3>> open_v = {
+            {0.0f, 0.0f, 0.0f}, {0.1f, 0.0f, 0.0f}, {0.1f, 0.1f, 0.0f}, {0.0f, 0.1f, 0.0f},
+            {0.0f, 0.0f, 0.1f}, {0.1f, 0.0f, 0.1f}, {0.1f, 0.1f, 0.1f}, {0.0f, 0.1f, 0.1f},
+        };
+        const std::vector<std::uint32_t> open_i = {
+            0, 2, 1, 0, 3, 2, // bottom
+            0, 1, 5, 0, 5, 4, // side 1
+            1, 2, 6, 1, 6, 5, // side 2
+            2, 3, 7, 2, 7, 6, // side 3
+            3, 0, 4, 3, 4, 7, // side 4 (top missing!)
+        };
+        const std::vector<int> open_f(10, 0);
+        const auto open_res = lab::solve_convergent_synchronous_edit_on_mesh(open_v, open_i, open_f, 1, 2.0);
+        assert(!open_res.watertight && !open_res.valid && open_res.boundary_edges == 4);
+    }
 
     const auto class_a = lab::sculpt_class_a_bezier_surface(12.0, 4.5);
     assert(class_a.valid && class_a.micron_tolerance_ok);
     assert(class_a.rms_fit_error_um < 25.0);
     assert(class_a.max_g1_kink_deg < 0.5);
 
-    const auto pmi = lab::convert_2d_drawing_to_3d_pmi_and_fai(1650.0, 280.0);
-    assert(pmi.valid && pmi.as9102_complete);
-    assert(pmi.total_characteristics >= 4 && pmi.passed_characteristics == pmi.total_characteristics);
+    // Unmeasured bounds must never report AS9102 completion without supplied measurements
+    const auto pmi_plan = lab::convert_2d_drawing_to_3d_pmi_and_fai(1650.0, 280.0);
+    assert(pmi_plan.valid && pmi_plan.total_characteristics == 5);
+    assert(pmi_plan.measured_characteristics == 0 && pmi_plan.passed_characteristics == 0);
+    assert(!pmi_plan.as9102_complete && pmi_plan.status == "UNMEASURED_PLAN_ONLY");
+
+    // Supplied actual measurements inside tolerance complete AS9102
+    const auto pmi_measured = lab::convert_2d_drawing_to_3d_pmi_and_fai(
+        1650.0, 280.0, {1649.8, 280.1, 0.03, 0.06, 0.02});
+    assert(pmi_measured.valid && pmi_measured.as9102_complete);
+    assert(pmi_measured.measured_characteristics == 5 && pmi_measured.passed_characteristics == 5);
 
     const auto sm = lab::solve_aerospace_sheet_metal_features(1.6, 2.0, 22.0);
     assert(sm.valid && sm.bend_ok);

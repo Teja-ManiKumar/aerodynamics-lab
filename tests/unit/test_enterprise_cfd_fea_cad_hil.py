@@ -13,6 +13,8 @@ from physics.structures.nonlinear_composites_fea import solve_nonlinear_composit
 
 def test_viscous_3d_cfd_subsonic_transonic_and_ddes() -> None:
     sub = run_viscous_3d_navier_stokes({"airspeed_m_s": 28.0, "alpha_deg": 5.0, "closure": "RANS_KW_SST"})
+    assert sub["solver_fidelity"] == "QUASI_3D_CORRELATION_MODEL"
+    assert sub["is_full_3d_fvm_navier_stokes"] is False
     assert sub["cl_3d"] > 0.25
     assert sub["cd_friction"] > 0.0 and sub["cd_pressure"] > 0.0 and sub["cd_induced"] > 0.0
     assert sub["estimated_y_plus"] > 0.0

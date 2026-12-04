@@ -547,6 +547,7 @@ void AppWorkbench::rebuild_geometry() {
         ws.airspeed_m_s = std::max(2.0, static_cast<double>(params.airspeed_m_s));
         cfd_fea_cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
     }
+    boundary_dirty = true;
     sync_feature_tree();
 }
 
@@ -977,6 +978,11 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
+    draw_boundary_search_window(
+        show_boundary_search_window, boundary_include_mode5,
+        params, scene, &cfd_fea_cache, boundary_report, boundary_dirty, export_banner,
+        [this]() { push_undo_snapshot(); },
+        [this]() { rebuild_geometry(); });
     draw_modals();
 }
 

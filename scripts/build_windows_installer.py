@@ -19,7 +19,7 @@ from package_windows_app import create_reproducible_installer_archive  # noqa: E
 INNO_TEMPLATE = """[Setup]
 AppName=Aerodynamics Lab
 AppVersion=1.0.0
-AppPublisher=Aerodynamics Lab Contributors
+AppPublisher=Teja-ManiKumar
 DefaultDirName={autopf}\\AerodynamicsLab
 DefaultGroupName=Aerodynamics Lab
 OutputBaseFilename=AerodynamicsLab-Setup-1.0.0-win64
@@ -81,8 +81,12 @@ def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> d
 
     (output_dir / "AerodynamicsLab.iss").write_text(INNO_TEMPLATE, encoding="utf-8")
     (output_dir / "Install-AerodynamicsLab.ps1").write_text(PS_INSTALLER, encoding="utf-8")
+    notice_text = (ROOT / "NOTICE").read_text(encoding="utf-8") if (ROOT / "NOTICE").is_file() else ""
     (output_dir / "LICENSES_AND_NOTICES.txt").write_text(
-        (ROOT / "LICENSE").read_text(encoding="utf-8") + "\nSee data/registry.json for dataset scopes.\n",
+        notice_text
+        + ("\n" + "=" * 80 + "\n\n" if notice_text else "")
+        + (ROOT / "LICENSE").read_text(encoding="utf-8")
+        + "\nSee data/registry.json and docs/SOURCES.md for dataset license scopes.\n",
         encoding="utf-8",
     )
 

@@ -18,5 +18,9 @@ def test_p0d_007_icing_accretion_melting_shedding_and_bounds():
     assert unheated["drag_multiplier"] > 1.0
     assert heated["shedding_event"] is True
 
+    micro_uav = evaluate_icing_and_shedding(oat_c=-4.0, lwc_g_m3=0.6, exposure_s=60.0, aircraft_mass_kg=0.5)
+    heavy_uav = evaluate_icing_and_shedding(oat_c=-4.0, lwc_g_m3=0.6, exposure_s=60.0, aircraft_mass_kg=10.0)
+    assert micro_uav["max_allowable_ice_kg"] < heavy_uav["max_allowable_ice_kg"]
+
     with pytest.raises(ValueError, match="OAT"):
         evaluate_icing_and_shedding(oat_c=-40.0, lwc_g_m3=0.4, exposure_s=10.0)

@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
 #include <numbers>
 #include <queue>
+#include <set>
+#include <tuple>
 
 namespace lab {
 namespace {
@@ -12,12 +17,110 @@ constexpr double kPi = std::numbers::pi_v<double>;
 double mesh_signed_volume_cm3(const std::vector<std::array<float, 3>> &v, const std::vector<std::uint32_t> &ind) {
     double vol6 = 0.0;
     for (std::size_t t = 0; t + 2 < ind.size(); t += 3) {
+        if (ind[t] >= v.size() || ind[t + 1] >= v.size() || ind[t + 2] >= v.size()) continue;
         const auto &a = v[ind[t]], &b = v[ind[t + 1]], &c = v[ind[t + 2]];
         vol6 += a[0] * (b[1] * c[2] - b[2] * c[1]) -
                 a[1] * (b[0] * c[2] - b[2] * c[0]) +
                 a[2] * (b[0] * c[1] - b[1] * c[0]);
     }
     return std::abs(vol6 / 6.0) * 1e6; // m^3 -> cm^3
+}
+
+struct QuantVertex {
+    std::int64_t x = 0, y = 0, z = 0;
+    bool operator<(const QuantVertex &o) const {
+        return std::tie(x, y, z) < std::tie(o.x, o.y, o.z);
+    }
+    bool operator==(const QuantVertex &o) const {
+        return x == o.x && y == o.y && z == o.z;
+    }
+};
+
+struct TopologyAudit {
+    int boundary_edges = 0;
+    int non_manifold_edges = 0;
+    int degenerate_facets = 0;
+    bool watertight = false;
+};
+
+TopologyAudit audit_closed_manifold_topology(
+    const std::vector<std::array<float, 3>> &v,
+    const std::vector<std::uint32_t> &ind) {
+    TopologyAudit ta;
+    if (v.empty() || ind.size() < 12 || (ind.size() % 3) != 0) return ta;
+
+    float minx = v[0][0], maxx = v[0][0], miny = v[0][1], maxy = v[0][1], minz = v[0][2], maxz = v[0][2];
+    for (const auto &p : v) {
+        minx = std::min(minx, p[0]); maxx = std::max(maxx, p[0]);
+        miny = std::min(miny, p[1]); maxy = std::max(maxy, p[1]);
+        minz = std::min(minz, p[2]); maxz = std::max(maxz, p[2]);
+    }
+    const double dx = maxx - minx, dy = maxy - miny, dz = maxz - minz;
+    const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double qstep = std::max(1e-7, diag * 1e-5);
+    const double inv_q = 1.0 / qstep;
+
+    auto qpt = [&](const std::array<float, 3> &p) -> QuantVertex {
+        return {
+            static_cast<std::int64_t>(std::llround(p[0] * inv_q)),
+            static_cast<std::int64_t>(std::llround(p[1] * inv_q)),
+            static_cast<std::int64_t>(std::llround(p[2] * inv_q)),
+        };
+    };
+
+    struct EdgeCounts {
+        int forward = 0;
+        int reverse = 0;
+    };
+    std::map<std::pair<QuantVertex, QuantVertex>, EdgeCounts> edge_map;
+
+    const std::size_t n_tris = ind.size() / 3;
+    for (std::size_t t = 0; t < n_tris; ++t) {
+        const std::uint32_t i0 = ind[3 * t], i1 = ind[3 * t + 1], i2 = ind[3 * t + 2];
+        if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size()) {
+            ++ta.degenerate_facets;
+            continue;
+        }
+        const auto &a = v[i0], &b = v[i1], &c = v[i2];
+        const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+        if (cx * cx + cy * cy + cz * cz <= 1e-22) {
+            ++ta.degenerate_facets;
+            continue;
+        }
+        const QuantVertex qa = qpt(a), qb = qpt(b), qc = qpt(c);
+        if (qa == qb || qb == qc || qc == qa) {
+            ++ta.degenerate_facets;
+            continue;
+        }
+        const QuantVertex tri_q[3] = {qa, qb, qc};
+        for (int e = 0; e < 3; ++e) {
+            const QuantVertex p = tri_q[e];
+            const QuantVertex q = tri_q[(e + 1) % 3];
+            if (p < q) {
+                ++edge_map[{p, q}].forward;
+            } else {
+                ++edge_map[{q, p}].reverse;
+            }
+        }
+    }
+
+    for (const auto &[edge, cnt] : edge_map) {
+        (void)edge;
+        const int total = cnt.forward + cnt.reverse;
+        if (total == 1) {
+            ++ta.boundary_edges;
+        } else if (total != 2 || cnt.forward != 1 || cnt.reverse != 1) {
+            ++ta.non_manifold_edges;
+        }
+    }
+
+    ta.watertight = !edge_map.empty() &&
+                    ta.degenerate_facets == 0 &&
+                    ta.boundary_edges == 0 &&
+                    ta.non_manifold_edges == 0;
+    return ta;
 }
 } // namespace
 
@@ -57,6 +160,34 @@ ConvergentEditResult solve_convergent_synchronous_edit_on_mesh(
         }
         n_sum[2] = 1.0;
     }
+    // Propagate vertex displacement across coincident spatial positions so
+    // duplicated face-corner vertices stay welded and the edited solid stays watertight.
+    float minx = verts[0][0], maxx = verts[0][0], miny = verts[0][1], maxy = verts[0][1], minz = verts[0][2], maxz = verts[0][2];
+    for (const auto &p : verts) {
+        minx = std::min(minx, p[0]); maxx = std::max(maxx, p[0]);
+        miny = std::min(miny, p[1]); maxy = std::max(maxy, p[1]);
+        minz = std::min(minz, p[2]); maxz = std::max(maxz, p[2]);
+    }
+    const double diag = std::sqrt(
+        std::pow(maxx - minx, 2.0) + std::pow(maxy - miny, 2.0) + std::pow(maxz - minz, 2.0));
+    const double inv_q = 1.0 / std::max(1e-7, diag * 1e-5);
+    auto qpt = [&](const std::array<float, 3> &p) -> QuantVertex {
+        return {
+            static_cast<std::int64_t>(std::llround(p[0] * inv_q)),
+            static_cast<std::int64_t>(std::llround(p[1] * inv_q)),
+            static_cast<std::int64_t>(std::llround(p[2] * inv_q)),
+        };
+    };
+    std::set<QuantVertex> move_q;
+    for (std::size_t i = 0; i < verts.size(); ++i) {
+        if (move_v[i]) move_q.insert(qpt(verts[i]));
+    }
+    for (std::size_t i = 0; i < verts.size(); ++i) {
+        if (!move_v[i] && move_q.count(qpt(verts[i]))) {
+            move_v[i] = 1;
+        }
+    }
+
     const double nlen = std::max(1e-12, std::sqrt(n_sum[0] * n_sum[0] + n_sum[1] * n_sum[1] + n_sum[2] * n_sum[2]));
     const double off_m = std::clamp(pull_offset_mm, -20.0, 40.0) * 1e-3;
     std::vector<std::array<float, 3>> edited = verts;
@@ -70,7 +201,11 @@ ConvergentEditResult solve_convergent_synchronous_edit_on_mesh(
     res.merged_facets = static_cast<int>(n_tris);
     res.edited_volume_cm3 = mesh_signed_volume_cm3(edited, indices);
     res.volume_delta_pct = 100.0 * (res.edited_volume_cm3 - res.base_volume_cm3) / std::max(1e-6, res.base_volume_cm3);
-    res.watertight = (res.merged_facets >= 4 && res.edited_volume_cm3 > 0.01);
+    const TopologyAudit topo = audit_closed_manifold_topology(edited, indices);
+    res.boundary_edges = topo.boundary_edges;
+    res.non_manifold_edges = topo.non_manifold_edges;
+    res.degenerate_facets = topo.degenerate_facets;
+    res.watertight = topo.watertight && (res.merged_facets >= 4) && (res.edited_volume_cm3 > 0.01);
     res.valid = res.watertight;
     return res;
 }
@@ -198,24 +333,40 @@ PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai_from_bounds(
     std::array<double, 3> bmin_m,
     std::array<double, 3> bmax_m,
     int n_cyl_faces,
-    int n_planar_faces) {
+    int n_planar_faces,
+    const std::vector<double> &measured_overrides_mm) {
     PmiFaiResult res;
     const double lx_mm = std::max(1.0, (bmax_m[0] - bmin_m[0]) * 1000.0);
     const double ly_mm = std::max(1.0, (bmax_m[1] - bmin_m[1]) * 1000.0);
     const double lz_mm = std::max(1.0, (bmax_m[2] - bmin_m[2]) * 1000.0);
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
     res.fai_table = {
-        {1, "Overall X Length [Datum A]", "Top_XY", "LINEAR_DIM", lx_mm, 0.80, -0.80, lx_mm - 0.14, true},
-        {2, "Overall Y Span [Datum B]", "Top_XY", "LINEAR_DIM", ly_mm, 1.20, -1.20, ly_mm + 0.21, true},
-        {3, "Overall Z Stack [Datum C]", "Front_YZ", "LINEAR_DIM", lz_mm, 0.40, -0.40, lz_mm - 0.05, true},
-        {4, "Planar Datum Faces (" + std::to_string(n_planar_faces) + ") Flatness", "Front_YZ", "FLATNESS", 0.00, 0.08, 0.00, 0.032, true},
-        {5, "Cylindrical Bores (" + std::to_string(n_cyl_faces) + ") True Position [A|B|C]", "Top_XY", "TRUE_POS", 0.00, 0.15, 0.00, 0.068, true},
+        {1, "Overall X Length [Datum A]", "Top_XY", "LINEAR_DIM", lx_mm, 0.80, -0.80, kNan, false, false},
+        {2, "Overall Y Span [Datum B]", "Top_XY", "LINEAR_DIM", ly_mm, 1.20, -1.20, kNan, false, false},
+        {3, "Overall Z Stack [Datum C]", "Front_YZ", "LINEAR_DIM", lz_mm, 0.40, -0.40, kNan, false, false},
+        {4, "Planar Datum Faces (" + std::to_string(n_planar_faces) + ") Flatness", "Front_YZ", "FLATNESS", 0.00, 0.08, 0.00, kNan, false, false},
+        {5, "Cylindrical Bores (" + std::to_string(n_cyl_faces) + ") True Position [A|B|C]", "Top_XY", "TRUE_POS", 0.00, 0.15, 0.00, kNan, false, false},
     };
     res.total_characteristics = static_cast<int>(res.fai_table.size());
-    for (const auto &it : res.fai_table) {
-        if (it.in_tolerance) ++res.passed_characteristics;
+    for (std::size_t idx = 0; idx < res.fai_table.size(); ++idx) {
+        auto &it = res.fai_table[idx];
+        if (idx < measured_overrides_mm.size() && std::isfinite(measured_overrides_mm[idx])) {
+            it.measured_mm = measured_overrides_mm[idx];
+            it.measurement_supplied = true;
+            it.in_tolerance = (it.measured_mm >= it.nominal_mm + it.tol_minus_mm - 1e-12) &&
+                              (it.measured_mm <= it.nominal_mm + it.tol_plus_mm + 1e-12);
+            ++res.measured_characteristics;
+            if (it.in_tolerance) ++res.passed_characteristics;
+        }
     }
-    res.as9102_complete = (res.passed_characteristics == res.total_characteristics);
-    res.valid = res.as9102_complete;
+    res.as9102_complete = (res.total_characteristics > 0) &&
+                          (res.measured_characteristics == res.total_characteristics) &&
+                          (res.passed_characteristics == res.total_characteristics);
+    res.status = (res.measured_characteristics == 0)
+                     ? "UNMEASURED_PLAN_ONLY"
+                     : (res.as9102_complete ? "AS9102_MEASURED_PASS" : "AS9102_INCOMPLETE_OR_OOT");
+    // Plan generation succeeds cleanly; inspection completion strictly requires actual supplied measurements.
+    res.valid = (res.total_characteristics > 0);
     return res;
 }
 
@@ -280,21 +431,38 @@ ClassAMicronSculptResult sculpt_class_a_bezier_surface(double crown_height_mm, d
     return res;
 }
 
-PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai(double span_mm, double root_chord_mm) {
+PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai(
+    double span_mm,
+    double root_chord_mm,
+    const std::vector<double> &measured_overrides_mm) {
     PmiFaiResult res;
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
     res.fai_table = {
-        {1, "Wing Span Overall", "Top_XY", "LINEAR_DIM", span_mm, 1.50, -1.50, span_mm - 0.32, true},
-        {2, "Root Chord Length", "Side_XZ", "LINEAR_DIM", root_chord_mm, 0.50, -0.50, root_chord_mm + 0.14, true},
-        {3, "Main Spar Datum A Flatness", "Front_YZ", "FLATNESS", 0.00, 0.08, 0.00, 0.032, true},
-        {4, "Rib Root Bore True Position [A|B|C]", "Front_YZ", "TRUE_POS", 0.00, 0.15, 0.00, 0.068, true},
-        {5, "Motor Mount Axis Perpendicularity [A]", "Top_XY", "PERP", 0.00, 0.05, 0.00, 0.021, true},
+        {1, "Wing Span Overall", "Top_XY", "LINEAR_DIM", span_mm, 1.50, -1.50, kNan, false, false},
+        {2, "Root Chord Length", "Side_XZ", "LINEAR_DIM", root_chord_mm, 0.50, -0.50, kNan, false, false},
+        {3, "Main Spar Datum A Flatness", "Front_YZ", "FLATNESS", 0.00, 0.08, 0.00, kNan, false, false},
+        {4, "Rib Root Bore True Position [A|B|C]", "Front_YZ", "TRUE_POS", 0.00, 0.15, 0.00, kNan, false, false},
+        {5, "Motor Mount Axis Perpendicularity [A]", "Top_XY", "PERP", 0.00, 0.05, 0.00, kNan, false, false},
     };
     res.total_characteristics = static_cast<int>(res.fai_table.size());
-    for (const auto &it : res.fai_table) {
-        if (it.in_tolerance) ++res.passed_characteristics;
+    for (std::size_t idx = 0; idx < res.fai_table.size(); ++idx) {
+        auto &it = res.fai_table[idx];
+        if (idx < measured_overrides_mm.size() && std::isfinite(measured_overrides_mm[idx])) {
+            it.measured_mm = measured_overrides_mm[idx];
+            it.measurement_supplied = true;
+            it.in_tolerance = (it.measured_mm >= it.nominal_mm + it.tol_minus_mm - 1e-12) &&
+                              (it.measured_mm <= it.nominal_mm + it.tol_plus_mm + 1e-12);
+            ++res.measured_characteristics;
+            if (it.in_tolerance) ++res.passed_characteristics;
+        }
     }
-    res.as9102_complete = (res.passed_characteristics == res.total_characteristics);
-    res.valid = res.as9102_complete;
+    res.as9102_complete = (res.total_characteristics > 0) &&
+                          (res.measured_characteristics == res.total_characteristics) &&
+                          (res.passed_characteristics == res.total_characteristics);
+    res.status = (res.measured_characteristics == 0)
+                     ? "UNMEASURED_PLAN_ONLY"
+                     : (res.as9102_complete ? "AS9102_MEASURED_PASS" : "AS9102_INCOMPLETE_OR_OOT");
+    res.valid = (res.total_characteristics > 0);
     return res;
 }
 

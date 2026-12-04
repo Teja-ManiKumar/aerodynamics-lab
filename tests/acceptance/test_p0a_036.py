@@ -24,6 +24,7 @@ def test_packaged_layout_executes_without_dev_checkout_or_http_server(tmp_path):
     manifest = json.loads(Path(summary["manifest_path"]).read_text(encoding="utf-8"))
     assert manifest["http_server_required"] is False
     assert (pkg_dir / "LICENSE").is_file()
+    assert (pkg_dir / "NOTICE").is_file()
     assert (pkg_dir / "NOTICE_STANDALONE.txt").is_file()
     assert not (pkg_dir / "apps/web").exists()
 

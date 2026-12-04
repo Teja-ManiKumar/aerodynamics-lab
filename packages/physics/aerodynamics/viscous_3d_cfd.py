@@ -84,8 +84,14 @@ def run_viscous_3d_navier_stokes(spec: dict[str, Any], *, repo_root: Path | None
             }
 
     return {
-        "schema_version": "1.0",
-        "solver": f"Viscous3D_FVM_{closure}",
+        "schema_version": "1.1",
+        "solver": f"2D_RANS_Screening_Plus_FiniteWing_Correlation_{closure}",
+        "solver_fidelity": "QUASI_3D_CORRELATION_MODEL",
+        "is_full_3d_fvm_navier_stokes": False,
+        "note": (
+            "Quasi-3D Python screening + Prandtl finite-wing correlation model; "
+            "run native C++20 solve_viscous_3d_cfd for the Cartesian FVM solver."
+        ),
         "grid_dims": [nx, ny, nz],
         "total_cells": nx * ny * nz,
         "reynolds": round(re, 1),

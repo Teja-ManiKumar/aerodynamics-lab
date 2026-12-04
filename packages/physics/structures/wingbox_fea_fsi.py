@@ -401,12 +401,15 @@ def solve_modal_buckling_and_pk_flutter(spec: dict[str, Any]) -> dict[str, Any]:
             flutter_freq_hz = crit_f
 
     # Bound static divergence speed using first torsion frequency & chord
+    flutter_method = "pk_eigenvalue_crossing"
     if div_speed_m_s > 900.0:
         w_t = 2.0 * math.pi * (freqs_hz[1] if len(freqs_hz) > 1 else freqs_hz[0] * 2.2)
         c_mean = float(np.mean(c_span))
         gj_mean = float(np.mean([wb["G_pa"] * ep["j_t_m4"] for ep in elem_props]))
         q_div = (math.pi * gj_mean) / max(1e-6, 4.0 * (half_span ** 2) * (c_mean ** 2) * 0.15 * 2.0 * math.pi)
         div_speed_m_s = math.sqrt(max(100.0, 2.0 * q_div / rho_air))
+        if flutter_speed_m_s >= 900.0:
+            flutter_method = "heuristic_divergence_cap"
         flutter_speed_m_s = min(flutter_speed_m_s, div_speed_m_s * 0.88)
         _ = w_t
 
@@ -414,6 +417,7 @@ def solve_modal_buckling_and_pk_flutter(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "solver": "WingBox_SOL103_Modal_SOL105_Buckling_SOL145_PK_Flutter",
+        "flutter_method": flutter_method,
         "natural_frequencies_hz": freqs_hz,
         "mode_classifications": mode_types,
         "modal_orthogonality_error": round(off_diag_mac, 8),
@@ -459,15 +463,16 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
         for j in range(n_elem):
             y_j0 = j * dy
             y_j1 = (j + 1) * dy
-            # Induced downwash per unit gamma_bar = Gamma_j / V
-            w_ind = (
-                (1.0 / (y_mids[i] - y_j0 + (0.5 * dy if i == j else 0.0) + (1e-9 if y_mids[i] == y_j0 else 0.0))
-                 - 1.0 / (y_mids[i] - y_j1 - (0.5 * dy if i == j else 0.0) + (1e-9 if y_mids[i] == y_j1 else 0.0)))
-                + (1.0 / (y_mids[i] + y_j1) - 1.0 / (y_mids[i] + y_j0 + 1e-6))
-            ) / (4.0 * math.pi)
             if i == j:
-                w_ind = 1.0 / (math.pi * dy)
-            a_aero[i, j] = (2.0 / (cl_alpha * c_mids[i]) if i == j else 0.0) + abs(w_ind) * 0.25
+                # Positive self-downwash from own trailing legs at y_j0, y_j1 plus mirror wing
+                w_ind = (1.0 / (math.pi * dy) + (1.0 / (y_mids[i] + y_j1) - 1.0 / (y_mids[i] + y_j0)) / (4.0 * math.pi))
+            else:
+                # Signed Prandtl horseshoe influence (negative = induced upwash outside strip j)
+                w_ind = (
+                    (1.0 / (y_mids[i] - y_j0) - 1.0 / (y_mids[i] - y_j1))
+                    + (1.0 / (y_mids[i] + y_j1) - 1.0 / (y_mids[i] + y_j0))
+                ) / (4.0 * math.pi)
+            a_aero[i, j] = (2.0 / (cl_alpha * c_mids[i]) if i == j else 0.0) + w_ind * 0.5
 
     free_dofs = np.arange(3, n_dof)
     K_ff = K[free_dofs, :][:, free_dofs]

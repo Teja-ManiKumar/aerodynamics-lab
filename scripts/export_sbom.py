@@ -56,18 +56,20 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
     cad_deps = _parse_pip_lock(repo_root / "apps/desktop/requirements-cad.lock", "cad_worker")
     web_deps = _parse_npm_lock(repo_root / "apps/web/package-lock.json")
 
+    native_deps = [
+        {"name": "glfw", "version": "3.4", "ecosystem": "c_cpp", "license": "Zlib", "lock_group": "native_workbench"},
+        {"name": "dear-imgui", "version": "1.91-docking", "ecosystem": "c_cpp", "license": "MIT", "lock_group": "native_workbench"},
+        {"name": "openmp", "version": "4.5", "ecosystem": "c_cpp", "license": "CompilerRuntime", "lock_group": "native_workbench"},
+        {"name": "occt-cadquery", "version": "7.7", "ecosystem": "c++/python-cad", "license": "LGPL-2.1", "lock_group": "cad_worker"},
+    ]
+
     license_file = repo_root / "LICENSE"
     notices = ["LICENSE"]
+    if (repo_root / "NOTICE").is_file():
+        notices.append("NOTICE")
     if (repo_root / "apps/desktop/bin/godot-cpp-LICENSE.txt").is_file():
         notices.append("apps/desktop/bin/godot-cpp-LICENSE.txt")
 
-    all_components = api_deps + cad_deps + web_deps
-    all_components.extend([
-        {"name": "glfw", "version": "3.4", "ecosystem": "c++20-native", "license": "Zlib"},
-        {"name": "dear-imgui-docking", "version": "1.91", "ecosystem": "c++20-native", "license": "MIT"},
-        {"name": "openmp", "version": "4.5", "ecosystem": "c++20-native", "license": "CompilerRuntime"},
-        {"name": "occt-cadquery", "version": "7.7", "ecosystem": "c++/python-cad", "license": "LGPL-2.1"},
-    ])
     exe_p = repo_root / "apps" / "native" / "build" / "AerodynamicsLab.exe"
     lib_p = repo_root / "apps" / "native" / "build" / "engineering_core_build" / "liblab_core.a"
     artifacts_sha256: dict[str, str] = {}
@@ -75,17 +77,20 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
         if bin_p.is_file():
             artifacts_sha256[bin_p.relative_to(repo_root).as_posix()] = sha256(bin_p.read_bytes()).hexdigest()
 
+    all_components = native_deps + api_deps + cad_deps + web_deps
     doc = {
         "bomFormat": "CycloneDX-Subset",
         "specVersion": "1.5",
         "spdxVersion": "SPDX-2.3",
         "project": "Aerodynamics Lab",
-        "project_license": "Apache-2.0",
+        "copyright": "Copyright 2026 Teja-ManiKumar",
+        "project_license": "Elastic-2.0",
         "license_sha256": sha256(license_file.read_bytes()).hexdigest() if license_file.is_file() else None,
         "notice_files": notices,
         "built_artifact_sha256": artifacts_sha256,
         "counts": {
             "total": len(all_components),
+            "c_cpp_native": len(native_deps),
             "pypi_backend": len(api_deps),
             "pypi_cad": len(cad_deps),
             "npm_web": len(web_deps),

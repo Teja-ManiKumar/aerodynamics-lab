@@ -60,6 +60,7 @@ add_library(lab_native_engine STATIC
     src/viewport_gl.cpp
     src/viewport_post_and_sharing.cpp
     src/worker_ipc.cpp
+    src/stress_boundary_search.cpp
     src/menus_and_panels.cpp
     src/app_workbench.cpp
     src/logo_assets.cpp

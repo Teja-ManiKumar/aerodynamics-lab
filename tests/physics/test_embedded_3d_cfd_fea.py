@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from physics.aerodynamics.embedded_3d_cfd_fea import _c3d8i_stiffness, run_embedded_3d_cfd_fea
 
@@ -131,6 +132,18 @@ def test_embedded_3d_cfd_fea_compressibility_and_cli_roundtrip(tmp_path: Path) -
     assert trans["peak_von_mises_mpa"] > sub["peak_von_mises_mpa"]
     assert sub["reynolds_number"] > 1e5
     assert 0.0 <= sub["bl_transition_frac"] <= 1.0
+
+    # Invalid non-positive physical inputs must fail closed instead of silent clamping
+    with pytest.raises(ValueError):
+        run_embedded_3d_cfd_fea({"airspeed_m_s": 0.0, "alpha_deg": 4.0})
+    with pytest.raises(ValueError):
+        run_embedded_3d_cfd_fea({"airspeed_m_s": 22.0, "total_mass_kg": -1.0})
+
+    # Smooth continuous wave drag across Mach 1.15 boundary (no drop to 0)
+    m_114 = run_embedded_3d_cfd_fea({"airspeed_m_s": 388.0, "mach": 1.14, "alpha_deg": 2.0})
+    m_116 = run_embedded_3d_cfd_fea({"airspeed_m_s": 395.0, "mach": 1.16, "alpha_deg": 2.0})
+    assert m_116["integrated_cd"] > m_114["cd_induced"] + 0.02
+    assert math.isfinite(m_116["fea_equilibrium_rel_res"]) and m_116["fea_equilibrium_rel_res"] < 1e-6
 
     stall_case = run_embedded_3d_cfd_fea({"airspeed_m_s": 24.0, "alpha_deg": 18.0})
     prop_blown = run_embedded_3d_cfd_fea({"airspeed_m_s": 24.0, "alpha_deg": 5.0, "rotor_rpm": 7200.0, "prop_diameter_m": 0.40})

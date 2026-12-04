@@ -48,4 +48,4 @@ python scripts/package_unix_app.py dist/unix --platform both
 
 ## License
 
-[Apache License 2.0](LICENSE) — Copyright 2026 Contributors.
+[Elastic License 2.0 (ELv2)](LICENSE) — Copyright 2026 Teja-ManiKumar (see [NOTICE](NOTICE) for third-party component and dataset attributions).

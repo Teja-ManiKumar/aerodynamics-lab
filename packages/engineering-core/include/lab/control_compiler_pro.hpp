@@ -29,10 +29,13 @@ struct ControlCompileReport {
     bool valid = false;
     bool misra_passed = false;
     bool sil_verified = false;
+    bool sil_compiled_executed = false;
+    bool px4_compile_verified = false;
     int blocks_compiled = 0;
     int steps_verified = 0;
-    double max_abs_sil_err = 0.0;
+    double max_abs_sil_err = -1.0;
     double mcdc_coverage_pct = 0.0;
+    std::string sil_status = "NOT_COMPILED";
     std::string header_h;
     std::string source_c;
     std::string px4_module_cpp;

@@ -665,6 +665,27 @@ def execute_detailed_solver_job(
         return {**contract, "job_status": "cancelled", "cleaned_up": True, "solution_cl": None}
     if contract["admission_status"] != "admitted":
         return {**contract, "job_status": "refused_budget", "cleaned_up": True, "solution_cl": None}
-    # Deterministic proxy metric verifying local and remote identical converged output
-    converged_val = round(0.842 + 1200.0 / max(1000, mesh_cell_count), 6)
-    return {**contract, "job_status": "completed", "cleaned_up": True, "converged_metric": converged_val}
+    # Execute deterministic in-process CFD/FEA solver instead of a scalar mesh-count proxy
+    if "fea" in solver_kind or "calculix" in solver_kind or "struct" in solver_kind:
+        struc = screen_boom_structural_modes(boom_length_m=0.45, tip_load_n=25.0)
+        converged_val = round(float(struc["yield_safety_factor"]), 6)
+        solver_res = {
+            "solver_executed": True,
+            "execution_mode": "executable_in_process_structural_screening",
+            "converged_metric": converged_val,
+            "safety_factor": converged_val,
+        }
+    else:
+        from physics.aerodynamics.aero_sizing_cfd import solve_2d_euler_fvm_airfoil
+
+        nx_grid = max(18, min(36, int(14 + math.sqrt(max(1000, mesh_cell_count)) * 0.04)))
+        fvm_out = solve_2d_euler_fvm_airfoil({"mach": 0.35, "alpha_deg": 4.5, "nx": nx_grid, "ny": max(10, nx_grid // 2), "n_steps": 45})
+        converged_val = round(float(fvm_out["cl"]), 6)
+        solver_res = {
+            "solver_executed": True,
+            "execution_mode": "executable_in_process_2d_euler_fvm",
+            "converged_metric": converged_val,
+            "solution_cl": converged_val,
+            "residual_final": fvm_out["residual_final"],
+        }
+    return {**contract, **solver_res, "job_status": "completed", "cleaned_up": True}

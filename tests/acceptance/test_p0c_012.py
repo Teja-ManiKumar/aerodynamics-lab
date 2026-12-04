@@ -28,3 +28,6 @@ def test_p0c_012_budget_refusal_cancellation_and_local_remote_equivalence():
         solver_kind="xflr5_polar", mesh_cell_count=150_000, estimated_ram_mb=1500, available_ram_mb=64_000, execution_target="remote"
     )
     assert local_ok["converged_metric"] == pytest.approx(remote_ok["converged_metric"], abs=1e-9)
+    assert local_ok["solver_executed"] is True
+    assert local_ok["execution_mode"] == "executable_in_process_2d_euler_fvm"
+    assert local_ok["residual_final"] < 1.0

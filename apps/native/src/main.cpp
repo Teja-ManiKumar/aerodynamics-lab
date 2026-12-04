@@ -71,6 +71,7 @@ int main(int argc, char **argv) {
     bool vv_audit = false;
     bool opt_icing_demo = false;
     bool no_python_mode = false;
+    bool boundary_search_demo = false;
     float override_airspeed = -1.0f;
     float override_explode = -1.0f;
     std::string preset_name;
@@ -108,6 +109,7 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--vv-audit") == 0) { vv_audit = true; open_suites = true; }
         else if (std::strcmp(argv[i], "--opt-icing") == 0) { opt_icing_demo = true; open_suites = true; }
         else if (std::strcmp(argv[i], "--no-python") == 0) no_python_mode = true;
+        else if (std::strcmp(argv[i], "--boundary-search") == 0) boundary_search_demo = true;
         else if (std::strcmp(argv[i], "--explode") == 0 && i + 1 < argc) override_explode = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--rc-hud") == 0) open_rc_hud = true;
         else if (std::strcmp(argv[i], "--airspeed") == 0 && i + 1 < argc) override_airspeed = static_cast<float>(std::atof(argv[++i]));
@@ -472,6 +474,11 @@ int main(int argc, char **argv) {
         else if (vv_audit) app.params.suites_active_tab = 3;
         else if (nonlinear_fea_demo) app.params.suites_active_tab = 1;
         else if (viscous_cfd_demo) app.params.suites_active_tab = 0;
+    }
+    if (boundary_search_demo) {
+        app.show_boundary_search_window = true;
+        app.boundary_include_mode5 = true;
+        app.boundary_dirty = true;
     }
 
     auto last_t = std::chrono::steady_clock::now();

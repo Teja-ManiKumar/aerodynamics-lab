@@ -15,9 +15,7 @@ namespace {
 double vec_dot(const std::vector<double> &a, const std::vector<double> &b) {
     const int n = static_cast<int>(a.size());
     double s = 0.0;
-#ifdef _OPENMP
-#pragma omp parallel for reduction(+ : s) schedule(static) if (n > 2048)
-#endif
+    // Sequential reduction preserves exact bitwise determinism across Krylov iterations.
     for (int i = 0; i < n; ++i) {
         s += a[i] * b[i];
     }

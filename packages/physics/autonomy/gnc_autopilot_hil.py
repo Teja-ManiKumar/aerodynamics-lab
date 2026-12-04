@@ -622,6 +622,8 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
         "schema_version": "1.0",
         "solver": "ClosedLoop_MAVLink_v2_HIL_SITL_15State_ESEKF",
         "firmware_kind": firmware,
+        "controller_runtime": "internal_tecs_l1_ekf15_with_mavlink_v2_codec",
+        "external_firmware_binary_executed": False,
         "physical_serial_ports": len(ports),
         "frames_crc_verified": frames_verified,
         "expected_frames": 3 * steps,

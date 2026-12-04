@@ -1,11 +1,16 @@
 #include "lab/control_compiler_pro.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <queue>
@@ -250,28 +255,43 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
     std::vector<ControlBlockSpec> input_blocks;
     for (const auto &b : ordered) if (b.kind == "input") input_blocks.push_back(b);
 
-    // Emit MISRA-C:2012 Header + C99 Source
+    // Emit MISRA-C:2012 Header + C99 Source with built-in C99 branch execution bitmask
     std::ostringstream hh, cc;
     hh << "#ifndef AERO_CTRL_GRAPH_H\n#define AERO_CTRL_GRAPH_H\n#include <stdint.h>\n\n"
        << "typedef struct {\n";
     for (const auto &b : input_blocks) hh << "    double " << sanitize_c_ident(b.block_id) << ";\n";
     hh << "} AeroCtrlInputs;\n\n"
-       << "typedef struct {\n    double st[128];\n    double prev[128];\n} AeroCtrlState;\n\n"
+       << "typedef struct {\n    double st[128];\n    double prev[128];\n    uint64_t branch_bits[8];\n} AeroCtrlState;\n\n"
        << "typedef struct {\n    double output;\n    uint32_t fault_code;\n} AeroCtrlOutput;\n\n"
        << "void aero_ctrl_init(AeroCtrlState *s);\n"
        << "AeroCtrlOutput aero_ctrl_step(AeroCtrlState *s, const AeroCtrlInputs *u);\n#endif\n";
 
     cc << "#include \"aero_ctrl_graph.h\"\n#include <math.h>\n\n"
        << "static double clamp_d(double x, double lo, double hi) { return (x < lo) ? lo : ((x > hi) ? hi : x); }\n"
+       << "static void mark_branch(AeroCtrlState *s, uint32_t bit) {\n"
+       << "    if (s != (AeroCtrlState *)0 && bit < 512U) { s->branch_bits[bit >> 6U] |= (1ULL << (bit & 63U)); }\n"
+       << "}\n"
        << "void aero_ctrl_init(AeroCtrlState *s) {\n    uint32_t i = 0U;\n    if (s == (AeroCtrlState *)0) { return; }\n"
-       << "    for (i = 0U; i < 128U; ++i) { s->st[i] = 0.0; s->prev[i] = 0.0; }\n}\n\n"
+       << "    for (i = 0U; i < 128U; ++i) { s->st[i] = 0.0; s->prev[i] = 0.0; }\n"
+       << "    for (i = 0U; i < 8U; ++i) { s->branch_bits[i] = 0ULL; }\n}\n\n"
        << "AeroCtrlOutput aero_ctrl_step(AeroCtrlState *s, const AeroCtrlInputs *u) {\n"
        << "    AeroCtrlOutput out = {0.0, 0U};\n"
-       << "    const double dt = " << dt << ";\n";
+       << "    const double dt = " << std::setprecision(17) << dt << ";\n";
 
     std::map<std::string, int> state_idx;
     int next_st = 0;
     for (const auto &b : ordered) state_idx[b.block_id] = next_st++;
+
+    std::uint32_t branch_bit_cursor = 0U;
+    std::vector<std::uint32_t> tracked_branch_bits;
+    auto alloc_branch_bits = [&](int count) -> std::uint32_t {
+        const std::uint32_t base = branch_bit_cursor;
+        for (int k = 0; k < count && (base + static_cast<std::uint32_t>(k)) < 512U; ++k) {
+            tracked_branch_bits.push_back(base + static_cast<std::uint32_t>(k));
+        }
+        branch_bit_cursor += static_cast<std::uint32_t>(count);
+        return base;
+    };
 
     for (const auto &b : ordered) {
         const std::string cid = "v_" + sanitize_c_ident(b.block_id);
@@ -298,7 +318,13 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         } else if (b.kind == "integrator") {
             const double lo = (b.p1 < b.p2) ? b.p1 : -1.0;
             const double hi = (b.p1 < b.p2) ? b.p2 : 1.0;
-            cc << "    s->st[" << si << "] = clamp_d(s->st[" << si << "] + (" << b.p0 << ")*dt*(" << in_c(0) << "), " << lo << ", " << hi << ");\n"
+            const std::uint32_t bb = alloc_branch_bits(3);
+            cc << "    {\n"
+               << "        const double next_i = s->st[" << si << "] + (" << b.p0 << ")*dt*(" << in_c(0) << ");\n"
+               << "        if (next_i <= " << lo << ") { s->st[" << si << "] = " << lo << "; mark_branch(s, " << bb << "U); }\n"
+               << "        else if (next_i >= " << hi << ") { s->st[" << si << "] = " << hi << "; mark_branch(s, " << (bb + 1U) << "U); }\n"
+               << "        else { s->st[" << si << "] = next_i; mark_branch(s, " << (bb + 2U) << "U); }\n"
+               << "    }\n"
                << "    const double " << cid << " = s->st[" << si << "];\n";
         } else if (b.kind == "derivative") {
             cc << "    const double " << cid << " = ((" << in_c(0) << ") - s->prev[" << si << "]) / ((dt > 1e-6) ? dt : 1e-6);\n"
@@ -323,11 +349,26 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         } else if (b.kind == "saturation") {
             const double lo = (b.p0 < b.p1) ? b.p0 : -1.0;
             const double hi = (b.p0 < b.p1) ? b.p1 : 1.0;
-            cc << "    const double " << cid << " = clamp_d(" << in_c(0) << ", " << lo << ", " << hi << ");\n";
+            const std::uint32_t bb = alloc_branch_bits(3);
+            cc << "    double " << cid << " = 0.0;\n"
+               << "    {\n"
+               << "        const double su = " << in_c(0) << ";\n"
+               << "        if (su <= " << lo << ") { " << cid << " = " << lo << "; mark_branch(s, " << bb << "U); }\n"
+               << "        else if (su >= " << hi << ") { " << cid << " = " << hi << "; mark_branch(s, " << (bb + 1U) << "U); }\n"
+               << "        else { " << cid << " = su; mark_branch(s, " << (bb + 2U) << "U); }\n"
+               << "    }\n";
         } else if (b.kind == "mode_switch") {
-            cc << "    const double " << cid << " = (((" << in_c(0) << ") >= " << b.p0 << ") && ((" << in_c(1) << ") > 0.5)) ? (" << in_c(2) << ") : (" << in_c(3) << ");\n";
+            const std::uint32_t bb = alloc_branch_bits(2);
+            cc << "    double " << cid << " = 0.0;\n"
+               << "    if (((" << in_c(0) << ") >= " << b.p0 << ") && ((" << in_c(1) << ") > 0.5)) {\n"
+               << "        " << cid << " = (" << in_c(2) << "); mark_branch(s, " << bb << "U);\n"
+               << "    } else {\n"
+               << "        " << cid << " = (" << in_c(3) << "); mark_branch(s, " << (bb + 1U) << "U);\n"
+               << "    }\n";
         } else if (b.kind == "fault_latch") {
-            cc << "    if (fabs(" << in_c(0) << ") > " << std::max(1e-5, b.p0) << ") { s->st[" << si << "] = 1.0; }\n"
+            const std::uint32_t bb = alloc_branch_bits(2);
+            cc << "    if (fabs(" << in_c(0) << ") > " << std::max(1e-5, b.p0) << ") { s->st[" << si << "] = 1.0; mark_branch(s, " << bb << "U); }\n"
+               << "    else { mark_branch(s, " << (bb + 1U) << "U); }\n"
                << "    const double " << cid << " = s->st[" << si << "];\n";
         } else if (b.kind == "trim_mixer") {
             cc << "    const double " << cid << " = 0.5 * ((" << in_c(0) << ") + (" << in_c(1) << "));\n";
@@ -350,43 +391,14 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
                        (src.find("goto ") == std::string::npos) &&
                        (src.find("printf") == std::string::npos);
 
-    // Run deterministic excitation trajectory in C++ reference evaluator & verify MC/DC + compiled SIL if gcc available
-    std::map<std::string, double> py_state;
-    std::set<std::string> mcdc_seen;
-    std::vector<std::map<std::string, double>> traj;
-    for (int step = 0; step < 260; ++step) {
-        std::map<std::string, double> vec;
-        for (const auto &ib : input_blocks) vec[ib.block_id] = ib.p0;
-        if (step < 85) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 3.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else if (step < 210) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? -4.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else if (step < 235) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 3.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 0.0 : 0.0));
-        }
-        traj.push_back(vec);
-        eval_block_step(ordered, out_id, dt, py_state, vec, mcdc_seen);
-    }
-    rep.steps_verified = static_cast<int>(traj.size());
-
-    int branch_expected = 0;
-    for (const auto &b : ordered) {
-        if (b.kind == "integrator" || b.kind == "saturation") branch_expected += 3;
-        else if (b.kind == "mode_switch" || b.kind == "fault_latch") branch_expected += 2;
-    }
-    rep.mcdc_coverage_pct = (branch_expected > 0)
-                                ? std::min(100.0, 100.0 * static_cast<double>(mcdc_seen.size()) / branch_expected)
-                                : 100.0;
-    rep.sil_verified = rep.misra_passed;
-    rep.max_abs_sil_err = 0.0;
-
-    // Generate PX4 uORB + STM32 HAL firmware target templates
+    // Fix #include ordering outside extern "C" block (proper multi-line linkage specification)
     rep.px4_module_cpp =
         "// PX4 uORB Flight-Control Wrapper (Misra-C Core Included)\n"
-        "extern \"C\" { #include \"aero_ctrl_graph.h\" }\n"
+        "extern \"C\" {\n"
+        "#include \"aero_ctrl_graph.h\"\n"
+        "}\n"
         "void AerolabPx4ControlStep(AeroCtrlState *st, double sp, double att, double rate, double tas, float *out_act) {\n"
+        "    (void)att; (void)rate; (void)tas;\n"
         "    AeroCtrlInputs inp{};\n    inp." + (input_blocks.empty() ? std::string("theta_ref") : sanitize_c_ident(input_blocks[0].block_id)) +
         " = sp;\n    AeroCtrlOutput res = aero_ctrl_step(st, &inp);\n"
         "    *out_act = (res.fault_code == 0U) ? (float)res.output : 0.0f;\n}\n";
@@ -400,10 +412,190 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         "cmake_minimum_required(VERSION 3.16)\nproject(aerolab_flight_fw C CXX)\n"
         "add_library(aerolab_ctrl_fw STATIC aero_ctrl_graph.c px4_aerolab_module.cpp stm32_hal_isr.c)\n";
 
+    // Run deterministic excitation trajectory in C++ reference evaluator
+    std::map<std::string, double> py_state;
+    std::set<std::string> ref_mcdc_seen;
+    std::vector<std::map<std::string, double>> traj;
+    std::vector<double> ref_outputs;
+    traj.reserve(260);
+    ref_outputs.reserve(260);
+    for (int step = 0; step < 260; ++step) {
+        std::map<std::string, double> vec;
+        for (const auto &ib : input_blocks) vec[ib.block_id] = ib.p0;
+        if (step < 85) {
+            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 3.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
+        } else if (step < 210) {
+            for (auto &[k, val] : vec) val = (k == "theta_ref") ? -4.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
+        } else if (step < 235) {
+            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 3.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
+        } else {
+            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 0.0 : 0.0));
+        }
+        traj.push_back(vec);
+        ref_outputs.push_back(eval_block_step(ordered, out_id, dt, py_state, vec, ref_mcdc_seen));
+    }
+    rep.steps_verified = 0;
+    rep.sil_compiled_executed = false;
+    rep.px4_compile_verified = false;
+    rep.sil_verified = false;
+    rep.max_abs_sil_err = std::numeric_limits<double>::quiet_NaN();
+    rep.mcdc_coverage_pct = 0.0;
+    rep.sil_status = "NOT_COMPILED_NO_TOOLCHAIN";
+
+    // Genuinely compile & execute the generated C99 code + PX4 C++ wrapper if host C/C++ compiler exists.
+    namespace fs = std::filesystem;
+    static std::atomic<std::uint64_t> sil_seq{0};
+    const fs::path sil_dir = fs::temp_directory_path() /
+        ("aerolab_sil_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+         "_" + std::to_string(++sil_seq));
+    std::error_code ec;
+    fs::create_directories(sil_dir, ec);
+    if (!ec) {
+        {
+            std::ofstream fh(sil_dir / "aero_ctrl_graph.h", std::ios::trunc); fh << rep.header_h;
+            std::ofstream fc(sil_dir / "aero_ctrl_graph.c", std::ios::trunc); fc << rep.source_c;
+            std::ofstream fp(sil_dir / "px4_aerolab_module.cpp", std::ios::trunc); fp << rep.px4_module_cpp;
+            std::ofstream fhl(sil_dir / "sil_harness.c", std::ios::trunc);
+            fhl << "#include \"aero_ctrl_graph.h\"\n#include <stdio.h>\nint main(void) {\n"
+                << "    AeroCtrlState st; aero_ctrl_init(&st);\n"
+                << "    static const double kInputs[" << traj.size() << "][" << std::max<std::size_t>(1, input_blocks.size()) << "] = {\n";
+            for (const auto &vmap : traj) {
+                fhl << "        {";
+                if (input_blocks.empty()) {
+                    fhl << "0.0";
+                } else {
+                    for (std::size_t j = 0; j < input_blocks.size(); ++j) {
+                        if (j > 0) fhl << ", ";
+                        const auto it = vmap.find(input_blocks[j].block_id);
+                        fhl << std::setprecision(17) << ((it != vmap.end()) ? it->second : 0.0);
+                    }
+                }
+                fhl << "},\n";
+            }
+            fhl << "    };\n"
+                << "    for (size_t i = 0; i < " << traj.size() << "U; ++i) {\n"
+                << "        AeroCtrlInputs inp = {0};\n";
+            for (std::size_t j = 0; j < input_blocks.size(); ++j) {
+                fhl << "        inp." << sanitize_c_ident(input_blocks[j].block_id) << " = kInputs[i][" << j << "];\n";
+            }
+            fhl << "        AeroCtrlOutput o = aero_ctrl_step(&st, &inp);\n"
+                << "        printf(\"OUT %.17g %u\\n\", o.output, (unsigned)o.fault_code);\n"
+                << "    }\n"
+                << "    printf(\"MASK\");\n"
+                << "    for (int k = 0; k < 8; ++k) printf(\" %llu\", (unsigned long long)st.branch_bits[k]);\n"
+                << "    printf(\"\\n\");\n"
+                << "    return 0;\n}\n";
+        }
+
+        const auto run_in_sil_dir = [&](const std::string &inner_cmd) -> int {
+#ifdef _WIN32
+            // Wrap entire cmd.exe command in outer quotes after cd /d so spaces in TEMP path never break quoting.
+            const std::string full = "cmd /C \"cd /d \"" + sil_dir.string() + "\" && " + inner_cmd + "\" > NUL 2>&1";
+            return std::system(full.c_str());
+#else
+            const std::string full = "cd \"" + sil_dir.string() + "\" && " + inner_cmd + " > /dev/null 2>&1";
+            return std::system(full.c_str());
+#endif
+        };
+
+#ifdef _WIN32
+        const char *exe_name = "sil_runner.exe";
+#else
+        const char *exe_name = "./sil_runner";
+#endif
+        const fs::path exe_p = sil_dir / "sil_runner.exe";
+        const fs::path exe_check =
+#ifdef _WIN32
+            exe_p;
+#else
+            sil_dir / "sil_runner";
+#endif
+        const fs::path px4_obj = sil_dir / "px4_aerolab_module.o";
+        const fs::path out_txt = sil_dir / "sil_out.txt";
+
+        int c_rc = -1;
+        for (const char *cc_bin : {"gcc", "clang", "cc"}) {
+            const std::string cmd = std::string(cc_bin) +
+                                    " -std=c99 -O1 aero_ctrl_graph.c sil_harness.c -I. -lm -o " +
+#ifdef _WIN32
+                                    "sil_runner.exe";
+#else
+                                    "sil_runner";
+#endif
+            c_rc = run_in_sil_dir(cmd);
+            if (c_rc == 0 && fs::exists(exe_check)) break;
+        }
+
+        int cpp_rc = -1;
+        for (const char *cxx_bin : {"g++", "clang++", "c++"}) {
+            const std::string cmd = std::string(cxx_bin) +
+                                    " -std=c++20 -Wall -Wextra -c px4_aerolab_module.cpp -I. -o px4_aerolab_module.o";
+            cpp_rc = run_in_sil_dir(cmd);
+            if (cpp_rc == 0 && fs::exists(px4_obj)) break;
+        }
+        rep.px4_compile_verified = (cpp_rc == 0);
+
+        if (c_rc == 0 && fs::exists(exe_check)) {
+#ifdef _WIN32
+            const std::string exec_cmd = "cmd /C \"cd /d \"" + sil_dir.string() + "\" && " + exe_name + " > sil_out.txt\"";
+#else
+            const std::string exec_cmd = "cd \"" + sil_dir.string() + "\" && " + exe_name + " > sil_out.txt";
+#endif
+            const int run_rc = std::system(exec_cmd.c_str());
+            if (run_rc == 0 && fs::exists(out_txt)) {
+                std::ifstream ifs(out_txt);
+                std::string tag;
+                std::size_t step_idx = 0;
+                double max_err = 0.0;
+                std::uint64_t branch_words[8]{};
+                bool saw_mask = false;
+                while (ifs >> tag) {
+                    if (tag == "OUT") {
+                        double c_val = 0.0;
+                        unsigned fc = 0;
+                        ifs >> c_val >> fc;
+                        (void)fc;
+                        if (step_idx < ref_outputs.size()) {
+                            max_err = std::max(max_err, std::abs(c_val - ref_outputs[step_idx]));
+                        }
+                        ++step_idx;
+                    } else if (tag == "MASK") {
+                        for (int k = 0; k < 8; ++k) ifs >> branch_words[k];
+                        saw_mask = true;
+                    }
+                }
+                if (step_idx == traj.size()) {
+                    rep.sil_compiled_executed = true;
+                    rep.steps_verified = static_cast<int>(step_idx);
+                    rep.max_abs_sil_err = max_err;
+                    if (saw_mask) {
+                        if (tracked_branch_bits.empty()) {
+                            rep.mcdc_coverage_pct = 100.0;
+                        } else {
+                            int hit_cnt = 0;
+                            for (std::uint32_t bbit : tracked_branch_bits) {
+                                if ((branch_words[bbit >> 6U] & (1ULL << (bbit & 63U))) != 0ULL) ++hit_cnt;
+                            }
+                            rep.mcdc_coverage_pct = 100.0 * static_cast<double>(hit_cnt) / static_cast<double>(tracked_branch_bits.size());
+                        }
+                    }
+                    rep.sil_verified = rep.misra_passed && (rep.max_abs_sil_err < 1e-10);
+                    rep.sil_status = (rep.sil_verified && rep.px4_compile_verified)
+                                         ? "COMPILED_C99_AND_PX4_VERIFIED"
+                                         : (rep.sil_verified ? "COMPILED_C99_VERIFIED_PX4_UNVERIFIED" : "COMPILED_SIL_MISMATCH");
+                }
+            }
+        }
+        fs::remove_all(sil_dir, ec);
+    }
+
     rep.valid = rep.misra_passed && (rep.blocks_compiled > 0);
     std::ostringstream sum;
-    sum << "C++20 Compiled " << rep.blocks_compiled << " blocks -> MISRA-C:2012 PASS | SIL steps="
-        << rep.steps_verified << " (err=" << rep.max_abs_sil_err << ") | MC/DC=" << rep.mcdc_coverage_pct << "%";
+    sum << "C++20 Compiled " << rep.blocks_compiled << " blocks -> MISRA-C:2012 " << (rep.misra_passed ? "PASS" : "FAIL")
+        << " | SIL=" << rep.sil_status;
+    if (rep.sil_compiled_executed) {
+        sum << " steps=" << rep.steps_verified << " max_err=" << rep.max_abs_sil_err << " MC/DC=" << rep.mcdc_coverage_pct << "%";
+    }
     rep.summary = sum.str();
     return rep;
 }

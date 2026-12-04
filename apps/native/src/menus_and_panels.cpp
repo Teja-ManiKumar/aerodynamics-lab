@@ -554,6 +554,10 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Command Palette (Search & Remap Keys)", "Ctrl+K")) show_command_palette = true;
         if (ImGui::MenuItem("Open Failure Atlas (10 Curated Crash Cases)")) show_failure_atlas_modal = true;
+        if (ImGui::MenuItem("Progressive Stress & Failure-Boundary Search (Modes 1-5)")) {
+            show_boundary_search_window = true;
+            boundary_dirty = true;
+        }
         if (ImGui::MenuItem("Run Twin % Source Comparison")) {
             ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
         }
@@ -688,6 +692,11 @@ void AppWorkbench::draw_quick_toolstrip() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Failure Atlas")) show_failure_atlas_modal = true;
+    ImGui::SameLine();
+    if (ImGui::Button(show_boundary_search_window ? "Stress Search: ON" : "Stress Search")) {
+        show_boundary_search_window = !show_boundary_search_window;
+        if (show_boundary_search_window) boundary_dirty = true;
+    }
     ImGui::SameLine();
     if (ImGui::Button(params.show_rc_hud ? "RC HUD: ON" : "RC Stick")) {
         params.show_rc_hud = !params.show_rc_hud;
@@ -1560,7 +1569,7 @@ void AppWorkbench::draw_right_inspector() {
     if (ImGui::CollapsingHeader("Virtual vs Real Evidence", ImGuiTreeNodeFlags_DefaultOpen)) {
         const ImVec4 badge_col = (evidence.validation_status == "FAIL")
                                      ? ImVec4(0.82f, 0.16f, 0.16f, 1.0f)
-                                     : (evidence.validation_status == "UNVALIDATED_CUSTOM"
+                                     : ((evidence.validation_status == "UNVALIDATED_CUSTOM" || evidence.validation_status == "OUT_OF_ENVELOPE")
                                             ? ImVec4(0.75f, 0.45f, 0.08f, 1.0f)
                                             : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
         ImGui::TextColored(badge_col, "Status: %s", evidence.validation_status.c_str());
@@ -1580,8 +1589,8 @@ void AppWorkbench::draw_right_inspector() {
         }
 
         if (evidence.benchmark_match_pct >= 0.0) {
-            char bench_buf[56];
-            std::snprintf(bench_buf, sizeof(bench_buf), "Baseline Ref (DEV): %.1f%%", evidence.benchmark_match_pct);
+            char bench_buf[72];
+            std::snprintf(bench_buf, sizeof(bench_buf), "Static Asset Ref (DEV, uncalibrated): %.1f%%", evidence.benchmark_match_pct);
             ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.15f, 0.39f, 0.92f, 1.0f));
             ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
             ImGui::PopStyleColor();
@@ -1589,6 +1598,10 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.08f, 1.0f), "Baseline Ref: N/A (%s)", evidence.benchmark_source_tag.c_str());
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
+        if (ImGui::Button("Progressive Boundary Search (Modes 1-5)")) {
+            show_boundary_search_window = true;
+            boundary_dirty = true;
+        }
     }
 
     ImGui::Spacing();
@@ -1669,6 +1682,11 @@ void AppWorkbench::draw_right_inspector() {
             params.mfg_tolerance_pct = 20.0f;
             params.motor_cooling_grade = 0;
             changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Find Limits...")) {
+            show_boundary_search_window = true;
+            boundary_dirty = true;
         }
         changed |= ImGui::SliderFloat("Wind X (m/s)", &params.wind_x_m_s, -25.0f, 25.0f, "%.1f");
         changed |= ImGui::SliderFloat("Wind Y (m/s)", &params.wind_y_m_s, -25.0f, 25.0f, "%.1f");
@@ -1756,9 +1774,11 @@ void AppWorkbench::draw_modals() {
         }
         ImGui::BeginGroup();
         ImGui::Text("Aerodynamics Lab - Standalone Zero-Engine Engineering Workbench");
+        ImGui::Text("Copyright 2026 Teja-ManiKumar | License: Elastic License 2.0 (ELv2)");
         ImGui::Spacing();
-        ImGui::Text("Stack: C++20 + OpenGL 3.3 Core + Dear ImGui Docking + lab_core + Open CASCADE / Python");
+        ImGui::Text("Stack: C++20 + OpenGL 3.3 Core + Dear ImGui Docking (MIT) + GLFW 3.4 (zlib/libpng) + lab_core");
         ImGui::Text("Capabilities: Parametric & OCCT CAD, Live 3D Section Cut, C3D8I FEA, Fluid-Mesh CFD, 6-DoF RK4");
+        ImGui::TextDisabled("See LICENSE and NOTICE for bundled software and public dataset attributions.");
         ImGui::Spacing();
         if (ImGui::Button("Close", ImVec2(110.0f, 0.0f))) ImGui::CloseCurrentPopup();
         ImGui::EndGroup();

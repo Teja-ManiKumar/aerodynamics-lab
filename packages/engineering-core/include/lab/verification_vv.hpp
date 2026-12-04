@@ -34,12 +34,15 @@ struct GciStudyReport {
     double asymptotic_ratio = 1.0;
     double mass_imbalance_pct = 0.0;
     double momentum_imbalance_pct = 0.0;
+    bool has_independent_reference = false;
+    bool discretization_only = true;
     double reference_value = 0.0;
-    double error_vs_reference_pct = 0.0;
+    double error_vs_reference_pct = -1.0;
 };
 
 struct CanonicalVvDossier {
     bool all_passed = false;
+    bool core_math_and_conservation_passed = false;
     MmsOrderReport cfd_poisson_mms;
     MmsOrderReport fea_elastic_mms;
     GciStudyReport nasa_tmr_flat_plate;
@@ -48,6 +51,7 @@ struct CanonicalVvDossier {
     GciStudyReport nafems_le1_membrane;
     double conservation_mass_error_pct = 0.0;
     double conservation_momentum_error_pct = 0.0;
+    bool conservation_ok = false;
     bool restart_bit_exact_ok = false;
     std::string markdown_summary;
     std::string json_summary;

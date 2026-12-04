@@ -34,7 +34,7 @@ from check_master_plan import (  # noqa: E402
     render,
 )
 
-REPO_FULL = "god88844-hub/aerodynamics-lab"
+REPO_FULL = "Teja-ManiKumar/aerodynamics-lab"
 SYNC = ROOT / "docs" / "planning" / "github_sync.json"
 
 

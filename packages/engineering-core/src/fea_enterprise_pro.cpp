@@ -567,7 +567,9 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
         }
         K.build_from_triplets(ndof, e_rows, e_cols, e_vals);
     }
-    const auto rep = solve_bicgstab(K, rhs, u, 2500, 1e-6);
+    // K is symmetric positive definite (3-DOF/node H8 elasticity); use Jacobi-preconditioned BiCGSTAB cleanly
+    // (scalar pair-AMG in units_and_sparse pairs interleaved x/y/z DOFs, so Krylov Jacobi BiCGSTAB is safer here).
+    const auto rep = solve_bicgstab(K, rhs, u, 5000, 1e-7);
     res.converged = rep.converged || (rep.relative_residual < 1e-4);
 
     double max_d = 0.0;

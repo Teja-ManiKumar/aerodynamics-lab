@@ -29,6 +29,8 @@ def test_p0d_012_ardupilot_sitl_lockstep_link_loss_and_cli(tmp_path):
 
     res = run_sitl_closed_loop_mission(firmware_kind="ardupilot")
     assert res["verdict"] == "NO_MODELED_LIMIT_BREACHED"
+    assert res["external_firmware_binary_executed"] is False
+    assert res["controller_runtime"] == "internal_aerolab_closed_loop_sitl"
     in_p = tmp_path / "sitl_in.json"
     out_p = tmp_path / "sitl_out.json"
     in_p.write_text(json.dumps({"firmware_kind": "ardupilot", "start_xy": [0, 0], "goal_xy": [6, 4]}), encoding="utf-8")

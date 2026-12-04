@@ -5,6 +5,7 @@
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "engineering_suites_ui.hpp"
+#include "stress_boundary_search.hpp"
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
 
@@ -86,6 +87,10 @@ public:
     void record_macro_action(const std::string &py_stmt);
     bool save_macro_script() const;
     std::vector<std::string> macro_journal_;
+    bool show_boundary_search_window = false;
+    bool boundary_include_mode5 = false;
+    bool boundary_dirty = true;
+    EnvironmentalBoundaryReport boundary_report;
     std::string export_banner;
 
 private:

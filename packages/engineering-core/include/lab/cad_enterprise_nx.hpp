@@ -10,6 +10,9 @@ namespace lab {
 struct ConvergentEditResult {
     bool valid = false;
     int merged_facets = 0;
+    int boundary_edges = 0;
+    int non_manifold_edges = 0;
+    int degenerate_facets = 0;
     double base_volume_cm3 = 0.0;
     double edited_volume_cm3 = 0.0;
     double volume_delta_pct = 0.0;
@@ -34,15 +37,18 @@ struct PmiFaiItem {
     double tol_plus_mm = 0.0;
     double tol_minus_mm = 0.0;
     double measured_mm = 0.0;
-    bool in_tolerance = true;
+    bool measurement_supplied = false;
+    bool in_tolerance = false;
 };
 
 struct PmiFaiResult {
     bool valid = false;
     int total_characteristics = 0;
+    int measured_characteristics = 0;
     int passed_characteristics = 0;
     std::vector<PmiFaiItem> fai_table;
     bool as9102_complete = false;
+    std::string status = "UNMEASURED_PLAN_ONLY";
 };
 
 struct AeroSheetMetalResult {
@@ -99,13 +105,18 @@ ClassAMicronSculptResult sculpt_class_a_bezier_surface_on_mesh(
     double sculpt_bump_um = 4.5);
 ClassAMicronSculptResult sculpt_class_a_bezier_surface(double crown_height_mm = 12.0, double sculpt_bump_um = 4.5);
 
-// Bidirectional 2D Drawing -> 3D MBD PMI View Migration + AS9102 First Article Inspection (FAI) from live CAD bounds/faces
+// Bidirectional 2D Drawing -> 3D MBD PMI View Migration + AS9102 First Article Inspection (FAI) from live CAD bounds/faces.
+// Without measured_overrides_mm, builds characteristic plan only with as9102_complete=false (never synthesizes measurements).
 PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai_from_bounds(
     std::array<double, 3> bmin_m,
     std::array<double, 3> bmax_m,
     int n_cyl_faces = 2,
-    int n_planar_faces = 4);
-PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai(double span_mm = 1650.0, double root_chord_mm = 280.0);
+    int n_planar_faces = 4,
+    const std::vector<double> &measured_overrides_mm = {});
+PmiFaiResult convert_2d_drawing_to_3d_pmi_and_fai(
+    double span_mm = 1650.0,
+    double root_chord_mm = 280.0,
+    const std::vector<double> &measured_overrides_mm = {});
 
 // Aerospace Sheet Metal (aero rib/flange, skin joggle, non-straight brake bend & K-factor)
 AeroSheetMetalResult solve_aerospace_sheet_metal_features(double thickness_mm = 1.6, double joggle_depth_mm = 2.0, double flange_h_mm = 22.0);

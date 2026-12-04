@@ -568,10 +568,14 @@ void draw_engineering_suites_window(
             if (!suite_refusal_note.empty()) {
                 ImGui::TextColored(ImVec4(0.85f, 0.20f, 0.15f, 1.0f), "%s", suite_refusal_note.c_str());
             }
-            if (nx_conv_res.valid) {
-                ImGui::Text("NX Hybrid Vol +%.1f%% | Class-A RMS=%.2f um | PMI/FAI %d/%d | Sheet Blank=%.1f mm | Route %d DRC=%s | KW %d/%d",
-                            nx_conv_res.volume_delta_pct, nx_sculpt_res.rms_fit_error_um,
-                            nx_pmi_res.passed_characteristics, nx_pmi_res.total_characteristics,
+            if (nx_conv_res.merged_facets > 0) {
+                ImGui::Text("NX Hybrid Vol +%.1f%% (watertight=%s, b_edges=%d) | Class-A RMS=%.2f um | PMI Plan %d chars (%s) | Sheet Blank=%.1f mm | Route %d DRC=%s | KW %d/%d",
+                            nx_conv_res.volume_delta_pct,
+                            nx_conv_res.watertight ? "YES" : "NO",
+                            nx_conv_res.boundary_edges,
+                            nx_sculpt_res.rms_fit_error_um,
+                            nx_pmi_res.total_characteristics,
+                            nx_pmi_res.status.c_str(),
                             nx_sm_res.developed_blank_mm, nx_route_res.nodes_routed,
                             nx_route_res.drc_passed ? "PASS" : "FAIL",
                             nx_kw_res.passed_rules, nx_kw_res.total_rules);
@@ -661,7 +665,9 @@ void draw_engineering_suites_window(
             if (ImGui::Button("Run MMS + GCI + Conservation V&V")) {
                 vv_doc = lab::run_canonical_vv_dossiers();
                 vv_ready = true;
-                export_banner = vv_doc.all_passed ? "V&V Dossier: ALL SOFTWARE GATES PASSED" : "V&V Dossier completed with flags";
+                export_banner = vv_doc.core_math_and_conservation_passed
+                                    ? "V&V Dossier: Core MMS/Navier/Conservation PASSED (see GCI diagnostics)"
+                                    : "V&V Dossier completed with failures";
             }
             ImGui::SameLine();
             if (ImGui::Button("Export .md/.json Dossier") && ipc != nullptr) {
@@ -680,12 +686,14 @@ void draw_engineering_suites_window(
                             vv_doc.cfd_poisson_mms.observed_order_l2,
                             vv_doc.fea_elastic_mms.observed_order_l2,
                             vv_doc.restart_bit_exact_ok ? "BIT-EXACT" : "FAIL");
-                ImGui::Text("NASA TMR Cf err=%.2f%% | TM4074 Mass Imb=%.3f%% Mom=%.2f%%",
+                ImGui::Text("NASA TMR Cf err=%.2f%% | Wing 3-Grid GCI=%.2f%% (no exp ref) Mass=%.3f%% Mom=%.2f%%",
                             vv_doc.nasa_tmr_flat_plate.error_vs_reference_pct,
+                            vv_doc.nasa_tm4074_naca0012.gci_fine_pct,
                             vv_doc.conservation_mass_error_pct, vv_doc.conservation_momentum_error_pct);
-                ImGui::Text("ONERA M6 M=0.84: %s (GCI=%.2f%%) | Structural GCI: %s",
-                            vv_doc.onera_m6_wing.passed ? "PASS" : "FAIL",
+                ImGui::Text("Swept Transonic M=0.84 3-Grid GCI: %s (GCI=%.2f%%, no exp ref) | CQUAD8 Navier err=%.2f%% (%s)",
+                            vv_doc.onera_m6_wing.passed ? "PASS" : "DIAG_UNCONVERGED",
                             vv_doc.onera_m6_wing.gci_fine_pct,
+                            vv_doc.nafems_le1_membrane.error_vs_reference_pct,
                             vv_doc.nafems_le1_membrane.passed ? "PASS" : "FAIL");
             }
             ImGui::Separator();
