@@ -1188,7 +1188,7 @@ void AppWorkbench::draw_modals() {
     }
     if (ImGui::BeginPopupModal("About Aerodynamics Lab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Aerodynamics Lab - Standalone Zero-Engine Engineering Workbench");
-        ImGui::Text("Copyright 2026 Aerodynamics Lab Contributors | License: Apache-2.0");
+        ImGui::Text("Copyright 2026 Teja-ManiKumar | License: Elastic License 2.0 (ELv2)");
         ImGui::Text("Stack: C++20 + OpenGL 3.3 Core + Dear ImGui Docking (MIT) + GLFW 3.4 (zlib/libpng)");
         ImGui::TextDisabled("See LICENSE and NOTICE for bundled software and public dataset attributions.");
         if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();

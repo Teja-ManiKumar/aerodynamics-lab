@@ -45,7 +45,7 @@ PACKAGE_TREE_ITEMS = (
 
 NOTICE_TEXT = (
     "Aerodynamics Lab Standalone Offline Desktop Distribution\n"
-    "Copyright 2026 Aerodynamics Lab Contributors — Licensed under Apache-2.0 (see LICENSE and NOTICE).\n"
+    "Copyright 2026 Teja-ManiKumar — Licensed under Elastic License 2.0 (ELv2) (see LICENSE and NOTICE).\n"
     "- Zero third-party game engine or HTTP server required.\n"
     "- Bundles native C++20/OpenGL workbench sources (plus built AerodynamicsLab.exe when present),\n"
     "  GLFW 3.4 (zlib/libpng) and Dear ImGui (MIT), Open CASCADE/Python worker scripts, shared schemas,\n"

@@ -73,8 +73,8 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
         "bomFormat": "CycloneDX-Subset",
         "specVersion": "1.5",
         "project": "Aerodynamics Lab",
-        "copyright": "Copyright 2026 Aerodynamics Lab Contributors",
-        "project_license": "Apache-2.0",
+        "copyright": "Copyright 2026 Teja-ManiKumar",
+        "project_license": "Elastic-2.0",
         "license_sha256": sha256(license_file.read_bytes()).hexdigest() if license_file.is_file() else None,
         "notice_files": notices,
         "counts": {
