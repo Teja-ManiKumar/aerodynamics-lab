@@ -451,6 +451,7 @@ int main(int argc, char **argv) {
     }
     if (viscous_cfd_demo || opt_icing_demo) {
         app.run_viscous_3d_cfd_cpp();
+        app.wait_for_native_solver();
     }
     if (opt_icing_demo) {
         app.params.show_cfd_isosurface = true;
@@ -460,6 +461,7 @@ int main(int argc, char **argv) {
     }
     if (nonlinear_fea_demo) {
         app.run_nonlinear_fea_cpp();
+        app.wait_for_native_solver();
     }
     if (zebra_view) {
         app.shading_mode = aerolab::ShadingMode::ZebraStripes;

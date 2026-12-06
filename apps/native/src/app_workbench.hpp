@@ -11,7 +11,10 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct GLFWwindow;
@@ -21,7 +24,7 @@ namespace aerolab {
 class AppWorkbench {
 public:
     AppWorkbench() = default;
-    ~AppWorkbench() = default;
+    ~AppWorkbench();
 
     bool init(gl33::Dispatch *gl, const std::filesystem::path &repo_root);
     void shutdown();
@@ -62,6 +65,8 @@ public:
     void run_viscous_3d_cfd_cpp();
     void run_nonlinear_fea_cpp();
     void run_conformal_3d_arbitrary_solve_cpp();
+    void wait_for_native_solver();
+    bool is_native_solver_busy() const { return native_solver_busy_.load(); }
     void set_no_python_mode(bool enabled);
     void on_files_dropped(const std::vector<std::string> &paths);
     void recenter_section_cut();
@@ -115,6 +120,24 @@ private:
     float autosave_accum_s_ = 0.0f;
     std::uint64_t last_autosaved_rev_ = 0;
     gl33::GLuint logo_tex_ = 0;
+
+    struct PendingNativeSolve {
+        enum class Kind { ViscousCfd, NonlinearFea, Conformal3D } kind = Kind::ViscousCfd;
+        std::uint64_t design_rev_hash = 0;
+        bool canceled = false;
+        bool failed = false;
+        std::string export_banner;
+        EmbeddedCfdFeaCache updated_cache;
+        ShadingMode suggested_shading = ShadingMode::SurfaceCp;
+        std::string macro_stmt;
+    };
+    void apply_pending_native_solve(PendingNativeSolve &&done);
+    std::mutex native_solver_mutex_;
+    std::thread native_solver_thread_;
+    std::atomic<bool> native_solver_busy_{false};
+    std::optional<PendingNativeSolve> pending_native_solve_;
+    std::vector<lab::LiveRansProgress> pending_live_residuals_;
+    float pending_progress_frac_ = 0.0f;
 };
 
 } // namespace aerolab

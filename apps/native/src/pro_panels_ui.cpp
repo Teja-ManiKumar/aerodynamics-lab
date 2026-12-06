@@ -98,24 +98,73 @@ void rebuild_isosurface_and_vectors(
         }
     }
 
-    // 2. Build 3D Velocity Arrow Cones across subsampled surface triangles / streamlines
+    // 2. Build 3D Velocity Arrow Cones from solved volumetric velocity field (or surface-tangent fallback when unsolved)
     const std::size_t step = std::max<std::size_t>(1, scene.vertices.size() / 42);
     const float u_scale = std::clamp(params.airspeed_m_s / 240.0f, 0.04f, 0.16f);
     const float aoa = params.alpha_deg * 3.14159265f / 180.0f;
     const float fx0 = std::cos(aoa), fz0 = std::sin(aoa);
+    const auto &vr = cache.viscous_res;
+    const bool has_vol_vel = cache.has_viscous_3d && vr.valid && vr.nx >= 2 && vr.ny >= 2 && vr.nz >= 2 &&
+                             vr.field_u.size() == static_cast<std::size_t>(vr.nx * vr.ny * vr.nz);
+    const bool has_unstruct_vel = !cache.last_unstruct_rans.cell_vel_m_s.empty() &&
+                                  cache.last_unstruct_rans.cell_vel_m_s.size() == cache.last_cfd_mesh.cells.size();
     for (std::size_t vi = 0; vi < scene.vertices.size(); vi += step) {
         const auto &v = scene.vertices[vi];
         const float px = v.px + v.nx * 0.025f;
         const float py = v.py + v.ny * 0.025f;
         const float pz = v.pz + v.nz * 0.025f;
-        // Project freestream tangent to surface normal
-        const float dot_n = fx0 * v.nx + fz0 * v.nz;
-        float tx = fx0 - dot_n * v.nx;
-        float ty = -dot_n * v.ny;
-        float tz = fz0 - dot_n * v.nz;
-        const float tl = std::max(1e-4f, std::sqrt(tx * tx + ty * ty + tz * tz));
-        tx /= tl; ty /= tl; tz /= tl;
-        const float spd = u_scale * (1.0f - 0.35f * v.cp);
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        float spd_mag = params.airspeed_m_s;
+        bool sampled_solved = false;
+        if (has_vol_vel) {
+            const float dx = (vr.domain_max_m[0] - vr.domain_min_m[0]) / static_cast<float>(vr.nx);
+            const float dy = (vr.domain_max_m[1] - vr.domain_min_m[1]) / static_cast<float>(vr.ny);
+            const float dz = (vr.domain_max_m[2] - vr.domain_min_m[2]) / static_cast<float>(vr.nz);
+            if (dx > 1e-6f && dy > 1e-6f && dz > 1e-6f) {
+                const int ix = std::clamp(static_cast<int>((px - vr.domain_min_m[0]) / dx), 0, vr.nx - 1);
+                const int iy = std::clamp(static_cast<int>((py - vr.domain_min_m[1]) / dy), 0, vr.ny - 1);
+                const int iz = std::clamp(static_cast<int>((pz - vr.domain_min_m[2]) / dz), 0, vr.nz - 1);
+                const std::size_t id = static_cast<std::size_t>((ix * vr.ny + iy) * vr.nz + iz);
+                tx = vr.field_u[id]; ty = vr.field_v[id]; tz = vr.field_w[id];
+                const float vm = std::sqrt(tx * tx + ty * ty + tz * tz);
+                if (vm > 1e-4f) {
+                    tx /= vm; ty /= vm; tz /= vm;
+                    spd_mag = vm;
+                    sampled_solved = true;
+                }
+            }
+        } else if (has_unstruct_vel) {
+            double best_d2 = 1e18;
+            int best_c = -1;
+            const int nc = static_cast<int>(cache.last_cfd_mesh.cells.size());
+            for (int ci = 0; ci < nc; ++ci) {
+                const auto &cc = cache.last_cfd_mesh.cells[ci].centroid_m;
+                const double d2 = (cc[0] - px) * (cc[0] - px) + (cc[1] - py) * (cc[1] - py) + (cc[2] - pz) * (cc[2] - pz);
+                if (d2 < best_d2) { best_d2 = d2; best_c = ci; }
+            }
+            if (best_c >= 0) {
+                const auto &cv = cache.last_unstruct_rans.cell_vel_m_s[best_c];
+                const double vm = std::sqrt(cv[0] * cv[0] + cv[1] * cv[1] + cv[2] * cv[2]);
+                if (vm > 1e-4) {
+                    tx = static_cast<float>(cv[0] / vm);
+                    ty = static_cast<float>(cv[1] / vm);
+                    tz = static_cast<float>(cv[2] / vm);
+                    spd_mag = static_cast<float>(vm);
+                    sampled_solved = true;
+                }
+            }
+        }
+        if (!sampled_solved) {
+            const float dot_n = fx0 * v.nx + fz0 * v.nz;
+            tx = fx0 - dot_n * v.nx;
+            ty = -dot_n * v.ny;
+            tz = fz0 - dot_n * v.nz;
+            const float tl = std::max(1e-4f, std::sqrt(tx * tx + ty * ty + tz * tz));
+            tx /= tl; ty /= tl; tz /= tl;
+        }
+        const float rel_v = sampled_solved ? std::clamp(spd_mag / std::max(1.0f, params.airspeed_m_s), 0.35f, 1.8f)
+                                           : (1.0f - 0.35f * v.cp);
+        const float spd = u_scale * rel_v;
         const float ex = px + tx * spd, ey = py + ty * spd, ez = pz + tz * spd;
         const float c_v = std::clamp(0.5f + 0.4f * (1.0f - v.cp), 0.15f, 0.98f);
         cache.velocity_cone_lines.push_back({px, py, pz, 0.12f, c_v, 0.96f});

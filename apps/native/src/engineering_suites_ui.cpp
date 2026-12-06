@@ -21,11 +21,15 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <sstream>
+#include <thread>
 
 namespace aerolab {
 namespace {
@@ -139,8 +143,9 @@ void draw_engineering_suites_window(
             ImGui::Separator();
             if (cfd_fea.has_viscous_3d) {
                 const auto &v = cfd_fea.viscous_res;
+                const std::string status_str = v.converged ? "CONVERGED" : ("NOT CONVERGED (" + v.termination_reason + ")");
                 ImGui::Text("Grid: %dx%dx%d (%d cells, %d solid cut-cells) | Iters=%d (%s)",
-                            v.nx, v.ny, v.nz, v.total_cells, v.solid_cells, v.iterations_run, v.converged ? "CONVERGED" : "ACTIVE");
+                            v.nx, v.ny, v.nz, v.total_cells, v.solid_cells, v.iterations_run, status_str.c_str());
                 ImGui::Text("Re=%.2e | M_inf=%.3f | Peak M_loc=%.3f | Div Res=%.2e",
                             v.reynolds, v.mach_inf, v.peak_local_mach, v.continuity_residual);
                 ImGui::Text("CL=%.4f | CD_tot=%.5f (Pres=%.5f, Fric=%.5f, Wave=%.5f)",
@@ -640,38 +645,41 @@ void draw_engineering_suites_window(
             static lab::TopologyFuzzReport fuzz_rep{};
             static lab::HilJitterFaultReport hil_rep{};
             static lab::SobolUqReport uq_rep{};
-
-            if (target_tab == 3 && !vv_ready) {
-                params.suites_active_tab = -1;
-                vv_doc = lab::run_canonical_vv_dossiers();
-                vv_ready = true;
-                std::vector<std::array<float, 3>> wv;
-                std::vector<std::uint32_t> wi;
-                lab::build_verification_wing_mesh(params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.wing_tc_ratio, wv, wi);
-                lab::AmrPrismConfig acfg;
-                acfg.reynolds = std::max(5e4, 1.225 * params.airspeed_m_s * params.root_chord_m / 1.81e-5);
-                acfg.ref_chord_m = params.root_chord_m;
-                amr_rep = lab::generate_wall_prism_octree_mesh(wv, wi, acfg);
-                amr_ready = true;
-                adv_fea = lab::run_advanced_fea_aeroelastic_suite();
-                adj_rep = lab::solve_discrete_adjoint_wing_cd(8);
-                fea_adj_ready = true;
-                fuzz_rep = lab::run_persistent_topology_fuzzer(400);
-                hil_rep = lab::run_deterministic_hil_fault_campaign(120);
-                uq_rep = lab::run_sobol_variance_uq(192);
-                rob_ready = true;
+            static std::atomic<bool> vv_running{false};
+            static std::mutex vv_mtx;
+            static std::optional<lab::CanonicalVvDossier> vv_pending;
+            {
+                std::lock_guard<std::mutex> lk(vv_mtx);
+                if (vv_pending.has_value()) {
+                    vv_doc = std::move(*vv_pending);
+                    vv_pending.reset();
+                    vv_ready = true;
+                    export_banner = vv_doc.core_math_and_conservation_passed
+                                        ? "V&V Dossier: Core MMS/Navier/Conservation PASSED (see GCI diagnostics)"
+                                        : "V&V Dossier completed with failures";
+                }
             }
 
-            if (ImGui::Button("Run MMS + GCI + Conservation V&V")) {
-                vv_doc = lab::run_canonical_vv_dossiers();
-                vv_ready = true;
-                export_banner = vv_doc.core_math_and_conservation_passed
-                                    ? "V&V Dossier: Core MMS/Navier/Conservation PASSED (see GCI diagnostics)"
-                                    : "V&V Dossier completed with failures";
+            if (target_tab == 3) {
+                params.suites_active_tab = -1;
+            }
+
+            if (vv_running.load()) {
+                ImGui::TextUnformatted("Running MMS + GCI + Conservation V&V asynchronously...");
+            } else if (ImGui::Button("Run MMS + GCI + Conservation V&V")) {
+                vv_running.store(true);
+                std::thread([]() {
+                    auto res_doc = lab::run_canonical_vv_dossiers();
+                    {
+                        std::lock_guard<std::mutex> lk(vv_mtx);
+                        vv_pending = std::move(res_doc);
+                    }
+                    vv_running.store(false);
+                }).detach();
+                export_banner = "Started MMS + GCI V&V dossier in background...";
             }
             ImGui::SameLine();
-            if (ImGui::Button("Export .md/.json Dossier") && ipc != nullptr) {
-                if (!vv_ready) { vv_doc = lab::run_canonical_vv_dossiers(); vv_ready = true; }
+            if (ImGui::Button("Export .md/.json Dossier") && ipc != nullptr && vv_ready) {
                 const auto rep_dir = ipc->tmp_dir() / "vv_dossiers";
                 std::error_code ec;
                 std::filesystem::create_directories(rep_dir, ec);
@@ -686,15 +694,18 @@ void draw_engineering_suites_window(
                             vv_doc.cfd_poisson_mms.observed_order_l2,
                             vv_doc.fea_elastic_mms.observed_order_l2,
                             vv_doc.restart_bit_exact_ok ? "BIT-EXACT" : "FAIL");
-                ImGui::Text("NASA TMR Cf err=%.2f%% | Wing 3-Grid GCI=%.2f%% (no exp ref) Mass=%.3f%% Mom=%.2f%%",
+                ImGui::Text("Analytical Cf err=%.2f%% | Wing 3-Grid GCI=%.2f%% (%s) Mass=%.3f%% Mom=%.2f%%",
                             vv_doc.nasa_tmr_flat_plate.error_vs_reference_pct,
                             vv_doc.nasa_tm4074_naca0012.gci_fine_pct,
+                            vv_doc.nasa_tm4074_naca0012.convergence_regime.c_str(),
                             vv_doc.conservation_mass_error_pct, vv_doc.conservation_momentum_error_pct);
-                ImGui::Text("Swept Transonic M=0.84 3-Grid GCI: %s (GCI=%.2f%%, no exp ref) | CQUAD8 Navier err=%.2f%% (%s)",
+                ImGui::Text("Swept Transonic M=0.84 3-Grid GCI: %s (%s) | CQUAD8 Navier err=%.2f%% (%s)",
                             vv_doc.onera_m6_wing.passed ? "PASS" : "DIAG_UNCONVERGED",
-                            vv_doc.onera_m6_wing.gci_fine_pct,
+                            vv_doc.onera_m6_wing.convergence_regime.c_str(),
                             vv_doc.nafems_le1_membrane.error_vs_reference_pct,
                             vv_doc.nafems_le1_membrane.passed ? "PASS" : "FAIL");
+            } else {
+                ImGui::TextDisabled("Click 'Run MMS + GCI + Conservation V&V' to execute the full V&V benchmark suite.");
             }
             ImGui::Separator();
             if (ImGui::Button("Run 2:1 AMR + y+=1 Prism Gate")) {
