@@ -26,32 +26,50 @@ void build_canonical_wing_surface(
     verts.clear();
     indices.clear();
     tri_fids.clear();
-    const int nu = 10, nv = 8;
+    const int nu = 10, nv = 12;
     const double rx = 0.50 * chord_m, ry = 0.72 * chord_m, rz = 0.14 * chord_m;
-    for (int iu = 0; iu <= nu; ++iu) {
+    const double cx = 0.5 * chord_m;
+    // Closed outward manifold ellipsoid with single welded +Y / -Y poles (zero degenerate tris)
+    const std::uint32_t pole_py = 0;
+    verts.push_back({static_cast<float>(cx), static_cast<float>(ry), 0.0f});
+    for (int iu = 1; iu < nu; ++iu) {
         const double th = kPi * static_cast<double>(iu) / nu;
+        const double st = std::sin(th);
         for (int jv = 0; jv < nv; ++jv) {
             const double ph = 2.0 * kPi * static_cast<double>(jv) / nv;
-            const double st = std::sin(th);
             verts.push_back({
-                static_cast<float>(0.5 * chord_m + rx * st * std::cos(ph)),
+                static_cast<float>(cx + rx * st * std::cos(ph)),
                 static_cast<float>(ry * std::cos(th)),
                 static_cast<float>(rz * st * std::sin(ph)),
             });
         }
     }
-    for (int iu = 0; iu < nu; ++iu) {
+    const std::uint32_t pole_my = static_cast<std::uint32_t>(verts.size());
+    verts.push_back({static_cast<float>(cx), static_cast<float>(-ry), 0.0f});
+
+    auto ring_v = [&](int ring, int jv) -> std::uint32_t {
+        return static_cast<std::uint32_t>(1 + ring * nv + (jv % nv));
+    };
+    for (int jv = 0; jv < nv; ++jv) {
+        indices.insert(indices.end(), {pole_py, ring_v(0, jv + 1), ring_v(0, jv)});
+        tri_fids.push_back(0);
+    }
+    for (int ring = 0; ring + 1 < nu - 1; ++ring) {
+        const int fid = (ring < (nu - 2) / 2) ? 0 : 1;
         for (int jv = 0; jv < nv; ++jv) {
-            const std::uint32_t jn = static_cast<std::uint32_t>((jv + 1) % nv);
-            const std::uint32_t a = static_cast<std::uint32_t>(iu * nv + jv);
-            const std::uint32_t b = static_cast<std::uint32_t>(iu * nv + jn);
-            const std::uint32_t c = static_cast<std::uint32_t>((iu + 1) * nv + jn);
-            const std::uint32_t d = static_cast<std::uint32_t>((iu + 1) * nv + jv);
-            const int fid = (iu < nu / 2) ? 0 : 1;
+            const std::uint32_t a = ring_v(ring, jv);
+            const std::uint32_t b = ring_v(ring, jv + 1);
+            const std::uint32_t c = ring_v(ring + 1, jv + 1);
+            const std::uint32_t d = ring_v(ring + 1, jv);
             indices.insert(indices.end(), {a, b, c, a, c, d});
             tri_fids.push_back(fid);
             tri_fids.push_back(fid);
         }
+    }
+    const int last_r = nu - 2;
+    for (int jv = 0; jv < nv; ++jv) {
+        indices.insert(indices.end(), {pole_my, ring_v(last_r, jv), ring_v(last_r, jv + 1)});
+        tri_fids.push_back(1);
     }
 }
 
@@ -69,6 +87,7 @@ WrappedMosaicMeshResult generate_wrapped_mosaic_mesh_from_surface(
     res.omp_threads = cm.omp_threads;
     res.hexcore_cells = cm.hexcore_cells;
     res.prism_bl_cells = cm.prism_bl_cells;
+    res.boundary_cut_cells = cm.cut_cells;
     res.wrapped_surface_tris = std::max(cm.wall_faces * 2, static_cast<int>(indices.size() / 3));
     res.prism_y_plus = cm.estimated_y_plus;
     res.watertight_sealed = cm.watertight_sealed;
@@ -103,7 +122,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     const double u_inf = std::max(1.0, airspeed_m_s);
     const double rho = 1.225;
     const double alp = alpha_deg * kPi / 180.0;
-    const std::array<double, 3> u_vec{u_inf * std::cos(alp), 0.0, u_inf * std::sin(alp)};
+    const std::array<double, 3> u_vec{-u_inf * std::cos(alp), 0.0, u_inf * std::sin(alp)};
 
     auto is_in_list = [](int fid, const std::vector<int> &lst) {
         return (fid >= 0) && std::find(lst.begin(), lst.end(), fid) != lst.end();
@@ -216,9 +235,11 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     }
 
     const double s_ref = std::max(0.01, 0.25 * area_wall);
+    const double f_lift = fx_wall * std::sin(alp) + fz_wall * std::cos(alp);
+    const double f_drag = -fx_wall * std::cos(alp) + fz_wall * std::sin(alp);
     res.mass_flux_imbalance_pct = 100.0 * std::abs(mass_in - mass_out) / std::max(1e-6, std::abs(mass_in));
-    res.cl = fz_wall / std::max(1e-6, q_dyn * s_ref);
-    res.cd = (std::abs(fx_wall) + 0.008 * q_dyn * area_wall) / std::max(1e-6, q_dyn * s_ref);
+    res.cl = f_lift / std::max(1e-6, q_dyn * s_ref);
+    res.cd = (std::abs(f_drag) + 0.008 * q_dyn * area_wall) / std::max(1e-6, q_dyn * s_ref);
     res.max_vel_m_s = max_v;
 
     // Map solved cell Cp back to every arbitrary input CAD triangle via nearest wall cell centroid

@@ -14,6 +14,7 @@ struct WrappedMosaicMeshResult {
     int wrapped_surface_tris = 0;
     int hexcore_cells = 0;
     int prism_bl_cells = 0;
+    int boundary_cut_cells = 0;
     int omp_threads = 1;
     double prism_y_plus = 0.0;
     bool watertight_sealed = false;

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,12 @@ enum class RansLinearSolver {
     PointImplicit = 0,
     BlockLusgs = 1,
     Gmres = 2,
+};
+
+enum class CompThermalBc {
+    AdiabaticWall = 0,
+    IsothermalWall = 1,
+    PrescribedHeatFlux = 2,
 };
 
 struct LiveRansProgress {
@@ -55,6 +62,8 @@ struct UnstructuredCompRansConfig {
     double static_pressure_pa = 101325.0;
     double static_temp_k = 288.15;
     double alpha_deg = 4.0;
+    double beta_deg = 0.0;
+    bool flow_from_pos_x = true; // Canonical repository convention: aircraft nose +X, relative wind toward -X
     double turbulence_intensity = 0.015;
     double bl_growth_rate = 1.20;
     int max_iters = 55;
@@ -71,6 +80,12 @@ struct UnstructuredCompRansConfig {
     double mom_res_tol = 1e-3;
     double energy_res_tol = 5e-3;
     double ref_area_m2 = -1.0;
+    double chord_ref_m = 1.0;
+    std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
+    CompThermalBc thermal_bc = CompThermalBc::AdiabaticWall;
+    double wall_temperature_k = 300.0;
+    double wall_heat_flux_w_m2 = 0.0;
+    bool enable_srd_cut_cells = true; // Berger-Giuliani state redistribution for small cut cells (alpha < 0.5)
     double dynamic_viscosity_override_pa_s = -1.0;
     bool inviscid_euler_only = false;
     bool enable_positivity_floors = true;
@@ -99,6 +114,7 @@ struct CurvedPrismMeshResult {
     double min_jacobian = 0.0;
     double total_bl_thickness_m = 0.0;
     double estimated_y_plus = 1.0;
+    double initial_y_plus_design_estimate = 1.0;
     ConformalCfdMesh mesh;
 };
 
@@ -114,20 +130,38 @@ struct UnstructuredCompRansResult {
     bool canceled_by_user = false;
     bool nonfinite_detected = false;
     int clamp_activations = 0;
+    int mut_cap_activations = 0;
+    int srd_redistributed_cells = 0;
     RansClampCounts clamp_counts{};
     int iters_completed = 0;
     std::string termination_reason = "NOT_RUN";
+    std::string mesh_type_label = "Unspecified";
+    std::string turbulence_model_label = "Unspecified";
+    std::string wall_treatment_label = "Unspecified";
     int n_cells = 0;
     int n_faces = 0;
+    int boundary_cut_cells = 0;
+    int wall_faces = 0;
     int sharp_ridges_captured = 0;
+    bool coeffs_available = false;
     double cl = 0.0;
     double cd = 0.0;
+    double cy = 0.0;
+    std::array<double, 3> force_n{0.0, 0.0, 0.0};
+    std::array<double, 3> moment_nm{0.0, 0.0, 0.0};
+    std::array<double, 3> cm{0.0, 0.0, 0.0};
     double cl_tail_delta_5 = 0.0;
     double cd_tail_delta_5 = 0.0;
     double max_local_mach = 0.0;
     double peak_temp_k = 0.0;
     double mean_cf = 0.0;
-    double wall_y_plus_mean = 0.0;
+    bool wall_y_plus_available = false;
+    double wall_y_plus_min = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_mean = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_max = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_median = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_p95 = std::numeric_limits<double>::quiet_NaN();
+    double min_wall_distance_m = std::numeric_limits<double>::quiet_NaN();
     double peak_fuel_mass_frac = 0.0;
     double peak_product_mass_frac = 0.0;
     double mass_residual = 1.0;
@@ -139,8 +173,24 @@ struct UnstructuredCompRansResult {
     double mass_residual_reduction = 1.0;
     double mom_residual_reduction = 1.0;
     double energy_residual_reduction = 1.0;
-    double global_mass_imbalance_pct = 0.0;
+    bool mass_conservation_available = false;
+    bool momentum_conservation_available = false;
+    bool energy_conservation_available = false;
+    double global_mass_imbalance_pct = std::numeric_limits<double>::quiet_NaN();
+    std::array<double, 3> momentum_imbalance_xyz_pct{
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::quiet_NaN()};
+    double momentum_imbalance_vec_pct = std::numeric_limits<double>::quiet_NaN();
+    double energy_imbalance_pct = std::numeric_limits<double>::quiet_NaN();
+    double delta_q_rho = 0.0;
+    double delta_q_mom = 0.0;
+    double delta_q_rhoE = 0.0;
+    double delta_q_k = 0.0;
+    double delta_q_omega = 0.0;
+    double delta_q_srd = 0.0;
     double sim_time_s = 0.0;
+    double elapsed_ms = 0.0;
     bool checkpoint_written = false;
     bool checkpoint_resumed = false;
     std::string checkpoint_error{};

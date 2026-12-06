@@ -74,6 +74,39 @@ UnstructuredFvmResult solve_unstructured_poly_fvm(const UnstructuredFvmConfig &c
 // Export unstructured FVM mesh and solution fields (p_Pa, Velocity) to ParaView XML UnstructuredGrid (.vtu).
 bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string &vtu_path);
 
+struct ConformalCfdMesh;
+
+// Export any ConformalCfdMesh (hexcore + cut-cell VTK_POLYHEDRON + prisms + tets) with spec-compliant <faces>/<faceoffsets> & fields.
+bool export_conformal_cfd_mesh_vtu(
+    const ConformalCfdMesh &mesh,
+    const std::string &vtu_path,
+    const std::vector<double> *cell_pressure_pa = nullptr,
+    const std::vector<std::array<double, 3>> *cell_velocity_m_s = nullptr);
+
+struct VtuInspectionResult {
+    bool valid = false;
+    int n_points = 0;
+    int n_cells = 0;
+    int n_polyhedron_cells = 0;
+    int n_hex_cells = 0;
+    int n_tet_cells = 0;
+    int n_wedge_cells = 0;
+    int declared_mesh_faces = 0;
+    int declared_wall_faces = 0;
+    bool has_polyhedron_face_stream = false;
+    bool has_pressure_field = false;
+    bool has_velocity_field = false;
+    double total_volume_m3 = 0.0;
+    double min_cell_volume_m3 = 0.0;
+    double max_cell_volume_rel_diff = 0.0;
+    std::vector<int> parsed_cell_types;
+    std::vector<double> parsed_cell_volumes_m3;
+    std::string error{};
+};
+
+// Parse and verify a .vtu file independently (nodes, cells, types, polyhedral faces, divergence volumes, fields).
+VtuInspectionResult inspect_vtu_file(const std::string &vtu_path, const ConformalCfdMesh *ref_mesh = nullptr);
+
 // Export 3D surface mesh to spec-compliant glTF 2.0 (.gltf + .bin) with PBR material and Wavefront (.obj).
 bool export_surface_gltf2_and_obj(
     const std::vector<std::array<float, 3>> &verts,

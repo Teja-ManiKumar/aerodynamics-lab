@@ -58,8 +58,11 @@ void build_curved_sphere_mesh(
     verts.clear();
     indices.clear();
     constexpr double kPi = 3.14159265358979323846;
-    for (int iv = 0; iv <= nv; ++iv) {
-        const double phi = -0.45 * kPi + (0.90 * kPi * iv) / nv;
+    const std::uint32_t south_pole = 0;
+    verts.push_back({0.0f, 0.0f, -radius});
+    const int n_rings = std::max(2, nv - 1);
+    for (int iv = 1; iv <= n_rings; ++iv) {
+        const double phi = -0.5 * kPi + (kPi * iv) / (n_rings + 1);
         for (int iu = 0; iu < nu; ++iu) {
             const double th = (2.0 * kPi * iu) / nu;
             verts.push_back({
@@ -69,15 +72,26 @@ void build_curved_sphere_mesh(
             });
         }
     }
-    for (int iv = 0; iv < nv; ++iv) {
+    const std::uint32_t north_pole = static_cast<std::uint32_t>(verts.size());
+    verts.push_back({0.0f, 0.0f, radius});
+
+    auto rvid = [&](int ring, int iu) -> std::uint32_t {
+        return static_cast<std::uint32_t>(1 + ring * nu + (iu % nu));
+    };
+    for (int iu = 0; iu < nu; ++iu) {
+        indices.insert(indices.end(), {south_pole, rvid(0, iu + 1), rvid(0, iu)});
+    }
+    for (int iv = 0; iv + 1 < n_rings; ++iv) {
         for (int iu = 0; iu < nu; ++iu) {
-            const int iu_n = (iu + 1) % nu;
-            const std::uint32_t a = static_cast<std::uint32_t>(iv * nu + iu);
-            const std::uint32_t b = static_cast<std::uint32_t>(iv * nu + iu_n);
-            const std::uint32_t c = static_cast<std::uint32_t>((iv + 1) * nu + iu_n);
-            const std::uint32_t d = static_cast<std::uint32_t>((iv + 1) * nu + iu);
+            const std::uint32_t a = rvid(iv, iu);
+            const std::uint32_t b = rvid(iv, iu + 1);
+            const std::uint32_t c = rvid(iv + 1, iu + 1);
+            const std::uint32_t d = rvid(iv + 1, iu);
             indices.insert(indices.end(), {a, b, c, a, c, d});
         }
+    }
+    for (int iu = 0; iu < nu; ++iu) {
+        indices.insert(indices.end(), {north_pole, rvid(n_rings - 1, iu), rvid(n_rings - 1, iu + 1)});
     }
 }
 
@@ -232,7 +246,7 @@ FORCE,1,2,0,150.0,0.0,0.0,-1.0
 ))
 (12 (0 1 1 0))
 (13 (2 1 6 3 4)(
- 1 2 3 4 1 0
+ 4 3 2 1 1 0
  5 6 7 8 1 0
  1 2 6 5 1 0
  3 4 8 7 1 0

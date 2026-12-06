@@ -67,8 +67,8 @@ int main() {
     // 2. CFD Multiphysics Pro Suite
     const auto wrap = lab::generate_wrapped_mosaic_mesh(0.30, 4);
     LAB_CHECK(wrap.valid && wrap.watertight_sealed);
-    LAB_CHECK(wrap.wrapped_surface_tris > 100 && wrap.hexcore_cells > 100 && wrap.prism_bl_cells > 50);
-    LAB_CHECK(wrap.prism_y_plus > 0.0 && wrap.prism_y_plus < 10.0);
+    LAB_CHECK(wrap.wrapped_surface_tris > 100 && wrap.hexcore_cells > 100 && wrap.boundary_cut_cells > 50 && wrap.prism_bl_cells == 0);
+    LAB_CHECK(std::isnan(wrap.prism_y_plus));
 
     const auto tfm = lab::solve_tfm_combustion_flame(0.85, 620.0);
     LAB_CHECK(tfm.valid && tfm.converged);

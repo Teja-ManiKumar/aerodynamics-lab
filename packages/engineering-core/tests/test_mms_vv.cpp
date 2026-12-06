@@ -10,6 +10,16 @@ int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
         return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
     }
+    if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
+        const auto fc = lab::run_force_and_channel_verification();
+        const auto dc = lab::run_direct_cfd_solver_verification();
+        std::printf("FORCE_CHANNEL passed=%d %s\n", fc.all_passed ? 1 : 0, fc.detail.c_str());
+        std::printf("DIRECT_CFD passed=%d srd=%d [%s]\n",
+                    dc.all_passed ? 1 : 0,
+                    dc.cutcell_srd_freestream_preservation.passed ? 1 : 0,
+                    dc.cutcell_srd_freestream_preservation.equation_family.c_str());
+        return (fc.all_passed && dc.all_passed) ? 0 : 1;
+    }
     // 1. Unit tests for unclamped signed Richardson order assessment
     {
         const auto conv = lab::assess_richardson_order(1.0 + 0.0625, 1.0 + 0.25, 1.0 + 1.0, 2.0);
@@ -66,8 +76,13 @@ int main(int argc, char **argv) {
     LAB_CHECK(dossier.direct_cfd_checks.viscous_couette_flow.passed);
     LAB_CHECK(dossier.direct_cfd_checks.viscous_poiseuille_flow.passed);
     LAB_CHECK(dossier.direct_cfd_checks.viscous_3d_ns_mms.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.viscous_3d_ns_mms_upwind.passed);
     LAB_CHECK(dossier.direct_cfd_checks.rans_uniform_flow.passed);
     LAB_CHECK(dossier.direct_cfd_checks.rans_1d_sod_shock_tube.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.cutcell_srd_freestream_preservation.passed);
+    LAB_CHECK(dossier.geometry_meshing_checks.all_passed);
+    LAB_CHECK(dossier.geometry_meshing_checks.invalid_geometries_rejected_count == 7);
+    LAB_CHECK(dossier.force_integration_checks.all_passed);
     LAB_CHECK(dossier.core_math_and_conservation_passed);
     LAB_CHECK(dossier.conservation_ok);
     LAB_CHECK(dossier.restart_bit_exact_ok && dossier.rans_restart_bit_exact_ok && dossier.negative_ckpt_rejected_ok);

@@ -536,7 +536,9 @@ struct EmbeddedCfdFeaCache {
     std::uint64_t design_rev_hash = 0;
     int n_fluid_cells = 0;
     int n_boundary_cut_cells = 0;
+    int n_actual_prism_cells = 0;
     int n_solid_elems = 0;
+    std::string cfd_mesh_refusal_reason{};
     double integrated_cl = 0.0;
     double integrated_cd = 0.0;
     double peak_suction_cp = 0.0;

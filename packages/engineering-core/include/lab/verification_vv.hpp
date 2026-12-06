@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -48,8 +50,19 @@ struct GciStudyReport {
     double r32 = 1.5;
     double gci_fine_pct = 0.0;
     double asymptotic_ratio = 1.0;
+    bool mass_imbalance_available = true;
+    bool momentum_imbalance_available = true;
     double mass_imbalance_pct = 0.0;
-    double momentum_imbalance_pct = 0.0;
+    double raw_mass_imbalance_pct = 0.0;
+    double momentum_imbalance_pct = std::numeric_limits<double>::quiet_NaN();
+    double momentum_imbalance_vec_pct = std::numeric_limits<double>::quiet_NaN();
+    std::string mesh_type_label = "Unspecified";
+    double volume_error_rel = std::numeric_limits<double>::quiet_NaN();
+    double area_error_rel = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_min = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_mean = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_max = std::numeric_limits<double>::quiet_NaN();
+    double wall_y_plus_p95 = std::numeric_limits<double>::quiet_NaN();
     std::string convergence_regime = "unknown";
     std::string blocker_reason{};
     bool monotone_convergent = false;
@@ -60,14 +73,46 @@ struct GciStudyReport {
     double error_vs_reference_pct = -1.0;
 };
 
+struct GeometryMeshingVvSummary {
+    bool all_passed = false;
+    bool box_aligned_and_rotated_ok = false;
+    bool sphere_tessellation_convergent_ok = false;
+    bool cylinder_closed_vs_open_ok = false;
+    bool thin_plate_resolved_vs_underresolved_ok = false;
+    bool rigid_invariance_ok = false;
+    int invalid_geometries_rejected_count = 0;
+    bool invalid_geometries_all_rejected = false;
+    bool wall_distance_bvh_ok = false;
+    bool vtu_polyhedral_roundtrip_ok = false;
+    std::string detail{};
+};
+
+struct ForceIntegrationVvSummary {
+    bool all_passed = false;
+    bool uniform_pressure_zero_ok = false;
+    bool linear_pressure_grad_ok = false;
+    bool moment_shift_invariance_ok = false;
+    bool wind_axis_sign_invariance_ok = false;
+    bool invalid_ref_area_and_zero_q_refused_ok = false;
+    bool couette_shear_direction_ok = false;
+    bool poiseuille_flow_rate_and_shear_ok = false;
+    std::string detail{};
+};
+
 struct DirectCfdVerificationSuite {
     bool all_passed = false;
     MmsOrderReport viscous_uniform_flow;
     MmsOrderReport viscous_couette_flow;
     MmsOrderReport viscous_poiseuille_flow;
     MmsOrderReport viscous_3d_ns_mms;
+    MmsOrderReport viscous_3d_ns_mms_upwind;
     MmsOrderReport rans_uniform_flow;
     MmsOrderReport rans_1d_sod_shock_tube;
+    MmsOrderReport cutcell_srd_freestream_preservation;
+    // Componentwise & interior vs boundary-adjacent MMS diagnostics
+    double mms_central_u_l2 = 0.0, mms_central_v_l2 = 0.0, mms_central_w_l2 = 0.0, mms_central_p_l2 = 0.0;
+    double mms_central_interior_u_l2 = 0.0, mms_central_bndry_u_l2 = 0.0;
+    double mms_upwind_u_l2 = 0.0, mms_upwind_v_l2 = 0.0, mms_upwind_w_l2 = 0.0, mms_upwind_p_l2 = 0.0;
 };
 
 struct CanonicalVvDossier {
@@ -76,10 +121,17 @@ struct CanonicalVvDossier {
     MmsOrderReport cfd_poisson_mms;
     MmsOrderReport fea_elastic_mms;
     DirectCfdVerificationSuite direct_cfd_checks;
+    GeometryMeshingVvSummary geometry_meshing_checks;
+    ForceIntegrationVvSummary force_integration_checks;
     GciStudyReport nasa_tmr_flat_plate;
-    GciStudyReport nasa_tm4074_naca0012;
-    GciStudyReport onera_m6_wing;
+    GciStudyReport nasa_tm4074_naca0012;       // Subsonic Wing FVM 3-Grid (Cut-Cell)
+    GciStudyReport subsonic_wing_staircase;    // Explicit Staircase comparison
+    GciStudyReport subsonic_wing_true_ref;     // Cut-Cell with true chord=0.36, S_ref=0.648, stretched farfield
+    GciStudyReport nasa_tmr_naca0012_val;      // NASA TMR Re=6e6 M=0.15 T=300K alpha=10 deg NACA 0012
+    GciStudyReport onera_m6_wing;              // Swept Transonic M=0.8395 3-Grid Comp-RANS
     GciStudyReport nafems_le1_membrane;
+    double domain_sensitivity_cl_spread = 0.0;
+    double domain_sensitivity_cd_spread = 0.0;
     double conservation_mass_error_pct = 0.0;
     double conservation_momentum_error_pct = 0.0;
     bool conservation_ok = false;
@@ -89,6 +141,21 @@ struct CanonicalVvDossier {
     std::string markdown_summary;
     std::string json_summary;
 };
+
+// Build exact closed watertight NASA TMR sharp-TE NACA 0012 3D finite wing surface.
+void build_nasa_tmr_naca0012_wing_mesh(
+    double span_m,
+    double chord_m,
+    int n_chord,
+    int n_span,
+    std::vector<std::array<float, 3>> &out_verts,
+    std::vector<std::uint32_t> &out_indices);
+
+// Section 12 Geometry Integrity, Cut-Cell Meshing, BVH Wall Distance & VTU Polyhedral Verification
+GeometryMeshingVvSummary run_geometry_and_meshing_verification();
+
+// Section 13 Force/Moment Integration, Wind Axes, Refusal & Couette/Poiseuille Shear/Flow-Rate Verification
+ForceIntegrationVvSummary run_force_and_channel_verification();
 
 // Formal 4-grid MMS verification of linear scalar convection-diffusion Poisson solver (BiCGSTAB only).
 MmsOrderReport run_cfd_mms_order_verification();

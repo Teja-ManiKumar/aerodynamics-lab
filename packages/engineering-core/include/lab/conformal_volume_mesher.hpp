@@ -4,10 +4,66 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace lab {
+
+enum class MeshStatus {
+    OK = 0,
+    GEOMETRY_UNRESOLVED = 1,
+    INSUFFICIENT_MESH_RESOLUTION = 2,
+    INVALID_SURFACE = 3,
+    UNSUPPORTED_GEOMETRY = 4,
+};
+
+const char *mesh_status_name(MeshStatus s);
+
+struct SurfaceIntegrityReport {
+    bool valid = false;
+    bool closed = false;
+    bool consistent_orientation = false;
+    bool manifold = false;
+    bool has_degenerate_tris = false;
+    bool has_duplicate_tris = false;
+    bool has_nonmanifold_edges = false;
+    bool has_invalid_indices = false;
+    bool has_nonfinite_coords = false;
+    bool has_self_intersections = false;
+    bool inward_winding = false;
+    int triangle_count = 0;
+    int vertex_count = 0;
+    int open_boundary_edges = 0;
+    int nonmanifold_edges = 0;
+    int orientation_mismatches = 0;
+    int degenerate_triangles = 0;
+    int duplicate_triangles = 0;
+    int self_intersections = 0;
+    double cad_surface_area_m2 = 0.0;
+    double cad_solid_volume_m3 = 0.0; // signed volume with centroid shift
+    std::string detail{};
+};
+
+struct CutCellMeshConfig {
+    int nx = 22;
+    int ny = 14;
+    int nz = 12;
+    bool use_cut_cells = true;          // Path B conservative cut cells; false = explicit approximate staircase
+    bool cluster_to_body = true;        // hyperbolic/tanh grading clustering toward body AABB
+    bool use_custom_bounds = false;
+    std::array<double, 3> dom_min_m{0.0, 0.0, 0.0};
+    std::array<double, 3> dom_max_m{1.0, 1.0, 1.0};
+    double pad_upstream_plus_x_mult = 2.0;    // multiples of char_len upstream (+X nose)
+    double pad_downstream_minus_x_mult = 3.5; // multiples of char_len downstream (-X wake)
+    double pad_y_mult = 1.4;
+    double pad_z_mult = 1.6;
+    bool farfield_riemann_all_sides = false;  // true sets all 6 box sides to Inlet/Farfield (Riemann characteristics)
+    bool flow_from_pos_x = true;              // +X -> -X freestream convention matching +X nose CAD
+    bool allow_overlapping_multi_part = false;
+    double tiny_cell_vol_frac_threshold = 0.25;
+};
 
 struct ConformalFeaMesh {
     bool valid = false;
@@ -24,20 +80,85 @@ struct ConformalFeaMesh {
 struct ConformalCfdMesh {
     bool valid = false;
     bool watertight_sealed = false;
+    MeshStatus mesh_status = MeshStatus::OK;
+    std::string status_detail{};
+    std::string mesh_type_label = "Uninitialized";
+    bool is_cut_cell_mesh = false;
     int input_dirty_gaps = 0;
     int hexcore_cells = 0;
-    int prism_bl_cells = 0;
+    int cut_cells = 0;
+    int prism_bl_cells = 0; // ONLY non-zero when actual VTK_WEDGE (type 13) prism cells exist
+    int tet_cells = 0;
     int wall_faces = 0;
     int omp_threads = 1;
     double min_orthogonality_deg = 90.0;
     double max_skewness = 0.0;
-    double estimated_y_plus = 1.0;
+    double estimated_y_plus = std::numeric_limits<double>::quiet_NaN(); // NaN unless actual BL/solved data exists
+
+    SurfaceIntegrityReport surface_diag{};
+    double represented_solid_volume_m3 = 0.0;
+    double represented_fluid_volume_m3 = 0.0;
+    double represented_wall_area_m2 = 0.0;
+    double volume_error_rel = std::numeric_limits<double>::quiet_NaN();
+    double area_error_rel = std::numeric_limits<double>::quiet_NaN();
+    double max_surface_deviation_m = std::numeric_limits<double>::quiet_NaN();
+    double mean_surface_deviation_m = std::numeric_limits<double>::quiet_NaN();
+    double max_normal_deviation_deg = std::numeric_limits<double>::quiet_NaN();
+    double min_resolved_thickness_m = std::numeric_limits<double>::quiet_NaN();
+
+    double min_cell_volume_m3 = 0.0;
+    double max_cell_volume_m3 = 0.0;
+    double max_closure_error = 0.0;
+    double mean_closure_error = 0.0;
+    int inverted_or_degenerate_cells = 0;
+    bool connectivity_valid = false;
+    std::string connectivity_error{};
 
     std::vector<std::array<float, 3>> nodes_m;
     std::vector<UnstructuredCell> cells;
     std::vector<UnstructuredFace> faces;
     std::vector<int> boundary_face_cad_ids; // parallel to faces (-1 for non-CAD/interior)
+
+    // Cut-cell / wall diagnostics per cell
+    std::vector<double> cell_vol_frac;    // alpha_i in (0, 1]
+    std::vector<double> cell_full_vol_m3; // unclipped grid cell volume V_full,i
+    std::vector<double> cell_wall_dist_m; // BVH closest CAD surface distance [m]
+    std::vector<std::array<double, 3>> cell_wall_normal;   // unit normal pointing from body into fluid
+    std::vector<std::array<double, 3>> cell_wall_centroid_m;
+    std::vector<double> cell_wall_area_m2;
 };
+
+// Validate closed CAD triangle surface integrity (orientation, manifoldness, degenerates, duplicates, self-intersection, signed volume).
+SurfaceIntegrityReport validate_cad_surface_integrity(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<int> &tri_face_ids = {},
+    bool check_self_intersections = true);
+
+// Validate unstructured mesh connectivity, face closure error, positive signed volumes, and owner/neighbor consistency.
+bool validate_cfd_mesh_connectivity(ConformalCfdMesh &mesh, double closure_tol = 1e-9);
+
+// Compute exact BVH unsigned distance from arbitrary query points to a triangle surface.
+std::vector<double> compute_cad_wall_distances(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<std::array<double, 3>> &query_points_m);
+
+// Tensor-product axis coordinate builder (uniform when cluster=false, smooth geometric near-body grading when true).
+std::vector<double> build_stretched_axis(
+    double dom_min,
+    double bmin,
+    double bmax,
+    double dom_max,
+    int n,
+    bool cluster);
+
+// Path B Conservative Embedded-Boundary Cut-Cell Polyhedral Mesh Generator (also used directly by CFD solvers).
+ConformalCfdMesh build_cutcell_cfd_mesh(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<int> &tri_face_ids,
+    const CutCellMeshConfig &cfg);
 
 // Generate conformal positive-Jacobian H8 solid FEA mesh directly from arbitrary closed CAD/STL triangles.
 ConformalFeaMesh generate_conformal_solid_fea_mesh(

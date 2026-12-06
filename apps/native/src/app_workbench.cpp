@@ -633,6 +633,10 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
     }
     if (done.failed) {
         export_banner = done.export_banner;
+        cfd_fea_cache.has_field = false;
+        cfd_fea_cache.has_viscous_3d = false;
+        cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
+        cfd_fea_cache.cfd_mesh_refusal_reason = done.export_banner;
         cfd_fea_cache.status_summary = done.export_banner;
         return;
     }
@@ -675,7 +679,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     cfg.wall_roughness_m = std::max(0.0, static_cast<double>(params.cfd_wall_roughness_mm) * 0.001);
     cfg.outlet_gauge_pressure_pa = static_cast<double>(params.cfd_outlet_gauge_pa);
     cfg.chord_ref_m = std::max(0.05, static_cast<double>(params.root_chord_m));
-    cfg.ref_area_m2 = std::max(0.02, scene.reference_area_m2);
+    cfg.ref_area_m2 = (scene.reference_area_m2 > 1e-6) ? scene.reference_area_m2 : 0.0;
+    cfg.moment_ref_m = evidence.center_of_mass_m;
     cfg.slice_axis = static_cast<int>(section_cut.axis);
     if (viewport_) {
         std::array<float, 3> bmin{}, bmax{};
@@ -741,21 +746,24 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         done.design_rev_hash = rev_hash;
         done.canceled = cfd_cancel_flag.load() || r.canceled_by_user;
         if (!done.canceled) {
-            if (!r.valid || r.nonfinite_detected) {
+            if (!r.valid || r.nonfinite_detected || r.mesh_status != lab::MeshStatus::OK) {
                 done.failed = true;
-                done.export_banner = "3D Viscous CFD failed (" + r.termination_reason + ")";
+                done.export_banner = "REFUSED 3D Viscous CFD (" +
+                                     std::string(lab::mesh_status_name(r.mesh_status)) + ": " + r.termination_reason + ")";
             } else {
                 done.updated_cache = std::move(base_cache);
                 done.updated_cache.cfd_running = false;
                 done.updated_cache.cfd_progress_frac = 1.0f;
+                done.updated_cache.cfd_mesh_refusal_reason.clear();
                 done.updated_cache.live_residuals = std::move(streamed_hist);
                 done.updated_cache.has_field = true;
                 done.updated_cache.has_viscous_3d = true;
                 done.updated_cache.design_rev_hash = rev_hash;
-                done.updated_cache.n_fluid_cells = r.total_cells;
-                done.updated_cache.n_boundary_cut_cells = r.solid_cells;
-                done.updated_cache.integrated_cl = r.cl;
-                done.updated_cache.integrated_cd = r.cd_total;
+                done.updated_cache.n_fluid_cells = r.fluid_cells;
+                done.updated_cache.n_boundary_cut_cells = r.cut_cells;
+                done.updated_cache.n_actual_prism_cells = r.actual_bl_prism_cells;
+                done.updated_cache.integrated_cl = r.coeffs_available ? r.cl : 0.0;
+                done.updated_cache.integrated_cd = r.coeffs_available ? r.cd_total : 0.0;
                 done.updated_cache.panel_cp = r.tri_cp;
                 done.updated_cache.panel_cf = r.tri_cf;
                 done.updated_cache.panel_y_plus = r.tri_y_plus;
@@ -898,6 +906,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     auto fea_load = params.fea_loaded_face_ids;
     const double airspeed = std::max(2.0, static_cast<double>(params.airspeed_m_s));
     const double alpha_deg = static_cast<double>(params.alpha_deg);
+    const double ref_area_snap = (scene.reference_area_m2 > 1e-6) ? scene.reference_area_m2 : 0.0;
+    const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
+    const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
     const double lift_n = std::max(0.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81 * params.fea_load_factor_g);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
@@ -917,17 +928,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
                                           cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
-                                          fea_nx, fea_ny, fea_nz, airspeed, alpha_deg, lift_n,
+                                          fea_nx, fea_ny, fea_nz, airspeed, alpha_deg,
+                                          ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, base_cache = std::move(base_cache)]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
             v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
-        const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
-            cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
-
-        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
-            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
-        const auto fea_res = lab::solve_fea_on_conformal_mesh(
-            fea_mesh, fea_fix, fea_load, {0.15 * lift_n, 0.0, lift_n}, 70.0e9, 0.33);
 
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::Conformal3D;
@@ -938,6 +943,26 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.updated_cache.design_rev_hash = rev_hash;
         done.updated_cache.last_cfd_mesh = cfd_mesh;
 
+        if (!cfd_mesh.valid || cfd_mesh.mesh_status != lab::MeshStatus::OK) {
+            done.failed = true;
+            done.export_banner = "REFUSED CFD Solve (" + std::string(lab::mesh_status_name(cfd_mesh.mesh_status)) +
+                                 ": " + cfd_mesh.status_detail + ")";
+            {
+                std::lock_guard<std::mutex> lk(native_solver_mutex_);
+                pending_native_solve_ = std::move(done);
+            }
+            native_solver_busy_.store(false);
+            return;
+        }
+
+        const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
+            cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
+
+        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
+            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
+        const auto fea_res = lab::solve_fea_on_conformal_mesh(
+            fea_mesh, fea_fix, fea_load, {0.15 * lift_n, 0.0, lift_n}, 70.0e9, 0.33);
+
         bool canceled = cfd_cancel_flag.load();
         if (!canceled && cfd_res.valid) {
             lab::UnstructuredCompRansConfig rcfg;
@@ -945,6 +970,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             rcfg.max_iters = 24;
             rcfg.mach_freestream = std::max(0.05, airspeed / 340.3);
             rcfg.alpha_deg = alpha_deg;
+            rcfg.ref_area_m2 = ref_area_snap;
+            rcfg.chord_ref_m = chord_ref_snap;
+            rcfg.moment_ref_m = moment_ref_snap;
             rcfg.progress_cb = [this, &done, &rcfg](const lab::LiveRansProgress &prog) -> bool {
                 done.updated_cache.live_residuals.push_back(prog);
                 {
@@ -963,6 +991,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         if (!canceled) {
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
             done.updated_cache.has_field = cfd_res.valid || rans_ok || fea_res.valid;
+            done.updated_cache.cfd_mesh_refusal_reason.clear();
             if (!done.updated_cache.has_field) {
                 done.failed = true;
                 done.export_banner = "Arbitrary 3D Conformal Solve failed (" + fea_res.termination_reason + ")";
@@ -970,9 +999,10 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 if (rans_ok) {
                     const auto &rr = done.updated_cache.last_unstruct_rans;
                     done.updated_cache.n_fluid_cells = rr.n_cells;
-                    done.updated_cache.n_boundary_cut_cells = cfd_mesh.prism_bl_cells;
-                    done.updated_cache.integrated_cl = rr.cl;
-                    done.updated_cache.integrated_cd = rr.cd;
+                    done.updated_cache.n_boundary_cut_cells = rr.boundary_cut_cells;
+                    done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
+                    done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : 0.0;
+                    done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
                     done.updated_cache.panel_cf = rr.tri_cf;
                     if (!rr.tri_cp.empty()) {
@@ -980,7 +1010,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     }
                 } else if (cfd_res.valid) {
                     done.updated_cache.n_fluid_cells = cfd_res.n_cells;
-                    done.updated_cache.n_boundary_cut_cells = cfd_mesh.prism_bl_cells;
+                    done.updated_cache.n_boundary_cut_cells = cfd_mesh.cut_cells;
+                    done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = cfd_res.cl;
                     done.updated_cache.integrated_cd = cfd_res.cd;
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;

@@ -1296,7 +1296,12 @@ int main() {
             cfd_edge.airspeed_m_s = spd;
             cfd_edge.alpha_deg = (spd == 0.0) ? -85.0 : 85.0;
             const auto cres = lab::solve_viscous_3d_cfd(wv, wi, cfd_edge);
-            LAB_CHECK(cres.valid && std::isfinite(cres.cl) && std::isfinite(cres.cd_total));
+            LAB_CHECK(cres.valid && !cres.nonfinite_detected && std::isfinite(cres.lift_n) && std::isfinite(cres.drag_n));
+            if (spd == 0.0) {
+                LAB_CHECK(!cres.coeffs_available && std::isnan(cres.cl) && std::isnan(cres.cd_total));
+            } else {
+                LAB_CHECK(cres.coeffs_available && std::isfinite(cres.cl) && std::isfinite(cres.cd_total));
+            }
         }
         lab::NonlinearFeaConfig fea_edge;
         fea_edge.nx = 4; fea_edge.ny = 6; fea_edge.nz = 2;
@@ -1453,6 +1458,44 @@ int main() {
         LAB_CHECK(rfull_res.valid && !rfull_res.canceled_by_user);
         LAB_CHECK(std::abs(std::pow(10.0, last_rp.log10_mass_res) - std::max(1e-14, rfull_res.mass_residual)) < 1e-9);
         LAB_CHECK(std::abs(std::pow(10.0, last_rp.log10_mom_res) - std::max(1e-14, rfull_res.momentum_residual)) < 1e-9);
+    }
+
+    // 23. Fail-Closed Mesh Gating & Geometry-Conforming Cut-Cell UI Diagnostics Integrity
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(1.2, 0.25, 0.25, 0.0, 0.12, wv, wi);
+
+        // (a) Invalid open surface must fail closed with INVALID_SURFACE
+        auto wi_open = wi;
+        wi_open.resize(wi_open.size() - 6);
+        const auto m_bad = lab::generate_conformal_cfd_volume_mesh(wv, wi_open, {}, 25.0, 0.004, 14, 9, 8);
+        LAB_CHECK(!m_bad.valid && m_bad.mesh_status == lab::MeshStatus::INVALID_SURFACE);
+
+        // (b) Cut-cell mesh reports honest counts (cut_cells > 0, prism_bl_cells == 0), y+ & 3D moments
+        const auto m_ok = lab::generate_conformal_cfd_volume_mesh(wv, wi, {}, 35.0, 0.004, 24, 14, 14);
+        std::printf("Test23 m_ok: cells=%zu cut=%d prism=%d vol_err=%.5f area_err=%.5f closure=%.2e\n",
+                    m_ok.cells.size(), m_ok.cut_cells, m_ok.prism_bl_cells,
+                    m_ok.volume_error_rel, m_ok.area_error_rel, m_ok.max_closure_error);
+        LAB_CHECK(m_ok.valid && m_ok.mesh_status == lab::MeshStatus::OK);
+        LAB_CHECK(m_ok.is_cut_cell_mesh && m_ok.cut_cells > 0 && m_ok.prism_bl_cells == 0);
+        LAB_CHECK(std::isfinite(m_ok.volume_error_rel) && m_ok.volume_error_rel < 0.15);
+        LAB_CHECK(m_ok.max_closure_error < 1e-10);
+
+        lab::ViscousCfdConfig vc;
+        vc.nx = 16; vc.ny = 10; vc.nz = 10; vc.max_outer_iters = 20;
+        vc.airspeed_m_s = 35.0; vc.alpha_deg = 4.0;
+        vc.ref_area_m2 = 0.30; vc.chord_ref_m = 0.25;
+        const auto vres = lab::solve_viscous_3d_cfd(wv, wi, vc);
+        LAB_CHECK(vres.valid && vres.cut_cells > 0 && vres.actual_bl_prism_cells == 0);
+        LAB_CHECK(vres.wall_y_plus_available && std::isfinite(vres.mean_y_plus) && std::isfinite(vres.min_wall_distance_m));
+        LAB_CHECK(vres.mass_conservation_available && vres.momentum_conservation_available);
+
+        // Invalid ref_area_m2 == 0 refuses dimensionless coefficients cleanly
+        lab::UnstructuredCompRansConfig rc_bad;
+        rc_bad.max_iters = 8; rc_bad.ref_area_m2 = 0.0; rc_bad.chord_ref_m = 0.25;
+        const auto r_badref = lab::solve_unstructured_compressible_rans(m_ok, wv, wi, rc_bad);
+        LAB_CHECK(r_badref.valid && !r_badref.coeffs_available && std::isnan(r_badref.cl) && std::isnan(r_badref.cd));
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

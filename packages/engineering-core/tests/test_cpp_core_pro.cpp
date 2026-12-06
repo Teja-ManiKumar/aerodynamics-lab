@@ -237,7 +237,7 @@ int main() {
         dirty_i.insert(dirty_i.end(), {0, 0, 1}); // degenerate zero-area triangle shard
         const std::vector<int> dirty_f(dirty_i.size() / 3, 1);
         const auto dirty_cfd = lab::heal_and_mesh_multi_part_dirty_cad(dirty_v, dirty_i, dirty_f, 35.0, 0.006, 18, 12, 10);
-        CHECK(dirty_cfd.valid && dirty_cfd.watertight_sealed && !dirty_cfd.cells.empty() && dirty_cfd.prism_bl_cells > 0);
+        CHECK(dirty_cfd.valid && dirty_cfd.watertight_sealed && !dirty_cfd.cells.empty() && dirty_cfd.cut_cells > 0 && dirty_cfd.prism_bl_cells == 0);
         std::cout << "[PASS] C++20 B-Rep CSG/Shell/VarFillet + DirtyCAD Mesh | V_u=" << u_sol.volume_m3
                   << " V_c=" << c_sol.volume_m3 << " V_i=" << i_sol.volume_m3
                   << " dirty_cells=" << dirty_cfd.cells.size() << "\n";

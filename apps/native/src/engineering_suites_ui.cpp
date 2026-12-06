@@ -141,27 +141,69 @@ void draw_engineering_suites_window(
                 }
             }
             ImGui::Separator();
+            if (!cfd_fea.cfd_mesh_refusal_reason.empty()) {
+                ImGui::TextColored(ImVec4(0.88f, 0.18f, 0.14f, 1.0f), "%s", cfd_fea.cfd_mesh_refusal_reason.c_str());
+            }
             if (cfd_fea.has_viscous_3d) {
                 const auto &v = cfd_fea.viscous_res;
                 const std::string status_str = v.converged ? "CONVERGED" : ("NOT CONVERGED (" + v.termination_reason + ")");
+                const bool qualified = v.converged && v.conservation_ok && (v.clamp_activations == 0) && (v.mach_inf <= 0.30);
+                auto fmt_na = [](double x, const char *fmt) -> std::string {
+                    if (!std::isfinite(x)) return "N/A";
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), fmt, x);
+                    return std::string(buf);
+                };
                 if (v.mach_inf > 0.30) {
                     ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.15f, 1.0f),
                                        "WARNING: M=%.2f > 0.30 — Viscous 3D SIMPLE is incompressible screening only (use Coupled Comp-RANS).",
                                        v.mach_inf);
                 }
-                ImGui::Text("Grid: %dx%dx%d (%d cells, %d solid) | Iters=%d (%s)",
-                            v.nx, v.ny, v.nz, v.total_cells, v.solid_cells, v.iterations_run, status_str.c_str());
-                ImGui::Text("Re=%.2e | M_inf=%.3f | Cont %.2e->%.2e | Mom %.2e->%.2e",
-                            v.reynolds, v.mach_inf,
+                if (v.actual_bl_prism_cells == 0) {
+                    ImGui::TextColored(ImVec4(0.92f, 0.62f, 0.18f, 1.0f),
+                                       "Note: Cut-cell / wall-modeled hexcore mesh (0 body-fitted prism BL layers; no BL y+=1 guarantee).");
+                }
+                ImGui::Text("Mesh: %s | Grid: %dx%dx%d | Fluid=%d Solid=%d Cut=%d Prism=%d WallFaces=%d",
+                            v.mesh_type_label.c_str(), v.nx, v.ny, v.nz,
+                            v.fluid_cells, v.solid_cells, v.cut_cells, v.actual_bl_prism_cells, v.wall_face_count);
+                ImGui::Text("Geom: VolErr=%s AreaErr=%s MaxClosure=%.2e | Model=%s | Wall=%s",
+                            fmt_na(v.volume_error_rel, "%.4f").c_str(),
+                            fmt_na(v.area_error_rel, "%.4f").c_str(),
+                            v.max_closure_error,
+                            v.turbulence_model_label.c_str(),
+                            v.wall_treatment_label.c_str());
+                ImGui::Text("Status: %s (%d iters) | Qual=%s | Re=%.2e M_inf=%.3f",
+                            status_str.c_str(), v.iterations_run,
+                            qualified ? "Qualified (Single-Grid Iter+Cons)" : "Unqualified / Screening",
+                            v.reynolds, v.mach_inf);
+                ImGui::Text("Cont %.2e->%.2e | Mom %.2e->%.2e | dCL=%.2e dCD=%.2e",
                             v.continuity_residual_initial, v.continuity_residual,
-                            v.momentum_residual_initial, v.momentum_residual);
-                ImGui::Text("CL=%.4f | CD_tot=%.5f (Pres=%.5f, Fric=%.5f, Wave=%.5f)",
-                            v.cl, v.cd_total, v.cd_pressure, v.cd_friction, v.cd_wave);
-                ImGui::Text("Raw Mass Imb=%.3f%% | Corr=%.3f%% (m_scale=%.4f) | Clamps=%d | Mom Imb=%.2f%%",
+                            v.momentum_residual_initial, v.momentum_residual,
+                            v.cl_tail_delta, v.cd_tail_delta);
+                if (v.coeffs_available) {
+                    const float min_cp = v.tri_cp.empty() ? 0.0f : *std::min_element(v.tri_cp.begin(), v.tri_cp.end());
+                    ImGui::Text("CL=%.4f CD=%.5f (Pres=%.5f Fric=%.5f Wave=%.5f) | Cp_min=%.3f Cf_mean=%.5f",
+                                v.cl, v.cd_total, v.cd_pressure, v.cd_friction, v.cd_wave, min_cp, v.mean_cf);
+                    ImGui::Text("Force=(L=%.2f, Y=%.2f, D=%.2f) N | Moment=(%.2f, %.2f, %.2f) N-m | Cm=(%.4f, %.4f, %.4f)",
+                                v.lift_n, v.side_force_n, v.drag_n,
+                                v.moment_nm[0], v.moment_nm[1], v.moment_nm[2],
+                                v.cm[0], v.cm[1], v.cm[2]);
+                } else {
+                    ImGui::TextDisabled("Coefficients: N/A (zero dynamic pressure or invalid reference area)");
+                }
+                if (v.wall_y_plus_available) {
+                    ImGui::Text("Wall d_w,min=%.2e m | y+: min=%.1f mean=%.1f p95=%.1f max=%.1f | Sep=%.1f%% Tw=%.1f K",
+                                v.min_wall_distance_m, v.min_y_plus, v.mean_y_plus, v.p95_y_plus, v.max_y_plus,
+                                v.separation_frac * 100.0, v.max_wall_temp_k);
+                } else {
+                    ImGui::TextDisabled("Wall d_w / y+: N/A (no wall faces sampled) | Sep=%.1f%% Tw=%.1f K",
+                                        v.separation_frac * 100.0, v.max_wall_temp_k);
+                }
+                ImGui::Text("Conservation: RawMass=%.3f%% CorrMass=%.3f%% (m_scale=%.4f) | Mom3D=%.2f%% (%.2f,%.2f,%.2f%%) | Clamps=%d",
                             v.raw_mass_imbalance_pct, v.mass_imbalance_pct, v.last_outlet_m_scale,
-                            v.clamp_activations, v.momentum_imbalance_pct);
-                ImGui::Text("Mean Cf=%.5f | Mean y+=%.1f (Max %.1f) | Sep=%.1f%% | Tw=%.1f K",
-                            v.mean_cf, v.mean_y_plus, v.max_y_plus, v.separation_frac * 100.0, v.max_wall_temp_k);
+                            v.momentum_imbalance_vec_pct,
+                            v.momentum_imbalance_xyz_pct[0], v.momentum_imbalance_xyz_pct[1], v.momentum_imbalance_xyz_pct[2],
+                            v.clamp_activations);
                 ImGui::Text("DDES Strouhal=%.3f | Q-Criterion Vortex Cores=%zu | Slice Cells=%zu",
                             v.strouhal_estimate, v.q_vortex_cores.size(), v.slice_cells.size());
             } else {
@@ -522,6 +564,35 @@ void draw_engineering_suites_window(
                 params.cfd_inlet_face_ids.clear();
                 params.cfd_outlet_face_ids.clear();
             }
+            if (!cfd_fea.cfd_mesh_refusal_reason.empty()) {
+                ImGui::TextColored(ImVec4(0.88f, 0.18f, 0.14f, 1.0f), "%s", cfd_fea.cfd_mesh_refusal_reason.c_str());
+            }
+            if (cfd_fea.last_cfd_mesh.valid || !cfd_fea.last_cfd_mesh.status_detail.empty()) {
+                const auto &cm = cfd_fea.last_cfd_mesh;
+                ImGui::Text("Conformal CFD Mesh: %s [%s] | Cells=%zu Hex=%d Cut=%d Prism=%d WallFaces=%d | VolErr=%.4f Closure=%.2e",
+                            cm.mesh_type_label.c_str(), lab::mesh_status_name(cm.mesh_status),
+                            cm.cells.size(), cm.hexcore_cells, cm.cut_cells, cm.prism_bl_cells, cm.wall_faces,
+                            std::isfinite(cm.volume_error_rel) ? cm.volume_error_rel : -1.0, cm.max_closure_error);
+            }
+            if (cfd_fea.last_unstruct_rans.valid) {
+                const auto &rr = cfd_fea.last_unstruct_rans;
+                const bool rr_qual = rr.converged && rr.mass_conservation_available && (rr.global_mass_imbalance_pct < 2.0) &&
+                                     rr.momentum_conservation_available && rr.energy_conservation_available;
+                ImGui::Text("Conformal Comp-RANS [%s] (%s): CL=%s CD=%s | Cf=%.5f | Model=%s Wall=%s",
+                            rr.termination_reason.c_str(), rr_qual ? "Qualified" : "Unqualified",
+                            rr.coeffs_available ? std::to_string(rr.cl).c_str() : "N/A",
+                            rr.coeffs_available ? std::to_string(rr.cd).c_str() : "N/A",
+                            rr.mean_cf, rr.turbulence_model_label.c_str(), rr.wall_treatment_label.c_str());
+                if (rr.wall_y_plus_available) {
+                    ImGui::Text("  y+ (min/mean/p95/max)=%.1f/%.1f/%.1f/%.1f (dw=%.2e m) | M=(%.2f,%.2f,%.2f) N-m | Imb(m=%.2f%%,mom=%.2f%%,E=%.2f%%)",
+                                rr.wall_y_plus_min, rr.wall_y_plus_mean, rr.wall_y_plus_p95, rr.wall_y_plus_max,
+                                rr.min_wall_distance_m, rr.moment_nm[0], rr.moment_nm[1], rr.moment_nm[2],
+                                rr.global_mass_imbalance_pct, rr.momentum_imbalance_vec_pct, rr.energy_imbalance_pct);
+                } else {
+                    ImGui::TextDisabled("  Wall d_w / y+: N/A | Moment=(%.2f,%.2f,%.2f) N-m",
+                                        rr.moment_nm[0], rr.moment_nm[1], rr.moment_nm[2]);
+                }
+            }
             ImGui::Separator();
             static lab::ConvergentEditResult nx_conv_res{};
             static lab::ClassAMicronSculptResult nx_sculpt_res{};
@@ -626,13 +697,22 @@ void draw_engineering_suites_window(
                     const auto fmesh = lab::generate_anisotropic_feature_cfd_mesh(
                         vp, scene.indices, scene.tri_face_ids,
                         std::max(5.0, static_cast<double>(params.airspeed_m_s)), 1.20, r_nx, r_ny, r_nz, &ridges);
-                    lab::UnstructuredCompRansConfig urcfg;
-                    urcfg.mach_freestream = std::max(0.05, static_cast<double>(params.airspeed_m_s) / 340.3);
-                    urcfg.alpha_deg = static_cast<double>(params.alpha_deg);
-                    urcfg.static_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
-                    uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, scene.indices, urcfg);
-                    uc_rans_res.sharp_ridges_captured = ridges;
-                    chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), urcfg.static_temp_k + 320.0);
+                    const double t_ambient_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
+                    if (!fmesh.valid || fmesh.mesh_status != lab::MeshStatus::OK) {
+                        suite_refusal_note = "REFUSED Comp-RANS (" + std::string(lab::mesh_status_name(fmesh.mesh_status)) +
+                                             ": " + fmesh.status_detail + ")";
+                    } else {
+                        lab::UnstructuredCompRansConfig urcfg;
+                        urcfg.mach_freestream = std::max(0.05, static_cast<double>(params.airspeed_m_s) / 340.3);
+                        urcfg.alpha_deg = static_cast<double>(params.alpha_deg);
+                        urcfg.static_temp_k = t_ambient_k;
+                        urcfg.ref_area_m2 = (scene.reference_area_m2 > 1e-6) ? scene.reference_area_m2 : 0.0;
+                        urcfg.chord_ref_m = std::max(0.05, static_cast<double>(params.root_chord_m));
+                        urcfg.moment_ref_m = evidence.center_of_mass_m;
+                        uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, scene.indices, urcfg);
+                        uc_rans_res.sharp_ridges_captured = ridges;
+                    }
+                    chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), t_ambient_k + 320.0);
                     em_res = lab::solve_3d_motor_em_losses(std::max(5.0, evidence.hover_or_cruise_current_a), std::max(4.0, params.battery_cells_s * 3.8), std::max(50.0, params.rotor_rpm * 7.0 / 60.0));
                     lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
                 }
@@ -644,11 +724,22 @@ void draw_engineering_suites_window(
                             chem_res.flame_temp_k, em_res.total_em_loss_w);
             }
             if (uc_rans_res.n_cells > 0) {
-                ImGui::Text("CompRANS [%s] iters=%d: CL=%.3f CD=%.4f M=%.2f | Res(m=%.2e,mom=%.2e,e=%.2e) m_imb=%.2f%% clamps=%d",
-                            uc_rans_res.termination_reason.c_str(), uc_rans_res.iters_completed,
-                            uc_rans_res.cl, uc_rans_res.cd, uc_rans_res.max_local_mach,
+                const bool uc_qual = uc_rans_res.converged && uc_rans_res.mass_conservation_available &&
+                                     (uc_rans_res.global_mass_imbalance_pct < 2.0) &&
+                                     uc_rans_res.momentum_conservation_available && uc_rans_res.energy_conservation_available;
+                ImGui::Text("CompRANS [%s] (%s) it=%d: Mesh=%s Cells=%d Cut=%d WallF=%d",
+                            uc_rans_res.termination_reason.c_str(), uc_qual ? "Qualified" : "Unqualified",
+                            uc_rans_res.iters_completed, uc_rans_res.mesh_type_label.c_str(),
+                            uc_rans_res.n_cells, uc_rans_res.boundary_cut_cells, uc_rans_res.wall_faces);
+                ImGui::Text("  Model=%s | Wall=%s | CL=%.3f CD=%.4f Cf=%.5f M=%.2f | Moment=(%.2f,%.2f,%.2f) N-m",
+                            uc_rans_res.turbulence_model_label.c_str(), uc_rans_res.wall_treatment_label.c_str(),
+                            uc_rans_res.cl, uc_rans_res.cd, uc_rans_res.mean_cf, uc_rans_res.max_local_mach,
+                            uc_rans_res.moment_nm[0], uc_rans_res.moment_nm[1], uc_rans_res.moment_nm[2]);
+                ImGui::Text("  Res(m=%.2e,mom=%.2e,e=%.2e) | Imb(m=%.2f%%,mom=%.2f%%,E=%.2f%%) | Clamps=%d y+mean=%s",
                             uc_rans_res.mass_residual, uc_rans_res.momentum_residual, uc_rans_res.energy_residual,
-                            uc_rans_res.global_mass_imbalance_pct, uc_rans_res.clamp_activations);
+                            uc_rans_res.global_mass_imbalance_pct, uc_rans_res.momentum_imbalance_vec_pct,
+                            uc_rans_res.energy_imbalance_pct, uc_rans_res.clamp_activations,
+                            uc_rans_res.wall_y_plus_available ? std::to_string(uc_rans_res.wall_y_plus_mean).c_str() : "N/A");
             }
             ImGui::EndTabItem();
         }

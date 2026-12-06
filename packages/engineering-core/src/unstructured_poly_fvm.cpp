@@ -1,4 +1,5 @@
 #include "lab/unstructured_poly_fvm.hpp"
+#include "lab/conformal_volume_mesher.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <numeric>
+#include <sstream>
 
 namespace lab {
 namespace {
@@ -397,24 +400,65 @@ bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string
     if (!res.valid || res.cells.empty() || res.nodes_m.empty()) {
         return false;
     }
+    ConformalCfdMesh tmp;
+    tmp.valid = true;
+    tmp.nodes_m = res.nodes_m;
+    tmp.cells = res.cells;
+    tmp.faces = res.faces;
+    for (const auto &f : res.faces) {
+        if (f.patch == PolyPatchType::Wall) ++tmp.wall_faces;
+    }
+    return export_conformal_cfd_mesh_vtu(tmp, vtu_path, &res.cell_p_pa, &res.cell_vel_m_s);
+}
+
+bool export_conformal_cfd_mesh_vtu(
+    const ConformalCfdMesh &mesh,
+    const std::string &vtu_path,
+    const std::vector<double> *cell_pressure_pa,
+    const std::vector<std::array<double, 3>> *cell_velocity_m_s) {
+    if (!mesh.valid || mesh.cells.empty() || mesh.nodes_m.empty()) {
+        return false;
+    }
+    const std::filesystem::path out_p(vtu_path);
+    if (out_p.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(out_p.parent_path(), ec);
+    }
     std::ofstream fout(vtu_path);
     if (!fout.is_open()) {
         return false;
     }
+
+    const int n_nodes = static_cast<int>(mesh.nodes_m.size());
+    const int n_cells = static_cast<int>(mesh.cells.size());
+    const int n_faces = static_cast<int>(mesh.faces.size());
+    bool has_poly = false;
+    for (const auto &c : mesh.cells) {
+        if (c.cell_type_vtk == 42) {
+            has_poly = true;
+            break;
+        }
+    }
+
     fout << "<?xml version=\"1.0\"?>\n";
     fout << "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
     fout << "  <UnstructuredGrid>\n";
-    fout << "    <Piece NumberOfPoints=\"" << res.n_nodes << "\" NumberOfCells=\"" << res.n_cells << "\">\n";
-    fout << "      <Points>\n        <DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (const auto &pt : res.nodes_m) {
+    fout << "    <FieldData>\n";
+    fout << "      <DataArray type=\"Int32\" Name=\"MeshFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << n_faces << "</DataArray>\n";
+    fout << "      <DataArray type=\"Int32\" Name=\"WallFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << mesh.wall_faces << "</DataArray>\n";
+    fout << "    </FieldData>\n";
+    fout << "    <Piece NumberOfPoints=\"" << n_nodes << "\" NumberOfCells=\"" << n_cells << "\">\n";
+    fout << std::setprecision(15);
+    fout << "      <Points>\n        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+    for (const auto &pt : mesh.nodes_m) {
         fout << pt[0] << " " << pt[1] << " " << pt[2] << "\n";
     }
     fout << "        </DataArray>\n      </Points>\n";
     fout << "      <Cells>\n        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
     std::vector<int> offsets;
-    offsets.reserve(res.n_cells);
+    offsets.reserve(n_cells);
     int cur_off = 0;
-    for (const auto &c : res.cells) {
+    for (const auto &c : mesh.cells) {
         for (auto u : c.node_indices) fout << u << " ";
         fout << "\n";
         cur_off += static_cast<int>(c.node_indices.size());
@@ -423,16 +467,271 @@ bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string
     fout << "        </DataArray>\n        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n";
     for (int o : offsets) fout << o << " ";
     fout << "\n        </DataArray>\n        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
-    for (const auto &c : res.cells) fout << c.cell_type_vtk << " ";
-    fout << "\n        </DataArray>\n      </Cells>\n";
-    fout << "      <CellData Scalars=\"Pressure_Pa\" Vectors=\"Velocity_m_s\">\n";
-    fout << "        <DataArray type=\"Float32\" Name=\"Pressure_Pa\" format=\"ascii\">\n";
-    for (double p : res.cell_p_pa) fout << static_cast<float>(p) << "\n";
-    fout << "        </DataArray>\n        <DataArray type=\"Float32\" Name=\"Velocity_m_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (const auto &vel : res.cell_vel_m_s) fout << static_cast<float>(vel[0]) << " " << static_cast<float>(vel[1]) << " " << static_cast<float>(vel[2]) << "\n";
-    fout << "        </DataArray>\n      </CellData>\n";
+    for (const auto &c : mesh.cells) fout << c.cell_type_vtk << " ";
+    fout << "\n        </DataArray>\n";
+    if (has_poly) {
+        std::vector<int> faceoffsets;
+        faceoffsets.reserve(n_cells);
+        int cur_foff = 0;
+        fout << "        <DataArray type=\"Int32\" Name=\"faces\" format=\"ascii\">\n";
+        for (int ci = 0; ci < n_cells; ++ci) {
+            const auto &c = mesh.cells[ci];
+            if (c.cell_type_vtk == 42) {
+                fout << c.face_indices.size();
+                ++cur_foff;
+                for (int fid : c.face_indices) {
+                    const auto &f = mesh.faces[fid];
+                    const auto &fn = f.node_indices;
+                    fout << " " << fn.size();
+                    ++cur_foff;
+                    if (f.neighbor == ci) {
+                        for (auto it = fn.rbegin(); it != fn.rend(); ++it) {
+                            fout << " " << *it;
+                            ++cur_foff;
+                        }
+                    } else {
+                        for (auto u : fn) {
+                            fout << " " << u;
+                            ++cur_foff;
+                        }
+                    }
+                }
+                fout << "\n";
+                faceoffsets.push_back(cur_foff);
+            } else {
+                faceoffsets.push_back(-1);
+            }
+        }
+        fout << "        </DataArray>\n        <DataArray type=\"Int32\" Name=\"faceoffsets\" format=\"ascii\">\n";
+        for (int fo : faceoffsets) fout << fo << " ";
+        fout << "\n        </DataArray>\n";
+    }
+    fout << "      </Cells>\n";
+
+    fout << "      <CellData>\n";
+    fout << "        <DataArray type=\"Float32\" Name=\"CellVolume_m3\" format=\"ascii\">\n";
+    for (const auto &c : mesh.cells) fout << static_cast<float>(c.volume_m3) << "\n";
+    fout << "        </DataArray>\n";
+    if (static_cast<int>(mesh.cell_vol_frac.size()) == n_cells) {
+        fout << "        <DataArray type=\"Float32\" Name=\"VolumeFraction\" format=\"ascii\">\n";
+        for (double a : mesh.cell_vol_frac) fout << static_cast<float>(a) << "\n";
+        fout << "        </DataArray>\n";
+    }
+    if (cell_pressure_pa != nullptr && static_cast<int>(cell_pressure_pa->size()) == n_cells) {
+        fout << "        <DataArray type=\"Float32\" Name=\"Pressure_Pa\" format=\"ascii\">\n";
+        for (double p : *cell_pressure_pa) fout << static_cast<float>(p) << "\n";
+        fout << "        </DataArray>\n";
+    }
+    if (cell_velocity_m_s != nullptr && static_cast<int>(cell_velocity_m_s->size()) == n_cells) {
+        fout << "        <DataArray type=\"Float32\" Name=\"Velocity_m_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+        for (const auto &vel : *cell_velocity_m_s) {
+            fout << static_cast<float>(vel[0]) << " " << static_cast<float>(vel[1]) << " " << static_cast<float>(vel[2]) << "\n";
+        }
+        fout << "        </DataArray>\n";
+    }
+    fout << "      </CellData>\n";
     fout << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
     return static_cast<bool>(fout);
+}
+
+VtuInspectionResult inspect_vtu_file(const std::string &vtu_path, const ConformalCfdMesh *ref_mesh) {
+    VtuInspectionResult out;
+    std::ifstream fin(vtu_path);
+    if (!fin.is_open()) {
+        out.error = "VTU_FILE_NOT_FOUND";
+        return out;
+    }
+    std::string xml((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+    auto parse_attr_int = [&](const std::string &attr, int &val) -> bool {
+        const auto pos = xml.find(attr + "=\"");
+        if (pos == std::string::npos) return false;
+        const auto s = pos + attr.size() + 2;
+        const auto e = xml.find('"', s);
+        if (e == std::string::npos) return false;
+        val = std::stoi(xml.substr(s, e - s));
+        return true;
+    };
+    if (!parse_attr_int("NumberOfPoints", out.n_points) || !parse_attr_int("NumberOfCells", out.n_cells)) {
+        out.error = "MISSING_PIECE_HEADER";
+        return out;
+    }
+
+    auto extract_data_array = [&](const std::string &name_or_tag, std::string &body_out) -> bool {
+        const std::string marker = "Name=\"" + name_or_tag + "\"";
+        std::size_t p = (name_or_tag == "Points") ? xml.find("<Points>") : xml.find(marker);
+        if (p == std::string::npos) return false;
+        const auto gt = xml.find('>', (name_or_tag == "Points") ? (xml.find("<DataArray", p)) : p);
+        if (gt == std::string::npos) return false;
+        const auto end = xml.find("</DataArray>", gt + 1);
+        if (end == std::string::npos) return false;
+        body_out = xml.substr(gt + 1, end - (gt + 1));
+        return true;
+    };
+
+    auto parse_doubles = [](const std::string &s) {
+        std::vector<double> v;
+        std::istringstream iss(s);
+        double x = 0.0;
+        while (iss >> x) v.push_back(x);
+        return v;
+    };
+    auto parse_ints = [](const std::string &s) {
+        std::vector<int> v;
+        std::istringstream iss(s);
+        int x = 0;
+        while (iss >> x) v.push_back(x);
+        return v;
+    };
+
+    std::string pts_s, conn_s, off_s, types_s, faces_s, foff_s, fd_mf, fd_wf, p_s, v_s, vol_s;
+    if (!extract_data_array("Points", pts_s) || !extract_data_array("connectivity", conn_s) ||
+        !extract_data_array("offsets", off_s) || !extract_data_array("types", types_s)) {
+        out.error = "MISSING_REQUIRED_CELL_ARRAYS";
+        return out;
+    }
+    if (extract_data_array("MeshFaceCount", fd_mf)) out.declared_mesh_faces = std::stoi(fd_mf);
+    if (extract_data_array("WallFaceCount", fd_wf)) out.declared_wall_faces = std::stoi(fd_wf);
+    out.has_pressure_field = extract_data_array("Pressure_Pa", p_s);
+    out.has_velocity_field = extract_data_array("Velocity_m_s", v_s);
+
+    const auto pts_d = parse_doubles(pts_s);
+    const auto conn = parse_ints(conn_s);
+    const auto offs = parse_ints(off_s);
+    const auto types = parse_ints(types_s);
+    if (static_cast<int>(pts_d.size()) != out.n_points * 3 ||
+        static_cast<int>(offs.size()) != out.n_cells ||
+        static_cast<int>(types.size()) != out.n_cells) {
+        out.error = "POINT_OR_CELL_ARRAY_COUNT_MISMATCH";
+        return out;
+    }
+    out.parsed_cell_types = types;
+    for (int t : types) {
+        if (t == 42) ++out.n_polyhedron_cells;
+        else if (t == 12) ++out.n_hex_cells;
+        else if (t == 10) ++out.n_tet_cells;
+        else if (t == 13) ++out.n_wedge_cells;
+    }
+
+    std::vector<int> faces_stream, faceoffsets;
+    if (out.n_polyhedron_cells > 0) {
+        if (!extract_data_array("faces", faces_s) || !extract_data_array("faceoffsets", foff_s)) {
+            out.error = "POLYHEDRON_CELLS_MISSING_FACES_OR_FACEOFFSETS";
+            return out;
+        }
+        faces_stream = parse_ints(faces_s);
+        faceoffsets = parse_ints(foff_s);
+        if (static_cast<int>(faceoffsets.size()) != out.n_cells) {
+            out.error = "FACEOFFSETS_SIZE_MISMATCH";
+            return out;
+        }
+        out.has_polyhedron_face_stream = true;
+    }
+
+    auto pt = [&](int vid) -> V3 {
+        return {pts_d[3 * vid], pts_d[3 * vid + 1], pts_d[3 * vid + 2]};
+    };
+
+    out.parsed_cell_volumes_m3.resize(out.n_cells, 0.0);
+    double min_v = std::numeric_limits<double>::max(), tot_v = 0.0;
+    int prev_off = 0, prev_foff = 0;
+    for (int ci = 0; ci < out.n_cells; ++ci) {
+        const int end_off = offs[ci];
+        if (end_off <= prev_off || end_off > static_cast<int>(conn.size())) {
+            out.error = "INVALID_CONNECTIVITY_OFFSET";
+            return out;
+        }
+        const int tp = types[ci];
+        double v_cell = 0.0;
+        if (tp == 42) {
+            const int end_foff = faceoffsets[ci];
+            if (end_foff <= prev_foff || end_foff > static_cast<int>(faces_stream.size())) {
+                out.error = "INVALID_POLYHEDRON_FACEOFFSET";
+                return out;
+            }
+            const int n_cf = faces_stream[prev_foff];
+            int cursor = prev_foff + 1;
+            V3 cref{0.0, 0.0, 0.0};
+            const int n_cv = end_off - prev_off;
+            for (int vi = prev_off; vi < end_off; ++vi) {
+                cref = cref + (1.0 / n_cv) * pt(conn[vi]);
+            }
+            double vol3 = 0.0;
+            for (int fi = 0; fi < n_cf; ++fi) {
+                if (cursor >= end_foff) { out.error = "TRUNCATED_POLYHEDRON_FACE"; return out; }
+                const int nv_f = faces_stream[cursor++];
+                if (nv_f < 3 || cursor + nv_f > end_foff) { out.error = "INVALID_POLYHEDRON_FACE_VERTS"; return out; }
+                const V3 p0 = pt(faces_stream[cursor]);
+                V3 fc{0.0, 0.0, 0.0}, svec{0.0, 0.0, 0.0};
+                for (int k = 0; k < nv_f; ++k) fc = fc + (1.0 / nv_f) * pt(faces_stream[cursor + k]);
+                for (int k = 1; k + 1 < nv_f; ++k) {
+                    svec = svec + 0.5 * crossv(pt(faces_stream[cursor + k]) - p0, pt(faces_stream[cursor + k + 1]) - p0);
+                }
+                cursor += nv_f;
+                vol3 += dotv(fc - cref, svec);
+            }
+            v_cell = vol3 / 3.0;
+            prev_foff = end_foff;
+        } else if (tp == 12 && (end_off - prev_off) == 8) {
+            // VTK_HEXAHEDRON (nodes 0,1,2,3 bottom | 4,5,6,7 top): sum 6 outward quad faces by Divergence Theorem
+            if (out.has_polyhedron_face_stream && faceoffsets[ci] >= 0) prev_foff = faceoffsets[ci];
+            const int h[8]{conn[prev_off], conn[prev_off+1], conn[prev_off+2], conn[prev_off+3],
+                           conn[prev_off+4], conn[prev_off+5], conn[prev_off+6], conn[prev_off+7]};
+            V3 cref{0.0, 0.0, 0.0};
+            for (int a = 0; a < 8; ++a) cref = cref + 0.125 * pt(h[a]);
+            const int qfaces[6][4] = {{0,3,2,1},{4,5,6,7},{0,1,5,4},{1,2,6,5},{2,3,7,6},{3,0,4,7}};
+            double vol3 = 0.0;
+            for (int fi = 0; fi < 6; ++fi) {
+                const V3 q0 = pt(h[qfaces[fi][0]]), q1 = pt(h[qfaces[fi][1]]), q2 = pt(h[qfaces[fi][2]]), q3 = pt(h[qfaces[fi][3]]);
+                const V3 fc = 0.25 * (q0 + q1 + q2 + q3);
+                const V3 svec = 0.5 * (crossv(q1 - q0, q2 - q0) + crossv(q2 - q0, q3 - q0));
+                vol3 += dotv(fc - cref, svec);
+            }
+            v_cell = vol3 / 3.0;
+        } else if (tp == 10 && (end_off - prev_off) == 4) {
+            if (out.has_polyhedron_face_stream && faceoffsets[ci] >= 0) prev_foff = faceoffsets[ci];
+            v_cell = signed_tet_vol(pt(conn[prev_off]), pt(conn[prev_off+1]), pt(conn[prev_off+2]), pt(conn[prev_off+3]));
+        } else if (tp == 13 && (end_off - prev_off) == 6) {
+            if (out.has_polyhedron_face_stream && faceoffsets[ci] >= 0) prev_foff = faceoffsets[ci];
+            const int w[6]{conn[prev_off], conn[prev_off+1], conn[prev_off+2], conn[prev_off+3], conn[prev_off+4], conn[prev_off+5]};
+            v_cell = std::abs(signed_tet_vol(pt(w[0]), pt(w[1]), pt(w[2]), pt(w[3]))) +
+                     std::abs(signed_tet_vol(pt(w[1]), pt(w[2]), pt(w[3]), pt(w[4]))) +
+                     std::abs(signed_tet_vol(pt(w[2]), pt(w[3]), pt(w[4]), pt(w[5])));
+        } else {
+            out.error = "UNSUPPORTED_OR_MALFORMED_VTK_CELL";
+            return out;
+        }
+        if (!std::isfinite(v_cell) || v_cell <= 0.0) {
+            out.error = "NONPOSITIVE_PARSED_CELL_VOLUME";
+            return out;
+        }
+        out.parsed_cell_volumes_m3[ci] = v_cell;
+        min_v = std::min(min_v, v_cell);
+        tot_v += v_cell;
+        prev_off = end_off;
+    }
+    out.total_volume_m3 = tot_v;
+    out.min_cell_volume_m3 = (out.n_cells > 0) ? min_v : 0.0;
+
+    if (ref_mesh != nullptr) {
+        if (out.n_points != static_cast<int>(ref_mesh->nodes_m.size()) ||
+            out.n_cells != static_cast<int>(ref_mesh->cells.size()) ||
+            out.declared_mesh_faces != static_cast<int>(ref_mesh->faces.size()) ||
+            out.declared_wall_faces != ref_mesh->wall_faces) {
+            out.error = "ROUNDTRIP_COUNT_MISMATCH";
+            return out;
+        }
+        for (int ci = 0; ci < out.n_cells; ++ci) {
+            if (types[ci] != ref_mesh->cells[ci].cell_type_vtk) {
+                out.error = "ROUNDTRIP_CELL_TYPE_MISMATCH";
+                return out;
+            }
+            const double rel = std::abs(out.parsed_cell_volumes_m3[ci] - ref_mesh->cells[ci].volume_m3) /
+                               std::max(1e-16, ref_mesh->cells[ci].volume_m3);
+            out.max_cell_volume_rel_diff = std::max(out.max_cell_volume_rel_diff, rel);
+        }
+    }
+    out.valid = true;
+    return out;
 }
 
 bool export_surface_gltf2_and_obj(

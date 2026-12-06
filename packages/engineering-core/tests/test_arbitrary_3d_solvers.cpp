@@ -30,7 +30,7 @@ int main() {
     // 1. Conformal CFD poly-hexcore + wall prism mesher + 3D FVM solve with CAD face overrides
     const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(verts, indices, fids, 36.0, 0.004, 16, 10, 8);
     LAB_CHECK(cfd_mesh.valid && cfd_mesh.watertight_sealed);
-    LAB_CHECK(cfd_mesh.wall_faces > 0 && cfd_mesh.prism_bl_cells > 0);
+    LAB_CHECK(cfd_mesh.wall_faces > 0 && cfd_mesh.cut_cells > 0 && cfd_mesh.prism_bl_cells == 0);
     const auto cfd_sol = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {}, {}, 36.0, 5.0);
     LAB_CHECK(cfd_sol.valid && cfd_sol.converged);
     LAB_CHECK(cfd_sol.tri_cp.size() == indices.size() / 3);

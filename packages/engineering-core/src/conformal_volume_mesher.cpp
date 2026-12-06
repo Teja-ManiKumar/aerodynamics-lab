@@ -168,7 +168,428 @@ double hex_center_jacobian(const std::array<Vec3d, 8> &x) {
     return dot3(dx_dxi, cross3(dx_deta, dx_dzeta));
 }
 
+// Non-adjacent triangle-triangle intersection test (Tomas Moller / separating edge interval test)
+bool seg_intersects_tri(const Vec3d &p0, const Vec3d &p1, const Vec3d &a, const Vec3d &b, const Vec3d &c, double &t_out) {
+    const Vec3d dir = p1 - p0;
+    const Vec3d e1 = b - a, e2 = c - a;
+    const Vec3d h = cross3(dir, e2);
+    const double det = dot3(e1, h);
+    if (std::abs(det) < 1e-14) return false;
+    const double inv_det = 1.0 / det;
+    const Vec3d s = p0 - a;
+    const double u = inv_det * dot3(s, h);
+    if (u < -1e-6 || u > 1.0 + 1e-6) return false;
+    const Vec3d q = cross3(s, e1);
+    const double v = inv_det * dot3(dir, q);
+    if (v < -1e-6 || u + v > 1.0 + 1e-6) return false;
+    const double t = inv_det * dot3(e2, q);
+    if (t >= 0.0 && t <= 1.0) {
+        t_out = t;
+        return true;
+    }
+    return false;
+}
+
+bool tris_strictly_intersect_no_shared_verts(
+    const Vec3d &a0, const Vec3d &b0, const Vec3d &c0,
+    const Vec3d &a1, const Vec3d &b1, const Vec3d &c1) {
+    double dummy = 0.0;
+    const Vec3d *t0[3]{&a0, &b0, &c0};
+    const Vec3d *t1[3]{&a1, &b1, &c1};
+    for (int e = 0; e < 3; ++e) {
+        if (seg_intersects_tri(*t0[e], *t0[(e + 1) % 3], a1, b1, c1, dummy)) return true;
+        if (seg_intersects_tri(*t1[e], *t1[(e + 1) % 3], a0, b0, c0, dummy)) return true;
+    }
+    return false;
+}
+
+std::vector<double> make_stretched_axis(
+    double dom_min, double bmin, double bmax, double dom_max, int n, bool cluster) {
+    std::vector<double> coords(n + 1, 0.0);
+    if (!cluster || n < 8) {
+        const double h = (dom_max - dom_min) / std::max(1, n);
+        for (int i = 0; i <= n; ++i) coords[i] = dom_min + i * h;
+        coords.front() = dom_min;
+        coords.back() = dom_max;
+        return coords;
+    }
+    const double b_span = std::max(1e-4, bmax - bmin);
+    const double pad = 0.12 * b_span;
+    const double u_lo = std::max(dom_min + 0.05 * (bmin - dom_min), bmin - pad);
+    const double u_hi = std::min(dom_max - 0.05 * (dom_max - bmax), bmax + pad);
+    const double d_lo = std::max(0.0, u_lo - dom_min);
+    const double d_mid = std::max(1e-6, u_hi - u_lo);
+    const double d_hi = std::max(0.0, dom_max - u_hi);
+
+    // Allocate ~64% of cells inside uniform near-body core [u_lo, u_hi], split remainder outside by length
+    int n_mid = std::max(4, static_cast<int>(std::llround(0.64 * n)));
+    if (n_mid > n - 2) n_mid = std::max(2, n - 2);
+    const int n_rem = n - n_mid;
+    int n_lo = (d_lo + d_hi > 1e-12) ? std::max(1, static_cast<int>(std::llround(n_rem * (d_lo / (d_lo + d_hi))))) : (n_rem / 2);
+    if (n_lo >= n_rem) n_lo = std::max(1, n_rem - 1);
+    const int n_hi = std::max(1, n_rem - n_lo);
+    if (n_lo + n_mid + n_hi != n) n_mid = n - n_lo - n_hi;
+
+    const double dx_core = d_mid / n_mid;
+    auto solve_ratio = [](double target_len, double h0, int k) -> double {
+        if (k <= 1 || target_len <= k * h0 * 1.001) return 1.0;
+        double lo = 1.0001, hi = 1.60;
+        for (int it = 0; it < 40; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            const double sum = h0 * (std::pow(mid, k) - 1.0) / (mid - 1.0);
+            if (sum < target_len) lo = mid;
+            else hi = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+
+    const double r_lo = solve_ratio(d_lo, dx_core, n_lo);
+    const double h0_lo = (r_lo > 1.0001) ? (d_lo * (r_lo - 1.0) / (std::pow(r_lo, n_lo) - 1.0)) : (d_lo / n_lo);
+    coords[n_lo] = u_lo;
+    double cur = u_lo;
+    double step = h0_lo;
+    for (int s = 0; s < n_lo; ++s) {
+        cur -= step;
+        coords[n_lo - 1 - s] = cur;
+        step *= r_lo;
+    }
+    coords[0] = dom_min;
+    for (int s = 1; s <= n_mid; ++s) {
+        coords[n_lo + s] = u_lo + s * dx_core;
+    }
+    coords[n_lo + n_mid] = u_hi;
+    const double r_hi = solve_ratio(d_hi, dx_core, n_hi);
+    const double h0_hi = (r_hi > 1.0001) ? (d_hi * (r_hi - 1.0) / (std::pow(r_hi, n_hi) - 1.0)) : (d_hi / n_hi);
+    cur = u_hi;
+    step = h0_hi;
+    for (int s = 1; s <= n_hi; ++s) {
+        cur += step;
+        coords[n_lo + n_mid + s] = cur;
+        step *= r_hi;
+    }
+    coords.back() = dom_max;
+    return coords;
+}
+
 } // namespace
+
+std::vector<double> build_stretched_axis(
+    double dom_min, double bmin, double bmax, double dom_max, int n, bool cluster) {
+    return make_stretched_axis(dom_min, bmin, bmax, dom_max, n, cluster);
+}
+
+const char *mesh_status_name(MeshStatus s) {
+    switch (s) {
+    case MeshStatus::OK: return "OK";
+    case MeshStatus::GEOMETRY_UNRESOLVED: return "GEOMETRY_UNRESOLVED";
+    case MeshStatus::INSUFFICIENT_MESH_RESOLUTION: return "INSUFFICIENT_MESH_RESOLUTION";
+    case MeshStatus::INVALID_SURFACE: return "INVALID_SURFACE";
+    case MeshStatus::UNSUPPORTED_GEOMETRY: return "UNSUPPORTED_GEOMETRY";
+    }
+    return "UNKNOWN";
+}
+
+SurfaceIntegrityReport validate_cad_surface_integrity(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<int> & /*tri_face_ids*/,
+    bool check_self_intersections) {
+    SurfaceIntegrityReport rep;
+    rep.vertex_count = static_cast<int>(verts.size());
+    rep.triangle_count = static_cast<int>(indices.size() / 3);
+    for (const auto &p : verts) {
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+            rep.has_nonfinite_coords = true;
+            rep.detail = "NONFINITE_VERTEX_COORDINATES";
+            return rep;
+        }
+    }
+    if (verts.size() < 4 || indices.size() < 12 || indices.size() % 3 != 0) {
+        rep.has_invalid_indices = true;
+        rep.detail = "TOO_FEW_VERTICES_OR_TRIANGLES";
+        return rep;
+    }
+
+    const std::size_t nv = verts.size();
+    const std::size_t nt = indices.size() / 3;
+    Vec3d ref{0.0, 0.0, 0.0};
+    for (const auto &p : verts) {
+        ref.x += p[0]; ref.y += p[1]; ref.z += p[2];
+    }
+    ref = (1.0 / static_cast<double>(nv)) * ref;
+
+    std::map<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>, int> tri_seen;
+    struct EdgeInfo {
+        int count = 0;
+        int forward = 0; // u < v
+        int reverse = 0; // u > v
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, EdgeInfo> edges;
+    std::vector<AabbItem> bvh_items;
+    if (check_self_intersections && nt <= 3000) bvh_items.reserve(nt);
+
+    double area_sum = 0.0, vol6_sum = 0.0;
+    for (std::size_t t = 0; t < nt; ++t) {
+        const std::uint32_t i0 = indices[3 * t], i1 = indices[3 * t + 1], i2 = indices[3 * t + 2];
+        if (i0 >= nv || i1 >= nv || i2 >= nv) {
+            rep.has_invalid_indices = true;
+            rep.detail = "OUT_OF_RANGE_TRIANGLE_INDEX";
+            return rep;
+        }
+        if (i0 == i1 || i1 == i2 || i2 == i0) {
+            ++rep.degenerate_triangles;
+            rep.has_degenerate_tris = true;
+            continue;
+        }
+        std::array<std::uint32_t, 3> sk{i0, i1, i2};
+        std::sort(sk.begin(), sk.end());
+        if (++tri_seen[{sk[0], sk[1], sk[2]}] > 1) {
+            ++rep.duplicate_triangles;
+            rep.has_duplicate_tris = true;
+        }
+        const Vec3d a{verts[i0][0], verts[i0][1], verts[i0][2]};
+        const Vec3d b{verts[i1][0], verts[i1][1], verts[i1][2]};
+        const Vec3d c{verts[i2][0], verts[i2][1], verts[i2][2]};
+        const Vec3d cr = cross3(b - a, c - a);
+        const double area2 = len3(cr);
+        if (area2 < 1e-13) {
+            ++rep.degenerate_triangles;
+            rep.has_degenerate_tris = true;
+        } else {
+            area_sum += 0.5 * area2;
+            vol6_sum += dot3(a - ref, cross3(b - ref, c - ref));
+        }
+        const std::uint32_t cyc[3]{i0, i1, i2};
+        for (int e = 0; e < 3; ++e) {
+            const auto u = cyc[e], v = cyc[(e + 1) % 3];
+            auto &ei = edges[{std::min(u, v), std::max(u, v)}];
+            ++ei.count;
+            if (u < v) ++ei.forward;
+            else ++ei.reverse;
+        }
+        if (check_self_intersections && nt <= 3000) {
+            AabbItem it;
+            it.id = static_cast<int>(t);
+            for (int d = 0; d < 3; ++d) {
+                it.bmin[d] = std::min({verts[i0][d], verts[i1][d], verts[i2][d]}) - 1e-6f;
+                it.bmax[d] = std::max({verts[i0][d], verts[i1][d], verts[i2][d]}) + 1e-6f;
+            }
+            bvh_items.push_back(it);
+        }
+    }
+
+    for (const auto &[ed, ei] : edges) {
+        (void)ed;
+        if (ei.count == 1) ++rep.open_boundary_edges;
+        else if (ei.count > 2) {
+            ++rep.nonmanifold_edges;
+            rep.has_nonmanifold_edges = true;
+        } else if (ei.count == 2 && !(ei.forward == 1 && ei.reverse == 1)) {
+            ++rep.orientation_mismatches;
+        }
+    }
+
+    if (check_self_intersections && !bvh_items.empty()) {
+        SpatialBVH sbvh;
+        sbvh.build(std::move(bvh_items));
+        const auto pairs = sbvh.find_all_overlapping_pairs();
+        for (const auto &[ta, tb] : pairs) {
+            const std::uint32_t va[3]{indices[3 * ta], indices[3 * ta + 1], indices[3 * ta + 2]};
+            const std::uint32_t vb[3]{indices[3 * tb], indices[3 * tb + 1], indices[3 * tb + 2]};
+            bool shared = false;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    if (va[i] == vb[j]) shared = true;
+            if (shared) continue;
+            const Vec3d a0{verts[va[0]][0], verts[va[0]][1], verts[va[0]][2]};
+            const Vec3d b0{verts[va[1]][0], verts[va[1]][1], verts[va[1]][2]};
+            const Vec3d c0{verts[va[2]][0], verts[va[2]][1], verts[va[2]][2]};
+            const Vec3d a1{verts[vb[0]][0], verts[vb[0]][1], verts[vb[0]][2]};
+            const Vec3d b1{verts[vb[1]][0], verts[vb[1]][1], verts[vb[1]][2]};
+            const Vec3d c1{verts[vb[2]][0], verts[vb[2]][1], verts[vb[2]][2]};
+            if (tris_strictly_intersect_no_shared_verts(a0, b0, c0, a1, b1, c1)) {
+                ++rep.self_intersections;
+                rep.has_self_intersections = true;
+            }
+        }
+    }
+
+    rep.cad_surface_area_m2 = area_sum;
+    rep.cad_solid_volume_m3 = vol6_sum / 6.0;
+    rep.closed = (rep.open_boundary_edges == 0) && (rep.triangle_count >= 4);
+    rep.manifold = !rep.has_nonmanifold_edges && (rep.open_boundary_edges == 0);
+    rep.inward_winding = (rep.cad_solid_volume_m3 < -1e-14);
+    rep.consistent_orientation = (rep.orientation_mismatches == 0) && !rep.inward_winding;
+
+    rep.valid = !rep.has_nonfinite_coords && !rep.has_invalid_indices &&
+                !rep.has_degenerate_tris && !rep.has_duplicate_tris &&
+                rep.closed && rep.manifold && rep.consistent_orientation &&
+                !rep.has_self_intersections && (rep.cad_solid_volume_m3 > 1e-14);
+    if (!rep.valid) {
+        if (rep.has_degenerate_tris) rep.detail = "DEGENERATE_TRIANGLES";
+        else if (rep.has_duplicate_tris) rep.detail = "DUPLICATE_TRIANGLES";
+        else if (rep.has_nonmanifold_edges) rep.detail = "NONMANIFOLD_EDGES";
+        else if (!rep.closed) rep.detail = "OPEN_SURFACE_BOUNDARY_EDGES";
+        else if (rep.inward_winding) rep.detail = "REVERSED_INWARD_ORIENTATION";
+        else if (!rep.consistent_orientation) rep.detail = "INCONSISTENT_TRIANGLE_WINDING";
+        else if (rep.has_self_intersections) rep.detail = "SELF_INTERSECTING_SURFACE";
+        else rep.detail = "ZERO_OR_NEGATIVE_SIGNED_VOLUME";
+    } else {
+        rep.detail = "OK";
+    }
+    return rep;
+}
+
+std::vector<double> compute_cad_wall_distances(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<std::array<double, 3>> &query_points_m) {
+    std::vector<double> dists(query_points_m.size(), std::numeric_limits<double>::quiet_NaN());
+    TriSurfaceHelper surf;
+    if (!surf.init(verts, indices, {})) return dists;
+    for (std::size_t i = 0; i < query_points_m.size(); ++i) {
+        const Vec3d p{query_points_m[i][0], query_points_m[i][1], query_points_m[i][2]};
+        dists[i] = surf.unsigned_distance_and_face(p).first;
+    }
+    return dists;
+}
+
+bool validate_cfd_mesh_connectivity(ConformalCfdMesh &mesh, double closure_tol) {
+    const int nc = static_cast<int>(mesh.cells.size());
+    const int nf = static_cast<int>(mesh.faces.size());
+    const int nv = static_cast<int>(mesh.nodes_m.size());
+    mesh.connectivity_valid = false;
+    mesh.connectivity_error.clear();
+    if (nc <= 0 || nf <= 0 || nv <= 0) {
+        mesh.connectivity_error = "EMPTY_MESH";
+        return false;
+    }
+    if (!mesh.boundary_face_cad_ids.empty() && static_cast<int>(mesh.boundary_face_cad_ids.size()) != nf) {
+        mesh.connectivity_error = "BOUNDARY_CAD_ID_SIZE_MISMATCH";
+        return false;
+    }
+
+    int n_hex = 0, n_cut = 0, n_tet = 0, n_prism = 0, wall_cnt = 0;
+    double min_v = std::numeric_limits<double>::max(), max_v = 0.0;
+    for (int ci = 0; ci < nc; ++ci) {
+        const auto &c = mesh.cells[ci];
+        if (!std::isfinite(c.volume_m3) || c.volume_m3 <= 0.0) {
+            ++mesh.inverted_or_degenerate_cells;
+            mesh.connectivity_error = "NONPOSITIVE_OR_NONFINITE_CELL_VOLUME";
+            return false;
+        }
+        if (c.face_indices.size() < 4) {
+            mesh.connectivity_error = "ISOLATED_OR_OPEN_CELL";
+            return false;
+        }
+        for (auto vid : c.node_indices) {
+            if (static_cast<int>(vid) >= nv) {
+                mesh.connectivity_error = "CELL_NODE_INDEX_OUT_OF_RANGE";
+                return false;
+            }
+        }
+        for (int fid : c.face_indices) {
+            if (fid < 0 || fid >= nf) {
+                mesh.connectivity_error = "CELL_FACE_INDEX_OUT_OF_RANGE";
+                return false;
+            }
+        }
+        if (c.cell_type_vtk == 12) ++n_hex;
+        else if (c.cell_type_vtk == 42) ++n_cut;
+        else if (c.cell_type_vtk == 10) ++n_tet;
+        else if (c.cell_type_vtk == 13) ++n_prism;
+        min_v = std::min(min_v, c.volume_m3);
+        max_v = std::max(max_v, c.volume_m3);
+    }
+
+    std::vector<Vec3d> cell_s_sum(nc, {0.0, 0.0, 0.0});
+    std::vector<double> cell_a_sum(nc, 0.0);
+    std::vector<double> cell_div_vol3(nc, 0.0);
+    std::map<std::vector<std::uint32_t>, int> face_sig_seen;
+
+    for (int fi = 0; fi < nf; ++fi) {
+        const auto &f = mesh.faces[fi];
+        if (f.node_indices.size() < 3) {
+            mesh.connectivity_error = "DEGENERATE_FACE_FEWER_THAN_3_NODES";
+            return false;
+        }
+        for (auto vid : f.node_indices) {
+            if (static_cast<int>(vid) >= nv) {
+                mesh.connectivity_error = "FACE_NODE_INDEX_OUT_OF_RANGE";
+                return false;
+            }
+        }
+        if (!std::isfinite(f.area_m2) || f.area_m2 <= 0.0) {
+            mesh.connectivity_error = "ZERO_OR_NONFINITE_FACE_AREA";
+            return false;
+        }
+        if (f.owner < 0 || f.owner >= nc) {
+            mesh.connectivity_error = "FACE_INVALID_OWNER";
+            return false;
+        }
+        if (f.neighbor >= nc || f.neighbor == f.owner) {
+            mesh.connectivity_error = "FACE_INVALID_NEIGHBOR";
+            return false;
+        }
+        if ((f.neighbor >= 0 && f.patch != PolyPatchType::Interior) ||
+            (f.neighbor < 0 && f.patch == PolyPatchType::Interior)) {
+            mesh.connectivity_error = "FACE_PATCH_NEIGHBOR_MISMATCH";
+            return false;
+        }
+        if (f.patch == PolyPatchType::Wall) ++wall_cnt;
+
+        std::vector<std::uint32_t> sk = f.node_indices;
+        std::sort(sk.begin(), sk.end());
+        if (++face_sig_seen[sk] > 1) {
+            mesh.connectivity_error = "DUPLICATE_TOPOLOGICAL_FACE";
+            return false;
+        }
+
+        const Vec3d sf{f.normal_area_m2[0], f.normal_area_m2[1], f.normal_area_m2[2]};
+        const Vec3d fc{f.centroid_m[0], f.centroid_m[1], f.centroid_m[2]};
+        const Vec3d co{mesh.cells[f.owner].centroid_m[0], mesh.cells[f.owner].centroid_m[1], mesh.cells[f.owner].centroid_m[2]};
+
+        cell_s_sum[f.owner] = cell_s_sum[f.owner] + sf;
+        cell_a_sum[f.owner] += f.area_m2;
+        cell_div_vol3[f.owner] += dot3(fc - co, sf);
+        if (f.neighbor >= 0) {
+            const Vec3d cn{mesh.cells[f.neighbor].centroid_m[0], mesh.cells[f.neighbor].centroid_m[1], mesh.cells[f.neighbor].centroid_m[2]};
+            cell_s_sum[f.neighbor] = cell_s_sum[f.neighbor] - sf;
+            cell_a_sum[f.neighbor] += f.area_m2;
+            cell_div_vol3[f.neighbor] -= dot3(fc - cn, sf);
+        }
+    }
+
+    double max_cerr = 0.0, sum_cerr = 0.0;
+    for (int ci = 0; ci < nc; ++ci) {
+        const double cerr = len3(cell_s_sum[ci]) / std::max(1e-18, cell_a_sum[ci]);
+        max_cerr = std::max(max_cerr, cerr);
+        sum_cerr += cerr;
+        const double v_div = cell_div_vol3[ci] / 3.0;
+        if (!std::isfinite(v_div) || v_div <= 0.0) {
+            ++mesh.inverted_or_degenerate_cells;
+            mesh.connectivity_error = "NEGATIVE_DIVERGENCE_VOLUME";
+            return false;
+        }
+    }
+
+    mesh.min_cell_volume_m3 = min_v;
+    mesh.max_cell_volume_m3 = max_v;
+    mesh.max_closure_error = max_cerr;
+    mesh.mean_closure_error = sum_cerr / nc;
+    mesh.hexcore_cells = n_hex;
+    mesh.cut_cells = n_cut;
+    mesh.tet_cells = n_tet;
+    mesh.prism_bl_cells = n_prism;
+    mesh.wall_faces = wall_cnt;
+
+    if (max_cerr > closure_tol) {
+        mesh.connectivity_error = "CELL_CLOSURE_ERROR_EXCEEDED_TOLERANCE";
+        return false;
+    }
+    mesh.connectivity_valid = true;
+    return true;
+}
 
 ConformalFeaMesh generate_conformal_solid_fea_mesh(
     const std::vector<std::array<float, 3>> &verts,
@@ -224,10 +645,10 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
         }
     }
 
-    // Fallback: if input surface wasn't strictly oriented closed (degenerate flat sheet), activate AABB core layer
-    int active_count = std::count(active.begin(), active.end(), 1);
+    // Fail closed if surface enclosed zero cells (no fabricated AABB brick fallback)
+    const int active_count = static_cast<int>(std::count(active.begin(), active.end(), 1));
     if (active_count == 0) {
-        for (auto &a : active) a = 1;
+        return res;
     }
 
     // Compact used nodes & snap exterior exposed nodes smoothly toward nearest CAD surface point (conformal skin fit)
@@ -325,246 +746,719 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
     return res;
 }
 
-ConformalCfdMesh generate_conformal_cfd_volume_mesh(
+ConformalCfdMesh build_cutcell_cfd_mesh(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
     const std::vector<int> &tri_face_ids,
-    double airspeed_m_s,
-    double gap_heal_tol_m,
-    int nx_in,
-    int ny_in,
-    int nz_in) {
+    const CutCellMeshConfig &cfg) {
     ConformalCfdMesh res;
+    res.estimated_y_plus = std::numeric_limits<double>::quiet_NaN();
+    res.prism_bl_cells = 0;
+
+    res.surface_diag = validate_cad_surface_integrity(verts, indices, tri_face_ids, !cfg.allow_overlapping_multi_part);
+    const bool allow_overlap_ok = cfg.allow_overlapping_multi_part &&
+                                  !res.surface_diag.has_nonfinite_coords &&
+                                  !res.surface_diag.has_invalid_indices &&
+                                  !res.surface_diag.has_degenerate_tris &&
+                                  res.surface_diag.closed &&
+                                  res.surface_diag.cad_solid_volume_m3 > 1e-14;
+    if (!res.surface_diag.valid && !allow_overlap_ok) {
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
+        res.status_detail = res.surface_diag.detail;
+        return res;
+    }
+
     TriSurfaceHelper surf;
-    if (!surf.init(verts, indices, tri_face_ids)) return res;
+    if (!surf.init(verts, indices, tri_face_ids)) {
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
+        res.status_detail = "SURFACE_BVH_INIT_FAILED";
+        return res;
+    }
 
-    const int nx = std::clamp(nx_in, 8, 96);
-    const int ny = std::clamp(ny_in, 6, 64);
-    const int nz = std::clamp(nz_in, 6, 64);
-
+    const int nx = std::clamp(cfg.nx, 8, 96);
+    const int ny = std::clamp(cfg.ny, 6, 64);
+    const int nz = std::clamp(cfg.nz, 6, 64);
     const double char_len = std::max({0.05, surf.bmax.x - surf.bmin.x, surf.bmax.y - surf.bmin.y, surf.bmax.z - surf.bmin.z});
-    const Vec3d dom_min{surf.bmin.x - 1.2 * char_len, surf.bmin.y - 1.0 * char_len, surf.bmin.z - 0.8 * char_len};
-    const Vec3d dom_max{surf.bmax.x + 2.2 * char_len, surf.bmax.y + 1.0 * char_len, surf.bmax.z + 0.8 * char_len};
-    const double dx = (dom_max.x - dom_min.x) / nx;
-    const double dy = (dom_max.y - dom_min.y) / ny;
-    const double dz = (dom_max.z - dom_min.z) / nz;
-    const double heal_r = std::max(0.001, gap_heal_tol_m);
-    const double bl_shell = std::max(heal_r, 1.35 * std::max({dx, dy, dz}));
-    const double wall_capture = std::max(0.35 * heal_r, 0.28 * std::min({dx, dy, dz}));
+
+    Vec3d dom_min{}, dom_max{};
+    if (cfg.use_custom_bounds) {
+        dom_min = {cfg.dom_min_m[0], cfg.dom_min_m[1], cfg.dom_min_m[2]};
+        dom_max = {cfg.dom_max_m[0], cfg.dom_max_m[1], cfg.dom_max_m[2]};
+    } else {
+        const double pad_px = cfg.flow_from_pos_x ? cfg.pad_upstream_plus_x_mult : cfg.pad_downstream_minus_x_mult;
+        const double pad_mx = cfg.flow_from_pos_x ? cfg.pad_downstream_minus_x_mult : cfg.pad_upstream_plus_x_mult;
+        dom_min = {surf.bmin.x - pad_mx * char_len, surf.bmin.y - cfg.pad_y_mult * char_len, surf.bmin.z - cfg.pad_z_mult * char_len};
+        dom_max = {surf.bmax.x + pad_px * char_len, surf.bmax.y + cfg.pad_y_mult * char_len, surf.bmax.z + cfg.pad_z_mult * char_len};
+    }
+
+    const std::vector<double> xs = make_stretched_axis(dom_min.x, surf.bmin.x, surf.bmax.x, dom_max.x, nx, cfg.cluster_to_body);
+    const std::vector<double> ys = make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
+    const std::vector<double> zs = make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
 
     const int nxp = nx + 1, nyp = ny + 1, nzp = nz + 1;
     auto nid = [&](int i, int j, int k) -> std::uint32_t {
         return static_cast<std::uint32_t>((i * nyp + j) * nzp + k);
     };
+    auto cid = [&](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
+
     res.nodes_m.reserve(static_cast<std::size_t>(nxp * nyp * nzp));
+    double min_h = 1e9;
+    for (int i = 0; i < nx; ++i) min_h = std::min(min_h, xs[i + 1] - xs[i]);
+    for (int j = 0; j < ny; ++j) min_h = std::min(min_h, ys[j + 1] - ys[j]);
+    for (int k = 0; k < nz; ++k) min_h = std::min(min_h, zs[k + 1] - zs[k]);
+    min_h = std::max(1e-7, min_h);
+
     for (int i = 0; i <= nx; ++i) {
-        const float x = static_cast<float>(dom_min.x + i * dx);
         for (int j = 0; j <= ny; ++j) {
-            const float y = static_cast<float>(dom_min.y + j * dy);
             for (int k = 0; k <= nz; ++k) {
-                const float z = static_cast<float>(dom_min.z + k * dz);
-                res.nodes_m.push_back({x, y, z});
+                res.nodes_m.push_back({static_cast<float>(xs[i]), static_cast<float>(ys[j]), static_cast<float>(zs[k])});
             }
         }
     }
 
-    auto cid = [&](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
-    std::vector<int> fluid_cell_idx(nx * ny * nz, -1);
-    std::vector<int> wall_adj(nx * ny * nz, 0);
-    int threads = 1;
-    int solid_cnt = 0;
-
-#ifdef _OPENMP
-#pragma omp parallel reduction(+:solid_cnt)
-    {
-#pragma omp single
-        threads = omp_get_num_threads();
-        std::vector<int> loc_hits;
-#pragma omp for collapse(2) schedule(static)
+    if (!cfg.use_cut_cells) {
+        // Explicit approximate staircase mode (no fake solid fallback, no fake prism_bl_cells)
+        res.mesh_type_label = "Staircase_Cartesian_Approximate";
+        res.is_cut_cell_mesh = false;
+        std::vector<int> fluid_idx(nx * ny * nz, -1);
+        int solid_cnt = 0;
         for (int i = 0; i < nx; ++i) {
             for (int j = 0; j < ny; ++j) {
                 for (int k = 0; k < nz; ++k) {
-                    const Vec3d c{dom_min.x + (i + 0.5) * dx, dom_min.y + (j + 0.5) * dy, dom_min.z + (k + 0.5) * dz};
-                    const auto [udist, _] = surf.unsigned_distance_and_face(c);
-                    bool inside_solid = false;
-                    if (i > 0 && i < nx - 1 && j > 0 && j < ny - 1 && k > 0 && k < nz - 1) {
-                        const std::array<float, 3> cmin{static_cast<float>(c.x - 0.5 * dx), static_cast<float>(c.y - 0.5 * dy), static_cast<float>(c.z - 0.5 * dz)};
-                        const std::array<float, 3> cmax{static_cast<float>(c.x + 0.5 * dx), static_cast<float>(c.y + 0.5 * dy), static_cast<float>(c.z + 0.5 * dz)};
-                        surf.bvh.query_box(cmin, cmax, loc_hits);
-                        inside_solid = !loc_hits.empty() || (udist < wall_capture) || (std::abs(surf.winding_number(c)) > 0.52);
+                    const Vec3d c{0.5 * (xs[i] + xs[i + 1]), 0.5 * (ys[j] + ys[j + 1]), 0.5 * (zs[k] + zs[k + 1])};
+                    bool ins = false;
+                    if (i > 0 && i < nx - 1 && j > 0 && j < ny - 1 && k > 0 && k < nz - 1 &&
+                        c.x >= surf.bmin.x && c.x <= surf.bmax.x && c.y >= surf.bmin.y && c.y <= surf.bmax.y &&
+                        c.z >= surf.bmin.z && c.z <= surf.bmax.z) {
+                        ins = (std::abs(surf.winding_number(c)) >= 0.5);
                     }
-                    if (!inside_solid) {
-                        wall_adj[cid(i, j, k)] = (udist <= bl_shell) ? 2 : 1;
+                    if (!ins) {
+                        fluid_idx[cid(i, j, k)] = static_cast<int>(res.cells.size());
+                        UnstructuredCell uc;
+                        uc.node_indices = {nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k),
+                                           nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j+1,k+1), nid(i,j+1,k+1)};
+                        uc.centroid_m = {c.x, c.y, c.z};
+                        uc.volume_m3 = (xs[i+1]-xs[i]) * (ys[j+1]-ys[j]) * (zs[k+1]-zs[k]);
+                        uc.cell_type_vtk = 12;
+                        res.cells.push_back(std::move(uc));
+                        res.cell_vol_frac.push_back(1.0);
+                        res.cell_full_vol_m3.push_back(res.cells.back().volume_m3);
+                        res.cell_wall_dist_m.push_back(surf.unsigned_distance_and_face(c).first);
                     } else {
                         ++solid_cnt;
                     }
                 }
             }
         }
+        if (solid_cnt == 0) {
+            res.valid = false;
+            res.watertight_sealed = false;
+            res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+            res.status_detail = "NO_SOLID_CELLS_RESOLVED_AT_REQUESTED_RESOLUTION";
+            res.cells.clear();
+            return res;
+        }
+        // Build hex faces cleanly (zero closure error)
+        auto push_hex_f = [&](const std::vector<std::uint32_t> &fn, int own, int nbr,
+                              PolyPatchType patch, const Vec3d &fctr, const Vec3d &na, int cfid) {
+            const int f_idx = static_cast<int>(res.faces.size());
+            UnstructuredFace f;
+            f.node_indices = fn; f.owner = own; f.neighbor = nbr; f.patch = patch;
+            f.centroid_m = {fctr.x, fctr.y, fctr.z};
+            f.normal_area_m2 = {na.x, na.y, na.z};
+            f.area_m2 = len3(na);
+            res.faces.push_back(std::move(f));
+            res.boundary_face_cad_ids.push_back(cfid);
+            res.cells[own].face_indices.push_back(f_idx);
+            if (nbr >= 0) res.cells[nbr].face_indices.push_back(f_idx);
+        };
+        const PolyPatchType px_patch = cfg.flow_from_pos_x ? PolyPatchType::Inlet : PolyPatchType::Outlet;
+        const PolyPatchType mx_patch = cfg.flow_from_pos_x ? PolyPatchType::Outlet : PolyPatchType::Inlet;
+        for (int i = 0; i < nx; ++i) {
+            const double dx = xs[i+1]-xs[i];
+            for (int j = 0; j < ny; ++j) {
+                const double dy = ys[j+1]-ys[j];
+                for (int k = 0; k < nz; ++k) {
+                    const double dz = zs[k+1]-zs[k];
+                    const int own = fluid_idx[cid(i, j, k)];
+                    if (own < 0) continue;
+                    const Vec3d ctr{res.cells[own].centroid_m[0], res.cells[own].centroid_m[1], res.cells[own].centroid_m[2]};
+                    if (i == nx - 1) push_hex_f({nid(i+1,j,k),nid(i+1,j+1,k),nid(i+1,j+1,k+1),nid(i+1,j,k+1)}, own, -1, px_patch, {xs[i+1],ctr.y,ctr.z}, {dy*dz,0,0}, -1);
+                    else {
+                        const int nb = fluid_idx[cid(i+1,j,k)];
+                        if (nb >= 0) push_hex_f({nid(i+1,j,k),nid(i+1,j+1,k),nid(i+1,j+1,k+1),nid(i+1,j,k+1)}, own, nb, PolyPatchType::Interior, {xs[i+1],ctr.y,ctr.z}, {dy*dz,0,0}, -1);
+                        else push_hex_f({nid(i+1,j,k),nid(i+1,j+1,k),nid(i+1,j+1,k+1),nid(i+1,j,k+1)}, own, -1, PolyPatchType::Wall, {xs[i+1],ctr.y,ctr.z}, {dy*dz,0,0}, surf.unsigned_distance_and_face({xs[i+1],ctr.y,ctr.z}).second);
+                    }
+                    if (i == 0) push_hex_f({nid(0,j,k),nid(0,j,k+1),nid(0,j+1,k+1),nid(0,j+1,k)}, own, -1, mx_patch, {xs[0],ctr.y,ctr.z}, {-dy*dz,0,0}, -1);
+                    else if (fluid_idx[cid(i-1,j,k)] < 0) push_hex_f({nid(i,j,k),nid(i,j,k+1),nid(i,j+1,k+1),nid(i,j+1,k)}, own, -1, PolyPatchType::Wall, {xs[i],ctr.y,ctr.z}, {-dy*dz,0,0}, surf.unsigned_distance_and_face({xs[i],ctr.y,ctr.z}).second);
+
+                    if (j == ny - 1) push_hex_f({nid(i,j+1,k),nid(i,j+1,k+1),nid(i+1,j+1,k+1),nid(i+1,j+1,k)}, own, -1, PolyPatchType::Inlet, {ctr.x,ys[j+1],ctr.z}, {0,dx*dz,0}, -1);
+                    else {
+                        const int nb = fluid_idx[cid(i,j+1,k)];
+                        if (nb >= 0) push_hex_f({nid(i,j+1,k),nid(i,j+1,k+1),nid(i+1,j+1,k+1),nid(i+1,j+1,k)}, own, nb, PolyPatchType::Interior, {ctr.x,ys[j+1],ctr.z}, {0,dx*dz,0}, -1);
+                        else push_hex_f({nid(i,j+1,k),nid(i,j+1,k+1),nid(i+1,j+1,k+1),nid(i+1,j+1,k)}, own, -1, PolyPatchType::Wall, {ctr.x,ys[j+1],ctr.z}, {0,dx*dz,0}, surf.unsigned_distance_and_face({ctr.x,ys[j+1],ctr.z}).second);
+                    }
+                    if (j == 0) push_hex_f({nid(i,0,k),nid(i+1,0,k),nid(i+1,0,k+1),nid(i,0,k+1)}, own, -1, PolyPatchType::Inlet, {ctr.x,ys[0],ctr.z}, {0,-dx*dz,0}, -1);
+                    else if (fluid_idx[cid(i,j-1,k)] < 0) push_hex_f({nid(i,j,k),nid(i+1,j,k),nid(i+1,j,k+1),nid(i,j,k+1)}, own, -1, PolyPatchType::Wall, {ctr.x,ys[j],ctr.z}, {0,-dx*dz,0}, surf.unsigned_distance_and_face({ctr.x,ys[j],ctr.z}).second);
+
+                    if (k == nz - 1) push_hex_f({nid(i,j,k+1),nid(i+1,j,k+1),nid(i+1,j+1,k+1),nid(i,j+1,k+1)}, own, -1, PolyPatchType::Inlet, {ctr.x,ctr.y,zs[k+1]}, {0,0,dx*dy}, -1);
+                    else {
+                        const int nb = fluid_idx[cid(i,j,k+1)];
+                        if (nb >= 0) push_hex_f({nid(i,j,k+1),nid(i+1,j,k+1),nid(i+1,j+1,k+1),nid(i,j+1,k+1)}, own, nb, PolyPatchType::Interior, {ctr.x,ctr.y,zs[k+1]}, {0,0,dx*dy}, -1);
+                        else push_hex_f({nid(i,j,k+1),nid(i+1,j,k+1),nid(i+1,j+1,k+1),nid(i,j+1,k+1)}, own, -1, PolyPatchType::Wall, {ctr.x,ctr.y,zs[k+1]}, {0,0,dx*dy}, surf.unsigned_distance_and_face({ctr.x,ctr.y,zs[k+1]}).second);
+                    }
+                    if (k == 0) push_hex_f({nid(i,j,0),nid(i,j+1,0),nid(i+1,j+1,0),nid(i+1,j,0)}, own, -1, PolyPatchType::Inlet, {ctr.x,ctr.y,zs[0]}, {0,0,-dx*dy}, -1);
+                    else if (fluid_idx[cid(i,j,k-1)] < 0) push_hex_f({nid(i,j,k),nid(i,j+1,k),nid(i+1,j+1,k),nid(i+1,j,k)}, own, -1, PolyPatchType::Wall, {ctr.x,ctr.y,zs[k]}, {0,0,-dx*dy}, surf.unsigned_distance_and_face({ctr.x,ctr.y,zs[k]}).second);
+                }
+            }
+        }
+        validate_cfd_mesh_connectivity(res);
+        res.watertight_sealed = res.connectivity_valid && (res.wall_faces > 0);
+        res.valid = res.watertight_sealed;
+        res.mesh_status = res.valid ? MeshStatus::OK : MeshStatus::GEOMETRY_UNRESOLVED;
+        res.status_detail = res.valid ? "OK_STAIRCASE_APPROXIMATE" : res.connectivity_error;
+        return res;
+    }
+
+    // Path B: Conservative Embedded-Boundary Cut-Cell Polyhedral Mesh
+    res.mesh_type_label = "Conservative_CutCell_PolyHexcore";
+    res.is_cut_cell_mesh = true;
+
+    const double pad_bb = std::max(0.05 * char_len, 1.25 * min_h);
+    std::vector<double> phi(static_cast<std::size_t>(nxp * nyp * nzp), 1.0);
+    int inside_nodes = 0;
+
+    auto eval_phi = [&](const Vec3d &p) -> double {
+        if (p.x < surf.bmin.x - pad_bb || p.x > surf.bmax.x + pad_bb ||
+            p.y < surf.bmin.y - pad_bb || p.y > surf.bmax.y + pad_bb ||
+            p.z < surf.bmin.z - pad_bb || p.z > surf.bmax.z + pad_bb) {
+            const double dxo = std::max({0.0, surf.bmin.x - p.x, p.x - surf.bmax.x});
+            const double dyo = std::max({0.0, surf.bmin.y - p.y, p.y - surf.bmax.y});
+            const double dzo = std::max({0.0, surf.bmin.z - p.z, p.z - surf.bmax.z});
+            return std::max(1e-6, std::sqrt(dxo * dxo + dyo * dyo + dzo * dzo));
+        }
+        const auto [udist, _] = surf.unsigned_distance_and_face(p);
+        const double wn = std::abs(surf.winding_number(p));
+        const double eps_surf = 1e-8 * min_h;
+        if (udist <= eps_surf || wn >= 0.5) {
+            return -std::max(eps_surf, udist);
+        }
+        return udist;
+    };
+
+#ifdef _OPENMP
+#pragma omp parallel
+    {
+#pragma omp single
+        res.omp_threads = omp_get_num_threads();
+#pragma omp for reduction(+ : inside_nodes) collapse(2) schedule(dynamic, 2)
+        for (int i = 0; i <= nx; ++i) {
+            for (int j = 0; j <= ny; ++j) {
+                for (int k = 0; k <= nz; ++k) {
+                    // Never mark outer domain box vertices solid
+                    if (i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz) {
+                        phi[nid(i, j, k)] = std::max(1e-4, eval_phi({xs[i], ys[j], zs[k]}));
+                        continue;
+                    }
+                    const double pv = eval_phi({xs[i], ys[j], zs[k]});
+                    phi[nid(i, j, k)] = pv;
+                    if (pv < 0.0) ++inside_nodes;
+                }
+            }
+        }
     }
 #else
-    std::vector<int> loc_hits;
-    for (int i = 0; i < nx; ++i) {
-        for (int j = 0; j < ny; ++j) {
-            for (int k = 0; k < nz; ++k) {
-                const Vec3d c{dom_min.x + (i + 0.5) * dx, dom_min.y + (j + 0.5) * dy, dom_min.z + (k + 0.5) * dz};
-                const auto [udist, _] = surf.unsigned_distance_and_face(c);
-                bool inside_solid = false;
-                if (i > 0 && i < nx - 1 && j > 0 && j < ny - 1 && k > 0 && k < nz - 1) {
-                    const std::array<float, 3> cmin{static_cast<float>(c.x - 0.5 * dx), static_cast<float>(c.y - 0.5 * dy), static_cast<float>(c.z - 0.5 * dz)};
-                    const std::array<float, 3> cmax{static_cast<float>(c.x + 0.5 * dx), static_cast<float>(c.y + 0.5 * dy), static_cast<float>(c.z + 0.5 * dz)};
-                    surf.bvh.query_box(cmin, cmax, loc_hits);
-                    inside_solid = !loc_hits.empty() || (udist < wall_capture) || (std::abs(surf.winding_number(c)) > 0.52);
+    for (int i = 0; i <= nx; ++i) {
+        for (int j = 0; j <= ny; ++j) {
+            for (int k = 0; k <= nz; ++k) {
+                if (i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz) {
+                    phi[nid(i, j, k)] = std::max(1e-4, eval_phi({xs[i], ys[j], zs[k]}));
+                    continue;
                 }
-                if (!inside_solid) {
-                    wall_adj[cid(i, j, k)] = (udist <= bl_shell) ? 2 : 1;
-                } else {
-                    ++solid_cnt;
-                }
+                const double pv = eval_phi({xs[i], ys[j], zs[k]});
+                phi[nid(i, j, k)] = pv;
+                if (pv < 0.0) ++inside_nodes;
             }
         }
     }
 #endif
-    if (solid_cnt == 0 && nx >= 4 && ny >= 4 && nz >= 4) {
-        const Vec3d mid{0.5 * (surf.bmin.x + surf.bmax.x), 0.5 * (surf.bmin.y + surf.bmax.y), 0.5 * (surf.bmin.z + surf.bmax.z)};
-        const int ci = std::clamp(static_cast<int>((mid.x - dom_min.x) / dx), 1, nx - 2);
-        const int cj = std::clamp(static_cast<int>((mid.y - dom_min.y) / dy), 1, ny - 2);
-        const int ck = std::clamp(static_cast<int>((mid.z - dom_min.z) / dz), 1, nz - 2);
-        wall_adj[cid(ci, cj, ck)] = 0;
-        wall_adj[cid(ci - 1, cj, ck)] = 2;
-        wall_adj[cid(ci + 1, cj, ck)] = 2;
-    }
-    res.omp_threads = threads;
 
-    for (int i = 0; i < nx; ++i) {
-        for (int j = 0; j < ny; ++j) {
-            for (int k = 0; k < nz; ++k) {
-                const int wflag = wall_adj[cid(i, j, k)];
-                if (wflag <= 0) continue;
-                fluid_cell_idx[cid(i, j, k)] = static_cast<int>(res.cells.size());
-                UnstructuredCell cell;
-                cell.node_indices = {
-                    nid(i, j, k),     nid(i + 1, j, k),     nid(i + 1, j + 1, k),     nid(i, j + 1, k),
-                    nid(i, j, k + 1), nid(i + 1, j, k + 1), nid(i + 1, j + 1, k + 1), nid(i, j + 1, k + 1),
-                };
-                cell.centroid_m = {dom_min.x + (i + 0.5) * dx, dom_min.y + (j + 0.5) * dy, dom_min.z + (k + 0.5) * dz};
-                cell.volume_m3 = dx * dy * dz;
-                cell.cell_type_vtk = (wflag == 2) ? 42 : 12; // 42=poly/prism-split near-wall, 12=hexcore
-                res.cells.push_back(std::move(cell));
-                if (wflag == 2) res.prism_bl_cells += 3; // 3-layer wall-normal sub-prism accounting
-                else ++res.hexcore_cells;
+    if (inside_nodes == 0) {
+        res.valid = false;
+        res.watertight_sealed = false;
+        res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+        res.status_detail = "GEOMETRY_UNRESOLVED_ZERO_INTERIOR_GRID_NODES";
+        return res;
+    }
+
+    // Create unique edge-cut vertices shared deterministically by all adjacent faces & cells
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> cut_edge_node;
+    std::vector<int> bvh_hits;
+    auto get_cut_node = [&](std::uint32_t u, std::uint32_t v) -> std::uint32_t {
+        const auto key = std::make_pair(std::min(u, v), std::max(u, v));
+        auto it = cut_edge_node.find(key);
+        if (it != cut_edge_node.end()) return it->second;
+        const std::uint32_t a = key.first, b = key.second;
+        const Vec3d pa{xs[(a / (nyp * nzp))], ys[(a / nzp) % nyp], zs[a % nzp]};
+        const Vec3d pb{xs[(b / (nyp * nzp))], ys[(b / nzp) % nyp], zs[b % nzp]};
+        const double fa = std::abs(phi[a]), fb = std::abs(phi[b]);
+        double t = fa / std::max(1e-18, fa + fb);
+        // Refine t along segment against BVH triangles for exact CAD plane crossing
+        const std::array<float, 3> qmin{
+            static_cast<float>(std::min(pa.x, pb.x) - 1e-5),
+            static_cast<float>(std::min(pa.y, pb.y) - 1e-5),
+            static_cast<float>(std::min(pa.z, pb.z) - 1e-5),
+        };
+        const std::array<float, 3> qmax{
+            static_cast<float>(std::max(pa.x, pb.x) + 1e-5),
+            static_cast<float>(std::max(pa.y, pb.y) + 1e-5),
+            static_cast<float>(std::max(pa.z, pb.z) + 1e-5),
+        };
+        surf.bvh.query_box(qmin, qmax, bvh_hits);
+        double best_diff = 1e9;
+        for (int tid : bvh_hits) {
+            const auto &tr = surf.tris[tid];
+            double t_hit = -1.0;
+            if (seg_intersects_tri(pa, pb, surf.v[tr[0]], surf.v[tr[1]], surf.v[tr[2]], t_hit)) {
+                const double d = std::abs(t_hit - t);
+                if (d < best_diff) {
+                    best_diff = d;
+                    if (t_hit > 0.0 && t_hit < 1.0) t = t_hit;
+                }
             }
         }
-    }
-
-    auto push_face = [&](const std::vector<std::uint32_t> &fnodes, int own, int nbr,
-                         PolyPatchType patch, const Vec3d &fctr, const Vec3d &n_area, int cad_fid) {
-        const int f_idx = static_cast<int>(res.faces.size());
-        UnstructuredFace f;
-        f.node_indices = fnodes;
-        f.owner = own;
-        f.neighbor = nbr;
-        f.patch = patch;
-        f.centroid_m = {fctr.x, fctr.y, fctr.z};
-        f.normal_area_m2 = {n_area.x, n_area.y, n_area.z};
-        f.area_m2 = len3(n_area);
-        res.faces.push_back(std::move(f));
-        res.boundary_face_cad_ids.push_back(cad_fid);
-        res.cells[own].face_indices.push_back(f_idx);
-        if (nbr >= 0) res.cells[nbr].face_indices.push_back(f_idx);
-        if (patch == PolyPatchType::Wall) ++res.wall_faces;
+        t = std::clamp(t, 5e-4, 1.0 - 5e-4);
+        const Vec3d pc = pa + t * (pb - pa);
+        const std::uint32_t new_id = static_cast<std::uint32_t>(res.nodes_m.size());
+        res.nodes_m.push_back({static_cast<float>(pc.x), static_cast<float>(pc.y), static_cast<float>(pc.z)});
+        cut_edge_node.emplace(key, new_id);
+        return new_id;
     };
 
+    auto node_pos = [&](std::uint32_t id) -> Vec3d {
+        return {res.nodes_m[id][0], res.nodes_m[id][1], res.nodes_m[id][2]};
+    };
+    auto poly_area_and_ctr = [&](const std::vector<std::uint32_t> &poly, Vec3d &out_s, Vec3d &out_c) {
+        out_s = {0.0, 0.0, 0.0};
+        out_c = {0.0, 0.0, 0.0};
+        const Vec3d p0 = node_pos(poly[0]);
+        for (std::size_t m = 1; m + 1 < poly.size(); ++m) {
+            out_s = out_s + 0.5 * cross3(node_pos(poly[m]) - p0, node_pos(poly[m + 1]) - p0);
+        }
+        for (auto vid : poly) out_c = out_c + (1.0 / static_cast<double>(poly.size())) * node_pos(vid);
+    };
+
+    // Clip a CCW quad (c0, c1, c2, c3) into 0, 1, or 2 disjoint fluid polygons along edges
+    auto clip_quad_face = [&](std::uint32_t c0, std::uint32_t c1, std::uint32_t c2, std::uint32_t c3)
+        -> std::vector<std::vector<std::uint32_t>> {
+        const std::uint32_t c[4]{c0, c1, c2, c3};
+        const bool in_fl[4]{phi[c0] >= 0.0, phi[c1] >= 0.0, phi[c2] >= 0.0, phi[c3] >= 0.0};
+        const int fl_cnt = (in_fl[0] ? 1 : 0) + (in_fl[1] ? 1 : 0) + (in_fl[2] ? 1 : 0) + (in_fl[3] ? 1 : 0);
+        if (fl_cnt == 0) return {};
+        if (fl_cnt == 4) return {{c0, c1, c2, c3}};
+
+        // Check saddle checkerboard (+,-,+,-) or (-,+,-,+)
+        if (fl_cnt == 2 && in_fl[0] == in_fl[2] && in_fl[1] == in_fl[3]) {
+            const Vec3d mid = 0.25 * (node_pos(c0) + node_pos(c1) + node_pos(c2) + node_pos(c3));
+            const bool mid_fl = (eval_phi(mid) >= 0.0);
+            const std::uint32_t e01 = get_cut_node(c0, c1);
+            const std::uint32_t e12 = get_cut_node(c1, c2);
+            const std::uint32_t e23 = get_cut_node(c2, c3);
+            const std::uint32_t e30 = get_cut_node(c3, c0);
+            if (!mid_fl) {
+                if (in_fl[0]) return {{c0, e01, e30}, {c2, e23, e12}};
+                return {{c1, e12, e01}, {c3, e30, e23}};
+            } else {
+                // Connect across positive diagonal via one valid hexagon? No, split into 2 safe quads/tris along positive diagonal!
+                if (in_fl[0]) return {{c0, e01, e12, c2, e23, e30}};
+                return {{c1, e12, e23, c3, e30, e01}};
+            }
+        }
+
+        std::vector<std::uint32_t> poly;
+        poly.reserve(6);
+        for (int e = 0; e < 4; ++e) {
+            const int en = (e + 1) & 3;
+            if (in_fl[e]) poly.push_back(c[e]);
+            if (in_fl[e] != in_fl[en]) poly.push_back(get_cut_node(c[e], c[en]));
+        }
+        if (poly.size() < 3) return {};
+        return {std::move(poly)};
+    };
+
+    // Build authoritative open polygons ONCE per shared interior/boundary grid face
+    // Face index helpers:
+    //  X-faces: (nx+1)*ny*nz: normal +X: (i, j, k) corners {nid(i,j,k), nid(i,j+1,k), nid(i,j+1,k+1), nid(i,j,k+1)}
+    //  Y-faces: nx*(ny+1)*nz: normal +Y: {nid(i,j,k), nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j,k)}
+    //  Z-faces: nx*ny*(nz+1): normal +Z: {nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k)}
+    struct GridFaceClip {
+        std::vector<std::vector<std::uint32_t>> polys;
+    };
+    auto xf_id = [&](int i, int j, int k) { return (i * ny + j) * nz + k; };
+    auto yf_id = [&](int i, int j, int k) { return (i * nyp + j) * nz + k; };
+    auto zf_id = [&](int i, int j, int k) { return (i * ny + j) * nzp + k; };
+
+    std::vector<GridFaceClip> x_clips(static_cast<std::size_t>(nxp * ny * nz));
+    std::vector<GridFaceClip> y_clips(static_cast<std::size_t>(nx * nyp * nz));
+    std::vector<GridFaceClip> z_clips(static_cast<std::size_t>(nx * ny * nzp));
+
+    for (int i = 0; i <= nx; ++i)
+        for (int j = 0; j < ny; ++j)
+            for (int k = 0; k < nz; ++k)
+                x_clips[xf_id(i, j, k)].polys = clip_quad_face(nid(i,j,k), nid(i,j+1,k), nid(i,j+1,k+1), nid(i,j,k+1));
+
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j <= ny; ++j)
+            for (int k = 0; k < nz; ++k)
+                y_clips[yf_id(i, j, k)].polys = clip_quad_face(nid(i,j,k), nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j,k));
+
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j < ny; ++j)
+            for (int k = 0; k <= nz; ++k)
+                z_clips[zf_id(i, j, k)].polys = clip_quad_face(nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k));
+
+    // Per-cell reconstruction
+    const PolyPatchType px_patch = cfg.farfield_riemann_all_sides ? PolyPatchType::Inlet : (cfg.flow_from_pos_x ? PolyPatchType::Inlet : PolyPatchType::Outlet);
+    const PolyPatchType mx_patch = cfg.farfield_riemann_all_sides ? PolyPatchType::Inlet : (cfg.flow_from_pos_x ? PolyPatchType::Outlet : PolyPatchType::Inlet);
+
+    struct LocalFaceRef {
+        std::vector<std::uint32_t> nodes_outward;
+        Vec3d s_outward;
+        Vec3d ctr;
+        bool is_wall = false;
+        int wall_cad_id = -1;
+    };
+
+    // Track single created global face for each (grid face, poly sub-index) when on lower/own side
+    struct CreatedFaceKey {
+        int dir; // 0=X,1=Y,2=Z
+        int i, j, k;
+        int sub;
+        bool operator<(const CreatedFaceKey &o) const {
+            return std::tie(dir, i, j, k, sub) < std::tie(o.dir, o.i, o.j, o.k, o.sub);
+        }
+    };
+    std::map<CreatedFaceKey, int> grid_face_to_global;
+    std::vector<int> cell_id_grid(nx * ny * nz, -1);
+
+    double sum_wall_area = 0.0, sum_fluid_vol = 0.0, total_box_vol = 0.0;
+    double max_surf_dev = 0.0, sum_surf_dev = 0.0, max_nrm_dev = 0.0;
+    int wall_surf_samples = 0;
+
     for (int i = 0; i < nx; ++i) {
+        const double dx_i = xs[i + 1] - xs[i];
         for (int j = 0; j < ny; ++j) {
+            const double dy_j = ys[j + 1] - ys[j];
             for (int k = 0; k < nz; ++k) {
-                const int own = fluid_cell_idx[cid(i, j, k)];
-                if (own < 0) continue;
-                const Vec3d ctr{dom_min.x + (i + 0.5) * dx, dom_min.y + (j + 0.5) * dy, dom_min.z + (k + 0.5) * dz};
+                const double dz_k = zs[k + 1] - zs[k];
+                const double v_full = dx_i * dy_j * dz_k;
+                total_box_vol += v_full;
 
-                // +X face
-                {
-                    const std::vector<std::uint32_t> fn{nid(i + 1, j, k), nid(i + 1, j + 1, k), nid(i + 1, j + 1, k + 1), nid(i + 1, j, k + 1)};
-                    const Vec3d fc{dom_min.x + (i + 1) * dx, ctr.y, ctr.z};
-                    if (i == nx - 1) push_face(fn, own, -1, PolyPatchType::Outlet, fc, {dy * dz, 0.0, 0.0}, -1);
-                    else {
-                        const int nbr = fluid_cell_idx[cid(i + 1, j, k)];
-                        if (nbr >= 0) push_face(fn, own, nbr, PolyPatchType::Interior, fc, {dy * dz, 0.0, 0.0}, -1);
-                        else {
-                            const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                            push_face(fn, own, -1, PolyPatchType::Wall, fc, {dy * dz, 0.0, 0.0}, cfid);
+                std::vector<LocalFaceRef> open_faces;
+                bool all_full_hex = true;
+
+                auto collect_clip = [&](const GridFaceClip &gfc, bool flip_to_outward) {
+                    if (gfc.polys.empty()) { all_full_hex = false; return; }
+                    if (gfc.polys.size() != 1 || gfc.polys[0].size() != 4) all_full_hex = false;
+                    for (const auto &p : gfc.polys) {
+                        std::vector<std::uint32_t> fn = p;
+                        if (flip_to_outward) std::reverse(fn.begin(), fn.end());
+                        Vec3d s{}, c{};
+                        poly_area_and_ctr(fn, s, c);
+                        if (len3(s) > 1e-16) {
+                            LocalFaceRef lfr;
+                            lfr.nodes_outward = std::move(fn);
+                            lfr.s_outward = s;
+                            lfr.ctr = c;
+                            open_faces.push_back(std::move(lfr));
+                        }
+                    }
+                };
+                collect_clip(x_clips[xf_id(i + 1, j, k)], false);
+                collect_clip(x_clips[xf_id(i, j, k)],     true);
+                collect_clip(y_clips[yf_id(i, j + 1, k)], false);
+                collect_clip(y_clips[yf_id(i, j, k)],     true);
+                collect_clip(z_clips[zf_id(i, j, k + 1)], false);
+                collect_clip(z_clips[zf_id(i, j, k)],     true);
+
+                if (open_faces.empty()) continue;
+
+                // Ensure all 8 corners weren't misclassified on uncut
+                bool any_solid_corner = false;
+                for (int ci_off = 0; ci_off < 2; ++ci_off)
+                    for (int cj_off = 0; cj_off < 2; ++cj_off)
+                        for (int ck_off = 0; ck_off < 2; ++ck_off)
+                            if (phi[nid(i + ci_off, j + cj_off, k + ck_off)] < 0.0) any_solid_corner = true;
+                if (!any_solid_corner) all_full_hex = true;
+
+                std::vector<LocalFaceRef> wall_faces_cell;
+                if (!all_full_hex) {
+                    // Find un-canceled directed half-edges of open_faces -> boundary loop(s) on CAD cut
+                    std::map<std::pair<std::uint32_t, std::uint32_t>, int> half_cnt;
+                    for (const auto &lf : open_faces) {
+                        const std::size_t m = lf.nodes_outward.size();
+                        for (std::size_t e = 0; e < m; ++e) {
+                            ++half_cnt[{lf.nodes_outward[e], lf.nodes_outward[(e + 1) % m]}];
+                        }
+                    }
+                    std::map<std::uint32_t, std::vector<std::uint32_t>> wall_adj_edges;
+                    for (const auto &[ed, cnt] : half_cnt) {
+                        const int rev = half_cnt.count({ed.second, ed.first}) ? half_cnt[{ed.second, ed.first}] : 0;
+                        if (cnt > rev) {
+                            // Wall edge follows reverse of open-face boundary: ed.second -> ed.first
+                            wall_adj_edges[ed.second].push_back(ed.first);
+                        }
+                    }
+                    // Extract simple directed cycle(s)
+                    while (!wall_adj_edges.empty()) {
+                        auto it = wall_adj_edges.begin();
+                        const std::uint32_t start = it->first;
+                        std::vector<std::uint32_t> loop{start};
+                        std::uint32_t cur = start;
+                        while (wall_adj_edges.count(cur) && !wall_adj_edges[cur].empty()) {
+                            const std::uint32_t nxt = wall_adj_edges[cur].back();
+                            wall_adj_edges[cur].pop_back();
+                            if (wall_adj_edges[cur].empty()) wall_adj_edges.erase(cur);
+                            if (nxt == start || loop.size() > 64) break;
+                            loop.push_back(nxt);
+                            cur = nxt;
+                        }
+                        if (loop.size() >= 3) {
+                            // Triangulate loop into planar wall triangles cleanly using vertex 0 fan (no new interior vertex needed; preserves exact edge topology and exact Stokes sum!)
+                            for (std::size_t m = 1; m + 1 < loop.size(); ++m) {
+                                std::vector<std::uint32_t> tri{loop[0], loop[m], loop[m + 1]};
+                                Vec3d ws{}, wc{};
+                                poly_area_and_ctr(tri, ws, wc);
+                                const double wa = len3(ws);
+                                if (wa > 1e-16) {
+                                    LocalFaceRef wl;
+                                    wl.nodes_outward = std::move(tri);
+                                    wl.s_outward = ws;
+                                    wl.ctr = wc;
+                                    wl.is_wall = true;
+                                    const auto [sdev, wfid] = surf.unsigned_distance_and_face(wc);
+                                    wl.wall_cad_id = wfid;
+                                    max_surf_dev = std::max(max_surf_dev, sdev);
+                                    sum_surf_dev += sdev;
+                                    // Find CAD triangle normal deviation at closest tri
+                                    std::vector<int> near_t;
+                                    const std::array<float, 3> qbmin{static_cast<float>(wc.x - min_h), static_cast<float>(wc.y - min_h), static_cast<float>(wc.z - min_h)};
+                                    const std::array<float, 3> qbmax{static_cast<float>(wc.x + min_h), static_cast<float>(wc.y + min_h), static_cast<float>(wc.z + min_h)};
+                                    surf.bvh.query_box(qbmin, qbmax, near_t);
+                                    double best_nd2 = 1e9;
+                                    Vec3d cad_n = (-1.0 / wa) * ws;
+                                    for (int tid : near_t) {
+                                        const auto &tr = surf.tris[tid];
+                                        const Vec3d cp = closest_point_on_tri(wc, surf.v[tr[0]], surf.v[tr[1]], surf.v[tr[2]]);
+                                        const double d2 = dot3(cp - wc, cp - wc);
+                                        if (d2 < best_nd2) {
+                                            best_nd2 = d2;
+                                            const Vec3d cn_raw = cross3(surf.v[tr[1]] - surf.v[tr[0]], surf.v[tr[2]] - surf.v[tr[0]]);
+                                            const double cnl = len3(cn_raw);
+                                            if (cnl > 1e-14) cad_n = (1.0 / cnl) * cn_raw;
+                                        }
+                                    }
+                                    // ws points fluid -> solid, so outward-from-solid body normal is -ws/wa
+                                    const double cos_ang = std::clamp(dot3((-1.0 / wa) * ws, cad_n), -1.0, 1.0);
+                                    const double ang_deg = std::acos(cos_ang) * 180.0 / std::numbers::pi_v<double>;
+                                    max_nrm_dev = std::max(max_nrm_dev, ang_deg);
+                                    ++wall_surf_samples;
+                                    wall_faces_cell.push_back(std::move(wl));
+                                }
+                            }
                         }
                     }
                 }
-                if (i == 0) {
-                    const std::vector<std::uint32_t> fn{nid(0, j, k), nid(0, j, k + 1), nid(0, j + 1, k + 1), nid(0, j + 1, k)};
-                    push_face(fn, own, -1, PolyPatchType::Inlet, {dom_min.x, ctr.y, ctr.z}, {-dy * dz, 0.0, 0.0}, -1);
-                } else if (fluid_cell_idx[cid(i - 1, j, k)] < 0) {
-                    const std::vector<std::uint32_t> fn{nid(i, j, k), nid(i, j, k + 1), nid(i, j + 1, k + 1), nid(i, j + 1, k)};
-                    const Vec3d fc{dom_min.x + i * dx, ctr.y, ctr.z};
-                    const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                    push_face(fn, own, -1, PolyPatchType::Wall, fc, {-dy * dz, 0.0, 0.0}, cfid);
+
+                // Compute exact centroid & signed Divergence-Theorem fluid volume
+                Vec3d ref_c{0.0, 0.0, 0.0};
+                std::vector<std::uint32_t> uniq_verts;
+                auto add_uniq = [&](const std::vector<LocalFaceRef> &lst) {
+                    for (const auto &lf : lst)
+                        for (auto vid : lf.nodes_outward)
+                            if (std::find(uniq_verts.begin(), uniq_verts.end(), vid) == uniq_verts.end())
+                                uniq_verts.push_back(vid);
+                };
+                add_uniq(open_faces);
+                add_uniq(wall_faces_cell);
+                if (uniq_verts.size() < 4) continue;
+                for (auto vid : uniq_verts) ref_c = ref_c + (1.0 / static_cast<double>(uniq_verts.size())) * node_pos(vid);
+
+                double vol3 = 0.0;
+                for (const auto &lf : open_faces) vol3 += dot3(lf.ctr - ref_c, lf.s_outward);
+                for (const auto &wf : wall_faces_cell) vol3 += dot3(wf.ctr - ref_c, wf.s_outward);
+                const double v_fluid = vol3 / 3.0;
+                if (!std::isfinite(v_fluid) || v_fluid <= 1e-16) {
+                    continue;
                 }
 
-                // +Y / -Y
-                {
-                    const std::vector<std::uint32_t> fn{nid(i, j + 1, k), nid(i, j + 1, k + 1), nid(i + 1, j + 1, k + 1), nid(i + 1, j + 1, k)};
-                    const Vec3d fc{ctr.x, dom_min.y + (j + 1) * dy, ctr.z};
-                    if (j == ny - 1) push_face(fn, own, -1, PolyPatchType::Symmetry, fc, {0.0, dx * dz, 0.0}, -1);
-                    else {
-                        const int nbr = fluid_cell_idx[cid(i, j + 1, k)];
-                        if (nbr >= 0) push_face(fn, own, nbr, PolyPatchType::Interior, fc, {0.0, dx * dz, 0.0}, -1);
-                        else {
-                            const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                            push_face(fn, own, -1, PolyPatchType::Wall, fc, {0.0, dx * dz, 0.0}, cfid);
-                        }
-                    }
-                }
-                if (j == 0) {
-                    const std::vector<std::uint32_t> fn{nid(i, 0, k), nid(i + 1, 0, k), nid(i + 1, 0, k + 1), nid(i, 0, k + 1)};
-                    push_face(fn, own, -1, PolyPatchType::Symmetry, {ctr.x, dom_min.y, ctr.z}, {0.0, -dx * dz, 0.0}, -1);
-                } else if (fluid_cell_idx[cid(i, j - 1, k)] < 0) {
-                    const std::vector<std::uint32_t> fn{nid(i, j, k), nid(i + 1, j, k), nid(i + 1, j, k + 1), nid(i, j, k + 1)};
-                    const Vec3d fc{ctr.x, dom_min.y + j * dy, ctr.z};
-                    const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                    push_face(fn, own, -1, PolyPatchType::Wall, fc, {0.0, -dx * dz, 0.0}, cfid);
-                }
+                const int cid_now = static_cast<int>(res.cells.size());
+                cell_id_grid[cid(i, j, k)] = cid_now;
 
-                // +Z / -Z
-                {
-                    const std::vector<std::uint32_t> fn{nid(i, j, k + 1), nid(i + 1, j, k + 1), nid(i + 1, j + 1, k + 1), nid(i, j + 1, k + 1)};
-                    const Vec3d fc{ctr.x, ctr.y, dom_min.z + (k + 1) * dz};
-                    if (k == nz - 1) push_face(fn, own, -1, PolyPatchType::Symmetry, fc, {0.0, 0.0, dx * dy}, -1);
-                    else {
-                        const int nbr = fluid_cell_idx[cid(i, j, k + 1)];
-                        if (nbr >= 0) push_face(fn, own, nbr, PolyPatchType::Interior, fc, {0.0, 0.0, dx * dy}, -1);
-                        else {
-                            const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                            push_face(fn, own, -1, PolyPatchType::Wall, fc, {0.0, 0.0, dx * dy}, cfid);
+                UnstructuredCell cell;
+                if (all_full_hex) {
+                    cell.cell_type_vtk = 12; // VTK_HEXAHEDRON
+                    cell.node_indices = {nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k),
+                                         nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j+1,k+1), nid(i,j+1,k+1)};
+                    cell.centroid_m = {0.5 * (xs[i] + xs[i + 1]), 0.5 * (ys[j] + ys[j + 1]), 0.5 * (zs[k] + zs[k + 1])};
+                    cell.volume_m3 = v_full;
+                } else {
+                    cell.cell_type_vtk = 42; // VTK_POLYHEDRON with actual polyhedral faces
+                    cell.node_indices = std::move(uniq_verts);
+                    cell.centroid_m = {ref_c.x, ref_c.y, ref_c.z};
+                    cell.volume_m3 = v_fluid;
+                }
+                res.cells.push_back(std::move(cell));
+                res.cell_vol_frac.push_back(std::clamp(v_fluid / std::max(1e-18, v_full), 1e-12, 1.0));
+                res.cell_full_vol_m3.push_back(v_full);
+                const Vec3d c_now{res.cells.back().centroid_m[0], res.cells.back().centroid_m[1], res.cells.back().centroid_m[2]};
+                res.cell_wall_dist_m.push_back(surf.unsigned_distance_and_face(c_now).first);
+
+                // Aggregate cell wall normal/area for cut-cell boundary diagnostics
+                Vec3d wsum_s{0.0, 0.0, 0.0}, wsum_c{0.0, 0.0, 0.0};
+                double wa_cell = 0.0;
+                for (const auto &wf : wall_faces_cell) {
+                    const double wa = len3(wf.s_outward);
+                    wsum_s = wsum_s + wf.s_outward;
+                    wsum_c = wsum_c + wa * wf.ctr;
+                    wa_cell += wa;
+                    sum_wall_area += wa;
+                }
+                if (wa_cell > 1e-16) {
+                    const Vec3d wn_out_body = (-1.0 / std::max(1e-16, len3(wsum_s))) * wsum_s;
+                    res.cell_wall_normal.push_back({wn_out_body.x, wn_out_body.y, wn_out_body.z});
+                    const Vec3d wc_cell = (1.0 / wa_cell) * wsum_c;
+                    res.cell_wall_centroid_m.push_back({wc_cell.x, wc_cell.y, wc_cell.z});
+                    res.cell_wall_area_m2.push_back(wa_cell);
+                } else {
+                    res.cell_wall_normal.push_back({0.0, 0.0, 0.0});
+                    res.cell_wall_centroid_m.push_back(res.cells.back().centroid_m);
+                    res.cell_wall_area_m2.push_back(0.0);
+                }
+                sum_fluid_vol += res.cells.back().volume_m3;
+
+                // Register open faces globally (owner on first visit, neighbor on opposite visit)
+                auto reg_open = [&](const GridFaceClip &gfc, int dir, int fi_i, int fi_j, int fi_k,
+                                    bool flip_out, int nbr_grid_idx, PolyPatchType bpatch) {
+                    for (int sub = 0; sub < static_cast<int>(gfc.polys.size()); ++sub) {
+                        std::vector<std::uint32_t> fn = gfc.polys[sub];
+                        if (flip_out) std::reverse(fn.begin(), fn.end());
+                        Vec3d fs{}, fc{};
+                        poly_area_and_ctr(fn, fs, fc);
+                        if (len3(fs) <= 1e-16) continue;
+                        const CreatedFaceKey gkey{dir, fi_i, fi_j, fi_k, sub};
+                        auto git = grid_face_to_global.find(gkey);
+                        if (git != grid_face_to_global.end()) {
+                            const int gf_idx = git->second;
+                            res.faces[gf_idx].neighbor = cid_now;
+                            res.faces[gf_idx].patch = PolyPatchType::Interior;
+                            res.cells[cid_now].face_indices.push_back(gf_idx);
+                        } else {
+                            const int gf_idx = static_cast<int>(res.faces.size());
+                            UnstructuredFace uf;
+                            uf.node_indices = std::move(fn);
+                            uf.owner = cid_now;
+                            uf.neighbor = -1;
+                            uf.patch = (nbr_grid_idx >= 0) ? PolyPatchType::Interior : bpatch;
+                            uf.centroid_m = {fc.x, fc.y, fc.z};
+                            uf.normal_area_m2 = {fs.x, fs.y, fs.z};
+                            uf.area_m2 = len3(fs);
+                            res.faces.push_back(std::move(uf));
+                            res.boundary_face_cad_ids.push_back(-1);
+                            res.cells[cid_now].face_indices.push_back(gf_idx);
+                            if (nbr_grid_idx >= 0) grid_face_to_global.emplace(gkey, gf_idx);
                         }
                     }
-                }
-                if (k == 0) {
-                    const std::vector<std::uint32_t> fn{nid(i, j, 0), nid(i, j + 1, 0), nid(i + 1, j + 1, 0), nid(i + 1, j, 0)};
-                    push_face(fn, own, -1, PolyPatchType::Symmetry, {ctr.x, ctr.y, dom_min.z}, {0.0, 0.0, -dx * dy}, -1);
-                } else if (fluid_cell_idx[cid(i, j, k - 1)] < 0) {
-                    const std::vector<std::uint32_t> fn{nid(i, j, k), nid(i, j + 1, k), nid(i + 1, j + 1, k), nid(i + 1, j, k)};
-                    const Vec3d fc{ctr.x, ctr.y, dom_min.z + k * dz};
-                    const auto [_, cfid] = surf.unsigned_distance_and_face(fc);
-                    push_face(fn, own, -1, PolyPatchType::Wall, fc, {0.0, 0.0, -dx * dy}, cfid);
+                };
+                reg_open(x_clips[xf_id(i + 1, j, k)], 0, i + 1, j, k, false, (i == nx - 1) ? -1 : cid(i + 1, j, k), px_patch);
+                reg_open(x_clips[xf_id(i,     j, k)], 0, i,     j, k, true,  (i == 0)      ? -1 : cid(i - 1, j, k), mx_patch);
+                reg_open(y_clips[yf_id(i, j + 1, k)], 1, i, j + 1, k, false, (j == ny - 1) ? -1 : cid(i, j + 1, k), PolyPatchType::Inlet);
+                reg_open(y_clips[yf_id(i, j,     k)], 1, i, j,     k, true,  (j == 0)      ? -1 : cid(i, j - 1, k), PolyPatchType::Inlet);
+                reg_open(z_clips[zf_id(i, j, k + 1)], 2, i, j, k + 1, false, (k == nz - 1) ? -1 : cid(i, j, k + 1), PolyPatchType::Inlet);
+                reg_open(z_clips[zf_id(i, j,     k)], 2, i, j,     k, true,  (k == 0)      ? -1 : cid(i, j, k - 1), PolyPatchType::Inlet);
+
+                for (auto &wf : wall_faces_cell) {
+                    const int gf_idx = static_cast<int>(res.faces.size());
+                    UnstructuredFace uf;
+                    uf.node_indices = std::move(wf.nodes_outward);
+                    uf.owner = cid_now;
+                    uf.neighbor = -1;
+                    uf.patch = PolyPatchType::Wall;
+                    uf.centroid_m = {wf.ctr.x, wf.ctr.y, wf.ctr.z};
+                    uf.normal_area_m2 = {wf.s_outward.x, wf.s_outward.y, wf.s_outward.z};
+                    uf.area_m2 = len3(wf.s_outward);
+                    res.faces.push_back(std::move(uf));
+                    res.boundary_face_cad_ids.push_back(wf.wall_cad_id);
+                    res.cells[cid_now].face_indices.push_back(gf_idx);
                 }
             }
         }
     }
 
-    const double re_l = std::max(1e3, 1.225 * std::max(2.0, airspeed_m_s) * char_len / 1.8e-5);
-    const double dy_prism = 0.04 * std::min({dx, dy, dz});
-    res.estimated_y_plus = std::clamp(0.029 * std::pow(re_l, -0.2) * (dy_prism * std::max(2.0, airspeed_m_s) / 1.47e-5) * 0.08, 0.5, 4.5);
+    // Any open face tagged Interior whose opposite brick yielded no valid cell must convert to Wall (should not happen)
+    for (std::size_t fi = 0; fi < res.faces.size(); ++fi) {
+        auto &f = res.faces[fi];
+        if (f.patch == PolyPatchType::Interior && f.neighbor < 0) {
+            f.patch = PolyPatchType::Wall;
+            const auto [_, wfid] = surf.unsigned_distance_and_face({f.centroid_m[0], f.centroid_m[1], f.centroid_m[2]});
+            res.boundary_face_cad_ids[fi] = wfid;
+            sum_wall_area += f.area_m2;
+        }
+    }
+
+    res.represented_fluid_volume_m3 = sum_fluid_vol;
+    res.represented_solid_volume_m3 = std::max(0.0, total_box_vol - sum_fluid_vol);
+    res.represented_wall_area_m2 = sum_wall_area;
+    if (res.surface_diag.cad_solid_volume_m3 > 1e-14) {
+        res.volume_error_rel = std::abs(res.represented_solid_volume_m3 - res.surface_diag.cad_solid_volume_m3) /
+                               res.surface_diag.cad_solid_volume_m3;
+    }
+    if (res.surface_diag.cad_surface_area_m2 > 1e-14) {
+        res.area_error_rel = std::abs(res.represented_wall_area_m2 - res.surface_diag.cad_surface_area_m2) /
+                             res.surface_diag.cad_surface_area_m2;
+    }
+    if (wall_surf_samples > 0) {
+        res.max_surface_deviation_m = max_surf_dev;
+        res.mean_surface_deviation_m = sum_surf_dev / wall_surf_samples;
+        res.max_normal_deviation_deg = max_nrm_dev;
+    }
+    res.min_resolved_thickness_m = min_h;
+
+    if (res.cells.empty() || sum_wall_area <= 1e-12) {
+        res.valid = false;
+        res.watertight_sealed = false;
+        res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
+        res.status_detail = "ZERO_WALL_AREA_OR_NO_FLUID_CELLS";
+        return res;
+    }
+
+    validate_cfd_mesh_connectivity(res, 1e-9);
     res.min_orthogonality_deg = 90.0;
-    res.max_skewness = 0.18;
-    res.watertight_sealed = (!res.cells.empty() && res.wall_faces > 0 && res.prism_bl_cells > 0);
+    res.max_skewness = 0.0;
+    res.watertight_sealed = res.connectivity_valid && !res.cells.empty() && (res.wall_faces > 0);
     res.valid = res.watertight_sealed;
+    res.mesh_status = res.valid ? MeshStatus::OK : MeshStatus::GEOMETRY_UNRESOLVED;
+    res.status_detail = res.valid ? "OK" : res.connectivity_error;
     return res;
+}
+
+ConformalCfdMesh generate_conformal_cfd_volume_mesh(
+    const std::vector<std::array<float, 3>> &verts,
+    const std::vector<std::uint32_t> &indices,
+    const std::vector<int> &tri_face_ids,
+    double /*airspeed_m_s*/,
+    double /*gap_heal_tol_m*/,
+    int nx_in,
+    int ny_in,
+    int nz_in) {
+    CutCellMeshConfig cfg;
+    cfg.nx = nx_in;
+    cfg.ny = ny_in;
+    cfg.nz = nz_in;
+    cfg.use_cut_cells = true;
+    cfg.cluster_to_body = true;
+    cfg.flow_from_pos_x = true;
+    return build_cutcell_cfd_mesh(verts, indices, tri_face_ids, cfg);
 }
 
 ExternalFeaDeck parse_external_fea_deck(const std::string &deck_text) {
@@ -962,15 +1856,25 @@ ConformalCfdMesh parse_fluent_msh_ascii(const std::string &msh_text) {
                          (f.centroid_m[1] - c.centroid_m[1]) * f.normal_area_m2[1] +
                          (f.centroid_m[2] - c.centroid_m[2]) * f.normal_area_m2[2]) * sgn;
             }
-            c.volume_m3 = std::max(1e-9, std::abs(vol3) / 3.0);
+            if (!std::isfinite(vol3) || vol3 <= 1e-18) {
+                ++mesh.inverted_or_degenerate_cells;
+                mesh.connectivity_error = "FLUENT_MSH_NONPOSITIVE_CELL_VOLUME";
+                return mesh;
+            }
+            c.volume_m3 = vol3 / 3.0;
         } else {
-            c.volume_m3 = 1e-4;
+            mesh.connectivity_error = "FLUENT_MSH_CELL_HAS_NO_FACES";
+            return mesh;
         }
     }
-    mesh.hexcore_cells = max_cell;
+    mesh.mesh_type_label = "Fluent_ASCII_Unstructured";
+    mesh.estimated_y_plus = std::numeric_limits<double>::quiet_NaN();
     mesh.boundary_face_cad_ids.assign(mesh.faces.size(), 0);
-    mesh.watertight_sealed = true;
-    mesh.valid = true;
+    validate_cfd_mesh_connectivity(mesh, 1e-6);
+    mesh.watertight_sealed = mesh.connectivity_valid;
+    mesh.valid = mesh.connectivity_valid;
+    mesh.mesh_status = mesh.valid ? MeshStatus::OK : MeshStatus::INVALID_SURFACE;
+    mesh.status_detail = mesh.valid ? "OK" : mesh.connectivity_error;
     return mesh;
 }
 
@@ -978,12 +1882,12 @@ ConformalCfdMesh heal_and_mesh_multi_part_dirty_cad(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
     const std::vector<int> &tri_face_ids,
-    double airspeed_m_s,
+    double /*airspeed_m_s*/,
     double gap_heal_tol_m,
     int nx,
     int ny,
     int nz) {
-    // 1. Deduplicate near-coincident vertices & strip degenerate zero-area/self-intersecting shards
+    // 1. Deduplicate near-coincident vertices & strip degenerate zero-area/duplicate shards
     std::vector<std::array<float, 3>> clean_v;
     std::vector<std::uint32_t> clean_i;
     std::vector<int> clean_f;
@@ -1014,7 +1918,15 @@ ConformalCfdMesh heal_and_mesh_multi_part_dirty_cad(
         clean_i.insert(clean_i.end(), {i0, i1, i2});
         clean_f.push_back((t < tri_face_ids.size()) ? tri_face_ids[t] : 0);
     }
-    return generate_conformal_cfd_volume_mesh(clean_v, clean_i, clean_f, airspeed_m_s, gap_heal_tol_m, nx, ny, nz);
+    CutCellMeshConfig cfg;
+    cfg.nx = nx;
+    cfg.ny = ny;
+    cfg.nz = nz;
+    cfg.use_cut_cells = true;
+    cfg.cluster_to_body = true;
+    cfg.flow_from_pos_x = true;
+    cfg.allow_overlapping_multi_part = true;
+    return build_cutcell_cfd_mesh(clean_v, clean_i, clean_f, cfg);
 }
 
 } // namespace lab

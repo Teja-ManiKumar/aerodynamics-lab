@@ -523,6 +523,8 @@ int main() {
 
         lab::ViscousCfdConfig cfd_trans = cfd_a6;
         cfd_trans.airspeed_m_s = 290.0; // Mach ~0.85 transonic
+        cfd_trans.enable_cht_thermal = true;
+        cfd_trans.thermal_bc = lab::ViscousThermalBc::PrescribedHeatFlux;
         cfd_trans.wall_heat_flux_w_m2 = 1200.0;
         const auto r_tr = lab::solve_viscous_3d_cfd(wv, wi, cfd_trans);
         if (!r_tr.valid || r_tr.cd_wave <= 0.0 || r_tr.peak_local_mach < 0.80 || r_tr.max_wall_temp_k <= cfd_trans.temperature_k) {
@@ -543,7 +545,14 @@ int main() {
         cfd_des.ref_area_m2 = 0.096;
         const auto r_des = lab::solve_viscous_3d_cfd(cv, ci, cfd_des);
         if (!r_des.valid || r_des.strouhal_estimate <= 0.01 || r_des.cd_total <= 0.05) {
-            std::cerr << "3D DDES cylinder shedding check failed\n";
+            std::cerr << "3D DDES cylinder shedding check failed (valid=" << r_des.valid
+                      << ", term=" << r_des.termination_reason
+                      << ", st=" << r_des.strouhal_estimate
+                      << ", cd=" << r_des.cd_total
+                      << ", cdp=" << r_des.cd_pressure
+                      << ", cdf=" << r_des.cd_friction
+                      << ", solid=" << r_des.solid_cells
+                      << ", wfaces=" << r_des.wall_face_count << ")\n";
             return 50;
         }
     }
