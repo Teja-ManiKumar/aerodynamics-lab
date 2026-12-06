@@ -65,6 +65,7 @@ struct GciStudyReport {
     double wall_y_plus_p95 = std::numeric_limits<double>::quiet_NaN();
     std::string convergence_regime = "unknown";
     std::string blocker_reason{};
+    std::string reference_compatibility = "NONE"; // e.g. NONE, COMPARABLE, INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL
     bool monotone_convergent = false;
     bool solver_gci_valid = false;
     bool has_independent_reference = false;
@@ -99,6 +100,22 @@ struct ForceIntegrationVvSummary {
     std::string detail{};
 };
 
+struct CutCellOperatorVvSummary {
+    bool all_passed = false;
+    bool test_a_overlap_fixture_and_matrix_ok = false;
+    bool test_b_constant_preservation_ok = false;
+    bool test_c_compatible_uniform_flow_ok = false;
+    double test_d_linear_field_dev_l2 = 0.0;
+    bool test_d_p0_linear_deviation_measured_ok = false;
+    bool test_e_sphere_stability_conservation_ok = false;
+    int test_f_failures_rejected_count = 0;
+    int test_f_failures_total = 0;
+    bool test_f_all_failures_rejected_ok = false;
+    bool rans_flux_pair_and_modes_ok = false;
+    MmsOrderReport cutcell_immersed_mms_refinement;
+    std::string detail{};
+};
+
 struct DirectCfdVerificationSuite {
     bool all_passed = false;
     MmsOrderReport viscous_uniform_flow;
@@ -123,15 +140,24 @@ struct CanonicalVvDossier {
     DirectCfdVerificationSuite direct_cfd_checks;
     GeometryMeshingVvSummary geometry_meshing_checks;
     ForceIntegrationVvSummary force_integration_checks;
+    CutCellOperatorVvSummary cutcell_operator_checks;
     GciStudyReport nasa_tmr_flat_plate;
-    GciStudyReport nasa_tm4074_naca0012;       // Subsonic Wing FVM 3-Grid (Cut-Cell)
-    GciStudyReport subsonic_wing_staircase;    // Explicit Staircase comparison
+    GciStudyReport nasa_tm4074_naca0012;       // Historical Subsonic Wing FVM 3-Grid (Cut-Cell, chord=0.34, S=0.60)
+    GciStudyReport subsonic_wing_staircase;    // Explicit Staircase comparison (chord=0.36, S=0.648)
+    GciStudyReport subsonic_wing_controlled_cutcell;   // Controlled single-factor Cut-Cell (chord=0.36, S=0.648, same iters/bounds)
+    GciStudyReport subsonic_wing_controlled_staircase; // Controlled single-factor Staircase (chord=0.36, S=0.648, same iters/bounds)
     GciStudyReport subsonic_wing_true_ref;     // Cut-Cell with true chord=0.36, S_ref=0.648, stretched farfield
-    GciStudyReport nasa_tmr_naca0012_val;      // NASA TMR Re=6e6 M=0.15 T=300K alpha=10 deg NACA 0012
+    GciStudyReport nasa_tmr_naca0012_val;      // NASA TMR Re=6e6 M=0.15 T=300K alpha=10 deg NACA 0012 (AR=3, INCOMPATIBLE_REFERENCE vs 2D)
     GciStudyReport onera_m6_wing;              // Swept Transonic M=0.8395 3-Grid Comp-RANS
     GciStudyReport nafems_le1_membrane;
     double domain_sensitivity_cl_spread = 0.0;
     double domain_sensitivity_cd_spread = 0.0;
+    double ablation_cl_post_pp = 0.0;
+    double ablation_cl_pre_pp = 0.0;
+    double ablation_cl_no_redist = 0.0;
+    double ablation_cont_final_post_pp = 0.0;
+    double ablation_cont_final_pre_pp = 0.0;
+    double ablation_cont_final_no_redist = 0.0;
     double conservation_mass_error_pct = 0.0;
     double conservation_momentum_error_pct = 0.0;
     bool conservation_ok = false;
@@ -156,6 +182,9 @@ GeometryMeshingVvSummary run_geometry_and_meshing_verification();
 
 // Section 13 Force/Moment Integration, Wind Axes, Refusal & Couette/Poiseuille Shear/Flow-Rate Verification
 ForceIntegrationVvSummary run_force_and_channel_verification();
+
+// Section 8/13/14 Cut-Cell Operator Mathematical Tests A-F, Embedded-Sphere MMS Refinement & RANS Conservation Checks
+CutCellOperatorVvSummary run_cutcell_operator_and_refinement_verification();
 
 // Formal 4-grid MMS verification of linear scalar convection-diffusion Poisson solver (BiCGSTAB only).
 MmsOrderReport run_cfd_mms_order_verification();

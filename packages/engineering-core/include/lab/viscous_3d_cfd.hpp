@@ -70,6 +70,8 @@ struct ViscousCfdConfig {
     // Geometry representation, farfield domain & numerical rigor hooks
     bool use_cut_cells = true;                  // Path B conservative embedded-boundary cut-cell discretization
     bool use_staircase_legacy = false;          // explicit approximate staircase mode for comparison experiments
+    bool enable_cut_cell_redistribution = true; // enable/disable small cut-cell velocity-increment redistribution
+    bool redistribute_before_pressure_correction = false; // true stabilizes u* prior to Poisson projection
     bool stretch_farfield_grid = false;         // smooth hyperbolic clustering near body with expanded farfield
     double dom_pad_upstream_x_mult = 0.9;       // domain padding upstream (+X nose) in body X-spans
     double dom_pad_downstream_x_mult = 1.6;     // domain padding downstream (-X wake) in body X-spans
@@ -118,6 +120,15 @@ struct ViscousIterDiag {
     double cd_est = 0.0;
 };
 
+struct ContinuityStageNorm {
+    double l1_1_s = 0.0;
+    double l2_1_s = 0.0;
+    double linf_1_s = 0.0;
+    double l1_norm = 0.0;
+    double l2_norm = 0.0;
+    double linf_norm = 0.0;
+};
+
 struct ViscousClampCounts {
     int velocity = 0;
     int pressure = 0;
@@ -136,6 +147,9 @@ struct ViscousCfdResult {
     std::string turbulence_model_label = "Menter_SST_2003_WallFunc";
     std::string mesh_type_label = "Conservative_CutCell";
     std::string wall_treatment_label = "Spalding_Wall_Function";
+    std::string redistribution_method_label = "None";
+    std::string residual_equation_spec =
+        "R_m = (u.grad)u + (1/rho)grad(p) - nu_eff*lap(u) - b [m/s^2], normalized by L_ref / U_ref^2";
     MeshStatus mesh_status = MeshStatus::OK;
     SurfaceIntegrityReport surface_diag{};
     int nx = 0;
@@ -154,6 +168,25 @@ struct ViscousCfdResult {
     double dx_m = 0.0;
     double dy_m = 0.0;
     double dz_m = 0.0;
+    double min_dx_m = 0.0, max_dx_m = 0.0, avg_dx_m = 0.0;
+    double min_dy_m = 0.0, max_dy_m = 0.0, avg_dy_m = 0.0;
+    double min_dz_m = 0.0, max_dz_m = 0.0, avg_dz_m = 0.0;
+    std::vector<double> x_coords_m, y_coords_m, z_coords_m;
+    bool axis_bounds_valid = false;
+    bool mesh_mapping_verified = false;
+    std::string mesh_mapping_error{};
+    double bg_total_vol_m3 = 0.0;
+    double mapped_fluid_vol_m3 = 0.0;
+    double volume_partition_residual_rel = std::numeric_limits<double>::quiet_NaN();
+    bool solid_contained_in_domain = false;
+    bool redistribution_conservation_ok = true;
+    double redistribution_last_abs_err = 0.0;
+    double redistribution_max_abs_err = 0.0;
+    ContinuityStageNorm cont_before_pp{};
+    ContinuityStageNorm cont_after_pp_pre_redist{};
+    ContinuityStageNorm cont_after_redist{};
+    ContinuityStageNorm cont_after_bc{};
+    ContinuityStageNorm cont_final{};
     double represented_solid_volume_m3 = 0.0;
     double represented_fluid_volume_m3 = 0.0;
     double represented_wall_area_m2 = 0.0;
@@ -167,6 +200,9 @@ struct ViscousCfdResult {
     double momentum_residual = 1.0;
     double momentum_residual_initial = 1.0;
     double momentum_reduction_ratio = 1.0;
+    double momentum_residual_raw_m_s2 = 0.0;
+    double recomputed_final_momentum_residual = 0.0;
+    double recomputed_final_cont_residual = 0.0;
     double cl_tail_delta = 0.0;
     double cd_tail_delta = 0.0;
 

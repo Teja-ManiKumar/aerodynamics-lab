@@ -746,6 +746,251 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
     return res;
 }
 
+AxisBoundsCheck validate_axis_and_bounds(
+    const std::vector<double> &xs,
+    const std::vector<double> &ys,
+    const std::vector<double> &zs,
+    const std::array<double, 3> &dom_min,
+    const std::array<double, 3> &dom_max) {
+    AxisBoundsCheck r;
+    auto check_axis = [](const std::vector<double> &ax, double dmin, double dmax,
+                         double &mn, double &mx, double &avg, double &sum_w, std::string &err, const char *label) -> bool {
+        if (ax.size() < 2) {
+            err = std::string(label) + "_AXIS_TOO_SMALL";
+            return false;
+        }
+        if (!std::isfinite(dmin) || !std::isfinite(dmax) || dmax <= dmin) {
+            err = std::string(label) + "_INVALID_DOMAIN_SPAN";
+            return false;
+        }
+        for (double v : ax) {
+            if (!std::isfinite(v)) {
+                err = std::string(label) + "_NONFINITE_NODE_COORD";
+                return false;
+            }
+        }
+        const double span_tol = 1e-9 * std::max(1.0, dmax - dmin);
+        if (std::abs(ax.front() - dmin) > span_tol || std::abs(ax.back() - dmax) > span_tol) {
+            err = std::string(label) + "_ENDPOINT_MISMATCH";
+            return false;
+        }
+        mn = std::numeric_limits<double>::max();
+        mx = 0.0;
+        sum_w = 0.0;
+        for (std::size_t i = 0; i + 1 < ax.size(); ++i) {
+            const double w = ax[i + 1] - ax[i];
+            if (!std::isfinite(w) || w <= 0.0) {
+                err = std::string(label) + "_NONPOSITIVE_CELL_WIDTH";
+                return false;
+            }
+            mn = std::min(mn, w);
+            mx = std::max(mx, w);
+            sum_w += w;
+        }
+        if (std::abs(sum_w - (dmax - dmin)) > span_tol) {
+            err = std::string(label) + "_WIDTH_SUM_MISMATCH";
+            return false;
+        }
+        avg = sum_w / static_cast<double>(ax.size() - 1);
+        return true;
+    };
+    if (!check_axis(xs, dom_min[0], dom_max[0], r.min_dx, r.max_dx, r.avg_dx, r.sum_dx, r.error, "X")) return r;
+    if (!check_axis(ys, dom_min[1], dom_max[1], r.min_dy, r.max_dy, r.avg_dy, r.sum_dy, r.error, "Y")) return r;
+    if (!check_axis(zs, dom_min[2], dom_max[2], r.min_dz, r.max_dz, r.avg_dz, r.sum_dz, r.error, "Z")) return r;
+    r.valid = true;
+    return r;
+}
+
+OverlapRedistributionDiagnostics apply_overlap_weighted_redistribution(
+    const std::vector<double> &cell_volumes,
+    std::vector<double> &values,
+    const std::vector<std::vector<int>> &neighborhoods,
+    const std::vector<std::uint8_t> *participating_mask,
+    int requested_threads) {
+    OverlapRedistributionDiagnostics d;
+    const int n = static_cast<int>(cell_volumes.size());
+    const int K = static_cast<int>(neighborhoods.size());
+    d.total_cells = n;
+    d.neighborhoods_count = K;
+
+    if (n <= 0 || static_cast<int>(values.size()) != n) {
+        d.error = "EMPTY_OR_SIZE_MISMATCH";
+        return d;
+    }
+    if (participating_mask != nullptr && static_cast<int>(participating_mask->size()) != n) {
+        d.error = "PARTICIPATING_MASK_SIZE_MISMATCH";
+        return d;
+    }
+    auto is_active = [&](int i) -> bool {
+        return (participating_mask == nullptr) || ((*participating_mask)[i] != 0);
+    };
+
+    int active_cnt = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!is_active(i)) continue;
+        ++active_cnt;
+        if (!std::isfinite(cell_volumes[i]) || cell_volumes[i] <= 0.0) {
+            d.error = "INVALID_OR_NONPOSITIVE_CELL_VOLUME";
+            return d;
+        }
+        if (!std::isfinite(values[i])) {
+            d.error = "NONFINITE_STATE_VALUE";
+            return d;
+        }
+    }
+    d.participating_cells = active_cnt;
+    if (active_cnt == 0) {
+        d.error = "ZERO_PARTICIPATING_CELLS";
+        return d;
+    }
+    if (K == 0) {
+        d.error = "EMPTY_NEIGHBORHOODS";
+        return d;
+    }
+
+    // Validate neighborhood indices, duplicates within a single M_k, and active membership
+    d.multiplicity.assign(n, 0);
+    std::vector<std::vector<int>> cell_to_nhoods(n);
+    std::vector<int> seen_stamp(n, -1);
+    for (int k = 0; k < K; ++k) {
+        const auto &Mk = neighborhoods[k];
+        if (Mk.empty()) {
+            d.error = "EMPTY_NEIGHBORHOOD_SET";
+            return d;
+        }
+        for (int idx : Mk) {
+            if (idx < 0 || idx >= n) {
+                d.error = "NEIGHBORHOOD_CELL_INDEX_OUT_OF_RANGE";
+                return d;
+            }
+            if (!is_active(idx)) {
+                d.error = "INACTIVE_OR_SOLID_CELL_IN_NEIGHBORHOOD";
+                return d;
+            }
+            if (seen_stamp[idx] == k) {
+                d.error = "DUPLICATE_CELL_IN_NEIGHBORHOOD";
+                return d;
+            }
+            seen_stamp[idx] = k;
+            ++d.multiplicity[idx];
+            cell_to_nhoods[idx].push_back(k);
+        }
+    }
+
+    int min_mult = std::numeric_limits<int>::max(), max_mult = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!is_active(i)) continue;
+        if (d.multiplicity[i] <= 0) {
+            d.error = "PARTICIPATING_CELL_MISSING_NEIGHBORHOOD_MEMBERSHIP";
+            return d;
+        }
+        min_mult = std::min(min_mult, d.multiplicity[i]);
+        max_mult = std::max(max_mult, d.multiplicity[i]);
+    }
+    d.min_multiplicity = min_mult;
+    d.max_multiplicity = max_mult;
+
+    double q0 = 0.0, qscale = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (!is_active(i)) continue;
+        q0 += cell_volumes[i] * values[i];
+        qscale += cell_volumes[i] * std::abs(values[i]);
+    }
+    d.q_before = q0;
+    d.q_scale = qscale;
+    d.has_nonzero_scale = (qscale > 0.0);
+
+    // Build canonical sorted neighbor lists so cell/neighborhood permutation & multi-threading stay order-independent
+    std::vector<std::vector<int>> sorted_nhoods(K);
+    for (int k = 0; k < K; ++k) {
+        sorted_nhoods[k] = neighborhoods[k];
+        std::sort(sorted_nhoods[k].begin(), sorted_nhoods[k].end());
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!cell_to_nhoods[i].empty()) {
+            std::sort(cell_to_nhoods[i].begin(), cell_to_nhoods[i].end());
+        }
+    }
+
+    d.v_hat.assign(K, 0.0);
+    d.u_hat.assign(K, 0.0);
+
+#ifdef _OPENMP
+    int prev_threads = omp_get_max_threads();
+    if (requested_threads > 0) omp_set_num_threads(requested_threads);
+#pragma omp parallel
+    {
+#pragma omp single
+        d.omp_threads_used = omp_get_num_threads();
+#pragma omp for schedule(static)
+        for (int k = 0; k < K; ++k) {
+            double vk = 0.0, wk_u = 0.0;
+            for (int i : sorted_nhoods[k]) {
+                const double w = cell_volumes[i] / static_cast<double>(d.multiplicity[i]);
+                vk += w;
+                wk_u += w * values[i];
+            }
+            d.v_hat[k] = vk;
+            d.u_hat[k] = (vk > 0.0) ? (wk_u / vk) : std::numeric_limits<double>::quiet_NaN();
+        }
+    }
+#else
+    for (int k = 0; k < K; ++k) {
+        double vk = 0.0, wk_u = 0.0;
+        for (int i : sorted_nhoods[k]) {
+            const double w = cell_volumes[i] / static_cast<double>(d.multiplicity[i]);
+            vk += w;
+            wk_u += w * values[i];
+        }
+        d.v_hat[k] = vk;
+        d.u_hat[k] = (vk > 0.0) ? (wk_u / vk) : std::numeric_limits<double>::quiet_NaN();
+    }
+#endif
+
+    for (int k = 0; k < K; ++k) {
+        if (!std::isfinite(d.v_hat[k]) || d.v_hat[k] <= 0.0 || !std::isfinite(d.u_hat[k])) {
+#ifdef _OPENMP
+            if (requested_threads > 0) omp_set_num_threads(prev_threads);
+#endif
+            d.error = "NONPOSITIVE_OR_NONFINITE_VHAT";
+            return d;
+        }
+    }
+
+    std::vector<double> new_vals = values;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int i = 0; i < n; ++i) {
+        if (!is_active(i)) continue;
+        double sum_uhat = 0.0;
+        for (int k : cell_to_nhoods[i]) {
+            sum_uhat += d.u_hat[k];
+        }
+        new_vals[i] = sum_uhat / static_cast<double>(d.multiplicity[i]);
+    }
+#ifdef _OPENMP
+    if (requested_threads > 0) omp_set_num_threads(prev_threads);
+#endif
+
+    double q1 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (!is_active(i)) continue;
+        if (!std::isfinite(new_vals[i])) {
+            d.error = "NONFINITE_REDISTRIBUTED_VALUE";
+            return d;
+        }
+        q1 += cell_volumes[i] * new_vals[i];
+    }
+    values = std::move(new_vals);
+    d.q_after = q1;
+    d.delta_q = q1 - q0;
+    d.abs_error = std::abs(d.delta_q);
+    d.rel_error = d.has_nonzero_scale ? (d.abs_error / qscale) : std::numeric_limits<double>::quiet_NaN();
+    d.valid = true;
+    return d;
+}
+
 ConformalCfdMesh build_cutcell_cfd_mesh(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
@@ -795,6 +1040,27 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     const std::vector<double> ys = make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
     const std::vector<double> zs = make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
 
+    res.nx = nx; res.ny = ny; res.nz = nz;
+    res.x_coords_m = xs; res.y_coords_m = ys; res.z_coords_m = zs;
+    res.domain_min_m = {xs.front(), ys.front(), zs.front()};
+    res.domain_max_m = {xs.back(), ys.back(), zs.back()};
+    const AxisBoundsCheck ax_chk = validate_axis_and_bounds(xs, ys, zs, res.domain_min_m, res.domain_max_m);
+    res.axis_bounds_valid = ax_chk.valid;
+    res.min_dx_m = ax_chk.min_dx; res.max_dx_m = ax_chk.max_dx; res.avg_dx_m = ax_chk.avg_dx;
+    res.min_dy_m = ax_chk.min_dy; res.max_dy_m = ax_chk.max_dy; res.avg_dy_m = ax_chk.avg_dy;
+    res.min_dz_m = ax_chk.min_dz; res.max_dz_m = ax_chk.max_dz; res.avg_dz_m = ax_chk.avg_dz;
+    res.bg_total_vol_m3 = ax_chk.sum_dx * ax_chk.sum_dy * ax_chk.sum_dz;
+    res.solid_contained_in_domain =
+        (surf.bmin.x > xs.front() && surf.bmax.x < xs.back() &&
+         surf.bmin.y > ys.front() && surf.bmax.y < ys.back() &&
+         surf.bmin.z > zs.front() && surf.bmax.z < zs.back());
+    if (!ax_chk.valid) {
+        res.valid = false;
+        res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
+        res.status_detail = "AXIS_BOUNDS_CHECK_FAILED: " + ax_chk.error;
+        return res;
+    }
+
     const int nxp = nx + 1, nyp = ny + 1, nzp = nz + 1;
     auto nid = [&](int i, int j, int k) -> std::uint32_t {
         return static_cast<std::uint32_t>((i * nyp + j) * nzp + k);
@@ -802,6 +1068,8 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     auto cid = [&](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
 
     res.nodes_m.reserve(static_cast<std::size_t>(nxp * nyp * nzp));
+    std::vector<Vec3d> nodes_d;
+    nodes_d.reserve(static_cast<std::size_t>(nxp * nyp * nzp));
     double min_h = 1e9;
     for (int i = 0; i < nx; ++i) min_h = std::min(min_h, xs[i + 1] - xs[i]);
     for (int j = 0; j < ny; ++j) min_h = std::min(min_h, ys[j + 1] - ys[j]);
@@ -811,6 +1079,7 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     for (int i = 0; i <= nx; ++i) {
         for (int j = 0; j <= ny; ++j) {
             for (int k = 0; k <= nz; ++k) {
+                nodes_d.push_back({xs[i], ys[j], zs[k]});
                 res.nodes_m.push_back({static_cast<float>(xs[i]), static_cast<float>(ys[j]), static_cast<float>(zs[k])});
             }
         }
@@ -841,6 +1110,7 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                         uc.volume_m3 = (xs[i+1]-xs[i]) * (ys[j+1]-ys[j]) * (zs[k+1]-zs[k]);
                         uc.cell_type_vtk = 12;
                         res.cells.push_back(std::move(uc));
+                        res.cell_grid_ijk.push_back({i, j, k});
                         res.cell_vol_frac.push_back(1.0);
                         res.cell_full_vol_m3.push_back(res.cells.back().volume_m3);
                         res.cell_wall_dist_m.push_back(surf.unsigned_distance_and_face(c).first);
@@ -1030,13 +1300,14 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
         t = std::clamp(t, 5e-4, 1.0 - 5e-4);
         const Vec3d pc = pa + t * (pb - pa);
         const std::uint32_t new_id = static_cast<std::uint32_t>(res.nodes_m.size());
+        nodes_d.push_back(pc);
         res.nodes_m.push_back({static_cast<float>(pc.x), static_cast<float>(pc.y), static_cast<float>(pc.z)});
         cut_edge_node.emplace(key, new_id);
         return new_id;
     };
 
     auto node_pos = [&](std::uint32_t id) -> Vec3d {
-        return {res.nodes_m[id][0], res.nodes_m[id][1], res.nodes_m[id][2]};
+        return nodes_d[id];
     };
     auto poly_area_and_ctr = [&](const std::vector<std::uint32_t> &poly, Vec3d &out_s, Vec3d &out_c) {
         out_s = {0.0, 0.0, 0.0};
@@ -1183,6 +1454,42 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
 
                 if (open_faces.empty()) continue;
 
+                // Check open-face vertex connectivity so genuinely disconnected fluid pockets in 1 brick are detected explicitly
+                if (open_faces.size() >= 2) {
+                    std::unordered_map<std::uint32_t, int> v2local;
+                    std::vector<int> parent;
+                    auto get_lid = [&](std::uint32_t v) -> int {
+                        auto it = v2local.find(v);
+                        if (it != v2local.end()) return it->second;
+                        int nid_loc = static_cast<int>(parent.size());
+                        v2local.emplace(v, nid_loc);
+                        parent.push_back(nid_loc);
+                        return nid_loc;
+                    };
+                    auto find_r = [&](auto &self, int x) -> int {
+                        return (parent[x] == x) ? x : (parent[x] = self(self, parent[x]));
+                    };
+                    for (const auto &lf : open_faces) {
+                        if (lf.nodes_outward.empty()) continue;
+                        const int r0 = find_r(find_r, get_lid(lf.nodes_outward[0]));
+                        for (std::size_t q = 1; q < lf.nodes_outward.size(); ++q) {
+                            const int rq = find_r(find_r, get_lid(lf.nodes_outward[q]));
+                            if (rq != r0) parent[rq] = r0;
+                        }
+                    }
+                    int root0 = -1, n_comp = 0;
+                    for (int idx_l = 0; idx_l < static_cast<int>(parent.size()); ++idx_l) {
+                        const int rt = find_r(find_r, idx_l);
+                        if (rt == idx_l) {
+                            ++n_comp;
+                            if (root0 < 0) root0 = rt;
+                        }
+                    }
+                    if (n_comp > 1) {
+                        ++res.split_cell_fragments_detected;
+                    }
+                }
+
                 // Ensure all 8 corners weren't misclassified on uncut
                 bool any_solid_corner = false;
                 for (int ci_off = 0; ci_off < 2; ++ci_off)
@@ -1296,20 +1603,33 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                 cell_id_grid[cid(i, j, k)] = cid_now;
 
                 UnstructuredCell cell;
+                double raw_alpha = 1.0;
                 if (all_full_hex) {
                     cell.cell_type_vtk = 12; // VTK_HEXAHEDRON
                     cell.node_indices = {nid(i,j,k), nid(i+1,j,k), nid(i+1,j+1,k), nid(i,j+1,k),
                                          nid(i,j,k+1), nid(i+1,j,k+1), nid(i+1,j+1,k+1), nid(i,j+1,k+1)};
                     cell.centroid_m = {0.5 * (xs[i] + xs[i + 1]), 0.5 * (ys[j] + ys[j + 1]), 0.5 * (zs[k] + zs[k + 1])};
                     cell.volume_m3 = v_full;
+                    raw_alpha = 1.0;
                 } else {
                     cell.cell_type_vtk = 42; // VTK_POLYHEDRON with actual polyhedral faces
                     cell.node_indices = std::move(uniq_verts);
                     cell.centroid_m = {ref_c.x, ref_c.y, ref_c.z};
                     cell.volume_m3 = v_fluid;
+                    raw_alpha = v_fluid / std::max(1e-18, v_full);
+                }
+                if (!std::isfinite(raw_alpha) || raw_alpha <= 0.0 || raw_alpha > 1.0 + 1e-5) {
+                    res.valid = false;
+                    res.watertight_sealed = false;
+                    res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
+                    res.status_detail = "CELL_VOLUME_FRACTION_OUT_OF_BOUNDS(alpha=" + std::to_string(raw_alpha) +
+                                        ",open=" + std::to_string(open_faces.size()) +
+                                        ",wall=" + std::to_string(wall_faces_cell.size()) + ")";
+                    return res;
                 }
                 res.cells.push_back(std::move(cell));
-                res.cell_vol_frac.push_back(std::clamp(v_fluid / std::max(1e-18, v_full), 1e-12, 1.0));
+                res.cell_grid_ijk.push_back({i, j, k});
+                res.cell_vol_frac.push_back(std::min(1.0, raw_alpha));
                 res.cell_full_vol_m3.push_back(v_full);
                 const Vec3d c_now{res.cells.back().centroid_m[0], res.cells.back().centroid_m[1], res.cells.back().centroid_m[2]};
                 res.cell_wall_dist_m.push_back(surf.unsigned_distance_and_face(c_now).first);
@@ -1429,6 +1749,14 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
         res.watertight_sealed = false;
         res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
         res.status_detail = "ZERO_WALL_AREA_OR_NO_FLUID_CELLS";
+        return res;
+    }
+    if (cfg.reject_split_cell_fragments && res.split_cell_fragments_detected > 0) {
+        res.valid = false;
+        res.watertight_sealed = false;
+        res.mesh_status = MeshStatus::UNSUPPORTED_GEOMETRY;
+        res.status_detail = "MULTI_FRAGMENT_SPLIT_CELL_DETECTED (" +
+                            std::to_string(res.split_cell_fragments_detected) + " bricks)";
         return res;
     }
 

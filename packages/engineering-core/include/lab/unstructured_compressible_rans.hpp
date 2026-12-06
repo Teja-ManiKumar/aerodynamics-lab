@@ -35,6 +35,33 @@ struct LiveRansProgress {
     double cd = 0.0;
 };
 
+enum class RansRedistributionMode {
+    PairwiseIncrementSmoother = 0,
+    FirstOrderOverlapWeighted = 1,
+    None = 2,
+};
+
+struct VariableCorrectionStats {
+    int count = 0;
+    int affected_cells = 0;
+    double signed_net = 0.0;
+    double abs_sum = 0.0;
+    double max_local = 0.0;
+    int first_iter = -1;
+    int last_iter = -1;
+    std::array<double, 3> max_loc_m{0.0, 0.0, 0.0};
+};
+
+struct RansCorrectionBreakdown {
+    VariableCorrectionStats rho{};
+    VariableCorrectionStats rhoE{};
+    VariableCorrectionStats k{};
+    VariableCorrectionStats omega{};
+    VariableCorrectionStats muscl_limiter{};
+    VariableCorrectionStats mut_cap{};
+    VariableCorrectionStats cons_to_prim_floor{};
+};
+
 struct RansClampCounts {
     int input = 0;
     int rho = 0;
@@ -85,7 +112,9 @@ struct UnstructuredCompRansConfig {
     CompThermalBc thermal_bc = CompThermalBc::AdiabaticWall;
     double wall_temperature_k = 300.0;
     double wall_heat_flux_w_m2 = 0.0;
-    bool enable_srd_cut_cells = true; // Berger-Giuliani state redistribution for small cut cells (alpha < 0.5)
+    bool enable_srd_cut_cells = true; // Enables small cut-cell stabilization (algorithm selected via redistribution_mode)
+    RansRedistributionMode redistribution_mode = RansRedistributionMode::PairwiseIncrementSmoother;
+    bool verify_interior_face_flux_balance = true;
     double dynamic_viscosity_override_pa_s = -1.0;
     bool inviscid_euler_only = false;
     bool enable_positivity_floors = true;
@@ -138,6 +167,14 @@ struct UnstructuredCompRansResult {
     std::string mesh_type_label = "Unspecified";
     std::string turbulence_model_label = "Unspecified";
     std::string wall_treatment_label = "Unspecified";
+    std::string redistribution_method_label = "Pairwise_Conservative_Increment_Smoother";
+    std::string energy_convention_spec =
+        "rhoE = rho*e + 0.5*rho*(u^2+v^2+w^2); p = (gamma-1)*(rhoE - 0.5*rho*|u|^2); k transported independently";
+    std::array<double, 7> interior_face_flux_pair_max_err{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    bool interior_face_conservation_verified = false;
+    bool redistribution_conservation_verified = false;
+    std::array<double, 7> redistribution_abs_err{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    RansCorrectionBreakdown correction_breakdown{};
     int n_cells = 0;
     int n_faces = 0;
     int boundary_cut_cells = 0;

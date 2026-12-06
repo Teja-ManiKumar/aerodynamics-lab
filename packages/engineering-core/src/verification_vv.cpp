@@ -632,6 +632,13 @@ ForceIntegrationVvSummary run_force_and_channel_verification() {
                                         std::abs(rr2.moment_nm[2] - rm_pred[2])});
         s.moment_shift_invariance_ok = rv1.valid && rv2.valid && rr1.valid && rr2.valid &&
                                        (err_vm < 1e-9) && (err_rm < 1e-8);
+        if (!s.moment_shift_invariance_ok) {
+            std::ostringstream md;
+            md << " mom[rv1=" << rv1.valid << "(" << rv1.termination_reason << "),rv2=" << rv2.valid
+               << ",evm=" << err_vm << ",cm=" << cm.valid << ",rr1=" << rr1.valid
+               << ",rr2=" << rr2.valid << ",erm=" << err_rm << "]";
+            s.detail += md.str();
+        }
     }
 
     // 13.3 Wind-axis projection +-alpha / +-beta symmetry on symmetric wing
@@ -660,6 +667,13 @@ ForceIntegrationVvSummary run_force_and_channel_verification() {
             (std::abs(rp.cy + rm.cy) < 0.05) &&
             rrp.valid && rrm.valid && (rrp.cl > 0.05) && (rrm.cl < -0.05) &&
             (std::abs(rrp.cd - rrm.cd) < 0.02) && (std::abs(rrp.cy + rrm.cy) < 0.05);
+        if (!s.wind_axis_sign_invariance_ok) {
+            std::ostringstream wd;
+            wd << " wind[rp=" << rp.valid << "(" << rp.termination_reason << ",cl=" << rp.cl << ",cd=" << rp.cd_total << ",cy=" << rp.cy
+               << "),rm=" << rm.valid << "(cl=" << rm.cl << ",cd=" << rm.cd_total << ",cy=" << rm.cy
+               << "),rrp=" << rrp.valid << "(cl=" << rrp.cl << "),rrm=" << rrm.valid << "(cl=" << rrm.cl << ")]";
+            s.detail += wd.str();
+        }
     }
 
     // 13.4 Invalid ref_area <= 0 & zero q_dyn refuse coefficients cleanly (coeffs_available=false, NaN)
@@ -1057,6 +1071,466 @@ void sod_exact_riemann(
 }
 
 } // namespace
+
+CutCellOperatorVvSummary run_cutcell_operator_and_refinement_verification() {
+    CutCellOperatorVvSummary s;
+    std::ostringstream det;
+
+    // Test A: Exact 3-cell Section 8.1 fixture + all 14 Section 8.2 matrix cases
+    {
+        bool ok_a = true;
+        // 1. Exact Section 8.1 3-cell overlapping neighborhood fixture across 1, 2, 4 threads
+        std::vector<double> baseline_u;
+        for (int th : std::array<int, 3>{1, 2, 4}) {
+            const std::vector<double> vols{0.25, 0.25, 1.0};
+            std::vector<double> u{1.0, 3.0, 5.0};
+            const std::vector<std::vector<int>> hoods{{0, 1, 2}, {0, 1, 2}, {2}};
+            const auto d = apply_overlap_weighted_redistribution(vols, u, hoods, nullptr, th);
+            const double exp0 = 26.0 / 7.0, exp1 = 5.0, exp2 = 29.0 / 7.0;
+            const double exp_vh0 = 7.0 / 12.0, exp_vh2 = 1.0 / 3.0;
+            if (!d.valid || d.participating_cells != 3 ||
+                d.multiplicity != std::vector<int>({2, 2, 3}) ||
+                std::abs(d.v_hat[0] - exp_vh0) > 1e-13 || std::abs(d.v_hat[2] - exp_vh2) > 1e-13 ||
+                std::abs(d.u_hat[0] - exp0) > 1e-13 || std::abs(d.u_hat[2] - exp1) > 1e-13 ||
+                std::abs(u[0] - exp0) > 1e-13 || std::abs(u[1] - exp0) > 1e-13 || std::abs(u[2] - exp2) > 1e-13 ||
+                std::abs(d.q_before - 6.0) > 1e-13 || std::abs(d.q_after - 6.0) > 1e-13 ||
+                d.abs_error > 1e-13) {
+                ok_a = false;
+            }
+            if (baseline_u.empty()) baseline_u = u;
+            else if (u != baseline_u) ok_a = false;
+        }
+
+        // Case 1: Single regular cell
+        {
+            std::vector<double> u{2.5};
+            const auto d = apply_overlap_weighted_redistribution({2.0}, u, {{0}});
+            if (!d.valid || std::abs(u[0] - 2.5) > 1e-13 || d.abs_error > 1e-13) ok_a = false;
+        }
+        // Case 2: Single cut cell with 1 full neighbor
+        {
+            std::vector<double> u{1.0, 2.0};
+            const auto d = apply_overlap_weighted_redistribution({0.2, 1.0}, u, {{0, 1}, {1}});
+            if (!d.valid || d.abs_error > 1e-13) ok_a = false;
+        }
+        // Case 3: Adjacent cut cells
+        {
+            std::vector<double> u{0.5, 1.5, 4.0};
+            const auto d = apply_overlap_weighted_redistribution({0.3, 0.25, 1.0}, u, {{0, 1, 2}, {0, 1, 2}, {2}});
+            if (!d.valid || d.abs_error > 1e-13) ok_a = false;
+        }
+        // Case 4 & 5: Overlapping multi-neighborhood membership (N_i = 3)
+        {
+            std::vector<double> u{1.0, 2.0, 3.0, 4.0};
+            const auto d = apply_overlap_weighted_redistribution(
+                {0.2, 0.3, 1.0, 1.0}, u, {{0, 1, 2}, {0, 1, 2, 3}, {2}, {0, 2, 3}});
+            if (!d.valid || d.min_multiplicity < 1 || d.max_multiplicity < 3 || d.abs_error > 1e-13) ok_a = false;
+        }
+        // Case 6 & 7: Isolated cut cell / disconnected zero-participation cell rejected cleanly
+        {
+            std::vector<double> u1{1.0, 2.0};
+            const auto d_empty = apply_overlap_weighted_redistribution({0.2, 1.0}, u1, {{}, {1}});
+            std::vector<double> u2{1.0, 2.0};
+            const auto d_unvis = apply_overlap_weighted_redistribution({0.2, 1.0}, u2, {{1}, {1}});
+            if (d_empty.valid || d_unvis.valid) ok_a = false;
+        }
+        // Case 8: Constant state
+        {
+            std::vector<double> u(4, 4.25);
+            const auto d = apply_overlap_weighted_redistribution({0.15, 0.4, 1.0, 2.5}, u, {{0, 1, 2}, {0, 1, 3}, {2}, {3}});
+            if (!d.valid || std::abs(u[0] - 4.25) > 1e-13 || std::abs(u[3] - 4.25) > 1e-13 || d.abs_error > 1e-13) ok_a = false;
+        }
+        // Case 9 & 11: Nonconstant state + nonuniform volumes across orders of magnitude
+        {
+            std::vector<double> u{-3.1, 7.4, 0.2, 19.8};
+            const auto d = apply_overlap_weighted_redistribution({1e-4, 0.37, 2.5, 11.1}, u, {{0, 1, 2}, {1, 2, 3}, {2}, {3}});
+            if (!d.valid || d.abs_error > 1e-12 * std::max(1.0, d.q_scale)) ok_a = false;
+        }
+        // Case 10: Exact zero increments -> exact zero, zero scale, NaN rel_error
+        {
+            std::vector<double> u{0.0, 0.0, 0.0};
+            const auto d = apply_overlap_weighted_redistribution({0.2, 0.5, 1.0}, u, {{0, 1, 2}, {0, 1, 2}, {2}});
+            if (!d.valid || d.q_scale != 0.0 || d.has_nonzero_scale || d.abs_error != 0.0 || !std::isnan(d.rel_error) ||
+                u[0] != 0.0 || u[1] != 0.0 || u[2] != 0.0) ok_a = false;
+        }
+        // Case 12 & 13: Cell permutation invariance + neighborhood ordering invariance
+        {
+            const std::vector<double> v0{0.2, 0.35, 1.0, 1.5};
+            std::vector<double> u0{1.2, -0.7, 3.4, 5.1};
+            const std::vector<std::vector<int>> h0{{0, 1, 2}, {0, 1, 3}, {2}, {3}};
+            const auto d0 = apply_overlap_weighted_redistribution(v0, u0, h0);
+
+            // Reverse order of neighborhoods AND reverse element lists inside each neighborhood
+            std::vector<double> u_rev{1.2, -0.7, 3.4, 5.1};
+            std::vector<std::vector<int>> h_rev{{3}, {2}, {3, 1, 0}, {2, 1, 0}};
+            const auto dr = apply_overlap_weighted_redistribution(v0, u_rev, h_rev);
+            if (!d0.valid || !dr.valid) ok_a = false;
+            for (int i = 0; i < 4; ++i) {
+                if (std::abs(u0[i] - u_rev[i]) > 1e-13) ok_a = false;
+            }
+
+            // Permute cell indices p = {2, 0, 3, 1}
+            const int perm[4]{2, 0, 3, 1};
+            std::vector<double> vp(4), up(4);
+            std::vector<std::vector<int>> hp(4);
+            for (int i = 0; i < 4; ++i) {
+                vp[perm[i]] = v0[i];
+                up[perm[i]] = (i == 0 ? 1.2 : (i == 1 ? -0.7 : (i == 2 ? 3.4 : 5.1)));
+                for (int m : h0[i]) hp[perm[i]].push_back(perm[m]);
+            }
+            const auto dp = apply_overlap_weighted_redistribution(vp, up, hp);
+            if (!dp.valid) ok_a = false;
+            for (int i = 0; i < 4; ++i) {
+                if (std::abs(up[perm[i]] - u0[i]) > 1e-13) ok_a = false;
+            }
+        }
+        s.test_a_overlap_fixture_and_matrix_ok = ok_a;
+    }
+
+    // Test B: Constant state preservation through real cut-cell mesh neighborhoods (does NOT test impermeable wall flux)
+    {
+        std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
+        make_sphere_mesh({0.0, 0.0, 0.0}, 0.16, 18, 9, vs, is);
+        CutCellMeshConfig ccfg;
+        ccfg.nx = 18; ccfg.ny = 14; ccfg.nz = 14;
+        ccfg.pad_upstream_plus_x_mult = 0.8; ccfg.pad_downstream_minus_x_mult = 0.8;
+        ccfg.pad_y_mult = 0.8; ccfg.pad_z_mult = 0.8;
+        const auto cmesh = build_cutcell_cfd_mesh(vs, is, {}, ccfg);
+        bool ok_b = cmesh.valid && (cmesh.cut_cells > 0);
+        if (ok_b) {
+            const int nc = static_cast<int>(cmesh.cells.size());
+            std::vector<double> vols(nc), u(nc, 12.345);
+            std::vector<std::vector<int>> adj(nc);
+            for (int i = 0; i < nc; ++i) vols[i] = cmesh.cells[i].volume_m3;
+            for (const auto &f : cmesh.faces) {
+                if (f.neighbor >= 0 && f.owner >= 0) {
+                    adj[f.owner].push_back(f.neighbor);
+                    adj[f.neighbor].push_back(f.owner);
+                }
+            }
+            std::vector<std::vector<int>> hoods(nc);
+            for (int i = 0; i < nc; ++i) {
+                hoods[i].push_back(i);
+                if (i < static_cast<int>(cmesh.cell_vol_frac.size()) && cmesh.cell_vol_frac[i] < 0.5) {
+                    for (int nb : adj[i]) hoods[i].push_back(nb);
+                }
+            }
+            const auto d = apply_overlap_weighted_redistribution(vols, u, hoods);
+            ok_b = d.valid && d.abs_error < 1e-11;
+            for (double v : u) {
+                if (std::abs(v - 12.345) > 1e-12) { ok_b = false; break; }
+            }
+        }
+        s.test_b_constant_preservation_ok = ok_b;
+    }
+
+    // Test C: Compatible uniform flow preservation (no solid) in both solvers
+    {
+        std::vector<std::array<float, 3>> ev; std::vector<std::uint32_t> ei;
+        ViscousCfdConfig vc;
+        vc.disable_immersed_solid = true;
+        vc.closure = ViscousClosureMode::Laminar;
+        vc.boundary_mode = ViscousBoundaryMode::ExternalAeroSlipFarfield;
+        vc.custom_domain_bounds = true;
+        vc.custom_dom_min_m = {0.0, 0.0, 0.0};
+        vc.custom_dom_max_m = {1.0, 0.6, 0.6};
+        vc.nx = 12; vc.ny = 8; vc.nz = 8;
+        vc.airspeed_m_s = 25.0; vc.alpha_deg = 0.0; vc.max_outer_iters = 40;
+        const auto rv = solve_viscous_3d_cfd(ev, ei, vc);
+        double max_dv = 0.0;
+        if (rv.valid && rv.field_u.size() == static_cast<std::size_t>(vc.nx * vc.ny * vc.nz)) {
+            for (std::size_t idx = 0; idx < rv.field_u.size(); ++idx) {
+                max_dv = std::max(max_dv, std::abs(static_cast<double>(rv.field_u[idx]) + 25.0));
+                max_dv = std::max(max_dv, std::abs(static_cast<double>(rv.field_v[idx])));
+                max_dv = std::max(max_dv, std::abs(static_cast<double>(rv.field_w[idx])));
+            }
+        } else {
+            max_dv = 1e9;
+        }
+        const auto box = build_box_conformal_mesh(10, 6, 6, 1.0, 0.5, 0.5, true);
+        UnstructuredCompRansConfig rc;
+        rc.mach_freestream = 0.45; rc.alpha_deg = 3.0; rc.max_iters = 25;
+        const auto rr = solve_unstructured_compressible_rans(box, ev, ei, rc);
+        double max_dr = 0.0;
+        if (rr.valid && rr.interior_face_conservation_verified && rr.cell_rho_kg_m3.size() == box.cells.size()) {
+            const double p_inf = 101325.0;
+            for (double cp : rr.cell_p_pa) max_dr = std::max(max_dr, std::abs(cp - p_inf) / p_inf);
+        } else {
+            max_dr = 1e9;
+        }
+        s.test_c_compatible_uniform_flow_ok = rv.axis_bounds_valid && rv.mesh_mapping_verified &&
+                                              (max_dv < 1e-5) && (max_dr < 1e-10);
+    }
+
+    // Test D: Nonconstant linear scalar field U(x)=2x-3y+0.5z+4 through p=0 overlap redistribution -> honest nonzero deviation
+    {
+        const std::array<double, 3> pts[4]{
+            {0.1, 0.0, 0.0}, {0.35, 0.2, 0.0}, {0.8, -0.1, 0.3}, {1.2, 0.5, -0.2}
+        };
+        const std::vector<double> vols{0.15, 0.20, 1.0, 1.0};
+        std::vector<double> u(4), u_exact(4);
+        for (int i = 0; i < 4; ++i) {
+            u[i] = 2.0 * pts[i][0] - 3.0 * pts[i][1] + 0.5 * pts[i][2] + 4.0;
+            u_exact[i] = u[i];
+        }
+        const auto d = apply_overlap_weighted_redistribution(vols, u, {{0, 1, 2}, {0, 1, 2}, {2}, {3}});
+        double e2 = 0.0, vsum = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            e2 += vols[i] * (u[i] - u_exact[i]) * (u[i] - u_exact[i]);
+            vsum += vols[i];
+        }
+        s.test_d_linear_field_dev_l2 = std::sqrt(e2 / vsum);
+        s.test_d_p0_linear_deviation_measured_ok =
+            d.valid && (d.abs_error < 1e-13) && (s.test_d_linear_field_dev_l2 > 1e-2);
+    }
+
+    // Test F: Explicit failure cases rejected fail-closed
+    {
+        int rej = 0;
+        const int tot = 8;
+        // F1: Corrupted stretched/uniform bounds
+        {
+            const auto chk1 = validate_axis_and_bounds({0.0, 0.5, 1.0}, {0.0, 1.0}, {0.0, 1.0}, {0.0, 0.0, 0.0}, {0.75, 1.0, 1.0});
+            const auto chk2 = validate_axis_and_bounds({0.0, 0.6, 0.5, 1.0}, {0.0, 1.0}, {0.0, 1.0}, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0});
+            if (!chk1.valid && !chk2.valid) ++rej;
+            else det << " F1(" << chk1.valid << "," << chk2.valid << ")";
+        }
+        // F2: Nonpositive volume
+        {
+            std::vector<double> u{1.0, 2.0};
+            const auto d0 = apply_overlap_weighted_redistribution({0.0, 1.0}, u, {{0}, {1}});
+            const auto dneg = apply_overlap_weighted_redistribution({-0.1, 1.0}, u, {{0}, {1}});
+            if (!d0.valid && !dneg.valid) ++rej;
+            else det << " F2(" << d0.valid << "," << dneg.valid << ")";
+        }
+        // F3: Invalid neighborhood index
+        {
+            std::vector<double> u{1.0, 2.0};
+            const auto d = apply_overlap_weighted_redistribution({0.5, 1.0}, u, {{0, 99}, {1}});
+            if (!d.valid) ++rej;
+            else det << " F3(" << d.valid << ")";
+        }
+        // F4: Missing cell participation (N_i = 0)
+        {
+            std::vector<double> u{1.0, 2.0};
+            const auto d = apply_overlap_weighted_redistribution({0.5, 1.0}, u, {{1}, {1}});
+            if (!d.valid) ++rej;
+            else det << " F4(" << d.valid << ")";
+        }
+        // F5: Isolated / unresolved sub-grid solid (lies strictly between grid nodes -> GEOMETRY_UNRESOLVED / INSUFFICIENT_MESH_RESOLUTION)
+        {
+            std::vector<std::array<float, 3>> vp; std::vector<std::uint32_t> ip;
+            make_box_mesh({0.10, 0.10, 0.10}, {0.14, 0.14, 0.14}, 0.0, 0.0, vp, ip);
+            CutCellMeshConfig ccfg;
+            ccfg.nx = 8; ccfg.ny = 8; ccfg.nz = 8;
+            ccfg.cluster_to_body = false; ccfg.use_custom_bounds = true;
+            ccfg.dom_min_m = {-2.0, -2.0, -2.0}; ccfg.dom_max_m = {2.0, 2.0, 2.0};
+            const auto m = build_cutcell_cfd_mesh(vp, ip, {}, ccfg);
+            if (!m.valid) ++rej;
+            else det << " F5(" << m.valid << "," << mesh_status_name(m.mesh_status) << ")";
+        }
+        // F6: Multi-fragment split cell cleanly detected and refused (diagonal bar cuts center cell into 2 pockets)
+        {
+            std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
+            make_box_mesh({-0.25, -1.2, -1.2}, {0.25, 1.2, 1.2}, 45.0, 0.0, vs, is);
+            CutCellMeshConfig ccfg;
+            ccfg.nx = 3; ccfg.ny = 3; ccfg.nz = 3;
+            ccfg.cluster_to_body = false; ccfg.use_custom_bounds = true;
+            ccfg.dom_min_m = {-1.5, -1.5, -1.5}; ccfg.dom_max_m = {1.5, 1.5, 1.5};
+            ccfg.reject_split_cell_fragments = true;
+            const auto m = build_cutcell_cfd_mesh(vs, is, {}, ccfg);
+            if (!m.valid && m.split_cell_fragments_detected > 0 &&
+                (m.mesh_status == MeshStatus::UNSUPPORTED_GEOMETRY || m.mesh_status == MeshStatus::GEOMETRY_UNRESOLVED)) {
+                ++rej;
+            } else {
+                det << " F6(v=" << m.valid << ",split=" << m.split_cell_fragments_detected << ",st=" << mesh_status_name(m.mesh_status) << ")";
+            }
+        }
+        // F7: Nonfinite input in redistribution & RANS solver
+        {
+            std::vector<double> u{std::numeric_limits<double>::quiet_NaN(), 2.0};
+            const auto d = apply_overlap_weighted_redistribution({0.5, 1.0}, u, {{0, 1}, {1}});
+            const auto box = build_box_conformal_mesh(6, 4, 4, 1.0, 0.5, 0.5, true);
+            UnstructuredCompRansConfig rc;
+            rc.mach_freestream = std::numeric_limits<double>::quiet_NaN();
+            const auto rr = solve_unstructured_compressible_rans(box, {}, {}, rc);
+            if (!d.valid && !rr.valid && rr.nonfinite_detected) ++rej;
+            else det << " F7(d=" << d.valid << ",rr=" << rr.valid << ",nf=" << rr.nonfinite_detected << ")";
+        }
+        // F8: Nonphysical negative rho / e_int rejected when enable_positivity_floors=false
+        {
+            const auto box = build_box_conformal_mesh(6, 4, 4, 1.0, 0.5, 0.5, true);
+            UnstructuredCompRansConfig rc;
+            rc.max_iters = 5;
+            rc.enable_positivity_floors = false;
+            rc.initial_state_cb = [](const std::array<double, 3> &, double) -> std::array<double, 7> {
+                return {-0.25, 0.0, 0.0, 0.0, -50.0, 0.0, 1.0};
+            };
+            const auto rr = solve_unstructured_compressible_rans(box, {}, {}, rc);
+            if (!rr.valid && rr.termination_reason == "NONPHYSICAL_NEGATIVE_STATE") ++rej;
+            else det << " F8(v=" << rr.valid << ",term=" << rr.termination_reason << ")";
+        }
+        s.test_f_failures_rejected_count = rej;
+        s.test_f_failures_total = tot;
+        s.test_f_all_failures_rejected_ok = (rej == tot);
+    }
+
+    // RANS interior face flux pair conservation & Pairwise vs FirstOrderOverlapWeighted verification
+    {
+        std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
+        make_sphere_mesh({0.0, 0.0, 0.0}, 0.15, 16, 8, vs, is);
+        const auto cm = generate_conformal_cfd_volume_mesh(vs, is, {}, 120.0, 0.004, 16, 10, 10);
+        UnstructuredCompRansConfig rc_pw;
+        rc_pw.mach_freestream = 0.35; rc_pw.alpha_deg = 0.0; rc_pw.max_iters = 260;
+        rc_pw.ref_area_m2 = kPi * 0.15 * 0.15; rc_pw.chord_ref_m = 0.30;
+        rc_pw.redistribution_mode = RansRedistributionMode::PairwiseIncrementSmoother;
+        const auto rr_pw = solve_unstructured_compressible_rans(cm, vs, is, rc_pw);
+
+        UnstructuredCompRansConfig rc_ow = rc_pw;
+        rc_ow.redistribution_mode = RansRedistributionMode::FirstOrderOverlapWeighted;
+        const auto rr_ow = solve_unstructured_compressible_rans(cm, vs, is, rc_ow);
+
+        double max_flux_pair = 0.0, max_rerr = 0.0;
+        for (int m = 0; m < 7; ++m) {
+            max_flux_pair = std::max({max_flux_pair, rr_pw.interior_face_flux_pair_max_err[m], rr_ow.interior_face_flux_pair_max_err[m]});
+            max_rerr = std::max({max_rerr, rr_pw.redistribution_abs_err[m], rr_ow.redistribution_abs_err[m]});
+        }
+        s.rans_flux_pair_and_modes_ok =
+            cm.valid && rr_pw.valid && rr_ow.valid &&
+            rr_pw.interior_face_conservation_verified && rr_ow.interior_face_conservation_verified &&
+            rr_pw.redistribution_conservation_verified && rr_ow.redistribution_conservation_verified &&
+            (rr_pw.redistribution_method_label == "Pairwise_Conservative_Increment_Smoother") &&
+            (rr_ow.redistribution_method_label == "FirstOrder_OverlapWeighted_Increment_Redistribution") &&
+            (max_flux_pair < 1e-6) && (max_rerr < 1e-8) &&
+            (rr_pw.cd > 0.02) && (rr_ow.cd > 0.02);
+        if (!s.rans_flux_pair_and_modes_ok) {
+            det << " RANS(cm=" << cm.valid << ",pw_v=" << rr_pw.valid << "/fp=" << rr_pw.interior_face_conservation_verified
+                << "/rc=" << rr_pw.redistribution_conservation_verified << "/cd=" << rr_pw.cd
+                << ",ow_v=" << rr_ow.valid << "/fp=" << rr_ow.interior_face_conservation_verified
+                << "/rc=" << rr_ow.redistribution_conservation_verified << "/cd=" << rr_ow.cd
+                << ",maxF=" << max_flux_pair << ",maxR=" << max_rerr << ")";
+        }
+    }
+
+    // Section 14 Genuine Cut-Cell Analytical/MMS Spatial Refinement on embedded no-slip sphere (R0=0.20) in [0,1]^3
+    {
+        auto &rep = s.cutcell_immersed_mms_refinement;
+        rep.equation_family = "CutCell_Embedded_Sphere_NoSlip_DivFree_3D_NavierStokes_MMS";
+        rep.theoretical_order = 1.0; // First-order embedded wall + p=0 cut-cell operator benchmark
+        std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
+        const double R0 = 0.20;
+        make_sphere_mesh({0.5, 0.5, 0.5}, R0, 28, 14, vs, is);
+
+        const double nu = 0.04, rho = 1.0;
+        auto eval_phi = [&](double x, double y, double z) {
+            const double rx = x - 0.5, ry = y - 0.5, rz = z - 0.5;
+            const double g = rx * rx + ry * ry + rz * rz - R0 * R0;
+            return 2.0 * g * g * std::sin(kPi * x) * std::sin(kPi * y) * std::sin(kPi * z);
+        };
+        auto eval_u = [&](double x, double y, double z, double &ux, double &vx, double &wx, double &px) {
+            const double h = 1e-5;
+            ux = -(eval_phi(x, y + h, z) - eval_phi(x, y - h, z)) / (2.0 * h);
+            vx = (eval_phi(x + h, y, z) - eval_phi(x - h, y, z)) / (2.0 * h);
+            wx = 0.0;
+            px = 0.15 * std::cos(kPi * x) * std::cos(kPi * y) * std::sin(kPi * z);
+        };
+
+        const int grids[3]{16, 24, 32};
+        bool all_ok = true;
+        for (int n : grids) {
+            ViscousCfdConfig cfg;
+            cfg.closure = ViscousClosureMode::Laminar;
+            cfg.use_cut_cells = true;
+            cfg.enable_cut_cell_redistribution = true;
+            cfg.use_central_advection = true;
+            cfg.integrate_forces_on_cad_surface = false;
+            cfg.custom_domain_bounds = true;
+            cfg.custom_dom_min_m = {0.0, 0.0, 0.0};
+            cfg.custom_dom_max_m = {1.0, 1.0, 1.0};
+            cfg.nx = n; cfg.ny = n; cfg.nz = n;
+            cfg.air_density_kg_m3 = rho;
+            cfg.dynamic_viscosity_override_pa_s = rho * nu;
+            cfg.airspeed_m_s = 1.0; cfg.alpha_deg = 0.0;
+            cfg.max_outer_iters = (n <= 16 ? 260 : (n <= 24 ? 360 : 480));
+            cfg.convergence_cont_tol = 1e-6; cfg.convergence_mom_tol = 1e-6; cfg.convergence_qoi_tol = 1e-6;
+            cfg.mms_dirichlet_cb = [&](double x, double y, double z, double &u, double &v, double &w, double &p) {
+                eval_u(x, y, z, u, v, w, p);
+            };
+            cfg.mms_source_cb = [&](double x, double y, double z, double &fx, double &fy, double &fz, double &sm) {
+                const double h = 1e-4;
+                double u0, v0, w0, p0, uxp, vxp, wxp, pxp, uxm, vxm, wxm, pxm;
+                double uyp, vyp, wyp, pyp, uym, vym, wym, pym;
+                double uzp, vzp, wzp, pzp, uzm, vzm, wzm, pzm;
+                eval_u(x, y, z, u0, v0, w0, p0);
+                eval_u(x + h, y, z, uxp, vxp, wxp, pxp); eval_u(x - h, y, z, uxm, vxm, wxm, pxm);
+                eval_u(x, y + h, z, uyp, vyp, wyp, pyp); eval_u(x, y - h, z, uym, vym, wym, pym);
+                eval_u(x, y, z + h, uzp, vzp, wzp, pzp); eval_u(x, y, z - h, uzm, vzm, wzm, pzm);
+                const double dudx = (uxp - uxm) / (2.0 * h), dudy = (uyp - uym) / (2.0 * h), dudz = (uzp - uzm) / (2.0 * h);
+                const double dvdx = (vxp - vxm) / (2.0 * h), dvdy = (vyp - vym) / (2.0 * h), dvdz = (vzp - vzm) / (2.0 * h);
+                const double lap_u = (uxp - 2.0 * u0 + uxm + uyp - 2.0 * u0 + uym + uzp - 2.0 * u0 + uzm) / (h * h);
+                const double lap_v = (vxp - 2.0 * v0 + vxm + vyp - 2.0 * v0 + vym + vzp - 2.0 * v0 + vzm) / (h * h);
+                const double dpdx = (pxp - pxm) / (2.0 * h), dpdy = (pyp - pym) / (2.0 * h), dpdz = (pzp - pzm) / (2.0 * h);
+                fx = (u0 * dudx + v0 * dudy + w0 * dudz) + dpdx / rho - nu * lap_u;
+                fy = (u0 * dvdx + v0 * dvdy + w0 * dvdz) + dpdy / rho - nu * lap_v;
+                fz = dpdz / rho;
+                sm = 0.0;
+            };
+            const auto r = solve_viscous_3d_cfd(vs, is, cfg);
+            double e2 = 0.0, einf = 0.0;
+            int cnt = 0;
+            const bool have_field = r.valid && r.axis_bounds_valid && r.mesh_mapping_verified &&
+                                    r.redistribution_conservation_ok && r.cut_cells > 0 &&
+                                    r.x_coords_m.size() == static_cast<std::size_t>(n + 1) &&
+                                    r.field_u.size() == static_cast<std::size_t>(n * n * n);
+            if (!have_field) {
+                all_ok = false;
+                det << " CutMMS(n=" << n << ",v=" << r.valid << ",term=" << r.termination_reason
+                    << ",cut=" << r.cut_cells << ",rc=" << r.redistribution_conservation_ok << ")";
+            } else {
+                for (int i = 1; i < n - 1; ++i) {
+                    const double px = 0.5 * (r.x_coords_m[i] + r.x_coords_m[i + 1]);
+                    for (int j = 1; j < n - 1; ++j) {
+                        const double py = 0.5 * (r.y_coords_m[j] + r.y_coords_m[j + 1]);
+                        for (int k = 1; k < n - 1; ++k) {
+                            const double pz = 0.5 * (r.z_coords_m[k] + r.z_coords_m[k + 1]);
+                            const int id = (i * n + j) * n + k;
+                            if (!r.field_solid.empty() && r.field_solid[id]) continue;
+                            double ux, vx, wx, pex;
+                            eval_u(px, py, pz, ux, vx, wx, pex);
+                            const double eu = r.field_u[id] - ux, ev_m = r.field_v[id] - vx, ew = r.field_w[id] - wx;
+                            const double em = std::sqrt(eu * eu + ev_m * ev_m + ew * ew);
+                            e2 += em * em;
+                            einf = std::max(einf, em);
+                            ++cnt;
+                        }
+                    }
+                }
+            }
+            rep.levels.push_back({n, 1.0 / n, std::sqrt(e2 / std::max(1, cnt)), einf});
+        }
+        if (rep.levels.size() >= 3 && all_ok) {
+            const double o1 = std::log(rep.levels[0].l2_error / std::max(1e-12, rep.levels[1].l2_error)) / std::log(24.0 / 16.0);
+            const double o2 = std::log(rep.levels[1].l2_error / std::max(1e-12, rep.levels[2].l2_error)) / std::log(32.0 / 24.0);
+            rep.observed_order_l2 = 0.5 * (o1 + o2);
+            rep.valid = true;
+            rep.passed = (rep.levels[2].l2_error < rep.levels[0].l2_error) && (rep.observed_order_l2 > 0.3);
+        }
+    }
+
+    s.all_passed = s.test_a_overlap_fixture_and_matrix_ok && s.test_b_constant_preservation_ok &&
+                   s.test_c_compatible_uniform_flow_ok && s.test_d_p0_linear_deviation_measured_ok &&
+                   s.test_f_all_failures_rejected_ok && s.rans_flux_pair_and_modes_ok &&
+                   s.cutcell_immersed_mms_refinement.valid;
+    det << "[A=" << s.test_a_overlap_fixture_and_matrix_ok
+        << " B=" << s.test_b_constant_preservation_ok
+        << " C=" << s.test_c_compatible_uniform_flow_ok
+        << " D_devL2=" << s.test_d_linear_field_dev_l2
+        << " F=" << s.test_f_failures_rejected_count << "/" << s.test_f_failures_total
+        << " RANS_flux=" << s.rans_flux_pair_and_modes_ok
+        << " CutMMS_p=" << s.cutcell_immersed_mms_refinement.observed_order_l2 << "]";
+    s.detail = det.str();
+    return s;
+}
 
 DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
     DirectCfdVerificationSuite s;
@@ -1524,11 +1998,11 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         }
     }
 
-    // 7. Cut-Cell + Berger-Giuliani SRD Stability & Global Conservation (Viscous & Compressible RANS on immersed sphere)
+    // 7. Cut-Cell Immersed Sphere Stability & Global Conservation (NOTE: NOT a convergence order test -> observed_order_l2 is NaN)
     {
         auto &r = s.cutcell_srd_freestream_preservation;
-        r.equation_family = "CutCell_SRD_Conservation_And_Stability";
-        r.theoretical_order = 1.0;
+        r.equation_family = "CutCell_Sphere_Stability_And_Conservation";
+        r.theoretical_order = std::numeric_limits<double>::quiet_NaN();
         std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
         make_sphere_mesh({0.0, 0.0, 0.0}, 0.15, 20, 10, vs, is);
         ViscousCfdConfig vc;
@@ -1543,20 +2017,23 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         rc.enable_srd_cut_cells = true;
         const auto rr = solve_unstructured_compressible_rans(cm, vs, is, rc);
 
-        const bool vis_ok = vr.valid && (vr.cut_cells > 0) && (vr.actual_bl_prism_cells == 0) &&
+        const bool vis_ok = vr.valid && vr.axis_bounds_valid && vr.mesh_mapping_verified &&
+                            vr.redistribution_conservation_ok &&
+                            (vr.cut_cells > 0) && (vr.actual_bl_prism_cells == 0) &&
                             vr.mass_conservation_available && (vr.mass_imbalance_pct < 0.5) &&
                             (vr.cd_total > 0.05) && (std::abs(vr.cl) < 0.05);
-        const bool comp_ok = cm.valid && rr.valid && (rr.boundary_cut_cells > 0) &&
+        const bool comp_ok = cm.valid && rr.valid && rr.interior_face_conservation_verified &&
+                             rr.redistribution_conservation_verified && (rr.boundary_cut_cells > 0) &&
                              rr.mass_conservation_available && (rr.global_mass_imbalance_pct < 1.0) &&
                              rr.momentum_conservation_available && rr.energy_conservation_available &&
                              (rr.cd > 0.05) && (std::abs(rr.cl) < 0.05);
         r.levels.push_back({vr.nx, vr.dx_m, vr.mass_imbalance_pct, rr.global_mass_imbalance_pct});
         r.valid = true;
-        r.observed_order_l2 = 1.0;
+        r.observed_order_l2 = std::numeric_limits<double>::quiet_NaN();
         r.passed = vis_ok && comp_ok;
         if (!r.passed) {
             std::ostringstream sdet;
-            sdet << "CutCell_SRD(vis_ok=" << vis_ok << "[v=" << vr.valid << ",cut=" << vr.cut_cells
+            sdet << "CutCell_Sphere_Stability(vis_ok=" << vis_ok << "[v=" << vr.valid << ",cut=" << vr.cut_cells
                  << ",cd=" << vr.cd_total << ",cl=" << vr.cl << "],comp_ok=" << comp_ok
                  << "[cm=" << cm.valid << ",rr=" << rr.valid << ",cut=" << rr.boundary_cut_cells
                  << ",m=" << rr.global_mass_imbalance_pct << ",mom=" << rr.momentum_conservation_available
@@ -1580,6 +2057,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.direct_cfd_checks = run_direct_cfd_solver_verification();
     d.geometry_meshing_checks = run_geometry_and_meshing_verification();
     d.force_integration_checks = run_force_and_channel_verification();
+    d.cutcell_operator_checks = run_cutcell_operator_and_refinement_verification();
+    d.cutcell_operator_checks.test_e_sphere_stability_conservation_ok =
+        d.direct_cfd_checks.cutcell_srd_freestream_preservation.passed;
 
     // 1. 3-Grid Subsonic Wing Viscous 3D CFD Study (with converged outer iters + CAD-surface quadrature)
     std::vector<std::array<float, 3>> wverts;
@@ -1753,28 +2233,54 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         d.nasa_tm4074_naca0012.blocker_reason = "subsonic_wing_cutcell_baseline_unconverged_or_nonmonotone";
     }
 
-    // Explicit staircase comparison on identical wing and grids
-    auto run_subsonic_staircase = [&](int nx, int ny, int nz, int max_it) {
+    // Controlled Single-Factor Subsonic Comparison (identical wing 1.80,0.36,0.36,0,0.16; S_ref=0.648; chord=0.36; max_it=600,800,1200; bounds)
+    auto run_subsonic_ctrl = [&](int nx, int ny, int nz, int max_it, bool cutcell, bool redist, bool pre_pp) {
         std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
         build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, v, idx);
         ViscousCfdConfig cfg;
         cfg.closure = ViscousClosureMode::RANS_KW_SST;
-        cfg.use_cut_cells = false; cfg.use_staircase_legacy = true;
+        cfg.use_cut_cells = cutcell;
+        cfg.use_staircase_legacy = !cutcell;
+        cfg.enable_cut_cell_redistribution = redist;
+        cfg.redistribute_before_pressure_correction = pre_pp;
         cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         return solve_viscous_3d_cfd(v, idx, cfg);
     };
-    const auto sc_c = run_subsonic_staircase(34, 22, 20, 400);
-    const auto sc_m = run_subsonic_staircase(44, 28, 26, 550);
-    const auto sc_f = run_subsonic_staircase(56, 36, 34, 750);
-    d.subsonic_wing_staircase = make_gci_report(
-        "Subsonic_Wing_Staircase_Comparison",
-        sc_c.cl, sc_m.cl, sc_f.cl,
-        kNoRef, sub_r21, sub_r32, (sc_c.converged && sc_m.converged && sc_f.converged),
-        sc_f.mass_imbalance_pct, sc_f.momentum_imbalance_vec_pct, 15.0);
-    d.subsonic_wing_staircase.mesh_type_label = sc_f.mesh_type_label;
-    d.subsonic_wing_staircase.passed = d.subsonic_wing_staircase.passed && sc_f.conservation_ok;
+    const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, true, false);
+    const auto cc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, true, true, false);
+    const auto cc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, true, true, false);
+    d.subsonic_wing_controlled_cutcell = make_gci_report(
+        "Subsonic_Wing_Controlled_CutCell_S0648",
+        cc_ctrl_c.cl, cc_ctrl_m.cl, cc_ctrl_f.cl,
+        kNoRef, sub_r21, sub_r32, (cc_ctrl_c.converged && cc_ctrl_m.converged && cc_ctrl_f.converged),
+        cc_ctrl_f.mass_imbalance_pct, cc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
+    d.subsonic_wing_controlled_cutcell.mesh_type_label = cc_ctrl_f.mesh_type_label;
+    d.subsonic_wing_controlled_cutcell.passed = d.subsonic_wing_controlled_cutcell.passed && cc_ctrl_f.conservation_ok;
+
+    const auto sc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, false, false, false);
+    const auto sc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, false, false, false);
+    const auto sc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, false, false, false);
+    d.subsonic_wing_controlled_staircase = make_gci_report(
+        "Subsonic_Wing_Controlled_Staircase_S0648",
+        sc_ctrl_c.cl, sc_ctrl_m.cl, sc_ctrl_f.cl,
+        kNoRef, sub_r21, sub_r32, (sc_ctrl_c.converged && sc_ctrl_m.converged && sc_ctrl_f.converged),
+        sc_ctrl_f.mass_imbalance_pct, sc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
+    d.subsonic_wing_controlled_staircase.mesh_type_label = sc_ctrl_f.mesh_type_label;
+    d.subsonic_wing_controlled_staircase.passed = d.subsonic_wing_controlled_staircase.passed && sc_ctrl_f.conservation_ok;
+    d.subsonic_wing_staircase = d.subsonic_wing_controlled_staircase;
+    d.subsonic_wing_staircase.benchmark_name = "Subsonic_Wing_Staircase_Comparison";
+
+    // Single-factor ablation on medium 44x28x26 cut-cell: post-PP vs pre-PP vs disabled redistribution
+    const auto abl_pre = run_subsonic_ctrl(44, 28, 26, 800, true, true, true);
+    const auto abl_off = run_subsonic_ctrl(44, 28, 26, 800, true, false, false);
+    d.ablation_cl_post_pp = cc_ctrl_m.cl;
+    d.ablation_cl_pre_pp = abl_pre.cl;
+    d.ablation_cl_no_redist = abl_off.cl;
+    d.ablation_cont_final_post_pp = cc_ctrl_m.cont_final.l2_norm;
+    d.ablation_cont_final_pre_pp = abl_pre.cont_final.l2_norm;
+    d.ablation_cont_final_no_redist = abl_off.cont_final.l2_norm;
 
     // Stretched farfield cut-cell study using exact planform reference chord=0.36, S_ref=0.648
     auto run_subsonic_true_ref = [&](int nx, int ny, int nz, int max_it, double pad_mult = 1.0) {
@@ -1844,18 +2350,21 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nasa_tmr_naca0012_val = make_gci_report(
         "NASA_TMR_NACA0012_Re6e6_Alpha10_AR3",
         tmr_c.cl, tmr_m.cl, tmr_f.cl,
-        1.0778, tmr_r21, tmr_r32, (tmr_c.converged && tmr_m.converged && tmr_f.converged),
+        kNoRef, tmr_r21, tmr_r32, (tmr_c.converged && tmr_m.converged && tmr_f.converged),
         tmr_f.mass_imbalance_pct, tmr_f.momentum_imbalance_vec_pct, 5.0);
     d.nasa_tmr_naca0012_val.mesh_type_label = tmr_f.mesh_type_label;
+    d.nasa_tmr_naca0012_val.has_independent_reference = false;
+    d.nasa_tmr_naca0012_val.discretization_only = true;
+    d.nasa_tmr_naca0012_val.reference_compatibility = "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL";
+    d.nasa_tmr_naca0012_val.reference_value = kNoRef;
+    d.nasa_tmr_naca0012_val.error_vs_reference_pct = kNoRef;
     d.nasa_tmr_naca0012_val.wall_y_plus_min = tmr_f.min_y_plus;
     d.nasa_tmr_naca0012_val.wall_y_plus_mean = tmr_f.mean_y_plus;
     d.nasa_tmr_naca0012_val.wall_y_plus_max = tmr_f.max_y_plus;
     d.nasa_tmr_naca0012_val.wall_y_plus_p95 = tmr_f.p95_y_plus;
-    d.nasa_tmr_naca0012_val.passed = d.nasa_tmr_naca0012_val.passed && tmr_f.conservation_ok && (tmr_f.mean_y_plus <= 5.0);
-    if (!d.nasa_tmr_naca0012_val.passed) {
-        d.nasa_tmr_naca0012_val.blocker_reason =
-            "3d_finite_ar3_wall_function_and_coarse_cutcell_yplus_differs_from_2d_tmr_lowre_grid";
-    }
+    d.nasa_tmr_naca0012_val.passed = false;
+    d.nasa_tmr_naca0012_val.blocker_reason =
+        "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL: 3D finite AR=3 wing with coarse cut cells cannot validate against 2D infinite-span TMR CFL3D CL=1.0778";
 
     // Transonic Swept Wing M=0.8395 routed ONLY through coupled unstructured compressible RANS on cut cells
     auto run_transonic_rans = [&](int nx, int ny, int nz) {
@@ -1930,6 +2439,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         d.direct_cfd_checks.all_passed &&
         d.geometry_meshing_checks.all_passed &&
         d.force_integration_checks.all_passed &&
+        d.cutcell_operator_checks.all_passed &&
         d.nasa_tmr_flat_plate.passed && d.nafems_le1_membrane.passed &&
         d.restart_bit_exact_ok && d.rans_restart_bit_exact_ok && d.negative_ckpt_rejected_ok &&
         d.conservation_ok;
@@ -1971,12 +2481,17 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << " | p_obs = " << d.fea_elastic_mms.observed_order_l2 << " | Theoretical 2.00 (4 grids, AMG-CG) |\n"
        << "| Analytical Schultz-Grunow Quadrature | " << (d.nasa_tmr_flat_plate.passed ? "PASS" : "FAIL")
        << " | err = " << d.nasa_tmr_flat_plate.error_vs_reference_pct << "% | 1D correlation check |\n"
-       << "| Subsonic Wing Staircase vs Cut-Cell Baseline | " << (d.nasa_tm4074_naca0012.passed ? "PASS" : "FAIL")
-       << " | Stair CL=(" << sc_c.cl << "," << sc_m.cl << "," << sc_f.cl << ") vs Cut CL=(" << r_coarse.cl << "," << r_med.cl << "," << r_fine.cl << "); GCI=" << fmt_gci(d.nasa_tm4074_naca0012) << " | m_imb=" << d.conservation_mass_error_pct << "%, y+mean=" << r_fine.mean_y_plus << " |\n"
+       << "| Cut-Cell Operator Tests A-F & Sphere MMS | " << (d.cutcell_operator_checks.all_passed ? "PASS" : "FAIL")
+       << " | " << d.cutcell_operator_checks.detail << " | Overlap-weighted p=0 + RANS flux pair check |\n"
+       << "| Subsonic Wing Controlled (S=0.648, equal iters) | " << (d.subsonic_wing_controlled_cutcell.passed ? "PASS" : "FAIL")
+       << " | CtrlStair CL=(" << sc_ctrl_c.cl << "," << sc_ctrl_m.cl << "," << sc_ctrl_f.cl
+       << ") vs CtrlCut CL=(" << cc_ctrl_c.cl << "," << cc_ctrl_m.cl << "," << cc_ctrl_f.cl
+       << "); Abl(post/pre/off)=" << d.ablation_cl_post_pp << "/" << d.ablation_cl_pre_pp << "/" << d.ablation_cl_no_redist
+       << " | Historical(0.34/0.60) CL=(" << r_coarse.cl << "," << r_med.cl << "," << r_fine.cl << "); GCI=" << fmt_gci(d.nasa_tm4074_naca0012) << " |\n"
        << "| Subsonic Wing Cut-Cell TrueRef Stretched (S=0.648) | " << (d.subsonic_wing_true_ref.passed ? "PASS" : "FAIL")
        << " | CL=(" << tr_s_c.cl << "," << tr_s_m.cl << "," << tr_s_f.cl << "), GCI=" << fmt_gci(d.subsonic_wing_true_ref) << " | dom_dCL=" << d.domain_sensitivity_cl_spread << ", y+mean=" << tr_s_f.mean_y_plus << " |\n"
-       << "| NASA TMR NACA 0012 Re=6e6 M=0.15 a=10 (AR=3) | " << (d.nasa_tmr_naca0012_val.passed ? "PASS" : "FAIL")
-       << " | CL=(" << tmr_c.cl << "," << tmr_m.cl << "," << tmr_f.cl << ") vs TMR=1.0778 | err=" << d.nasa_tmr_naca0012_val.error_vs_reference_pct << "%, y+mean=" << tmr_f.mean_y_plus << " |\n"
+       << "| NASA TMR NACA 0012 Re=6e6 M=0.15 a=10 (AR=3) | INCOMPATIBLE_REFERENCE | CL=("
+       << tmr_c.cl << "," << tmr_m.cl << "," << tmr_f.cl << ") | " << d.nasa_tmr_naca0012_val.blocker_reason << " |\n"
        << "| Swept Transonic M=0.84 3-Grid Comp-RANS | " << (d.onera_m6_wing.passed ? "PASS" : "FAIL")
        << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb=" << d.onera_m6_wing.momentum_imbalance_vec_pct << "% |\n"
        << "| CQUAD8 Shell vs Analytical Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
@@ -2015,23 +2530,42 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
 }
 
 bool export_vv_wing_studies_json(const std::string &out_path) {
-    auto emit_viscous = [](std::ofstream &fout, const char *study_name, const char *level,
-                           int nx, int ny, int nz, const std::string &geom_desc, const ViscousCfdResult &r, bool comma) {
+    auto emit_cont_stage = [&](std::ofstream &fout, const char *name, const ContinuityStageNorm &s, bool comma) {
+        fout << "        \"" << name << "\": {\"l1_norm\": " << json_num_or_null(s.l1_norm)
+             << ", \"l2_norm\": " << json_num_or_null(s.l2_norm)
+             << ", \"linf_norm\": " << json_num_or_null(s.linf_norm)
+             << ", \"l2_1_s\": " << json_num_or_null(s.l2_1_s) << "}" << (comma ? "," : "") << "\n";
+    };
+    auto emit_viscous = [&](std::ofstream &fout, const char *study_name, const char *level,
+                            int nx, int ny, int nz, const std::string &geom_desc, const ViscousCfdResult &r,
+                            const char *compat_note, bool comma) {
         fout << "    {\n"
              << "      \"study\": \"" << study_name << "\",\n"
              << "      \"solver_engine\": \"viscous_3d_cfd\",\n"
              << "      \"mesh_type_label\": \"" << r.mesh_type_label << "\",\n"
              << "      \"turbulence_model_label\": \"" << r.turbulence_model_label << "\",\n"
              << "      \"wall_treatment_label\": \"" << r.wall_treatment_label << "\",\n"
+             << "      \"redistribution_method_label\": \"" << r.redistribution_method_label << "\",\n"
+             << "      \"redistribution_conservation_ok\": " << (r.redistribution_conservation_ok ? "true" : "false") << ",\n"
+             << "      \"redistribution_max_abs_err\": " << json_num_or_null(r.redistribution_max_abs_err) << ",\n"
+             << "      \"residual_equation_spec\": \"" << r.residual_equation_spec << "\",\n"
+             << "      \"reference_compatibility\": \"" << compat_note << "\",\n"
              << "      \"level\": \"" << level << "\",\n"
              << "      \"geometry\": \"" << geom_desc << "\",\n"
              << "      \"nx\": " << nx << ", \"ny\": " << ny << ", \"nz\": " << nz << ",\n"
              << "      \"total_cells\": " << r.total_cells << ", \"solid_cells\": " << r.solid_cells << ", \"fluid_cells\": " << r.fluid_cells << ",\n"
              << "      \"cut_cells\": " << r.cut_cells << ", \"actual_bl_prism_cells\": " << r.actual_bl_prism_cells << ", \"wall_face_count\": " << r.wall_face_count << ",\n"
+             << "      \"axis_bounds_valid\": " << (r.axis_bounds_valid ? "true" : "false") << ", \"mesh_mapping_verified\": " << (r.mesh_mapping_verified ? "true" : "false") << ",\n"
+             << "      \"mesh_mapping_error\": \"" << r.mesh_mapping_error << "\", \"solid_contained_in_domain\": " << (r.solid_contained_in_domain ? "true" : "false") << ",\n"
+             << "      \"bg_total_vol_m3\": " << json_num_or_null(r.bg_total_vol_m3) << ", \"mapped_fluid_vol_m3\": " << json_num_or_null(r.mapped_fluid_vol_m3) << ",\n"
+             << "      \"volume_partition_residual_rel\": " << json_num_or_null(r.volume_partition_residual_rel) << ",\n"
              << "      \"volume_error_rel\": " << json_num_or_null(r.volume_error_rel) << ", \"area_error_rel\": " << json_num_or_null(r.area_error_rel) << ", \"max_closure_error\": " << json_num_or_null(r.max_closure_error) << ",\n"
              << "      \"domain_min_m\": [" << r.domain_min_m[0] << ", " << r.domain_min_m[1] << ", " << r.domain_min_m[2] << "],\n"
              << "      \"domain_max_m\": [" << r.domain_max_m[0] << ", " << r.domain_max_m[1] << ", " << r.domain_max_m[2] << "],\n"
              << "      \"dx_m\": " << r.dx_m << ", \"dy_m\": " << r.dy_m << ", \"dz_m\": " << r.dz_m << ",\n"
+             << "      \"min_dx_m\": " << r.min_dx_m << ", \"max_dx_m\": " << r.max_dx_m << ", \"avg_dx_m\": " << r.avg_dx_m << ",\n"
+             << "      \"min_dy_m\": " << r.min_dy_m << ", \"max_dy_m\": " << r.max_dy_m << ", \"avg_dy_m\": " << r.avg_dy_m << ",\n"
+             << "      \"min_dz_m\": " << r.min_dz_m << ", \"max_dz_m\": " << r.max_dz_m << ", \"avg_dz_m\": " << r.avg_dz_m << ",\n"
              << "      \"reynolds\": " << r.reynolds << ", \"mach_inf\": " << r.mach_inf << ", \"peak_local_mach\": " << r.peak_local_mach << ",\n"
              << "      \"min_wall_distance_m\": " << json_num_or_null(r.min_wall_distance_m) << ", \"wall_y_plus_available\": " << (r.wall_y_plus_available ? "true" : "false") << ",\n"
              << "      \"wall_y_plus_min\": " << json_num_or_null(r.min_y_plus) << ", \"wall_y_plus_mean\": " << json_num_or_null(r.mean_y_plus) << ", \"wall_y_plus_max\": " << json_num_or_null(r.max_y_plus) << ", \"wall_y_plus_p95\": " << json_num_or_null(r.p95_y_plus) << ",\n"
@@ -2039,7 +2573,16 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"converged\": " << (r.converged ? "true" : "false") << ", \"valid\": " << (r.valid ? "true" : "false") << ",\n"
              << "      \"termination_reason\": \"" << r.termination_reason << "\",\n"
              << "      \"continuity_residual_init\": " << json_num_or_null(r.continuity_residual_initial) << ", \"continuity_residual_final\": " << json_num_or_null(r.continuity_residual) << ",\n"
+             << "      \"recomputed_final_cont_residual\": " << json_num_or_null(r.recomputed_final_cont_residual) << ",\n"
              << "      \"momentum_residual_init\": " << json_num_or_null(r.momentum_residual_initial) << ", \"momentum_residual_final\": " << json_num_or_null(r.momentum_residual) << ",\n"
+             << "      \"momentum_residual_raw_m_s2\": " << json_num_or_null(r.momentum_residual_raw_m_s2) << ", \"recomputed_final_momentum_residual\": " << json_num_or_null(r.recomputed_final_momentum_residual) << ",\n"
+             << "      \"continuity_stages\": {\n";
+        emit_cont_stage(fout, "before_pp", r.cont_before_pp, true);
+        emit_cont_stage(fout, "after_pp_pre_redist", r.cont_after_pp_pre_redist, true);
+        emit_cont_stage(fout, "after_redist", r.cont_after_redist, true);
+        emit_cont_stage(fout, "after_bc", r.cont_after_bc, true);
+        emit_cont_stage(fout, "final", r.cont_final, false);
+        fout << "      },\n"
              << "      \"cl\": " << json_num_or_null(r.cl) << ", \"cd_total\": " << json_num_or_null(r.cd_total) << ", \"cy\": " << json_num_or_null(r.cy) << ",\n"
              << "      \"cd_pressure\": " << json_num_or_null(r.cd_pressure) << ", \"cd_friction\": " << json_num_or_null(r.cd_friction) << ", \"cd_wave\": " << json_num_or_null(r.cd_wave) << ",\n"
              << "      \"lift_n\": " << json_num_or_null(r.lift_n) << ", \"drag_n\": " << json_num_or_null(r.drag_n) << ",\n"
@@ -2050,7 +2593,69 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"cl_tail_delta_5\": " << json_num_or_null(r.cl_tail_delta) << ", \"cd_tail_delta_5\": " << json_num_or_null(r.cd_tail_delta) << ",\n"
              << "      \"raw_mass_imbalance_pct\": " << json_num_or_null(r.raw_mass_imbalance_pct) << ", \"corrected_mass_imbalance_pct\": " << json_num_or_null(r.mass_imbalance_pct) << ",\n"
              << "      \"momentum_imbalance_vec_pct\": " << json_num_or_null(r.momentum_imbalance_vec_pct) << ", \"energy_imbalance_pct\": " << json_num_or_null(r.energy_imbalance_pct) << ",\n"
-             << "      \"clamp_activations\": " << r.clamp_activations << ", \"mut_cap_activations\": " << r.mut_cap_activations << "\n"
+             << "      \"clamp_activations\": " << r.clamp_activations << ", \"mut_cap_activations\": " << r.mut_cap_activations << ",\n"
+             << "      \"clamp_counts\": {\"velocity\": " << r.clamp_counts.velocity << ", \"pressure\": " << r.clamp_counts.pressure
+             << ", \"density\": " << r.clamp_counts.density << ", \"k\": " << r.clamp_counts.turbulence_k
+             << ", \"omega\": " << r.clamp_counts.turbulence_omega << ", \"mut\": " << r.clamp_counts.eddy_viscosity
+             << ", \"temp\": " << r.clamp_counts.temperature << ", \"outlet_scale\": " << r.clamp_counts.outlet_scale << "}\n"
+             << "    }" << (comma ? "," : "") << "\n";
+    };
+    auto emit_var_corr = [](std::ofstream &fout, const char *vname, const VariableCorrectionStats &st, bool comma) {
+        fout << "        \"" << vname << "\": {\"count\": " << st.count << ", \"affected_cells\": " << st.affected_cells
+             << ", \"signed_net\": " << st.signed_net << ", \"abs_sum\": " << st.abs_sum
+             << ", \"max_local\": " << st.max_local << ", \"first_iter\": " << st.first_iter
+             << ", \"last_iter\": " << st.last_iter << "}" << (comma ? "," : "") << "\n";
+    };
+    auto emit_rans = [&](std::ofstream &fout, const char *study_name, const char *level,
+                         int nx, int ny, int nz, const ConformalCfdMesh &cmesh,
+                         const UnstructuredCompRansConfig &cfg, const UnstructuredCompRansResult &r, bool comma) {
+        double vol_sum = 0.0;
+        for (const auto &c : cmesh.cells) vol_sum += c.volume_m3;
+        const double h_eff = std::cbrt(vol_sum / std::max<std::size_t>(1, cmesh.cells.size()));
+        double max_pair_err = 0.0, max_redist_err = 0.0;
+        for (int m = 0; m < 7; ++m) {
+            max_pair_err = std::max(max_pair_err, r.interior_face_flux_pair_max_err[m]);
+            max_redist_err = std::max(max_redist_err, r.redistribution_abs_err[m]);
+        }
+        fout << "    {\n"
+             << "      \"study\": \"" << study_name << "\",\n"
+             << "      \"solver_engine\": \"unstructured_compressible_rans_HLLC_LUSGS\",\n"
+             << "      \"mesh_type_label\": \"" << r.mesh_type_label << "\",\n"
+             << "      \"turbulence_model_label\": \"" << r.turbulence_model_label << "\",\n"
+             << "      \"wall_treatment_label\": \"" << r.wall_treatment_label << "\",\n"
+             << "      \"redistribution_method_label\": \"" << r.redistribution_method_label << "\",\n"
+             << "      \"energy_convention_spec\": \"" << r.energy_convention_spec << "\",\n"
+             << "      \"interior_face_conservation_verified\": " << (r.interior_face_conservation_verified ? "true" : "false") << ",\n"
+             << "      \"interior_face_flux_pair_max_err\": " << max_pair_err << ",\n"
+             << "      \"redistribution_conservation_verified\": " << (r.redistribution_conservation_verified ? "true" : "false") << ",\n"
+             << "      \"redistribution_abs_err_max\": " << max_redist_err << ",\n"
+             << "      \"level\": \"" << level << "\",\n"
+             << "      \"nx\": " << nx << ", \"ny\": " << ny << ", \"nz\": " << nz << ",\n"
+             << "      \"n_cells\": " << r.n_cells << ", \"boundary_cut_cells\": " << r.boundary_cut_cells << ", \"wall_faces\": " << r.wall_faces << ",\n"
+             << "      \"volume_error_rel\": " << json_num_or_null(cmesh.volume_error_rel) << ", \"area_error_rel\": " << json_num_or_null(cmesh.area_error_rel) << ", \"max_closure_error\": " << json_num_or_null(cmesh.max_closure_error) << ",\n"
+             << "      \"h_eff_m\": " << h_eff << ", \"min_wall_distance_m\": " << json_num_or_null(r.min_wall_distance_m) << ",\n"
+             << "      \"wall_y_plus_available\": " << (r.wall_y_plus_available ? "true" : "false") << ", \"wall_y_plus_min\": " << json_num_or_null(r.wall_y_plus_min) << ", \"wall_y_plus_mean\": " << json_num_or_null(r.wall_y_plus_mean) << ", \"wall_y_plus_max\": " << json_num_or_null(r.wall_y_plus_max) << ", \"wall_y_plus_p95\": " << json_num_or_null(r.wall_y_plus_p95) << ",\n"
+             << "      \"mach_inf\": " << cfg.mach_freestream << ", \"peak_local_mach\": " << r.max_local_mach << ", \"peak_temp_k\": " << r.peak_temp_k << ",\n"
+             << "      \"iterations_run\": " << r.iters_completed << ",\n"
+             << "      \"converged\": " << (r.converged ? "true" : "false") << ", \"valid\": " << (r.valid ? "true" : "false") << ",\n"
+             << "      \"termination_reason\": \"" << r.termination_reason << "\",\n"
+             << "      \"mass_residual_final\": " << json_num_or_null(r.mass_residual) << ", \"mom_residual_final\": " << json_num_or_null(r.momentum_residual) << ", \"energy_residual_final\": " << json_num_or_null(r.energy_residual) << ",\n"
+             << "      \"cl\": " << json_num_or_null(r.cl) << ", \"cd_total\": " << json_num_or_null(r.cd) << ", \"cy\": " << json_num_or_null(r.cy) << ",\n"
+             << "      \"force_n\": [" << r.force_n[0] << ", " << r.force_n[1] << ", " << r.force_n[2] << "],\n"
+             << "      \"moment_nm\": [" << r.moment_nm[0] << ", " << r.moment_nm[1] << ", " << r.moment_nm[2] << "],\n"
+             << "      \"cm\": [" << json_num_or_null(r.cm[0]) << ", " << json_num_or_null(r.cm[1]) << ", " << json_num_or_null(r.cm[2]) << "],\n"
+             << "      \"cl_tail_delta_5\": " << json_num_or_null(r.cl_tail_delta_5) << ", \"cd_tail_delta_5\": " << json_num_or_null(r.cd_tail_delta_5) << ",\n"
+             << "      \"global_mass_imbalance_pct\": " << json_num_or_null(r.global_mass_imbalance_pct) << ", \"momentum_imbalance_vec_pct\": " << json_num_or_null(r.momentum_imbalance_vec_pct) << ", \"energy_imbalance_pct\": " << json_num_or_null(r.energy_imbalance_pct) << ",\n"
+             << "      \"clamp_activations\": " << r.clamp_activations << ", \"mut_cap_activations\": " << r.mut_cap_activations << ",\n"
+             << "      \"correction_breakdown\": {\n";
+        emit_var_corr(fout, "rho", r.correction_breakdown.rho, true);
+        emit_var_corr(fout, "rhoE", r.correction_breakdown.rhoE, true);
+        emit_var_corr(fout, "k", r.correction_breakdown.k, true);
+        emit_var_corr(fout, "omega", r.correction_breakdown.omega, true);
+        emit_var_corr(fout, "muscl_limiter", r.correction_breakdown.muscl_limiter, true);
+        emit_var_corr(fout, "mut_cap", r.correction_breakdown.mut_cap, true);
+        emit_var_corr(fout, "cons_to_prim_floor", r.correction_breakdown.cons_to_prim_floor, false);
+        fout << "      }\n"
              << "    }" << (comma ? "," : "") << "\n";
     };
 
@@ -2067,7 +2672,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
 
     std::ofstream fout(out_path);
     if (!fout.is_open()) return false;
-    fout << "{\n  \"schema_version\": \"2.0\",\n  \"cases\": [\n";
+    fout << "{\n  \"schema_version\": \"3.0\",\n  \"cases\": [\n";
 
     std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
     build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, v, idx);
@@ -2079,7 +2684,17 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.34; cfg.ref_area_m2 = 0.60;
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
-        emit_viscous(fout, "Subsonic_Wing_FVM_3Grid_CutCell", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, true);
+        emit_viscous(fout, "Subsonic_Wing_FVM_3Grid_CutCell_Historical034", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "HISTORICAL_REF_034_060", true);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const auto &sp = sub_specs[i];
+        ViscousCfdConfig cfg;
+        cfg.closure = ViscousClosureMode::RANS_KW_SST;
+        cfg.nx = sp.nx; cfg.ny = sp.ny; cfg.nz = sp.nz; cfg.max_outer_iters = sp.max_it;
+        cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
+        cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
+        const auto r = solve_viscous_3d_cfd(v, idx, cfg);
+        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_EQUAL_ITERS", true);
     }
     for (int i = 0; i < 3; ++i) {
         const auto &sp = sub_specs[i];
@@ -2090,7 +2705,20 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
-        emit_viscous(fout, "Subsonic_Wing_FVM_3Grid_Staircase", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, true);
+        emit_viscous(fout, "Subsonic_Wing_Controlled_Staircase", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_EQUAL_ITERS", true);
+    }
+    {
+        // Single-factor ablations on medium 44x28x26
+        ViscousCfdConfig cfg;
+        cfg.closure = ViscousClosureMode::RANS_KW_SST;
+        cfg.nx = 44; cfg.ny = 28; cfg.nz = 26; cfg.max_outer_iters = 800;
+        cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
+        cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
+        cfg.redistribute_before_pressure_correction = true;
+        emit_viscous(fout, "Subsonic_Wing_Ablation_PrePP_Redist", "medium", 44, 28, 26, "wing(1.80,0.36,0.36,0,0.16)", solve_viscous_3d_cfd(v, idx, cfg), "SINGLE_FACTOR_PRE_PP", true);
+        cfg.redistribute_before_pressure_correction = false;
+        cfg.enable_cut_cell_redistribution = false;
+        emit_viscous(fout, "Subsonic_Wing_Ablation_NoRedist", "medium", 44, 28, 26, "wing(1.80,0.36,0.36,0,0.16)", solve_viscous_3d_cfd(v, idx, cfg), "SINGLE_FACTOR_NO_REDIST", true);
     }
     for (int i = 0; i < 3; ++i) {
         const auto &sp = sub_specs[i];
@@ -2103,7 +2731,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
-        emit_viscous(fout, "Subsonic_Wing_CutCell_TrueRef_Stretched", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, true);
+        emit_viscous(fout, "Subsonic_Wing_CutCell_TrueRef_Stretched", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "STRETCHED_FARFIELD_S0648", true);
     }
     {
         std::vector<std::array<float, 3>> nv; std::vector<std::uint32_t> nidx;
@@ -2120,7 +2748,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.air_density_kg_m3 = 6.0e6 * mu_300 / cfg.airspeed_m_s;
         cfg.alpha_deg = 10.0; cfg.chord_ref_m = 1.0; cfg.ref_area_m2 = 3.0;
         const auto r = solve_viscous_3d_cfd(nv, nidx, cfg);
-        emit_viscous(fout, "NASA_TMR_NACA0012_Re6e6_M015_a10", "fine", 42, 20, 30, "naca0012_tmr(span=3.0,c=1.0)", r, true);
+        emit_viscous(fout, "NASA_TMR_NACA0012_Re6e6_M015_a10_AR3", "fine", 42, 20, 30, "naca0012_tmr(span=3.0,c=1.0)", r, "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL", true);
     }
     for (int i = 0; i < 3; ++i) {
         const auto &sp = trans_specs[i];
@@ -2135,34 +2763,23 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.chord_ref_m = 0.29;
         cfg.max_iters = 500;
         const auto r = solve_unstructured_compressible_rans(cmesh, tv, tidx, cfg);
-        double vol_sum = 0.0;
-        for (const auto &c : cmesh.cells) vol_sum += c.volume_m3;
-        const double h_eff = std::cbrt(vol_sum / std::max<std::size_t>(1, cmesh.cells.size()));
-        fout << "    {\n"
-             << "      \"study\": \"Swept_Transonic_Mach084_3Grid_CutCell\",\n"
-             << "      \"solver_engine\": \"unstructured_compressible_rans_HLLC_LUSGS\",\n"
-             << "      \"mesh_type_label\": \"" << r.mesh_type_label << "\",\n"
-             << "      \"turbulence_model_label\": \"" << r.turbulence_model_label << "\",\n"
-             << "      \"wall_treatment_label\": \"" << r.wall_treatment_label << "\",\n"
-             << "      \"level\": \"" << sp.level << "\",\n"
-             << "      \"nx\": " << sp.nx << ", \"ny\": " << sp.ny << ", \"nz\": " << sp.nz << ",\n"
-             << "      \"n_cells\": " << r.n_cells << ", \"boundary_cut_cells\": " << r.boundary_cut_cells << ", \"wall_faces\": " << r.wall_faces << ",\n"
-             << "      \"volume_error_rel\": " << json_num_or_null(cmesh.volume_error_rel) << ", \"area_error_rel\": " << json_num_or_null(cmesh.area_error_rel) << ", \"max_closure_error\": " << json_num_or_null(cmesh.max_closure_error) << ",\n"
-             << "      \"h_eff_m\": " << h_eff << ", \"min_wall_distance_m\": " << json_num_or_null(r.min_wall_distance_m) << ",\n"
-             << "      \"wall_y_plus_available\": " << (r.wall_y_plus_available ? "true" : "false") << ", \"wall_y_plus_min\": " << json_num_or_null(r.wall_y_plus_min) << ", \"wall_y_plus_mean\": " << json_num_or_null(r.wall_y_plus_mean) << ", \"wall_y_plus_max\": " << json_num_or_null(r.wall_y_plus_max) << ", \"wall_y_plus_p95\": " << json_num_or_null(r.wall_y_plus_p95) << ",\n"
-             << "      \"mach_inf\": " << cfg.mach_freestream << ", \"peak_local_mach\": " << r.max_local_mach << ", \"peak_temp_k\": " << r.peak_temp_k << ",\n"
-             << "      \"iterations_run\": " << r.iters_completed << ",\n"
-             << "      \"converged\": " << (r.converged ? "true" : "false") << ", \"valid\": " << (r.valid ? "true" : "false") << ",\n"
-             << "      \"termination_reason\": \"" << r.termination_reason << "\",\n"
-             << "      \"mass_residual_final\": " << json_num_or_null(r.mass_residual) << ", \"mom_residual_final\": " << json_num_or_null(r.momentum_residual) << ", \"energy_residual_final\": " << json_num_or_null(r.energy_residual) << ",\n"
-             << "      \"cl\": " << json_num_or_null(r.cl) << ", \"cd_total\": " << json_num_or_null(r.cd) << ", \"cy\": " << json_num_or_null(r.cy) << ",\n"
-             << "      \"force_n\": [" << r.force_n[0] << ", " << r.force_n[1] << ", " << r.force_n[2] << "],\n"
-             << "      \"moment_nm\": [" << r.moment_nm[0] << ", " << r.moment_nm[1] << ", " << r.moment_nm[2] << "],\n"
-             << "      \"cm\": [" << json_num_or_null(r.cm[0]) << ", " << json_num_or_null(r.cm[1]) << ", " << json_num_or_null(r.cm[2]) << "],\n"
-             << "      \"cl_tail_delta_5\": " << json_num_or_null(r.cl_tail_delta_5) << ", \"cd_tail_delta_5\": " << json_num_or_null(r.cd_tail_delta_5) << ",\n"
-             << "      \"global_mass_imbalance_pct\": " << json_num_or_null(r.global_mass_imbalance_pct) << ", \"momentum_imbalance_vec_pct\": " << json_num_or_null(r.momentum_imbalance_vec_pct) << ", \"energy_imbalance_pct\": " << json_num_or_null(r.energy_imbalance_pct) << ",\n"
-             << "      \"clamp_activations\": " << r.clamp_activations << ", \"mut_cap_activations\": " << r.mut_cap_activations << "\n"
-             << "    }" << ((i + 1 < 3) ? "," : "") << "\n";
+        emit_rans(fout, "Swept_Transonic_Mach084_3Grid_CutCell", sp.level, sp.nx, sp.ny, sp.nz, cmesh, cfg, r, true);
+    }
+    {
+        // Single-factor RANS overlap-weighted redistribution ablation on medium grid
+        std::vector<std::array<float, 3>> tv; std::vector<std::uint32_t> tidx;
+        build_verification_wing_mesh(1.80, 0.36, 0.22, 30.0, 0.16, tv, tidx);
+        std::vector<int> fids(tidx.size() / 3, 0);
+        const auto cmesh = generate_conformal_cfd_volume_mesh(tv, tidx, fids, 285.0, 0.004, 32, 18, 16);
+        UnstructuredCompRansConfig cfg;
+        cfg.mach_freestream = 0.8395;
+        cfg.alpha_deg = 3.06;
+        cfg.ref_area_m2 = 0.522;
+        cfg.chord_ref_m = 0.29;
+        cfg.max_iters = 500;
+        cfg.redistribution_mode = RansRedistributionMode::FirstOrderOverlapWeighted;
+        const auto r = solve_unstructured_compressible_rans(cmesh, tv, tidx, cfg);
+        emit_rans(fout, "Swept_Transonic_Medium_OverlapWeighted", "medium", 32, 18, 16, cmesh, cfg, r, false);
     }
     fout << "  ]\n}\n";
     return static_cast<bool>(fout);

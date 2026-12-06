@@ -12,13 +12,15 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
         const auto fc = lab::run_force_and_channel_verification();
+        const auto cc = lab::run_cutcell_operator_and_refinement_verification();
         const auto dc = lab::run_direct_cfd_solver_verification();
         std::printf("FORCE_CHANNEL passed=%d %s\n", fc.all_passed ? 1 : 0, fc.detail.c_str());
-        std::printf("DIRECT_CFD passed=%d srd=%d [%s]\n",
+        std::printf("CUTCELL_OP passed=%d %s\n", cc.all_passed ? 1 : 0, cc.detail.c_str());
+        std::printf("DIRECT_CFD passed=%d sphere=%d [%s]\n",
                     dc.all_passed ? 1 : 0,
                     dc.cutcell_srd_freestream_preservation.passed ? 1 : 0,
                     dc.cutcell_srd_freestream_preservation.equation_family.c_str());
-        return (fc.all_passed && dc.all_passed) ? 0 : 1;
+        return (fc.all_passed && cc.all_passed && dc.all_passed) ? 0 : 1;
     }
     // 1. Unit tests for unclamped signed Richardson order assessment
     {
@@ -80,6 +82,19 @@ int main(int argc, char **argv) {
     LAB_CHECK(dossier.direct_cfd_checks.rans_uniform_flow.passed);
     LAB_CHECK(dossier.direct_cfd_checks.rans_1d_sod_shock_tube.passed);
     LAB_CHECK(dossier.direct_cfd_checks.cutcell_srd_freestream_preservation.passed);
+    LAB_CHECK(std::isnan(dossier.direct_cfd_checks.cutcell_srd_freestream_preservation.observed_order_l2));
+    LAB_CHECK(dossier.cutcell_operator_checks.all_passed);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_a_overlap_fixture_and_matrix_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_b_constant_preservation_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_c_compatible_uniform_flow_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_d_p0_linear_deviation_measured_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_e_sphere_stability_conservation_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.test_f_all_failures_rejected_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.rans_flux_pair_and_modes_ok);
+    LAB_CHECK(dossier.cutcell_operator_checks.cutcell_immersed_mms_refinement.valid);
+    LAB_CHECK(dossier.nasa_tmr_naca0012_val.reference_compatibility == "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL");
+    LAB_CHECK(!dossier.nasa_tmr_naca0012_val.has_independent_reference);
+    LAB_CHECK(std::isnan(dossier.nasa_tmr_naca0012_val.reference_value));
     LAB_CHECK(dossier.geometry_meshing_checks.all_passed);
     LAB_CHECK(dossier.geometry_meshing_checks.invalid_geometries_rejected_count == 7);
     LAB_CHECK(dossier.force_integration_checks.all_passed);

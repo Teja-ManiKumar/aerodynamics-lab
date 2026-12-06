@@ -1483,13 +1483,24 @@ int main() {
         LAB_CHECK(m_ok.max_closure_error < 1e-10);
 
         lab::ViscousCfdConfig vc;
-        vc.nx = 16; vc.ny = 10; vc.nz = 10; vc.max_outer_iters = 20;
+        vc.nx = 20; vc.ny = 14; vc.nz = 14; vc.max_outer_iters = 16;
+        vc.stretch_farfield_grid = true;
         vc.airspeed_m_s = 35.0; vc.alpha_deg = 4.0;
         vc.ref_area_m2 = 0.30; vc.chord_ref_m = 0.25;
         const auto vres = lab::solve_viscous_3d_cfd(wv, wi, vc);
         LAB_CHECK(vres.valid && vres.cut_cells > 0 && vres.actual_bl_prism_cells == 0);
+        LAB_CHECK(vres.axis_bounds_valid && vres.mesh_mapping_verified && vres.redistribution_conservation_ok);
+        LAB_CHECK(vres.min_dx_m > 0.0 && vres.max_dx_m > vres.min_dx_m &&
+                  vres.redistribution_method_label == "FirstOrder_OverlapWeighted_VelIncrement_Redistribution");
+        LAB_CHECK(std::isfinite(vres.cont_final.l2_norm) && std::isfinite(vres.recomputed_final_momentum_residual));
         LAB_CHECK(vres.wall_y_plus_available && std::isfinite(vres.mean_y_plus) && std::isfinite(vres.min_wall_distance_m));
         LAB_CHECK(vres.mass_conservation_available && vres.momentum_conservation_available);
+
+        lab::UnstructuredCompRansConfig rc_ok;
+        rc_ok.max_iters = 8; rc_ok.ref_area_m2 = 0.30; rc_ok.chord_ref_m = 0.25;
+        const auto r_ok = lab::solve_unstructured_compressible_rans(m_ok, wv, wi, rc_ok);
+        LAB_CHECK(r_ok.valid && r_ok.interior_face_conservation_verified && r_ok.redistribution_conservation_verified &&
+                  !r_ok.redistribution_method_label.empty() && !r_ok.energy_convention_spec.empty());
 
         // Invalid ref_area_m2 == 0 refuses dimensionless coefficients cleanly
         lab::UnstructuredCompRansConfig rc_bad;

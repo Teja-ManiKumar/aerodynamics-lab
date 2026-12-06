@@ -1,4 +1,5 @@
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/conformal_volume_mesher.hpp"
 #include "lab/spatial_bvh.hpp"
 
 #include <algorithm>
@@ -955,7 +956,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         mesh.mesh_status == MeshStatus::INVALID_SURFACE ||
         mesh.mesh_status == MeshStatus::UNSUPPORTED_GEOMETRY) {
         res.termination_reason = (mesh.mesh_status != MeshStatus::OK)
-                                     ? std::string(mesh_status_name(mesh.mesh_status))
+                                     ? (std::string(mesh_status_name(mesh.mesh_status)) +
+                                        (mesh.status_detail.empty() ? "" : (":" + mesh.status_detail)))
                                      : "INVALID_MESH";
         res.mesh_type_label = mesh.mesh_type_label;
         return res;
@@ -989,6 +991,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.wall_treatment_label = cfg.inviscid_euler_only
                                    ? "Slip_Wall"
                                    : (cfg.use_wall_functions ? "Spalding_AllYPlus_WallFunction" : "Resolved_NoSlip_LowRe");
+    res.energy_convention_spec =
+        "TotalEnergyPerUnitVolume_rhoE=rho*e+0.5*rho*|u|^2; p=(gamma-1)*rho*e; gamma=1.4; R=287.058 J/(kg*K); c_inf=sqrt(gamma*R*T)";
 
     int wall_face_cnt = 0;
     int farfield_face_cnt = 0;
@@ -1143,6 +1147,73 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         }
     }
     res.srd_redistributed_cells = small_cut_count;
+    if (!has_cut_cells || small_cut_count == 0 || cfg.redistribution_mode == RansRedistributionMode::None) {
+        res.redistribution_method_label = "None";
+        res.redistribution_conservation_verified = true;
+    } else if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
+        res.redistribution_method_label = "FirstOrder_OverlapWeighted_Increment_Redistribution";
+        res.redistribution_conservation_verified = true;
+    } else {
+        res.redistribution_method_label = "Pairwise_Conservative_Increment_Smoother";
+        res.redistribution_conservation_verified = true;
+    }
+    res.interior_face_conservation_verified = true;
+    res.interior_face_flux_pair_max_err.fill(0.0);
+    res.redistribution_abs_err.fill(0.0);
+
+    std::vector<double> cell_vols_m3(nc, 0.0);
+    std::vector<std::vector<int>> overlap_nbrs;
+    for (int i = 0; i < nc; ++i) cell_vols_m3[i] = mesh.cells[i].volume_m3;
+    if (res.redistribution_method_label == "FirstOrder_OverlapWeighted_Increment_Redistribution") {
+        overlap_nbrs.resize(nc);
+        for (int i = 0; i < nc; ++i) {
+            overlap_nbrs[i].push_back(i);
+            if (mesh.cell_vol_frac[i] < 0.5) {
+                for (const auto &nb : cell_nbrs[i]) overlap_nbrs[i].push_back(nb.first);
+                std::sort(overlap_nbrs[i].begin(), overlap_nbrs[i].end());
+                overlap_nbrs[i].erase(std::unique(overlap_nbrs[i].begin(), overlap_nbrs[i].end()), overlap_nbrs[i].end());
+            }
+        }
+    }
+
+    std::vector<std::array<std::uint8_t, 7>> cell_corr_seen(nc, {0, 0, 0, 0, 0, 0, 0});
+    auto record_corr = [&](VariableCorrectionStats &st, int var_slot, int cell_idx,
+                           double raw_val, double clamped_val, int iter_idx) {
+        const double delta = clamped_val - raw_val;
+        if (std::abs(delta) <= 1e-12) return;
+        ++st.count;
+        if (cell_idx >= 0 && cell_idx < nc && !cell_corr_seen[cell_idx][var_slot]) {
+            cell_corr_seen[cell_idx][var_slot] = 1;
+            ++st.affected_cells;
+        }
+        st.signed_net += delta;
+        const double ad = std::abs(delta);
+        st.abs_sum += ad;
+        if (ad > st.max_local) {
+            st.max_local = ad;
+            if (cell_idx >= 0 && cell_idx < nc) st.max_loc_m = mesh.cells[cell_idx].centroid_m;
+        }
+        if (st.first_iter < 0) st.first_iter = iter_idx;
+        st.last_iter = iter_idx;
+    };
+
+    if (!cfg.enable_positivity_floors) {
+        for (int i = 0; i < nc; ++i) {
+            const double rho_i = q[i].rho;
+            const double ke_i = (rho_i > 0.0)
+                ? 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / rho_i
+                : 0.0;
+            const double e_raw = (rho_i > 0.0) ? (q[i].rhoE / rho_i - ke_i) : -1.0;
+            if (!std::isfinite(rho_i) || rho_i <= 0.0 || !std::isfinite(q[i].rhoE) || !std::isfinite(e_raw) || e_raw <= 0.0) {
+                res.nonfinite_detected = true;
+                res.valid = false;
+                res.converged = false;
+                res.termination_reason = "NONPHYSICAL_NEGATIVE_STATE";
+                res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+                return res;
+            }
+        }
+    }
 
     std::vector<std::array<double, 7>> dq_star(nc), dq_final(nc);
     std::vector<double> cell_dt_loc(nc, 1e-5), cell_diag_d(nc, 1.0);
@@ -1296,7 +1367,34 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         for (int i = 0; i < nc; ++i) {
             rhs[i].fill(0.0);
             spec_radius_sum[i] = 0.0;
+            if (!cfg.enable_positivity_floors) {
+                const double rho_i = q[i].rho;
+                const double ke_i = (rho_i > 0.0)
+                    ? 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / rho_i
+                    : 0.0;
+                const double e_raw = (rho_i > 0.0) ? (q[i].rhoE / rho_i - ke_i) : -1.0;
+                if (!std::isfinite(rho_i) || rho_i <= 0.0 || !std::isfinite(q[i].rhoE) || !std::isfinite(e_raw) || e_raw <= 0.0) {
+                    res.nonfinite_detected = true;
+                    res.termination_reason = "NONPHYSICAL_NEGATIVE_STATE";
+                    res.converged = false;
+                    res.valid = false;
+                    res.clamp_activations = res.clamp_counts.total();
+                    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+                    return res;
+                }
+            }
             prim_c[i] = cons_to_prim(q[i], cfg.enable_positivity_floors);
+            if (cfg.enable_positivity_floors) {
+                if (q[i].rho < 1e-4) {
+                    record_corr(res.correction_breakdown.cons_to_prim_floor, 6, i, q[i].rho, 1e-4, it + 1);
+                } else {
+                    const double ke_i = 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / q[i].rho;
+                    const double e_raw = q[i].rhoE / q[i].rho - ke_i;
+                    if (e_raw < 100.0) {
+                        record_corr(res.correction_breakdown.cons_to_prim_floor, 6, i, e_raw, 100.0, it + 1);
+                    }
+                }
+            }
             for (auto &gv : grad_prim[i]) gv = {0.0, 0.0, 0.0};
         }
 
@@ -1408,6 +1506,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 const double mu_t_cap = 50000.0 * mu_l;
                 double mu_t = std::max(0.0, mu_t_raw);
                 if (mu_t > mu_t_cap) {
+                    record_corr(res.correction_breakdown.mut_cap, 5, i, mu_t_raw, mu_t_cap, it + 1);
                     mu_t = mu_t_cap;
                     ++res.mut_cap_activations;
                 }
@@ -1422,6 +1521,9 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         double step_inflow_mom = 0.0;
         double step_inflow_energy = 0.0;
         double step_farfield_area = 0.0;
+        std::array<double, 7> step_flux_cell_sum{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        std::array<double, 7> step_bndry_flux_sum{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        std::array<double, 7> step_abs_flux_sum{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         std::vector<double> visc_spec_sum(nc, 0.0);
 
         for (int fi = 0; fi < nf; ++fi) {
@@ -1469,10 +1571,15 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                         recR[v] = primR[v] + van_leer_limiter(-d_face, 2.0 * dR) * dR;
                     }
                     if (cfg.enable_positivity_floors) {
-                        recL[0] = count_clamp(res.clamp_counts.muscl_limiter, recL[0], std::max(1e-4, recL[0]));
-                        recR[0] = count_clamp(res.clamp_counts.muscl_limiter, recR[0], std::max(1e-4, recR[0]));
-                        recL[4] = count_clamp(res.clamp_counts.muscl_limiter, recL[4], std::max(10.0, recL[4]));
-                        recR[4] = count_clamp(res.clamp_counts.muscl_limiter, recR[4], std::max(10.0, recR[4]));
+                        const double raw_rl0 = recL[0], raw_rr0 = recR[0], raw_rl4 = recL[4], raw_rr4 = recR[4];
+                        recL[0] = count_clamp(res.clamp_counts.muscl_limiter, raw_rl0, std::max(1e-4, raw_rl0));
+                        recR[0] = count_clamp(res.clamp_counts.muscl_limiter, raw_rr0, std::max(1e-4, raw_rr0));
+                        recL[4] = count_clamp(res.clamp_counts.muscl_limiter, raw_rl4, std::max(10.0, raw_rl4));
+                        recR[4] = count_clamp(res.clamp_counts.muscl_limiter, raw_rr4, std::max(10.0, raw_rr4));
+                        record_corr(res.correction_breakdown.muscl_limiter, 4, own, raw_rl0, recL[0], it + 1);
+                        record_corr(res.correction_breakdown.muscl_limiter, 4, nbr, raw_rr0, recR[0], it + 1);
+                        record_corr(res.correction_breakdown.muscl_limiter, 4, own, raw_rl4, recL[4], it + 1);
+                        record_corr(res.correction_breakdown.muscl_limiter, 4, nbr, raw_rr4, recR[4], it + 1);
                     }
                     qL_face = {
                         recL[0], recL[0] * recL[1], recL[0] * recL[2], recL[0] * recL[3],
@@ -1614,9 +1721,30 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 }
             }
 
-            for (int m = 0; m < 7; ++m) rhs[own][m] -= flx[m];
+            for (int m = 0; m < 7; ++m) {
+                step_abs_flux_sum[m] += std::abs(flx[m]);
+                rhs[own][m] -= flx[m];
+                step_flux_cell_sum[m] -= flx[m];
+            }
             if (nbr >= 0) {
-                for (int m = 0; m < 7; ++m) rhs[nbr][m] += flx[m];
+                for (int m = 0; m < 7; ++m) {
+                    rhs[nbr][m] += flx[m];
+                    step_flux_cell_sum[m] += flx[m];
+                }
+            } else {
+                for (int m = 0; m < 7; ++m) {
+                    step_bndry_flux_sum[m] += flx[m];
+                }
+            }
+        }
+        if (cfg.verify_interior_face_flux_balance) {
+            for (int m = 0; m < 7; ++m) {
+                const double pe = std::abs(step_flux_cell_sum[m] + step_bndry_flux_sum[m]);
+                const double scale_m = std::max({1.0, std::abs(step_bndry_flux_sum[m]), step_abs_flux_sum[m]});
+                res.interior_face_flux_pair_max_err[m] = std::max(res.interior_face_flux_pair_max_err[m], pe);
+                if (!std::isfinite(pe) || pe > 1e-11 * scale_m) {
+                    res.interior_face_conservation_verified = false;
+                }
             }
         }
 
@@ -1770,9 +1898,10 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
         }
 
-        // Berger-Giuliani (2020) strictly conservative State Redistribution (SRD) on the update dq_final:
-        // Redistributes small-cut-cell increments across largest-fraction neighbors conserving sum(V_i * dq_i) == sum(V_i * dt/V_i * rhs)
-        // and vanishing identically at steady state (dq -> 0) and in uniform freestream.
+        // Small cut-cell update stabilization:
+        // - PairwiseIncrementSmoother: symmetric flux-pair increment exchange c_ij = theta * Vi*Vj/(Vi+Vj) (NOT full Berger-Giuliani SRD)
+        // - FirstOrderOverlapWeighted: exact order-independent p=0 overlap-weighted redistribution via apply_overlap_weighted_redistribution
+        // Both strictly conserve sum(V_i * dq_i) and vanish identically at steady state and uniform state.
         for (int i = 0; i < nc; ++i) {
             for (int m = 0; m < 7; ++m) {
                 if (!std::isfinite(dq_final[i][m])) {
@@ -1782,32 +1911,63 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             if (res.nonfinite_detected) break;
         }
-        if (has_cut_cells && small_cut_count > 0 && !res.nonfinite_detected) {
-            for (int i = 0; i < nc; ++i) {
-                const double alpha_i = mesh.cell_vol_frac[i];
-                if (alpha_i <= 0.0 || alpha_i >= 0.5 || cell_nbrs[i].empty()) continue;
-                int best_nbr = -1;
-                double best_score = -1.0;
-                for (const auto &[nbr, af] : cell_nbrs[i]) {
-                    const double s = af * std::max(1e-6, mesh.cell_vol_frac[nbr]);
-                    if (mesh.cell_vol_frac[nbr] > alpha_i && s > best_score) {
-                        best_score = s;
-                        best_nbr = nbr;
+        if (has_cut_cells && small_cut_count > 0 && !res.nonfinite_detected &&
+            cfg.redistribution_mode != RansRedistributionMode::None) {
+            const int n_eq = cfg.inviscid_euler_only ? 5 : 7;
+            if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
+                std::vector<double> comp_vals(nc, 0.0);
+                for (int m = 0; m < n_eq; ++m) {
+                    for (int i = 0; i < nc; ++i) comp_vals[i] = dq_final[i][m];
+                    const OverlapRedistributionDiagnostics rdiag =
+                        apply_overlap_weighted_redistribution(cell_vols_m3, comp_vals, overlap_nbrs, nullptr);
+                    res.redistribution_abs_err[m] = std::max(res.redistribution_abs_err[m], rdiag.abs_error);
+                    if (!rdiag.valid || rdiag.abs_error > 1e-8 * std::max(1.0, rdiag.q_scale)) {
+                        res.redistribution_conservation_verified = false;
+                    }
+                    for (int i = 0; i < nc; ++i) {
+                        res.delta_q_srd += cell_vols_m3[i] * std::abs(comp_vals[i] - dq_final[i][m]);
+                        dq_final[i][m] = comp_vals[i];
                     }
                 }
-                if (best_nbr < 0) continue;
-                const double Vi = mesh.cells[i].volume_m3;
-                const double Vj = mesh.cells[best_nbr].volume_m3;
-                const double theta = std::clamp(0.45 * (1.0 - alpha_i / 0.5), 0.0, 0.45);
-                const double c_ij = theta * (Vi * Vj) / std::max(1e-18, Vi + Vj);
-                const double inv_Vi = 1.0 / std::max(1e-16, Vi);
-                const double inv_Vj = 1.0 / std::max(1e-16, Vj);
-                const int n_eq = cfg.inviscid_euler_only ? 5 : 7;
+            } else {
+                std::array<double, 7> sum_before{};
+                for (int i = 0; i < nc; ++i) {
+                    for (int m = 0; m < n_eq; ++m) sum_before[m] += mesh.cells[i].volume_m3 * dq_final[i][m];
+                }
+                for (int i = 0; i < nc; ++i) {
+                    const double alpha_i = mesh.cell_vol_frac[i];
+                    if (alpha_i <= 0.0 || alpha_i >= 0.5 || cell_nbrs[i].empty()) continue;
+                    int best_nbr = -1;
+                    double best_score = -1.0;
+                    for (const auto &[nbr, af] : cell_nbrs[i]) {
+                        const double s = af * std::max(1e-6, mesh.cell_vol_frac[nbr]);
+                        if (mesh.cell_vol_frac[nbr] > alpha_i && s > best_score) {
+                            best_score = s;
+                            best_nbr = nbr;
+                        }
+                    }
+                    if (best_nbr < 0) continue;
+                    const double Vi = mesh.cells[i].volume_m3;
+                    const double Vj = mesh.cells[best_nbr].volume_m3;
+                    const double theta = std::clamp(0.45 * (1.0 - alpha_i / 0.5), 0.0, 0.45);
+                    const double c_ij = theta * (Vi * Vj) / std::max(1e-18, Vi + Vj);
+                    const double inv_Vi = 1.0 / std::max(1e-16, Vi);
+                    const double inv_Vj = 1.0 / std::max(1e-16, Vj);
+                    for (int m = 0; m < n_eq; ++m) {
+                        const double dQ = c_ij * (dq_final[best_nbr][m] - dq_final[i][m]);
+                        dq_final[i][m] += dQ * inv_Vi;
+                        dq_final[best_nbr][m] -= dQ * inv_Vj;
+                        res.delta_q_srd += std::abs(dQ);
+                    }
+                }
                 for (int m = 0; m < n_eq; ++m) {
-                    const double dQ = c_ij * (dq_final[best_nbr][m] - dq_final[i][m]);
-                    dq_final[i][m] += dQ * inv_Vi;
-                    dq_final[best_nbr][m] -= dQ * inv_Vj;
-                    res.delta_q_srd += std::abs(dQ);
+                    double sum_after = 0.0;
+                    for (int i = 0; i < nc; ++i) sum_after += mesh.cells[i].volume_m3 * dq_final[i][m];
+                    const double err = std::abs(sum_after - sum_before[m]);
+                    res.redistribution_abs_err[m] = std::max(res.redistribution_abs_err[m], err);
+                    if (!std::isfinite(err) || err > 1e-8 * std::max(1.0, std::abs(sum_before[m]))) {
+                        res.redistribution_conservation_verified = false;
+                    }
                 }
             }
         }
@@ -1829,6 +1989,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 const double raw_rho = q[i].rho;
                 const double c_rho = count_clamp(res.clamp_counts.rho, raw_rho, std::max(1e-4, raw_rho));
                 res.delta_q_rho += std::abs(c_rho - raw_rho);
+                record_corr(res.correction_breakdown.rho, 0, i, raw_rho, c_rho, it + 1);
                 q[i].rho = c_rho;
 
                 const double ke = 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / std::max(1e-4, q[i].rho);
@@ -1836,18 +1997,38 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 const double raw_re = q[i].rhoE;
                 const double c_re = count_clamp(res.clamp_counts.rhoE, raw_re, std::max(min_re, raw_re));
                 res.delta_q_rhoE += std::abs(c_re - raw_re);
+                record_corr(res.correction_breakdown.rhoE, 1, i, raw_re, c_re, it + 1);
                 q[i].rhoE = c_re;
 
                 if (!cfg.inviscid_euler_only) {
                     const double raw_rk = q[i].rhok;
                     const double c_rk = count_clamp(res.clamp_counts.k, raw_rk, std::max(1e-8 * q[i].rho, raw_rk));
                     res.delta_q_k += std::abs(c_rk - raw_rk);
+                    record_corr(res.correction_breakdown.k, 2, i, raw_rk, c_rk, it + 1);
                     q[i].rhok = c_rk;
 
                     const double raw_ro = q[i].rho_omega;
                     const double c_ro = count_clamp(res.clamp_counts.omega, raw_ro, std::max(1e-2 * q[i].rho, raw_ro));
                     res.delta_q_omega += std::abs(c_ro - raw_ro);
+                    record_corr(res.correction_breakdown.omega, 3, i, raw_ro, c_ro, it + 1);
                     q[i].rho_omega = c_ro;
+                }
+            }
+        } else if (!cfg.enable_positivity_floors && !res.nonfinite_detected) {
+            for (int i = 0; i < nc; ++i) {
+                const double rho_i = q[i].rho;
+                const double ke_i = (rho_i > 0.0)
+                    ? 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / rho_i
+                    : 0.0;
+                const double e_raw = (rho_i > 0.0) ? (q[i].rhoE / rho_i - ke_i) : -1.0;
+                if (!std::isfinite(rho_i) || rho_i <= 0.0 || !std::isfinite(q[i].rhoE) || !std::isfinite(e_raw) || e_raw <= 0.0) {
+                    res.nonfinite_detected = true;
+                    res.termination_reason = "NONPHYSICAL_NEGATIVE_STATE";
+                    res.converged = false;
+                    res.valid = false;
+                    res.clamp_activations = res.clamp_counts.total();
+                    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+                    return res;
                 }
             }
         }

@@ -62,6 +62,7 @@ struct CutCellMeshConfig {
     bool farfield_riemann_all_sides = false;  // true sets all 6 box sides to Inlet/Farfield (Riemann characteristics)
     bool flow_from_pos_x = true;              // +X -> -X freestream convention matching +X nose CAD
     bool allow_overlapping_multi_part = false;
+    bool reject_split_cell_fragments = true;
     double tiny_cell_vol_frac_threshold = 0.25;
 };
 
@@ -126,7 +127,71 @@ struct ConformalCfdMesh {
     std::vector<std::array<double, 3>> cell_wall_normal;   // unit normal pointing from body into fluid
     std::vector<std::array<double, 3>> cell_wall_centroid_m;
     std::vector<double> cell_wall_area_m2;
+
+    // Exact axis coordinates, domain bounds, background cell indices, and split-fragment diagnostics
+    int nx = 0;
+    int ny = 0;
+    int nz = 0;
+    std::array<double, 3> domain_min_m{0.0, 0.0, 0.0};
+    std::array<double, 3> domain_max_m{0.0, 0.0, 0.0};
+    std::vector<double> x_coords_m;
+    std::vector<double> y_coords_m;
+    std::vector<double> z_coords_m;
+    bool axis_bounds_valid = false;
+    double min_dx_m = 0.0, max_dx_m = 0.0, avg_dx_m = 0.0;
+    double min_dy_m = 0.0, max_dy_m = 0.0, avg_dy_m = 0.0;
+    double min_dz_m = 0.0, max_dz_m = 0.0, avg_dz_m = 0.0;
+    double bg_total_vol_m3 = 0.0;
+    bool solid_contained_in_domain = false;
+    int split_cell_fragments_detected = 0;
+    std::vector<std::array<int, 3>> cell_grid_ijk;
 };
+
+struct AxisBoundsCheck {
+    bool valid = false;
+    double min_dx = 0.0, max_dx = 0.0, avg_dx = 0.0, sum_dx = 0.0;
+    double min_dy = 0.0, max_dy = 0.0, avg_dy = 0.0, sum_dy = 0.0;
+    double min_dz = 0.0, max_dz = 0.0, avg_dz = 0.0, sum_dz = 0.0;
+    std::string error{};
+};
+
+AxisBoundsCheck validate_axis_and_bounds(
+    const std::vector<double> &xs,
+    const std::vector<double> &ys,
+    const std::vector<double> &zs,
+    const std::array<double, 3> &dom_min,
+    const std::array<double, 3> &dom_max);
+
+// Published p=0 overlap-weighted redistribution operator (Section 8 contract):
+// Vhat_k = sum_{i in M_k} (V_i / N_i), Uhat_k = [sum_{i in M_k} (V_i / N_i) U_i] / Vhat_k,
+// U_{i,new} = (1 / N_i) * sum_{k: i in M_k} Uhat_k.
+struct OverlapRedistributionDiagnostics {
+    bool valid = false;
+    std::string error{};
+    int total_cells = 0;
+    int participating_cells = 0;
+    int neighborhoods_count = 0;
+    int min_multiplicity = 0;
+    int max_multiplicity = 0;
+    int omp_threads_used = 1;
+    double q_before = 0.0;
+    double q_after = 0.0;
+    double delta_q = 0.0;
+    double abs_error = 0.0;
+    double q_scale = 0.0;
+    bool has_nonzero_scale = false;
+    double rel_error = std::numeric_limits<double>::quiet_NaN();
+    std::vector<int> multiplicity;
+    std::vector<double> v_hat;
+    std::vector<double> u_hat;
+};
+
+OverlapRedistributionDiagnostics apply_overlap_weighted_redistribution(
+    const std::vector<double> &cell_volumes,
+    std::vector<double> &values,
+    const std::vector<std::vector<int>> &neighborhoods,
+    const std::vector<std::uint8_t> *participating_mask = nullptr,
+    int requested_threads = 0);
 
 // Validate closed CAD triangle surface integrity (orientation, manifoldness, degenerates, duplicates, self-intersection, signed volume).
 SurfaceIntegrityReport validate_cad_surface_integrity(
