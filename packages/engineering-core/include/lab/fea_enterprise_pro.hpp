@@ -75,6 +75,11 @@ struct ArbitraryMeshFeaResult {
     int n_elements = 0;
     int fixed_dofs = 0;
     int active_gap_closed = 0;
+    int inverted_elements = 0;
+    bool used_default_cantilever_bc = false;
+    bool nonfinite_detected = false;
+    std::string termination_reason = "NOT_RUN";
+    std::vector<std::string> warnings;
     double creep_strain_pct = 0.0;
     double max_disp_mm = 0.0;
     double peak_von_mises_mpa = 0.0;

@@ -128,7 +128,7 @@ int main() {
         rcfg.mach_freestream = 0.72;
         rcfg.alpha_deg = 4.0;
         rcfg.static_temp_k = 420.0;
-        rcfg.max_iters = 24;
+        rcfg.max_iters = 120;
         rcfg.implicit_block_jacobi = true;
         rcfg.second_order_muscl = true;
         rcfg.use_wall_functions = true;

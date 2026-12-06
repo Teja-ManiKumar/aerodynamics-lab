@@ -92,9 +92,15 @@ struct ViscousCfdResult {
     double strouhal_estimate = 0.0;
     double prism_resolved_y_plus = 0.0;
     double mass_imbalance_pct = 0.0;
+    double raw_mass_imbalance_pct = 0.0;
     double momentum_imbalance_pct = 0.0;
     double energy_imbalance_pct = 0.0;
     bool conservation_ok = false;
+    bool outlet_flux_correction_applied = false;
+    bool nonfinite_detected = false;
+    int clamp_activations = 0;
+    std::string termination_reason = "NOT_RUN";
+    std::vector<std::string> warnings;
     bool checkpoint_saved = false;
     bool checkpoint_loaded = false;
     int omp_threads_used = 1;

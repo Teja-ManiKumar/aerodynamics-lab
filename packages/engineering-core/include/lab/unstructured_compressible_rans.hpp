@@ -78,6 +78,10 @@ struct UnstructuredCompRansResult {
     bool used_lusgs = false;
     bool used_mrf = false;
     bool canceled_by_user = false;
+    bool nonfinite_detected = false;
+    int clamp_activations = 0;
+    int iters_completed = 0;
+    std::string termination_reason = "NOT_RUN";
     int n_cells = 0;
     int n_faces = 0;
     int sharp_ridges_captured = 0;

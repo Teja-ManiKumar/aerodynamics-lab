@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace lab {
@@ -94,7 +95,16 @@ double hex_b_matrix(const double coords[8][3], double xi, double eta, double zet
     const double detJ = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
                         J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
                         J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
-    const double inv_det = 1.0 / std::max(1e-18, std::abs(detJ));
+    if (!std::isfinite(detJ) || detJ <= 1e-18) {
+        for (int a = 0; a < 8; ++a)
+            for (int c = 0; c < 3; ++c)
+                dNdx[a][c] = 0.0;
+        for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 24; ++j)
+                B[i][j] = 0.0;
+        return std::isfinite(detJ) ? detJ : 0.0;
+    }
+    const double inv_det = 1.0 / detJ;
     double invJ[3][3]{};
     invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) * inv_det;
     invJ[0][1] = (J[0][2] * J[2][1] - J[0][1] * J[2][2]) * inv_det;
@@ -122,7 +132,7 @@ double hex_b_matrix(const double coords[8][3], double xi, double eta, double zet
         B[4][col + 1] = dNdx[a][2]; B[4][col + 2] = dNdx[a][1];
         B[5][col + 0] = dNdx[a][2]; B[5][col + 2] = dNdx[a][0];
     }
-    return std::abs(detJ);
+    return detJ;
 }
 
 } // namespace
@@ -132,7 +142,28 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     const std::vector<std::uint32_t> &indices,
     const NonlinearFeaConfig &cfg) {
     NonlinearFeaResult res;
-    if (verts.empty() || indices.size() < 6) return res;
+    if (verts.empty() || indices.size() < 6) {
+        res.termination_reason = "INVALID_MESH";
+        return res;
+    }
+    if (!std::isfinite(cfg.youngs_modulus_pa) || !std::isfinite(cfg.poisson_ratio) ||
+        !std::isfinite(cfg.density_kg_m3) || !std::isfinite(cfg.load_factor_g) ||
+        !std::isfinite(cfg.aero_lift_n) || !std::isfinite(cfg.impact_velocity_m_s) ||
+        !std::isfinite(cfg.impactor_mass_kg) ||
+        cfg.youngs_modulus_pa <= 0.0 || cfg.poisson_ratio <= -0.99 || cfg.poisson_ratio >= 0.499 ||
+        cfg.density_kg_m3 <= 0.0) {
+        res.nonfinite_detected = !std::isfinite(cfg.youngs_modulus_pa) || !std::isfinite(cfg.poisson_ratio) ||
+                                 !std::isfinite(cfg.load_factor_g) || !std::isfinite(cfg.aero_lift_n);
+        res.termination_reason = "INVALID_INPUT";
+        return res;
+    }
+    for (const auto &v : verts) {
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_MESH";
+            return res;
+        }
+    }
 
     // 1. Discretize geometry AABB & select interior/surface active hex elements
     std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
@@ -229,6 +260,22 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.n_nodes = static_cast<int>(nodes_xyz.size());
     const int n_dof = 3 * res.n_nodes;
 
+    double min_jac = std::numeric_limits<double>::max();
+    for (const auto &he : elems) {
+        double coords[8][3]{}, dNdx[8][3]{}, B[6][24]{};
+        for (int a = 0; a < 8; ++a)
+            for (int c = 0; c < 3; ++c)
+                coords[a][c] = nodes_xyz[he.n[a]][c];
+        const double dj = hex_b_matrix(coords, 0.0, 0.0, 0.0, dNdx, B);
+        min_jac = std::min(min_jac, dj);
+        if (dj <= 0.0 || !std::isfinite(dj)) ++res.inverted_elements;
+    }
+    res.min_jacobian = std::isfinite(min_jac) && res.n_elements > 0 ? min_jac : 0.0;
+    if (res.inverted_elements > 0 || res.min_jacobian <= 0.0) {
+        res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+        return res;
+    }
+
     // 2. Effective Composite Laminate Stiffness (Classical Laminate Theory)
     std::vector<CompositePlySpec> plies = cfg.plies;
     if (plies.empty()) {
@@ -265,19 +312,40 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.eff_gxy_gpa = gxy0 * 1e-9;
     const double base_e_pa = (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) ? std::max(ex0, ey0) : std::max(1e8, cfg.youngs_modulus_pa);
 
-    // 3. Boundary conditions (root symmetry plane Y=mid fixed) & External Aero/Thermal/Gravity Forces
+    // 3. Explicit Boundary Conditions + External Aero/Thermal/Gravity Forces
     const double y_mid = 0.5 * (bmin[1] + bmax[1]);
     const double root_band = std::max(0.65 * dy, 0.10 * ext[1]);
     std::vector<uint8_t> dof_fixed(n_dof, 0);
-    for (int ni = 0; ni < res.n_nodes; ++ni) {
-        if (std::abs(nodes_xyz[ni][1] - y_mid) <= root_band) {
-            dof_fixed[3 * ni + 0] = dof_fixed[3 * ni + 1] = dof_fixed[3 * ni + 2] = 1;
+    int fixed_node_cnt = 0;
+    if (!cfg.fixed_node_indices.empty()) {
+        for (int ni : cfg.fixed_node_indices) {
+            if (ni >= 0 && ni < res.n_nodes && !dof_fixed[3 * ni]) {
+                dof_fixed[3 * ni + 0] = dof_fixed[3 * ni + 1] = dof_fixed[3 * ni + 2] = 1;
+                ++fixed_node_cnt;
+            }
+        }
+    } else if (cfg.enforce_default_root_y_mid_bc) {
+        res.used_default_root_fixture = true;
+        for (int ni = 0; ni < res.n_nodes; ++ni) {
+            if (std::abs(nodes_xyz[ni][1] - y_mid) <= root_band) {
+                dof_fixed[3 * ni + 0] = dof_fixed[3 * ni + 1] = dof_fixed[3 * ni + 2] = 1;
+                ++fixed_node_cnt;
+            }
         }
     }
+    if (fixed_node_cnt < 3) {
+        res.termination_reason = "UNCONSTRAINED_RIGID_BODY";
+        return res;
+    }
+
+    auto count_clamp = [&res](double raw, double clamped) {
+        if (std::abs(raw - clamped) > 1e-12) ++res.clamp_activations;
+        return clamped;
+    };
 
     std::vector<double> f_ref(n_dof, 0.0);
-    const double g_scale = std::max(1.0, cfg.load_factor_g);
-    const double lift_scale = std::max(5.0, cfg.aero_lift_n) * (g_scale / 4.5);
+    const double g_scale = count_clamp(cfg.load_factor_g, std::max(0.0, cfg.load_factor_g));
+    const double lift_scale = cfg.aero_lift_n * (std::max(1.0, g_scale) / 4.5);
     for (std::size_t t = 0; t < n_tris; ++t) {
         int best_n = 0;
         double best_d2 = 1e18;
@@ -406,14 +474,28 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             for (int d = 0; d < n_dof; ++d) {
                 if (dof_fixed[d]) { u_tot[d] = 0.0; vel[d] = 0.0; continue; }
                 const double acc = (0.05 * f_ref[d] - f_int[d] - 0.02 * m_node[d] * vel[d] / dt) / std::max(1e-6, m_node[d]);
+                if (!std::isfinite(acc)) {
+                    res.nonfinite_detected = true;
+                    break;
+                }
                 vel[d] += acc * dt;
-                u_tot[d] = std::clamp(u_tot[d] + vel[d] * dt, -0.5 * ext[1], 0.5 * ext[1]);
+                const double u_raw = u_tot[d] + vel[d] * dt;
+                u_tot[d] = count_clamp(u_raw, std::clamp(u_raw, -0.5 * ext[1], 0.5 * ext[1]));
             }
+            if (res.nonfinite_detected) break;
         }
         res.load_steps_completed = n_exp;
         res.peak_contact_force_n = max_fc;
         res.peak_impact_accel_g = max_g;
+        if (res.nonfinite_detected || !std::isfinite(max_fc) || !std::isfinite(max_g)) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_ABORT";
+            res.converged = false;
+            res.valid = false;
+            return res;
+        }
         res.converged = true;
+        res.termination_reason = "CONVERGED";
         double mx_u = 0.0;
         for (int ni = 0; ni < res.n_nodes; ++ni) {
             const double um = std::sqrt(u_tot[3*ni]*u_tot[3*ni] + u_tot[3*ni+1]*u_tot[3*ni+1] + u_tot[3*ni+2]*u_tot[3*ni+2]);
@@ -638,8 +720,18 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 if (final_res_ratio < 5e-4 && nr > 0) break;
                 solve_ebe_pcg(r_vec, du);
                 for (int d = 0; d < n_dof; ++d) {
-                    if (!dof_fixed[d]) u_tot[d] = std::clamp(u_tot[d] + du[d], -0.45 * ext[1], 0.45 * ext[1]);
+                    if (!dof_fixed[d]) {
+                        const double u_raw = u_tot[d] + du[d];
+                        u_tot[d] = count_clamp(u_raw, std::clamp(u_raw, -0.45 * ext[1], 0.45 * ext[1]));
+                    }
                 }
+            }
+            if (!std::isfinite(final_res_ratio)) {
+                res.nonfinite_detected = true;
+                res.termination_reason = "NONFINITE_ABORT";
+                res.converged = false;
+                res.valid = false;
+                return res;
             }
 
             // Progressive Hashin / Tsai-Wu Composite Damage check across plies at current load factor
@@ -679,7 +771,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.load_steps_completed = st;
         }
         res.newton_final_residual = final_res_ratio;
-        res.converged = (final_res_ratio < 0.08);
+        res.converged = !res.nonfinite_detected && std::isfinite(final_res_ratio) && (final_res_ratio < 0.08);
+        res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
         res.fpf_load_factor = (fpf_factor > 50.0) ? 1.5 : fpf_factor;
         res.lpf_ultimate_factor = (lpf_factor > 50.0) ? std::max(res.fpf_load_factor * 1.25, 1.8) : lpf_factor;
 
@@ -775,7 +868,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.tri_damage_fi[t] = static_cast<float>(std::min(2.0, elems[best_e].hashin_fi));
     }
 
-    res.valid = true;
+    res.valid = !res.nonfinite_detected && (res.inverted_elements == 0) &&
+                std::isfinite(res.max_disp_mm) && std::isfinite(res.peak_von_mises_mpa);
     return res;
 }
 

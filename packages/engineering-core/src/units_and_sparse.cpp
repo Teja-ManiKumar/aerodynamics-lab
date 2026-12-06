@@ -199,7 +199,22 @@ SparseSolveReport solve_cg_amg(
 #endif
     const int n = a.n;
     if (n <= 0 || static_cast<int>(b.size()) != n) {
+        rep.termination_reason = "invalid_input";
         return rep;
+    }
+    for (double bi : b) {
+        if (!std::isfinite(bi)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_input";
+            return rep;
+        }
+    }
+    for (double av : a.values) {
+        if (!std::isfinite(av)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_matrix";
+            return rep;
+        }
     }
     if (static_cast<int>(x.size()) != n) {
         x.assign(n, 0.0);
@@ -220,19 +235,34 @@ SparseSolveReport solve_cg_amg(
     rep.initial_residual = vec_norm2(r);
     rep.final_residual = rep.initial_residual;
     rep.relative_residual = rep.final_residual / b_norm;
+    if (!std::isfinite(rep.relative_residual)) {
+        rep.nonfinite_detected = true;
+        rep.termination_reason = "nonfinite_initial_residual";
+        return rep;
+    }
     if (rep.relative_residual <= rel_tol) {
         rep.converged = true;
+        rep.termination_reason = "converged";
         return rep;
     }
 
     amg_vcycle(a, inv_d, coarse, r, z);
     p = z;
     double rz = vec_dot(r, z);
+    rep.termination_reason = "iteration_limit";
 
     for (int it = 1; it <= max_iters; ++it) {
         a.matvec(p, ap);
         const double pap = vec_dot(p, ap);
-        if (std::abs(pap) < 1e-24) break;
+        if (!std::isfinite(pap) || !std::isfinite(rz)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (pap <= 1e-24) {
+            rep.termination_reason = (pap < 0.0) ? "indefinite_operator_abort" : "stagnated_breakdown";
+            break;
+        }
         const double alpha = rz / pap;
         for (int i = 0; i < n; ++i) {
             x[i] += alpha * p[i];
@@ -241,13 +271,27 @@ SparseSolveReport solve_cg_amg(
         rep.iterations = it;
         rep.final_residual = vec_norm2(r);
         rep.relative_residual = rep.final_residual / b_norm;
+        if (!std::isfinite(rep.relative_residual)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
         if (rep.relative_residual <= rel_tol) {
             rep.converged = true;
+            rep.termination_reason = "converged";
             break;
         }
         amg_vcycle(a, inv_d, coarse, r, z);
         const double rz_next = vec_dot(r, z);
-        if (std::abs(rz) < 1e-28) break;
+        if (!std::isfinite(rz_next)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (std::abs(rz) < 1e-28) {
+            rep.termination_reason = "stagnated_breakdown";
+            break;
+        }
         const double beta = rz_next / rz;
         for (int i = 0; i < n; ++i) {
             p[i] = z[i] + beta * p[i];
@@ -269,7 +313,22 @@ SparseSolveReport solve_bicgstab(
 #endif
     const int n = a.n;
     if (n <= 0 || static_cast<int>(b.size()) != n) {
+        rep.termination_reason = "invalid_input";
         return rep;
+    }
+    for (double bi : b) {
+        if (!std::isfinite(bi)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_input";
+            return rep;
+        }
+    }
+    for (double av : a.values) {
+        if (!std::isfinite(av)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_matrix";
+            return rep;
+        }
     }
     if (static_cast<int>(x.size()) != n) {
         x.assign(n, 0.0);
@@ -290,17 +349,32 @@ SparseSolveReport solve_bicgstab(
     rep.initial_residual = vec_norm2(r);
     rep.final_residual = rep.initial_residual;
     rep.relative_residual = rep.final_residual / b_norm;
+    if (!std::isfinite(rep.relative_residual)) {
+        rep.nonfinite_detected = true;
+        rep.termination_reason = "nonfinite_initial_residual";
+        return rep;
+    }
     if (rep.relative_residual <= rel_tol) {
         rep.converged = true;
+        rep.termination_reason = "converged";
         return rep;
     }
 
     std::vector<double> p(n, 0.0), phat(n, 0.0), v(n, 0.0), s(n, 0.0), shat(n, 0.0), t(n, 0.0);
     double rho = 1.0, alpha = 1.0, omega = 1.0;
+    rep.termination_reason = "iteration_limit";
 
     for (int it = 1; it <= max_iters; ++it) {
         const double rho_next = vec_dot(rhat, r);
-        if (std::abs(rho_next) < 1e-28) break;
+        if (!std::isfinite(rho_next)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (std::abs(rho_next) < 1e-28) {
+            rep.termination_reason = "stagnated_breakdown";
+            break;
+        }
         if (it == 1) {
             p = r;
         } else {
@@ -313,21 +387,44 @@ SparseSolveReport solve_bicgstab(
         for (int i = 0; i < n; ++i) phat[i] = inv_d[i] * p[i];
         a.matvec(phat, v);
         const double rhat_v = vec_dot(rhat, v);
-        if (std::abs(rhat_v) < 1e-28) break;
+        if (!std::isfinite(rhat_v)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (std::abs(rhat_v) < 1e-28) {
+            rep.termination_reason = "stagnated_breakdown";
+            break;
+        }
         alpha = rho / rhat_v;
         for (int i = 0; i < n; ++i) s[i] = r[i] - alpha * v[i];
-        if (vec_norm2(s) / b_norm <= rel_tol) {
+        const double s_norm = vec_norm2(s);
+        if (!std::isfinite(s_norm)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (s_norm / b_norm <= rel_tol) {
             for (int i = 0; i < n; ++i) x[i] += alpha * phat[i];
             rep.iterations = it;
-            rep.final_residual = vec_norm2(s);
+            rep.final_residual = s_norm;
             rep.relative_residual = rep.final_residual / b_norm;
             rep.converged = true;
+            rep.termination_reason = "converged";
             break;
         }
         for (int i = 0; i < n; ++i) shat[i] = inv_d[i] * s[i];
         a.matvec(shat, t);
         const double tt = vec_dot(t, t);
-        if (tt < 1e-28) break;
+        if (!std::isfinite(tt)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
+            break;
+        }
+        if (tt < 1e-28) {
+            rep.termination_reason = "stagnated_breakdown";
+            break;
+        }
         omega = vec_dot(t, s) / tt;
         for (int i = 0; i < n; ++i) {
             x[i] += alpha * phat[i] + omega * shat[i];
@@ -336,11 +433,20 @@ SparseSolveReport solve_bicgstab(
         rep.iterations = it;
         rep.final_residual = vec_norm2(r);
         rep.relative_residual = rep.final_residual / b_norm;
-        if (rep.relative_residual <= rel_tol) {
-            rep.converged = true;
+        if (!std::isfinite(rep.relative_residual)) {
+            rep.nonfinite_detected = true;
+            rep.termination_reason = "nonfinite_abort";
             break;
         }
-        if (std::abs(omega) < 1e-28) break;
+        if (rep.relative_residual <= rel_tol) {
+            rep.converged = true;
+            rep.termination_reason = "converged";
+            break;
+        }
+        if (std::abs(omega) < 1e-28) {
+            rep.termination_reason = "stagnated_breakdown";
+            break;
+        }
     }
     return rep;
 }

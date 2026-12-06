@@ -38,6 +38,8 @@ struct NonlinearFeaConfig {
     double impact_velocity_m_s = 45.0;  // bird-strike / drop velocity
     double impactor_mass_kg = 0.45;     // 0.45 kg - 1.8 kg projectile
     double wall_temp_k = 288.15;
+    bool enforce_default_root_y_mid_bc = true;
+    std::vector<int> fixed_node_indices{};
     std::vector<CompositePlySpec> plies{};
     std::vector<float> tri_cp{};        // optional CFD pressure mapping
 };
@@ -62,6 +64,12 @@ struct NonlinearFeaResult {
     std::string solver_name = "Progressive_Composite_CDM_TL";
     int n_elements = 0;
     int n_nodes = 0;
+    int inverted_elements = 0;
+    double min_jacobian = 0.0;
+    int clamp_activations = 0;
+    bool used_default_root_fixture = false;
+    bool nonfinite_detected = false;
+    std::string termination_reason = "NOT_RUN";
     int load_steps_completed = 0;
     double newton_final_residual = 0.0;
 

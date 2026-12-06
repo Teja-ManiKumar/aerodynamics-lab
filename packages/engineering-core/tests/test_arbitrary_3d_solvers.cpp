@@ -2,10 +2,14 @@
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/fea_enterprise_pro.hpp"
+#include "lab/nonlinear_fea.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
+#include "lab/viscous_3d_cfd.hpp"
 
-#include <cassert>
+#include "lab/test_assert.hpp"
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 int main() {
     // Construct an arbitrary swept tapered prism (closed 3D CAD wing-box surface, 6 face_ids)
@@ -25,33 +29,33 @@ int main() {
 
     // 1. Conformal CFD poly-hexcore + wall prism mesher + 3D FVM solve with CAD face overrides
     const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(verts, indices, fids, 36.0, 0.004, 16, 10, 8);
-    assert(cfd_mesh.valid && cfd_mesh.watertight_sealed);
-    assert(cfd_mesh.wall_faces > 0 && cfd_mesh.prism_bl_cells > 0);
+    LAB_CHECK(cfd_mesh.valid && cfd_mesh.watertight_sealed);
+    LAB_CHECK(cfd_mesh.wall_faces > 0 && cfd_mesh.prism_bl_cells > 0);
     const auto cfd_sol = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {}, {}, 36.0, 5.0);
-    assert(cfd_sol.valid && cfd_sol.converged);
-    assert(cfd_sol.tri_cp.size() == indices.size() / 3);
-    assert(cfd_sol.max_vel_m_s > 10.0);
+    LAB_CHECK(cfd_sol.valid && cfd_sol.converged);
+    LAB_CHECK(cfd_sol.tri_cp.size() == indices.size() / 3);
+    LAB_CHECK(cfd_sol.max_vel_m_s > 10.0);
 
     // 2. Arbitrary-mesh 3D FVM Combustion, Cell-Advected DPM Spray, Permeable FW-H & Zero-Disk In-Situ
     const auto tfm3 = lab::solve_tfm_combustion_flame_3d(cfd_mesh, 0.85, 620.0);
-    assert(tfm3.valid && tfm3.fvm_cells == static_cast<int>(cfd_mesh.cells.size()) && tfm3.peak_flame_temp_k > 1700.0);
+    LAB_CHECK(tfm3.valid && tfm3.fvm_cells == static_cast<int>(cfd_mesh.cells.size()) && tfm3.peak_flame_temp_k > 1700.0);
     const auto dpm3 = lab::solve_lagrangian_dpm_spray_3d(cfd_mesh, cfd_sol.cell_vel_m_s, 64, 60.0, 780.0);
-    assert(dpm3.valid && dpm3.mass_conserved && dpm3.final_mean_diam_um < 60.0);
+    LAB_CHECK(dpm3.valid && dpm3.mass_conserved && dpm3.final_mean_diam_um < 60.0);
     const auto fwh3 = lab::solve_fwh_acoustic_propagation_3d(verts, indices, 4800.0, 2, 18.0, {0.0, 0.0, 15.0});
-    assert(fwh3.valid && fwh3.surface_tris_integrated == 12 && fwh3.oaspl_dba > 20.0);
+    LAB_CHECK(fwh3.valid && fwh3.surface_tris_integrated == 12 && fwh3.oaspl_dba > 20.0);
     const auto ins3 = lab::run_insitu_filter_pipeline_3d(cfd_mesh, cfd_sol.cell_p_pa, cfd_sol.cell_vel_m_s);
-    assert(ins3.valid && ins3.zero_disk_io_ok && ins3.voxels == cfd_sol.n_cells);
+    LAB_CHECK(ins3.valid && ins3.zero_disk_io_ok && ins3.voxels == cfd_sol.n_cells);
 
     // 3. Conformal H8 solid FEA mesher + face-picked SPC/Load sparse AMG-PCG solve + 3D Craig-Bampton CMS
     const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(verts, indices, fids, 8, 2, 2);
-    assert(fea_mesh.valid && fea_mesh.min_jacobian > 0.0 && !fea_mesh.quad_faces.empty());
-    assert(!fea_mesh.face_id_to_nodes.at(4).empty());
+    LAB_CHECK(fea_mesh.valid && fea_mesh.min_jacobian > 0.0 && !fea_mesh.quad_faces.empty());
+    LAB_CHECK(!fea_mesh.face_id_to_nodes.at(4).empty());
     const auto fea_sol = lab::solve_fea_on_conformal_mesh(fea_mesh, {4}, {5}, {0.0, 0.0, 180.0}, 70.0e9, 0.33);
-    assert(fea_sol.valid && fea_sol.converged && fea_sol.max_disp_mm > 0.05 && fea_sol.peak_von_mises_mpa > 1.0);
-    assert(fea_sol.quad_vm_mpa.size() == fea_mesh.quad_faces.size());
+    LAB_CHECK(fea_sol.valid && fea_sol.converged && fea_sol.max_disp_mm > 0.05 && fea_sol.peak_von_mises_mpa > 1.0);
+    LAB_CHECK(fea_sol.quad_vm_mpa.size() == fea_mesh.quad_faces.size());
 
     const auto cms3 = lab::solve_craig_bampton_cms_3d(fea_mesh, {});
-    assert(cms3.valid && cms3.reduced_accurate && cms3.cms_rel_error_pct < 1.0);
+    LAB_CHECK(cms3.valid && cms3.reduced_accurate && cms3.cms_rel_error_pct < 1.0);
 
     // 4. External Nastran .bdf & CalculiX .inp deck ingestion + solve
     const std::string bdf = R"(
@@ -68,9 +72,9 @@ SPC1,1,123456,1,3,4
 FORCE,1,5,0,250.0,0.0,0.0,1.0
 )";
     const auto deck_bdf = lab::parse_external_fea_deck(bdf);
-    assert(deck_bdf.valid && deck_bdf.format == "BDF" && deck_bdf.tet_elements.size() == 2);
+    LAB_CHECK(deck_bdf.valid && deck_bdf.format == "BDF" && deck_bdf.tet_elements.size() == 2);
     const auto deck_bdf_sol = lab::solve_external_fea_deck(deck_bdf);
-    assert(deck_bdf_sol.valid && deck_bdf_sol.max_disp_mm > 0.0);
+    LAB_CHECK(deck_bdf_sol.valid && deck_bdf_sol.max_disp_mm > 0.0);
 
     const std::string inp = R"(
 *NODE
@@ -96,17 +100,63 @@ FORCE,1,5,0,250.0,0.0,0.0,1.0
 8, 3, 150.0
 )";
     const auto deck_inp = lab::parse_external_fea_deck(inp);
-    assert(deck_inp.valid && deck_inp.format == "INP" && deck_inp.hex_elements.size() == 1);
+    LAB_CHECK(deck_inp.valid && deck_inp.format == "INP" && deck_inp.hex_elements.size() == 1);
     const auto deck_inp_sol = lab::solve_external_fea_deck(deck_inp);
-    assert(deck_inp_sol.valid && deck_inp_sol.max_disp_mm > 0.0);
+    LAB_CHECK(deck_inp_sol.valid && deck_inp_sol.max_disp_mm > 0.0);
 
     // 5. Arbitrary-Mesh CAD NX Convergent Synchronous Edit, Class-A Bezier Sculpt, and Bounds PMI
     const auto conv_m = lab::solve_convergent_synchronous_edit_on_mesh(verts, indices, fids, 1, 5.0);
-    assert(conv_m.valid && conv_m.edited_volume_cm3 > conv_m.base_volume_cm3);
+    LAB_CHECK(conv_m.valid && conv_m.edited_volume_cm3 > conv_m.base_volume_cm3);
     const auto sc_m = lab::sculpt_class_a_bezier_surface_on_mesh(verts, indices, fids, 1, 6.0);
-    assert(sc_m.valid && sc_m.micron_tolerance_ok);
+    LAB_CHECK(sc_m.valid && sc_m.micron_tolerance_ok);
     const auto pmi_m = lab::convert_2d_drawing_to_3d_pmi_and_fai_from_bounds({0.0, -0.04, -0.015}, {0.34, 0.04, 0.018}, 2, 6);
-    assert(pmi_m.valid && pmi_m.total_characteristics == 5);
+    LAB_CHECK(pmi_m.valid && pmi_m.total_characteristics == 5);
+
+    // 6. Negative & Fail-Closed Solver Verification Gates
+    {
+        lab::UnstructuredCompRansConfig nan_cfg;
+        nan_cfg.mach_freestream = std::numeric_limits<double>::quiet_NaN();
+        const auto nan_rans = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, nan_cfg);
+        LAB_CHECK(!nan_rans.valid && !nan_rans.converged && nan_rans.nonfinite_detected &&
+                  nan_rans.termination_reason == "INVALID_INPUT");
+
+        lab::UnstructuredCompRansConfig cancel_cfg;
+        cancel_cfg.max_iters = 20;
+        cancel_cfg.progress_cb = [](const lab::LiveRansProgress &p) { return p.iter < 2; };
+        const auto cancel_rans = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, cancel_cfg);
+        LAB_CHECK(cancel_rans.canceled_by_user && !cancel_rans.valid && !cancel_rans.converged &&
+                  cancel_rans.termination_reason == "CANCELLED");
+
+        lab::ViscousCfdConfig bad_vcfg;
+        bad_vcfg.air_density_kg_m3 = -1.0;
+        const auto bad_v = lab::solve_viscous_3d_cfd(verts, indices, bad_vcfg);
+        LAB_CHECK(!bad_v.valid && !bad_v.converged && bad_v.termination_reason == "INVALID_INPUT");
+
+        const auto bad_fea_bc = lab::solve_fea_on_conformal_mesh(fea_mesh, {999999}, {5}, {0.0, 0.0, 100.0});
+        LAB_CHECK(!bad_fea_bc.valid && !bad_fea_bc.converged &&
+                  bad_fea_bc.termination_reason == "UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS");
+
+        auto free_deck = deck_bdf;
+        free_deck.spc_fixed_nodes.clear();
+        const auto free_sol = lab::solve_external_fea_deck(free_deck);
+        LAB_CHECK(!free_sol.valid && !free_sol.converged && free_sol.fixed_dofs == 0 &&
+                  free_sol.termination_reason == "UNCONSTRAINED_RIGID_BODY");
+
+        lab::NonlinearFeaConfig nl_unconstrained;
+        nl_unconstrained.enforce_default_root_y_mid_bc = false;
+        nl_unconstrained.nx = 3; nl_unconstrained.ny = 4; nl_unconstrained.nz = 2;
+        const auto nl_free = lab::solve_nonlinear_fea_and_composites(verts, indices, nl_unconstrained);
+        LAB_CHECK(!nl_free.valid && !nl_free.converged && nl_free.termination_reason == "UNCONSTRAINED_RIGID_BODY");
+
+        lab::NonlinearFeaConfig nl_zero_lift;
+        nl_zero_lift.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+        nl_zero_lift.nx = 3; nl_zero_lift.ny = 4; nl_zero_lift.nz = 2;
+        nl_zero_lift.aero_lift_n = 0.0;
+        nl_zero_lift.load_factor_g = 1.0;
+        const auto nl_ok = lab::solve_nonlinear_fea_and_composites(verts, indices, nl_zero_lift);
+        LAB_CHECK(nl_ok.valid && nl_ok.inverted_elements == 0 && nl_ok.min_jacobian > 0.0 &&
+                  nl_ok.used_default_root_fixture);
+    }
 
     std::cout << "[PASS] Arbitrary-3D Conformal Mesher, 3D FVM/DPM/FW-H, Sparse 3D FEA/CMS, and .bdf/.inp Deck Solvers passed.\n";
     return 0;

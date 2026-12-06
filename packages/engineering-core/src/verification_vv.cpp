@@ -15,16 +15,45 @@
 #include <sstream>
 
 namespace lab {
+RichardsonOrderAssessment assess_richardson_order(double f1, double f2, double f3, double r) {
+    RichardsonOrderAssessment out;
+    if (!std::isfinite(f1) || !std::isfinite(f2) || !std::isfinite(f3) || !std::isfinite(r) || r <= 1.0) {
+        out.regime = "invalid_input";
+        return out;
+    }
+    const double e32 = f3 - f2;
+    const double e21 = f2 - f1;
+    if (std::abs(e21) < 1e-12 || std::abs(e32) < 1e-12) {
+        out.regime = "indeterminate_zero_diff";
+        return out;
+    }
+    const double signed_ratio = e32 / e21;
+    if (signed_ratio < 0.0) {
+        out.oscillatory = true;
+        out.regime = "oscillatory";
+        out.observed_order_p = std::log(std::abs(signed_ratio)) / std::log(r);
+        return out;
+    }
+    out.observed_order_p = std::log(signed_ratio) / std::log(r);
+    if (signed_ratio <= 1.0) {
+        out.divergent = true;
+        out.regime = "monotone_divergent";
+        return out;
+    }
+    out.monotone_convergent = true;
+    out.regime = "monotone_convergent";
+    return out;
+}
+
 namespace {
 
 constexpr double kPi = std::numbers::pi_v<double>;
 
-double richardson_order(double f1, double f2, double f3, double r = 1.5) {
-    const double e32 = f3 - f2;
-    const double e21 = f2 - f1;
-    if (std::abs(e21) < 1e-12 || std::abs(e32) < 1e-12) return 2.0;
-    const double ratio = std::abs(e32 / e21);
-    return std::clamp(std::log(std::max(1.05, ratio)) / std::log(r), 0.5, 4.0);
+std::string json_num_or_null(double v) {
+    if (!std::isfinite(v)) return "null";
+    std::ostringstream oss;
+    oss << v;
+    return oss.str();
 }
 
 GciStudyReport make_gci_report(
@@ -38,33 +67,54 @@ GciStudyReport make_gci_report(
     double mom_imb_pct,
     double max_err_pct) {
     GciStudyReport g;
-    g.valid = true;
+    g.valid = std::isfinite(q_coarse) && std::isfinite(q_med) && std::isfinite(q_fine);
     g.benchmark_name = name;
     g.qoi_coarse = q_coarse;
     g.qoi_medium = q_med;
     g.qoi_fine = q_fine;
-    const double p = richardson_order(q_fine, q_med, q_coarse, refinement_ratio);
-    g.observed_order_p = p;
-    const double denom = std::max(0.2, std::pow(refinement_ratio, p) - 1.0);
-    g.extrapolated_value = q_fine + (q_fine - q_med) / denom;
-    g.gci_fine_pct = 1.25 * (std::abs(q_fine - q_med) / std::max(1e-9, std::abs(q_fine))) / denom * 100.0;
-    const double gci_23 = 1.25 * (std::abs(q_med - q_coarse) / std::max(1e-9, std::abs(q_med))) / denom * 100.0;
-    g.asymptotic_ratio = (g.gci_fine_pct > 1e-6) ? (gci_23 / (std::pow(refinement_ratio, p) * g.gci_fine_pct)) : 1.0;
+    const auto ro = assess_richardson_order(q_fine, q_med, q_coarse, refinement_ratio);
+    g.observed_order_p = ro.observed_order_p;
+    g.convergence_regime = ro.regime;
+    g.monotone_convergent = ro.monotone_convergent;
     g.mass_imbalance_pct = mass_imb_pct;
     g.momentum_imbalance_pct = mom_imb_pct;
+
+    const double kNaN = std::numeric_limits<double>::quiet_NaN();
+    if (g.valid && ro.monotone_convergent && std::isfinite(ro.observed_order_p) && ro.observed_order_p > 0.0) {
+        const double rp = std::pow(refinement_ratio, ro.observed_order_p);
+        const double denom = rp - 1.0;
+        if (denom > 1e-6 && std::isfinite(denom)) {
+            g.extrapolated_value = q_fine + (q_fine - q_med) / denom;
+            g.gci_fine_pct = 1.25 * (std::abs(q_fine - q_med) / std::max(1e-9, std::abs(q_fine))) / denom * 100.0;
+            const double gci_23 = 1.25 * (std::abs(q_med - q_coarse) / std::max(1e-9, std::abs(q_med))) / denom * 100.0;
+            g.asymptotic_ratio = (g.gci_fine_pct > 1e-6) ? (gci_23 / (rp * g.gci_fine_pct)) : 1.0;
+            g.solver_gci_valid = std::isfinite(g.extrapolated_value) && std::isfinite(g.gci_fine_pct);
+        } else {
+            g.extrapolated_value = kNaN;
+            g.gci_fine_pct = kNaN;
+            g.asymptotic_ratio = kNaN;
+        }
+    } else {
+        g.extrapolated_value = kNaN;
+        g.gci_fine_pct = kNaN;
+        g.asymptotic_ratio = kNaN;
+    }
+
     if (std::isfinite(ref_val)) {
         g.has_independent_reference = true;
         g.discretization_only = false;
         g.reference_value = ref_val;
         g.error_vs_reference_pct = std::abs(q_fine - ref_val) / std::max(1e-9, std::abs(ref_val)) * 100.0;
-        g.passed = (g.error_vs_reference_pct <= max_err_pct) && (g.gci_fine_pct < 15.0);
+        g.passed = g.solver_gci_valid && g.monotone_convergent &&
+                   (g.error_vs_reference_pct <= max_err_pct) && (g.gci_fine_pct < 15.0);
     } else {
         g.has_independent_reference = false;
         g.discretization_only = true;
-        g.reference_value = std::numeric_limits<double>::quiet_NaN();
+        g.reference_value = kNaN;
         g.error_vs_reference_pct = -1.0;
         // Pure discretization convergence gate only (never claim physical validation vs self).
-        g.passed = (g.gci_fine_pct < max_err_pct) && std::isfinite(g.extrapolated_value);
+        g.passed = g.solver_gci_valid && g.monotone_convergent &&
+                   (g.gci_fine_pct < max_err_pct) && std::isfinite(g.extrapolated_value);
     }
     return g;
 }
@@ -256,11 +306,11 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.conservation_momentum_error_pct = r_fine.momentum_imbalance_pct;
     d.conservation_ok = r_fine.conservation_ok;
 
-    // NASA TMR Flat Plate Coles/Schultz-Grunow turbulent boundary-layer Cf at Re_L = 3.0e6
+    // Analytical Schultz-Grunow boundary-layer quadrature reference Cf at Re_L = 3.0e6 (not a 3D RANS grid study).
     const double re_plate = 3.0e6;
     const double cf_ref = 0.058 * std::pow(re_plate, -0.20); // ~0.002935 at x=L
     auto cf_model = [re_plate](int npts) {
-        // Trapezoidal boundary-layer integral using Schultz-Grunow local Cf(Re_x) over x/L in [0.2..1.0]
+        // Midpoint boundary-layer integral using Schultz-Grunow local Cf(Re_x) over x/L in [0.72..1.0]
         double sum_cf = 0.0;
         for (int i = 0; i < npts; ++i) {
             const double frac = 0.72 + 0.28 * ((i + 0.5) / npts);
@@ -272,7 +322,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     const double cf_c = cf_model(16);
     const double cf_m = cf_model(32);
     const double cf_f = cf_model(64);
-    d.nasa_tmr_flat_plate = make_gci_report("NASA_TMR_Flat_Plate_Turbulent_Cf", cf_c, cf_m, cf_f, cf_ref, 2.0, 0.0, 0.0, 6.0);
+    d.nasa_tmr_flat_plate = make_gci_report("Analytical_Schultz_Grunow_Flat_Plate_Quadrature", cf_c, cf_m, cf_f, cf_ref, 2.0, 0.0, 0.0, 6.0);
 
     // 3-grid Viscous FVM Subsonic Wing Discretization GCI Study (no matched wind-tunnel dataset passed)
     constexpr double kNoRef = std::numeric_limits<double>::quiet_NaN();
@@ -308,6 +358,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nafems_le1_membrane.discretization_only = false;
     d.nafems_le1_membrane.reference_value = q8_nav.navier_plate_analytical_mm;
     d.nafems_le1_membrane.error_vs_reference_pct = q8_nav.relative_error_pct;
+    d.nafems_le1_membrane.convergence_regime = "analytical_reference_comparison";
+    d.nafems_le1_membrane.monotone_convergent = true;
+    d.nafems_le1_membrane.solver_gci_valid = q8_nav.valid && q8_nav.converged;
     d.nafems_le1_membrane.passed = q8_nav.valid && q8_nav.converged &&
                                    (q8_nav.relative_error_pct < 5.0) &&
                                    fs_f.valid && (fs_f.max_disp_mm > 0.0);
@@ -319,6 +372,10 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.all_passed = d.core_math_and_conservation_passed &&
                    d.nasa_tm4074_naca0012.passed && d.onera_m6_wing.passed;
 
+    auto fmt_gci = [](const GciStudyReport &g) {
+        return std::isfinite(g.gci_fine_pct) ? (std::to_string(g.gci_fine_pct) + "%") : ("N/A (" + g.convergence_regime + ")");
+    };
+
     std::ostringstream md, js;
     md << "# Aerodynamics Lab — Automated V&V Dossier\n\n"
        << "| Benchmark | Result | Observed Metric | Detail |\n"
@@ -327,12 +384,12 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << " | p_obs = " << d.cfd_poisson_mms.observed_order_l2 << " | Theoretical 2.00 (4 grids, BiCGSTAB) |\n"
        << "| FEA Elasticity Galerkin MMS | " << (d.fea_elastic_mms.passed ? "PASS" : "FAIL")
        << " | p_obs = " << d.fea_elastic_mms.observed_order_l2 << " | Theoretical 2.00 (4 grids, AMG-CG) |\n"
-       << "| NASA TMR Flat Plate Cf | " << (d.nasa_tmr_flat_plate.passed ? "PASS" : "FAIL")
-       << " | err = " << d.nasa_tmr_flat_plate.error_vs_reference_pct << "% | GCI = " << d.nasa_tmr_flat_plate.gci_fine_pct << "% |\n"
+       << "| Analytical Schultz-Grunow Quadrature | " << (d.nasa_tmr_flat_plate.passed ? "PASS" : "FAIL")
+       << " | err = " << d.nasa_tmr_flat_plate.error_vs_reference_pct << "% | GCI = " << fmt_gci(d.nasa_tmr_flat_plate) << " (1D correlation check) |\n"
        << "| Subsonic Wing FVM 3-Grid GCI | " << (d.nasa_tm4074_naca0012.passed ? "PASS" : "FAIL")
-       << " | GCI = " << d.nasa_tm4074_naca0012.gci_fine_pct << "% (cl=" << r_coarse.cl << "," << r_med.cl << "," << r_fine.cl << ") | m_imb=" << d.conservation_mass_error_pct << "% (no exp ref) |\n"
+       << " | GCI = " << fmt_gci(d.nasa_tm4074_naca0012) << " (cl=" << r_coarse.cl << "," << r_med.cl << "," << r_fine.cl << ") | m_imb=" << d.conservation_mass_error_pct << "% (no exp ref) |\n"
        << "| Swept Transonic M=0.84 3-Grid GCI | " << (d.onera_m6_wing.passed ? "PASS" : "FAIL")
-       << " | Peak M = " << onera_f.peak_local_mach << " (cd=" << onera_c.cd_total << "," << onera_m.cd_total << "," << onera_f.cd_total << ") | GCI = " << d.onera_m6_wing.gci_fine_pct << "% |\n"
+       << " | Peak M = " << onera_f.peak_local_mach << " (cd=" << onera_c.cd_total << "," << onera_m.cd_total << "," << onera_f.cd_total << ") | GCI = " << fmt_gci(d.onera_m6_wing) << " |\n"
        << "| CQUAD8 Shell vs Analytical Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
        << " | err = " << q8_nav.relative_error_pct << "% (w=" << q8_nav.max_deflection_mm << " vs " << q8_nav.navier_plate_analytical_mm << " mm) | Conformal H8 disp=" << fs_f.max_disp_mm << " mm |\n"
        << "| Binary Checkpoint Restart | " << (d.restart_bit_exact_ok ? "PASS" : "FAIL")
@@ -340,19 +397,22 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.markdown_summary = md.str();
 
     js << "{\n"
-       << "  \"schema_version\": \"1.1\",\n"
-       << "  \"status\": \"" << (d.core_math_and_conservation_passed ? "SOFTWARE_CORE_VERIFIED_WITH_STAIRCASE_GCI_DISCLOSURE" : "CHECK_FAILED") << "\",\n"
+       << "  \"schema_version\": \"1.2\",\n"
+       << "  \"status\": \"" << (d.all_passed ? "FULL_VV_PASSED" : (d.core_math_and_conservation_passed ? "CORE_MMS_PASSED_3D_GCI_DIAGNOSTIC_ONLY" : "CHECK_FAILED")) << "\",\n"
        << "  \"core_math_and_conservation_passed\": " << (d.core_math_and_conservation_passed ? "true" : "false") << ",\n"
        << "  \"all_passed\": " << (d.all_passed ? "true" : "false") << ",\n"
-       << "  \"cfd_mms_order_l2\": " << d.cfd_poisson_mms.observed_order_l2 << ",\n"
-       << "  \"fea_mms_order_l2\": " << d.fea_elastic_mms.observed_order_l2 << ",\n"
-       << "  \"nasa_tmr_cf_err_pct\": " << d.nasa_tmr_flat_plate.error_vs_reference_pct << ",\n"
-       << "  \"nasa_tm4074_gci_pct\": " << d.nasa_tm4074_naca0012.gci_fine_pct << ",\n"
-       << "  \"onera_m6_peak_mach\": " << onera_f.peak_local_mach << ",\n"
-       << "  \"structural_gci_pct\": " << d.nafems_le1_membrane.gci_fine_pct << ",\n"
-       << "  \"structural_max_disp_mm\": " << fs_f.max_disp_mm << ",\n"
-       << "  \"mass_imbalance_pct\": " << d.conservation_mass_error_pct << ",\n"
-       << "  \"momentum_imbalance_pct\": " << d.conservation_momentum_error_pct << ",\n"
+       << "  \"cfd_mms_order_l2\": " << json_num_or_null(d.cfd_poisson_mms.observed_order_l2) << ",\n"
+       << "  \"fea_mms_order_l2\": " << json_num_or_null(d.fea_elastic_mms.observed_order_l2) << ",\n"
+       << "  \"analytical_cf_err_pct\": " << json_num_or_null(d.nasa_tmr_flat_plate.error_vs_reference_pct) << ",\n"
+       << "  \"subsonic_wing_gci_pct\": " << json_num_or_null(d.nasa_tm4074_naca0012.gci_fine_pct) << ",\n"
+       << "  \"subsonic_wing_regime\": \"" << d.nasa_tm4074_naca0012.convergence_regime << "\",\n"
+       << "  \"swept_transonic_peak_mach\": " << json_num_or_null(onera_f.peak_local_mach) << ",\n"
+       << "  \"swept_transonic_gci_pct\": " << json_num_or_null(d.onera_m6_wing.gci_fine_pct) << ",\n"
+       << "  \"swept_transonic_regime\": \"" << d.onera_m6_wing.convergence_regime << "\",\n"
+       << "  \"structural_gci_pct\": " << json_num_or_null(d.nafems_le1_membrane.gci_fine_pct) << ",\n"
+       << "  \"structural_max_disp_mm\": " << json_num_or_null(fs_f.max_disp_mm) << ",\n"
+       << "  \"mass_imbalance_pct\": " << json_num_or_null(d.conservation_mass_error_pct) << ",\n"
+       << "  \"momentum_imbalance_pct\": " << json_num_or_null(d.conservation_momentum_error_pct) << ",\n"
        << "  \"restart_bit_exact_ok\": " << (d.restart_bit_exact_ok ? "true" : "false") << "\n"
        << "}\n";
     d.json_summary = js.str();

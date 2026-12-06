@@ -1,9 +1,20 @@
 #pragma once
 
+#include <limits>
 #include <string>
 #include <vector>
 
 namespace lab {
+
+struct RichardsonOrderAssessment {
+    double observed_order_p = std::numeric_limits<double>::quiet_NaN();
+    bool monotone_convergent = false;
+    bool oscillatory = false;
+    bool divergent = false;
+    std::string regime = "unknown";
+};
+
+RichardsonOrderAssessment assess_richardson_order(double f_fine, double f_med, double f_coarse, double r = 1.5);
 
 struct MmsGridLevel {
     int nx = 0;
@@ -34,6 +45,9 @@ struct GciStudyReport {
     double asymptotic_ratio = 1.0;
     double mass_imbalance_pct = 0.0;
     double momentum_imbalance_pct = 0.0;
+    std::string convergence_regime = "unknown";
+    bool monotone_convergent = false;
+    bool solver_gci_valid = false;
     bool has_independent_reference = false;
     bool discretization_only = true;
     double reference_value = 0.0;

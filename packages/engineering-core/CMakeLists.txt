@@ -137,6 +137,11 @@ add_executable(ctest_cpp_core_pro tests/test_cpp_core_pro.cpp)
 target_link_libraries(ctest_cpp_core_pro PRIVATE lab_core)
 add_test(NAME engineering_cpp_core_pro COMMAND ctest_cpp_core_pro)
 
+add_executable(ctest_release_assert_guard tests/test_release_assert_guard.cpp)
+target_link_libraries(ctest_release_assert_guard PRIVATE lab_core)
+add_test(NAME engineering_release_assert_guard COMMAND ctest_release_assert_guard)
+set_tests_properties(engineering_release_assert_guard PROPERTIES WILL_FAIL TRUE)
+
 # Ensure assert() checks in C++ test targets stay active even in Release (-DNDEBUG) builds.
 foreach(_tst lab_core_test ctest_mms_vv ctest_amr_sparse ctest_advanced_fea_adjoint ctest_cad_hil_uq
              ctest_industrial_ext ctest_poly_hypersonic ctest_coupled_ekf_swarm ctest_g04_g30_solvers

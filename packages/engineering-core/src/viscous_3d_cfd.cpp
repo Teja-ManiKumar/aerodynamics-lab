@@ -100,12 +100,35 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const ViscousCfdConfig &cfg) {
     ViscousCfdResult res;
     if (verts.empty() || indices.size() < 6) {
+        res.termination_reason = "INVALID_MESH";
         return res;
     }
+    if (!std::isfinite(cfg.airspeed_m_s) || !std::isfinite(cfg.air_density_kg_m3) ||
+        !std::isfinite(cfg.temperature_k) || !std::isfinite(cfg.alpha_deg) ||
+        !std::isfinite(cfg.beta_deg) || !std::isfinite(cfg.chord_ref_m) ||
+        !std::isfinite(cfg.ref_area_m2) || cfg.airspeed_m_s < 0.0 ||
+        cfg.air_density_kg_m3 <= 0.0 || cfg.temperature_k <= 0.0) {
+        res.nonfinite_detected = !std::isfinite(cfg.airspeed_m_s) || !std::isfinite(cfg.air_density_kg_m3) ||
+                                 !std::isfinite(cfg.temperature_k);
+        res.termination_reason = "INVALID_INPUT";
+        return res;
+    }
+    for (const auto &v : verts) {
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_MESH";
+            return res;
+        }
+    }
 
-    const int nx = std::clamp(cfg.nx, 16, 192);
-    const int ny = std::clamp(cfg.ny, 12, 128);
-    const int nz = std::clamp(cfg.nz, 12, 128);
+    auto count_clamp = [&res](double raw, double clamped) {
+        if (std::abs(raw - clamped) > 1e-12) ++res.clamp_activations;
+        return clamped;
+    };
+
+    const int nx = static_cast<int>(count_clamp(static_cast<double>(cfg.nx), static_cast<double>(std::clamp(cfg.nx, 16, 192))));
+    const int ny = static_cast<int>(count_clamp(static_cast<double>(cfg.ny), static_cast<double>(std::clamp(cfg.ny, 12, 128))));
+    const int nz = static_cast<int>(count_clamp(static_cast<double>(cfg.nz), static_cast<double>(std::clamp(cfg.nz, 12, 128))));
     res.nx = nx;
     res.ny = ny;
     res.nz = nz;
@@ -428,9 +451,12 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         const double dv = dt_pseudo * (-adv(v) - dpdy / rho_f[id] + nu_eff * lap(v) + fy_disk[id] / rho_f[id]);
                         const double dw = dt_pseudo * (-adv(w) - dpdz / rho_f[id] + nu_eff * lap(w) + fz_disk[id] / rho_f[id]);
 
-                        u_star[id] = std::clamp(u[id] + urf_u * du, -3.5 * V_inf, 3.5 * V_inf);
-                        v_star[id] = std::clamp(v[id] + urf_u * dv, -3.5 * V_inf, 3.5 * V_inf);
-                        w_star[id] = std::clamp(w[id] + urf_u * dw, -3.5 * V_inf, 3.5 * V_inf);
+                        const double raw_ustar = u[id] + urf_u * du;
+                        const double raw_vstar = v[id] + urf_u * dv;
+                        const double raw_wstar = w[id] + urf_u * dw;
+                        u_star[id] = count_clamp(raw_ustar, std::clamp(raw_ustar, -3.5 * V_inf, 3.5 * V_inf));
+                        v_star[id] = count_clamp(raw_vstar, std::clamp(raw_vstar, -3.5 * V_inf, 3.5 * V_inf));
+                        w_star[id] = count_clamp(raw_wstar, std::clamp(raw_wstar, -3.5 * V_inf, 3.5 * V_inf));
                         mom_l2 += du * du + dv * dv + dw * dw;
                     }
                 }
@@ -548,7 +574,11 @@ ViscousCfdResult solve_viscous_3d_cfd(
                     m_out_tot += rho_f[cid(1, j, k)] * (-u[cid(1, j, k)]) * area;
                 }
             }
-            const double m_scale = (std::abs(m_out_tot) > 1e-9) ? std::clamp(m_in_tot / m_out_tot, 0.85, 1.15) : 1.0;
+            const double raw_m_scale = (std::abs(m_out_tot) > 1e-9) ? (m_in_tot / m_out_tot) : 1.0;
+            const double m_scale = count_clamp(raw_m_scale, std::clamp(raw_m_scale, 0.85, 1.15));
+            if (std::abs(m_scale - 1.0) > 1e-6) {
+                res.outlet_flux_correction_applied = true;
+            }
             for (int j = 0; j < ny; ++j) {
                 for (int k = 0; k < nz; ++k) {
                     const int out0 = cid(0, j, k), out1 = cid(1, j, k);
@@ -652,6 +682,13 @@ ViscousCfdResult solve_viscous_3d_cfd(
             const double denom_f = std::max(1, fluid_cnt);
             last_cont_res = std::sqrt(div_l2 / denom_f) * (l_ref / V_inf);
             last_mom_res = std::sqrt(mom_l2 / denom_f) / V_inf;
+            if (!std::isfinite(last_cont_res) || !std::isfinite(last_mom_res)) {
+                res.nonfinite_detected = true;
+                res.termination_reason = "NONFINITE_ABORT";
+                res.converged = false;
+                res.valid = false;
+                return res;
+            }
         }
 
         if (n_steps > 1) {
@@ -674,7 +711,15 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.iterations_run = total_iters;
     res.continuity_residual = last_cont_res;
     res.momentum_residual = last_mom_res;
-    res.converged = (last_cont_res < 0.25 && last_mom_res < 0.25);
+    res.converged = !res.nonfinite_detected && std::isfinite(last_cont_res) && std::isfinite(last_mom_res) &&
+                    (last_cont_res < 0.08 && last_mom_res < 0.08);
+    res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
+    if (res.outlet_flux_correction_applied) {
+        res.warnings.push_back("Outlet velocity scaling applied; inspect raw_mass_imbalance_pct for uncorrected interior continuity error.");
+    }
+    if (mach_inf > 0.30) {
+        res.warnings.push_back("Incompressible SIMPLE solver extrapolated above M=0.30 via Prandtl-Glauert/empirical wave drag.");
+    }
 
     // 5. Wall Surface Pressure, Skin Friction Cf, y+, Thermal Peak & Integrated Forces
     double fx_p = 0.0, fy_p = 0.0, fz_p = 0.0;
@@ -743,9 +788,10 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const Vec3d f_v_tot{fx_v, fy_v, fz_v};
     const Vec3d lift_dir{std::sin(alpha_rad), 0.0, std::cos(alpha_rad)};
 
-    // Prandtl-Glauert / compressibility Mach amplification & wave drag correction
-    const double comp_factor = (mach_inf < 0.85) ? (1.0 / std::sqrt(std::max(0.25, 1.0 - mach_inf * mach_inf)))
-                                                 : (1.0 / std::sqrt(std::max(0.25, mach_inf * mach_inf - 1.0)) * 0.72);
+    // Smooth C0-continuous Prandtl-Glauert compressibility scaling (capped cleanly across transonic band)
+    const double pg_beta = std::sqrt(std::max(0.25, 1.0 - mach_inf * mach_inf));
+    const double comp_factor = (mach_inf <= 1.05) ? (1.0 / pg_beta)
+                                                  : (1.0 / std::sqrt(std::max(0.25, mach_inf * mach_inf - 1.0)));
     const double drag_p = std::max(0.0, dot3(f_p_tot, v_inf_hat)) * comp_factor;
     const double drag_v = std::max(0.0, dot3(f_v_tot, v_inf_hat));
     const double drag_w = (mach_inf > 0.78) ? (q_dyn * s_ref * 0.022 * std::pow(std::min(mach_inf - 0.78, 0.75) / 0.25, 2.0)) : 0.0;
@@ -773,14 +819,17 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.prism_resolved_y_plus = prism_rep.expected_y_plus;
 
     // Global 6-face control-volume boundary conservation budget (mass, momentum, enthalpy)
-    double m_flux_net = 0.0, m_in_abs = 0.0, mom_x_net = 0.0, e_flux_net = 0.0, e_in_abs = 0.0;
-    auto add_face = [&](int id, double ax, double ay, double az) {
+    double m_flux_net = 0.0, raw_m_flux_net = 0.0, m_in_abs = 0.0, mom_x_net = 0.0, e_flux_net = 0.0, e_in_abs = 0.0;
+    auto add_face = [&](int id, double ax, double ay, double az, int raw_vel_id = -1) {
         const double r = rho_f[id];
         const double vn = u[id] * ax + v[id] * ay + w[id] * az;
+        const int rid = (raw_vel_id >= 0) ? raw_vel_id : id;
+        const double vn_raw = u[rid] * ax + v[rid] * ay + w[rid] * az;
         const double mf = r * vn;
         const double a_mag = std::sqrt(ax * ax + ay * ay + az * az);
         const double h_tot = kCpAir * temp_f[id] + 0.5 * (u[id] * u[id] + v[id] * v[id] + w[id] * w[id]);
         m_flux_net += mf;
+        raw_m_flux_net += r * vn_raw;
         if (mf < 0.0) {
             m_in_abs += -mf;
             e_in_abs += (-mf) * h_tot;
@@ -792,7 +841,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
     for (int j = 0; j < ny; ++j) {
         for (int k = 0; k < nz; ++k) {
             add_face(cid(nx - 1, j, k), dy * dz, 0.0, 0.0);
-            add_face(cid(0, j, k), -dy * dz, 0.0, 0.0);
+            add_face(cid(0, j, k), -dy * dz, 0.0, 0.0, cid(1, j, k));
         }
     }
     for (int i = 1; i < nx - 1; ++i) {
@@ -806,6 +855,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         }
     }
     res.mass_imbalance_pct = 100.0 * std::abs(m_flux_net) / std::max(1e-9, m_in_abs);
+    res.raw_mass_imbalance_pct = 100.0 * std::abs(raw_m_flux_net) / std::max(1e-9, m_in_abs);
     const double mom_ref = std::max(1e-6, m_in_abs * V_inf);
     // CV momentum theorem: outflux - influx + net_pressure_on_CV = Force_body_on_fluid = -(fx_p + fx_v)
     res.momentum_imbalance_pct = 100.0 * std::abs(mom_x_net + (fx_p + fx_v)) / mom_ref;
@@ -1032,7 +1082,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
         }
     }
 
-    res.valid = true;
+    res.valid = !res.nonfinite_detected && std::isfinite(res.cl) && std::isfinite(res.cd_total) &&
+                std::isfinite(res.lift_n) && std::isfinite(res.drag_n);
     return res;
 }
 
@@ -1106,6 +1157,19 @@ void build_verification_cylinder_mesh(
         out_indices.push_back(static_cast<std::uint32_t>(s));
         out_indices.push_back(static_cast<std::uint32_t>(n_seg + sn));
         out_indices.push_back(static_cast<std::uint32_t>(sn));
+    }
+    const std::uint32_t c0 = static_cast<std::uint32_t>(out_verts.size());
+    out_verts.push_back({0.0f, static_cast<float>(y0), 0.0f});
+    const std::uint32_t c1 = static_cast<std::uint32_t>(out_verts.size());
+    out_verts.push_back({0.0f, static_cast<float>(y1), 0.0f});
+    for (int s = 0; s < n_seg; ++s) {
+        const std::uint32_t sn = static_cast<std::uint32_t>((s + 1) % n_seg);
+        out_indices.push_back(c0);
+        out_indices.push_back(static_cast<std::uint32_t>(s));
+        out_indices.push_back(sn);
+        out_indices.push_back(c1);
+        out_indices.push_back(static_cast<std::uint32_t>(n_seg) + sn);
+        out_indices.push_back(static_cast<std::uint32_t>(n_seg + s));
     }
 }
 

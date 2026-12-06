@@ -524,7 +524,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
         }
     }
 
-    // Collect fixed nodes from requested face_ids (fallback: minimum-X nodes)
+    // Collect fixed nodes from requested face_ids (only fall back to minimum-X cantilever if none were specified)
     std::vector<uint8_t> is_fixed(nn, 0);
     for (int fid : fixed_face_ids) {
         auto it = mesh.face_id_to_nodes.find(fid);
@@ -532,14 +532,21 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
             for (int nid : it->second) is_fixed[nid] = 1;
         }
     }
-    int fixed_cnt = std::count(is_fixed.begin(), is_fixed.end(), 1);
+    int fixed_cnt = static_cast<int>(std::count(is_fixed.begin(), is_fixed.end(), 1));
     double min_x = mesh.nodes_m[0][0], max_x = mesh.nodes_m[0][0];
     for (const auto &p : mesh.nodes_m) {
         min_x = std::min(min_x, p[0]);
         max_x = std::max(max_x, p[0]);
     }
     const double span_x = std::max(1e-3, max_x - min_x);
-    if (fixed_cnt < 3) {
+    if (!fixed_face_ids.empty() && fixed_cnt < 3) {
+        res.fixed_dofs = 3 * fixed_cnt;
+        res.termination_reason = "UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS";
+        return res;
+    }
+    if (fixed_face_ids.empty() && fixed_cnt < 3) {
+        res.used_default_cantilever_bc = true;
+        res.warnings.push_back("No fixed_face_ids provided; default min-X root cantilever fixture applied.");
         for (int i = 0; i < nn; ++i) {
             if (!is_fixed[i] && mesh.nodes_m[i][0] <= min_x + 0.06 * span_x) {
                 is_fixed[i] = 1;
@@ -556,6 +563,10 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
         }
     }
     res.fixed_dofs = 3 * fixed_cnt;
+    if (res.fixed_dofs < 6) {
+        res.termination_reason = "UNCONSTRAINED_RIGID_BODY";
+        return res;
+    }
 
     std::vector<int> load_nodes;
     for (int fid : loaded_face_ids) {
@@ -618,7 +629,9 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
     // K is symmetric positive definite (3-DOF/node H8 elasticity); use Jacobi-preconditioned BiCGSTAB cleanly
     // (scalar pair-AMG in units_and_sparse pairs interleaved x/y/z DOFs, so Krylov Jacobi BiCGSTAB is safer here).
     const auto rep = solve_bicgstab(K, rhs, u, 5000, 1e-7);
-    res.converged = rep.converged || (rep.relative_residual < 1e-4);
+    res.nonfinite_detected = rep.nonfinite_detected;
+    res.converged = !rep.nonfinite_detected && (rep.converged || (rep.relative_residual < 1e-4));
+    res.termination_reason = res.nonfinite_detected ? "NONFINITE_ABORT" : (res.converged ? "CONVERGED" : "ITERATION_LIMIT");
 
     double max_d = 0.0;
     for (int i = 0; i < nn; ++i) {
@@ -656,7 +669,13 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
 
 ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     ArbitraryMeshFeaResult res;
-    if (!deck.valid) return res;
+    if (!deck.valid || deck.nodes_m.empty() || !std::isfinite(deck.youngs_modulus_pa) ||
+        deck.youngs_modulus_pa <= 0.0 || !std::isfinite(deck.poisson_ratio) ||
+        deck.poisson_ratio <= -0.99 || deck.poisson_ratio >= 0.499) {
+        res.nonfinite_detected = !std::isfinite(deck.youngs_modulus_pa) || !std::isfinite(deck.poisson_ratio);
+        res.termination_reason = "INVALID_DECK";
+        return res;
+    }
     const int nn = static_cast<int>(deck.nodes_m.size());
     const bool has_shells = !deck.quad8_elements.empty();
     const int stride = has_shells ? 5 : 3;
@@ -807,6 +826,10 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
         if (nid >= 0 && nid < nn) spc_mask[nid] = 1;
     }
     res.fixed_dofs = static_cast<int>(stride * std::count(spc_mask.begin(), spc_mask.end(), 1));
+    if (res.fixed_dofs == 0) {
+        res.termination_reason = "UNCONSTRAINED_RIGID_BODY";
+        return res;
+    }
 
     // Unilateral CGAP + geometric follower load iteration (2-3 outer active-set updates)
     std::vector<uint8_t> gap_closed(deck.cgap_elements.size(), 1);
@@ -955,8 +978,12 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     if (deck.creep_a > 0.0 && deck.creep_hold_s > 0.0) {
         const double sig_pa = std::max(1.0e5, res.peak_von_mises_mpa * 1.0e6);
         res.creep_strain_pct = 100.0 * deck.creep_a * std::pow(sig_pa / 1.0e6, deck.creep_n) * deck.creep_hold_s;
+        if (res.creep_strain_pct > 10.0) {
+            res.warnings.push_back("Computed Norton creep strain > 10%; small-strain secondary creep law exceeded.");
+        }
     }
-    res.valid = res.converged && std::isfinite(res.peak_von_mises_mpa);
+    res.valid = !res.nonfinite_detected && res.converged && std::isfinite(res.peak_von_mises_mpa) && std::isfinite(res.max_disp_mm);
+    res.termination_reason = res.nonfinite_detected ? "NONFINITE_ABORT" : (res.converged ? "CONVERGED" : "ITERATION_LIMIT");
     return res;
 }
 

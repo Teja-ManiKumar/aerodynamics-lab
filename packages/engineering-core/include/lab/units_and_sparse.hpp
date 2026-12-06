@@ -107,11 +107,13 @@ struct CsrMatrix {
 
 struct SparseSolveReport {
     bool converged = false;
+    bool nonfinite_detected = false;
     int iterations = 0;
     double initial_residual = 0.0;
     double final_residual = 0.0;
     double relative_residual = 1.0;
     int omp_threads_used = 1;
+    std::string termination_reason = "not_run";
 };
 
 // Preconditioned Conjugate Gradient for symmetric positive-definite matrices (Galerkin 2-level aggregation AMG + Jacobi).
