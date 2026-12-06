@@ -840,6 +840,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
     std::vector<double> u_star(n_cells), v_star(n_cells), w_star(n_cells);
     std::vector<double> d_p(n_cells, d_p_base);
     std::vector<double> dpdx_c(n_cells, 0.0), dpdy_c(n_cells, 0.0), dpdz_c(n_cells, 0.0);
+    std::vector<double> p_dxp(n_cells, 0.0), p_dxm(n_cells, 0.0), p_dyp(n_cells, 0.0),
+                        p_dym(n_cells, 0.0), p_dzp(n_cells, 0.0), p_dzm(n_cells, 0.0), p_diag(n_cells, 0.0);
 
     auto measure_cont_stage = [&](const std::vector<double> &ua, const std::vector<double> &va, const std::vector<double> &wa,
                                   bool include_rc) -> ContinuityStageNorm {
@@ -1242,34 +1244,52 @@ ViscousCfdResult solve_viscous_3d_cfd(
 
             const double sor_w = 1.50;
             const int max_sor = (cfg.mms_source_cb || cfg.boundary_mode != ViscousBoundaryMode::ExternalAeroSlipFarfield) ? 128 : 64;
+            const double pp_lim = std::max(500.0, 20.0 * q_dyn);
+            const double dpp_tol = (cfg.mms_dirichlet_cb || cfg.boundary_mode != ViscousBoundaryMode::ExternalAeroSlipFarfield)
+                                     ? (1e-9 * std::max(1.0, q_dyn))
+                                     : (1e-5 * std::max(1.0, q_dyn));
+            // Precompute invariant Poisson stencil coefficients once per outer iteration (bit-identical)
+            for (int i = 1; i < nx - 1; ++i) {
+                const double dx_i = dxc[i], dx_p = xmid[i + 1] - xmid[i], dx_m = xmid[i] - xmid[i - 1];
+                for (int j = 1; j < ny - 1; ++j) {
+                    const double dy_j = dyc[j], dy_p = ymid[j + 1] - ymid[j], dy_m = ymid[j] - ymid[j - 1];
+                    for (int k = 1; k < nz - 1; ++k) {
+                        const double dz_k = dzc[k], dz_p = zmid[k + 1] - zmid[k], dz_m = zmid[k] - zmid[k - 1];
+                        const int id = cid(i, j, k);
+                        if (solid[id]) { p_diag[id] = 0.0; continue; }
+                        const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
+                        const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
+                        const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
+                        const double ax_f = dy_j * dz_k, ay_f = dx_i * dz_k, az_f = dx_i * dy_j;
+                        const double dxp = (solid[ip] || beta_xp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[ip]) * beta_xp[id] * ax_f / dx_p);
+                        const double dxm = (solid[im] || beta_xm[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[im]) * beta_xm[id] * ax_f / dx_m);
+                        const double dyp = (solid[jp] || beta_yp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[jp]) * beta_yp[id] * ay_f / dy_p);
+                        const double dym = (solid[jm] || beta_ym[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[jm]) * beta_ym[id] * ay_f / dy_m);
+                        const double dzp = (solid[kp] || beta_zp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[kp]) * beta_zp[id] * az_f / dz_p);
+                        const double dzm = (solid[km] || beta_zm[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[km]) * beta_zm[id] * az_f / dz_m);
+                        p_dxp[id] = dxp; p_dxm[id] = dxm;
+                        p_dyp[id] = dyp; p_dym[id] = dym;
+                        p_dzp[id] = dzp; p_dzm[id] = dzm;
+                        p_diag[id] = dxp + dxm + dyp + dym + dzp + dzm;
+                    }
+                }
+            }
             for (int gs = 0; gs < max_sor; ++gs) {
                 double max_dpp = 0.0;
                 for (int color = 0; color < 2; ++color) {
                     for (int i = 1; i < nx - 1; ++i) {
-                        const double dx_i = dxc[i], dx_p = xmid[i + 1] - xmid[i], dx_m = xmid[i] - xmid[i - 1];
                         for (int j = 1; j < ny - 1; ++j) {
-                            const double dy_j = dyc[j], dy_p = ymid[j + 1] - ymid[j], dy_m = ymid[j] - ymid[j - 1];
-                            for (int k = 1; k < nz - 1; ++k) {
-                                if (((i + j + k) & 1) != color) continue;
-                                const double dz_k = dzc[k], dz_p = zmid[k + 1] - zmid[k], dz_m = zmid[k] - zmid[k - 1];
+                            const int k_start = 1 + (((i + j + 1) & 1) != color ? 1 : 0);
+                            for (int k = k_start; k < nz - 1; k += 2) {
                                 const int id = cid(i, j, k);
-                                if (solid[id]) continue;
+                                const double diag = p_diag[id];
+                                if (diag <= 1e-22) continue;
                                 const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
                                 const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
                                 const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                                const double ax_f = dy_j * dz_k, ay_f = dx_i * dz_k, az_f = dx_i * dy_j;
-                                const double dxp = (solid[ip] || beta_xp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[ip]) * beta_xp[id] * ax_f / dx_p);
-                                const double dxm = (solid[im] || beta_xm[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[im]) * beta_xm[id] * ax_f / dx_m);
-                                const double dyp = (solid[jp] || beta_yp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[jp]) * beta_yp[id] * ay_f / dy_p);
-                                const double dym = (solid[jm] || beta_ym[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[jm]) * beta_ym[id] * ay_f / dy_m);
-                                const double dzp = (solid[kp] || beta_zp[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[kp]) * beta_zp[id] * az_f / dz_p);
-                                const double dzm = (solid[km] || beta_zm[id] <= 0.0) ? 0.0 : (0.5 * (d_p[id] + d_p[km]) * beta_zm[id] * az_f / dz_m);
-                                const double diag = dxp + dxm + dyp + dym + dzp + dzm;
-                                if (diag <= 1e-22) continue;
-                                const double rhs = (dxp * pp[ip] + dxm * pp[im] +
-                                                    dyp * pp[jp] + dym * pp[jm] +
-                                                    dzp * pp[kp] + dzm * pp[km]) - div_u[id];
-                                const double pp_lim = std::max(500.0, 20.0 * q_dyn);
+                                const double rhs = (p_dxp[id] * pp[ip] + p_dxm[id] * pp[im] +
+                                                    p_dyp[id] * pp[jp] + p_dym[id] * pp[jm] +
+                                                    p_dzp[id] * pp[kp] + p_dzm[id] * pp[km]) - div_u[id];
                                 const double raw_pp = rhs / diag;
                                 const double pp_new = std::clamp(raw_pp, -pp_lim, pp_lim);
                                 if (std::abs(raw_pp - pp_new) > 1e-12) { ++res.clamp_activations; ++res.clamp_counts.pressure; res.corr_delta_p_sum_pa_m3 += cell_vfluid[id] * std::abs(pp_new - raw_pp); }
@@ -1280,9 +1300,6 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         }
                     }
                 }
-                const double dpp_tol = (cfg.mms_dirichlet_cb || cfg.boundary_mode != ViscousBoundaryMode::ExternalAeroSlipFarfield)
-                                         ? (1e-9 * std::max(1.0, q_dyn))
-                                         : (1e-5 * std::max(1.0, q_dyn));
                 if (gs > 8 && max_dpp < dpp_tol) break;
             }
 

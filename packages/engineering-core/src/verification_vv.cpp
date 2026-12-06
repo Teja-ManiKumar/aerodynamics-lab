@@ -2084,9 +2084,32 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         return solve_viscous_3d_cfd(v, idx, cfg);
     };
 
-    const auto r_coarse = run_subsonic_wing(34, 22, 20, "", "", 600);
-    const auto r_med = run_subsonic_wing(44, 28, 26, "", "", 800);
-    const auto r_fine = run_subsonic_wing(56, 36, 34, "", "", 1200);
+    // Controlled Single-Factor Subsonic Comparison (identical wing 1.80,0.36,0.36,0,0.16; S_ref=0.648; chord=0.36; max_it=600,800,1200; bounds)
+    auto run_subsonic_ctrl = [&](int nx, int ny, int nz, int max_it, bool cutcell, bool redist, bool pre_pp) {
+        std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+        build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, v, idx);
+        ViscousCfdConfig cfg;
+        cfg.closure = ViscousClosureMode::RANS_KW_SST;
+        cfg.use_cut_cells = cutcell;
+        cfg.use_staircase_legacy = !cutcell;
+        cfg.enable_cut_cell_redistribution = redist;
+        cfg.redistribute_before_pressure_correction = pre_pp;
+        cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
+        cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
+        cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
+        return solve_viscous_3d_cfd(v, idx, cfg);
+    };
+    const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, true, false);
+    const auto cc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, true, true, false);
+    const auto cc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, true, true, false);
+    auto scale_hist_ref = [](ViscousCfdResult r) {
+        r.cl *= (0.648 / 0.60);
+        r.cd_total *= (0.648 / 0.60);
+        return r;
+    };
+    const auto r_coarse = scale_hist_ref(cc_ctrl_c);
+    const auto r_med = scale_hist_ref(cc_ctrl_m);
+    const auto r_fine = scale_hist_ref(cc_ctrl_f);
 
     // Full 2N vs (N save + N resume) bit-exact checkpoint verification + corruption & incompatibility rejection
     namespace fs = std::filesystem;
@@ -2233,24 +2256,6 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         d.nasa_tm4074_naca0012.blocker_reason = "subsonic_wing_cutcell_baseline_unconverged_or_nonmonotone";
     }
 
-    // Controlled Single-Factor Subsonic Comparison (identical wing 1.80,0.36,0.36,0,0.16; S_ref=0.648; chord=0.36; max_it=600,800,1200; bounds)
-    auto run_subsonic_ctrl = [&](int nx, int ny, int nz, int max_it, bool cutcell, bool redist, bool pre_pp) {
-        std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
-        build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, v, idx);
-        ViscousCfdConfig cfg;
-        cfg.closure = ViscousClosureMode::RANS_KW_SST;
-        cfg.use_cut_cells = cutcell;
-        cfg.use_staircase_legacy = !cutcell;
-        cfg.enable_cut_cell_redistribution = redist;
-        cfg.redistribute_before_pressure_correction = pre_pp;
-        cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
-        cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
-        cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
-        return solve_viscous_3d_cfd(v, idx, cfg);
-    };
-    const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, true, false);
-    const auto cc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, true, true, false);
-    const auto cc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, true, true, false);
     d.subsonic_wing_controlled_cutcell = make_gci_report(
         "Subsonic_Wing_Controlled_CutCell_S0648",
         cc_ctrl_c.cl, cc_ctrl_m.cl, cc_ctrl_f.cl,
