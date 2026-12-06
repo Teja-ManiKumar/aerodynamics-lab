@@ -364,14 +364,18 @@ void draw_live_polar_and_convergence_window(
         ImGui::Text("3D RANS Convergence History (%zu iterations)", cache.live_residuals.size());
     }
     if (!cache.live_residuals.empty()) {
-        std::vector<float> iters, r_mass, r_en;
+        const auto &last_r = cache.live_residuals.back();
+        ImGui::Text("Latest Iter %d: log10(Mass)=%.2f log10(Mom)=%.2f log10(E)=%.2f | CL=%.3f CD=%.4f",
+                    last_r.iter, last_r.log10_mass_res, last_r.log10_mom_res, last_r.log10_energy_res,
+                    last_r.cl, last_r.cd);
+        std::vector<float> iters, r_mass, r_mom;
         for (std::size_t i = 0; i < cache.live_residuals.size(); ++i) {
             iters.push_back(static_cast<float>(cache.live_residuals[i].iter));
             r_mass.push_back(static_cast<float>(cache.live_residuals[i].log10_mass_res));
-            r_en.push_back(static_cast<float>(cache.live_residuals[i].log10_energy_res));
+            r_mom.push_back(static_cast<float>(cache.live_residuals[i].log10_mom_res));
         }
         draw_interactive_xy_chart("##ResChart", "Iter", "log10(Residual)",
-                                  iters, r_mass, r_en, "Mass", "Energy", 125.0f);
+                                  iters, r_mass, r_mom, "Mass", "Momentum", 125.0f);
     }
     ImGui::End();
 }

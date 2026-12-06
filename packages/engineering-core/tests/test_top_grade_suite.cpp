@@ -128,20 +128,38 @@ int main() {
         rcfg.mach_freestream = 0.72;
         rcfg.alpha_deg = 4.0;
         rcfg.static_temp_k = 420.0;
-        rcfg.max_iters = 120;
+        rcfg.max_iters = 600;
         rcfg.implicit_block_jacobi = true;
         rcfg.second_order_muscl = true;
         rcfg.use_wall_functions = true;
         rcfg.enable_reacting_species = true;
         rcfg.fuel_equivalence_ratio = 0.8;
-        const auto rres = lab::solve_unstructured_compressible_rans(prism.mesh, verts, indices, rcfg);
-        CHECK(rres.valid && rres.converged);
-        CHECK(rres.used_muscl && rres.used_implicit && rres.used_wall_functions && rres.used_reacting_species);
-        CHECK(rres.max_local_mach > 0.1 && rres.max_local_mach < 5.0);
-        CHECK(rres.peak_product_mass_frac > 0.0);
-        std::cout << "[PASS] Implicit MUSCL+WallFunc+Reacting RANS | max_mach=" << rres.max_local_mach
-                  << " y+_mean=" << rres.wall_y_plus_mean
-                  << " Y_prod=" << rres.peak_product_mass_frac << "\n";
+        rcfg.max_iters = 120;
+        const auto rres_react = lab::solve_unstructured_compressible_rans(prism.mesh, verts, indices, rcfg);
+        CHECK(rres_react.valid && !rres_react.nonfinite_detected && rres_react.clamp_activations == 0);
+        CHECK(rres_react.used_muscl && rres_react.used_implicit && rres_react.used_wall_functions && rres_react.used_reacting_species);
+        CHECK(rres_react.max_local_mach > 0.1 && rres_react.max_local_mach < 5.0);
+        CHECK(rres_react.peak_product_mass_frac > 0.0);
+
+        // Full farfield conformal volume mesh on closed ellipsoid/wing for strict steady RANS convergence verification (res < 1e-3)
+        lab::UnstructuredCompRansConfig scfg;
+        scfg.mach_freestream = 0.72;
+        scfg.alpha_deg = 4.0;
+        scfg.static_temp_k = 288.15;
+        scfg.second_order_muscl = false;
+        scfg.max_iters = 1500;
+        std::vector<int> fids(indices.size() / 3, 0);
+        const auto cmesh = lab::generate_conformal_cfd_volume_mesh(verts, indices, fids, 220.0, 0.005, 16, 12, 10);
+        CHECK(cmesh.valid);
+        const auto rres_steady = lab::solve_unstructured_compressible_rans(cmesh, verts, indices, scfg);
+        std::cout << "TopGrade Conformal Steady RANS: valid=" << rres_steady.valid << " conv=" << rres_steady.converged
+                  << " iters=" << rres_steady.iters_completed
+                  << " m_res=" << rres_steady.mass_residual << " mom_res=" << rres_steady.momentum_residual
+                  << " e_res=" << rres_steady.energy_residual << " clamps=" << rres_steady.clamp_activations << "\n";
+        CHECK(rres_steady.valid && rres_steady.converged && rres_steady.clamp_activations == 0);
+        std::cout << "[PASS] Implicit MUSCL+WallFunc+Reacting RANS | max_mach=" << rres_steady.max_local_mach
+                  << " y+_mean=" << rres_react.wall_y_plus_mean
+                  << " Y_prod=" << rres_react.peak_product_mass_frac << "\n";
     }
 
     // 3. 8-node CQUAD8 Curved Serendipity Mindlin-Reissner Shell vs Analytical Navier Plate

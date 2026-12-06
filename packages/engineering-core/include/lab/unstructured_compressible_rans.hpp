@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace lab {
@@ -18,9 +19,27 @@ enum class RansLinearSolver {
 struct LiveRansProgress {
     int iter = 0;
     double log10_mass_res = 0.0;
+    double log10_mom_res = 0.0;
     double log10_energy_res = 0.0;
+    double raw_mass_res = 0.0;
+    double raw_mom_res = 0.0;
+    double raw_energy_res = 0.0;
     double cl = 0.0;
     double cd = 0.0;
+};
+
+struct RansClampCounts {
+    int input = 0;
+    int rho = 0;
+    int mom = 0;
+    int rhoE = 0;
+    int k = 0;
+    int omega = 0;
+    int muscl_limiter = 0;
+
+    int total() const {
+        return input + rho + mom + rhoE + k + omega + muscl_limiter;
+    }
 };
 
 struct ShrinkWrapResult {
@@ -48,6 +67,21 @@ struct UnstructuredCompRansConfig {
     bool enable_mrf = false;
     double mrf_omega_rad_s = 0.0;
     double mrf_radius_m = 0.35;
+    double mass_res_tol = 1e-3;
+    double mom_res_tol = 1e-3;
+    double energy_res_tol = 5e-3;
+    double ref_area_m2 = -1.0;
+    double dynamic_viscosity_override_pa_s = -1.0;
+    bool inviscid_euler_only = false;
+    bool enable_positivity_floors = true;
+    bool unsteady_global_dt = false;
+    double fixed_dt_s = 0.0;
+    double cfl_override = -1.0;
+    std::string checkpoint_in_path{};
+    std::string checkpoint_out_path{};
+    int checkpoint_every_iters = 0;
+    std::function<std::array<double, 7>(const std::array<double, 3> &pos, double sim_time_s)> initial_state_cb{};
+    std::function<std::array<double, 5>(const std::array<double, 3> &pos)> mms_source_cb{};
     std::function<bool(const LiveRansProgress &)> progress_cb{};
 };
 
@@ -80,6 +114,7 @@ struct UnstructuredCompRansResult {
     bool canceled_by_user = false;
     bool nonfinite_detected = false;
     int clamp_activations = 0;
+    RansClampCounts clamp_counts{};
     int iters_completed = 0;
     std::string termination_reason = "NOT_RUN";
     int n_cells = 0;
@@ -87,6 +122,8 @@ struct UnstructuredCompRansResult {
     int sharp_ridges_captured = 0;
     double cl = 0.0;
     double cd = 0.0;
+    double cl_tail_delta_5 = 0.0;
+    double cd_tail_delta_5 = 0.0;
     double max_local_mach = 0.0;
     double peak_temp_k = 0.0;
     double mean_cf = 0.0;
@@ -94,17 +131,37 @@ struct UnstructuredCompRansResult {
     double peak_fuel_mass_frac = 0.0;
     double peak_product_mass_frac = 0.0;
     double mass_residual = 1.0;
+    double momentum_residual = 1.0;
     double energy_residual = 1.0;
+    double mass_residual_initial = 0.0;
+    double mom_residual_initial = 0.0;
+    double energy_residual_initial = 0.0;
+    double mass_residual_reduction = 1.0;
+    double mom_residual_reduction = 1.0;
+    double energy_residual_reduction = 1.0;
+    double global_mass_imbalance_pct = 0.0;
+    double sim_time_s = 0.0;
+    bool checkpoint_written = false;
+    bool checkpoint_resumed = false;
+    std::string checkpoint_error{};
     std::vector<double> cell_rho_kg_m3;
     std::vector<double> cell_p_pa;
     std::vector<double> cell_temp_k;
     std::vector<double> cell_mach;
+    std::vector<double> cell_k;
+    std::vector<double> cell_omega;
+    std::vector<double> cell_mut_pa_s;
     std::vector<std::array<double, 3>> cell_vel_m_s;
     std::vector<float> tri_cp;
     std::vector<float> tri_cf;
     std::vector<float> tri_temp_k;
     std::vector<LiveRansProgress> convergence_history;
 };
+
+bool inspect_rans_checkpoint(
+    const std::string &path,
+    int expected_cells,
+    std::string &out_error);
 
 // Fault-tolerant non-manifold STL healer & voxel surface shrink-wrapper producing a closed watertight mesh.
 ShrinkWrapResult heal_and_shrinkwrap_stl(

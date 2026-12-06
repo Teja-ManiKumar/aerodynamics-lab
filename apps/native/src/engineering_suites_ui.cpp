@@ -144,12 +144,22 @@ void draw_engineering_suites_window(
             if (cfd_fea.has_viscous_3d) {
                 const auto &v = cfd_fea.viscous_res;
                 const std::string status_str = v.converged ? "CONVERGED" : ("NOT CONVERGED (" + v.termination_reason + ")");
-                ImGui::Text("Grid: %dx%dx%d (%d cells, %d solid cut-cells) | Iters=%d (%s)",
+                if (v.mach_inf > 0.30) {
+                    ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.15f, 1.0f),
+                                       "WARNING: M=%.2f > 0.30 — Viscous 3D SIMPLE is incompressible screening only (use Coupled Comp-RANS).",
+                                       v.mach_inf);
+                }
+                ImGui::Text("Grid: %dx%dx%d (%d cells, %d solid) | Iters=%d (%s)",
                             v.nx, v.ny, v.nz, v.total_cells, v.solid_cells, v.iterations_run, status_str.c_str());
-                ImGui::Text("Re=%.2e | M_inf=%.3f | Peak M_loc=%.3f | Div Res=%.2e",
-                            v.reynolds, v.mach_inf, v.peak_local_mach, v.continuity_residual);
+                ImGui::Text("Re=%.2e | M_inf=%.3f | Cont %.2e->%.2e | Mom %.2e->%.2e",
+                            v.reynolds, v.mach_inf,
+                            v.continuity_residual_initial, v.continuity_residual,
+                            v.momentum_residual_initial, v.momentum_residual);
                 ImGui::Text("CL=%.4f | CD_tot=%.5f (Pres=%.5f, Fric=%.5f, Wave=%.5f)",
                             v.cl, v.cd_total, v.cd_pressure, v.cd_friction, v.cd_wave);
+                ImGui::Text("Raw Mass Imb=%.3f%% | Corr=%.3f%% (m_scale=%.4f) | Clamps=%d | Mom Imb=%.2f%%",
+                            v.raw_mass_imbalance_pct, v.mass_imbalance_pct, v.last_outlet_m_scale,
+                            v.clamp_activations, v.momentum_imbalance_pct);
                 ImGui::Text("Mean Cf=%.5f | Mean y+=%.1f (Max %.1f) | Sep=%.1f%% | Tw=%.1f K",
                             v.mean_cf, v.mean_y_plus, v.max_y_plus, v.separation_frac * 100.0, v.max_wall_temp_k);
                 ImGui::Text("DDES Strouhal=%.3f | Q-Criterion Vortex Cores=%zu | Slice Cells=%zu",
@@ -628,11 +638,17 @@ void draw_engineering_suites_window(
                 }
             }
             if (ocl_res.valid) {
-                ImGui::Text("OpenCL (%s): %d cells %.1f ms | Schwarz=%d subs (%.2e halo) | CompRANS M=%.2f T=%.0fK | CHEMKIN=%.0fK | EM=%.1fW | 50k LoD=%.2fms",
+                ImGui::Text("OpenCL (%s): %d cells %.1f ms | Schwarz=%d subs (%.2e halo) | CHEMKIN=%.0fK | EM=%.1fW",
                             ocl_res.device_name.c_str(), ocl_res.total_cells, ocl_res.elapsed_ms,
                             schw_res.n_subdomains, schw_res.halo_continuity_err,
-                            uc_rans_res.max_local_mach, uc_rans_res.peak_temp_k,
-                            chem_res.flame_temp_k, em_res.total_em_loss_w, lod50_res.frustum_cull_ms);
+                            chem_res.flame_temp_k, em_res.total_em_loss_w);
+            }
+            if (uc_rans_res.n_cells > 0) {
+                ImGui::Text("CompRANS [%s] iters=%d: CL=%.3f CD=%.4f M=%.2f | Res(m=%.2e,mom=%.2e,e=%.2e) m_imb=%.2f%% clamps=%d",
+                            uc_rans_res.termination_reason.c_str(), uc_rans_res.iters_completed,
+                            uc_rans_res.cl, uc_rans_res.cd, uc_rans_res.max_local_mach,
+                            uc_rans_res.mass_residual, uc_rans_res.momentum_residual, uc_rans_res.energy_residual,
+                            uc_rans_res.global_mass_imbalance_pct, uc_rans_res.clamp_activations);
             }
             ImGui::EndTabItem();
         }
@@ -690,18 +706,24 @@ void draw_engineering_suites_window(
                 export_banner = "Exported V&V Dossier (.md & .json) -> " + rep_dir.string();
             }
             if (vv_ready) {
-                ImGui::Text("MMS Orders: CFD=%.3f | FEA=%.3f (Theoretical 2.000) | Restart=%s",
+                ImGui::Text("Linear Scalar MMS=%.3f (BiCGSTAB only) | FEA MMS=%.3f | Direct 3D NS MMS=%.3f | Comp Sod L1=%.3f",
                             vv_doc.cfd_poisson_mms.observed_order_l2,
                             vv_doc.fea_elastic_mms.observed_order_l2,
-                            vv_doc.restart_bit_exact_ok ? "BIT-EXACT" : "FAIL");
-                ImGui::Text("Analytical Cf err=%.2f%% | Wing 3-Grid GCI=%.2f%% (%s) Mass=%.3f%% Mom=%.2f%%",
-                            vv_doc.nasa_tmr_flat_plate.error_vs_reference_pct,
-                            vv_doc.nasa_tm4074_naca0012.gci_fine_pct,
+                            vv_doc.direct_cfd_checks.viscous_3d_ns_mms.observed_order_l2,
+                            vv_doc.direct_cfd_checks.rans_1d_sod_shock_tube.observed_order_l2);
+                ImGui::Text("Uniform Flow=%s | Couette/Pois=%s | Restart(Visc/RANS/Neg)=%d/%d/%d",
+                            (vv_doc.direct_cfd_checks.viscous_uniform_flow.passed && vv_doc.direct_cfd_checks.rans_uniform_flow.passed) ? "PASS" : "FAIL",
+                            (vv_doc.direct_cfd_checks.viscous_couette_flow.passed && vv_doc.direct_cfd_checks.viscous_poiseuille_flow.passed) ? "PASS" : "FAIL",
+                            vv_doc.restart_bit_exact_ok ? 1 : 0, vv_doc.rans_restart_bit_exact_ok ? 1 : 0, vv_doc.negative_ckpt_rejected_ok ? 1 : 0);
+                ImGui::Text("Subsonic Wing 3-Grid: %s (%s) [%s] m_imb=%.3f%%",
+                            vv_doc.nasa_tm4074_naca0012.passed ? "PASS" : "UNQUALIFIED",
                             vv_doc.nasa_tm4074_naca0012.convergence_regime.c_str(),
-                            vv_doc.conservation_mass_error_pct, vv_doc.conservation_momentum_error_pct);
-                ImGui::Text("Swept Transonic M=0.84 3-Grid GCI: %s (%s) | CQUAD8 Navier err=%.2f%% (%s)",
-                            vv_doc.onera_m6_wing.passed ? "PASS" : "DIAG_UNCONVERGED",
+                            vv_doc.nasa_tm4074_naca0012.blocker_reason.c_str(),
+                            vv_doc.conservation_mass_error_pct);
+                ImGui::Text("Swept Transonic M=0.84 Comp-RANS: %s (%s) [%s] | CQUAD8 Navier=%.2f%% (%s)",
+                            vv_doc.onera_m6_wing.passed ? "PASS" : "UNQUALIFIED",
                             vv_doc.onera_m6_wing.convergence_regime.c_str(),
+                            vv_doc.onera_m6_wing.blocker_reason.c_str(),
                             vv_doc.nafems_le1_membrane.error_vs_reference_pct,
                             vv_doc.nafems_le1_membrane.passed ? "PASS" : "FAIL");
             } else {

@@ -37,8 +37,13 @@ int main() {
     lab::UnstructuredCompRansConfig rcfg;
     rcfg.mach_freestream = 0.72;
     rcfg.alpha_deg = 4.0;
-    rcfg.max_iters = 40;
+    rcfg.max_iters = 800;
     const auto crans = lab::solve_unstructured_compressible_rans(aniso, verts, indices, rcfg);
+    std::fprintf(stderr, "Tier1 RANS: valid=%d conv=%d m_res=%.3e mom_res=%.3e e_res=%.3e red=(%.2e,%.2e,%.2e) clamps=%d mach=%.3f term=%s\n",
+                 crans.valid ? 1 : 0, crans.converged ? 1 : 0,
+                 crans.mass_residual, crans.momentum_residual, crans.energy_residual,
+                 crans.mass_residual_reduction, crans.mom_residual_reduction, crans.energy_residual_reduction,
+                 crans.clamp_activations, crans.max_local_mach, crans.termination_reason.c_str());
     LAB_CHECK(crans.valid && crans.converged && crans.max_local_mach > 0.3 && crans.peak_temp_k > 250.0);
     LAB_CHECK(crans.tri_cp.size() == 12 && crans.tri_temp_k.size() == 12);
 

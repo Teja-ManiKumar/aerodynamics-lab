@@ -706,17 +706,40 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
     cfd_fea_cache.cfd_progress_frac = 0.0f;
+    cfd_fea_cache.live_residuals.clear();
+    {
+        std::lock_guard<std::mutex> lk(native_solver_mutex_);
+        pending_live_residuals_.clear();
+        pending_progress_frac_ = 0.0f;
+    }
     export_banner = "Running 3D Viscous CFD asynchronously...";
     native_solver_busy_.store(true);
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, base_cache = std::move(base_cache),
                                           airspeed_snap, alpha_snap]() mutable {
+        std::vector<lab::LiveRansProgress> streamed_hist;
+        cfg.progress_cb = [this, &cfg, &streamed_hist](const lab::ViscousIterDiag &d) -> bool {
+            lab::LiveRansProgress lp;
+            lp.iter = d.iter;
+            lp.log10_mass_res = std::log10(std::max(1e-14, d.continuity_residual));
+            lp.log10_mom_res = std::log10(std::max(1e-14, d.momentum_residual));
+            lp.log10_energy_res = lp.log10_mom_res;
+            lp.cl = d.cl_est;
+            lp.cd = d.cd_est;
+            streamed_hist.push_back(lp);
+            {
+                std::lock_guard<std::mutex> lk(native_solver_mutex_);
+                pending_live_residuals_.push_back(lp);
+                pending_progress_frac_ = static_cast<float>(d.iter) / static_cast<float>(std::max(1, cfg.max_outer_iters));
+            }
+            return !cfd_cancel_flag.load();
+        };
         const auto r = lab::solve_viscous_3d_cfd(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::ViscousCfd;
         done.design_rev_hash = rev_hash;
-        done.canceled = cfd_cancel_flag.load();
+        done.canceled = cfd_cancel_flag.load() || r.canceled_by_user;
         if (!done.canceled) {
             if (!r.valid || r.nonfinite_detected) {
                 done.failed = true;
@@ -725,6 +748,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache = std::move(base_cache);
                 done.updated_cache.cfd_running = false;
                 done.updated_cache.cfd_progress_frac = 1.0f;
+                done.updated_cache.live_residuals = std::move(streamed_hist);
                 done.updated_cache.has_field = true;
                 done.updated_cache.has_viscous_3d = true;
                 done.updated_cache.design_rev_hash = rev_hash;
@@ -740,9 +764,12 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 if (!r.tri_cp.empty()) {
                     done.updated_cache.peak_suction_cp = *std::min_element(r.tri_cp.begin(), r.tri_cp.end());
                 }
-                char msg[240];
-                std::snprintf(msg, sizeof(msg), "3D Viscous %s [%s]: CL=%.3f CD=%.4f (Cf=%.5f y+=%.1f, %d cells)",
-                              r.closure_name.c_str(), r.termination_reason.c_str(), r.cl, r.cd_total, r.mean_cf, r.mean_y_plus, r.total_cells);
+                char msg[280];
+                const char *regime_tag = (r.mach_inf > 0.30) ? " [Incomp-Screening M>0.3]" : "";
+                std::snprintf(msg, sizeof(msg),
+                              "3D Viscous %s [%s]%s: CL=%.3f CD=%.4f | m_imb=%.2f%% clamps=%d | %d cells",
+                              r.closure_name.c_str(), r.termination_reason.c_str(), regime_tag,
+                              r.cl, r.cd_total, r.raw_mass_imbalance_pct, r.clamp_activations, r.total_cells);
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = ShadingMode::SurfaceCp;
@@ -934,19 +961,32 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.canceled = canceled;
 
         if (!canceled) {
-            done.updated_cache.has_field = cfd_res.valid || fea_res.valid;
+            const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
+            done.updated_cache.has_field = cfd_res.valid || rans_ok || fea_res.valid;
             if (!done.updated_cache.has_field) {
                 done.failed = true;
                 done.export_banner = "Arbitrary 3D Conformal Solve failed (" + fea_res.termination_reason + ")";
             } else {
-                if (cfd_res.valid) {
-                    done.updated_cache.has_viscous_3d = true;
+                if (rans_ok) {
+                    const auto &rr = done.updated_cache.last_unstruct_rans;
+                    done.updated_cache.n_fluid_cells = rr.n_cells;
+                    done.updated_cache.n_boundary_cut_cells = cfd_mesh.prism_bl_cells;
+                    done.updated_cache.integrated_cl = rr.cl;
+                    done.updated_cache.integrated_cd = rr.cd;
+                    done.updated_cache.panel_cp = rr.tri_cp;
+                    done.updated_cache.panel_cf = rr.tri_cf;
+                    if (!rr.tri_cp.empty()) {
+                        done.updated_cache.peak_suction_cp = *std::min_element(rr.tri_cp.begin(), rr.tri_cp.end());
+                    }
+                } else if (cfd_res.valid) {
                     done.updated_cache.n_fluid_cells = cfd_res.n_cells;
                     done.updated_cache.n_boundary_cut_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = cfd_res.cl;
                     done.updated_cache.integrated_cd = cfd_res.cd;
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;
                     done.updated_cache.panel_cp = cfd_res.tri_cp;
+                }
+                if (cfd_res.valid) {
                     done.updated_cache.streamlines_3d.clear();
                     if (!cfd_res.cell_vel_m_s.empty() && !cfd_mesh.cells.empty()) {
                         std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
@@ -1008,11 +1048,19 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                         done.updated_cache.panel_vm_mpa[t] = fea_res.quad_vm_mpa[best_q];
                     }
                 }
-                char msg[240];
-                std::snprintf(msg, sizeof(msg),
-                              "Arbitrary 3D Conformal: CFD=%d cells (CL=%.3f CD=%.4f) | FEA=%d H8 elems (VM=%.1f MPa, Disp=%.2f mm, minJ=%.2e)",
-                              cfd_res.n_cells, cfd_res.cl, cfd_res.cd, fea_res.n_elements,
-                              fea_res.peak_von_mises_mpa, fea_res.max_disp_mm, fea_mesh.min_jacobian);
+                char msg[300];
+                const auto &rr = done.updated_cache.last_unstruct_rans;
+                if (rr.valid) {
+                    std::snprintf(msg, sizeof(msg),
+                                  "Comp-RANS Conformal [%s]: CL=%.3f CD=%.4f m_imb=%.2f%% clamps=%d | FEA VM=%.1f MPa",
+                                  rr.termination_reason.c_str(), rr.cl, rr.cd, rr.global_mass_imbalance_pct,
+                                  rr.clamp_activations, fea_res.peak_von_mises_mpa);
+                } else {
+                    std::snprintf(msg, sizeof(msg),
+                                  "Potential Screening Conformal: CFD=%d cells (CL=%.3f CD=%.4f) | FEA=%d elems (VM=%.1f MPa)",
+                                  cfd_res.n_cells, cfd_res.cl, cfd_res.cd, fea_res.n_elements,
+                                  fea_res.peak_von_mises_mpa);
+                }
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = ShadingMode::StressVonMises;

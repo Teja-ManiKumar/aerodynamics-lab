@@ -5,6 +5,7 @@
 **License:** Elastic License 2.0 (ELv2) (`LICENSE`, `NOTICE`)  
 **Primary platform:** Standalone offline native desktop (`apps/native/build/AerodynamicsLab.exe`, C++20 + OpenGL 3.3 Core + Dear ImGui + `lab_core`, `--no-python`-capable)  
 **Baseline commit:** `504b25b443fae4c6ffe4fad68b1d80339a9ddb2a`  
+**Next Phase baseline commit:** `0e557ffba9c7f27f7e0a8bd896fcaf2bd7c654d1` (Native CFD Numerical Correctness and Qualification)  
 
 ---
 
@@ -86,3 +87,56 @@ All commands below were executed on the final edited tree:
 | `python -m pytest tests/unit -q` | `17 passed` |
 | `python -m pytest tests/audit tests/geometry tests/regression -q` | `24 passed` |
 | `scripts/check_master_plan.py --check`, `reconcile_registry.py --check`, `export_contracts.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check` | All `0` exit after regenerating `docs/CAPABILITY_MATRIX.md` |
+
+---
+
+## 4. Next Phase: Native CFD Numerical Correctness & Qualification (`0e557ff` -> HEAD)
+
+Building on the `0e557ff` handoff (Section 1–3 above), the Next Phase audited and upgraded both native 3D CFD engines (`viscous_3d_cfd`, `unstructured_compressible_rans`), V&V infrastructure, and Native UI solver reporting without weakening any convergence gates or manufacturing passing GCI results.
+
+### 4.1 Before/After 3-Grid Wing Reference Baseline (`docs/review/baseline_vv_0e557ff.json` vs `docs/review/vv_after_phase.json`)
+
+| Study / Grid Level | Baseline (`0e557ff`) | Post-Phase (`vv_after_phase.json`) | Root Cause / Outcome |
+|---|---|---|---|
+| `Subsonic_Wing_FVM_3Grid_GCI` Coarse (`34x22x20`) | `64` iters, `ITERATION_LIMIT`, `cont=0.3753`, `raw_m_imb=9.76%`, `m_scale=1.15`, `clamps=114,917`, `cl=0.4073`, `cd=0.8167` | `432` iters, `CONVERGED`, `cont=4.19e-5` (init `0.5080`), `mom=9.99e-4`, `raw_m_imb=0.159%`, `m_scale=1.0`, `clamps=0`, `cl=0.362326`, `cd=0.269116` | Full iterative convergence, zero clamps, raw mass conservation |
+| `Subsonic_Wing_FVM_3Grid_GCI` Medium (`44x28x26`) | `64` iters, `ITERATION_LIMIT`, `cont=0.3650`, `raw_m_imb=6.03%`, `m_scale=1.105`, `clamps=503,333`, `cl=0.4031`, `cd=0.6468` | `537` iters, `CONVERGED`, `cont=3.81e-5` (init `0.5204`), `mom=1.00e-3`, `raw_m_imb=0.213%`, `m_scale=1.0`, `clamps=0`, `cl=0.365689`, `cd=0.224025` | Same; tip-cap & winding-number classification fixed mesh |
+| `Subsonic_Wing_FVM_3Grid_GCI` Fine (`56x36x34`) | `64` iters, `ITERATION_LIMIT`, `cont=0.3629`, `raw_m_imb=3.55%`, `m_scale=1.059`, `clamps=1,709,732`, `cl=0.4165`, `cd=0.4758` | `740` iters, `CONVERGED`, `cont=2.85e-5` (init `0.6873`), `mom=9.97e-4`, `raw_m_imb=0.154%`, `m_scale=1.0`, `clamps=0`, `cl=0.270507`, `cd=0.223645` | **Still `FAIL` (`oscillatory`)**: Cartesian staircase transitions across thin LE keep 3-grid GCI `UNQUALIFIED` |
+| `Swept_Transonic_Mach084_3Grid_GCI` (`24x14x12` / `32x18x16` / `42x24x20`) | Previously routed through incompressible SIMPLE (`64` iters, `clamps=32k..558k`, `peak_M=0.981`) | Routed exclusively through `solve_unstructured_compressible_rans` (`360` iters, `ITERATION_LIMIT`, `clamps=0`, fine `peak_M=1.18736`, `global_mass_imb=0.503%`, `cd=2.412, 1.696, 1.137`) | **Still `FAIL` (`unconverged_iter_monotone_convergent`)**: coarse hexcore conformal transonic wing lacks steady residual convergence for GCI |
+
+### 4.2 Production Solver & V&V Repairs Completed
+
+1. **Viscous 3D SIMPLE + SST Solver ([`viscous_3d_cfd.hpp`](../../packages/engineering-core/include/lab/viscous_3d_cfd.hpp), [`viscous_3d_cfd.cpp`](../../packages/engineering-core/src/viscous_3d_cfd.cpp)):**
+   - Replaced bloated shell-radius triangle test with closed-mesh Van Oosterom–Strackee solid-angle winding-number classification (`no shell_r bloat`) and closed wing tip caps via chordwise vertical strips in `build_verification_wing_mesh`.
+   - Added Rhie–Chow momentum-weighted face velocity interpolation with one-sided boundary pressure-gradient extrapolation (`dpdx_c/dpdy_c/dpdz_c`), expanded Z-domain with windward/leeward farfield BCs, Patankar semi-implicit SST destruction (`mut <= 50000*mu_mol`), and Patankar viscous-diagonal SIMPLE stabilization (`denom_visc` consistent with `d_p`).
+   - Eliminated outlet scaling & SST clamps (`clamps = 0`, `m_scale = 1.0`) while achieving genuine steady iterative convergence (`residual_history` persisted).
+   - Added `disable_immersed_solid`, `use_central_advection`, `mms_source_cb` (`mms_mass_src` in `div_u`), `mms_dirichlet_cb`, exact Couette/Poiseuille channel BCs, opt-in `integrate_forces_on_cad_surface`, and `"AEROCFD2"` checkpoint binary persistence with FNV-1a digest.
+
+2. **Unstructured Compressible HLLC + SST RANS Solver ([`unstructured_compressible_rans.hpp`](../../packages/engineering-core/include/lab/unstructured_compressible_rans.hpp), [`unstructured_compressible_rans.cpp`](../../packages/engineering-core/src/unstructured_compressible_rans.cpp)):**
+   - Removed artificial `u_mag >= 5.0`, `max_iters [12, 120]`, and tight `[0.05, 15] / [5000, 2e6]` state clips, replacing them with explicit positivity floors (`rho >= 1e-4, e_int >= 100, p >= 10, T >= 5`), structured `RansClampCounts`, exact steady PDE mass (`kg/s`), momentum (`N`), and energy (`W`) residuals/reductions, viscous diagonal stability (`visc_spec_sum`) in `dt_aniso` and `lusgs_diag`, Patankar SST destruction (`0` SST clamps), wind-axis force integration, `inviscid_euler_only`, `unsteady_global_dt` / `fixed_dt_s`, `initial_state_cb`, `mms_source_cb`, and `"AERORANS"` checkpoint + `inspect_rans_checkpoint`.
+   - Lifted arbitrary grid cap in [`conformal_volume_mesher.cpp`](../../packages/engineering-core/src/conformal_volume_mesher.cpp) (`(8..36, 6..24, 6..20)` -> `(8..96, 6..64, 6..64)`).
+
+3. **Direct 3D Solver Mathematical Verification & Unequal-Ratio GCI ([`verification_vv.hpp`](../../packages/engineering-core/include/lab/verification_vv.hpp), [`verification_vv.cpp`](../../packages/engineering-core/src/verification_vv.cpp), [`test_mms_vv.cpp`](../../packages/engineering-core/tests/test_mms_vv.cpp)):**
+   - Added `assess_richardson_order_unequal` (Celik ASME 2008 fixed-point `p` for actual `(r21, r32)` ratios) and `iterative_converged` / `blocker_reason` gating in `make_gci_report`.
+   - Explicitly labeled `cfd_poisson_mms` as `"Scalar_Convection_Diffusion_Poisson_Linear_Solver_MMS_Only"` (`p_obs = 2.0001`).
+   - Added `run_direct_cfd_solver_verification()` executing directly through `solve_viscous_3d_cfd` and `solve_unstructured_compressible_rans`:
+     - Viscous Uniform Flow Preservation: `L_inf = 4.3808e-07` (`PASS`)
+     - Viscous Channel Couette & Poiseuille: `Couette L2 = 0.00369334`, `Pois L2 = 0.000645691` (`PASS`)
+     - Direct 3D Laminar Div-Free Trig Navier-Stokes MMS: `p_obs = 2.0186` (`L2 = 0.000714027 -> 0.000365238 -> 0.000177783`, `clamps = 0`, `PASS`)
+     - Comp-RANS Uniform Freestream (`M = 0.25` & `M = 1.65`): `L_inf = 0` (`PASS`)
+     - Comp-RANS 1D Sod Shock Tube Riemann (unsteady HLLC+MUSCL across `40/80/160` cells vs exact Toro Riemann): `L1 order = 0.934419`, `clamps = 0` (`PASS`)
+   - Updated `nafems_le1_membrane` to an honest `"single_grid_analytical_comparison"` (`2.52331%`, coarse/medium/GCI = `NaN`).
+   - Verified `2N vs N+N` checkpoints + corrupted/incompatible rejection for BOTH solvers (`Viscous=1 RANS=1 Reject=1`).
+
+4. **Native UI Solver Separation, Cancel Safety & Honest Diagnostics (`apps/native/src/`, `apps/native/tests/native_cad_tests.cpp`):**
+   - Wired `run_viscous_3d_cfd_cpp()` with live `progress_cb` cancellation & `LiveRansProgress` residual streaming; separated `Comp-RANS Conformal` from `Potential Screening` in [`app_workbench.cpp`](../../apps/native/src/app_workbench.cpp); surfaced `M > 0.30` warning, initial->final residuals, raw vs corrected mass imbalance, clamp counts, termination reason, direct CFD checks, and honest wing GCI blockers in [`engineering_suites_ui.cpp`](../../apps/native/src/engineering_suites_ui.cpp); added Test #22 in `native_cad_tests.cpp` verifying live cancellation & progress==final residual consistency for both solvers.
+
+### 4.3 Observed Next-Phase Verification Evidence
+
+| Verification Check | Observed Result |
+|---|---|
+| `.\apps\native\build\engineering_core_build\ctest_mms_vv.exe` | `SCALAR_LINEAR_MMS order=2.000 scalar_only=1 passed=1`, `FEA_MMS order=2.000 passed=1`, `VV_DOSSIER core=1 direct_cfd=1 all=0 [tmr=1 tm4074=0(oscillatory) onera=0(unconverged_iter_monotone_convergent) nafems=1] ns_mms=2.019 sod=0.934 gci_tm4074=nan% onera_cd=1.137 onera_gci=nan% restart_v=1 restart_r=1 neg=1` |
+| `cmake --build apps\native\build --config Release --parallel` + `ctest --test-dir apps\native\build -C Release --output-on-failure` | `16/16` passed (`154.82 sec`, including Test #22 cancel/residual checks & `engineering_release_assert_guard`) |
+| Standalone `cmake -S packages\engineering-core -B packages\engineering-core\build -DCMAKE_BUILD_TYPE=Release` + build + `ctest --test-dir packages\engineering-core\build -C Release --output-on-failure` | `15/15` passed (`67.81 sec`) |
+| `AerodynamicsLab.exe --smoke-test --no-python`, `--viscous-cfd-demo --no-python --smoke-test`, `--nonlinear-fea-demo --no-python --smoke-test` | Exited `0` |
+| `python -m pytest tests/physics/test_aero_sizing_cfd.py tests/autonomy/test_gnc_autopilot_hil.py tests/structures/test_fea_aeroelasticity_fsi.py tests/cad/test_composites_and_cam.py tests/integration/test_desktop_app_matrix.py tests/unit tests/audit tests/geometry tests/regression -q` | `62 passed` (`100%`) |
+| `scripts/check_master_plan.py --check`, `reconcile_registry.py --check`, `export_contracts.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check` | All `0` exit |

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -32,20 +34,22 @@ struct PrimState {
     double rho, u, v, w, p, T, c, H, k, omega;
 };
 
-PrimState cons_to_prim(const ConsState &q) {
+PrimState cons_to_prim(const ConsState &q, bool allow_positivity_floor = true) {
     PrimState w{};
-    w.rho = std::clamp(q.rho, 0.05, 25.0);
+    w.rho = allow_positivity_floor ? std::max(1e-4, q.rho) : q.rho;
     w.u = q.rhou / w.rho;
     w.v = q.rhov / w.rho;
     w.w = q.rhow / w.rho;
     const double ke = 0.5 * (w.u * w.u + w.v * w.v + w.w * w.w);
-    const double e_int = std::max(5.0e4, q.rhoE / w.rho - ke);
-    w.p = std::clamp((kGamma - 1.0) * w.rho * e_int, 5000.0, 2.0e6);
-    w.T = std::clamp(w.p / (w.rho * kRgas), 120.0, 2500.0);
+    const double e_raw = q.rhoE / w.rho - ke;
+    const double e_int = allow_positivity_floor ? std::max(100.0, e_raw) : std::max(1e-6, e_raw);
+    w.p = (kGamma - 1.0) * w.rho * e_int;
+    if (allow_positivity_floor) w.p = std::max(10.0, w.p);
+    w.T = std::max(5.0, w.p / (w.rho * kRgas));
     w.c = std::sqrt(kGamma * kRgas * w.T);
     w.H = (q.rhoE + w.p) / w.rho;
-    w.k = std::clamp(q.rhok / w.rho, 1e-6, 5000.0);
-    w.omega = std::clamp(q.rho_omega / w.rho, 1.0, 1.0e7);
+    w.k = std::max(1e-8, q.rhok / w.rho);
+    w.omega = std::max(1e-3, q.rho_omega / w.rho);
     return w;
 }
 
@@ -188,7 +192,192 @@ inline double tet_signed_volume6(
     return ab[0] * cx + ab[1] * cy + ab[2] * cz;
 }
 
+std::uint64_t fnv1a_bytes(const void *data, std::size_t len) {
+    std::uint64_t h = 14695981039346656037ULL;
+    const auto *p = static_cast<const unsigned char *>(data);
+    for (std::size_t i = 0; i < len; ++i) {
+        h ^= static_cast<std::uint64_t>(p[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+struct RansCheckpointHeader {
+    char magic[8];
+    std::uint32_t version;
+    std::int32_t n_cells;
+    std::int32_t n_faces;
+    std::int32_t iter_done;
+    std::int32_t n_history;
+    double sim_time_s;
+    double r_mass_init;
+    double r_mom_init;
+    double r_en_init;
+    RansClampCounts clamps;
+    std::uint64_t payload_hash;
+};
+
+template <typename T>
+void append_pod(std::vector<unsigned char> &buf, const T &val) {
+    const auto *p = reinterpret_cast<const unsigned char *>(&val);
+    buf.insert(buf.end(), p, p + sizeof(T));
+}
+
+template <typename T>
+bool read_pod(const std::vector<unsigned char> &buf, std::size_t &off, T &val) {
+    if (off + sizeof(T) > buf.size()) return false;
+    std::memcpy(&val, buf.data() + off, sizeof(T));
+    off += sizeof(T);
+    return true;
+}
+
+bool write_rans_checkpoint(
+    const std::string &path,
+    int nc,
+    int nf,
+    int iter_done,
+    double sim_time_s,
+    double r_mass_init,
+    double r_mom_init,
+    double r_en_init,
+    const RansClampCounts &clamps,
+    const std::vector<ConsState> &q,
+    const std::vector<double> &y_fuel,
+    const std::vector<double> &y_ox,
+    const std::vector<double> &y_prod,
+    const std::vector<LiveRansProgress> &history) {
+    if (path.empty()) return false;
+    std::vector<unsigned char> payload;
+    payload.reserve(static_cast<std::size_t>(nc) * (sizeof(ConsState) + 3 * sizeof(double)) +
+                    history.size() * sizeof(LiveRansProgress));
+    for (int i = 0; i < nc; ++i) {
+        append_pod(payload, q[i]);
+        append_pod(payload, y_fuel[i]);
+        append_pod(payload, y_ox[i]);
+        append_pod(payload, y_prod[i]);
+    }
+    for (const auto &h : history) append_pod(payload, h);
+
+    RansCheckpointHeader hdr{};
+    std::memcpy(hdr.magic, "AERORANS", 8);
+    hdr.version = 1;
+    hdr.n_cells = nc;
+    hdr.n_faces = nf;
+    hdr.iter_done = iter_done;
+    hdr.n_history = static_cast<std::int32_t>(history.size());
+    hdr.sim_time_s = sim_time_s;
+    hdr.r_mass_init = r_mass_init;
+    hdr.r_mom_init = r_mom_init;
+    hdr.r_en_init = r_en_init;
+    hdr.clamps = clamps;
+    hdr.payload_hash = fnv1a_bytes(payload.data(), payload.size());
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char *>(&hdr), sizeof(hdr));
+    if (!payload.empty()) {
+        out.write(reinterpret_cast<const char *>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    }
+    return static_cast<bool>(out);
+}
+
+bool read_rans_checkpoint(
+    const std::string &path,
+    int expected_nc,
+    int expected_nf,
+    int &iter_done,
+    double &sim_time_s,
+    double &r_mass_init,
+    double &r_mom_init,
+    double &r_en_init,
+    RansClampCounts &clamps,
+    std::vector<ConsState> &q,
+    std::vector<double> &y_fuel,
+    std::vector<double> &y_ox,
+    std::vector<double> &y_prod,
+    std::vector<LiveRansProgress> &history,
+    std::string &out_error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        out_error = "CHECKPOINT_NOT_FOUND";
+        return false;
+    }
+    RansCheckpointHeader hdr{};
+    in.read(reinterpret_cast<char *>(&hdr), sizeof(hdr));
+    if (!in || std::memcmp(hdr.magic, "AERORANS", 8) != 0 || hdr.version != 1) {
+        out_error = "CHECKPOINT_BAD_HEADER";
+        return false;
+    }
+    if (hdr.n_cells <= 0 || hdr.n_cells != expected_nc ||
+        (expected_nf > 0 && hdr.n_faces != expected_nf) || hdr.n_history < 0) {
+        out_error = "CHECKPOINT_INCOMPATIBLE_MESH";
+        return false;
+    }
+    const std::size_t expected_payload =
+        static_cast<std::size_t>(hdr.n_cells) * (sizeof(ConsState) + 3 * sizeof(double)) +
+        static_cast<std::size_t>(hdr.n_history) * sizeof(LiveRansProgress);
+    std::vector<unsigned char> payload(expected_payload);
+    if (expected_payload > 0) {
+        in.read(reinterpret_cast<char *>(payload.data()), static_cast<std::streamsize>(expected_payload));
+        if (!in) {
+            out_error = "CHECKPOINT_TRUNCATED";
+            return false;
+        }
+    }
+    if (in.peek() != std::char_traits<char>::eof()) {
+        out_error = "CHECKPOINT_TRAILING_BYTES";
+        return false;
+    }
+    if (fnv1a_bytes(payload.data(), payload.size()) != hdr.payload_hash) {
+        out_error = "CHECKPOINT_CHECKSUM_MISMATCH";
+        return false;
+    }
+    std::size_t off = 0;
+    q.resize(hdr.n_cells);
+    y_fuel.resize(hdr.n_cells);
+    y_ox.resize(hdr.n_cells);
+    y_prod.resize(hdr.n_cells);
+    history.resize(static_cast<std::size_t>(hdr.n_history));
+    for (int i = 0; i < hdr.n_cells; ++i) {
+        if (!read_pod(payload, off, q[i]) ||
+            !read_pod(payload, off, y_fuel[i]) ||
+            !read_pod(payload, off, y_ox[i]) ||
+            !read_pod(payload, off, y_prod[i])) {
+            out_error = "CHECKPOINT_DECODE_ERROR";
+            return false;
+        }
+    }
+    for (int h = 0; h < hdr.n_history; ++h) {
+        if (!read_pod(payload, off, history[h])) {
+            out_error = "CHECKPOINT_HISTORY_DECODE_ERROR";
+            return false;
+        }
+    }
+    iter_done = hdr.iter_done;
+    sim_time_s = hdr.sim_time_s;
+    r_mass_init = hdr.r_mass_init;
+    r_mom_init = hdr.r_mom_init;
+    r_en_init = hdr.r_en_init;
+    clamps = hdr.clamps;
+    out_error.clear();
+    return true;
+}
+
 } // namespace
+
+bool inspect_rans_checkpoint(
+    const std::string &path,
+    int expected_cells,
+    std::string &out_error) {
+    int iter_done = 0;
+    double sim_t = 0.0, rmi = 0.0, rmoi = 0.0, rei = 0.0;
+    RansClampCounts clamps{};
+    std::vector<ConsState> q;
+    std::vector<double> yf, yo, yp;
+    std::vector<LiveRansProgress> hist;
+    return read_rans_checkpoint(
+        path, expected_cells, -1, iter_done, sim_t, rmi, rmoi, rei, clamps, q, yf, yo, yp, hist, out_error);
+}
 
 CurvedPrismMeshResult generate_curved_prism_bl_mesh(
     const std::vector<std::array<float, 3>> &verts,
@@ -713,21 +902,26 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     for (const auto &f : mesh.faces) sum_face_area += std::max(0.0, f.area_m2);
     const double mean_face_area = (nf > 0 && sum_face_area > 0.0) ? (sum_face_area / nf) : 1.0;
 
-    auto count_clamp = [&res](double raw, double clamped) {
-        if (std::abs(raw - clamped) > 1e-12) ++res.clamp_activations;
+    auto count_clamp = [&res](int &bucket, double raw, double clamped) {
+        if (std::abs(raw - clamped) > 1e-12) {
+            ++bucket;
+            ++res.clamp_activations;
+        }
         return clamped;
     };
 
-    const double p_inf = count_clamp(cfg.static_pressure_pa, std::max(5000.0, cfg.static_pressure_pa));
-    const double t_inf = count_clamp(cfg.static_temp_k, std::max(120.0, cfg.static_temp_k));
+    const double p_inf = count_clamp(res.clamp_counts.input, cfg.static_pressure_pa, std::max(10.0, cfg.static_pressure_pa));
+    const double t_inf = count_clamp(res.clamp_counts.input, cfg.static_temp_k, std::max(5.0, cfg.static_temp_k));
     const double rho_inf = p_inf / (kRgas * t_inf);
     const double c_inf = std::sqrt(kGamma * kRgas * t_inf);
-    const double u_mag = count_clamp(cfg.mach_freestream * c_inf, std::max(5.0, cfg.mach_freestream * c_inf));
+    const double u_mag = cfg.mach_freestream * c_inf;
+    const double u_ref = std::max(1.0, u_mag);
     const double alp = cfg.alpha_deg * kPi / 180.0;
-    const double u0 = u_mag * std::cos(alp), v0 = 0.0, w0 = u_mag * std::sin(alp);
-    const double k0 = std::max(1e-4, 1.5 * std::pow(cfg.turbulence_intensity * u_mag, 2.0));
-    const double mu_inf = sutherland_mu(t_inf);
-    const double omega0 = std::max(10.0, (rho_inf * k0) / (10.0 * mu_inf));
+    const double cos_a = std::cos(alp), sin_a = std::sin(alp);
+    const double u0 = u_mag * cos_a, v0 = 0.0, w0 = u_mag * sin_a;
+    const double k0 = std::max(1e-6, 1.5 * std::pow(cfg.turbulence_intensity * u_ref, 2.0));
+    const double mu_inf = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(t_inf);
+    const double omega0 = std::max(1.0, (rho_inf * k0) / std::max(1e-12, 10.0 * mu_inf));
 
     const ConsState q_inf{
         rho_inf,
@@ -740,6 +934,12 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     };
 
     std::vector<ConsState> q(nc, q_inf);
+    if (cfg.initial_state_cb) {
+        for (int i = 0; i < nc; ++i) {
+            const auto st = cfg.initial_state_cb(mesh.cells[i].centroid_m, 0.0);
+            q[i] = {st[0], st[1], st[2], st[3], st[4], st[5], st[6]};
+        }
+    }
     std::vector<std::array<double, 7>> rhs(nc);
     std::vector<double> spec_radius_sum(nc, 0.0);
 
@@ -750,8 +950,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
 
     res.used_muscl = cfg.second_order_muscl;
     res.used_implicit = cfg.implicit_block_jacobi;
-    res.used_wall_functions = cfg.use_wall_functions;
-    res.used_reacting_species = cfg.enable_reacting_species;
+    res.used_wall_functions = cfg.use_wall_functions && !cfg.inviscid_euler_only;
+    res.used_reacting_species = cfg.enable_reacting_species && !cfg.inviscid_euler_only;
     res.used_lusgs = (cfg.linear_solver != RansLinearSolver::PointImplicit);
     res.used_mrf = cfg.enable_mrf && (std::abs(cfg.mrf_omega_rad_s) > 1e-6);
 
@@ -768,20 +968,98 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     std::vector<std::array<double, 7>> dq_star(nc), dq_final(nc);
     std::vector<double> cell_dt_loc(nc, 1e-5), cell_diag_d(nc, 1.0);
 
-    // 2nd-order MUSCL Green-Gauss gradients + Implicit block-Jacobi local residual scaling + Spalding wall functions
-    const int iters = count_clamp(static_cast<double>(cfg.max_iters), static_cast<double>(std::clamp(cfg.max_iters, 12, 120)));
-    const double m_flux_ref = std::max(1e-6, rho_inf * u_mag * mean_face_area);
-    const double e_flux_ref = std::max(1.0, (kGamma / (kGamma - 1.0)) * p_inf * u_mag * mean_face_area);
-    double r_mass_init = 1.0, r_en_init = 1.0, r_mass_last = 1.0, r_en_last = 1.0;
+    const int iters = std::max(1, cfg.max_iters);
+    // Exact residual units before normalization:
+    //   mass rhs[0]: kg/s, normalized by rho_inf * u_ref * mean_face_area
+    //   momentum rhs[1..3]: N (kg*m/s^2), normalized by (rho_inf * u_ref^2 + 0.05 * p_inf) * mean_face_area
+    //   energy rhs[4]: W (J/s), normalized by (gamma/(gamma-1)) * p_inf * u_ref * mean_face_area
+    const double m_flux_ref = std::max(1e-9, rho_inf * u_ref * mean_face_area);
+    const double mom_flux_ref = std::max(1e-9, (rho_inf * u_ref * u_ref + 0.05 * p_inf) * mean_face_area);
+    const double e_flux_ref = std::max(1e-6, (kGamma / (kGamma - 1.0)) * p_inf * u_ref * mean_face_area);
+
+    int iter_start = 0;
+    double sim_time_s = 0.0;
+    double r_mass_init = 0.0, r_mom_init = 0.0, r_en_init = 0.0;
+    double r_mass_last = 0.0, r_mom_last = 0.0, r_en_last = 0.0;
+    double net_bndry_mass_flux = 0.0, bndry_area_sum = 0.0;
+
+    if (!cfg.checkpoint_in_path.empty()) {
+        std::string ckpt_err;
+        int iter_done = 0;
+        if (!read_rans_checkpoint(
+                cfg.checkpoint_in_path, nc, nf, iter_done, sim_time_s,
+                r_mass_init, r_mom_init, r_en_init, res.clamp_counts,
+                q, y_fuel, y_ox, y_prod, res.convergence_history, ckpt_err)) {
+            res.checkpoint_error = ckpt_err;
+            res.termination_reason = ckpt_err.empty() ? "CHECKPOINT_INVALID" : ckpt_err;
+            res.valid = false;
+            return res;
+        }
+        res.clamp_activations = res.clamp_counts.total();
+        res.checkpoint_resumed = true;
+        iter_start = iter_done;
+        if (iter_start >= iters) {
+            res.termination_reason = "CHECKPOINT_ALREADY_AT_TARGET_ITERS";
+            res.valid = false;
+            return res;
+        }
+    }
+
+    auto eval_aero_forces = [&](double &out_cl, double &out_cd, double &out_cf_mean, double &out_yp_mean) {
+        const double q_dyn = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
+        double fx = 0.0, fz = 0.0, area_w = 0.0, cf_sum = 0.0, yp_sum = 0.0;
+        int wcnt = 0;
+        for (const auto &f : mesh.faces) {
+            if (f.patch != PolyPatchType::Wall) continue;
+            const PrimState pr = cons_to_prim(q[f.owner], cfg.enable_positivity_floors);
+            const double dp = pr.p - p_inf;
+            fx += dp * f.normal_area_m2[0];
+            fz += dp * f.normal_area_m2[2];
+            area_w += f.area_m2;
+            const double dxw = f.centroid_m[0] - mesh.cells[f.owner].centroid_m[0];
+            const double dyw = f.centroid_m[1] - mesh.cells[f.owner].centroid_m[1];
+            const double dzw = f.centroid_m[2] - mesh.cells[f.owner].centroid_m[2];
+            const double d_wall = std::max(1e-5, std::sqrt(dxw * dxw + dyw * dyw + dzw * dzw));
+            const double area = std::max(1e-12, f.area_m2);
+            const double nx = f.normal_area_m2[0] / area;
+            const double ny = f.normal_area_m2[1] / area;
+            const double nz = f.normal_area_m2[2] / area;
+            const double un = pr.u * nx + pr.v * ny + pr.w * nz;
+            const double utx = pr.u - un * nx, uty = pr.v - un * ny, utz = pr.w - un * nz;
+            const double utan = std::sqrt(utx * utx + uty * uty + utz * utz);
+            const double mu_w = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(pr.T);
+            double tau_w = cfg.inviscid_euler_only ? 0.0 : (mu_w * utan / d_wall);
+            double yp = 1.0;
+            if (!cfg.inviscid_euler_only && res.used_wall_functions && utan > 1e-4) {
+                const auto ws = spalding_wall_function(pr.rho, mu_w, utan, d_wall);
+                tau_w = ws.tau_w;
+                yp = ws.y_plus;
+            }
+            if (utan > 1e-12 && tau_w > 0.0) {
+                fx += tau_w * (utx / utan) * area;
+                fz += tau_w * (utz / utan) * area;
+            }
+            cf_sum += tau_w / q_dyn;
+            yp_sum += yp;
+            ++wcnt;
+        }
+        out_cf_mean = cf_sum / std::max(1, wcnt);
+        out_yp_mean = yp_sum / std::max(1, wcnt);
+        const double s_ref = (cfg.ref_area_m2 > 0.0) ? cfg.ref_area_m2 : std::max(0.01, 0.25 * area_w);
+        const double f_drag = fx * cos_a + fz * sin_a;
+        const double f_lift = fz * cos_a - fx * sin_a;
+        out_cl = f_lift / (q_dyn * s_ref);
+        out_cd = f_drag / (q_dyn * s_ref);
+    };
 
     std::vector<std::array<std::array<double, 3>, 5>> grad_prim(nc); // rho, u, v, w, p
     std::vector<PrimState> prim_c(nc);
 
-    for (int it = 0; it < iters; ++it) {
+    for (int it = iter_start; it < iters; ++it) {
         for (int i = 0; i < nc; ++i) {
             rhs[i].fill(0.0);
             spec_radius_sum[i] = 0.0;
-            prim_c[i] = cons_to_prim(q[i]);
+            prim_c[i] = cons_to_prim(q[i], cfg.enable_positivity_floors);
             for (auto &gv : grad_prim[i]) gv = {0.0, 0.0, 0.0};
         }
 
@@ -828,13 +1106,19 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         }
 
         // Precompute Sutherland + SST eddy viscosity per cell
-        std::vector<double> mu_eff(nc, mu_inf);
-        for (int i = 0; i < nc; ++i) {
-            const PrimState &pr = prim_c[i];
-            const double mu_l = sutherland_mu(pr.T);
-            const double mu_t = std::clamp(0.09 * pr.rho * pr.k / std::max(1.0, pr.omega), 0.0, 400.0 * mu_l);
-            mu_eff[i] = mu_l + mu_t;
+        std::vector<double> mu_eff(nc, cfg.inviscid_euler_only ? 0.0 : mu_inf);
+        if (!cfg.inviscid_euler_only) {
+            for (int i = 0; i < nc; ++i) {
+                const PrimState &pr = prim_c[i];
+                const double mu_l = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(pr.T);
+                const double mu_t = std::clamp(0.09 * pr.rho * pr.k / std::max(1.0, pr.omega), 0.0, 400.0 * mu_l);
+                mu_eff[i] = mu_l + mu_t;
+            }
         }
+
+        double step_bndry_mass_flux = 0.0;
+        double step_bndry_area = 0.0;
+        std::vector<double> visc_spec_sum(nc, 0.0);
 
         for (int fi = 0; fi < nf; ++fi) {
             const auto &f = mesh.faces[fi];
@@ -875,10 +1159,12 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                         recL[v] = primL[v] + van_leer_limiter(d_face, 2.0 * dL) * dL;
                         recR[v] = primR[v] + van_leer_limiter(-d_face, 2.0 * dR) * dR;
                     }
-                    recL[0] = std::clamp(recL[0], 0.05, 15.0);
-                    recR[0] = std::clamp(recR[0], 0.05, 15.0);
-                    recL[4] = std::clamp(recL[4], 5000.0, 2.0e6);
-                    recR[4] = std::clamp(recR[4], 5000.0, 2.0e6);
+                    if (cfg.enable_positivity_floors) {
+                        recL[0] = count_clamp(res.clamp_counts.muscl_limiter, recL[0], std::max(1e-4, recL[0]));
+                        recR[0] = count_clamp(res.clamp_counts.muscl_limiter, recR[0], std::max(1e-4, recR[0]));
+                        recL[4] = count_clamp(res.clamp_counts.muscl_limiter, recL[4], std::max(10.0, recL[4]));
+                        recR[4] = count_clamp(res.clamp_counts.muscl_limiter, recR[4], std::max(10.0, recR[4]));
+                    }
                     qL_face = {
                         recL[0], recL[0] * recL[1], recL[0] * recL[2], recL[0] * recL[3],
                         recL[4] / (kGamma - 1.0) + 0.5 * recL[0] * (recL[1] * recL[1] + recL[2] * recL[2] + recL[3] * recL[3]),
@@ -944,12 +1230,20 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             const double un_o = pLo.u * nhat[0] + pLo.v * nhat[1] + pLo.w * nhat[2];
             const double lam_f = (std::abs(un_o) + pLo.c) * area;
             spec_radius_sum[own] += lam_f;
-            if (nbr >= 0) spec_radius_sum[nbr] += lam_f;
+            if (nbr >= 0) {
+                spec_radius_sum[nbr] += lam_f;
+            } else {
+                step_bndry_mass_flux += flx[0];
+                if (f.patch != PolyPatchType::Wall && f.patch != PolyPatchType::Symmetry) {
+                    step_bndry_area += area;
+                }
+            }
 
             // Add viscous stress & Fourier+turbulent thermal diffusion across interior/wall faces
-            if (nbr >= 0 || f.patch == PolyPatchType::Wall) {
+            if (!cfg.inviscid_euler_only && (nbr >= 0 || f.patch == PolyPatchType::Wall)) {
                 const PrimState &pL = prim_c[own];
                 const PrimState pR = (nbr >= 0) ? prim_c[nbr] : PrimState{pL.rho, 0.0, 0.0, 0.0, pL.p, pL.T, pL.c, pL.H, 0.0, pL.omega};
+                const double mu_l = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(pL.T);
                 const double mu_f = (nbr >= 0) ? 0.5 * (mu_eff[own] + mu_eff[nbr]) : mu_eff[own];
                 double cond_c = mu_f * area / dist_fn;
                 if (nbr < 0 && f.patch == PolyPatchType::Wall && cfg.use_wall_functions) {
@@ -957,7 +1251,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                     const double utx = pL.u - un * nhat[0], uty = pL.v - un * nhat[1], utz = pL.w - un * nhat[2];
                     const double utan = std::sqrt(utx * utx + uty * uty + utz * utz);
                     if (utan > 1e-4) {
-                        const auto ws = spalding_wall_function(pL.rho, sutherland_mu(pL.T), utan, dist_fn);
+                        const auto ws = spalding_wall_function(pL.rho, mu_l, utan, dist_fn);
                         cond_c = (ws.tau_w / utan) * area;
                     }
                 }
@@ -967,6 +1261,9 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 flx[4] -= (cond_c * (kGamma * kRgas / (kGamma - 1.0)) / 0.72) * (pR.T - pL.T);
                 flx[5] -= cond_c * 0.5 * (pR.k - pL.k);
                 flx[6] -= cond_c * 0.5 * (pR.omega - pL.omega);
+                const double v_spec = (2.0 * cond_c) / std::max(1e-4, pL.rho);
+                visc_spec_sum[own] += v_spec;
+                if (nbr >= 0) visc_spec_sum[nbr] += v_spec;
             }
 
             for (int m = 0; m < 7; ++m) rhs[own][m] -= flx[m];
@@ -975,26 +1272,54 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
         }
 
-        double m_res = 0.0, e_res = 0.0;
-        const double cfl = cfg.implicit_block_jacobi ? 0.95 : 0.35;
+        net_bndry_mass_flux = step_bndry_mass_flux;
+        bndry_area_sum = step_bndry_area;
+
+        if (cfg.mms_source_cb) {
+            for (int i = 0; i < nc; ++i) {
+                const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                const auto src = cfg.mms_source_cb(mesh.cells[i].centroid_m);
+                for (int m = 0; m < 5; ++m) rhs[i][m] += vol * src[m];
+            }
+        }
+
+        double m_res = 0.0, mom_res = 0.0, e_res = 0.0;
+        const double cfl = (cfg.cfl_override > 0.0)
+                               ? cfg.cfl_override
+                               : (cfg.implicit_block_jacobi ? 1.15 : 0.35);
+        double global_dt = std::numeric_limits<double>::max();
+        if (cfg.unsteady_global_dt) {
+            if (cfg.fixed_dt_s > 0.0) {
+                global_dt = cfg.fixed_dt_s;
+            } else {
+                for (int i = 0; i < nc; ++i) {
+                    const PrimState &pr = prim_c[i];
+                    const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                    const double h_c = std::cbrt(vol);
+                    const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
+                    const double dt_iso = cfl * h_c / std::max(10.0, eig);
+                    const double dt_aniso = cfl * vol / std::max(1e-12, spec_radius_sum[i] + visc_spec_sum[i]);
+                    global_dt = std::min(global_dt, std::min(dt_iso, dt_aniso));
+                }
+            }
+        }
+        std::vector<double> k_diag_extra(nc, 0.0), o_diag_extra(nc, 0.0);
         for (int i = 0; i < nc; ++i) {
             const PrimState &pr = prim_c[i];
             const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
             const double h_c = std::cbrt(vol);
             const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
             const double dt_iso = cfl * h_c / std::max(10.0, eig);
-            const double dt_aniso = cfl * vol / std::max(1e-12, spec_radius_sum[i]);
-            const double dt_loc = std::min(dt_iso, dt_aniso);
-            const double imp_denom = cfg.implicit_block_jacobi ? (1.0 + 0.5 * (spec_radius_sum[i] / vol) * dt_loc) : 1.0;
-            const double inv_v = dt_loc / (vol * imp_denom);
+            const double dt_aniso = cfl * vol / std::max(1e-12, spec_radius_sum[i] + visc_spec_sum[i]);
+            const double dt_loc = cfg.unsteady_global_dt ? global_dt : std::min(dt_iso, dt_aniso);
 
             // Finite-rate single-step Arrhenius fuel/oxidizer reaction heat release when enabled
             double q_comb_rate = 0.0;
-            if (cfg.enable_reacting_species && pr.T > 260.0) {
+            if (!cfg.inviscid_euler_only && cfg.enable_reacting_species && pr.T > 260.0) {
                 const double k_arr = 8.5e5 * std::exp(-3600.0 / std::max(260.0, pr.T));
                 const double w_dot = std::min(y_fuel[i] / std::max(1e-6, dt_loc),
                                               pr.rho * k_arr * y_fuel[i] * y_ox[i]);
-                const double d_fuel = std::clamp(w_dot * dt_loc / std::max(0.05, pr.rho), 0.0, y_fuel[i]);
+                const double d_fuel = std::clamp(w_dot * dt_loc / std::max(1e-4, pr.rho), 0.0, y_fuel[i]);
                 y_fuel[i] -= d_fuel;
                 y_ox[i] = std::max(0.0, y_ox[i] - 3.4 * d_fuel);
                 y_prod[i] = std::min(1.0, y_prod[i] + 4.4 * d_fuel);
@@ -1014,21 +1339,34 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 }
             }
 
-            // SST production/destruction algebraic source terms
-            const double strain_est = std::max(1.0, std::hypot(pr.u - u0, pr.w - w0) / std::max(0.01, h_c));
-            const double pk = std::min(10.0 * 0.09 * pr.rho * pr.k * pr.omega, (mu_eff[i] - sutherland_mu(pr.T)) * strain_est * strain_est);
-            const double dk = 0.09 * pr.rho * pr.k * pr.omega;
-            const double po = 0.55 * (pr.omega / std::max(1e-5, pr.k)) * pk;
-            const double do_ = 0.075 * pr.rho * pr.omega * pr.omega;
+            if (!cfg.inviscid_euler_only) {
+                // SST production + Patankar semi-implicit destruction (diagonal sink keeps k, omega > 0 without clamps)
+                const double mu_l = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(pr.T);
+                const double strain_est = std::max(1.0, std::hypot(pr.u - u0, pr.w - w0) / std::max(0.01, h_c));
+                const double pk = std::min(10.0 * 0.09 * pr.rho * pr.k * pr.omega, (mu_eff[i] - mu_l) * strain_est * strain_est);
+                const double dk = 0.09 * pr.rho * pr.k * pr.omega;
+                const double po = 0.55 * (pr.omega / std::max(1e-5, pr.k)) * pk;
+                const double do_ = 0.075 * pr.rho * pr.omega * pr.omega;
+                rhs[i][5] += vol * (pk - dk);
+                rhs[i][6] += vol * (po - do_);
+                k_diag_extra[i] = vol * 0.09 * pr.omega;
+                o_diag_extra[i] = vol * 2.0 * 0.075 * pr.omega;
+            } else {
+                rhs[i][5] = 0.0;
+                rhs[i][6] = 0.0;
+            }
+            rhs[i][4] += vol * q_comb_rate;
 
             m_res += rhs[i][0] * rhs[i][0];
+            mom_res += rhs[i][1] * rhs[i][1] + rhs[i][2] * rhs[i][2] + rhs[i][3] * rhs[i][3];
             e_res += rhs[i][4] * rhs[i][4];
 
             cell_dt_loc[i] = dt_loc;
-            cell_diag_d[i] = vol / std::max(1e-12, dt_loc) + 0.5 * spec_radius_sum[i];
-            rhs[i][4] += vol * q_comb_rate;
-            rhs[i][5] += vol * (pk - dk);
-            rhs[i][6] += vol * (po - do_);
+            cell_diag_d[i] = vol / std::max(1e-12, dt_loc) +
+                             (cfg.implicit_block_jacobi ? (0.5 * spec_radius_sum[i] + visc_spec_sum[i]) : 0.0);
+        }
+        if (cfg.unsteady_global_dt) {
+            sim_time_s += (global_dt < 1e20 ? global_dt : 0.0);
         }
 
         if (cfg.linear_solver == RansLinearSolver::BlockLusgs || cfg.linear_solver == RansLinearSolver::Gmres) {
@@ -1041,31 +1379,36 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                     nbr_spec += 0.5 * (eig_cell[i] + (std::sqrt(prim_c[nbr].u*prim_c[nbr].u + prim_c[nbr].v*prim_c[nbr].v + prim_c[nbr].w*prim_c[nbr].w) + prim_c[nbr].c)) * af;
                 }
                 const double vol_i = std::max(1e-12, mesh.cells[i].volume_m3);
-                lusgs_diag[i] = vol_i / std::max(1e-12, cell_dt_loc[i]) + 0.5 * nbr_spec;
+                lusgs_diag[i] = vol_i / std::max(1e-12, cell_dt_loc[i]) + 0.5 * nbr_spec + visc_spec_sum[i];
             }
             // LU-SGS Forward Sweep (i = 0 .. nc - 1) using neighbor spectral radius for strict M-matrix dominance
             for (int i = 0; i < nc; ++i) {
                 for (int m = 0; m < 7; ++m) {
+                    const double d_extra = (m == 5) ? k_diag_extra[i] : ((m == 6) ? o_diag_extra[i] : 0.0);
                     double lower_sum = 0.0;
                     for (const auto &[nbr, af] : cell_nbrs[i]) {
                         if (nbr < i) lower_sum += 0.5 * eig_cell[nbr] * af * dq_star[nbr][m];
                     }
-                    dq_star[i][m] = (rhs[i][m] + lower_sum) / std::max(1e-12, lusgs_diag[i]);
+                    dq_star[i][m] = (rhs[i][m] + lower_sum) / std::max(1e-12, lusgs_diag[i] + d_extra);
                 }
             }
             // LU-SGS Backward Sweep (i = nc - 1 .. 0)
             for (int i = nc - 1; i >= 0; --i) {
                 for (int m = 0; m < 7; ++m) {
+                    const double d_extra = (m == 5) ? k_diag_extra[i] : ((m == 6) ? o_diag_extra[i] : 0.0);
                     double upper_sum = 0.0;
                     for (const auto &[nbr, af] : cell_nbrs[i]) {
                         if (nbr > i) upper_sum += 0.5 * eig_cell[nbr] * af * dq_final[nbr][m];
                     }
-                    dq_final[i][m] = dq_star[i][m] + upper_sum / std::max(1e-12, lusgs_diag[i]);
+                    dq_final[i][m] = dq_star[i][m] + upper_sum / std::max(1e-12, lusgs_diag[i] + d_extra);
                 }
             }
         } else {
             for (int i = 0; i < nc; ++i) {
-                for (int m = 0; m < 7; ++m) dq_final[i][m] = rhs[i][m] / std::max(1e-12, cell_diag_d[i]);
+                for (int m = 0; m < 7; ++m) {
+                    const double d_extra = (m == 5) ? k_diag_extra[i] : ((m == 6) ? o_diag_extra[i] : 0.0);
+                    dq_final[i][m] = rhs[i][m] / std::max(1e-12, cell_diag_d[i] + d_extra);
+                }
             }
         }
 
@@ -1078,52 +1421,98 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             if (res.nonfinite_detected) break;
             const double raw_rho = q[i].rho + dq_final[i][0];
-            q[i].rho = count_clamp(raw_rho, std::clamp(raw_rho, 0.05, 15.0));
-            const double max_mom = 2500.0 * q[i].rho;
-            const double raw_ru = q[i].rhou + dq_final[i][1];
-            const double raw_rv = q[i].rhov + dq_final[i][2];
-            const double raw_rw = q[i].rhow + dq_final[i][3];
-            q[i].rhou = count_clamp(raw_ru, std::clamp(raw_ru, -max_mom, max_mom));
-            q[i].rhov = count_clamp(raw_rv, std::clamp(raw_rv, -max_mom, max_mom));
-            q[i].rhow = count_clamp(raw_rw, std::clamp(raw_rw, -max_mom, max_mom));
+            if (cfg.enable_positivity_floors) {
+                q[i].rho = count_clamp(res.clamp_counts.rho, raw_rho, std::max(1e-4, raw_rho));
+            } else {
+                q[i].rho = raw_rho;
+            }
+            q[i].rhou += dq_final[i][1];
+            q[i].rhov += dq_final[i][2];
+            q[i].rhow += dq_final[i][3];
             const double raw_re = q[i].rhoE + dq_final[i][4];
-            q[i].rhoE = count_clamp(raw_re, std::max(5.0e4 * q[i].rho, raw_re));
-            const double raw_rk = q[i].rhok + dq_final[i][5];
-            q[i].rhok = count_clamp(raw_rk, std::clamp(raw_rk, 1e-6, 5000.0 * q[i].rho));
-            const double raw_ro = q[i].rho_omega + dq_final[i][6];
-            q[i].rho_omega = count_clamp(raw_ro, std::clamp(raw_ro, 1.0, 1e6 * q[i].rho));
+            if (cfg.enable_positivity_floors) {
+                const double ke = 0.5 * (q[i].rhou * q[i].rhou + q[i].rhov * q[i].rhov + q[i].rhow * q[i].rhow) / std::max(1e-4, q[i].rho);
+                const double min_re = ke + 100.0 * q[i].rho;
+                q[i].rhoE = count_clamp(res.clamp_counts.rhoE, raw_re, std::max(min_re, raw_re));
+            } else {
+                q[i].rhoE = raw_re;
+            }
+            if (!cfg.inviscid_euler_only) {
+                const double raw_rk = q[i].rhok + dq_final[i][5];
+                const double raw_ro = q[i].rho_omega + dq_final[i][6];
+                q[i].rhok = cfg.enable_positivity_floors ? count_clamp(res.clamp_counts.k, raw_rk, std::max(1e-8 * q[i].rho, raw_rk)) : raw_rk;
+                q[i].rho_omega = cfg.enable_positivity_floors ? count_clamp(res.clamp_counts.omega, raw_ro, std::max(1e-2 * q[i].rho, raw_ro)) : raw_ro;
+            }
         }
-        if (res.nonfinite_detected || !std::isfinite(m_res) || !std::isfinite(e_res)) {
+        if (res.nonfinite_detected || !std::isfinite(m_res) || !std::isfinite(mom_res) || !std::isfinite(e_res)) {
             res.nonfinite_detected = true;
             res.termination_reason = "NONFINITE_ABORT";
             res.converged = false;
             res.valid = false;
+            res.clamp_activations = res.clamp_counts.total();
             return res;
         }
         r_mass_last = std::sqrt(m_res / nc);
+        r_mom_last = std::sqrt(mom_res / nc);
         r_en_last = std::sqrt(e_res / nc);
-        if (it == 0) {
-            r_mass_init = std::max(1e-12, r_mass_last);
-            r_en_init = std::max(1e-12, r_en_last);
+        if (it == 0 && !res.checkpoint_resumed) {
+            r_mass_init = r_mass_last;
+            r_mom_init = r_mom_last;
+            r_en_init = r_en_last;
         }
         res.iters_completed = it + 1;
 
-        const double m_norm_den = std::max(r_mass_init, 0.25 * m_flux_ref);
-        const double e_norm_den = std::max(r_en_init, e_flux_ref);
+        const double m_norm_den = std::max({r_mass_init, 0.25 * m_flux_ref, 1e-12});
+        const double mom_norm_den = std::max({r_mom_init, 0.25 * mom_flux_ref, 1e-12});
+        const double e_norm_den = std::max({r_en_init, e_flux_ref, 1e-9});
+        double cur_cl = 0.0, cur_cd = 0.0, cur_cf = 0.0, cur_yp = 0.0;
+        eval_aero_forces(cur_cl, cur_cd, cur_cf, cur_yp);
+
         LiveRansProgress prog;
         prog.iter = it + 1;
-        prog.log10_mass_res = std::log10(std::max(1e-12, r_mass_last / m_norm_den));
-        prog.log10_energy_res = std::log10(std::max(1e-12, r_en_last / e_norm_den));
+        prog.raw_mass_res = r_mass_last;
+        prog.raw_mom_res = r_mom_last;
+        prog.raw_energy_res = r_en_last;
+        prog.log10_mass_res = std::log10(std::max(1e-14, r_mass_last / m_norm_den));
+        prog.log10_mom_res = std::log10(std::max(1e-14, r_mom_last / mom_norm_den));
+        prog.log10_energy_res = std::log10(std::max(1e-14, r_en_last / e_norm_den));
+        prog.cl = cur_cl;
+        prog.cd = cur_cd;
         res.convergence_history.push_back(prog);
+
+        if (!cfg.checkpoint_out_path.empty() && cfg.checkpoint_every_iters > 0 &&
+            ((it + 1) % cfg.checkpoint_every_iters == 0 || it + 1 == iters)) {
+            res.checkpoint_written = write_rans_checkpoint(
+                cfg.checkpoint_out_path, nc, nf, it + 1, sim_time_s,
+                r_mass_init, r_mom_init, r_en_init, res.clamp_counts,
+                q, y_fuel, y_ox, y_prod, res.convergence_history);
+        }
+
         if (cfg.progress_cb && !cfg.progress_cb(prog)) {
             res.canceled_by_user = true;
             res.termination_reason = "CANCELLED";
             break;
         }
+        const double cur_m = r_mass_last / m_norm_den;
+        const double cur_mom = r_mom_last / mom_norm_den;
+        const double cur_e = r_en_last / e_norm_den;
+        if (!cfg.unsteady_global_dt && !cfg.enable_reacting_species && it >= 25 &&
+            cur_m <= cfg.mass_res_tol && cur_mom <= cfg.mom_res_tol && cur_e <= cfg.energy_res_tol) {
+            break;
+        }
     }
+    res.clamp_activations = res.clamp_counts.total();
+    res.sim_time_s = sim_time_s;
+    res.mass_residual_initial = r_mass_init;
+    res.mom_residual_initial = r_mom_init;
+    res.energy_residual_initial = r_en_init;
     if (res.canceled_by_user) {
-        res.mass_residual = r_mass_last / std::max(1e-12, r_mass_init);
-        res.energy_residual = r_en_last / e_flux_ref;
+        const double m_norm_den = std::max({r_mass_init, 0.25 * m_flux_ref, 1e-12});
+        const double mom_norm_den = std::max({r_mom_init, 0.25 * mom_flux_ref, 1e-12});
+        const double e_norm_den = std::max({r_en_init, e_flux_ref, 1e-9});
+        res.mass_residual = r_mass_last / m_norm_den;
+        res.momentum_residual = r_mom_last / mom_norm_den;
+        res.energy_residual = r_en_last / e_norm_den;
         res.converged = false;
         res.valid = false;
         return res;
@@ -1133,17 +1522,25 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.cell_p_pa.resize(nc);
     res.cell_temp_k.resize(nc);
     res.cell_mach.resize(nc);
+    res.cell_k.resize(nc);
+    res.cell_omega.resize(nc);
+    res.cell_mut_pa_s.resize(nc);
     res.cell_vel_m_s.resize(nc);
 
     double max_m = 0.0, max_t = 0.0, max_yf = 0.0, max_yp = 0.0;
     for (int i = 0; i < nc; ++i) {
-        const PrimState pr = cons_to_prim(q[i]);
+        const PrimState pr = cons_to_prim(q[i], cfg.enable_positivity_floors);
         const double vmag = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w);
         const double mach = vmag / std::max(1.0, pr.c);
+        const double mu_l = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(pr.T);
+        const double mu_t = cfg.inviscid_euler_only ? 0.0 : std::clamp(0.09 * pr.rho * pr.k / std::max(1.0, pr.omega), 0.0, 400.0 * mu_l);
         res.cell_rho_kg_m3[i] = pr.rho;
         res.cell_p_pa[i] = pr.p;
         res.cell_temp_k[i] = pr.T;
         res.cell_mach[i] = mach;
+        res.cell_k[i] = pr.k;
+        res.cell_omega[i] = pr.omega;
+        res.cell_mut_pa_s[i] = mu_t;
         res.cell_vel_m_s[i] = {pr.u, pr.v, pr.w};
         max_m = std::max(max_m, mach);
         max_t = std::max(max_t, pr.T);
@@ -1154,42 +1551,32 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.peak_temp_k = max_t;
     res.peak_fuel_mass_frac = max_yf;
     res.peak_product_mass_frac = max_yp;
-    res.mass_residual = r_mass_last / std::max(r_mass_init, 0.25 * m_flux_ref);
-    res.energy_residual = r_en_last / std::max(r_en_init, e_flux_ref);
 
-    const double q_dyn = 0.5 * rho_inf * u_mag * u_mag;
-    double fx = 0.0, fz = 0.0, area_w = 0.0, cf_sum = 0.0, yp_sum = 0.0;
-    int wcnt = 0;
+    const double m_norm_den = std::max({r_mass_init, 0.25 * m_flux_ref, 1e-12});
+    const double mom_norm_den = std::max({r_mom_init, 0.25 * mom_flux_ref, 1e-12});
+    const double e_norm_den = std::max({r_en_init, e_flux_ref, 1e-9});
+    res.mass_residual = r_mass_last / m_norm_den;
+    res.momentum_residual = r_mom_last / mom_norm_den;
+    res.energy_residual = r_en_last / e_norm_den;
+    res.mass_residual_reduction = (r_mass_init > 1e-14) ? (r_mass_last / r_mass_init) : 0.0;
+    res.mom_residual_reduction = (r_mom_init > 1e-14) ? (r_mom_last / r_mom_init) : 0.0;
+    res.energy_residual_reduction = (r_en_init > 1e-14) ? (r_en_last / r_en_init) : 0.0;
+    const double mass_ref_bndry = std::max(1e-6, rho_inf * u_ref * std::max(1e-4, 0.25 * bndry_area_sum));
+    res.global_mass_imbalance_pct = 100.0 * std::abs(net_bndry_mass_flux) / mass_ref_bndry;
+
+    eval_aero_forces(res.cl, res.cd, res.mean_cf, res.wall_y_plus_mean);
+    if (res.convergence_history.size() >= 6) {
+        const auto &h0 = res.convergence_history[res.convergence_history.size() - 6];
+        const auto &h1 = res.convergence_history.back();
+        res.cl_tail_delta_5 = std::abs(h1.cl - h0.cl);
+        res.cd_tail_delta_5 = std::abs(h1.cd - h0.cd);
+    }
+
     std::vector<int> wall_cells;
     for (const auto &f : mesh.faces) {
-        if (f.patch != PolyPatchType::Wall) continue;
-        wall_cells.push_back(f.owner);
-        const PrimState pr = cons_to_prim(q[f.owner]);
-        const double dp = pr.p - p_inf;
-        fx += dp * f.normal_area_m2[0];
-        fz += dp * f.normal_area_m2[2];
-        area_w += f.area_m2;
-        const double dxw = f.centroid_m[0] - mesh.cells[f.owner].centroid_m[0];
-        const double dyw = f.centroid_m[1] - mesh.cells[f.owner].centroid_m[1];
-        const double dzw = f.centroid_m[2] - mesh.cells[f.owner].centroid_m[2];
-        const double d_wall = std::max(1e-5, std::sqrt(dxw * dxw + dyw * dyw + dzw * dzw));
-        const double vmag = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w);
-        double tau_w = sutherland_mu(pr.T) * vmag / d_wall;
-        double yp = 1.0;
-        if (cfg.use_wall_functions) {
-            const auto ws = spalding_wall_function(pr.rho, sutherland_mu(pr.T), vmag, d_wall);
-            tau_w = ws.tau_w;
-            yp = ws.y_plus;
-        }
-        cf_sum += tau_w / std::max(1.0, q_dyn);
-        yp_sum += yp;
-        ++wcnt;
+        if (f.patch == PolyPatchType::Wall) wall_cells.push_back(f.owner);
     }
-    res.wall_y_plus_mean = yp_sum / std::max(1, wcnt);
-    const double s_ref = std::max(0.01, 0.25 * area_w);
-    res.cl = fz / std::max(1.0, q_dyn * s_ref);
-    res.cd = (std::abs(fx) + (cf_sum / std::max(1, wcnt)) * q_dyn * area_w) / std::max(1.0, q_dyn * s_ref);
-    res.mean_cf = cf_sum / std::max(1, wcnt);
+    const double q_dyn = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
 
     // Map compressible Cp, Cf, T back onto arbitrary CAD surface triangles
     const std::size_t n_tris = surf_indices.size() / 3;
@@ -1208,20 +1595,24 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             const double d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bd2) { bd2 = d2; bc = wc; }
         }
-        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / std::max(1.0, q_dyn), -3.0, 2.0));
+        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / q_dyn, -3.0, 2.0));
         res.tri_temp_k[t] = static_cast<float>(res.cell_temp_k[bc]);
     }
 
-    const bool residuals_ok = std::isfinite(res.mass_residual) && std::isfinite(res.energy_residual) &&
-                            (res.mass_residual <= 0.15) && (res.energy_residual <= 0.25);
+    const bool residuals_ok = std::isfinite(res.mass_residual) &&
+                            std::isfinite(res.momentum_residual) &&
+                            std::isfinite(res.energy_residual) &&
+                            (res.mass_residual <= cfg.mass_res_tol) &&
+                            (res.momentum_residual <= cfg.mom_res_tol) &&
+                            (res.energy_residual <= cfg.energy_res_tol);
     res.converged = !res.canceled_by_user && !res.nonfinite_detected && residuals_ok &&
-                    std::isfinite(res.max_local_mach) && std::isfinite(res.cd) && (res.peak_temp_k > 150.0);
+                    std::isfinite(res.max_local_mach) && std::isfinite(res.cd) && (res.peak_temp_k > 20.0);
     if (!res.canceled_by_user && !res.nonfinite_detected) {
         res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
     }
     res.valid = !res.canceled_by_user && !res.nonfinite_detected && !res.cell_p_pa.empty() &&
                 std::isfinite(res.cl) && std::isfinite(res.cd) &&
-                std::isfinite(res.max_local_mach) && (res.peak_temp_k > 120.0);
+                std::isfinite(res.max_local_mach) && (res.peak_temp_k > 20.0);
     return res;
 }
 

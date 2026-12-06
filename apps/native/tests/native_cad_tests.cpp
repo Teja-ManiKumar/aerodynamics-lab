@@ -12,6 +12,7 @@
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/fea_enterprise_pro.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -1400,6 +1401,58 @@ int main() {
             LAB_CHECK(csv_text.find("FailureSequence,#1") != std::string::npos);
         }
         std::filesystem::remove(csv_tmp);
+    }
+
+    // 22. Native CFD Workflow Integration: Live Cancellation, Progress==Final Residual Consistency & Transonic Routing
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(1.2, 0.25, 0.25, 0.0, 0.12, wv, wi);
+
+        // (a) Mid-run cancellation must leave canceled_by_user=true, valid=false, converged=false
+        lab::ViscousCfdConfig vcancel;
+        vcancel.nx = 14; vcancel.ny = 10; vcancel.nz = 10;
+        vcancel.max_outer_iters = 40;
+        int v_hits = 0;
+        vcancel.progress_cb = [&](const lab::ViscousIterDiag &) {
+            return ++v_hits < 3;
+        };
+        const auto vcan_res = lab::solve_viscous_3d_cfd(wv, wi, vcancel);
+        LAB_CHECK(v_hits == 3 && vcan_res.canceled_by_user && !vcan_res.valid && !vcan_res.converged);
+        LAB_CHECK(vcan_res.termination_reason == "CANCELLED");
+
+        // (b) Progress callback final residuals must match final ViscousCfdResult residuals identically
+        lab::ViscousCfdConfig vfull;
+        vfull.nx = 14; vfull.ny = 10; vfull.nz = 10;
+        vfull.max_outer_iters = 16;
+        lab::ViscousIterDiag last_vp{};
+        vfull.progress_cb = [&](const lab::ViscousIterDiag &d) { last_vp = d; return true; };
+        const auto vfull_res = lab::solve_viscous_3d_cfd(wv, wi, vfull);
+        LAB_CHECK(vfull_res.valid && !vfull_res.canceled_by_user);
+        LAB_CHECK(std::abs(last_vp.continuity_residual - vfull_res.continuity_residual) < 1e-12);
+        LAB_CHECK(std::abs(last_vp.momentum_residual - vfull_res.momentum_residual) < 1e-12);
+
+        // (c) Coupled compressible RANS live cancellation + residual consistency
+        const auto cmesh = lab::generate_conformal_cfd_volume_mesh(wv, wi, {}, 260.0, 0.004, 14, 9, 8);
+        LAB_CHECK(cmesh.valid);
+        lab::UnstructuredCompRansConfig rcancel;
+        rcancel.mach_freestream = 0.78;
+        rcancel.max_iters = 30;
+        int r_hits = 0;
+        rcancel.progress_cb = [&](const lab::LiveRansProgress &) { return ++r_hits < 4; };
+        const auto rcan_res = lab::solve_unstructured_compressible_rans(cmesh, wv, wi, rcancel);
+        LAB_CHECK(r_hits == 4 && rcan_res.canceled_by_user && !rcan_res.valid && !rcan_res.converged);
+        LAB_CHECK(rcan_res.termination_reason == "CANCELLED");
+
+        lab::UnstructuredCompRansConfig rfull;
+        rfull.mach_freestream = 0.78;
+        rfull.max_iters = 12;
+        lab::LiveRansProgress last_rp{};
+        rfull.progress_cb = [&](const lab::LiveRansProgress &d) { last_rp = d; return true; };
+        const auto rfull_res = lab::solve_unstructured_compressible_rans(cmesh, wv, wi, rfull);
+        LAB_CHECK(rfull_res.valid && !rfull_res.canceled_by_user);
+        LAB_CHECK(std::abs(std::pow(10.0, last_rp.log10_mass_res) - std::max(1e-14, rfull_res.mass_residual)) < 1e-9);
+        LAB_CHECK(std::abs(std::pow(10.0, last_rp.log10_mom_res) - std::max(1e-14, rfull_res.momentum_residual)) < 1e-9);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

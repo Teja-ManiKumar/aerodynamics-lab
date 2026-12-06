@@ -338,9 +338,9 @@ ConformalCfdMesh generate_conformal_cfd_volume_mesh(
     TriSurfaceHelper surf;
     if (!surf.init(verts, indices, tri_face_ids)) return res;
 
-    const int nx = std::clamp(nx_in, 8, 36);
-    const int ny = std::clamp(ny_in, 6, 24);
-    const int nz = std::clamp(nz_in, 6, 20);
+    const int nx = std::clamp(nx_in, 8, 96);
+    const int ny = std::clamp(ny_in, 6, 64);
+    const int nz = std::clamp(nz_in, 6, 64);
 
     const double char_len = std::max({0.05, surf.bmax.x - surf.bmin.x, surf.bmax.y - surf.bmin.y, surf.bmax.z - surf.bmin.z});
     const Vec3d dom_min{surf.bmin.x - 1.2 * char_len, surf.bmin.y - 1.0 * char_len, surf.bmin.z - 0.8 * char_len};

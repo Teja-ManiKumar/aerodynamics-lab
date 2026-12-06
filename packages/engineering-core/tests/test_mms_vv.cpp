@@ -4,8 +4,12 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
+        return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
+    }
     // 1. Unit tests for unclamped signed Richardson order assessment
     {
         const auto conv = lab::assess_richardson_order(1.0 + 0.0625, 1.0 + 0.25, 1.0 + 1.0, 2.0);
@@ -21,11 +25,18 @@ int main() {
 
         const auto zero = lab::assess_richardson_order(1.0, 1.0, 1.0, 2.0);
         LAB_CHECK(!zero.monotone_convergent && zero.regime == "indeterminate_zero_diff");
+
+        // Celik (ASME 2008) unequal refinement ratio check for exact 2nd-order sequence
+        const double r21 = 1.6, r32 = 1.4;
+        const double f1 = 1.0 + 0.01, f2 = 1.0 + 0.01 * std::pow(r21, 2.0), f3 = 1.0 + 0.01 * std::pow(r21 * r32, 2.0);
+        const auto celik = lab::assess_richardson_order_unequal(f1, f2, f3, r21, r32);
+        LAB_CHECK(celik.monotone_convergent && std::abs(celik.observed_order_p - 2.0) < 1e-4);
     }
 
     const auto cfd_mms = lab::run_cfd_mms_order_verification();
-    std::printf("CFD_MMS order=%.3f passed=%d\n", cfd_mms.observed_order_l2, cfd_mms.passed ? 1 : 0);
-    LAB_CHECK(cfd_mms.valid && cfd_mms.passed && cfd_mms.observed_order_l2 >= 1.85);
+    std::printf("SCALAR_LINEAR_MMS order=%.3f scalar_only=%d passed=%d\n",
+                cfd_mms.observed_order_l2, cfd_mms.scalar_linear_solver_only ? 1 : 0, cfd_mms.passed ? 1 : 0);
+    LAB_CHECK(cfd_mms.valid && cfd_mms.passed && cfd_mms.scalar_linear_solver_only && cfd_mms.observed_order_l2 >= 1.85);
 
     const auto fea_mms = lab::run_fea_mms_order_verification();
     std::printf("FEA_MMS order=%.3f passed=%d\n", fea_mms.observed_order_l2, fea_mms.passed ? 1 : 0);
@@ -33,8 +44,9 @@ int main() {
 
     const auto dossier = lab::run_canonical_vv_dossiers();
     std::printf("%s\n", dossier.markdown_summary.c_str());
-    std::printf("VV_DOSSIER core=%d all=%d [tmr=%d tm4074=%d(%s) onera=%d(%s) nafems=%d] gci_tm4074=%.2f%% onera_cd=%.3f onera_gci=%.2f%% onera_mass=%.2f%% mass_imb=%.3f%% mom_imb=%.3f%% restart=%d\n",
+    std::printf("VV_DOSSIER core=%d direct_cfd=%d all=%d [tmr=%d tm4074=%d(%s) onera=%d(%s) nafems=%d] ns_mms=%.3f sod=%.3f gci_tm4074=%.2f%% onera_cd=%.3f onera_gci=%.2f%% restart_v=%d restart_r=%d neg=%d\n",
                 dossier.core_math_and_conservation_passed ? 1 : 0,
+                dossier.direct_cfd_checks.all_passed ? 1 : 0,
                 dossier.all_passed ? 1 : 0,
                 dossier.nasa_tmr_flat_plate.passed ? 1 : 0,
                 dossier.nasa_tm4074_naca0012.passed ? 1 : 0,
@@ -42,20 +54,28 @@ int main() {
                 dossier.onera_m6_wing.passed ? 1 : 0,
                 dossier.onera_m6_wing.convergence_regime.c_str(),
                 dossier.nafems_le1_membrane.passed ? 1 : 0,
+                dossier.direct_cfd_checks.viscous_3d_ns_mms.observed_order_l2,
+                dossier.direct_cfd_checks.rans_1d_sod_shock_tube.observed_order_l2,
                 dossier.nasa_tm4074_naca0012.gci_fine_pct,
                 dossier.onera_m6_wing.qoi_fine,
                 dossier.onera_m6_wing.gci_fine_pct,
-                dossier.onera_m6_wing.mass_imbalance_pct,
-                dossier.conservation_mass_error_pct,
-                dossier.conservation_momentum_error_pct,
-                dossier.restart_bit_exact_ok ? 1 : 0);
+                dossier.restart_bit_exact_ok ? 1 : 0,
+                dossier.rans_restart_bit_exact_ok ? 1 : 0,
+                dossier.negative_ckpt_rejected_ok ? 1 : 0);
+    LAB_CHECK(dossier.direct_cfd_checks.viscous_uniform_flow.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.viscous_couette_flow.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.viscous_poiseuille_flow.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.viscous_3d_ns_mms.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.rans_uniform_flow.passed);
+    LAB_CHECK(dossier.direct_cfd_checks.rans_1d_sod_shock_tube.passed);
     LAB_CHECK(dossier.core_math_and_conservation_passed);
     LAB_CHECK(dossier.conservation_ok);
-    LAB_CHECK(dossier.restart_bit_exact_ok);
+    LAB_CHECK(dossier.restart_bit_exact_ok && dossier.rans_restart_bit_exact_ok && dossier.negative_ckpt_rejected_ok);
     LAB_CHECK(dossier.nasa_tmr_flat_plate.benchmark_name == "Analytical_Schultz_Grunow_Flat_Plate_Quadrature");
     LAB_CHECK(dossier.nasa_tmr_flat_plate.has_independent_reference);
     LAB_CHECK(!dossier.nasa_tm4074_naca0012.has_independent_reference && dossier.nasa_tm4074_naca0012.discretization_only);
     LAB_CHECK(!dossier.onera_m6_wing.has_independent_reference && dossier.onera_m6_wing.discretization_only);
     LAB_CHECK(dossier.nafems_le1_membrane.has_independent_reference && !dossier.nafems_le1_membrane.discretization_only);
+    LAB_CHECK(!std::isfinite(dossier.nafems_le1_membrane.gci_fine_pct) && !dossier.nafems_le1_membrane.solver_gci_valid);
     return 0;
 }

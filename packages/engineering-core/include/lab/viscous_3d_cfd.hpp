@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,13 @@ enum class ViscousClosureMode {
     RANS_KW_SST = 1,
     DDES_SST = 2,
     LES_Smagorinsky = 3,
+};
+
+enum class ViscousBoundaryMode {
+    ExternalAeroSlipFarfield = 0, // +X inlet, -X outlet, Y/Z zero-shear slip farfield
+    BoxDirichletFarfield = 1,     // all outer box faces fixed to freestream/MMS Dirichlet
+    ChannelCouette = 2,           // -X/+X inlet/outlet or periodic, Z=dom_min no-slip, Z=dom_max moving couette_top_u_m_s
+    ChannelPoiseuille = 3,        // Z=dom_min & Z=dom_max no-slip walls, X driven by body_force_x_n_m3
 };
 
 struct RotorActuatorDisk {
@@ -47,6 +55,26 @@ struct ViscousCfdConfig {
     std::vector<RotorActuatorDisk> rotor_disks{};
     std::string save_checkpoint_path; // binary .aerorst state export when non-empty
     std::string load_checkpoint_path; // binary .aerorst state resume when non-empty
+
+    // Numerical rigor, boundary, and MMS/exact-verification hooks
+    bool use_rhie_chow = true;
+    bool enable_outlet_flux_correction = false; // false by default: never hide continuity error behind exit scaling
+    bool disable_immersed_solid = false;        // empty-box uniform/channel/MMS flows
+    bool use_central_advection = false;         // 2nd-order central advection (recommended for low-Re laminar MMS)
+    bool integrate_forces_on_cad_surface = false; // opt-in smooth CAD triangle Cp/Cf quadrature
+    bool custom_domain_bounds = false;
+    std::array<double, 3> custom_dom_min_m{0.0, 0.0, 0.0};
+    std::array<double, 3> custom_dom_max_m{1.0, 1.0, 1.0};
+    ViscousBoundaryMode boundary_mode = ViscousBoundaryMode::ExternalAeroSlipFarfield;
+    double couette_top_u_m_s = 0.0;
+    double body_force_x_n_m3 = 0.0;
+    double dynamic_viscosity_override_pa_s = -1.0; // >0 forces constant viscosity (e.g. exact Couette/Poiseuille/MMS)
+    double convergence_cont_tol = 1e-3;
+    double convergence_mom_tol = 1e-3;
+    double convergence_qoi_tol = 5e-3;
+    std::function<void(double x, double y, double z, double &fx, double &fy, double &fz, double &s_mass)> mms_source_cb{};
+    std::function<void(double x, double y, double z, double &u_ex, double &v_ex, double &w_ex, double &p_ex)> mms_dirichlet_cb{};
+    std::function<bool(const struct ViscousIterDiag &)> progress_cb{};
 };
 
 struct ViscousSliceCell {
@@ -60,6 +88,28 @@ struct ViscousSliceCell {
     bool solid = false;
 };
 
+struct ViscousIterDiag {
+    int iter = 0;
+    double continuity_residual = 0.0;
+    double momentum_residual = 0.0;
+    double raw_mass_imbalance_pct = 0.0;
+    double corrected_mass_imbalance_pct = 0.0;
+    double outlet_m_scale = 1.0;
+    double cl_est = 0.0;
+    double cd_est = 0.0;
+};
+
+struct ViscousClampCounts {
+    int velocity = 0;
+    int pressure = 0;
+    int density = 0;
+    int turbulence_k = 0;
+    int turbulence_omega = 0;
+    int eddy_viscosity = 0;
+    int temperature = 0;
+    int outlet_scale = 0;
+};
+
 struct ViscousCfdResult {
     bool valid = false;
     bool converged = false;
@@ -69,9 +119,24 @@ struct ViscousCfdResult {
     int nz = 0;
     int total_cells = 0;
     int solid_cells = 0;
+    int fluid_cells = 0;
+    int wall_face_count = 0;
     int iterations_run = 0;
+    bool canceled_by_user = false;
+    bool incompatible_checkpoint = false;
+    bool corrupted_checkpoint = false;
+    double dx_m = 0.0;
+    double dy_m = 0.0;
+    double dz_m = 0.0;
     double continuity_residual = 1.0;
+    double continuity_residual_initial = 1.0;
+    double continuity_reduction_ratio = 1.0;
+    double domain_continuity_residual = 1.0;
     double momentum_residual = 1.0;
+    double momentum_residual_initial = 1.0;
+    double momentum_reduction_ratio = 1.0;
+    double cl_tail_delta = 0.0;
+    double cd_tail_delta = 0.0;
 
     // Aerodynamic & Thermal Forces / Coefficients
     double reynolds = 0.0;
@@ -93,14 +158,22 @@ struct ViscousCfdResult {
     double prism_resolved_y_plus = 0.0;
     double mass_imbalance_pct = 0.0;
     double raw_mass_imbalance_pct = 0.0;
+    double raw_mass_in_kg_s = 0.0;
+    double raw_mass_out_kg_s = 0.0;
+    double corrected_mass_out_kg_s = 0.0;
     double momentum_imbalance_pct = 0.0;
     double energy_imbalance_pct = 0.0;
+    std::array<double, 3> force_pressure_n{0.0, 0.0, 0.0};
+    std::array<double, 3> force_viscous_n{0.0, 0.0, 0.0};
     bool conservation_ok = false;
     bool outlet_flux_correction_applied = false;
+    double last_outlet_m_scale = 1.0;
     bool nonfinite_detected = false;
     int clamp_activations = 0;
+    ViscousClampCounts clamp_counts{};
     std::string termination_reason = "NOT_RUN";
     std::vector<std::string> warnings;
+    std::vector<ViscousIterDiag> residual_history;
     bool checkpoint_saved = false;
     bool checkpoint_loaded = false;
     int omp_threads_used = 1;
