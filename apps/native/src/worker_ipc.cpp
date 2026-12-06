@@ -377,6 +377,16 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"jet_afterburner\": " << (params.jet_afterburner ? "true" : "false") << ",\n"
         << "  \"jet_ramjet\": " << (params.jet_ramjet ? "true" : "false") << ",\n"
         << "  \"rocket_saturn_v_preset\": " << (params.rocket_saturn_v_preset ? "true" : "false") << ",\n"
+        << "  \"viscous_cfd_closure\": " << params.viscous_cfd_closure << ",\n"
+        << "  \"viscous_cfd_res\": " << params.viscous_cfd_res << ",\n"
+        << "  \"viscous_cfd_max_iters\": " << params.viscous_cfd_max_iters << ",\n"
+        << "  \"viscous_cfd_cont_tol\": " << params.viscous_cfd_cont_tol << ",\n"
+        << "  \"viscous_cfd_mom_tol\": " << params.viscous_cfd_mom_tol << ",\n"
+        << "  \"wall_heat_flux_w_m2\": " << params.wall_heat_flux_w_m2 << ",\n"
+        << "  \"cfd_turbulence_intensity_pct\": " << params.cfd_turbulence_intensity_pct << ",\n"
+        << "  \"cfd_wall_roughness_mm\": " << params.cfd_wall_roughness_mm << ",\n"
+        << "  \"cfd_outlet_gauge_pa\": " << params.cfd_outlet_gauge_pa << ",\n"
+        << "  \"cfd_include_rotors\": " << (params.cfd_include_rotors ? "true" : "false") << ",\n"
         << "  \"flap_freq_hz\": " << params.flap_freq_hz << ",\n"
         << "  \"stroke_amp_deg\": " << params.stroke_amp_deg << ",\n"
         << "  \"morph_tuck_pct\": " << params.morph_tuck_pct << ",\n"
@@ -770,6 +780,16 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     if (const auto rsv = find_val("rocket_saturn_v_preset"); !rsv.empty()) candidate.rocket_saturn_v_preset = (rsv == "true");
     deserialize_freeform_part_json(json_text, candidate.active_part);
     deserialize_library_and_mates_json(json_text, candidate);
+    read_i("viscous_cfd_closure", candidate.viscous_cfd_closure);
+    read_i("viscous_cfd_res", candidate.viscous_cfd_res);
+    read_i("viscous_cfd_max_iters", candidate.viscous_cfd_max_iters);
+    read_f("viscous_cfd_cont_tol", candidate.viscous_cfd_cont_tol, true);
+    read_f("viscous_cfd_mom_tol", candidate.viscous_cfd_mom_tol, true);
+    read_f("wall_heat_flux_w_m2", candidate.wall_heat_flux_w_m2);
+    read_f("cfd_turbulence_intensity_pct", candidate.cfd_turbulence_intensity_pct);
+    read_f("cfd_wall_roughness_mm", candidate.cfd_wall_roughness_mm);
+    read_f("cfd_outlet_gauge_pa", candidate.cfd_outlet_gauge_pa);
+    if (const auto cir = find_val("cfd_include_rotors"); !cir.empty()) candidate.cfd_include_rotors = (cir == "true");
     read_f("flap_freq_hz", candidate.flap_freq_hz);
     read_f("stroke_amp_deg", candidate.stroke_amp_deg);
     read_f("morph_tuck_pct", candidate.morph_tuck_pct);

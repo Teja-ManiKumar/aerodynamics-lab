@@ -1168,8 +1168,11 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 ImGui::BeginTooltip();
                 ImGui::Text("Field Probe | Face #%d | XYZ=(%.3f, %.3f, %.3f) m",
                             h_probe.face_id, h_probe.hit_pos_m[0], h_probe.hit_pos_m[1], h_probe.hit_pos_m[2]);
-                ImGui::Text("CL=%.3f CD=%.4f Cp_min=%.2f | VM_max=%.1f MPa Disp=%.2f mm",
-                            cfd_fea_cache.integrated_cl, cfd_fea_cache.integrated_cd, cfd_fea_cache.peak_suction_cp,
+                char cl_s[24] = "N/A", cd_s[24] = "N/A";
+                if (std::isfinite(cfd_fea_cache.integrated_cl)) std::snprintf(cl_s, sizeof(cl_s), "%.3f", cfd_fea_cache.integrated_cl);
+                if (std::isfinite(cfd_fea_cache.integrated_cd)) std::snprintf(cd_s, sizeof(cd_s), "%.4f", cfd_fea_cache.integrated_cd);
+                ImGui::Text("CL=%s CD=%s Cp_min=%.2f | VM_max=%.1f MPa Disp=%.2f mm",
+                            cl_s, cd_s, cfd_fea_cache.peak_suction_cp,
                             cfd_fea_cache.peak_vm_mpa, cfd_fea_cache.max_disp_mm);
                 ImGui::EndTooltip();
             }

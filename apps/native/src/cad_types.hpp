@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -412,7 +413,10 @@ struct AircraftDesignParams {
 
     // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
     int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
-    int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (34x20x16), 2=Fine (46x26x20)
+    int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (32x18x14), 2=Fine (44x24x18)
+    int viscous_cfd_max_iters = 420;
+    float viscous_cfd_cont_tol = 5e-4f;
+    float viscous_cfd_mom_tol = 1e-3f;
     float wall_heat_flux_w_m2 = 0.0f;
     float cfd_turbulence_intensity_pct = 1.5f;
     float cfd_wall_roughness_mm = 0.0f;
@@ -539,8 +543,8 @@ struct EmbeddedCfdFeaCache {
     int n_actual_prism_cells = 0;
     int n_solid_elems = 0;
     std::string cfd_mesh_refusal_reason{};
-    double integrated_cl = 0.0;
-    double integrated_cd = 0.0;
+    double integrated_cl = std::numeric_limits<double>::quiet_NaN();
+    double integrated_cd = std::numeric_limits<double>::quiet_NaN();
     double peak_suction_cp = 0.0;
     double peak_vm_mpa = 0.0;
     double max_disp_mm = 0.0;

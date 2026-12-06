@@ -29,6 +29,7 @@ enum class ViscousBoundaryMode {
     BoxDirichletFarfield = 1,     // all outer box faces fixed to freestream/MMS Dirichlet
     ChannelCouette = 2,           // -X/+X inlet/outlet or periodic, Z=dom_min no-slip, Z=dom_max moving couette_top_u_m_s
     ChannelPoiseuille = 3,        // Z=dom_min & Z=dom_max no-slip walls, X driven by body_force_x_n_m3
+    HydrostaticClosedBox = 4,     // all outer faces impermeable walls (u=0) with hydrostatic Neumann dp/dn = rho*b.n
 };
 
 struct RotorActuatorDisk {
@@ -70,8 +71,13 @@ struct ViscousCfdConfig {
     // Geometry representation, farfield domain & numerical rigor hooks
     bool use_cut_cells = true;                  // Path B conservative embedded-boundary cut-cell discretization
     bool use_staircase_legacy = false;          // explicit approximate staircase mode for comparison experiments
-    bool enable_cut_cell_redistribution = true; // enable/disable small cut-cell velocity-increment redistribution
-    bool redistribute_before_pressure_correction = false; // true stabilizes u* prior to Poisson projection
+    bool enable_cut_cell_redistribution = false; // disabled by default for steady SIMPLE (implicit preconditioner stabilizes small cells)
+    bool enable_transient_cut_cell_redistribution = true; // preserve stabilization for transient / DDES_SST / LES_Smagorinsky
+    bool redistribute_before_pressure_correction = false; // optional diagnostic toggle when redistribution is enabled
+    bool use_consistent_volume_preconditioning = true; // assemble extensive R on V_fluid and isolate V_stab strictly in preconditioner denominator
+    double small_cell_precond_floor_frac = 0.25;       // stabilization fraction in iterative preconditioner denominator (never alters steady residual R)
+    bool pin_neumann_pressure_reference = true;        // zero-mean nullspace projection when all boundaries are Neumann for p'
+    bool apply_subsonic_prandtl_glauert = false;       // false enforces pure constant-density incompressible forces L=F.e_L, D=F.e_D for M<=0.30
     bool stretch_farfield_grid = false;         // smooth hyperbolic clustering near body with expanded farfield
     double dom_pad_upstream_x_mult = 0.9;       // domain padding upstream (+X nose) in body X-spans
     double dom_pad_downstream_x_mult = 1.6;     // domain padding downstream (-X wake) in body X-spans
@@ -86,13 +92,18 @@ struct ViscousCfdConfig {
     std::array<double, 3> custom_dom_min_m{0.0, 0.0, 0.0};
     std::array<double, 3> custom_dom_max_m{1.0, 1.0, 1.0};
     std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
+    std::array<double, 3> hydrostatic_ref_point_m{0.0, 0.0, 0.0};
+    double hydrostatic_ref_p_pa = 0.0;
     ViscousBoundaryMode boundary_mode = ViscousBoundaryMode::ExternalAeroSlipFarfield;
     double couette_top_u_m_s = 0.0;
     double body_force_x_n_m3 = 0.0;
+    double body_force_y_n_m3 = 0.0;
+    double body_force_z_n_m3 = 0.0;
     double dynamic_viscosity_override_pa_s = -1.0; // >0 forces constant viscosity (e.g. exact Couette/Poiseuille/MMS)
     double convergence_cont_tol = 1e-3;
     double convergence_mom_tol = 1e-3;
     double convergence_qoi_tol = 5e-3;
+    std::function<void(double x, double y, double z, double &bx, double &by, double &bz)> body_accel_cb{};
     std::function<void(double x, double y, double z, double &fx, double &fy, double &fz, double &s_mass)> mms_source_cb{};
     std::function<void(double x, double y, double z, double &u_ex, double &v_ex, double &w_ex, double &p_ex)> mms_dirichlet_cb{};
     std::function<bool(const struct ViscousIterDiag &)> progress_cb{};
@@ -143,11 +154,18 @@ struct ViscousClampCounts {
 struct ViscousCfdResult {
     bool valid = false;
     bool converged = false;
+    bool numerical_admissibility_ok = false;
+    bool spatial_convergence_qualified = false;
+    bool model_applicability_ok = false;
+    bool physical_validation_ok = false;
     std::string closure_name = "RANS_KW_SST";
     std::string turbulence_model_label = "Menter_SST_2003_WallFunc";
     std::string mesh_type_label = "Conservative_CutCell";
     std::string wall_treatment_label = "Spalding_Wall_Function";
     std::string redistribution_method_label = "None";
+    std::string stabilization_policy_label = "SteadyImplicitVolumePrecond";
+    std::string volume_treatment_label = "ConsistentFluidVol_PrecondOnly";
+    std::string advection_form_label = "UpwindAdvectiveIncrement";
     std::string residual_equation_spec =
         "R_m = (u.grad)u + (1/rho)grad(p) - nu_eff*lap(u) - b [m/s^2], normalized by L_ref / U_ref^2";
     MeshStatus mesh_status = MeshStatus::OK;
@@ -187,24 +205,43 @@ struct ViscousCfdResult {
     ContinuityStageNorm cont_after_redist{};
     ContinuityStageNorm cont_after_bc{};
     ContinuityStageNorm cont_final{};
+    ContinuityStageNorm cont_flux_projected{};
+    bool neumann_pressure_nullspace_handled = false;
+    double neumann_div_compatibility_sum_m3_s = 0.0;
+    double neumann_pp_mean_pa = 0.0;
+    double last_max_pp_pa = 0.0;
+    bool effective_volume_consistent = true;
+    int small_cut_cells_alpha_lt_025 = 0;
+    double min_cut_alpha = 1.0;
     double represented_solid_volume_m3 = 0.0;
     double represented_fluid_volume_m3 = 0.0;
     double represented_wall_area_m2 = 0.0;
     double volume_error_rel = std::numeric_limits<double>::quiet_NaN();
     double area_error_rel = std::numeric_limits<double>::quiet_NaN();
     double max_closure_error = 0.0;
-    double continuity_residual = 1.0;
-    double continuity_residual_initial = 1.0;
-    double continuity_reduction_ratio = 1.0;
-    double domain_continuity_residual = 1.0;
-    double momentum_residual = 1.0;
-    double momentum_residual_initial = 1.0;
-    double momentum_reduction_ratio = 1.0;
-    double momentum_residual_raw_m_s2 = 0.0;
-    double recomputed_final_momentum_residual = 0.0;
-    double recomputed_final_cont_residual = 0.0;
-    double cl_tail_delta = 0.0;
-    double cd_tail_delta = 0.0;
+    double continuity_residual = std::numeric_limits<double>::quiet_NaN();
+    double continuity_residual_initial = std::numeric_limits<double>::quiet_NaN();
+    double continuity_reduction_ratio = std::numeric_limits<double>::quiet_NaN();
+    double domain_continuity_residual = std::numeric_limits<double>::quiet_NaN();
+    double momentum_residual = std::numeric_limits<double>::quiet_NaN();
+    double momentum_residual_initial = std::numeric_limits<double>::quiet_NaN();
+    double momentum_reduction_ratio = std::numeric_limits<double>::quiet_NaN();
+    double momentum_residual_raw_m_s2 = std::numeric_limits<double>::quiet_NaN();
+    double recomputed_final_momentum_residual = std::numeric_limits<double>::quiet_NaN();
+    double recomputed_final_cont_residual = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_ext_l2_n = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_ext_linf_n = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_accel_l2_m_s2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_accel_linf_m_s2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_norm_l2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_near_wall_l2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_cut_cell_l2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_regular_cell_l2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_cut_cell_max_n = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_cut_cell_max_m_s2 = std::numeric_limits<double>::quiet_NaN();
+    double phys_mom_cons_ext_l2_n = std::numeric_limits<double>::quiet_NaN();
+    double cl_tail_delta = std::numeric_limits<double>::quiet_NaN();
+    double cd_tail_delta = std::numeric_limits<double>::quiet_NaN();
 
     // Aerodynamic & Thermal Forces / Moments / Coefficients
     double reynolds = 0.0;
@@ -286,13 +323,51 @@ struct ViscousCfdResult {
     std::array<float, 3> domain_min_m{0.0f, 0.0f, 0.0f};
     std::array<float, 3> domain_max_m{0.0f, 0.0f, 0.0f};
     std::vector<float> field_cp;
+    std::vector<float> field_p_pa;
     std::vector<float> field_mach;
     std::vector<float> field_u;
     std::vector<float> field_v;
     std::vector<float> field_w;
     std::vector<float> field_temp_k;
     std::vector<std::uint8_t> field_solid;
+    std::vector<std::array<double, 3>> cell_centroids_m;
 };
+
+struct CutCellForceBalanceCheck {
+    double v_full_m3 = 1.0;
+    double v_fluid_m3 = 1.0;
+    double extensive_residual_n = 0.0;
+    double accel_residual_m_s2 = 0.0;
+    double precond_update_m_s = 0.0;
+    double d_p_coeff = 0.0;
+    bool fixed_point_preserved = false;
+};
+
+/// Evaluates an isolated cut cell using the shared production momentum-preconditioner assembly.
+CutCellForceBalanceCheck evaluate_production_cutcell_momentum_fixture(
+    double v_full_m3,
+    double v_fluid_m3,
+    double rho_kg_m3,
+    double f_other_n,
+    double f_press_n,
+    double b_m_s2,
+    double diag_ext_m3_s,
+    bool use_consistent_volume_precond,
+    double dt_pseudo_s = 0.01,
+    double small_cell_floor_frac = 0.25);
+
+struct PressureCorrectionPairCheck {
+    double phi_star_m3_s = 0.0;
+    double d_f_m3_pa_s = 0.0;
+    double dp_prime_pa = 0.0;
+    double phi_prime_m3_s = 0.0;
+    double phi_corrected_m3_s = 0.0;
+};
+
+/// Evaluates the production SIMPLE face pressure-correction balance on a two-cell shared face.
+PressureCorrectionPairCheck evaluate_production_pressure_correction_pair(
+    double phi_star_m3_s,
+    double d_f_m3_pa_s);
 
 // Solve 3D finite-volume immersed-boundary Navier-Stokes (SIMPLE/RANS k-omega SST / DDES / LES + CHT).
 ViscousCfdResult solve_viscous_3d_cfd(

@@ -1482,19 +1482,47 @@ int main() {
         LAB_CHECK(std::isfinite(m_ok.volume_error_rel) && m_ok.volume_error_rel < 0.15);
         LAB_CHECK(m_ok.max_closure_error < 1e-10);
 
+        // Steady default policy disables cut-cell state redistribution and uses consistent volume preconditioning
         lab::ViscousCfdConfig vc;
         vc.nx = 20; vc.ny = 14; vc.nz = 14; vc.max_outer_iters = 16;
         vc.stretch_farfield_grid = true;
         vc.airspeed_m_s = 35.0; vc.alpha_deg = 4.0;
         vc.ref_area_m2 = 0.30; vc.chord_ref_m = 0.25;
         const auto vres = lab::solve_viscous_3d_cfd(wv, wi, vc);
-        LAB_CHECK(vres.valid && vres.cut_cells > 0 && vres.actual_bl_prism_cells == 0);
+        LAB_CHECK(vres.valid && vres.numerical_admissibility_ok && vres.cut_cells > 0 && vres.actual_bl_prism_cells == 0);
         LAB_CHECK(vres.axis_bounds_valid && vres.mesh_mapping_verified && vres.redistribution_conservation_ok);
         LAB_CHECK(vres.min_dx_m > 0.0 && vres.max_dx_m > vres.min_dx_m &&
-                  vres.redistribution_method_label == "FirstOrder_OverlapWeighted_VelIncrement_Redistribution");
-        LAB_CHECK(std::isfinite(vres.cont_final.l2_norm) && std::isfinite(vres.recomputed_final_momentum_residual));
+                  vres.redistribution_method_label == "None" &&
+                  vres.stabilization_policy_label == "SteadyImplicitVolumePrecond");
+        LAB_CHECK(std::isfinite(vres.cont_final.l2_norm) && std::isfinite(vres.recomputed_final_momentum_residual) &&
+                  std::isfinite(vres.phys_mom_norm_l2) && std::isfinite(vres.cont_flux_projected.l2_norm));
         LAB_CHECK(vres.wall_y_plus_available && std::isfinite(vres.mean_y_plus) && std::isfinite(vres.min_wall_distance_m));
         LAB_CHECK(vres.mass_conservation_available && vres.momentum_conservation_available);
+
+        // Explicit opt-in velocity redistribution remains supported with exact conservation verification
+        lab::ViscousCfdConfig vc_red = vc;
+        vc_red.enable_cut_cell_redistribution = true;
+        const auto vres_red = lab::solve_viscous_3d_cfd(wv, wi, vc_red);
+        LAB_CHECK(vres_red.valid && vres_red.redistribution_conservation_ok &&
+                  vres_red.redistribution_method_label == "FirstOrder_OverlapWeighted_VelIncrement_Redistribution");
+
+        // Backward-compatible legacy project JSON migration + NaN coefficient UI cache contract
+        aerolab::EmbeddedCfdFeaCache empty_cache;
+        LAB_CHECK(std::isnan(empty_cache.integrated_cl) && std::isnan(empty_cache.integrated_cd));
+        aerolab::AircraftDesignParams mig_p;
+        const bool legacy_ok = aerolab::WorkerIPC::load_project_payload_json(
+            "{\"name\":\"legacy_drone\",\"aircraft_family\":\"multirotor\",\"rotor_count\":4,\"battery_cells_s\":6,\"payload_mass_kg\":0.5}",
+            mig_p);
+        LAB_CHECK(legacy_ok && mig_p.viscous_cfd_max_iters == 420 &&
+                  std::abs(mig_p.viscous_cfd_cont_tol - 5e-4f) < 1e-7f &&
+                  std::abs(mig_p.viscous_cfd_mom_tol - 1e-3f) < 1e-7f);
+        mig_p.viscous_cfd_max_iters = 720;
+        mig_p.viscous_cfd_mom_tol = 2e-4f;
+        aerolab::WorkerIPC ipc_ser(std::filesystem::current_path());
+        const std::string roundtrip_js = ipc_ser.build_project_payload_json(mig_p);
+        aerolab::AircraftDesignParams rt_p;
+        LAB_CHECK(aerolab::WorkerIPC::load_project_payload_json(roundtrip_js, rt_p));
+        LAB_CHECK(rt_p.viscous_cfd_max_iters == 720 && std::abs(rt_p.viscous_cfd_mom_tol - 2e-4f) < 1e-7f);
 
         lab::UnstructuredCompRansConfig rc_ok;
         rc_ok.max_iters = 8; rc_ok.ref_area_m2 = 0.30; rc_ok.chord_ref_m = 0.25;

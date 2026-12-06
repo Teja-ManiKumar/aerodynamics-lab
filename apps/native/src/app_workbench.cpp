@@ -12,7 +12,9 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <limits>
 
 namespace aerolab {
 
@@ -667,9 +669,16 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
 
     lab::ViscousCfdConfig cfg;
     cfg.closure = static_cast<lab::ViscousClosureMode>(std::clamp(params.viscous_cfd_closure, 0, 3));
-    if (params.viscous_cfd_res == 0) { cfg.nx = 24; cfg.ny = 14; cfg.nz = 12; cfg.max_outer_iters = 28; }
-    else if (params.viscous_cfd_res == 2) { cfg.nx = 44; cfg.ny = 24; cfg.nz = 18; cfg.max_outer_iters = 56; }
-    else { cfg.nx = 32; cfg.ny = 18; cfg.nz = 14; cfg.max_outer_iters = 40; }
+    if (params.viscous_cfd_res == 0) { cfg.nx = 24; cfg.ny = 14; cfg.nz = 12; }
+    else if (params.viscous_cfd_res == 2) { cfg.nx = 44; cfg.ny = 24; cfg.nz = 18; }
+    else { cfg.nx = 32; cfg.ny = 18; cfg.nz = 14; }
+    const int default_iters = (params.viscous_cfd_res == 0) ? 240 : ((params.viscous_cfd_res == 2) ? 720 : 420);
+    cfg.max_outer_iters = (params.viscous_cfd_max_iters > 0) ? std::clamp(params.viscous_cfd_max_iters, 16, 4000) : default_iters;
+    cfg.convergence_cont_tol = std::clamp(static_cast<double>(params.viscous_cfd_cont_tol), 1e-7, 1e-1);
+    cfg.convergence_mom_tol = std::clamp(static_cast<double>(params.viscous_cfd_mom_tol), 1e-7, 1e-1);
+    cfg.use_consistent_volume_preconditioning = true;
+    cfg.enable_cut_cell_redistribution = false; // steady solver uses consistent fluid-volume balance + implicit preconditioner only
+    cfg.enable_transient_cut_cell_redistribution = true;
     cfg.airspeed_m_s = std::max(1.5, static_cast<double>(params.airspeed_m_s));
     cfg.alpha_deg = static_cast<double>(params.alpha_deg);
     cfg.air_density_kg_m3 = std::max(0.05, evidence.air_density_kg_m3);
@@ -762,8 +771,9 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache.n_fluid_cells = r.fluid_cells;
                 done.updated_cache.n_boundary_cut_cells = r.cut_cells;
                 done.updated_cache.n_actual_prism_cells = r.actual_bl_prism_cells;
-                done.updated_cache.integrated_cl = r.coeffs_available ? r.cl : 0.0;
-                done.updated_cache.integrated_cd = r.coeffs_available ? r.cd_total : 0.0;
+                const double kNaN = std::numeric_limits<double>::quiet_NaN();
+                done.updated_cache.integrated_cl = r.coeffs_available ? r.cl : kNaN;
+                done.updated_cache.integrated_cd = r.coeffs_available ? r.cd_total : kNaN;
                 done.updated_cache.panel_cp = r.tri_cp;
                 done.updated_cache.panel_cf = r.tri_cf;
                 done.updated_cache.panel_y_plus = r.tri_y_plus;
@@ -772,12 +782,19 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 if (!r.tri_cp.empty()) {
                     done.updated_cache.peak_suction_cp = *std::min_element(r.tri_cp.begin(), r.tri_cp.end());
                 }
-                char msg[280];
+                char cl_buf[32] = "N/A", cd_buf[32] = "N/A";
+                if (r.coeffs_available && std::isfinite(r.cl) && std::isfinite(r.cd_total)) {
+                    std::snprintf(cl_buf, sizeof(cl_buf), "%.3f", r.cl);
+                    std::snprintf(cd_buf, sizeof(cd_buf), "%.4f", r.cd_total);
+                }
+                char msg[320];
+                const char *conv_tag = r.converged ? "CONVERGED" : "NOT CONVERGED";
                 const char *regime_tag = (r.mach_inf > 0.30) ? " [Incomp-Screening M>0.3]" : "";
                 std::snprintf(msg, sizeof(msg),
-                              "3D Viscous %s [%s]%s: CL=%.3f CD=%.4f | m_imb=%.2f%% clamps=%d | %d cells",
-                              r.closure_name.c_str(), r.termination_reason.c_str(), regime_tag,
-                              r.cl, r.cd_total, r.raw_mass_imbalance_pct, r.clamp_activations, r.total_cells);
+                              "3D Viscous %s [%s | %s]%s: CL=%s CD=%s | physMom=%.2e cont=%.2e clamps=%d | %d cells",
+                              r.closure_name.c_str(), conv_tag, r.termination_reason.c_str(), regime_tag,
+                              cl_buf, cd_buf, r.phys_mom_norm_l2, r.recomputed_final_cont_residual,
+                              r.clamp_activations, r.total_cells);
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = ShadingMode::SurfaceCp;
@@ -1001,8 +1018,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.n_fluid_cells = rr.n_cells;
                     done.updated_cache.n_boundary_cut_cells = rr.boundary_cut_cells;
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
-                    done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : 0.0;
-                    done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : 0.0;
+                    done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : std::numeric_limits<double>::quiet_NaN();
+                    done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : std::numeric_limits<double>::quiet_NaN();
                     done.updated_cache.panel_cp = rr.tri_cp;
                     done.updated_cache.panel_cf = rr.tri_cf;
                     if (!rr.tri_cp.empty()) {

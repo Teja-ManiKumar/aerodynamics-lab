@@ -111,7 +111,14 @@ void draw_engineering_suites_window(
             const char *closures[] = {"Laminar Navier-Stokes", "RANS k-omega SST (Menter)", "DDES Hybrid RANS-LES", "Smagorinsky LES"};
             const char *grids[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
             ImGui::Combo("Turbulence Closure", &params.viscous_cfd_closure, closures, 4);
-            ImGui::Combo("FVM Grid Resolution", &params.viscous_cfd_res, grids, 3);
+            if (ImGui::Combo("FVM Grid Resolution", &params.viscous_cfd_res, grids, 3)) {
+                params.viscous_cfd_max_iters = (params.viscous_cfd_res == 0) ? 240 : ((params.viscous_cfd_res == 2) ? 720 : 420);
+            }
+            ImGui::SliderInt("Max Outer Iterations", &params.viscous_cfd_max_iters, 40, 2000);
+            ImGui::InputFloat("Momentum Tol", &params.viscous_cfd_mom_tol, 0.0f, 0.0f, "%.1e");
+            ImGui::InputFloat("Continuity Tol", &params.viscous_cfd_cont_tol, 0.0f, 0.0f, "%.1e");
+            params.viscous_cfd_mom_tol = std::clamp(params.viscous_cfd_mom_tol, 1e-7f, 1e-1f);
+            params.viscous_cfd_cont_tol = std::clamp(params.viscous_cfd_cont_tol, 1e-7f, 1e-1f);
             ImGui::SliderFloat("CHT Wall Heat Flux (W/m2)", &params.wall_heat_flux_w_m2, 0.0f, 4500.0f, "%.0f");
             ImGui::SliderFloat("Inlet Turbulence Tu (%)", &params.cfd_turbulence_intensity_pct, 0.1f, 20.0f, "%.2f %%");
             ImGui::SliderFloat("Wall Roughness ks (mm)", &params.cfd_wall_roughness_mm, 0.0f, 2.5f, "%.3f mm");
@@ -147,13 +154,17 @@ void draw_engineering_suites_window(
             if (cfd_fea.has_viscous_3d) {
                 const auto &v = cfd_fea.viscous_res;
                 const std::string status_str = v.converged ? "CONVERGED" : ("NOT CONVERGED (" + v.termination_reason + ")");
-                const bool qualified = v.converged && v.conservation_ok && (v.clamp_activations == 0) && (v.mach_inf <= 0.30);
                 auto fmt_na = [](double x, const char *fmt) -> std::string {
                     if (!std::isfinite(x)) return "N/A";
                     char buf[64];
                     std::snprintf(buf, sizeof(buf), fmt, x);
                     return std::string(buf);
                 };
+                if (!v.converged) {
+                    ImGui::TextColored(ImVec4(0.95f, 0.25f, 0.20f, 1.0f),
+                                       "NOT CONVERGED (%s): Do not treat iterative residual or forces as stationary solution.",
+                                       v.termination_reason.c_str());
+                }
                 if (v.mach_inf > 0.30) {
                     ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.15f, 1.0f),
                                        "WARNING: M=%.2f > 0.30 — Viscous 3D SIMPLE is incompressible screening only (use Coupled Comp-RANS).",
@@ -163,30 +174,49 @@ void draw_engineering_suites_window(
                     ImGui::TextColored(ImVec4(0.92f, 0.62f, 0.18f, 1.0f),
                                        "Note: Cut-cell / wall-modeled hexcore mesh (0 body-fitted prism BL layers; no BL y+=1 guarantee).");
                 }
-                ImGui::Text("Mesh: %s | Grid: %dx%dx%d | Fluid=%d Solid=%d Cut=%d Prism=%d WallFaces=%d | Redist=%s (%s, maxErr=%.1e)",
+                ImGui::Text("Mesh: %s | Grid: %dx%dx%d | Fluid=%d Solid=%d Cut=%d Prism=%d WallFaces=%d | Stab=%s | Redist=%s (%s, maxErr=%.1e)",
                             v.mesh_type_label.c_str(), v.nx, v.ny, v.nz,
                             v.fluid_cells, v.solid_cells, v.cut_cells, v.actual_bl_prism_cells, v.wall_face_count,
+                            v.stabilization_policy_label.c_str(),
                             v.redistribution_method_label.c_str(),
                             v.redistribution_conservation_ok ? "ConsOK" : "ConsFAIL",
                             v.redistribution_max_abs_err);
-                ImGui::Text("Spacing dx=[%.2e..%.2e] avg=%.2e | Bounds/Map=%s | VolPartErr=%.2e",
+                ImGui::Text("Spacing dx=[%.2e..%.2e] avg=%.2e | Bounds/Map=%s | VolPartErr=%s",
                             v.min_dx_m, v.max_dx_m, v.avg_dx_m,
                             (v.axis_bounds_valid && v.mesh_mapping_verified) ? "VERIFIED" : v.mesh_mapping_error.c_str(),
-                            v.volume_partition_residual_rel);
+                            fmt_na(v.volume_partition_residual_rel, "%.2e").c_str());
                 ImGui::Text("Geom: VolErr=%s AreaErr=%s MaxClosure=%.2e | Model=%s | Wall=%s",
                             fmt_na(v.volume_error_rel, "%.4f").c_str(),
                             fmt_na(v.area_error_rel, "%.4f").c_str(),
                             v.max_closure_error,
                             v.turbulence_model_label.c_str(),
                             v.wall_treatment_label.c_str());
-                ImGui::Text("Status: %s (%d iters) | Qual=%s | Re=%.2e M_inf=%.3f",
-                            status_str.c_str(), v.iterations_run,
-                            qualified ? "Qualified (Single-Grid Iter+Cons)" : "Unqualified / Screening",
-                            v.reynolds, v.mach_inf);
-                ImGui::Text("Cont %.2e->%.2e | Mom %.2e->%.2e (recomp=%.2e) | dCL=%.2e dCD=%.2e",
-                            v.continuity_residual_initial, v.continuity_residual,
-                            v.momentum_residual_initial, v.momentum_residual, v.recomputed_final_momentum_residual,
-                            v.cl_tail_delta, v.cd_tail_delta);
+                ImGui::Text("Statuses: Admiss=%s IterConv=%s Cons=%s SpatialQual=%s ModelApp=%s PhysVal=%s",
+                            v.numerical_admissibility_ok ? "OK" : "FAIL",
+                            v.converged ? "YES" : "NO",
+                            v.conservation_ok ? "OK" : "FAIL",
+                            v.spatial_convergence_qualified ? "QUAL" : "NO",
+                            v.model_applicability_ok ? "OK" : "OOD",
+                            v.physical_validation_ok ? "VAL" : "UNVAL");
+                ImGui::Text("Run: %s (%d iters) | Re=%.2e M_inf=%.3f",
+                            status_str.c_str(), v.iterations_run, v.reynolds, v.mach_inf);
+                ImGui::Text("Cont %s->%s (recomp=%s, projFlux=%s) | Mom %s->%s (recomp=%s)",
+                            fmt_na(v.continuity_residual_initial, "%.2e").c_str(),
+                            fmt_na(v.continuity_residual, "%.2e").c_str(),
+                            fmt_na(v.recomputed_final_cont_residual, "%.2e").c_str(),
+                            fmt_na(v.cont_flux_projected.l2_norm, "%.2e").c_str(),
+                            fmt_na(v.momentum_residual_initial, "%.2e").c_str(),
+                            fmt_na(v.momentum_residual, "%.2e").c_str(),
+                            fmt_na(v.recomputed_final_momentum_residual, "%.2e").c_str());
+                ImGui::Text("PhysMom: extL2=%s N accelL2=%s m/s2 normL2=%s (nearWall=%s cut=%s reg=%s) | dCL=%s dCD=%s",
+                            fmt_na(v.phys_mom_ext_l2_n, "%.2e").c_str(),
+                            fmt_na(v.phys_mom_accel_l2_m_s2, "%.2e").c_str(),
+                            fmt_na(v.phys_mom_norm_l2, "%.2e").c_str(),
+                            fmt_na(v.phys_mom_near_wall_l2, "%.2e").c_str(),
+                            fmt_na(v.phys_mom_cut_cell_l2, "%.2e").c_str(),
+                            fmt_na(v.phys_mom_regular_cell_l2, "%.2e").c_str(),
+                            fmt_na(v.cl_tail_delta, "%.2e").c_str(),
+                            fmt_na(v.cd_tail_delta, "%.2e").c_str());
                 ImGui::Text("ContStages L2: prePP=%.2e postPP=%.2e postRed=%.2e afterBC=%.2e final=%.2e",
                             v.cont_before_pp.l2_norm, v.cont_after_pp_pre_redist.l2_norm,
                             v.cont_after_redist.l2_norm, v.cont_after_bc.l2_norm, v.cont_final.l2_norm);

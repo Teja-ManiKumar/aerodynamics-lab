@@ -577,11 +577,17 @@ void draw_peer_sharing_and_hub_window(
            << ", \"airspeed_m_s\": " << params.airspeed_m_s << ", \"alpha_deg\": " << params.alpha_deg
            << ", \"assembly_parts\": " << scene.assembly_parts.size()
            << ", \"mates\": " << params.mechanical_mates.size() << "}\n";
+        auto num_or_null = [](double v) -> std::string {
+            if (!std::isfinite(v)) return "null";
+            std::ostringstream s;
+            s << v;
+            return s.str();
+        };
         rs << "{\"validation_status\": \"" << man.validation_status
-           << "\", \"integrated_cl\": " << cache.integrated_cl
-           << ", \"integrated_cd\": " << cache.integrated_cd
-           << ", \"peak_vm_mpa\": " << cache.peak_vm_mpa
-           << ", \"max_disp_mm\": " << cache.max_disp_mm
+           << "\", \"integrated_cl\": " << num_or_null(cache.integrated_cl)
+           << ", \"integrated_cd\": " << num_or_null(cache.integrated_cd)
+           << ", \"peak_vm_mpa\": " << num_or_null(cache.peak_vm_mpa)
+           << ", \"max_disp_mm\": " << num_or_null(cache.max_disp_mm)
            << ", \"n_fluid_cells\": " << cache.n_fluid_cells
            << ", \"n_solid_elems\": " << cache.n_solid_elems << "}\n";
 

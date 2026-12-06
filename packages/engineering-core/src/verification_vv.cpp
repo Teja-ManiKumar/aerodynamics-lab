@@ -1515,19 +1515,128 @@ CutCellOperatorVvSummary run_cutcell_operator_and_refinement_verification() {
             rep.valid = true;
             rep.passed = (rep.levels[2].l2_error < rep.levels[0].l2_error) && (rep.observed_order_l2 > 0.3);
         }
+
+        // Steady No-Redistribution Consistent-Volume CutMMS comparison (n=16, 24)
+        {
+            auto &srep = s.cutcell_steady_no_redist_mms;
+            srep.equation_family = "CutCell_Embedded_Sphere_Steady_ConsistentVol_NoRedist_MMS";
+            srep.theoretical_order = 1.0;
+            bool ok_st = true;
+            for (int n : {16, 24}) {
+                ViscousCfdConfig cfg;
+                cfg.closure = ViscousClosureMode::Laminar;
+                cfg.use_cut_cells = true;
+                cfg.enable_cut_cell_redistribution = false;
+                cfg.use_consistent_volume_preconditioning = true;
+                cfg.use_central_advection = true;
+                cfg.integrate_forces_on_cad_surface = false;
+                cfg.custom_domain_bounds = true;
+                cfg.custom_dom_min_m = {0.0, 0.0, 0.0};
+                cfg.custom_dom_max_m = {1.0, 1.0, 1.0};
+                cfg.nx = n; cfg.ny = n; cfg.nz = n;
+                cfg.air_density_kg_m3 = rho;
+                cfg.dynamic_viscosity_override_pa_s = rho * nu;
+                cfg.airspeed_m_s = 1.0; cfg.alpha_deg = 0.0;
+                cfg.max_outer_iters = (n <= 16 ? 260 : 360);
+                cfg.convergence_cont_tol = 1e-6; cfg.convergence_mom_tol = 1e-6; cfg.convergence_qoi_tol = 1e-6;
+                cfg.mms_dirichlet_cb = [&](double x, double y, double z, double &u, double &v, double &w, double &p) {
+                    eval_u(x, y, z, u, v, w, p);
+                };
+                cfg.mms_source_cb = [&](double x, double y, double z, double &fx, double &fy, double &fz, double &sm) {
+                    const double h = 1e-4;
+                    double u0, v0, w0, p0, uxp, vxp, wxp, pxp, uxm, vxm, wxm, pxm;
+                    double uyp, vyp, wyp, pyp, uym, vym, wym, pym;
+                    double uzp, vzp, wzp, pzp, uzm, vzm, wzm, pzm;
+                    eval_u(x, y, z, u0, v0, w0, p0);
+                    eval_u(x + h, y, z, uxp, vxp, wxp, pxp); eval_u(x - h, y, z, uxm, vxm, wxm, pxm);
+                    eval_u(x, y + h, z, uyp, vyp, wyp, pyp); eval_u(x, y - h, z, uym, vym, wym, pym);
+                    eval_u(x, y, z + h, uzp, vzp, wzp, pzp); eval_u(x, y, z - h, uzm, vzm, wzm, pzm);
+                    const double dudx = (uxp - uxm) / (2.0 * h), dudy = (uyp - uym) / (2.0 * h), dudz = (uzp - uzm) / (2.0 * h);
+                    const double dvdx = (vxp - vxm) / (2.0 * h), dvdy = (vyp - vym) / (2.0 * h), dvdz = (vzp - vzm) / (2.0 * h);
+                    const double lap_u = (uxp - 2.0 * u0 + uxm + uyp - 2.0 * u0 + uym + uzp - 2.0 * u0 + uzm) / (h * h);
+                    const double lap_v = (vxp - 2.0 * v0 + vxm + vyp - 2.0 * v0 + vym + vzp - 2.0 * v0 + vzm) / (h * h);
+                    const double dpdx = (pxp - pxm) / (2.0 * h), dpdy = (pyp - pym) / (2.0 * h), dpdz = (pzp - pzm) / (2.0 * h);
+                    fx = (u0 * dudx + v0 * dudy + w0 * dudz) + dpdx / rho - nu * lap_u;
+                    fy = (u0 * dvdx + v0 * dvdy + w0 * dvdz) + dpdy / rho - nu * lap_v;
+                    fz = dpdz / rho;
+                    sm = 0.0;
+                };
+                const auto rs = solve_viscous_3d_cfd(vs, is, cfg);
+                double e2 = 0.0, einf = 0.0; int cnt = 0;
+                if (!rs.valid || rs.field_u.size() != static_cast<std::size_t>(n * n * n)) { ok_st = false; break; }
+                for (int i = 1; i < n - 1; ++i)
+                    for (int j = 1; j < n - 1; ++j)
+                        for (int k = 1; k < n - 1; ++k) {
+                            const int id = (i * n + j) * n + k;
+                            if (rs.field_solid[id]) continue;
+                            double ux, vx, wx, pex;
+                            eval_u(0.5 * (rs.x_coords_m[i] + rs.x_coords_m[i + 1]),
+                                   0.5 * (rs.y_coords_m[j] + rs.y_coords_m[j + 1]),
+                                   0.5 * (rs.z_coords_m[k] + rs.z_coords_m[k + 1]), ux, vx, wx, pex);
+                            const double eu = rs.field_u[id] - ux, ev_m = rs.field_v[id] - vx, ew = rs.field_w[id] - wx;
+                            const double em = std::sqrt(eu * eu + ev_m * ev_m + ew * ew);
+                            e2 += em * em; einf = std::max(einf, em); ++cnt;
+                        }
+                srep.levels.push_back({n, 1.0 / n, std::sqrt(e2 / std::max(1, cnt)), einf});
+                if (n == 24) {
+                    s.cutmms_steady_phys_mom_n24 = rs.phys_mom_norm_l2;
+                    cfg.enable_cut_cell_redistribution = true;
+                    const auto rp = solve_viscous_3d_cfd(vs, is, cfg);
+                    s.cutmms_postpp_phys_mom_n24 = rp.phys_mom_norm_l2;
+                }
+            }
+            if (ok_st && srep.levels.size() >= 2 && srep.levels[1].l2_error < srep.levels[0].l2_error) {
+                srep.observed_order_l2 = std::log(srep.levels[0].l2_error / std::max(1e-12, srep.levels[1].l2_error)) / std::log(24.0 / 16.0);
+                srep.valid = true;
+                srep.passed = (srep.observed_order_l2 > 0.8) && (s.cutmms_steady_phys_mom_n24 < 0.05 * s.cutmms_postpp_phys_mom_n24);
+            }
+        }
+    }
+
+    // Small-cell regime matrix (alpha = 1, 0.5, 0.1, 0.01, 0.001) & pressure-correction pair check directly on production assembly
+    {
+        bool sc_ok = true;
+        const double v_full = 1.0e-3, rho_sc = 1.225, b_sc = -9.81, diag_sc = 1.0e-4;
+        for (double alpha : {1.0, 0.5, 0.1, 0.01, 0.001}) {
+            const double vf = alpha * v_full;
+            const double f_press_eq = -rho_sc * vf * b_sc;
+            const auto eq_cons = evaluate_production_cutcell_momentum_fixture(
+                v_full, vf, rho_sc, 0.0, f_press_eq, b_sc, diag_sc, true, 0.01, 0.25);
+            if (!eq_cons.fixed_point_preserved || std::abs(eq_cons.extensive_residual_n) > 1e-13 ||
+                std::abs(eq_cons.precond_update_m_s) > 1e-13) {
+                sc_ok = false;
+            }
+            if (alpha < 0.20) {
+                // Legacy 0.20/0.25/1.0 path MUST exhibit nonzero false acceleration/update under exact physical balance
+                const auto eq_leg = evaluate_production_cutcell_momentum_fixture(
+                    v_full, vf, rho_sc, 0.0, f_press_eq, b_sc, diag_sc, false, 0.01, 0.25);
+                if (std::abs(eq_leg.accel_residual_m_s2) < 0.5 || std::abs(eq_leg.precond_update_m_s) < 1e-3) {
+                    sc_ok = false;
+                }
+            }
+        }
+        const auto pp_chk = evaluate_production_pressure_correction_pair(0.025, 1.25e-4);
+        const auto pp_gauge = evaluate_production_pressure_correction_pair(0.0, 1.25e-4);
+        sc_ok = sc_ok && (std::abs(pp_chk.phi_corrected_m3_s) < 1e-13) &&
+                (std::abs(pp_chk.phi_prime_m3_s + 0.025) < 1e-13) &&
+                (std::abs(pp_gauge.dp_prime_pa) < 1e-15) && (std::abs(pp_gauge.phi_prime_m3_s) < 1e-15);
+        s.small_cell_regime_matrix_ok = sc_ok;
     }
 
     s.all_passed = s.test_a_overlap_fixture_and_matrix_ok && s.test_b_constant_preservation_ok &&
                    s.test_c_compatible_uniform_flow_ok && s.test_d_p0_linear_deviation_measured_ok &&
                    s.test_f_all_failures_rejected_ok && s.rans_flux_pair_and_modes_ok &&
-                   s.cutcell_immersed_mms_refinement.valid;
+                   s.cutcell_immersed_mms_refinement.valid && s.cutcell_steady_no_redist_mms.passed &&
+                   s.small_cell_regime_matrix_ok;
     det << "[A=" << s.test_a_overlap_fixture_and_matrix_ok
         << " B=" << s.test_b_constant_preservation_ok
         << " C=" << s.test_c_compatible_uniform_flow_ok
         << " D_devL2=" << s.test_d_linear_field_dev_l2
         << " F=" << s.test_f_failures_rejected_count << "/" << s.test_f_failures_total
         << " RANS_flux=" << s.rans_flux_pair_and_modes_ok
-        << " CutMMS_p=" << s.cutcell_immersed_mms_refinement.observed_order_l2 << "]";
+        << " CutMMS_p=" << s.cutcell_immersed_mms_refinement.observed_order_l2
+        << " SteadyNoRed_p=" << s.cutcell_steady_no_redist_mms.observed_order_l2
+        << " SmallCellMat=" << s.small_cell_regime_matrix_ok << "]";
     s.detail = det.str();
     return s;
 }
@@ -2042,11 +2151,98 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         }
     }
 
+    // 8. Closed-Domain Hydrostatic Equilibrium (regular, stretched nonuniform, cut-cell sphere, multiple directions) + Production Fixtures
+    {
+        s.prod_cutcell_momentum_fixture_ok = true;
+        for (double alpha : {1.0, 0.5, 0.1, 0.01, 0.001}) {
+            const double vf = alpha * 1e-3, rho_h = 1.225, b_h = -9.81;
+            const auto fc_eq = evaluate_production_cutcell_momentum_fixture(1e-3, vf, rho_h, 0.25, -0.25 - rho_h * vf * b_h, b_h, 5e-4, true);
+            const auto fc_neq = evaluate_production_cutcell_momentum_fixture(1e-3, vf, rho_h, 0.25, -0.25, b_h, 5e-4, true);
+            if (!fc_eq.fixed_point_preserved || std::abs(fc_eq.precond_update_m_s) > 1e-13 ||
+                std::abs(fc_neq.extensive_residual_n - rho_h * vf * b_h) > 1e-13) {
+                s.prod_cutcell_momentum_fixture_ok = false;
+            }
+        }
+        const auto pp1 = evaluate_production_pressure_correction_pair(-0.04, 2.0e-4);
+        const auto pp0 = evaluate_production_pressure_correction_pair(0.0, 2.0e-4);
+        s.prod_pressure_correction_pair_ok = (std::abs(pp1.phi_corrected_m3_s) < 1e-13) && (std::abs(pp0.dp_prime_pa) < 1e-15);
+
+        auto eval_hydro = [&](bool stretch, bool cut_sphere, double bx, double by, double bz, double &out_umax, double &out_prel, double &out_buoy_err_pct) -> bool {
+            std::vector<std::array<float, 3>> vs; std::vector<std::uint32_t> is;
+            if (cut_sphere) make_sphere_mesh({0.5, 0.5, 0.5}, 0.18, 28, 16, vs, is);
+            ViscousCfdConfig cfg;
+            cfg.closure = ViscousClosureMode::Laminar;
+            cfg.boundary_mode = ViscousBoundaryMode::HydrostaticClosedBox;
+            cfg.disable_immersed_solid = !cut_sphere;
+            cfg.use_cut_cells = cut_sphere;
+            cfg.stretch_farfield_grid = stretch;
+            cfg.custom_domain_bounds = true;
+            cfg.custom_dom_min_m = {0.0, 0.0, 0.0};
+            cfg.custom_dom_max_m = {1.0, 1.0, 1.0};
+            cfg.nx = cut_sphere ? 16 : 14; cfg.ny = cfg.nx; cfg.nz = cfg.nx;
+            cfg.air_density_kg_m3 = 1.225;
+            cfg.dynamic_viscosity_override_pa_s = 1.8e-5;
+            cfg.body_force_x_n_m3 = 1.225 * bx;
+            cfg.body_force_y_n_m3 = 1.225 * by;
+            cfg.body_force_z_n_m3 = 1.225 * bz;
+            cfg.hydrostatic_ref_point_m = {0.5, 0.5, 0.5};
+            cfg.hydrostatic_ref_p_pa = 100.0;
+            cfg.max_outer_iters = 360;
+            cfg.convergence_cont_tol = 1e-6;
+            cfg.convergence_mom_tol = 1e-6;
+            const auto hr = solve_viscous_3d_cfd(vs, is, cfg);
+            out_umax = 1e9; out_prel = 1e9; out_buoy_err_pct = 1e9;
+            if (!hr.valid || !hr.converged || !hr.neumann_pressure_nullspace_handled || !hr.conservation_ok ||
+                hr.field_u.empty() || hr.field_p_pa.size() != hr.field_u.size() || hr.cell_centroids_m.size() != hr.field_u.size()) {
+                return false;
+            }
+            double umax = 0.0, p_err2 = 0.0, p_ex2 = 0.0, p0_off = 0.0;
+            bool off_set = false;
+            for (std::size_t id = 0; id < hr.field_u.size(); ++id) {
+                const int i = static_cast<int>(id) / (hr.ny * hr.nz), rem = static_cast<int>(id) % (hr.ny * hr.nz);
+                const int j = rem / hr.nz, k = rem % hr.nz;
+                if (i == 0 || i == hr.nx - 1 || j == 0 || j == hr.ny - 1 || k == 0 || k == hr.nz - 1 || hr.field_solid[id]) continue;
+                const double um = std::sqrt(hr.field_u[id]*hr.field_u[id] + hr.field_v[id]*hr.field_v[id] + hr.field_w[id]*hr.field_w[id]);
+                umax = std::max(umax, um);
+                const double xc = hr.cell_centroids_m[id][0] - 0.5, yc = hr.cell_centroids_m[id][1] - 0.5, zc = hr.cell_centroids_m[id][2] - 0.5;
+                const double pg = 1.225 * (bx * xc + by * yc + bz * zc);
+                if (!off_set) { p0_off = hr.field_p_pa[id] - pg; off_set = true; }
+                const double pe = (hr.field_p_pa[id] - p0_off) - pg;
+                p_err2 += pe * pe;
+                p_ex2 += pg * pg;
+            }
+            out_umax = umax;
+            out_prel = std::sqrt(p_err2 / std::max(1e-12, p_ex2));
+            if (cut_sphere) {
+                const double f_exp_x = -1.225 * bx * hr.represented_solid_volume_m3;
+                const double f_exp_y = -1.225 * by * hr.represented_solid_volume_m3;
+                const double f_exp_z = -1.225 * bz * hr.represented_solid_volume_m3;
+                const double f_exp_mag = std::sqrt(f_exp_x*f_exp_x + f_exp_y*f_exp_y + f_exp_z*f_exp_z);
+                const double df = std::sqrt(std::pow(hr.force_pressure_n[0] - f_exp_x, 2) +
+                                            std::pow(hr.force_pressure_n[1] - f_exp_y, 2) +
+                                            std::pow(hr.force_pressure_n[2] - f_exp_z, 2));
+                out_buoy_err_pct = 100.0 * df / std::max(1e-12, f_exp_mag);
+            } else {
+                out_buoy_err_pct = 0.0;
+            }
+            return (out_umax < 1e-4) && (out_prel < 5e-3) && (out_buoy_err_pct < 3.0);
+        };
+        double p_reg = 0.0, p_str = 0.0, p_cut = 0.0, b_dummy = 0.0;
+        s.hydrostatic_closed_box_regular_ok = eval_hydro(false, false, 0.0, 2.0, -9.81, s.hydrostatic_regular_umax, p_reg, b_dummy);
+        s.hydrostatic_closed_box_stretched_ok = eval_hydro(true, false, 0.0, 2.0, -9.81, s.hydrostatic_stretched_umax, p_str, b_dummy);
+        s.hydrostatic_closed_box_cutcell_ok = eval_hydro(false, true, 0.0, 2.0, -9.81, s.hydrostatic_cutcell_umax, p_cut, s.hydrostatic_cutcell_buoyancy_err_pct);
+        double u_rot = 0.0, p_rot = 0.0, b_rot = 0.0;
+        s.hydrostatic_multi_direction_ok = eval_hydro(true, true, 3.0, -1.5, -9.81, u_rot, p_rot, b_rot);
+    }
+
     s.all_passed = s.viscous_uniform_flow.passed && s.viscous_couette_flow.passed &&
                    s.viscous_poiseuille_flow.passed && s.viscous_3d_ns_mms.passed &&
                    s.viscous_3d_ns_mms_upwind.passed &&
                    s.rans_uniform_flow.passed && s.rans_1d_sod_shock_tube.passed &&
-                   s.cutcell_srd_freestream_preservation.passed;
+                   s.cutcell_srd_freestream_preservation.passed &&
+                   s.prod_cutcell_momentum_fixture_ok && s.prod_pressure_correction_pair_ok &&
+                   s.hydrostatic_closed_box_regular_ok && s.hydrostatic_closed_box_stretched_ok &&
+                   s.hydrostatic_closed_box_cutcell_ok && s.hydrostatic_multi_direction_ok;
     return s;
 }
 
@@ -2094,14 +2290,20 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.use_staircase_legacy = !cutcell;
         cfg.enable_cut_cell_redistribution = redist;
         cfg.redistribute_before_pressure_correction = pre_pp;
+        cfg.use_consistent_volume_preconditioning = true;
         cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         return solve_viscous_3d_cfd(v, idx, cfg);
     };
-    const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, true, false);
-    const auto cc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, true, true, false);
-    const auto cc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, true, true, false);
+    // Authoritative steady cut-cell sequence (enable_cut_cell_redistribution = false, consistent volume preconditioning)
+    const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, false, false);
+    const auto cc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, true, false, false);
+    const auto cc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, true, false, false);
+    // Legacy post-PP redistribution 3-grid sequence for explicit scientific comparison
+    const auto cc_post_c = run_subsonic_ctrl(34, 22, 20, 600, true, true, false);
+    const auto cc_post_m = run_subsonic_ctrl(44, 28, 26, 800, true, true, false);
+    const auto cc_post_f = run_subsonic_ctrl(56, 36, 34, 1200, true, true, false);
     auto scale_hist_ref = [](ViscousCfdResult r) {
         r.cl *= (0.648 / 0.60);
         r.cd_total *= (0.648 / 0.60);
@@ -2264,6 +2466,14 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.subsonic_wing_controlled_cutcell.mesh_type_label = cc_ctrl_f.mesh_type_label;
     d.subsonic_wing_controlled_cutcell.passed = d.subsonic_wing_controlled_cutcell.passed && cc_ctrl_f.conservation_ok;
 
+    d.subsonic_wing_postpp_cutcell = make_gci_report(
+        "Subsonic_Wing_PostPP_Redist_Comparison_S0648",
+        cc_post_c.cl, cc_post_m.cl, cc_post_f.cl,
+        kNoRef, sub_r21, sub_r32, (cc_post_c.converged && cc_post_m.converged && cc_post_f.converged),
+        cc_post_f.mass_imbalance_pct, cc_post_f.momentum_imbalance_vec_pct, 15.0);
+    d.subsonic_wing_postpp_cutcell.mesh_type_label = cc_post_f.mesh_type_label;
+    d.subsonic_wing_postpp_cutcell.passed = d.subsonic_wing_postpp_cutcell.passed && cc_post_f.conservation_ok;
+
     const auto sc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, false, false, false);
     const auto sc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, false, false, false);
     const auto sc_ctrl_f = run_subsonic_ctrl(56, 36, 34, 1200, false, false, false);
@@ -2279,13 +2489,12 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
 
     // Single-factor ablation on medium 44x28x26 cut-cell: post-PP vs pre-PP vs disabled redistribution
     const auto abl_pre = run_subsonic_ctrl(44, 28, 26, 800, true, true, true);
-    const auto abl_off = run_subsonic_ctrl(44, 28, 26, 800, true, false, false);
-    d.ablation_cl_post_pp = cc_ctrl_m.cl;
+    d.ablation_cl_post_pp = cc_post_m.cl;
     d.ablation_cl_pre_pp = abl_pre.cl;
-    d.ablation_cl_no_redist = abl_off.cl;
-    d.ablation_cont_final_post_pp = cc_ctrl_m.cont_final.l2_norm;
+    d.ablation_cl_no_redist = cc_ctrl_m.cl;
+    d.ablation_cont_final_post_pp = cc_post_m.cont_final.l2_norm;
     d.ablation_cont_final_pre_pp = abl_pre.cont_final.l2_norm;
-    d.ablation_cont_final_no_redist = abl_off.cont_final.l2_norm;
+    d.ablation_cont_final_no_redist = cc_ctrl_m.cont_final.l2_norm;
 
     // Stretched farfield cut-cell study using exact planform reference chord=0.36, S_ref=0.648
     auto run_subsonic_true_ref = [&](int nx, int ny, int nz, int max_it, double pad_mult = 1.0) {
@@ -2326,6 +2535,47 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         const auto d3 = run_subsonic_true_ref(44, 28, 26, 650, 3.0);
         d.domain_sensitivity_cl_spread = std::max({tr_s_m.cl, d2.cl, d3.cl}) - std::min({tr_s_m.cl, d2.cl, d3.cl});
         d.domain_sensitivity_cd_spread = std::max({tr_s_m.cd_total, d2.cd_total, d3.cd_total}) - std::min({tr_s_m.cd_total, d2.cd_total, d3.cd_total});
+    }
+
+    // Compatible 3D Steady Laminar Benchmark: Johnson & Patel (1999) Re_D = 100 Sphere (J. Fluid Mech. 378, CD = 1.08)
+    ViscousCfdResult jp_c{}, jp_m{}, jp_f{};
+    {
+        const double D = 0.20, R = 0.5 * D, rho = 1.0, V = 1.0, ReD = 100.0;
+        const double mu = rho * V * D / ReD;
+        const double S_ref = kPi * R * R;
+        std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
+        make_sphere_mesh({0.0, 0.0, 0.0}, R, 36, 20, sv, si);
+        auto run_jp = [&](int nx, int ny, int nz, int max_it) {
+            ViscousCfdConfig cfg;
+            cfg.closure = ViscousClosureMode::Laminar;
+            cfg.use_cut_cells = true;
+            cfg.stretch_farfield_grid = true;
+            cfg.custom_domain_bounds = true;
+            cfg.custom_dom_min_m = {-1.2, -1.0, -1.0};
+            cfg.custom_dom_max_m = {2.0, 1.0, 1.0};
+            cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
+            cfg.airspeed_m_s = V; cfg.alpha_deg = 0.0;
+            cfg.air_density_kg_m3 = rho;
+            cfg.dynamic_viscosity_override_pa_s = mu;
+            cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
+            return solve_viscous_3d_cfd(sv, si, cfg);
+        };
+        jp_c = run_jp(28, 22, 22, 700);
+        jp_m = run_jp(36, 28, 28, 900);
+        jp_f = run_jp(46, 34, 34, 1100);
+        const double r21_jp = std::cbrt((46.0 * 34.0 * 34.0) / (36.0 * 28.0 * 28.0));
+        const double r32_jp = std::cbrt((36.0 * 28.0 * 28.0) / (28.0 * 22.0 * 22.0));
+        d.sphere_re100_laminar = make_gci_report(
+            "Sphere_Laminar_Re100_JohnsonPatel1999",
+            jp_c.cd_total, jp_m.cd_total, jp_f.cd_total,
+            1.08, r21_jp, r32_jp,
+            (jp_c.converged && jp_m.converged && jp_f.converged),
+            jp_f.mass_imbalance_pct, jp_f.momentum_imbalance_vec_pct, 10.0);
+        d.sphere_re100_laminar.mesh_type_label = jp_f.mesh_type_label;
+        d.sphere_re100_laminar.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_RE100";
+        d.sphere_re100_laminar.passed = jp_f.valid && jp_f.conservation_ok &&
+                                        d.sphere_re100_laminar.monotone_convergent &&
+                                        (d.sphere_re100_laminar.error_vs_reference_pct < 10.0);
     }
 
     // NASA TMR NACA 0012 benchmark attempt (Re=6e6, M=0.15, T=300K, alpha=10 deg vs TMR CFL3D CL=1.0778)
@@ -2467,6 +2717,8 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << " | p_obs = " << d.cfd_poisson_mms.observed_order_l2 << " | Scalar BiCGSTAB only (not Navier-Stokes) |\n"
        << "| Viscous 3D CFD Uniform Flow Preservation | " << (d.direct_cfd_checks.viscous_uniform_flow.passed ? "PASS" : "FAIL")
        << " | L_inf = " << (d.direct_cfd_checks.viscous_uniform_flow.levels.empty() ? -1.0 : d.direct_cfd_checks.viscous_uniform_flow.levels[0].linf_error) << " | Direct solve_viscous_3d_cfd |\n"
+       << "| Hydrostatic Closed-Box (Reg/Stretch/CutCell/Rot) | " << ((d.direct_cfd_checks.hydrostatic_closed_box_regular_ok && d.direct_cfd_checks.hydrostatic_closed_box_stretched_ok && d.direct_cfd_checks.hydrostatic_closed_box_cutcell_ok && d.direct_cfd_checks.hydrostatic_multi_direction_ok) ? "PASS" : "FAIL")
+       << " | umax=(" << d.direct_cfd_checks.hydrostatic_regular_umax << "," << d.direct_cfd_checks.hydrostatic_stretched_umax << "," << d.direct_cfd_checks.hydrostatic_cutcell_umax << ") | buoy_err=" << d.direct_cfd_checks.hydrostatic_cutcell_buoyancy_err_pct << "% |\n"
        << "| Viscous 3D CFD Channel Couette & Poiseuille | " << ((d.direct_cfd_checks.viscous_couette_flow.passed && d.direct_cfd_checks.viscous_poiseuille_flow.passed) ? "PASS" : "FAIL")
        << " | Couette L2=" << (d.direct_cfd_checks.viscous_couette_flow.levels.empty() ? -1.0 : d.direct_cfd_checks.viscous_couette_flow.levels.back().l2_error)
        << " Pois L2=" << (d.direct_cfd_checks.viscous_poiseuille_flow.levels.empty() ? -1.0 : d.direct_cfd_checks.viscous_poiseuille_flow.levels.back().l2_error) << " | Direct channel BCs |\n"
@@ -2488,11 +2740,15 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << " | err = " << d.nasa_tmr_flat_plate.error_vs_reference_pct << "% | 1D correlation check |\n"
        << "| Cut-Cell Operator Tests A-F & Sphere MMS | " << (d.cutcell_operator_checks.all_passed ? "PASS" : "FAIL")
        << " | " << d.cutcell_operator_checks.detail << " | Overlap-weighted p=0 + RANS flux pair check |\n"
-       << "| Subsonic Wing Controlled (S=0.648, equal iters) | " << (d.subsonic_wing_controlled_cutcell.passed ? "PASS" : "FAIL")
+       << "| Subsonic Wing Controlled Steady (S=0.648, noRedist) | " << (d.subsonic_wing_controlled_cutcell.passed ? "PASS" : "FAIL")
        << " | CtrlStair CL=(" << sc_ctrl_c.cl << "," << sc_ctrl_m.cl << "," << sc_ctrl_f.cl
-       << ") vs CtrlCut CL=(" << cc_ctrl_c.cl << "," << cc_ctrl_m.cl << "," << cc_ctrl_f.cl
+       << ") vs SteadyCut CL=(" << cc_ctrl_c.cl << "," << cc_ctrl_m.cl << "," << cc_ctrl_f.cl
+       << ") vs PostPP=(" << cc_post_c.cl << "," << cc_post_m.cl << "," << cc_post_f.cl
        << "); Abl(post/pre/off)=" << d.ablation_cl_post_pp << "/" << d.ablation_cl_pre_pp << "/" << d.ablation_cl_no_redist
-       << " | Historical(0.34/0.60) CL=(" << r_coarse.cl << "," << r_med.cl << "," << r_fine.cl << "); GCI=" << fmt_gci(d.nasa_tm4074_naca0012) << " |\n"
+       << " | Steady GCI=" << fmt_gci(d.subsonic_wing_controlled_cutcell) << ", PostPP GCI=" << fmt_gci(d.subsonic_wing_postpp_cutcell) << " |\n"
+       << "| Sphere Laminar Re=100 (Johnson & Patel 1999 CD=1.08) | " << (d.sphere_re100_laminar.passed ? "PASS" : "DIAGNOSTIC")
+       << " | CD=(" << jp_c.cd_total << "," << jp_m.cd_total << "," << jp_f.cd_total << "), err=" << d.sphere_re100_laminar.error_vs_reference_pct
+       << "% (conv=" << (jp_c.converged?1:0) << "/" << (jp_m.converged?1:0) << "/" << (jp_f.converged?1:0) << ") | " << d.sphere_re100_laminar.reference_compatibility << " |\n"
        << "| Subsonic Wing Cut-Cell TrueRef Stretched (S=0.648) | " << (d.subsonic_wing_true_ref.passed ? "PASS" : "FAIL")
        << " | CL=(" << tr_s_c.cl << "," << tr_s_m.cl << "," << tr_s_f.cl << "), GCI=" << fmt_gci(d.subsonic_wing_true_ref) << " | dom_dCL=" << d.domain_sensitivity_cl_spread << ", y+mean=" << tr_s_f.mean_y_plus << " |\n"
        << "| NASA TMR NACA 0012 Re=6e6 M=0.15 a=10 (AR=3) | INCOMPATIBLE_REFERENCE | CL=("
@@ -2548,11 +2804,22 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"study\": \"" << study_name << "\",\n"
              << "      \"solver_engine\": \"viscous_3d_cfd\",\n"
              << "      \"mesh_type_label\": \"" << r.mesh_type_label << "\",\n"
+             << "      \"stabilization_policy_label\": \"" << r.stabilization_policy_label << "\",\n"
+             << "      \"volume_treatment_label\": \"" << r.volume_treatment_label << "\",\n"
              << "      \"turbulence_model_label\": \"" << r.turbulence_model_label << "\",\n"
              << "      \"wall_treatment_label\": \"" << r.wall_treatment_label << "\",\n"
              << "      \"redistribution_method_label\": \"" << r.redistribution_method_label << "\",\n"
              << "      \"redistribution_conservation_ok\": " << (r.redistribution_conservation_ok ? "true" : "false") << ",\n"
              << "      \"redistribution_max_abs_err\": " << json_num_or_null(r.redistribution_max_abs_err) << ",\n"
+             << "      \"effective_volume_consistent\": " << (r.effective_volume_consistent ? "true" : "false") << ",\n"
+             << "      \"small_cut_cells_alpha_lt_025\": " << r.small_cut_cells_alpha_lt_025 << ",\n"
+             << "      \"min_cut_alpha\": " << json_num_or_null(r.min_cut_alpha) << ",\n"
+             << "      \"neumann_pressure_nullspace_handled\": " << (r.neumann_pressure_nullspace_handled ? "true" : "false") << ",\n"
+             << "      \"neumann_pp_mean_pa\": " << json_num_or_null(r.neumann_pp_mean_pa) << ",\n"
+             << "      \"numerical_admissibility_ok\": " << (r.numerical_admissibility_ok ? "true" : "false") << ",\n"
+             << "      \"spatial_convergence_qualified\": " << (r.spatial_convergence_qualified ? "true" : "false") << ",\n"
+             << "      \"model_applicability_ok\": " << (r.model_applicability_ok ? "true" : "false") << ",\n"
+             << "      \"physical_validation_ok\": " << (r.physical_validation_ok ? "true" : "false") << ",\n"
              << "      \"residual_equation_spec\": \"" << r.residual_equation_spec << "\",\n"
              << "      \"reference_compatibility\": \"" << compat_note << "\",\n"
              << "      \"level\": \"" << level << "\",\n"
@@ -2581,11 +2848,16 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"recomputed_final_cont_residual\": " << json_num_or_null(r.recomputed_final_cont_residual) << ",\n"
              << "      \"momentum_residual_init\": " << json_num_or_null(r.momentum_residual_initial) << ", \"momentum_residual_final\": " << json_num_or_null(r.momentum_residual) << ",\n"
              << "      \"momentum_residual_raw_m_s2\": " << json_num_or_null(r.momentum_residual_raw_m_s2) << ", \"recomputed_final_momentum_residual\": " << json_num_or_null(r.recomputed_final_momentum_residual) << ",\n"
+             << "      \"phys_mom_ext_l2_n\": " << json_num_or_null(r.phys_mom_ext_l2_n) << ", \"phys_mom_accel_l2_m_s2\": " << json_num_or_null(r.phys_mom_accel_l2_m_s2) << ",\n"
+             << "      \"phys_mom_norm_l2\": " << json_num_or_null(r.phys_mom_norm_l2) << ", \"phys_mom_near_wall_l2\": " << json_num_or_null(r.phys_mom_near_wall_l2) << ",\n"
+             << "      \"phys_mom_cut_cell_l2\": " << json_num_or_null(r.phys_mom_cut_cell_l2) << ", \"phys_mom_regular_cell_l2\": " << json_num_or_null(r.phys_mom_regular_cell_l2) << ",\n"
+             << "      \"phys_mom_cut_cell_max_n\": " << json_num_or_null(r.phys_mom_cut_cell_max_n) << ", \"phys_mom_cut_cell_max_m_s2\": " << json_num_or_null(r.phys_mom_cut_cell_max_m_s2) << ",\n"
              << "      \"continuity_stages\": {\n";
         emit_cont_stage(fout, "before_pp", r.cont_before_pp, true);
         emit_cont_stage(fout, "after_pp_pre_redist", r.cont_after_pp_pre_redist, true);
         emit_cont_stage(fout, "after_redist", r.cont_after_redist, true);
         emit_cont_stage(fout, "after_bc", r.cont_after_bc, true);
+        emit_cont_stage(fout, "flux_projected", r.cont_flux_projected, true);
         emit_cont_stage(fout, "final", r.cont_final, false);
         fout << "      },\n"
              << "      \"cl\": " << json_num_or_null(r.cl) << ", \"cd_total\": " << json_num_or_null(r.cd_total) << ", \"cy\": " << json_num_or_null(r.cy) << ",\n"
@@ -2699,7 +2971,18 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
-        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_EQUAL_ITERS", true);
+        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell_Steady", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_STEADY_NO_REDIST", true);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const auto &sp = sub_specs[i];
+        ViscousCfdConfig cfg;
+        cfg.closure = ViscousClosureMode::RANS_KW_SST;
+        cfg.enable_cut_cell_redistribution = true;
+        cfg.nx = sp.nx; cfg.ny = sp.ny; cfg.nz = sp.nz; cfg.max_outer_iters = sp.max_it;
+        cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
+        cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
+        const auto r = solve_viscous_3d_cfd(v, idx, cfg);
+        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell_PostPP_Comparison", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_POST_PP_COMPARISON", true);
     }
     for (int i = 0; i < 3; ++i) {
         const auto &sp = sub_specs[i];
@@ -2719,6 +3002,9 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.nx = 44; cfg.ny = 28; cfg.nz = 26; cfg.max_outer_iters = 800;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
+        cfg.enable_cut_cell_redistribution = true;
+        cfg.redistribute_before_pressure_correction = false;
+        emit_viscous(fout, "Subsonic_Wing_Ablation_PostPP_Redist", "medium", 44, 28, 26, "wing(1.80,0.36,0.36,0,0.16)", solve_viscous_3d_cfd(v, idx, cfg), "SINGLE_FACTOR_POST_PP", true);
         cfg.redistribute_before_pressure_correction = true;
         emit_viscous(fout, "Subsonic_Wing_Ablation_PrePP_Redist", "medium", 44, 28, 26, "wing(1.80,0.36,0.36,0,0.16)", solve_viscous_3d_cfd(v, idx, cfg), "SINGLE_FACTOR_PRE_PP", true);
         cfg.redistribute_before_pressure_correction = false;
@@ -2737,6 +3023,47 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
         emit_viscous(fout, "Subsonic_Wing_CutCell_TrueRef_Stretched", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "STRETCHED_FARFIELD_S0648", true);
+    }
+    {
+        const double D = 0.20, R = 0.5 * D, rho = 1.0, V = 1.0, ReD = 100.0;
+        const double mu = rho * V * D / ReD, S_ref = kPi * R * R;
+        std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
+        make_sphere_mesh({0.0, 0.0, 0.0}, R, 36, 20, sv, si);
+        const struct { const char *lvl; int nx, ny, nz, max_it; } jp_s[3] = {
+            {"coarse", 28, 22, 22, 700}, {"medium", 36, 28, 28, 900}, {"fine", 46, 34, 34, 1100},
+        };
+        for (const auto &jp : jp_s) {
+            ViscousCfdConfig cfg;
+            cfg.closure = ViscousClosureMode::Laminar;
+            cfg.use_cut_cells = true; cfg.stretch_farfield_grid = true;
+            cfg.custom_domain_bounds = true;
+            cfg.custom_dom_min_m = {-1.2, -1.0, -1.0}; cfg.custom_dom_max_m = {2.0, 1.0, 1.0};
+            cfg.nx = jp.nx; cfg.ny = jp.ny; cfg.nz = jp.nz; cfg.max_outer_iters = jp.max_it;
+            cfg.airspeed_m_s = V; cfg.alpha_deg = 0.0;
+            cfg.air_density_kg_m3 = rho; cfg.dynamic_viscosity_override_pa_s = mu;
+            cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
+            emit_viscous(fout, "Sphere_Laminar_Re100_JohnsonPatel1999", jp.lvl, jp.nx, jp.ny, jp.nz, "sphere(R=0.10,D=0.20)", solve_viscous_3d_cfd(sv, si, cfg), "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_CD108", true);
+        }
+    }
+    {
+        std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
+        make_sphere_mesh({0.5, 0.5, 0.5}, 0.18, 28, 16, sv, si);
+        for (int tc = 0; tc < 3; ++tc) {
+            ViscousCfdConfig cfg;
+            cfg.closure = ViscousClosureMode::Laminar;
+            cfg.boundary_mode = ViscousBoundaryMode::HydrostaticClosedBox;
+            cfg.disable_immersed_solid = (tc < 2); cfg.use_cut_cells = (tc == 2);
+            cfg.stretch_farfield_grid = (tc == 1);
+            cfg.custom_domain_bounds = true;
+            cfg.custom_dom_min_m = {0.0, 0.0, 0.0}; cfg.custom_dom_max_m = {1.0, 1.0, 1.0};
+            cfg.nx = (tc == 2) ? 16 : 14; cfg.ny = cfg.nx; cfg.nz = cfg.nx;
+            cfg.air_density_kg_m3 = 1.225; cfg.dynamic_viscosity_override_pa_s = 1.8e-5;
+            cfg.body_force_y_n_m3 = 1.225 * 2.0; cfg.body_force_z_n_m3 = -1.225 * 9.81;
+            cfg.hydrostatic_ref_point_m = {0.5, 0.5, 0.5}; cfg.hydrostatic_ref_p_pa = 100.0;
+            cfg.max_outer_iters = 360; cfg.convergence_cont_tol = 1e-6; cfg.convergence_mom_tol = 1e-6;
+            const char *sname = (tc == 0) ? "Hydrostatic_ClosedBox_Regular" : ((tc == 1) ? "Hydrostatic_ClosedBox_Stretched" : "Hydrostatic_ClosedBox_CutCell_Sphere");
+            emit_viscous(fout, sname, "medium", cfg.nx, cfg.ny, cfg.nz, (tc == 2) ? "closed_box_cut_sphere(R=0.18)" : "closed_box_[0,1]^3", solve_viscous_3d_cfd(sv, si, cfg), "CLOSED_BOX_HYDROSTATIC_EQUILIBRIUM", true);
+        }
     }
     {
         std::vector<std::array<float, 3>> nv; std::vector<std::uint32_t> nidx;

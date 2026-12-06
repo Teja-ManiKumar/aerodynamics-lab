@@ -113,11 +113,25 @@ struct CutCellOperatorVvSummary {
     bool test_f_all_failures_rejected_ok = false;
     bool rans_flux_pair_and_modes_ok = false;
     MmsOrderReport cutcell_immersed_mms_refinement;
+    MmsOrderReport cutcell_steady_no_redist_mms;
+    double cutmms_postpp_phys_mom_n24 = 0.0;
+    double cutmms_steady_phys_mom_n24 = 0.0;
+    bool small_cell_regime_matrix_ok = false;
     std::string detail{};
 };
 
 struct DirectCfdVerificationSuite {
     bool all_passed = false;
+    bool prod_cutcell_momentum_fixture_ok = false;
+    bool prod_pressure_correction_pair_ok = false;
+    bool hydrostatic_closed_box_regular_ok = false;
+    bool hydrostatic_closed_box_stretched_ok = false;
+    bool hydrostatic_closed_box_cutcell_ok = false;
+    bool hydrostatic_multi_direction_ok = false;
+    double hydrostatic_regular_umax = 0.0;
+    double hydrostatic_stretched_umax = 0.0;
+    double hydrostatic_cutcell_umax = 0.0;
+    double hydrostatic_cutcell_buoyancy_err_pct = 0.0;
     MmsOrderReport viscous_uniform_flow;
     MmsOrderReport viscous_couette_flow;
     MmsOrderReport viscous_poiseuille_flow;
@@ -144,9 +158,11 @@ struct CanonicalVvDossier {
     GciStudyReport nasa_tmr_flat_plate;
     GciStudyReport nasa_tm4074_naca0012;       // Historical Subsonic Wing FVM 3-Grid (Cut-Cell, chord=0.34, S=0.60)
     GciStudyReport subsonic_wing_staircase;    // Explicit Staircase comparison (chord=0.36, S=0.648)
-    GciStudyReport subsonic_wing_controlled_cutcell;   // Controlled single-factor Cut-Cell (chord=0.36, S=0.648, same iters/bounds)
+    GciStudyReport subsonic_wing_controlled_cutcell;   // Controlled single-factor Cut-Cell (steady consistent vol, chord=0.36, S=0.648)
+    GciStudyReport subsonic_wing_postpp_cutcell;      // Controlled single-factor Cut-Cell with post-PP redistribution (comparison)
     GciStudyReport subsonic_wing_controlled_staircase; // Controlled single-factor Staircase (chord=0.36, S=0.648, same iters/bounds)
     GciStudyReport subsonic_wing_true_ref;     // Cut-Cell with true chord=0.36, S_ref=0.648, stretched farfield
+    GciStudyReport sphere_re100_laminar;       // Johnson & Patel (1999) Re_D=100 steady 3D laminar sphere (C_D=1.08)
     GciStudyReport nasa_tmr_naca0012_val;      // NASA TMR Re=6e6 M=0.15 T=300K alpha=10 deg NACA 0012 (AR=3, INCOMPATIBLE_REFERENCE vs 2D)
     GciStudyReport onera_m6_wing;              // Swept Transonic M=0.8395 3-Grid Comp-RANS
     GciStudyReport nafems_le1_membrane;

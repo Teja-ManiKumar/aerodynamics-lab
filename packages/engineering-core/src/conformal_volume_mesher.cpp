@@ -1312,11 +1312,27 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     auto poly_area_and_ctr = [&](const std::vector<std::uint32_t> &poly, Vec3d &out_s, Vec3d &out_c) {
         out_s = {0.0, 0.0, 0.0};
         out_c = {0.0, 0.0, 0.0};
+        if (poly.size() < 3) return;
         const Vec3d p0 = node_pos(poly[0]);
         for (std::size_t m = 1; m + 1 < poly.size(); ++m) {
             out_s = out_s + 0.5 * cross3(node_pos(poly[m]) - p0, node_pos(poly[m + 1]) - p0);
         }
-        for (auto vid : poly) out_c = out_c + (1.0 / static_cast<double>(poly.size())) * node_pos(vid);
+        const double area_tot = len3(out_s);
+        if (area_tot <= 1e-18) {
+            for (auto vid : poly) out_c = out_c + (1.0 / static_cast<double>(poly.size())) * node_pos(vid);
+            return;
+        }
+        const Vec3d n_hat = (1.0 / area_tot) * out_s;
+        Vec3d moment_c{0.0, 0.0, 0.0};
+        for (std::size_t m = 1; m + 1 < poly.size(); ++m) {
+            const Vec3d p1 = node_pos(poly[m]);
+            const Vec3d p2 = node_pos(poly[m + 1]);
+            const Vec3d tri_s = 0.5 * cross3(p1 - p0, p2 - p0);
+            const double signed_a = dot3(tri_s, n_hat);
+            const Vec3d tri_c = (1.0 / 3.0) * (p0 + p1 + p2);
+            moment_c = moment_c + signed_a * tri_c;
+        }
+        out_c = (1.0 / area_tot) * moment_c;
     };
 
     // Clip a CCW quad (c0, c1, c2, c3) into 0, 1, or 2 disjoint fluid polygons along edges
@@ -1592,12 +1608,27 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                 for (auto vid : uniq_verts) ref_c = ref_c + (1.0 / static_cast<double>(uniq_verts.size())) * node_pos(vid);
 
                 double vol3 = 0.0;
-                for (const auto &lf : open_faces) vol3 += dot3(lf.ctr - ref_c, lf.s_outward);
-                for (const auto &wf : wall_faces_cell) vol3 += dot3(wf.ctr - ref_c, wf.s_outward);
+                Vec3d centroid_moment{0.0, 0.0, 0.0};
+                auto accum_poly_vol = [&](const LocalFaceRef &lf) {
+                    if (lf.nodes_outward.size() < 3) return;
+                    const Vec3d v0 = node_pos(lf.nodes_outward[0]);
+                    for (std::size_t q = 1; q + 1 < lf.nodes_outward.size(); ++q) {
+                        const Vec3d v1 = node_pos(lf.nodes_outward[q]);
+                        const Vec3d v2 = node_pos(lf.nodes_outward[q + 1]);
+                        const Vec3d tri_n = cross3(v1 - v0, v2 - v0); // = 2 * area_vec
+                        const double dv6 = dot3(v0 - ref_c, tri_n);    // = 6 * signed_tet_vol
+                        vol3 += 0.5 * dv6;
+                        const Vec3d tet_c = 0.25 * (ref_c + v0 + v1 + v2);
+                        centroid_moment = centroid_moment + (dv6 / 6.0) * tet_c;
+                    }
+                };
+                for (const auto &lf : open_faces) accum_poly_vol(lf);
+                for (const auto &wf : wall_faces_cell) accum_poly_vol(wf);
                 const double v_fluid = vol3 / 3.0;
                 if (!std::isfinite(v_fluid) || v_fluid <= 1e-16) {
                     continue;
                 }
+                const Vec3d vol_centroid = (1.0 / v_fluid) * centroid_moment;
 
                 const int cid_now = static_cast<int>(res.cells.size());
                 cell_id_grid[cid(i, j, k)] = cid_now;
@@ -1614,7 +1645,7 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                 } else {
                     cell.cell_type_vtk = 42; // VTK_POLYHEDRON with actual polyhedral faces
                     cell.node_indices = std::move(uniq_verts);
-                    cell.centroid_m = {ref_c.x, ref_c.y, ref_c.z};
+                    cell.centroid_m = {vol_centroid.x, vol_centroid.y, vol_centroid.z};
                     cell.volume_m3 = v_fluid;
                     raw_alpha = v_fluid / std::max(1e-18, v_full);
                 }
