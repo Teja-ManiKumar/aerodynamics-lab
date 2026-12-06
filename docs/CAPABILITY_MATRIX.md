@@ -1,7 +1,7 @@
 # Aerodynamics Lab — Machine-Derived Capability & Provenance Matrix
 
 Generated automatically from repository sources (`scripts/generate_capability_matrix.py`).
-- **C++20 `lab_core` Headers:** 36 headers | **Engineering-Core CTests:** 14 + `native_cad_tests`
+- **C++20 `lab_core` Headers:** 37 headers | **Engineering-Core CTests:** 15 + `native_cad_tests`
 - **Standard Aerospace Parts Catalog:** 170 unique ISO/DIN/AN/MS/NAS/UAV items
 
 ## Execution Mode Taxonomy (No Export-Only Ambiguity)

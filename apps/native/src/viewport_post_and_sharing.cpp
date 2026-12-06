@@ -510,7 +510,7 @@ void draw_peer_sharing_and_hub_window(
     static char author_buf[64] = "aerolab_engineer";
     static char note_buf[128] = "Complete multi-part assembly + MISRA-C control law handoff";
     static char local_path_buf[256] = ".local/shared_peer.aerobundle";
-    static char remote_url_buf[256] = "https://raw.githubusercontent.com/god88844-hub/aerodynamics-lab/main/data/community_hub_index.json";
+    static char remote_url_buf[256] = "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/data/community_hub_index.json";
     static std::string last_bundle_sha = "root";
     static std::string status_line = "Zero-server P2P handoff ready ($0/mo — share via GitHub/Drive/Discord/USB)";
     static lab::PeerBundleArchive base_arch{}, next_arch{};
