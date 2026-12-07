@@ -35,11 +35,26 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
         gl_->BindTexture(gl33::GL_TEXTURE_2D_V, 0);
     }
     ipc_ = std::make_unique<WorkerIPC>(repo_root_);
+    doc_meta = DocumentIdentityMeta{};
+    doc_meta.project_id = lab::generate_uuid_v4();
+    doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.document_revision = 1;
     init_default_mates_for_params(params);
     load_or_init_keymap();
     apply_light_cad_theme();
     rebuild_geometry();
     return true;
+}
+
+void AppWorkbench::init_headless_for_tests(const std::filesystem::path &repo_root) {
+    repo_root_ = repo_root;
+    ipc_ = std::make_unique<WorkerIPC>(repo_root_);
+    doc_meta = DocumentIdentityMeta{};
+    doc_meta.project_id = lab::generate_uuid_v4();
+    doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.document_revision = 1;
+    init_default_mates_for_params(params);
+    rebuild_geometry();
 }
 
 AppWorkbench::~AppWorkbench() {
@@ -76,58 +91,241 @@ void AppWorkbench::recenter_section_cut() {
 
 bool AppWorkbench::autosave_session() {
     if (!ipc_) return false;
+    if (!lab::is_valid_uuid(doc_meta.project_id)) {
+        doc_meta.project_id = lab::generate_uuid_v4();
+    }
+    if (!lab::is_valid_uuid(doc_meta.revision_id)) {
+        doc_meta.revision_id = lab::generate_uuid_v4();
+    }
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
     if (cur_rev == last_autosaved_rev_ && cur_rev != 0) {
         return true;
     }
-    const auto rec_dir = repo_root_ / ".local" / "recovery";
-    std::error_code ec;
-    std::filesystem::create_directories(rec_dir, ec);
-    const auto dst = rec_dir / "autosave_session.json";
-    const auto tmp = rec_dir / "autosave_session.json.tmp";
-    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << ipc_->build_project_payload_json(params);
-    ofs.flush();
-    const bool ok = ofs.good() && !ofs.fail();
-    ofs.close();
-    if (!ok) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    std::filesystem::rename(tmp, dst, ec);
-    if (ec) {
-        ec.clear();
-        std::filesystem::copy_file(tmp, dst, std::filesystem::copy_options::overwrite_existing, ec);
-        std::error_code rm_ec;
-        std::filesystem::remove(tmp, rm_ec);
-    }
-    if (!ec) {
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    const std::string text = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    const auto parsed = lab::json::parse(text);
+    const std::string doc_sha = parsed.has_value() ? lab::json::jcs_sha256_hex(*parsed) : std::string{};
+    const std::string eng_sha = parsed.has_value() ? lab::compute_v2_engineering_input_sha256(*parsed) : doc_meta.engineering_input_sha256;
+    doc_meta.engineering_input_sha256 = eng_sha;
+
+    const std::filesystem::path hint = doc_meta.active_file_path.empty()
+                                           ? (state_dir / "untitled.aeroproj.json")
+                                           : std::filesystem::path(doc_meta.active_file_path);
+    std::string err;
+    if (lab::save_project_recovery_snapshot_cpp(
+            state_dir, doc_meta.project_id, hint, text, doc_sha, eng_sha, &err)) {
         last_autosaved_rev_ = cur_rev;
         return true;
     }
     return false;
 }
 
+bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    std::string text;
+    std::string err;
+    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err)) {
+        export_banner = "Recovery failed: " + err;
+        return false;
+    }
+    AircraftDesignParams loaded{};
+    DocumentIdentityMeta loaded_meta{};
+    CameraOrbitState cam_cand = camera;
+    SectionCutState sec_cand = section_cut;
+    ShadingMode sh_cand = shading_mode;
+    ViewportLayout vl_cand = viewport_layout;
+    if (!WorkerIPC::load_document_v2_json(
+            text, loaded, loaded_meta, &cam_cand, &sec_cand, &sh_cand, &vl_cand, &err)) {
+        export_banner = "Recovery validation failed: " + err;
+        return false;
+    }
+    push_undo_snapshot();
+    params = std::move(loaded);
+    doc_meta = std::move(loaded_meta);
+    camera = cam_cand;
+    section_cut = sec_cand;
+    shading_mode = sh_cand;
+    viewport_layout = vl_cand;
+    cfd_fea_cache = EmbeddedCfdFeaCache{};
+    last_engineering_rev_hash_ = compute_design_revision_hash(params);
+    rebuild_geometry();
+    export_banner = "Restored recovery snapshot for project " + doc_meta.project_id;
+    return true;
+}
+
 bool AppWorkbench::restore_last_session() {
-    const auto src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
-    std::ifstream ifs(src);
+    if (lab::is_valid_uuid(doc_meta.project_id)) {
+        const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+        std::string text;
+        std::string err;
+        if (lab::recover_project_snapshot_cpp(state_dir, doc_meta.project_id, text, &err)) {
+            return restore_recovery_for_project(doc_meta.project_id);
+        }
+    }
+    const auto legacy_src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
+    std::ifstream ifs(legacy_src);
     if (!ifs.is_open()) {
-        export_banner = "No crash-recovery autosave session found.";
+        export_banner = "No crash-recovery autosave session found for current project.";
         return false;
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     AircraftDesignParams loaded{};
-    if (!text.empty() && WorkerIPC::load_project_payload_json(text, loaded)) {
+    DocumentIdentityMeta loaded_meta{};
+    std::string err;
+    if (!text.empty() && WorkerIPC::load_document_v2_json(text, loaded, loaded_meta, nullptr, nullptr, nullptr, nullptr, &err)) {
         push_undo_snapshot();
         params = std::move(loaded);
+        doc_meta = std::move(loaded_meta);
         cfd_fea_cache = EmbeddedCfdFeaCache{};
+        last_engineering_rev_hash_ = compute_design_revision_hash(params);
         rebuild_geometry();
-        export_banner = "Restored last autosaved session cleanly.";
+        export_banner = "Restored and migrated legacy autosave session cleanly.";
         return true;
     }
-    export_banner = "Autosave restore failed (corrupted snapshot).";
+    export_banner = "Autosave restore failed (corrupted snapshot): " + err;
     return false;
+}
+
+bool AppWorkbench::new_project(VehicleFamily family) {
+    doc_meta = DocumentIdentityMeta{};
+    doc_meta.project_id = lab::generate_uuid_v4();
+    doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.document_revision = 1;
+    last_autosaved_rev_ = 0;
+    switch_family(family);
+    export_banner = "Created new project (" + doc_meta.project_id.substr(0, 8) + ")";
+    return true;
+}
+
+bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        export_banner = "Open failed (cannot read file): " + path.string();
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    AircraftDesignParams loaded{};
+    DocumentIdentityMeta loaded_meta{};
+    CameraOrbitState cam_cand = camera;
+    SectionCutState sec_cand = section_cut;
+    ShadingMode sh_cand = shading_mode;
+    ViewportLayout vl_cand = viewport_layout;
+    std::string err;
+    if (text.empty() || !WorkerIPC::load_document_v2_json(
+            text, loaded, loaded_meta, &cam_cand, &sec_cand, &sh_cand, &vl_cand, &err, path.parent_path())) {
+        export_banner = "Open failed (" + (err.empty() ? std::string("corrupt or unsupported JSON") : err) + "): " + path.string();
+        return false;
+    }
+    push_undo_snapshot();
+    loaded_meta.active_file_path = path.string();
+    params = std::move(loaded);
+    doc_meta = std::move(loaded_meta);
+    camera = cam_cand;
+    section_cut = sec_cand;
+    shading_mode = sh_cand;
+    viewport_layout = vl_cand;
+    cfd_fea_cache = EmbeddedCfdFeaCache{};
+    last_engineering_rev_hash_ = compute_design_revision_hash(params);
+    rebuild_geometry();
+    export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
+    return true;
+}
+
+bool AppWorkbench::save_project_file(const std::filesystem::path &path, const lab::TransactionalFaultHook *fault_hook) {
+    if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
+    if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
+    const std::string text = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    const auto parsed = lab::json::parse(text);
+    const std::string doc_sha = parsed.has_value() ? lab::json::jcs_sha256_hex(*parsed) : std::string{};
+    const std::string eng_sha = parsed.has_value() ? lab::compute_v2_engineering_input_sha256(*parsed) : std::string{};
+    doc_meta.engineering_input_sha256 = eng_sha;
+
+    const auto wr = lab::atomic_write_file(path, text, fault_hook);
+    if (!wr.ok) {
+        export_banner = "Save FAILED (" + wr.error_message + "): " + path.string();
+        return false;
+    }
+    doc_meta.active_file_path = path.string();
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    lab::save_project_recovery_snapshot_cpp(state_dir, doc_meta.project_id, path, text, doc_sha, eng_sha);
+    last_autosaved_rev_ = compute_design_revision_hash(params);
+    export_banner = "Saved project [" + doc_meta.project_id.substr(0, 8) + " rev " +
+                    std::to_string(doc_meta.document_revision) + "] to " + path.string();
+    return true;
+}
+
+bool AppWorkbench::save_project_copy_preserving_id(const std::filesystem::path &path) {
+    const std::string prev_active = doc_meta.active_file_path;
+    const bool ok = save_project_file(path, nullptr);
+    if (ok && !prev_active.empty()) {
+        doc_meta.active_file_path = prev_active;
+    }
+    return ok;
+}
+
+bool AppWorkbench::fork_project_to_file(const std::filesystem::path &path, const std::string &new_name) {
+    if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
+    if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
+    DocumentIdentityMeta forked_meta = doc_meta;
+    forked_meta.forked_from_project_id = doc_meta.project_id;
+    forked_meta.forked_from_revision_id = doc_meta.revision_id;
+    forked_meta.project_id = lab::generate_uuid_v4();
+    forked_meta.parent_revision_id.clear();
+    forked_meta.revision_id = lab::generate_uuid_v4();
+    forked_meta.document_revision = 1;
+    AircraftDesignParams forked_params = params;
+    if (!new_name.empty()) {
+        forked_params.project_name = new_name;
+    } else if (forked_params.project_name.find("(Fork)") == std::string::npos) {
+        forked_params.project_name += " (Fork)";
+    }
+    const std::string text = WorkerIPC::build_document_v2_json(
+        forked_params, forked_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    const auto wr = lab::atomic_write_file(path, text);
+    if (!wr.ok) {
+        export_banner = "Fork FAILED (" + wr.error_message + "): " + path.string();
+        return false;
+    }
+    export_banner = "Forked independent project [" + forked_meta.project_id.substr(0, 8) + "] from [" +
+                    doc_meta.project_id.substr(0, 8) + "] to " + path.string();
+    return true;
+}
+
+bool AppWorkbench::save_version_snapshot(const std::string &note) {
+    if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
+    if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
+    const std::string text = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    const auto parsed = lab::json::parse(text);
+    const std::string doc_sha = parsed.has_value() ? lab::json::jcs_sha256_hex(*parsed) : std::string{};
+    const std::string eng_sha = parsed.has_value() ? lab::compute_v2_engineering_input_sha256(*parsed) : std::string{};
+    doc_meta.engineering_input_sha256 = eng_sha;
+
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    lab::DocumentVersionEntry entry;
+    std::string err;
+    if (!lab::save_project_version_snapshot_cpp(
+            state_dir, doc_meta.project_id, params.project_name, doc_meta.revision_id,
+            doc_meta.document_revision, text, doc_sha, eng_sha, note, &entry, &err)) {
+        export_banner = "Version save FAILED: " + err;
+        return false;
+    }
+    export_banner = "Saved version v" + std::to_string(entry.version) + " (" + entry.id + ")";
+    return true;
+}
+
+std::vector<lab::DocumentVersionEntry> AppWorkbench::list_versions() const {
+    if (!lab::is_valid_uuid(doc_meta.project_id)) return {};
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    return lab::list_project_versions_cpp(state_dir, doc_meta.project_id);
+}
+
+bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &entry) {
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    const auto full_path = state_dir / std::filesystem::path(entry.path);
+    return open_project_file(full_path);
 }
 
 void AppWorkbench::apply_light_cad_theme() {
@@ -538,6 +736,19 @@ void AppWorkbench::sync_feature_tree() {
 
 void AppWorkbench::rebuild_geometry() {
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
+    if (last_engineering_rev_hash_ != 0 && cur_rev != last_engineering_rev_hash_) {
+        if (!doc_meta.revision_id.empty()) {
+            doc_meta.parent_revision_id = doc_meta.revision_id;
+        }
+        doc_meta.revision_id = lab::generate_uuid_v4();
+        doc_meta.document_revision += 1;
+        for (auto &ev : doc_meta.evidence_records) {
+            if (ev.status == "CURRENT") {
+                ev.status = "STALE";
+            }
+        }
+    }
+    last_engineering_rev_hash_ = cur_rev;
     if ((cfd_fea_cache.has_field || cfd_fea_cache.has_viscous_3d || cfd_fea_cache.has_nonlinear_fea) &&
         cfd_fea_cache.design_rev_hash != cur_rev) {
         cfd_fea_cache = EmbeddedCfdFeaCache{};
@@ -628,6 +839,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.status_summary = export_banner;
         return;
     }
+    if (!done.project_id.empty() && done.project_id != doc_meta.project_id) {
+        export_banner = "Discarded 3D solve from another project (" + done.project_id.substr(0, 8) + ").";
+        cfd_fea_cache.status_summary = export_banner;
+        return;
+    }
     if (done.design_rev_hash != cur_rev) {
         export_banner = "Discarded stale 3D solve (design edited before solve finished).";
         cfd_fea_cache.status_summary = export_banner;
@@ -645,6 +861,22 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
     cfd_fea_cache = std::move(done.updated_cache);
     export_banner = done.export_banner;
     shading_mode = done.suggested_shading;
+    {
+        lab::DocumentEvidenceRecord ev;
+        ev.evidence_id = lab::generate_uuid_v4();
+        ev.status = "CURRENT";
+        ev.qualification_state = "DEVELOPMENT";
+        ev.solver_id = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
+                           ? "lab_core_viscous_cfd"
+                           : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
+                                  ? "lab_core_nonlinear_fea"
+                                  : "lab_core_conformal_3d");
+        ev.document_revision = doc_meta.document_revision;
+        ev.revision_id = doc_meta.revision_id;
+        ev.engineering_input_sha256 = done.engineering_input_sha256;
+        ev.summary = done.export_banner;
+        doc_meta.evidence_records.push_back(std::move(ev));
+    }
     if (!done.macro_stmt.empty()) {
         record_macro_action(done.macro_stmt);
     }
@@ -712,6 +944,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     }
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
+    const std::string project_id_snap = doc_meta.project_id;
+    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
     auto idx_copy = scene.indices;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
@@ -731,7 +965,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     native_solver_busy_.store(true);
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
-                                          cfg, rev_hash, base_cache = std::move(base_cache),
+                                          cfg, rev_hash, project_id_snap, eng_sha_snap,
+                                          base_cache = std::move(base_cache),
                                           airspeed_snap, alpha_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
         cfg.progress_cb = [this, &cfg, &streamed_hist](const lab::ViscousIterDiag &d) -> bool {
@@ -753,6 +988,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         const auto r = lab::solve_viscous_3d_cfd(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::ViscousCfd;
+        done.project_id = project_id_snap;
+        done.engineering_input_sha256 = eng_sha_snap;
         done.design_rev_hash = rev_hash;
         done.canceled = cfd_cancel_flag.load() || r.canceled_by_user;
         if (!done.canceled) {
@@ -850,6 +1087,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
     }
     auto idx_copy = scene.indices;
+    const std::string project_id_snap = doc_meta.project_id;
+    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
@@ -860,10 +1099,13 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     native_solver_busy_.store(true);
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
-                                          cfg, rev_hash, base_cache = std::move(base_cache)]() mutable {
+                                          cfg, rev_hash, project_id_snap, eng_sha_snap,
+                                          base_cache = std::move(base_cache)]() mutable {
         const auto r = lab::solve_nonlinear_fea_and_composites(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::NonlinearFea;
+        done.project_id = project_id_snap;
+        done.engineering_input_sha256 = eng_sha_snap;
         done.design_rev_hash = rev_hash;
         done.canceled = cfd_cancel_flag.load();
         if (!done.canceled) {
@@ -934,6 +1176,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     else if (params.conformal_mesh_tier == 2) { cfd_nx = 28; cfd_ny = 16; cfd_nz = 14; fea_nx = 14; fea_ny = 8; fea_nz = 6; }
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
+    const std::string project_id_snap = doc_meta.project_id;
+    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
     auto idx_copy = scene.indices;
     auto fids_copy = scene.tri_face_ids;
     auto cfd_in = params.cfd_inlet_face_ids;
@@ -967,12 +1211,15 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
                                           fea_nx, fea_ny, fea_nz, airspeed, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
-                                          rev_hash, base_cache = std::move(base_cache)]() mutable {
+                                          rev_hash, project_id_snap, eng_sha_snap,
+                                          base_cache = std::move(base_cache)]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
             v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
 
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::Conformal3D;
+        done.project_id = project_id_snap;
+        done.engineering_input_sha256 = eng_sha_snap;
         done.design_rev_hash = rev_hash;
         done.updated_cache = std::move(base_cache);
         done.updated_cache.cfd_running = false;

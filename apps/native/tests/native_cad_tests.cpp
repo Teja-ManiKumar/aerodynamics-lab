@@ -1,4 +1,5 @@
 #include "lab/test_assert.hpp"
+#include "app_workbench.hpp"
 #include "cad_mesh_builder.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
@@ -1571,6 +1572,117 @@ int main() {
         rc_bad.max_iters = 8; rc_bad.ref_area_m2 = 0.0; rc_bad.chord_ref_m = 0.25;
         const auto r_badref = lab::solve_unstructured_compressible_rans(m_ok, wv, wi, rc_bad);
         LAB_CHECK(r_badref.valid && !r_badref.coeffs_available && std::isnan(r_badref.cl) && std::isnan(r_badref.cd));
+    }
+
+    // 14. Phase 2 Universal Engineering Document v2.0 Workbench & Roundtrip Verification
+    {
+        const auto tmp_wb = std::filesystem::temp_directory_path() / ("aerolab_wb_phase2_" + lab::generate_uuid_v4().substr(0, 8));
+        std::filesystem::remove_all(tmp_wb);
+        std::filesystem::create_directories(tmp_wb);
+
+        aerolab::AppWorkbench wb;
+        wb.init_headless_for_tests(tmp_wb);
+        wb.set_no_python_mode(true);
+        const std::string pid_a = wb.doc_meta.project_id;
+        LAB_CHECK(lab::is_valid_uuid(pid_a));
+
+        // Modify fields previously omitted by legacy flat serializer
+        wb.params.fuselage_length_m = 2.15f;
+        wb.params.fuselage_radius_m = 0.145f;
+        wb.params.fea_fixed_face_ids = {1, 4, 7};
+        wb.params.cfd_inlet_face_ids = {2};
+        wb.params.cfd_outlet_face_ids = {5};
+        wb.params.composite_plies.push_back({"T300_3K_TWILL", 30.0, 0.22});
+        aerolab::InsertedLibraryPart ip;
+        ip.instance_id = "inst_rot_test";
+        ip.catalog_id = "motor_mn3508_kv380";
+        ip.name = "MN3508 Test";
+        ip.pos_m = {0.25f, -0.25f, 0.03f};
+        ip.rot_deg = {5.0f, -10.0f, 35.0f};
+        wb.params.inserted_parts.push_back(ip);
+        wb.rebuild_geometry();
+
+        // Inject a CURRENT evidence record bound to this engineering input
+        lab::DocumentEvidenceRecord ev;
+        ev.evidence_id = lab::generate_uuid_v4();
+        ev.status = "CURRENT";
+        ev.qualification_state = "DEVELOPMENT";
+        ev.solver_id = "lab_core_viscous_cfd";
+        ev.document_revision = wb.doc_meta.document_revision;
+        ev.revision_id = wb.doc_meta.revision_id;
+        ev.summary = "Smoke CFD verification record";
+        wb.doc_meta.evidence_records.push_back(ev);
+
+        // Save v1 -> edit presentation -> evidence MUST stay CURRENT
+        wb.camera.yaw_deg = 73.0f;
+        wb.shading_mode = aerolab::ShadingMode::SurfaceCp;
+        wb.rebuild_geometry();
+        LAB_CHECK(wb.doc_meta.evidence_records.size() == 1 && wb.doc_meta.evidence_records[0].status == "CURRENT");
+
+        const auto proj_file = tmp_wb / "alpha_proj.v2.json";
+        LAB_CHECK(wb.save_project_file(proj_file));
+        LAB_CHECK(wb.save_version_snapshot("Initial Alpha Baseline"));
+
+        // Edit physical input -> evidence transitions CURRENT -> STALE while preserved!
+        wb.params.arm_length_m = 0.42f;
+        wb.rebuild_geometry();
+        LAB_CHECK(wb.doc_meta.evidence_records.size() == 1 && wb.doc_meta.evidence_records[0].status == "STALE");
+
+        // Transactional fault injection on save leaves proj_file untouched
+        const std::string pre_fault_bytes = [&]() {
+            std::ifstream ifs(proj_file, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }();
+        lab::TransactionalFaultHook hook{lab::TransactionalFaultHook::Stage::BeforeAtomicReplace};
+        LAB_CHECK(!wb.save_project_file(proj_file, &hook));
+        const std::string post_fault_bytes = [&]() {
+            std::ifstream ifs(proj_file, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }();
+        LAB_CHECK(pre_fault_bytes == post_fault_bytes);
+
+        // Failed open does NOT corrupt currently loaded state
+        const auto bad_file = tmp_wb / "bad_dup.json";
+        {
+            std::ofstream bfs(bad_file, std::ios::binary);
+            bfs << "{\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" << pid_a << "\",\"project_id\":\"" << pid_a << "\"}}";
+        }
+        LAB_CHECK(!wb.open_project_file(bad_file));
+        LAB_CHECK(std::abs(wb.params.arm_length_m - 0.42f) < 1e-6f);
+
+        // Copy preserves ID; Fork allocates brand-new UUIDv4 with lineage
+        const auto copy_file = tmp_wb / "alpha_copy.v2.json";
+        const auto fork_file = tmp_wb / "alpha_fork.v2.json";
+        LAB_CHECK(wb.save_project_copy_preserving_id(copy_file));
+        LAB_CHECK(wb.fork_project_to_file(fork_file, "Forked Alpha"));
+
+        aerolab::AppWorkbench wb_reopen;
+        wb_reopen.init_headless_for_tests(tmp_wb);
+        LAB_CHECK(wb_reopen.open_project_file(proj_file));
+        LAB_CHECK(wb_reopen.doc_meta.project_id == pid_a);
+        LAB_CHECK(std::abs(wb_reopen.params.fuselage_length_m - 2.15f) < 1e-5f);
+        LAB_CHECK(std::abs(wb_reopen.params.fuselage_radius_m - 0.145f) < 1e-5f);
+        LAB_CHECK(wb_reopen.params.fea_fixed_face_ids == std::vector<int>({1, 4, 7}));
+        LAB_CHECK(wb_reopen.params.cfd_inlet_face_ids == std::vector<int>({2}));
+        LAB_CHECK(wb_reopen.params.cfd_outlet_face_ids == std::vector<int>({5}));
+        LAB_CHECK(wb_reopen.params.composite_plies.size() == 9);
+        LAB_CHECK(wb_reopen.params.inserted_parts.size() == 1);
+        LAB_CHECK(std::abs(wb_reopen.params.inserted_parts[0].rot_deg[2] - 35.0f) < 1e-3f);
+        LAB_CHECK(std::abs(wb_reopen.camera.yaw_deg - 73.0f) < 1e-3f);
+
+        aerolab::AppWorkbench wb_fork;
+        wb_fork.init_headless_for_tests(tmp_wb);
+        LAB_CHECK(wb_fork.open_project_file(fork_file));
+        LAB_CHECK(wb_fork.doc_meta.project_id != pid_a);
+        LAB_CHECK(wb_fork.doc_meta.forked_from_project_id == pid_a);
+        LAB_CHECK(wb_fork.params.project_name == "Forked Alpha");
+
+        // Isolated versioning & recovery in pure --no-python mode
+        const auto vers = wb_reopen.list_versions();
+        LAB_CHECK(vers.size() == 1);
+        LAB_CHECK(wb_fork.list_versions().empty());
+
+        std::filesystem::remove_all(tmp_wb);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

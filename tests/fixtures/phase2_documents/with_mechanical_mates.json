@@ -1,0 +1,121 @@
+{
+  "name": "Mechanical Mates Assembly",
+  "aircraft_family": "multirotor",
+  "mass_kg": 3.512,
+  "frame_mass_kg": 1.2,
+  "motor_mass_kg": 0.103,
+  "wingspan_m": 1.65,
+  "root_chord_m": 0.28,
+  "tip_chord_m": 0.16,
+  "sweep_deg": 12.0,
+  "dihedral_deg": 4.5,
+  "twist_tip_deg": -2.5,
+  "vtol_tilt_deg": 0.0,
+  "airfoil_code": "2412",
+  "alpha_deg": 5.5,
+  "airspeed_m_s": 18.0,
+  "arm_length_m": 0.3,
+  "n_rotors": 4,
+  "prop_diameter_m": 0.381,
+  "prop_pitch_deg": 16.0,
+  "prop_blades": 2,
+  "main_rotor_diameter_m": 1.48,
+  "tail_boom_length_m": 0.88,
+  "battery_mass_kg": 1.55,
+  "payload_mass_kg": 0.35,
+  "battery_cells_s": 6,
+  "battery_capacity_ah": 10.0,
+  "battery_r0_ohm": 0.025,
+  "rotor_rpm": 4800.0,
+  "wind_x_m_s": 0.0,
+  "wind_y_m_s": 0.0,
+  "turbulence_pct": 10.0,
+  "mfg_tolerance_pct": 5.0,
+  "altitude_asl_m": 0.0,
+  "motor_cooling_grade": 1,
+  "rain_mm_h": 0.0,
+  "oat_c": 25.0,
+  "hardware_catalog_idx": 0,
+  "attach_custom_part": false,
+  "part_name": "Custom Motor Arm",
+  "sketch_kind": "rounded_plate",
+  "part_width_m": 0.048,
+  "part_length_m": 0.24,
+  "part_thickness_m": 0.012,
+  "part_hole_radius_m": 0.008,
+  "part_revolve_360": false,
+  "part_circular_pattern_count": 1,
+  "active_propulsion_part_id": "motor_mn3508_kv380",
+  "active_battery_part_id": "bat_6s_10000_hv",
+  "viscous_cfd_closure": 1,
+  "viscous_cfd_res": 1,
+  "viscous_cfd_max_iters": 420,
+  "viscous_cfd_cont_tol": 0.0005,
+  "viscous_cfd_mom_tol": 0.001,
+  "wall_heat_flux_w_m2": 0.0,
+  "cfd_turbulence_intensity_pct": 1.5,
+  "cfd_wall_roughness_mm": 0.0,
+  "cfd_outlet_gauge_pa": 0.0,
+  "cfd_include_rotors": true,
+  "library_mates_payload": {
+    "active_propulsion_part_id": "motor_mn3508_kv380",
+    "active_battery_part_id": "bat_6s_10000_hv",
+    "show_mate_gizmos": true,
+    "animate_mates": true,
+    "inserted_parts": [],
+    "mate_bodies": [
+      {
+        "id": "chassis",
+        "name": "Chassis",
+        "mass_kg": 1.2,
+        "half_extents_m": [
+          0.1,
+          0.1,
+          0.03
+        ],
+        "grounded": true,
+        "collision_enabled": true
+      },
+      {
+        "id": "tilt_pod_l",
+        "name": "Tilt Pod Left",
+        "mass_kg": 0.25,
+        "half_extents_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "grounded": false,
+        "collision_enabled": true
+      }
+    ],
+    "mechanical_mates": [
+      {
+        "id": "mate_tilt_l",
+        "kind": "revolute",
+        "parent_body": "chassis",
+        "child_body": "tilt_pod_l",
+        "anchor_parent_m": [
+          0.0,
+          0.35,
+          0.02
+        ],
+        "axis_local": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "drive_value": 45.0,
+        "secondary_value": 0.0,
+        "limit_min": -5.0,
+        "limit_max": 95.0,
+        "enforce_limits": true,
+        "gear_ratio": 1.0,
+        "pitch_radius_m": 0.02,
+        "coupled_mate_id": "",
+        "load_capacity_n": 475.0,
+        "suppressed": false
+      }
+    ]
+  }
+}

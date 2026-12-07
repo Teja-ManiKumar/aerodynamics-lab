@@ -2,7 +2,9 @@
 
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
+#include "lab/engineering_document.hpp"
 #include "lab/flight_rk4.hpp"
+#include "lab/peer_bundle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +15,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 #ifdef _WIN32
@@ -261,6 +264,7 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     if (params.family == VehicleFamily::FixedWing) fam = "fixed_wing";
     else if (params.family == VehicleFamily::Helicopter) fam = "helicopter";
     else if (params.family == VehicleFamily::VTOL) fam = "vtol";
+    else if (params.family == VehicleFamily::Benchmark200) fam = "benchmark_200";
     else if (params.family == VehicleFamily::Seaplane) fam = "seaplane";
     else if (params.family == VehicleFamily::Jet) fam = "jet";
     else if (params.family == VehicleFamily::InsectFlapper) fam = "insect_flapper";
@@ -271,6 +275,7 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     else if (params.family == VehicleFamily::RocketSpacecraft) fam = "rocket_spacecraft";
     else if (params.family == VehicleFamily::Airliner) fam = "airliner";
     else if (params.family == VehicleFamily::HumanScale) fam = "human_scale";
+    else if (params.family == VehicleFamily::Benchmark2000) fam = "benchmark_2000";
     else if (params.family == VehicleFamily::CustomPart) fam = "custom_part";
 
     const char *kind = "rounded_plate";
@@ -286,12 +291,17 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
 
     const auto hw = resolve_hardware_ids(params);
     std::ostringstream oss;
-    oss << "{\n"
+    oss << std::setprecision(17)
+        << "{\n"
         << "  \"name\": \"" << json_escape(params.project_name) << "\",\n"
         << "  \"aircraft_family\": \"" << fam << "\",\n"
         << "  \"mass_kg\": " << est_mass << ",\n"
         << "  \"frame_mass_kg\": " << params.frame_mass_kg << ",\n"
         << "  \"motor_mass_kg\": " << params.motor_mass_kg << ",\n"
+        << "  \"frame_width_m\": " << params.frame_width_m << ",\n"
+        << "  \"hub_height_m\": " << params.hub_height_m << ",\n"
+        << "  \"fuselage_length_m\": " << params.fuselage_length_m << ",\n"
+        << "  \"fuselage_radius_m\": " << params.fuselage_radius_m << ",\n"
         << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
         << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
         << "  \"tip_chord_m\": " << params.tip_chord_m << ",\n"
@@ -608,216 +618,1303 @@ std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &pa
     return oss.str();
 }
 
-bool WorkerIPC::load_project_payload_json(const std::string &json_text, AircraftDesignParams &params) {
-    AircraftDesignParams candidate{};
-    auto find_val = [&](const char *key) -> std::string {
-        const std::string pat = std::string("\"") + key + "\"";
-        const auto kp = json_text.find(pat);
-        if (kp == std::string::npos) return {};
-        const auto colon = json_text.find(':', kp + pat.size());
-        if (colon == std::string::npos) return {};
-        auto vs = json_text.find_first_not_of(" \t\r\n", colon + 1);
-        if (vs == std::string::npos) return {};
-        if (json_text[vs] == '"') {
-            std::string out;
-            for (std::size_t i = vs + 1; i < json_text.size(); ++i) {
-                const char c = json_text[i];
-                if (c == '"') {
-                    return out;
-                }
-                if (c == '\\' && i + 1 < json_text.size()) {
-                    const char esc = json_text[++i];
-                    switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    default: out.push_back(esc); break;
-                    }
-                } else {
-                    out.push_back(c);
+namespace {
+
+constexpr double kPiDoc = 3.14159265358979323846;
+constexpr double kDeg2RadDoc = kPiDoc / 180.0;
+constexpr double kRad2DegDoc = 180.0 / kPiDoc;
+
+const char *sketch_kind_to_str(SketchShapeKind k) {
+    switch (k) {
+    case SketchShapeKind::RingDuct: return "ring_duct";
+    case SketchShapeKind::AirfoilSection: return "airfoil_section";
+    case SketchShapeKind::HexMount: return "hex_mount";
+    case SketchShapeKind::CustomPropeller: return "custom_propeller";
+    case SketchShapeKind::CustomBodyShell: return "custom_body_shell";
+    case SketchShapeKind::FreeformBrep: return "freeform_brep";
+    default: return "rounded_plate";
+    }
+}
+
+SketchShapeKind sketch_kind_from_str(const std::string &s) {
+    if (s == "ring_duct") return SketchShapeKind::RingDuct;
+    if (s == "airfoil_section") return SketchShapeKind::AirfoilSection;
+    if (s == "hex_mount") return SketchShapeKind::HexMount;
+    if (s == "custom_propeller") return SketchShapeKind::CustomPropeller;
+    if (s == "custom_body_shell") return SketchShapeKind::CustomBodyShell;
+    if (s == "freeform_brep") return SketchShapeKind::FreeformBrep;
+    return SketchShapeKind::RoundedPlate;
+}
+
+const char *entity_kind_to_str(FreeformEntityKind k) {
+    switch (k) {
+    case FreeformEntityKind::Circle: return "circle";
+    case FreeformEntityKind::Arc: return "arc";
+    case FreeformEntityKind::Spline: return "spline";
+    case FreeformEntityKind::Slot: return "slot";
+    case FreeformEntityKind::Polygon: return "polygon";
+    default: return "line";
+    }
+}
+
+FreeformEntityKind entity_kind_from_str(const std::string &s) {
+    if (s == "circle") return FreeformEntityKind::Circle;
+    if (s == "arc") return FreeformEntityKind::Arc;
+    if (s == "spline") return FreeformEntityKind::Spline;
+    if (s == "slot") return FreeformEntityKind::Slot;
+    if (s == "polygon") return FreeformEntityKind::Polygon;
+    return FreeformEntityKind::Line;
+}
+
+const char *constraint_kind_to_str(FreeformConstraintKind k) {
+    switch (k) {
+    case FreeformConstraintKind::Horizontal: return "horizontal";
+    case FreeformConstraintKind::Vertical: return "vertical";
+    case FreeformConstraintKind::Radius: return "radius";
+    case FreeformConstraintKind::Fixed: return "fixed";
+    case FreeformConstraintKind::Coincident: return "coincident";
+    case FreeformConstraintKind::Perpendicular: return "perpendicular";
+    case FreeformConstraintKind::Parallel: return "parallel";
+    case FreeformConstraintKind::Tangent: return "tangent";
+    case FreeformConstraintKind::Equal: return "equal";
+    case FreeformConstraintKind::Distance: return "distance";
+    case FreeformConstraintKind::Collinear: return "collinear";
+    case FreeformConstraintKind::Symmetric: return "symmetric";
+    case FreeformConstraintKind::Concentric: return "concentric";
+    case FreeformConstraintKind::Midpoint: return "midpoint";
+    case FreeformConstraintKind::Angle: return "angle";
+    case FreeformConstraintKind::CurvatureG3: return "curvature_g3";
+    default: return "length";
+    }
+}
+
+FreeformConstraintKind constraint_kind_from_str(const std::string &s) {
+    if (s == "horizontal") return FreeformConstraintKind::Horizontal;
+    if (s == "vertical") return FreeformConstraintKind::Vertical;
+    if (s == "radius") return FreeformConstraintKind::Radius;
+    if (s == "fixed") return FreeformConstraintKind::Fixed;
+    if (s == "coincident") return FreeformConstraintKind::Coincident;
+    if (s == "perpendicular") return FreeformConstraintKind::Perpendicular;
+    if (s == "parallel") return FreeformConstraintKind::Parallel;
+    if (s == "tangent") return FreeformConstraintKind::Tangent;
+    if (s == "equal") return FreeformConstraintKind::Equal;
+    if (s == "distance") return FreeformConstraintKind::Distance;
+    if (s == "collinear") return FreeformConstraintKind::Collinear;
+    if (s == "symmetric") return FreeformConstraintKind::Symmetric;
+    if (s == "concentric") return FreeformConstraintKind::Concentric;
+    if (s == "midpoint") return FreeformConstraintKind::Midpoint;
+    if (s == "angle") return FreeformConstraintKind::Angle;
+    if (s == "curvature_g3" || s == "g3_flow") return FreeformConstraintKind::CurvatureG3;
+    return FreeformConstraintKind::Length;
+}
+
+const char *op_kind_to_str(FreeformOpKind k) {
+    switch (k) {
+    case FreeformOpKind::ExtrudeCut: return "extrude_cut";
+    case FreeformOpKind::Revolve: return "revolve";
+    case FreeformOpKind::Loft: return "loft";
+    case FreeformOpKind::Fillet: return "fillet";
+    case FreeformOpKind::Chamfer: return "chamfer";
+    case FreeformOpKind::Shell: return "shell";
+    case FreeformOpKind::Sweep: return "sweep";
+    case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::SubdivShell: return "subdiv_shell";
+    case FreeformOpKind::DirectPushPull: return "direct_push_pull";
+    case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
+    case FreeformOpKind::WeldmentFrame: return "weldment_frame";
+    case FreeformOpKind::MirrorSolid: return "mirror_solid";
+    case FreeformOpKind::LinearPattern3d: return "linear_pattern_3d";
+    default: return "extrude_boss";
+    }
+}
+
+FreeformOpKind op_kind_from_str(const std::string &s) {
+    if (s == "extrude_cut") return FreeformOpKind::ExtrudeCut;
+    if (s == "revolve") return FreeformOpKind::Revolve;
+    if (s == "loft") return FreeformOpKind::Loft;
+    if (s == "fillet") return FreeformOpKind::Fillet;
+    if (s == "chamfer") return FreeformOpKind::Chamfer;
+    if (s == "shell") return FreeformOpKind::Shell;
+    if (s == "sweep") return FreeformOpKind::Sweep;
+    if (s == "aero_loft") return FreeformOpKind::AeroLoft;
+    if (s == "subdiv_shell" || s == "tspline_cage") return FreeformOpKind::SubdivShell;
+    if (s == "direct_push_pull") return FreeformOpKind::DirectPushPull;
+    if (s == "sheet_metal_flange") return FreeformOpKind::SheetMetalFlange;
+    if (s == "weldment_frame") return FreeformOpKind::WeldmentFrame;
+    if (s == "mirror_solid") return FreeformOpKind::MirrorSolid;
+    if (s == "linear_pattern_3d") return FreeformOpKind::LinearPattern3d;
+    return FreeformOpKind::ExtrudeBoss;
+}
+
+const char *shape_kind_to_str(lab::StandardPartShape s) {
+    switch (s) {
+    case lab::StandardPartShape::Turbine: return "turbine";
+    case lab::StandardPartShape::Propeller: return "propeller";
+    case lab::StandardPartShape::BatteryBox: return "battery_box";
+    case lab::StandardPartShape::PcbModule: return "pcb_module";
+    case lab::StandardPartShape::FastenerBolt: return "fastener_bolt";
+    case lab::StandardPartShape::BallBearing: return "ball_bearing";
+    case lab::StandardPartShape::StructuralTube: return "structural_tube";
+    case lab::StandardPartShape::ServoBlock: return "servo_block";
+    default: return "motor_can";
+    }
+}
+
+lab::StandardPartShape shape_kind_from_str(const std::string &s) {
+    if (s == "turbine") return lab::StandardPartShape::Turbine;
+    if (s == "propeller") return lab::StandardPartShape::Propeller;
+    if (s == "battery_box") return lab::StandardPartShape::BatteryBox;
+    if (s == "pcb_module") return lab::StandardPartShape::PcbModule;
+    if (s == "fastener_bolt") return lab::StandardPartShape::FastenerBolt;
+    if (s == "ball_bearing") return lab::StandardPartShape::BallBearing;
+    if (s == "structural_tube") return lab::StandardPartShape::StructuralTube;
+    if (s == "servo_block") return lab::StandardPartShape::ServoBlock;
+    return lab::StandardPartShape::MotorCan;
+}
+
+const char *mate_kind_to_str(lab::MateKind k) {
+    switch (k) {
+    case lab::MateKind::Rigid: return "rigid";
+    case lab::MateKind::Prismatic: return "prismatic";
+    case lab::MateKind::Cylindrical: return "cylindrical";
+    case lab::MateKind::Spherical: return "spherical";
+    case lab::MateKind::Gear: return "gear";
+    case lab::MateKind::RackPinion: return "rack_pinion";
+    case lab::MateKind::Planar: return "planar";
+    default: return "revolute";
+    }
+}
+
+lab::MateKind mate_kind_from_str(const std::string &s) {
+    if (s == "rigid") return lab::MateKind::Rigid;
+    if (s == "prismatic") return lab::MateKind::Prismatic;
+    if (s == "cylindrical") return lab::MateKind::Cylindrical;
+    if (s == "spherical") return lab::MateKind::Spherical;
+    if (s == "gear") return lab::MateKind::Gear;
+    if (s == "rack_pinion") return lab::MateKind::RackPinion;
+    if (s == "planar") return lab::MateKind::Planar;
+    return lab::MateKind::Revolute;
+}
+
+lab::json::Value vec3_to_json(double x, double y, double z) {
+    return lab::json::Value(lab::json::Array{x, y, z});
+}
+
+lab::json::Value sketch_to_json(const FreeformSketchState &sk) {
+    lab::json::Value out{lab::json::Object{}};
+    out.set("name", "BaseSketch");
+    lab::json::Value wp{lab::json::Object{}};
+    wp.set("kind", sk.workplane.preset);
+    wp.set("picked_face_id", sk.workplane.picked_face_id);
+    wp.set("face_topo_id", sk.workplane.face_topo_id);
+    wp.set("origin_m", vec3_to_json(sk.workplane.origin_m[0], sk.workplane.origin_m[1], sk.workplane.origin_m[2]));
+    wp.set("normal", vec3_to_json(sk.workplane.normal[0], sk.workplane.normal[1], sk.workplane.normal[2]));
+    wp.set("u_axis", vec3_to_json(sk.workplane.u_axis[0], sk.workplane.u_axis[1], sk.workplane.u_axis[2]));
+    wp.set("v_axis", vec3_to_json(sk.workplane.v_axis[0], sk.workplane.v_axis[1], sk.workplane.v_axis[2]));
+    out.set("workplane", std::move(wp));
+
+    lab::json::Array ents;
+    for (const auto &e : sk.entities) {
+        lab::json::Value eo{lab::json::Object{}};
+        eo.set("id", e.id);
+        eo.set("kind", entity_kind_to_str(e.kind));
+        eo.set("construction", e.construction);
+        eo.set("closed", e.closed);
+        if (e.kind == FreeformEntityKind::Circle) {
+            eo.set("center", lab::json::Array{static_cast<double>(e.x0), static_cast<double>(e.y0)});
+            eo.set("radius", static_cast<double>(e.radius));
+        } else if (e.kind == FreeformEntityKind::Arc) {
+            eo.set("center", lab::json::Array{static_cast<double>(e.x0), static_cast<double>(e.y0)});
+            eo.set("radius", static_cast<double>(e.radius));
+            eo.set("start_deg", static_cast<double>(e.start_deg));
+            eo.set("end_deg", static_cast<double>(e.end_deg));
+        } else if (e.kind == FreeformEntityKind::Spline) {
+            lab::json::Array pts;
+            for (const auto &pt : e.spline_pts) {
+                pts.push_back(static_cast<double>(pt[0]));
+                pts.push_back(static_cast<double>(pt[1]));
+            }
+            eo.set("points", std::move(pts));
+        } else {
+            eo.set("p0", lab::json::Array{static_cast<double>(e.x0), static_cast<double>(e.y0)});
+            eo.set("p1", lab::json::Array{static_cast<double>(e.x1), static_cast<double>(e.y1)});
+            eo.set("slot_width", static_cast<double>(e.width_m));
+            eo.set("sides", e.sides);
+        }
+        ents.push_back(std::move(eo));
+    }
+    out.set("entities", std::move(ents));
+
+    lab::json::Array cons;
+    for (const auto &c : sk.constraints) {
+        lab::json::Value co{lab::json::Object{}};
+        co.set("kind", constraint_kind_to_str(c.kind));
+        co.set("a", c.a);
+        co.set("b", c.b);
+        co.set("axis", c.axis);
+        co.set("pt_a", c.pt_a);
+        co.set("pt_b", c.pt_b);
+        co.set("value", static_cast<double>(c.value));
+        co.set("target_xy", lab::json::Array{static_cast<double>(c.target_x), static_cast<double>(c.target_y)});
+        cons.push_back(std::move(co));
+    }
+    out.set("constraints", std::move(cons));
+    return out;
+}
+
+void sketch_from_json(const lab::json::Value &sk_obj, FreeformSketchState &sk) {
+    if (const auto *wp = sk_obj.find("workplane")) {
+        if (const auto *k = wp->find("kind")) sk.workplane.preset = k->get_string("XY");
+        if (const auto *pf = wp->find("picked_face_id")) pf->try_int(sk.workplane.picked_face_id);
+        if (const auto *ft = wp->find("face_topo_id")) sk.workplane.face_topo_id = ft->get_string();
+        auto read_v3 = [](const lab::json::Value &o, const char *key, std::array<float, 3> &dst) {
+            if (const auto *av = o.find(key); av && av->as_array() && av->as_array()->size() == 3) {
+                for (int i = 0; i < 3; ++i) (*av->as_array())[i].try_float(dst[i]);
+            }
+        };
+        read_v3(*wp, "origin_m", sk.workplane.origin_m);
+        read_v3(*wp, "normal", sk.workplane.normal);
+        read_v3(*wp, "u_axis", sk.workplane.u_axis);
+        read_v3(*wp, "v_axis", sk.workplane.v_axis);
+    }
+    if (const auto *ents = sk_obj.find("entities"); ents && ents->as_array()) {
+        sk.entities.clear();
+        for (const auto &eo : *ents->as_array()) {
+            FreeformSketchEntity e;
+            e.id = eo.find("id") ? eo.find("id")->get_string("e") : "e";
+            e.kind = entity_kind_from_str(eo.find("kind") ? eo.find("kind")->get_string("line") : "line");
+            e.construction = eo.find("construction") ? eo.find("construction")->get_bool(false) : false;
+            e.closed = eo.find("closed") ? eo.find("closed")->get_bool(true) : true;
+            if (const auto *c = eo.find("center"); c && c->as_array() && c->as_array()->size() >= 2) {
+                (*c->as_array())[0].try_float(e.x0);
+                (*c->as_array())[1].try_float(e.y0);
+            }
+            if (const auto *p0 = eo.find("p0"); p0 && p0->as_array() && p0->as_array()->size() >= 2) {
+                (*p0->as_array())[0].try_float(e.x0);
+                (*p0->as_array())[1].try_float(e.y0);
+            }
+            if (const auto *p1 = eo.find("p1"); p1 && p1->as_array() && p1->as_array()->size() >= 2) {
+                (*p1->as_array())[0].try_float(e.x1);
+                (*p1->as_array())[1].try_float(e.y1);
+            }
+            if (const auto *r = eo.find("radius")) r->try_float(e.radius);
+            if (const auto *sd = eo.find("start_deg")) sd->try_float(e.start_deg);
+            if (const auto *ed = eo.find("end_deg")) ed->try_float(e.end_deg);
+            if (const auto *sw = eo.find("slot_width")) sw->try_float(e.width_m);
+            if (const auto *si = eo.find("sides")) si->try_int(e.sides);
+            if (const auto *pts = eo.find("points"); pts && pts->as_array()) {
+                for (std::size_t i = 0; i + 1 < pts->as_array()->size(); i += 2) {
+                    float px = 0.0f, py = 0.0f;
+                    (*pts->as_array())[i].try_float(px);
+                    (*pts->as_array())[i + 1].try_float(py);
+                    e.spline_pts.push_back({px, py});
                 }
             }
-            return {};
+            sk.entities.push_back(std::move(e));
         }
-        const auto ve = json_text.find_first_of(",}\r\n", vs);
-        return json_text.substr(vs, ve == std::string::npos ? std::string::npos : ve - vs);
-    };
-    bool parse_ok = true;
-    auto read_f = [&](const char *key, float &dst, bool require_positive = false) {
-        const auto s = find_val(key);
-        if (s.empty()) return;
-        char *endp = nullptr;
-        const double val = std::strtod(s.c_str(), &endp);
-        if (endp == s.c_str() || !std::isfinite(val) || (require_positive && val <= 0.0)) {
-            parse_ok = false;
-            return;
-        }
-        dst = static_cast<float>(val);
-    };
-    auto read_i = [&](const char *key, int &dst) {
-        const auto s = find_val(key);
-        if (s.empty()) return;
-        char *endp = nullptr;
-        const long val = std::strtol(s.c_str(), &endp, 10);
-        if (endp == s.c_str()) {
-            parse_ok = false;
-            return;
-        }
-        dst = static_cast<int>(val);
-    };
-
-    const auto fam = find_val("aircraft_family");
-    if (fam.empty()) return false;
-    if (fam == "multirotor") candidate.family = VehicleFamily::Multirotor;
-    else if (fam == "fixed_wing") candidate.family = VehicleFamily::FixedWing;
-    else if (fam == "helicopter") candidate.family = VehicleFamily::Helicopter;
-    else if (fam == "vtol") candidate.family = VehicleFamily::VTOL;
-    else if (fam == "seaplane") candidate.family = VehicleFamily::Seaplane;
-    else if (fam == "jet") candidate.family = VehicleFamily::Jet;
-    else if (fam == "insect_flapper") candidate.family = VehicleFamily::InsectFlapper;
-    else if (fam == "morphing_wing") candidate.family = VehicleFamily::MorphingWing;
-    else if (fam == "cargo_uav") candidate.family = VehicleFamily::CargoUAV;
-    else if (fam == "tailsitter") candidate.family = VehicleFamily::Tailsitter;
-    else if (fam == "flying_wing") candidate.family = VehicleFamily::FlyingWing;
-    else if (fam == "rocket_spacecraft") candidate.family = VehicleFamily::RocketSpacecraft;
-    else if (fam == "airliner") candidate.family = VehicleFamily::Airliner;
-    else if (fam == "human_scale") candidate.family = VehicleFamily::HumanScale;
-    else if (fam == "custom_part") candidate.family = VehicleFamily::CustomPart;
-    else return false;
-
-    if (const auto n = find_val("name"); !n.empty()) candidate.project_name = n;
-    if (const auto af = find_val("airfoil_code"); !af.empty()) candidate.airfoil_code = af;
-    read_f("wingspan_m", candidate.wingspan_m, true);
-    read_f("root_chord_m", candidate.root_chord_m, true);
-    read_f("tip_chord_m", candidate.tip_chord_m, true);
-    read_f("sweep_deg", candidate.sweep_deg);
-    read_f("dihedral_deg", candidate.dihedral_deg);
-    read_f("twist_tip_deg", candidate.twist_tip_deg);
-    read_f("vtol_tilt_deg", candidate.vtol_tilt_deg);
-    read_f("alpha_deg", candidate.alpha_deg);
-    read_f("airspeed_m_s", candidate.airspeed_m_s, true);
-    read_f("arm_length_m", candidate.arm_length_m, true);
-    read_i("n_rotors", candidate.rotor_count);
-    read_f("prop_diameter_m", candidate.prop_diameter_m, true);
-    read_f("prop_pitch_deg", candidate.prop_pitch_deg);
-    read_i("prop_blades", candidate.prop_blades);
-    read_f("main_rotor_diameter_m", candidate.main_rotor_diameter_m, true);
-    read_f("tail_boom_length_m", candidate.tail_boom_length_m, true);
-    read_f("frame_mass_kg", candidate.frame_mass_kg, true);
-    read_f("motor_mass_kg", candidate.motor_mass_kg, true);
-    read_f("battery_mass_kg", candidate.battery_mass_kg, true);
-    read_f("payload_mass_kg", candidate.payload_mass_kg);
-    read_i("battery_cells_s", candidate.battery_cells_s);
-    read_f("battery_capacity_ah", candidate.battery_capacity_ah, true);
-    read_f("battery_r0_ohm", candidate.battery_r0_ohm, true);
-    read_f("rotor_rpm", candidate.rotor_rpm);
-    read_f("wind_x_m_s", candidate.wind_x_m_s);
-    read_f("wind_y_m_s", candidate.wind_y_m_s);
-    read_f("turbulence_pct", candidate.turbulence_pct);
-    read_f("mfg_tolerance_pct", candidate.mfg_tolerance_pct);
-    read_f("altitude_asl_m", candidate.altitude_asl_m);
-    read_i("motor_cooling_grade", candidate.motor_cooling_grade);
-    read_f("rain_mm_h", candidate.rain_mm_h);
-    read_f("oat_c", candidate.oat_c);
-    read_i("hardware_catalog_idx", candidate.hardware_catalog_idx);
-    read_f("float_beam_m", candidate.float_beam_m);
-    read_f("float_deadrise_deg", candidate.float_deadrise_deg);
-    read_f("water_chop_m", candidate.water_chop_m);
-    read_f("jet_throttle_pct", candidate.jet_throttle_pct);
-    read_f("wing_tc_ratio", candidate.wing_tc_ratio);
-    read_f("intake_area_m2", candidate.intake_area_m2);
-    read_f("nozzle_area_ratio", candidate.nozzle_area_ratio);
-    read_f("fuel_mass_kg", candidate.fuel_mass_kg);
-    read_f("cargo_mass_kg", candidate.cargo_mass_kg);
-    read_f("cable_length_m", candidate.cable_length_m);
-    if (const auto pr = find_val("payload_released"); !pr.empty()) candidate.payload_released = (pr == "true");
-    read_f("transition_pitch_deg", candidate.transition_pitch_deg);
-    read_f("duct_area_ratio", candidate.duct_area_ratio);
-    if (const auto ubc = find_val("use_bench_calibration"); !ubc.empty()) candidate.use_bench_calibration = (ubc == "true");
-    read_f("cal_measured_mass_kg", candidate.cal_measured_mass_kg);
-    read_f("cal_measured_max_thrust_n", candidate.cal_measured_max_thrust_n);
-    read_f("cal_measured_r0_ohm", candidate.cal_measured_r0_ohm);
-    read_f("cal_measured_hover_a", candidate.cal_measured_hover_a);
-    read_i("human_scale_mode", candidate.human_scale_mode);
-    read_f("pilot_mass_kg", candidate.pilot_mass_kg);
-    read_f("brs_canopy_area_m2", candidate.brs_canopy_area_m2);
-    read_f("brs_deploy_alt_m", candidate.brs_deploy_alt_m);
-    read_f("seat_stroke_m", candidate.seat_stroke_m);
-    read_i("screw_size_idx", candidate.screw_size_idx);
-    if (const auto ts = find_val("titanium_screws"); !ts.empty()) candidate.titanium_screws = (ts == "true");
-    read_i("wire_awg", candidate.wire_awg);
-    read_f("explode_factor", candidate.explode_factor);
-    if (const auto ss = find_val("stealth_shaping"); !ss.empty()) candidate.stealth_shaping = (ss == "true");
-    if (const auto vg = find_val("vortex_generators"); !vg.empty()) candidate.vortex_generators = (vg == "true");
-    if (const auto ur = find_val("use_stealth_ram"); !ur.empty()) candidate.use_stealth_ram = (ur == "true");
-    read_f("ram_thickness_mm", candidate.ram_thickness_mm);
-    read_f("lightning_ka", candidate.lightning_ka);
-    read_f("orbit_target_alt_km", candidate.orbit_target_alt_km);
-    read_f("hyd_pressure_bar", candidate.hyd_pressure_bar);
-    read_i("redundant_fcc_channels", candidate.redundant_fcc_channels);
-    read_f("initial_crack_mm", candidate.initial_crack_mm);
-    read_i("alt_prop_mode", candidate.alt_prop_mode);
-    if (const auto tp = find_val("toroidal_prop_enabled"); !tp.empty()) candidate.toroidal_prop_enabled = (tp == "true");
-    read_f("ehd_voltage_kv", candidate.ehd_voltage_kv);
-    read_f("ehd_gap_mm", candidate.ehd_gap_mm);
-    read_f("cyclorotor_rpm", candidate.cyclorotor_rpm);
-    read_f("rf_distance_km", candidate.rf_distance_km);
-    read_f("heli_descent_m_s", candidate.heli_descent_m_s);
-    read_f("rocket_stage1_prop_kg", candidate.rocket_stage1_prop_kg);
-    read_f("rocket_stage2_prop_kg", candidate.rocket_stage2_prop_kg);
-    read_f("rocket_isp1_s", candidate.rocket_isp1_s);
-    read_f("rocket_thrust_kn", candidate.rocket_thrust_kn);
-    read_f("rocket_nose_radius_m", candidate.rocket_nose_radius_m);
-    read_f("reentry_speed_km_s", candidate.reentry_speed_km_s);
-    read_f("reentry_alt_km", candidate.reentry_alt_km);
-    if (const auto ja = find_val("jet_afterburner"); !ja.empty()) candidate.jet_afterburner = (ja == "true");
-    if (const auto jr = find_val("jet_ramjet"); !jr.empty()) candidate.jet_ramjet = (jr == "true");
-    if (const auto rsv = find_val("rocket_saturn_v_preset"); !rsv.empty()) candidate.rocket_saturn_v_preset = (rsv == "true");
-    deserialize_freeform_part_json(json_text, candidate.active_part);
-    deserialize_library_and_mates_json(json_text, candidate);
-    read_i("viscous_cfd_closure", candidate.viscous_cfd_closure);
-    read_i("viscous_cfd_res", candidate.viscous_cfd_res);
-    read_i("viscous_cfd_max_iters", candidate.viscous_cfd_max_iters);
-    read_f("viscous_cfd_cont_tol", candidate.viscous_cfd_cont_tol, true);
-    read_f("viscous_cfd_mom_tol", candidate.viscous_cfd_mom_tol, true);
-    read_f("wall_heat_flux_w_m2", candidate.wall_heat_flux_w_m2);
-    read_f("cfd_turbulence_intensity_pct", candidate.cfd_turbulence_intensity_pct);
-    read_f("cfd_wall_roughness_mm", candidate.cfd_wall_roughness_mm);
-    read_f("cfd_outlet_gauge_pa", candidate.cfd_outlet_gauge_pa);
-    if (const auto cir = find_val("cfd_include_rotors"); !cir.empty()) candidate.cfd_include_rotors = (cir == "true");
-    read_f("flap_freq_hz", candidate.flap_freq_hz);
-    read_f("stroke_amp_deg", candidate.stroke_amp_deg);
-    read_f("morph_tuck_pct", candidate.morph_tuck_pct);
-    read_f("wing_asymmetry_diff", candidate.wing_asymmetry_diff);
-    read_f("tail_spread_pct", candidate.tail_spread_pct);
-    read_f("tail_tilt_deg", candidate.tail_tilt_deg);
-    if (const auto ac = find_val("attach_custom_part"); !ac.empty()) candidate.attach_custom_part = (ac == "true");
-    if (const auto pn = find_val("part_name"); !pn.empty()) candidate.active_part.part_name = pn;
-    if (const auto sk = find_val("sketch_kind"); !sk.empty()) {
-        if (sk == "ring_duct") candidate.active_part.sketch_kind = SketchShapeKind::RingDuct;
-        else if (sk == "airfoil_section") candidate.active_part.sketch_kind = SketchShapeKind::AirfoilSection;
-        else if (sk == "hex_mount") candidate.active_part.sketch_kind = SketchShapeKind::HexMount;
-        else if (sk == "custom_propeller") candidate.active_part.sketch_kind = SketchShapeKind::CustomPropeller;
-        else if (sk == "custom_body_shell") candidate.active_part.sketch_kind = SketchShapeKind::CustomBodyShell;
-        else if (sk == "freeform_brep") candidate.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
-        else candidate.active_part.sketch_kind = SketchShapeKind::RoundedPlate;
     }
-    read_f("part_width_m", candidate.active_part.width_m, true);
-    read_f("part_length_m", candidate.active_part.length_m, true);
-    read_f("part_thickness_m", candidate.active_part.thickness_m, true);
-    read_f("part_hole_radius_m", candidate.active_part.hole_radius_m);
-    if (const auto rv = find_val("part_revolve_360"); !rv.empty()) candidate.active_part.revolve_360 = (rv == "true");
-    read_i("part_circular_pattern_count", candidate.active_part.circular_pattern_count);
-    if (!parse_ok || candidate.rotor_count < 1 || candidate.battery_cells_s < 1 || candidate.payload_mass_kg < 0.0f) {
+    if (const auto *cons = sk_obj.find("constraints"); cons && cons->as_array()) {
+        sk.constraints.clear();
+        for (const auto &co : *cons->as_array()) {
+            FreeformSketchConstraint c;
+            c.kind = constraint_kind_from_str(co.find("kind") ? co.find("kind")->get_string("length") : "length");
+            c.a = co.find("a") ? co.find("a")->get_string() : "";
+            c.b = co.find("b") ? co.find("b")->get_string() : "";
+            c.axis = co.find("axis") ? co.find("axis")->get_string() : "";
+            if (const auto *pa = co.find("pt_a")) pa->try_int(c.pt_a);
+            if (const auto *pb = co.find("pt_b")) pb->try_int(c.pt_b);
+            if (const auto *v = co.find("value")) v->try_float(c.value);
+            if (const auto *tx = co.find("target_xy"); tx && tx->as_array() && tx->as_array()->size() >= 2) {
+                (*tx->as_array())[0].try_float(c.target_x);
+                (*tx->as_array())[1].try_float(c.target_y);
+            }
+            sk.constraints.push_back(std::move(c));
+        }
+    }
+}
+
+} // namespace
+
+std::string WorkerIPC::build_document_v2_json(
+    const AircraftDesignParams &params,
+    const DocumentIdentityMeta &meta,
+    const CameraOrbitState *camera,
+    const SectionCutState *section_cut,
+    ShadingMode shading_mode,
+    ViewportLayout viewport_layout) {
+    lab::json::Value doc{lab::json::Object{}};
+    doc.set("schema_id", "aeroforge.engineering_document.v2");
+    doc.set("document_version", "2.0");
+
+    lab::json::Value conv{lab::json::Object{}};
+    conv.set("units", "SI");
+    conv.set("world_frame", "local_right_handed_z_up");
+    conv.set("quaternion_order", "wxyz");
+    conv.set("rotation_convention", "active_hamilton");
+    conv.set("length_unit", "m");
+    conv.set("mass_unit", "kg");
+    conv.set("time_unit", "s");
+    conv.set("angle_unit", "rad");
+    conv.set("temperature_unit", "K");
+    conv.set("pressure_unit", "Pa");
+    conv.set("force_unit", "N");
+    doc.set("conventions", std::move(conv));
+
+    lab::json::Value mobj{lab::json::Object{}};
+    mobj.set("project_id", lab::is_valid_uuid(meta.project_id) ? meta.project_id : lab::generate_uuid_v4());
+    mobj.set("name", params.project_name.empty() ? std::string("Untitled Project") : params.project_name);
+    mobj.set("document_revision", std::max(1, meta.document_revision));
+    mobj.set("revision_id", lab::is_valid_uuid(meta.revision_id) ? meta.revision_id : lab::generate_uuid_v4());
+    if (meta.parent_revision_id.empty()) mobj.set("parent_revision_id", nullptr);
+    else mobj.set("parent_revision_id", meta.parent_revision_id);
+    if (meta.forked_from_project_id.empty()) mobj.set("forked_from_project_id", nullptr);
+    else mobj.set("forked_from_project_id", meta.forked_from_project_id);
+    if (meta.forked_from_revision_id.empty()) mobj.set("forked_from_revision_id", nullptr);
+    else mobj.set("forked_from_revision_id", meta.forked_from_revision_id);
+    mobj.set("author", meta.author.empty() ? std::string("lead_eng") : meta.author);
+    if (meta.migrated_from_version.empty()) mobj.set("migrated_from_version", nullptr);
+    else mobj.set("migrated_from_version", meta.migrated_from_version);
+    mobj.set("legacy_uuid5_migrated", meta.legacy_uuid5_migrated);
+    doc.set("metadata", std::move(mobj));
+
+    const auto cls = lab::classify_native_family_enum(static_cast<int>(params.family));
+    lab::json::Value cobj{lab::json::Object{}};
+    cobj.set("vehicle_family", cls.vehicle_family);
+    const std::string tmpl = !meta.design_template.empty() ? meta.design_template : cls.design_template;
+    const std::string bench = !meta.benchmark_preset.empty() ? meta.benchmark_preset : cls.benchmark_preset;
+    if (tmpl.empty()) cobj.set("design_template", nullptr); else cobj.set("design_template", tmpl);
+    if (bench.empty()) cobj.set("benchmark_preset", nullptr); else cobj.set("benchmark_preset", bench);
+    cobj.set("native_family_enum", cls.native_family_enum);
+    doc.set("classification", std::move(cobj));
+
+    lab::json::Value vp{lab::json::Object{}};
+    vp.set("rotor_count", params.rotor_count);
+    vp.set("arm_length_m", static_cast<double>(params.arm_length_m));
+    vp.set("frame_width_m", static_cast<double>(params.frame_width_m));
+    vp.set("hub_height_m", static_cast<double>(params.hub_height_m));
+    vp.set("prop_diameter_m", static_cast<double>(params.prop_diameter_m));
+    vp.set("prop_pitch_rad", static_cast<double>(params.prop_pitch_deg) * kDeg2RadDoc);
+    vp.set("prop_blades", params.prop_blades);
+    vp.set("vtol_tilt_rad", static_cast<double>(params.vtol_tilt_deg) * kDeg2RadDoc);
+    vp.set("wingspan_m", static_cast<double>(params.wingspan_m));
+    vp.set("root_chord_m", static_cast<double>(params.root_chord_m));
+    vp.set("tip_chord_m", static_cast<double>(params.tip_chord_m));
+    vp.set("sweep_rad", static_cast<double>(params.sweep_deg) * kDeg2RadDoc);
+    vp.set("dihedral_rad", static_cast<double>(params.dihedral_deg) * kDeg2RadDoc);
+    vp.set("twist_tip_rad", static_cast<double>(params.twist_tip_deg) * kDeg2RadDoc);
+    vp.set("airfoil_code", params.airfoil_code);
+    vp.set("fuselage_length_m", static_cast<double>(params.fuselage_length_m));
+    vp.set("fuselage_radius_m", static_cast<double>(params.fuselage_radius_m));
+    vp.set("main_rotor_diameter_m", static_cast<double>(params.main_rotor_diameter_m));
+    vp.set("tail_boom_length_m", static_cast<double>(params.tail_boom_length_m));
+    vp.set("frame_mass_kg", static_cast<double>(params.frame_mass_kg));
+    vp.set("motor_mass_kg", static_cast<double>(params.motor_mass_kg));
+    vp.set("battery_mass_kg", static_cast<double>(params.battery_mass_kg));
+    vp.set("payload_mass_kg", static_cast<double>(params.payload_mass_kg));
+    vp.set("fuel_mass_kg", static_cast<double>(params.fuel_mass_kg));
+    vp.set("cargo_mass_kg", static_cast<double>(params.cargo_mass_kg));
+    vp.set("pilot_mass_kg", static_cast<double>(params.pilot_mass_kg));
+    vp.set("battery_capacity_ah", static_cast<double>(params.battery_capacity_ah));
+    vp.set("battery_r0_ohm", static_cast<double>(params.battery_r0_ohm));
+    vp.set("battery_cells_s", params.battery_cells_s);
+    vp.set("rotor_rpm", static_cast<double>(params.rotor_rpm));
+    vp.set("alpha_rad", static_cast<double>(params.alpha_deg) * kDeg2RadDoc);
+    vp.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
+    vp.set("wing_tc_ratio", static_cast<double>(params.wing_tc_ratio));
+    vp.set("screw_size_idx", params.screw_size_idx);
+    vp.set("titanium_screws", params.titanium_screws);
+    vp.set("wire_awg", params.wire_awg);
+    doc.set("vehicle_params", std::move(vp));
+
+    lab::json::Value env{lab::json::Object{}};
+    env.set("world_frame", "local_right_handed_z_up");
+    env.set("ambient_temperature_k", static_cast<double>(params.oat_c) + 273.15);
+    env.set("pressure_pa", 101325.0);
+    env.set("altitude_asl_m", static_cast<double>(params.altitude_asl_m));
+    env.set("rain_mm_h", static_cast<double>(params.rain_mm_h));
+    env.set("wind_world_m_s", vec3_to_json(params.wind_x_m_s, params.wind_y_m_s, 0.0));
+    env.set("turbulence_pct", static_cast<double>(params.turbulence_pct));
+    doc.set("environment", std::move(env));
+
+    lab::json::Value pws{lab::json::Object{}};
+    pws.set("hardware_catalog_idx", params.hardware_catalog_idx);
+    pws.set("active_propulsion_part_id", params.active_propulsion_part_id);
+    pws.set("active_battery_part_id", params.active_battery_part_id);
+    pws.set("motor_cooling_grade", params.motor_cooling_grade);
+    pws.set("alt_prop_mode", params.alt_prop_mode);
+    pws.set("toroidal_prop_enabled", params.toroidal_prop_enabled);
+    pws.set("use_bench_calibration", params.use_bench_calibration);
+    pws.set("cal_measured_mass_kg", static_cast<double>(params.cal_measured_mass_kg));
+    pws.set("cal_measured_max_thrust_n", static_cast<double>(params.cal_measured_max_thrust_n));
+    pws.set("cal_measured_r0_ohm", static_cast<double>(params.cal_measured_r0_ohm));
+    pws.set("cal_measured_hover_a", static_cast<double>(params.cal_measured_hover_a));
+    doc.set("powertrain_selection", std::move(pws));
+
+    lab::json::Value dp{lab::json::Object{}};
+    dp.set("mfg_tolerance_pct", static_cast<double>(params.mfg_tolerance_pct));
+    dp.set("float_beam_m", static_cast<double>(params.float_beam_m));
+    dp.set("float_deadrise_rad", static_cast<double>(params.float_deadrise_deg) * kDeg2RadDoc);
+    dp.set("water_chop_m", static_cast<double>(params.water_chop_m));
+    dp.set("jet_throttle_pct", static_cast<double>(params.jet_throttle_pct));
+    dp.set("intake_area_m2", static_cast<double>(params.intake_area_m2));
+    dp.set("nozzle_area_ratio", static_cast<double>(params.nozzle_area_ratio));
+    dp.set("cable_length_m", static_cast<double>(params.cable_length_m));
+    dp.set("payload_released", params.payload_released);
+    dp.set("transition_pitch_rad", static_cast<double>(params.transition_pitch_deg) * kDeg2RadDoc);
+    dp.set("duct_area_ratio", static_cast<double>(params.duct_area_ratio));
+    dp.set("rf_distance_km", static_cast<double>(params.rf_distance_km));
+    dp.set("stealth_shaping", params.stealth_shaping);
+    dp.set("heli_descent_m_s", static_cast<double>(params.heli_descent_m_s));
+    dp.set("vortex_generators", params.vortex_generators);
+    dp.set("use_stealth_ram", params.use_stealth_ram);
+    dp.set("ram_thickness_m", static_cast<double>(params.ram_thickness_mm) * 1e-3);
+    dp.set("lightning_ka", static_cast<double>(params.lightning_ka));
+    dp.set("orbit_target_alt_m", static_cast<double>(params.orbit_target_alt_km) * 1e3);
+    dp.set("hyd_pressure_pa", static_cast<double>(params.hyd_pressure_bar) * 1e5);
+    dp.set("redundant_fcc_channels", params.redundant_fcc_channels);
+    dp.set("initial_crack_m", static_cast<double>(params.initial_crack_mm) * 1e-3);
+    dp.set("ehd_voltage_v", static_cast<double>(params.ehd_voltage_kv) * 1e3);
+    dp.set("ehd_gap_m", static_cast<double>(params.ehd_gap_mm) * 1e-3);
+    dp.set("cyclorotor_rpm", static_cast<double>(params.cyclorotor_rpm));
+    dp.set("rocket_stage1_prop_kg", static_cast<double>(params.rocket_stage1_prop_kg));
+    dp.set("rocket_stage2_prop_kg", static_cast<double>(params.rocket_stage2_prop_kg));
+    dp.set("rocket_isp1_s", static_cast<double>(params.rocket_isp1_s));
+    dp.set("rocket_thrust_n", static_cast<double>(params.rocket_thrust_kn) * 1e3);
+    dp.set("rocket_nose_radius_m", static_cast<double>(params.rocket_nose_radius_m));
+    dp.set("reentry_speed_m_s", static_cast<double>(params.reentry_speed_km_s) * 1e3);
+    dp.set("reentry_alt_m", static_cast<double>(params.reentry_alt_km) * 1e3);
+    dp.set("jet_afterburner", params.jet_afterburner);
+    dp.set("jet_ramjet", params.jet_ramjet);
+    dp.set("rocket_saturn_v_preset", params.rocket_saturn_v_preset);
+    dp.set("afc_enabled", params.afc_enabled);
+    dp.set("afc_slots", params.afc_slots);
+    dp.set("afc_bleed_pct", static_cast<double>(params.afc_bleed_pct));
+    dp.set("afc_backup_flaps_locked", params.afc_backup_flaps_locked);
+    dp.set("inventor_preset_idx", params.inventor_preset_idx);
+    dp.set("human_scale_mode", params.human_scale_mode);
+    dp.set("brs_canopy_area_m2", static_cast<double>(params.brs_canopy_area_m2));
+    dp.set("brs_deploy_alt_m", static_cast<double>(params.brs_deploy_alt_m));
+    dp.set("seat_stroke_m", static_cast<double>(params.seat_stroke_m));
+    dp.set("flap_freq_hz", static_cast<double>(params.flap_freq_hz));
+    dp.set("stroke_amp_rad", static_cast<double>(params.stroke_amp_deg) * kDeg2RadDoc);
+    dp.set("morph_tuck_pct", static_cast<double>(params.morph_tuck_pct));
+    dp.set("wing_asymmetry_diff", static_cast<double>(params.wing_asymmetry_diff));
+    dp.set("tail_spread_pct", static_cast<double>(params.tail_spread_pct));
+    dp.set("tail_tilt_rad", static_cast<double>(params.tail_tilt_deg) * kDeg2RadDoc);
+    doc.set("discipline_params", std::move(dp));
+
+    // Part Studio
+    lab::json::Value ps{lab::json::Object{}};
+    ps.set("part_name", params.active_part.part_name);
+    ps.set("sketch_kind", sketch_kind_to_str(params.active_part.sketch_kind));
+    ps.set("width_m", static_cast<double>(params.active_part.width_m));
+    ps.set("length_m", static_cast<double>(params.active_part.length_m));
+    ps.set("thickness_m", static_cast<double>(params.active_part.thickness_m));
+    ps.set("hole_radius_m", static_cast<double>(params.active_part.hole_radius_m));
+    ps.set("revolve_360", params.active_part.revolve_360);
+    ps.set("circular_pattern_count", params.active_part.circular_pattern_count);
+    ps.set("material_name", params.active_part.material_name);
+    ps.set("density_kg_m3", static_cast<double>(params.active_part.density_kg_m3));
+    ps.set("freeform_mode", params.active_part.freeform_mode);
+    ps.set("picked_face_id", params.active_part.picked_face_id);
+    ps.set("attach_custom_part", params.attach_custom_part);
+    ps.set("freeform_sketch", sketch_to_json(params.active_part.freeform_sketch));
+    lab::json::Array fts;
+    for (const auto &ft : params.active_part.freeform_features) {
+        lab::json::Value fo{lab::json::Object{}};
+        fo.set("op", op_kind_to_str(ft.op));
+        fo.set("suppressed", ft.suppressed);
+        fo.set("symmetric", ft.symmetric);
+        fo.set("depth_m", static_cast<double>(ft.depth_m));
+        fo.set("angle_rad", static_cast<double>(ft.angle_deg) * kDeg2RadDoc);
+        fo.set("radius_m", static_cast<double>(ft.radius_m));
+        fo.set("loft_offset_m", static_cast<double>(ft.loft_offset_m));
+        fo.set("loft_scale", static_cast<double>(ft.loft_scale));
+        fo.set("k_factor", static_cast<double>(ft.k_factor));
+        fo.set("flange_length_m", static_cast<double>(ft.flange_length_m));
+        fo.set("plane", ft.mirror_plane);
+        fo.set("count", ft.pattern_count);
+        fo.set("step_m", vec3_to_json(ft.pattern_step_m[0], ft.pattern_step_m[1], ft.pattern_step_m[2]));
+        fo.set("sketch", sketch_to_json(ft.sketch));
+        fts.push_back(std::move(fo));
+    }
+    ps.set("freeform_features", std::move(fts));
+    doc.set("part_studio", std::move(ps));
+
+    // Assembly (PartDefinition + AssemblyInstance + RigidBodyNode + MechanicalMate)
+    lab::json::Value assem{lab::json::Object{}};
+    lab::json::Array pdefs;
+    lab::json::Array insts;
+    std::set<std::string> seen_defs;
+    for (const auto &ip : params.inserted_parts) {
+        const std::string def_id = !ip.catalog_id.empty() ? ip.catalog_id : ip.instance_id;
+        if (seen_defs.insert(def_id).second) {
+            lab::json::Value pd{lab::json::Object{}};
+            pd.set("part_def_id", def_id);
+            pd.set("catalog_id", ip.catalog_id);
+            pd.set("name", ip.name);
+            pd.set("category", ip.category);
+            pd.set("shape", shape_kind_to_str(ip.shape));
+            pd.set("mass_kg", ip.mass_kg);
+            pd.set("od_m", static_cast<double>(ip.od_mm) * 1e-3);
+            pd.set("id_m", static_cast<double>(ip.id_mm) * 1e-3);
+            pd.set("length_m", static_cast<double>(ip.length_mm) * 1e-3);
+            pd.set("width_m", static_cast<double>(ip.width_mm) * 1e-3);
+            pd.set("height_m", static_cast<double>(ip.height_mm) * 1e-3);
+            pd.set("blades", ip.blades);
+            pd.set("pitch_rad", static_cast<double>(ip.pitch_deg) * kDeg2RadDoc);
+            pd.set("provenance", ip.provenance);
+            pdefs.push_back(std::move(pd));
+        }
+        lab::json::Value ins{lab::json::Object{}};
+        ins.set("instance_id", ip.instance_id);
+        ins.set("part_def_id", def_id);
+        ins.set("name", ip.name);
+        ins.set("parent_instance_id", nullptr);
+        ins.set("attached_body_id", ip.attached_body_id);
+        ins.set("position_m", vec3_to_json(ip.pos_m[0], ip.pos_m[1], ip.pos_m[2]));
+        const auto q = lab::euler_deg_to_quat_wxyz(ip.rot_deg[0], ip.rot_deg[1], ip.rot_deg[2]);
+        ins.set("orientation_wxyz", lab::json::Array{q[0], q[1], q[2], q[3]});
+        insts.push_back(std::move(ins));
+    }
+    assem.set("part_definitions", std::move(pdefs));
+    assem.set("instances", std::move(insts));
+
+    lab::json::Array bodies;
+    for (const auto &b : params.mate_bodies) {
+        lab::json::Value bo{lab::json::Object{}};
+        bo.set("id", b.id);
+        bo.set("name", b.name);
+        bo.set("mass_kg", b.mass_kg);
+        bo.set("half_extents_m", vec3_to_json(b.half_extents_m[0], b.half_extents_m[1], b.half_extents_m[2]));
+        bo.set("grounded", b.grounded);
+        bo.set("collision_enabled", b.collision_enabled);
+        bo.set("subassembly_id", b.subassembly_id);
+        bo.set("local_quat_wxyz", lab::json::Array{b.local_quat_wxyz[0], b.local_quat_wxyz[1], b.local_quat_wxyz[2], b.local_quat_wxyz[3]});
+        bodies.push_back(std::move(bo));
+    }
+    assem.set("bodies", std::move(bodies));
+
+    lab::json::Array mates;
+    for (const auto &m : params.mechanical_mates) {
+        lab::json::Value mo{lab::json::Object{}};
+        mo.set("id", m.id);
+        mo.set("kind", mate_kind_to_str(m.kind));
+        mo.set("parent_body", m.parent_body);
+        mo.set("child_body", m.child_body);
+        mo.set("anchor_parent_m", vec3_to_json(m.anchor_parent_m[0], m.anchor_parent_m[1], m.anchor_parent_m[2]));
+        mo.set("anchor_child_m", vec3_to_json(m.anchor_child_m[0], m.anchor_child_m[1], m.anchor_child_m[2]));
+        mo.set("axis_local", vec3_to_json(m.axis_local[0], m.axis_local[1], m.axis_local[2]));
+        mo.set("drive_value", m.drive_value);
+        mo.set("secondary_value", m.secondary_value);
+        mo.set("limit_min", m.limit_min);
+        mo.set("limit_max", m.limit_max);
+        mo.set("enforce_limits", m.enforce_limits);
+        mo.set("gear_ratio", m.gear_ratio);
+        mo.set("pitch_radius_m", m.pitch_radius_m);
+        mo.set("coupled_mate_id", m.coupled_mate_id);
+        mo.set("load_capacity_n", m.load_capacity_n);
+        mo.set("suppressed", m.suppressed);
+        mates.push_back(std::move(mo));
+    }
+    assem.set("mechanical_mates", std::move(mates));
+    assem.set("electrical_connections", lab::json::Array{});
+    doc.set("assembly", std::move(assem));
+
+    lab::json::Value lay{lab::json::Object{}};
+    lab::json::Array pl_arr;
+    for (const auto &pl : params.composite_plies) {
+        lab::json::Value po{lab::json::Object{}};
+        po.set("material", pl.material);
+        po.set("angle_rad", pl.angle_deg * kDeg2RadDoc);
+        po.set("thickness_m", pl.thickness_mm * 1e-3);
+        pl_arr.push_back(std::move(po));
+    }
+    lay.set("plies", std::move(pl_arr));
+    doc.set("composite_layup", std::move(lay));
+
+    auto int_vec = [](const std::vector<int> &vs) {
+        lab::json::Array a;
+        for (int x : vs) a.push_back(x);
+        return a;
+    };
+    lab::json::Value bcs{lab::json::Object{}};
+    bcs.set("conformal_mesh_tier", params.conformal_mesh_tier);
+    bcs.set("fea_fixed_face_ids", int_vec(params.fea_fixed_face_ids));
+    bcs.set("fea_loaded_face_ids", int_vec(params.fea_loaded_face_ids));
+    bcs.set("cfd_inlet_face_ids", int_vec(params.cfd_inlet_face_ids));
+    bcs.set("cfd_outlet_face_ids", int_vec(params.cfd_outlet_face_ids));
+    doc.set("boundary_conditions", std::move(bcs));
+
+    lab::json::Value scfg{lab::json::Object{}};
+    scfg.set("viscous_cfd_closure", params.viscous_cfd_closure);
+    scfg.set("viscous_cfd_res", params.viscous_cfd_res);
+    scfg.set("viscous_cfd_max_iters", params.viscous_cfd_max_iters);
+    scfg.set("viscous_cfd_cont_tol", static_cast<double>(params.viscous_cfd_cont_tol));
+    scfg.set("viscous_cfd_mom_tol", static_cast<double>(params.viscous_cfd_mom_tol));
+    scfg.set("wall_heat_flux_w_m2", static_cast<double>(params.wall_heat_flux_w_m2));
+    scfg.set("cfd_turbulence_intensity_pct", static_cast<double>(params.cfd_turbulence_intensity_pct));
+    scfg.set("cfd_wall_roughness_m", static_cast<double>(params.cfd_wall_roughness_mm) * 1e-3);
+    scfg.set("cfd_outlet_gauge_pa", static_cast<double>(params.cfd_outlet_gauge_pa));
+    scfg.set("cfd_include_rotors", params.cfd_include_rotors);
+    scfg.set("nonlinear_fea_mode", params.nonlinear_fea_mode);
+    scfg.set("fea_load_factor_g", static_cast<double>(params.fea_load_factor_g));
+    scfg.set("bird_velocity_m_s", static_cast<double>(params.bird_velocity_m_s));
+    scfg.set("bird_mass_kg", static_cast<double>(params.bird_mass_kg));
+    doc.set("solver_config", std::move(scfg));
+
+    lab::json::Value cg{lab::json::Object{}};
+    cg.set("output_node_id", params.ctrl_output_node_id);
+    lab::json::Array cnodes;
+    for (const auto &cn : params.ctrl_nodes) {
+        lab::json::Value no{lab::json::Object{}};
+        no.set("id", cn.id);
+        no.set("block_id", cn.block_id);
+        no.set("kind", cn.kind);
+        no.set("x", static_cast<double>(cn.x));
+        no.set("y", static_cast<double>(cn.y));
+        no.set("p0", cn.p0);
+        no.set("p1", cn.p1);
+        no.set("p2", cn.p2);
+        no.set("in0", cn.in0);
+        no.set("in1", cn.in1);
+        no.set("in2", cn.in2);
+        no.set("in3", cn.in3);
+        cnodes.push_back(std::move(no));
+    }
+    cg.set("nodes", std::move(cnodes));
+    doc.set("control_graph", std::move(cg));
+
+    lab::json::Value geom{lab::json::Object{}};
+    geom.set("assets", lab::json::Array{});
+    doc.set("geometry", std::move(geom));
+
+    lab::json::Value exp{lab::json::Object{}};
+    exp.set("scenario", meta.experiment_scenario);
+    exp.set("backend_id", meta.experiment_backend_id);
+    exp.set("seed", meta.experiment_seed);
+    exp.set("parameters", lab::json::Value{lab::json::Object{}});
+    doc.set("experiment", std::move(exp));
+
+    lab::json::Array evs;
+    for (const auto &ev : meta.evidence_records) {
+        lab::json::Value eo{lab::json::Object{}};
+        eo.set("evidence_id", ev.evidence_id);
+        eo.set("status", ev.status);
+        eo.set("qualification_state", ev.qualification_state);
+        eo.set("solver_id", ev.solver_id);
+        eo.set("document_revision", ev.document_revision);
+        eo.set("revision_id", ev.revision_id);
+        eo.set("engineering_input_sha256", ev.engineering_input_sha256);
+        eo.set("summary", ev.summary);
+        evs.push_back(std::move(eo));
+    }
+    doc.set("evidence_records", std::move(evs));
+
+    lab::json::Value prefs{lab::json::Object{}};
+    prefs.set("unit_system", params.unit_system == DisplayUnitSystem::AviationImperial ? "AviationImperial" : "MetricSI");
+    const char *nav_str = "Standard";
+    if (params.nav_preset == CadNavPreset::Fusion360) nav_str = "Fusion360";
+    else if (params.nav_preset == CadNavPreset::SolidWorks) nav_str = "SolidWorks";
+    else if (params.nav_preset == CadNavPreset::Blender) nav_str = "Blender";
+    else if (params.nav_preset == CadNavPreset::SiemensNX) nav_str = "SiemensNX";
+    prefs.set("nav_preset", nav_str);
+    prefs.set("shading_mode", static_cast<int>(shading_mode));
+    prefs.set("viewport_layout", static_cast<int>(viewport_layout));
+    if (camera) {
+        prefs.set("camera_yaw_rad", static_cast<double>(camera->yaw_deg) * kDeg2RadDoc);
+        prefs.set("camera_pitch_rad", static_cast<double>(camera->pitch_deg) * kDeg2RadDoc);
+        prefs.set("camera_distance_m", static_cast<double>(camera->distance_m));
+        prefs.set("camera_target_m", vec3_to_json(camera->target_m[0], camera->target_m[1], camera->target_m[2]));
+    }
+    if (section_cut) {
+        lab::json::Value sc{lab::json::Object{}};
+        sc.set("enabled", section_cut->enabled);
+        sc.set("axis", static_cast<int>(section_cut->axis));
+        sc.set("offset_m", static_cast<double>(section_cut->offset_m));
+        sc.set("flip", section_cut->flip);
+        prefs.set("section_cut", std::move(sc));
+    }
+    prefs.set("explode_factor", static_cast<double>(params.explode_factor));
+    prefs.set("spin_phase_rad", static_cast<double>(params.spin_phase_rad));
+    prefs.set("show_rc_hud", params.show_rc_hud);
+    prefs.set("use_usb_joystick", params.use_usb_joystick);
+    prefs.set("show_streamlines", params.show_streamlines);
+    prefs.set("show_engineering_suites", params.show_engineering_suites);
+    prefs.set("suites_active_tab", params.suites_active_tab);
+    prefs.set("show_pfd_hud", params.show_pfd_hud);
+    prefs.set("show_cfd_isosurface", params.show_cfd_isosurface);
+    prefs.set("show_class_a_gordon", params.show_class_a_gordon);
+    prefs.set("show_mate_gizmos", params.show_mate_gizmos);
+    prefs.set("animate_mates", params.animate_mates);
+    prefs.set("animate_flapping", params.animate_flapping);
+    prefs.set("open_unified_workflow", params.open_unified_workflow);
+    prefs.set("open_node_editor", params.open_node_editor);
+    prefs.set("open_drawing_sheet", params.open_drawing_sheet);
+    prefs.set("open_variables_window", params.open_variables_window);
+    prefs.set("open_python_console", params.open_python_console);
+    prefs.set("open_tutorial_gallery", params.open_tutorial_gallery);
+    prefs.set("open_polar_convergence", params.open_polar_convergence);
+    prefs.set("open_peer_sharing", params.open_peer_sharing);
+    prefs.set("no_python_mode", params.no_python_mode);
+    prefs.set("pdm_user", params.pdm_user);
+    prefs.set("pdm_status_line", params.pdm_status_line);
+    prefs.set("pick_face_action", params.pick_face_action);
+    doc.set("presentation_preferences", std::move(prefs));
+
+    return lab::json::serialize_pretty(doc);
+}
+
+bool WorkerIPC::load_document_v2_json(
+    const std::string &json_text,
+    AircraftDesignParams &params,
+    DocumentIdentityMeta &meta,
+    CameraOrbitState *camera,
+    SectionCutState *section_cut,
+    ShadingMode *shading_mode,
+    ViewportLayout *viewport_layout,
+    std::string *error_out,
+    const std::filesystem::path &asset_root) {
+    std::string perr;
+    const auto parsed = lab::json::parse(json_text, &perr);
+    if (!parsed.has_value()) {
+        if (error_out) *error_out = "Strict JSON parse failed: " + perr;
         return false;
     }
-    params = std::move(candidate);
+
+    lab::json::Value v2;
+    const auto norm = lab::normalize_to_v2_document(*parsed, v2);
+    if (!norm.ok) {
+        if (error_out) *error_out = norm.error_message;
+        return false;
+    }
+
+    if (!asset_root.empty()) {
+        std::string cat, det;
+        if (!lab::verify_document_assets_safe(v2, asset_root, &cat, &det)) {
+            if (error_out) *error_out = det;
+            return false;
+        }
+    }
+
+    AircraftDesignParams cand{};
+    DocumentIdentityMeta cm{};
+
+    const auto *mobj = v2.find("metadata");
+    if (!mobj) return false;
+    cm.project_id = mobj->find("project_id") ? mobj->find("project_id")->get_string() : lab::generate_uuid_v4();
+    cm.revision_id = mobj->find("revision_id") ? mobj->find("revision_id")->get_string() : lab::generate_uuid_v4();
+    cm.parent_revision_id = (mobj->find("parent_revision_id") && mobj->find("parent_revision_id")->is_string()) ? mobj->find("parent_revision_id")->get_string() : "";
+    cm.forked_from_project_id = (mobj->find("forked_from_project_id") && mobj->find("forked_from_project_id")->is_string()) ? mobj->find("forked_from_project_id")->get_string() : "";
+    cm.forked_from_revision_id = (mobj->find("forked_from_revision_id") && mobj->find("forked_from_revision_id")->is_string()) ? mobj->find("forked_from_revision_id")->get_string() : "";
+    if (const auto *dr = mobj->find("document_revision")) dr->try_int(cm.document_revision);
+    cm.author = mobj->find("author") ? mobj->find("author")->get_string("lead_eng") : "lead_eng";
+    cm.migrated_from_version = (mobj->find("migrated_from_version") && mobj->find("migrated_from_version")->is_string()) ? mobj->find("migrated_from_version")->get_string() : "";
+    cm.legacy_uuid5_migrated = mobj->find("legacy_uuid5_migrated") ? mobj->find("legacy_uuid5_migrated")->get_bool(false) : false;
+    cand.project_name = mobj->find("name") ? mobj->find("name")->get_string("Quad MN3508 Baseline") : "Quad MN3508 Baseline";
+
+    if (const auto *cobj = v2.find("classification")) {
+        const std::string vf = cobj->find("vehicle_family") ? cobj->find("vehicle_family")->get_string("multirotor") : "multirotor";
+        if (const auto *dt = cobj->find("design_template"); dt && dt->is_string()) cm.design_template = dt->get_string();
+        if (const auto *bp = cobj->find("benchmark_preset"); bp && bp->is_string()) cm.benchmark_preset = bp->get_string();
+        int ne = -1;
+        if (const auto *nev = cobj->find("native_family_enum")) nev->try_int(ne);
+        if (ne < 0 || ne > 16) ne = lab::native_family_enum_from_classification(vf, cm.design_template, cm.benchmark_preset, 0);
+        cand.family = static_cast<VehicleFamily>(ne);
+    }
+
+    bool valid = true;
+    auto read_f = [&](const lab::json::Value &obj, const char *k, float &dst, bool req_pos = false) {
+        const auto *v = obj.find(k);
+        if (!v || v->is_null()) return;
+        float f = dst;
+        if (!v->try_float(f) || (req_pos && f <= 0.0f)) {
+            valid = false;
+            return;
+        }
+        dst = f;
+    };
+    auto read_f_rad2deg = [&](const lab::json::Value &obj, const char *k, float &dst) {
+        const auto *v = obj.find(k);
+        if (!v || v->is_null()) return;
+        double d = 0.0;
+        if (!v->try_double(d)) {
+            valid = false;
+            return;
+        }
+        dst = static_cast<float>(d * kRad2DegDoc);
+    };
+    auto read_f_scaled = [&](const lab::json::Value &obj, const char *k, double scale, float &dst) {
+        const auto *v = obj.find(k);
+        if (!v || v->is_null()) return;
+        double d = 0.0;
+        if (!v->try_double(d)) {
+            valid = false;
+            return;
+        }
+        dst = static_cast<float>(d * scale);
+    };
+    auto read_i = [&](const lab::json::Value &obj, const char *k, int &dst) {
+        const auto *v = obj.find(k);
+        if (!v || v->is_null()) return;
+        int iv = dst;
+        if (!v->try_int(iv)) {
+            valid = false;
+            return;
+        }
+        dst = iv;
+    };
+    auto read_b = [&](const lab::json::Value &obj, const char *k, bool &dst) {
+        const auto *v = obj.find(k);
+        if (!v || v->is_null()) return;
+        if (!v->is_bool()) {
+            valid = false;
+            return;
+        }
+        dst = v->get_bool(dst);
+    };
+
+    if (const auto *vp = v2.find("vehicle_params")) {
+        read_i(*vp, "rotor_count", cand.rotor_count);
+        read_f(*vp, "arm_length_m", cand.arm_length_m, true);
+        read_f(*vp, "frame_width_m", cand.frame_width_m, true);
+        read_f(*vp, "hub_height_m", cand.hub_height_m, true);
+        read_f(*vp, "prop_diameter_m", cand.prop_diameter_m, true);
+        read_f_rad2deg(*vp, "prop_pitch_rad", cand.prop_pitch_deg);
+        read_i(*vp, "prop_blades", cand.prop_blades);
+        read_f_rad2deg(*vp, "vtol_tilt_rad", cand.vtol_tilt_deg);
+        read_f(*vp, "wingspan_m", cand.wingspan_m, true);
+        read_f(*vp, "root_chord_m", cand.root_chord_m, true);
+        read_f(*vp, "tip_chord_m", cand.tip_chord_m, true);
+        read_f_rad2deg(*vp, "sweep_rad", cand.sweep_deg);
+        read_f_rad2deg(*vp, "dihedral_rad", cand.dihedral_deg);
+        read_f_rad2deg(*vp, "twist_tip_rad", cand.twist_tip_deg);
+        if (const auto *af = vp->find("airfoil_code"); af && af->is_string()) cand.airfoil_code = af->get_string();
+        read_f(*vp, "fuselage_length_m", cand.fuselage_length_m, true);
+        read_f(*vp, "fuselage_radius_m", cand.fuselage_radius_m, true);
+        read_f(*vp, "main_rotor_diameter_m", cand.main_rotor_diameter_m, true);
+        read_f(*vp, "tail_boom_length_m", cand.tail_boom_length_m, true);
+        read_f(*vp, "frame_mass_kg", cand.frame_mass_kg, true);
+        read_f(*vp, "motor_mass_kg", cand.motor_mass_kg, true);
+        read_f(*vp, "battery_mass_kg", cand.battery_mass_kg);
+        read_f(*vp, "payload_mass_kg", cand.payload_mass_kg);
+        read_f(*vp, "fuel_mass_kg", cand.fuel_mass_kg);
+        read_f(*vp, "cargo_mass_kg", cand.cargo_mass_kg);
+        read_f(*vp, "pilot_mass_kg", cand.pilot_mass_kg);
+        read_f(*vp, "battery_capacity_ah", cand.battery_capacity_ah, true);
+        read_f(*vp, "battery_r0_ohm", cand.battery_r0_ohm, true);
+        read_i(*vp, "battery_cells_s", cand.battery_cells_s);
+        read_f(*vp, "rotor_rpm", cand.rotor_rpm);
+        read_f_rad2deg(*vp, "alpha_rad", cand.alpha_deg);
+        read_f(*vp, "airspeed_m_s", cand.airspeed_m_s);
+        read_f(*vp, "wing_tc_ratio", cand.wing_tc_ratio, true);
+        read_i(*vp, "screw_size_idx", cand.screw_size_idx);
+        read_b(*vp, "titanium_screws", cand.titanium_screws);
+        read_i(*vp, "wire_awg", cand.wire_awg);
+    }
+
+    if (const auto *env = v2.find("environment")) {
+        if (const auto *tk = env->find("ambient_temperature_k")) {
+            double k = 298.15;
+            if (!tk->try_double(k) || k <= 0.0) valid = false;
+            else cand.oat_c = static_cast<float>(k - 273.15);
+        }
+        read_f(*env, "altitude_asl_m", cand.altitude_asl_m);
+        read_f(*env, "rain_mm_h", cand.rain_mm_h);
+        read_f(*env, "turbulence_pct", cand.turbulence_pct);
+        if (const auto *wv = env->find("wind_world_m_s"); wv && wv->as_array() && wv->as_array()->size() >= 2) {
+            (*wv->as_array())[0].try_float(cand.wind_x_m_s);
+            (*wv->as_array())[1].try_float(cand.wind_y_m_s);
+        }
+    }
+
+    if (const auto *pws = v2.find("powertrain_selection")) {
+        read_i(*pws, "hardware_catalog_idx", cand.hardware_catalog_idx);
+        if (const auto *s = pws->find("active_propulsion_part_id"); s && s->is_string()) cand.active_propulsion_part_id = s->get_string();
+        if (const auto *s = pws->find("active_battery_part_id"); s && s->is_string()) cand.active_battery_part_id = s->get_string();
+        read_i(*pws, "motor_cooling_grade", cand.motor_cooling_grade);
+        read_i(*pws, "alt_prop_mode", cand.alt_prop_mode);
+        read_b(*pws, "toroidal_prop_enabled", cand.toroidal_prop_enabled);
+        read_b(*pws, "use_bench_calibration", cand.use_bench_calibration);
+        read_f(*pws, "cal_measured_mass_kg", cand.cal_measured_mass_kg);
+        read_f(*pws, "cal_measured_max_thrust_n", cand.cal_measured_max_thrust_n);
+        read_f(*pws, "cal_measured_r0_ohm", cand.cal_measured_r0_ohm);
+        read_f(*pws, "cal_measured_hover_a", cand.cal_measured_hover_a);
+    }
+
+    if (const auto *dp = v2.find("discipline_params")) {
+        read_f(*dp, "mfg_tolerance_pct", cand.mfg_tolerance_pct);
+        read_f(*dp, "float_beam_m", cand.float_beam_m);
+        read_f_rad2deg(*dp, "float_deadrise_rad", cand.float_deadrise_deg);
+        read_f(*dp, "water_chop_m", cand.water_chop_m);
+        read_f(*dp, "jet_throttle_pct", cand.jet_throttle_pct);
+        read_f(*dp, "intake_area_m2", cand.intake_area_m2);
+        read_f(*dp, "nozzle_area_ratio", cand.nozzle_area_ratio);
+        read_f(*dp, "cable_length_m", cand.cable_length_m);
+        read_b(*dp, "payload_released", cand.payload_released);
+        read_f_rad2deg(*dp, "transition_pitch_rad", cand.transition_pitch_deg);
+        read_f(*dp, "duct_area_ratio", cand.duct_area_ratio);
+        read_f(*dp, "rf_distance_km", cand.rf_distance_km);
+        read_b(*dp, "stealth_shaping", cand.stealth_shaping);
+        read_f(*dp, "heli_descent_m_s", cand.heli_descent_m_s);
+        read_b(*dp, "vortex_generators", cand.vortex_generators);
+        read_b(*dp, "use_stealth_ram", cand.use_stealth_ram);
+        read_f_scaled(*dp, "ram_thickness_m", 1e3, cand.ram_thickness_mm);
+        read_f(*dp, "lightning_ka", cand.lightning_ka);
+        read_f_scaled(*dp, "orbit_target_alt_m", 1e-3, cand.orbit_target_alt_km);
+        read_f_scaled(*dp, "hyd_pressure_pa", 1e-5, cand.hyd_pressure_bar);
+        read_i(*dp, "redundant_fcc_channels", cand.redundant_fcc_channels);
+        read_f_scaled(*dp, "initial_crack_m", 1e3, cand.initial_crack_mm);
+        read_f_scaled(*dp, "ehd_voltage_v", 1e-3, cand.ehd_voltage_kv);
+        read_f_scaled(*dp, "ehd_gap_m", 1e3, cand.ehd_gap_mm);
+        read_f(*dp, "cyclorotor_rpm", cand.cyclorotor_rpm);
+        read_f(*dp, "rocket_stage1_prop_kg", cand.rocket_stage1_prop_kg);
+        read_f(*dp, "rocket_stage2_prop_kg", cand.rocket_stage2_prop_kg);
+        read_f(*dp, "rocket_isp1_s", cand.rocket_isp1_s);
+        read_f_scaled(*dp, "rocket_thrust_n", 1e-3, cand.rocket_thrust_kn);
+        read_f(*dp, "rocket_nose_radius_m", cand.rocket_nose_radius_m);
+        read_f_scaled(*dp, "reentry_speed_m_s", 1e-3, cand.reentry_speed_km_s);
+        read_f_scaled(*dp, "reentry_alt_m", 1e-3, cand.reentry_alt_km);
+        read_b(*dp, "jet_afterburner", cand.jet_afterburner);
+        read_b(*dp, "jet_ramjet", cand.jet_ramjet);
+        read_b(*dp, "rocket_saturn_v_preset", cand.rocket_saturn_v_preset);
+        read_b(*dp, "afc_enabled", cand.afc_enabled);
+        read_i(*dp, "afc_slots", cand.afc_slots);
+        read_f(*dp, "afc_bleed_pct", cand.afc_bleed_pct);
+        read_b(*dp, "afc_backup_flaps_locked", cand.afc_backup_flaps_locked);
+        read_i(*dp, "inventor_preset_idx", cand.inventor_preset_idx);
+        read_i(*dp, "human_scale_mode", cand.human_scale_mode);
+        read_f(*dp, "brs_canopy_area_m2", cand.brs_canopy_area_m2);
+        read_f(*dp, "brs_deploy_alt_m", cand.brs_deploy_alt_m);
+        read_f(*dp, "seat_stroke_m", cand.seat_stroke_m);
+        read_f(*dp, "flap_freq_hz", cand.flap_freq_hz);
+        read_f_rad2deg(*dp, "stroke_amp_rad", cand.stroke_amp_deg);
+        read_f(*dp, "morph_tuck_pct", cand.morph_tuck_pct);
+        read_f(*dp, "wing_asymmetry_diff", cand.wing_asymmetry_diff);
+        read_f(*dp, "tail_spread_pct", cand.tail_spread_pct);
+        read_f_rad2deg(*dp, "tail_tilt_rad", cand.tail_tilt_deg);
+    }
+
+    if (const auto *ps = v2.find("part_studio")) {
+        if (const auto *pn = ps->find("part_name"); pn && pn->is_string()) cand.active_part.part_name = pn->get_string();
+        if (const auto *sk = ps->find("sketch_kind"); sk && sk->is_string()) cand.active_part.sketch_kind = sketch_kind_from_str(sk->get_string());
+        read_f(*ps, "width_m", cand.active_part.width_m, true);
+        read_f(*ps, "length_m", cand.active_part.length_m, true);
+        read_f(*ps, "thickness_m", cand.active_part.thickness_m, true);
+        read_f(*ps, "hole_radius_m", cand.active_part.hole_radius_m);
+        read_b(*ps, "revolve_360", cand.active_part.revolve_360);
+        read_i(*ps, "circular_pattern_count", cand.active_part.circular_pattern_count);
+        if (const auto *mn = ps->find("material_name"); mn && mn->is_string()) cand.active_part.material_name = mn->get_string();
+        read_f(*ps, "density_kg_m3", cand.active_part.density_kg_m3, true);
+        read_b(*ps, "freeform_mode", cand.active_part.freeform_mode);
+        read_i(*ps, "picked_face_id", cand.active_part.picked_face_id);
+        read_b(*ps, "attach_custom_part", cand.attach_custom_part);
+        if (const auto *fsk = ps->find("freeform_sketch")) {
+            sketch_from_json(*fsk, cand.active_part.freeform_sketch);
+            cand.active_part.active_workplane = cand.active_part.freeform_sketch.workplane;
+            solve_sketch_constraints_cpp(cand.active_part.freeform_sketch);
+        }
+        if (const auto *fts = ps->find("freeform_features"); fts && fts->as_array()) {
+            cand.active_part.freeform_features.clear();
+            for (const auto &fo : *fts->as_array()) {
+                FreeformCadFeature ft;
+                ft.op = op_kind_from_str(fo.find("op") ? fo.find("op")->get_string("extrude_boss") : "extrude_boss");
+                read_b(fo, "suppressed", ft.suppressed);
+                read_b(fo, "symmetric", ft.symmetric);
+                read_f(fo, "depth_m", ft.depth_m);
+                read_f_rad2deg(fo, "angle_rad", ft.angle_deg);
+                read_f(fo, "radius_m", ft.radius_m);
+                read_f(fo, "loft_offset_m", ft.loft_offset_m);
+                read_f(fo, "loft_scale", ft.loft_scale);
+                read_f(fo, "k_factor", ft.k_factor);
+                read_f(fo, "flange_length_m", ft.flange_length_m);
+                if (const auto *pl = fo.find("plane"); pl && pl->is_string()) ft.mirror_plane = pl->get_string();
+                read_i(fo, "count", ft.pattern_count);
+                if (const auto *sm = fo.find("step_m"); sm && sm->as_array() && sm->as_array()->size() == 3) {
+                    for (int i = 0; i < 3; ++i) (*sm->as_array())[i].try_float(ft.pattern_step_m[i]);
+                }
+                if (const auto *fsk = fo.find("sketch")) {
+                    sketch_from_json(*fsk, ft.sketch);
+                }
+                cand.active_part.freeform_features.push_back(std::move(ft));
+            }
+        }
+    }
+
+    if (const auto *assem = v2.find("assembly")) {
+        std::map<std::string, const lab::json::Value *> defs_map;
+        if (const auto *defs = assem->find("part_definitions"); defs && defs->as_array()) {
+            for (const auto &d : *defs->as_array()) {
+                if (const auto *did = d.find("part_def_id")) defs_map[did->get_string()] = &d;
+            }
+        }
+        if (const auto *insts = assem->find("instances"); insts && insts->as_array()) {
+            cand.inserted_parts.clear();
+            for (const auto &inst : *insts->as_array()) {
+                InsertedLibraryPart ip;
+                ip.instance_id = inst.find("instance_id") ? inst.find("instance_id")->get_string("lib_1") : "lib_1";
+                const std::string pdid = inst.find("part_def_id") ? inst.find("part_def_id")->get_string() : "";
+                ip.name = inst.find("name") ? inst.find("name")->get_string("Standard Part") : "Standard Part";
+                ip.attached_body_id = inst.find("attached_body_id") ? inst.find("attached_body_id")->get_string("chassis") : "chassis";
+                if (const auto *pm = inst.find("position_m"); pm && pm->as_array() && pm->as_array()->size() == 3) {
+                    for (int i = 0; i < 3; ++i) (*pm->as_array())[i].try_float(ip.pos_m[i]);
+                }
+                if (const auto *qm = inst.find("orientation_wxyz"); qm && qm->as_array() && qm->as_array()->size() == 4) {
+                    std::array<double, 4> q{1, 0, 0, 0};
+                    for (int i = 0; i < 4; ++i) (*qm->as_array())[i].try_double(q[i]);
+                    const auto eul = lab::quat_wxyz_to_euler_deg(q);
+                    ip.rot_deg = {static_cast<float>(eul[0]), static_cast<float>(eul[1]), static_cast<float>(eul[2])};
+                }
+                if (const auto it = defs_map.find(pdid); it != defs_map.end()) {
+                    const auto &d = *it->second;
+                    ip.catalog_id = d.find("catalog_id") ? d.find("catalog_id")->get_string(pdid) : pdid;
+                    ip.category = d.find("category") ? d.find("category")->get_string("Motors") : "Motors";
+                    ip.shape = shape_kind_from_str(d.find("shape") ? d.find("shape")->get_string("motor_can") : "motor_can");
+                    if (const auto *mv = d.find("mass_kg")) mv->try_double(ip.mass_kg);
+                    read_f_scaled(d, "od_m", 1e3, ip.od_mm);
+                    read_f_scaled(d, "id_m", 1e3, ip.id_mm);
+                    read_f_scaled(d, "length_m", 1e3, ip.length_mm);
+                    read_f_scaled(d, "width_m", 1e3, ip.width_mm);
+                    read_f_scaled(d, "height_m", 1e3, ip.height_mm);
+                    read_i(d, "blades", ip.blades);
+                    read_f_rad2deg(d, "pitch_rad", ip.pitch_deg);
+                    ip.provenance = d.find("provenance") ? d.find("provenance")->get_string("UNVERIFIED_ESTIMATE") : "UNVERIFIED_ESTIMATE";
+                }
+                cand.inserted_parts.push_back(std::move(ip));
+            }
+        }
+        if (const auto *ba = assem->find("bodies"); ba && ba->as_array()) {
+            cand.mate_bodies.clear();
+            for (const auto &bo : *ba->as_array()) {
+                lab::RigidBodyNode bn;
+                bn.id = bo.find("id") ? bo.find("id")->get_string("chassis") : "chassis";
+                bn.name = bo.find("name") ? bo.find("name")->get_string(bn.id) : bn.id;
+                if (const auto *mv = bo.find("mass_kg")) mv->try_double(bn.mass_kg);
+                if (const auto *he = bo.find("half_extents_m"); he && he->as_array() && he->as_array()->size() == 3) {
+                    for (int i = 0; i < 3; ++i) (*he->as_array())[i].try_double(bn.half_extents_m[i]);
+                }
+                bn.grounded = bo.find("grounded") ? bo.find("grounded")->get_bool(false) : false;
+                bn.collision_enabled = bo.find("collision_enabled") ? bo.find("collision_enabled")->get_bool(true) : true;
+                if (const auto *sa = bo.find("subassembly_id")) bn.subassembly_id = sa->get_string("root");
+                if (const auto *lq = bo.find("local_quat_wxyz"); lq && lq->as_array() && lq->as_array()->size() == 4) {
+                    for (int i = 0; i < 4; ++i) (*lq->as_array())[i].try_double(bn.local_quat_wxyz[i]);
+                }
+                cand.mate_bodies.push_back(std::move(bn));
+            }
+        }
+        if (const auto *ma = assem->find("mechanical_mates"); ma && ma->as_array()) {
+            cand.mechanical_mates.clear();
+            for (const auto &mo : *ma->as_array()) {
+                lab::MechanicalMateSpec m;
+                m.id = mo.find("id") ? mo.find("id")->get_string("mate_1") : "mate_1";
+                m.kind = mate_kind_from_str(mo.find("kind") ? mo.find("kind")->get_string("revolute") : "revolute");
+                m.parent_body = mo.find("parent_body") ? mo.find("parent_body")->get_string("chassis") : "chassis";
+                m.child_body = mo.find("child_body") ? mo.find("child_body")->get_string("chassis") : "chassis";
+                auto read_v3d = [](const lab::json::Value &o, const char *k, std::array<double, 3> &dst) {
+                    if (const auto *av = o.find(k); av && av->as_array() && av->as_array()->size() == 3) {
+                        for (int i = 0; i < 3; ++i) (*av->as_array())[i].try_double(dst[i]);
+                    }
+                };
+                read_v3d(mo, "anchor_parent_m", m.anchor_parent_m);
+                read_v3d(mo, "anchor_child_m", m.anchor_child_m);
+                read_v3d(mo, "axis_local", m.axis_local);
+                if (const auto *v = mo.find("drive_value")) v->try_double(m.drive_value);
+                if (const auto *v = mo.find("secondary_value")) v->try_double(m.secondary_value);
+                if (const auto *v = mo.find("limit_min")) v->try_double(m.limit_min);
+                if (const auto *v = mo.find("limit_max")) v->try_double(m.limit_max);
+                m.enforce_limits = mo.find("enforce_limits") ? mo.find("enforce_limits")->get_bool(true) : true;
+                if (const auto *v = mo.find("gear_ratio")) v->try_double(m.gear_ratio);
+                if (const auto *v = mo.find("pitch_radius_m")) v->try_double(m.pitch_radius_m);
+                if (const auto *v = mo.find("coupled_mate_id")) m.coupled_mate_id = v->get_string();
+                if (const auto *v = mo.find("load_capacity_n")) v->try_double(m.load_capacity_n);
+                m.suppressed = mo.find("suppressed") ? mo.find("suppressed")->get_bool(false) : false;
+                cand.mechanical_mates.push_back(std::move(m));
+            }
+        }
+    }
+
+    if (const auto *cl = v2.find("composite_layup")) {
+        if (const auto *pa = cl->find("plies"); pa && pa->as_array() && !pa->as_array()->empty()) {
+            cand.composite_plies.clear();
+            for (const auto &po : *pa->as_array()) {
+                lab::CompositePlySpec pl;
+                pl.material = po.find("material") ? po.find("material")->get_string("T700_EPOXY_UD") : "T700_EPOXY_UD";
+                if (const auto *ar = po.find("angle_rad")) {
+                    double d = 0.0;
+                    if (!ar->try_double(d)) valid = false;
+                    pl.angle_deg = d * kRad2DegDoc;
+                }
+                if (const auto *tm = po.find("thickness_m")) {
+                    double d = 0.00015;
+                    if (!tm->try_double(d) || d <= 0.0) valid = false;
+                    pl.thickness_mm = d * 1e3;
+                }
+                cand.composite_plies.push_back(std::move(pl));
+            }
+        }
+    }
+
+    if (const auto *bcs = v2.find("boundary_conditions")) {
+        read_i(*bcs, "conformal_mesh_tier", cand.conformal_mesh_tier);
+        auto read_id_arr = [&](const char *k, std::vector<int> &dst) {
+            if (const auto *av = bcs->find(k); av && av->as_array()) {
+                dst.clear();
+                for (const auto &iv : *av->as_array()) {
+                    int id = -1;
+                    if (!iv.try_int(id) || id < 0) {
+                        valid = false;
+                        return;
+                    }
+                    dst.push_back(id);
+                }
+            }
+        };
+        read_id_arr("fea_fixed_face_ids", cand.fea_fixed_face_ids);
+        read_id_arr("fea_loaded_face_ids", cand.fea_loaded_face_ids);
+        read_id_arr("cfd_inlet_face_ids", cand.cfd_inlet_face_ids);
+        read_id_arr("cfd_outlet_face_ids", cand.cfd_outlet_face_ids);
+    }
+
+    if (const auto *scfg = v2.find("solver_config")) {
+        read_i(*scfg, "viscous_cfd_closure", cand.viscous_cfd_closure);
+        read_i(*scfg, "viscous_cfd_res", cand.viscous_cfd_res);
+        read_i(*scfg, "viscous_cfd_max_iters", cand.viscous_cfd_max_iters);
+        read_f(*scfg, "viscous_cfd_cont_tol", cand.viscous_cfd_cont_tol, true);
+        read_f(*scfg, "viscous_cfd_mom_tol", cand.viscous_cfd_mom_tol, true);
+        read_f(*scfg, "wall_heat_flux_w_m2", cand.wall_heat_flux_w_m2);
+        read_f(*scfg, "cfd_turbulence_intensity_pct", cand.cfd_turbulence_intensity_pct);
+        read_f_scaled(*scfg, "cfd_wall_roughness_m", 1e3, cand.cfd_wall_roughness_mm);
+        read_f(*scfg, "cfd_outlet_gauge_pa", cand.cfd_outlet_gauge_pa);
+        read_b(*scfg, "cfd_include_rotors", cand.cfd_include_rotors);
+        read_i(*scfg, "nonlinear_fea_mode", cand.nonlinear_fea_mode);
+        read_f(*scfg, "fea_load_factor_g", cand.fea_load_factor_g);
+        read_f(*scfg, "bird_velocity_m_s", cand.bird_velocity_m_s);
+        read_f(*scfg, "bird_mass_kg", cand.bird_mass_kg);
+    }
+
+    if (const auto *cg = v2.find("control_graph")) {
+        read_i(*cg, "output_node_id", cand.ctrl_output_node_id);
+        if (const auto *na = cg->find("nodes"); na && na->as_array() && !na->as_array()->empty()) {
+            cand.ctrl_nodes.clear();
+            for (const auto &no : *na->as_array()) {
+                VisualCtrlNodeState n;
+                read_i(no, "id", n.id);
+                if (const auto *bi = no.find("block_id")) n.block_id = bi->get_string("node");
+                if (const auto *ki = no.find("kind")) n.kind = ki->get_string("gain");
+                read_f(no, "x", n.x);
+                read_f(no, "y", n.y);
+                if (const auto *v = no.find("p0")) v->try_double(n.p0);
+                if (const auto *v = no.find("p1")) v->try_double(n.p1);
+                if (const auto *v = no.find("p2")) v->try_double(n.p2);
+                read_i(no, "in0", n.in0);
+                read_i(no, "in1", n.in1);
+                read_i(no, "in2", n.in2);
+                read_i(no, "in3", n.in3);
+                cand.ctrl_nodes.push_back(std::move(n));
+            }
+        }
+    }
+
+    if (const auto *exp = v2.find("experiment")) {
+        if (const auto *s = exp->find("scenario")) cm.experiment_scenario = s->get_string("hover-ideal");
+        if (const auto *b = exp->find("backend_id")) cm.experiment_backend_id = b->get_string("lab_core");
+        if (const auto *sd = exp->find("seed")) sd->try_int(cm.experiment_seed);
+    }
+
+    if (const auto *evs = v2.find("evidence_records"); evs && evs->as_array()) {
+        for (const auto &eo : *evs->as_array()) {
+            lab::DocumentEvidenceRecord er;
+            er.evidence_id = eo.find("evidence_id") ? eo.find("evidence_id")->get_string() : "";
+            er.status = eo.find("status") ? eo.find("status")->get_string("STALE") : "STALE";
+            er.qualification_state = eo.find("qualification_state") ? eo.find("qualification_state")->get_string("DEVELOPMENT") : "DEVELOPMENT";
+            er.solver_id = eo.find("solver_id") ? eo.find("solver_id")->get_string("lab_core") : "lab_core";
+            if (const auto *dr = eo.find("document_revision")) dr->try_int(er.document_revision);
+            er.revision_id = eo.find("revision_id") ? eo.find("revision_id")->get_string() : "";
+            er.engineering_input_sha256 = eo.find("engineering_input_sha256") ? eo.find("engineering_input_sha256")->get_string() : "";
+            er.summary = eo.find("summary") ? eo.find("summary")->get_string() : "";
+            cm.evidence_records.push_back(std::move(er));
+        }
+    }
+
+    if (const auto *prefs = v2.find("presentation_preferences")) {
+        if (const auto *us = prefs->find("unit_system"); us && us->is_string()) {
+            cand.unit_system = (us->get_string() == "AviationImperial") ? DisplayUnitSystem::AviationImperial : DisplayUnitSystem::MetricSI;
+        }
+        if (const auto *np = prefs->find("nav_preset"); np && np->is_string()) {
+            const std::string nps = np->get_string();
+            if (nps == "Fusion360") cand.nav_preset = CadNavPreset::Fusion360;
+            else if (nps == "SolidWorks") cand.nav_preset = CadNavPreset::SolidWorks;
+            else if (nps == "Blender") cand.nav_preset = CadNavPreset::Blender;
+            else if (nps == "SiemensNX") cand.nav_preset = CadNavPreset::SiemensNX;
+            else cand.nav_preset = CadNavPreset::Standard;
+        }
+        int sm = 0, vl = 0;
+        if (shading_mode && prefs->find("shading_mode") && prefs->find("shading_mode")->try_int(sm)) {
+            *shading_mode = static_cast<ShadingMode>(std::clamp(sm, 0, 8));
+        }
+        if (viewport_layout && prefs->find("viewport_layout") && prefs->find("viewport_layout")->try_int(vl)) {
+            *viewport_layout = static_cast<ViewportLayout>(std::clamp(vl, 0, 1));
+        }
+        if (camera) {
+            read_f_rad2deg(*prefs, "camera_yaw_rad", camera->yaw_deg);
+            read_f_rad2deg(*prefs, "camera_pitch_rad", camera->pitch_deg);
+            read_f(*prefs, "camera_distance_m", camera->distance_m);
+            if (const auto *ct = prefs->find("camera_target_m"); ct && ct->as_array() && ct->as_array()->size() == 3) {
+                for (int i = 0; i < 3; ++i) (*ct->as_array())[i].try_float(camera->target_m[i]);
+            }
+        }
+        if (section_cut) {
+            if (const auto *sc = prefs->find("section_cut")) {
+                read_b(*sc, "enabled", section_cut->enabled);
+                int ax = 1;
+                if (sc->find("axis") && sc->find("axis")->try_int(ax)) {
+                    section_cut->axis = static_cast<SectionCutAxis>(std::clamp(ax, 0, 2));
+                }
+                read_f(*sc, "offset_m", section_cut->offset_m);
+                read_b(*sc, "flip", section_cut->flip);
+            }
+        }
+        read_f(*prefs, "explode_factor", cand.explode_factor);
+        read_f(*prefs, "spin_phase_rad", cand.spin_phase_rad);
+        read_b(*prefs, "show_rc_hud", cand.show_rc_hud);
+        read_b(*prefs, "use_usb_joystick", cand.use_usb_joystick);
+        read_b(*prefs, "show_streamlines", cand.show_streamlines);
+        read_b(*prefs, "show_engineering_suites", cand.show_engineering_suites);
+        read_i(*prefs, "suites_active_tab", cand.suites_active_tab);
+        read_b(*prefs, "show_pfd_hud", cand.show_pfd_hud);
+        read_b(*prefs, "show_cfd_isosurface", cand.show_cfd_isosurface);
+        read_b(*prefs, "show_class_a_gordon", cand.show_class_a_gordon);
+        read_b(*prefs, "show_mate_gizmos", cand.show_mate_gizmos);
+        read_b(*prefs, "animate_mates", cand.animate_mates);
+        read_b(*prefs, "animate_flapping", cand.animate_flapping);
+        read_b(*prefs, "open_unified_workflow", cand.open_unified_workflow);
+        read_b(*prefs, "open_node_editor", cand.open_node_editor);
+        read_b(*prefs, "open_drawing_sheet", cand.open_drawing_sheet);
+        read_b(*prefs, "open_variables_window", cand.open_variables_window);
+        read_b(*prefs, "open_python_console", cand.open_python_console);
+        read_b(*prefs, "open_tutorial_gallery", cand.open_tutorial_gallery);
+        read_b(*prefs, "open_polar_convergence", cand.open_polar_convergence);
+        read_b(*prefs, "open_peer_sharing", cand.open_peer_sharing);
+        read_b(*prefs, "no_python_mode", cand.no_python_mode);
+        if (const auto *pu = prefs->find("pdm_user"); pu && pu->is_string()) cand.pdm_user = pu->get_string();
+        if (const auto *psl = prefs->find("pdm_status_line"); psl && psl->is_string()) cand.pdm_status_line = psl->get_string();
+        read_i(*prefs, "pick_face_action", cand.pick_face_action);
+    }
+
+    if (!valid || cand.rotor_count < 1 || cand.rotor_count > 32 || cand.battery_cells_s < 1 || cand.payload_mass_kg < 0.0f) {
+        if (error_out) *error_out = "Semantic or physical range validation failed";
+        return false;
+    }
+
+    cm.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(v2);
+    params = std::move(cand);
+    meta = std::move(cm);
     return true;
+}
+
+bool WorkerIPC::load_project_payload_json(const std::string &json_text, AircraftDesignParams &params) {
+    DocumentIdentityMeta unused_meta;
+    return load_document_v2_json(json_text, params, unused_meta);
 }
 
 bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note) {

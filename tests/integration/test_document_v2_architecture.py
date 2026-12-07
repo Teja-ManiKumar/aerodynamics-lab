@@ -1,0 +1,247 @@
+"""Phase 2 Universal Engineering Document Architecture (document_version = '2.0') tests."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "apps/api"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas")]
+
+from aeroforge_schemas.document_v2 import (  # noqa: E402
+    AssemblyInstanceV2,
+    AssemblyV2,
+    EngineeringDocumentV2,
+    EvidenceRecordV2,
+    MechanicalMateV2,
+    PartDefinitionV2,
+    export_v2_to_v1,
+    fork_document,
+    jcs_canonical_bytes,
+    jcs_canonicalize,
+    migrate_to_v2,
+    strict_json_loads,
+)
+from app.services.project_assets import asset_bytes  # noqa: E402
+from desktop_worker.project_workflow import (  # noqa: E402
+    ProjectWorkflowError,
+    create_document_v2,
+    fork_project_document_file,
+    inspect_and_validate_document_v2,
+    list_document_versions_v2,
+    recover_last_valid_document_v2,
+    save_and_version_document_v2,
+)
+
+FIXTURES_DIR = ROOT / "tests" / "fixtures" / "phase2_documents"
+
+
+def test_jcs_golden_vectors_match_rfc8785_and_cpp() -> None:
+    vectors = json.loads((FIXTURES_DIR / "jcs_golden_vectors.json").read_text(encoding="utf-8"))
+    for v in vectors:
+        parsed = strict_json_loads(v["json_text"])
+        got = jcs_canonicalize(parsed)
+        assert got == v["expected_jcs"], v["id"]
+        assert sha256(jcs_canonical_bytes(parsed)).hexdigest() == v["expected_sha256"], v["id"]
+
+
+def test_strict_json_rejects_duplicates_and_nonfinite() -> None:
+    with pytest.raises(ValueError, match="Duplicate"):
+        strict_json_loads('{"a": 1, "a": 2}')
+    with pytest.raises(ValueError, match="Duplicate"):
+        strict_json_loads('{"nested": {"x": 1, "x": 2}}')
+    with pytest.raises(ValueError):
+        strict_json_loads('{"x": NaN}')
+    with pytest.raises(ValueError):
+        strict_json_loads('{"x": Infinity}')
+
+
+def test_uuid4_independence_and_fork_lineage(tmp_path: Path) -> None:
+    d1 = create_document_v2("Same Name", vehicle_family="multirotor")
+    d2 = create_document_v2("Same Name", vehicle_family="multirotor")
+    assert d1.metadata.project_id != d2.metadata.project_id
+    assert d1.metadata.revision_id != d2.metadata.revision_id
+
+    forked = fork_document(d1, new_name="Forked Concept")
+    assert forked.metadata.project_id != d1.metadata.project_id
+    assert forked.metadata.forked_from_project_id == d1.metadata.project_id
+    assert forked.metadata.forked_from_revision_id == d1.metadata.revision_id
+    assert forked.engineering_input_sha256() == d1.engineering_input_sha256()
+
+    src = tmp_path / "src.v2.json"
+    save_and_version_document_v2(d1, tmp_path, src, note="base")
+    dst = tmp_path / "fork.v2.json"
+    res = fork_project_document_file(src, dst, asset_root=tmp_path, new_name="ForkFile")
+    assert res["project_id"] != d1.metadata.project_id
+    assert res["document"]["metadata"]["forked_from_project_id"] == d1.metadata.project_id
+
+
+def test_all_frozen_phase2_fixtures_migrate_and_preserve_unknown_backends() -> None:
+    manifest = json.loads((FIXTURES_DIR / "MANIFEST.json").read_text(encoding="utf-8"))
+    for item in manifest["fixtures"]:
+        fn = item["filename"]
+        if fn == "jcs_golden_vectors.json":
+            continue
+        raw_bytes = (FIXTURES_DIR / fn).read_bytes()
+        assert sha256(raw_bytes).hexdigest() == item["sha256"]
+        if fn == "legacy_evidence_bundle_meta.json":
+            # PeerBundleManifest metadata fixture is not a vehicle design doc; skip vehicle migration
+            continue
+        doc = migrate_to_v2(raw_bytes)
+        assert doc.document_version == "2.0"
+        assert doc.conventions.units == "SI"
+        assert doc.conventions.quaternion_order == "wxyz"
+        if fn == "native_fixed_wing.json":
+            assert doc.classification.vehicle_family == "fixed_wing"
+            assert math.isclose(doc.vehicle_params.wingspan_m, 2.2)
+        if fn == "with_composite_plies.json":
+            assert len(doc.composite_layup.plies) == 4
+            assert math.isclose(doc.composite_layup.plies[1].angle_rad, math.radians(45.0), rel_tol=1e-9)
+        if fn == "with_controller_dag.json":
+            assert len(doc.control_graph.nodes) == 3
+            assert doc.control_graph.output_node_id == 2
+        if fn == "with_cfd_fea_bcs.json":
+            assert doc.boundary_conditions.fea_fixed_face_ids == [0, 3]
+            assert doc.boundary_conditions.cfd_inlet_face_ids == [4]
+        v1_back = export_v2_to_v1(doc)
+        assert v1_back.document_version == "1.0"
+
+    # Unknown historical backend_id preserved cleanly without dropping experiment record
+    custom_v2 = create_document_v2("Historical Solver Doc")
+    custom_v2.experiment.backend_id = "legacy_custom_vlm_1998"
+    roundtrip = migrate_to_v2(custom_v2.canonical_bytes())
+    assert roundtrip.experiment.backend_id == "legacy_custom_vlm_1998"
+
+
+def test_assembly_cycles_self_mates_and_nonunit_quaternions_rejected() -> None:
+    with pytest.raises(ValueError, match="Containment cycle"):
+        AssemblyV2(
+            part_definitions=[PartDefinitionV2(part_def_id="arm")],
+            instances=[
+                AssemblyInstanceV2(instance_id="a", part_def_id="arm", parent_instance_id="b"),
+                AssemblyInstanceV2(instance_id="b", part_def_id="arm", parent_instance_id="a"),
+            ],
+        )
+    with pytest.raises(ValueError, match="Self-mate"):
+        AssemblyV2(
+            mechanical_mates=[MechanicalMateV2(id="m1", parent_body="chassis", child_body="chassis")]
+        )
+    with pytest.raises(ValueError, match="unit norm"):
+        AssemblyInstanceV2(instance_id="a", part_def_id="arm", orientation_wxyz=(2.0, 0.0, 0.0, 0.0))
+
+
+def test_dependency_invalidation_preserves_evidence_and_ignores_presentation() -> None:
+    doc = create_document_v2("Dependency Proof")
+    h0 = doc.engineering_input_sha256()
+    doc.evidence_records.append(
+        EvidenceRecordV2(
+            status="CURRENT",
+            qualification_state="DEVELOPMENT",
+            solver_id="lab_core_viscous_cfd",
+            document_revision=doc.metadata.document_revision,
+            revision_id=doc.metadata.revision_id,
+            engineering_input_sha256=h0,
+            summary="Run 1 OK",
+        )
+    )
+
+    # Presentation changes MUST NOT invalidate physics or evidence
+    doc.presentation_preferences.camera_yaw_rad = 1.9
+    doc.presentation_preferences.unit_system = "AviationImperial"
+    doc.reconcile_evidence_staleness()
+    assert doc.engineering_input_sha256() == h0
+    assert doc.evidence_records[0].status == "CURRENT"
+
+    # Physical change transitions CURRENT -> STALE while preserving historical record
+    doc.vehicle_params.arm_length_m = 0.55
+    doc.bump_revision("lengthen arm")
+    assert doc.engineering_input_sha256() != h0
+    assert len(doc.evidence_records) == 1
+    assert doc.evidence_records[0].status == "STALE"
+    assert doc.evidence_records[0].summary == "Run 1 OK"
+
+
+def test_project_isolated_recovery_and_version_corruption_guard(tmp_path: Path) -> None:
+    doc_a = create_document_v2("Proj A")
+    doc_b = create_document_v2("Proj B")
+    file_a = tmp_path / "proj_a.v2.json"
+    file_b = tmp_path / "proj_b.v2.json"
+
+    save_and_version_document_v2(doc_a, tmp_path, file_a, note="A v1")
+    save_and_version_document_v2(doc_b, tmp_path, file_b, note="B v1")
+
+    doc_a.vehicle_params.wingspan_m = 2.5
+    doc_a.bump_revision()
+    save_and_version_document_v2(doc_a, tmp_path, file_a, note="A v2")
+
+    vers_a = list_document_versions_v2(file_a)
+    vers_b = list_document_versions_v2(file_b)
+    assert len(vers_a["versions"]) == 2
+    assert len(vers_b["versions"]) == 1
+    assert vers_a["project_id"] == doc_a.metadata.project_id
+    assert vers_b["project_id"] == doc_b.metadata.project_id
+
+    # Corrupt file_a on disk and verify isolated recovery restores Proj A cleanly
+    file_a.write_text("{corrupt", encoding="utf-8")
+    rec = recover_last_valid_document_v2(file_a, restore_to=file_a)
+    assert rec["recovered"] is True
+    assert rec["document"]["metadata"]["project_id"] == doc_a.metadata.project_id
+    assert rec["document"]["vehicle_params"]["wingspan_m"] == 2.5
+
+    # Corrupt version index fails closed without silently overwriting versions directory
+    idx_a = tmp_path / "versions" / doc_a.metadata.project_id / "index.v2.json"
+    idx_a.write_text("{corrupt index", encoding="utf-8")
+    with pytest.raises(ProjectWorkflowError, match="Version index is corrupted") as exc_info:
+        save_and_version_document_v2(doc_a, tmp_path, file_a, note="should fail")
+    assert exc_info.value.category == "corrupt_version_index"
+
+
+def test_asset_symlink_and_traversal_rejected(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    root = tmp_path / "proj"
+    root.mkdir()
+    with pytest.raises(ValueError, match="Unsafe relative|relative"):
+        asset_bytes(root, "../outside.txt", sha256(b"secret").hexdigest())
+
+    link_path = root / "link.step"
+    try:
+        os.symlink(outside, link_path)
+    except (OSError, NotImplementedError):
+        return  # Windows without Developer Mode symlink privilege skips OS symlink creation
+    with pytest.raises(ValueError, match="symlink|reparse"):
+        asset_bytes(root, "link.step", sha256(b"secret").hexdigest())
+
+
+def test_benchmark_200_v2_migration_and_save_open_latency(tmp_path: Path) -> None:
+    v1_path = ROOT / "data" / "benchmarks" / "assembly-200" / "project.json"
+    doc = inspect_and_validate_document_v2(v1_path.read_text(encoding="utf-8"), v1_path.parent)
+    assert doc.classification.benchmark_preset == "benchmark_200"
+    assert len(doc.assembly.instances) == 200
+    assert len(doc.assembly.part_definitions) <= 20
+
+    t0 = time.perf_counter()
+    dst = tmp_path / "bench200.v2.json"
+    save_and_version_document_v2(doc, v1_path.parent, dst, create_version=False)
+    save_cold_assets_s = time.perf_counter() - t0
+
+    t_warm = time.perf_counter()
+    save_and_version_document_v2(doc, v1_path.parent, dst, create_version=False)
+    save_warm_s = time.perf_counter() - t_warm
+
+    t_json = time.perf_counter()
+    doc.canonical_bytes()
+    json_s = time.perf_counter() - t_json
+
+    t1 = time.perf_counter()
+    reopened = inspect_and_validate_document_v2(dst.read_text(encoding="utf-8"), tmp_path)
+    open_s = time.perf_counter() - t1
+    assert reopened.fingerprint() == doc.fingerprint()
+    assert json_s < 1.0 and open_s < 3.0 and save_cold_assets_s < 20.0 and save_warm_s < 20.0

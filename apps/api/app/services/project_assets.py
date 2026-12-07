@@ -3,6 +3,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import stat
 import tempfile
 
 from aeroforge_schemas.project import EngineeringProject
@@ -10,10 +11,28 @@ from aeroforge_schemas.project import EngineeringProject
 MAX_ASSET_BYTES = 256 * 1024 * 1024
 
 
+def _assert_no_symlink_or_reparse(base_dir: Path, rel_path: Path) -> None:
+    if rel_path.is_absolute() or rel_path.drive or not rel_path.parts:
+        raise ValueError(f"Asset path must be non-empty and relative: {rel_path}")
+    cur = base_dir
+    for part in rel_path.parts:
+        if part in ("", ".", ".."):
+            raise ValueError(f"Unsafe relative segment '{part}' in asset path: {rel_path}")
+        cur = cur / part
+        if cur.exists() or os.path.lexists(cur):
+            st = os.lstat(cur)
+            is_link = stat.S_ISLNK(st.st_mode)
+            reparse = bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+            if is_link or reparse:
+                raise ValueError(f"Asset path traverses symlink or reparse point: {cur}")
+
+
 def asset_bytes(root: Path, relative_path: str, expected_sha256: str) -> bytes:
-    root = root.resolve(strict=True)
-    path = (root / relative_path).resolve(strict=True)
-    if not path.is_relative_to(root) or not path.is_file():
+    rel = Path(relative_path)
+    _assert_no_symlink_or_reparse(root, rel)
+    root_resolved = root.resolve(strict=True)
+    path = (root_resolved / rel).resolve(strict=True)
+    if not path.is_relative_to(root_resolved) or not path.is_file():
         raise ValueError("Asset must be a regular file inside its project directory")
     with path.open("rb") as source:
         content = source.read(MAX_ASSET_BYTES + 1)
@@ -33,6 +52,7 @@ def copy_assets(project: EngineeringProject, source_root: Path, destination: Pat
     destination_root = destination.parent.resolve(strict=True)
     for asset in project.assets:
         content = asset_bytes(source_root, asset.path, asset.sha256)
+        _assert_no_symlink_or_reparse(destination_root, Path(asset.path))
         target = destination_root / asset.path
         if target.resolve() == destination.resolve():
             raise ValueError("The project document path conflicts with an asset")

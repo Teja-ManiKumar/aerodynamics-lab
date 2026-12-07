@@ -2730,37 +2730,105 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
     mix_f(params.frame_width_m);
     mix_f(params.hub_height_m);
     mix_f(params.prop_diameter_m);
+    mix_f(params.prop_pitch_deg);
+    mix_u64(static_cast<std::uint64_t>(params.prop_blades));
+    mix_f(params.vtol_tilt_deg);
     mix_f(params.wingspan_m);
     mix_f(params.root_chord_m);
     mix_f(params.tip_chord_m);
     mix_f(params.sweep_deg);
     mix_f(params.dihedral_deg);
     mix_f(params.twist_tip_deg);
+    mix_f(params.fuselage_length_m);
+    mix_f(params.fuselage_radius_m);
+    mix_f(params.main_rotor_diameter_m);
+    mix_f(params.tail_boom_length_m);
     mix_f(params.frame_mass_kg);
     mix_f(params.motor_mass_kg);
     mix_f(params.battery_mass_kg);
     mix_f(params.payload_mass_kg);
+    mix_f(params.battery_capacity_ah);
+    mix_f(params.battery_r0_ohm);
     mix_f(params.alpha_deg);
     mix_f(params.airspeed_m_s);
     mix_f(params.altitude_asl_m);
+    mix_f(params.oat_c);
+    mix_f(params.rain_mm_h);
+    mix_f(params.wind_x_m_s);
+    mix_f(params.wind_y_m_s);
+    mix_f(params.turbulence_pct);
     mix_f(params.rotor_rpm);
     mix_f(params.mfg_tolerance_pct);
+    mix_u64(static_cast<std::uint64_t>(params.wire_awg));
+    mix_f(params.wing_tc_ratio);
+    mix_f(params.fuel_mass_kg);
+    mix_f(params.cargo_mass_kg);
+    mix_f(params.pilot_mass_kg);
     mix_str(params.airfoil_code);
     mix_str(params.active_propulsion_part_id);
     mix_str(params.active_battery_part_id);
     if (params.attach_custom_part || params.family == VehicleFamily::CustomPart) {
+        mix_str(params.active_part.part_name);
+        mix_str(params.active_part.material_name);
         mix_u64(static_cast<std::uint64_t>(params.active_part.sketch_kind));
+        mix_u64(params.active_part.freeform_mode ? 1ULL : 0ULL);
         mix_f(params.active_part.width_m);
         mix_f(params.active_part.length_m);
         mix_f(params.active_part.thickness_m);
         mix_f(params.active_part.hole_radius_m);
         mix_f(params.active_part.density_kg_m3);
+        mix_u64(params.active_part.freeform_sketch.entities.size());
+        mix_u64(params.active_part.freeform_sketch.constraints.size());
         mix_u64(params.active_part.freeform_features.size());
     }
     mix_u64(params.inserted_parts.size());
     for (const auto &ip : params.inserted_parts) {
+        mix_str(ip.instance_id);
         mix_str(ip.catalog_id);
+        mix_f(static_cast<float>(ip.mass_kg));
         mix_f(ip.pos_m[0]); mix_f(ip.pos_m[1]); mix_f(ip.pos_m[2]);
+        mix_f(ip.rot_deg[0]); mix_f(ip.rot_deg[1]); mix_f(ip.rot_deg[2]);
+    }
+    mix_u64(params.mate_bodies.size());
+    for (const auto &mb : params.mate_bodies) {
+        mix_str(mb.id);
+        mix_f(static_cast<float>(mb.mass_kg));
+    }
+    mix_u64(params.mechanical_mates.size());
+    for (const auto &mm : params.mechanical_mates) {
+        mix_str(mm.id);
+        mix_u64(static_cast<std::uint64_t>(mm.kind));
+        mix_str(mm.parent_body);
+        mix_str(mm.child_body);
+        mix_f(static_cast<float>(mm.drive_value));
+    }
+    mix_u64(static_cast<std::uint64_t>(params.viscous_cfd_closure));
+    mix_u64(static_cast<std::uint64_t>(params.viscous_cfd_res));
+    mix_u64(static_cast<std::uint64_t>(params.nonlinear_fea_mode));
+    mix_f(params.fea_load_factor_g);
+    mix_u64(params.composite_plies.size());
+    for (const auto &pl : params.composite_plies) {
+        mix_str(pl.material);
+        mix_f(static_cast<float>(pl.angle_deg));
+        mix_f(static_cast<float>(pl.thickness_mm));
+    }
+    for (int id : params.fea_fixed_face_ids) mix_u64(static_cast<std::uint64_t>(id) + 1000001ULL);
+    for (int id : params.fea_loaded_face_ids) mix_u64(static_cast<std::uint64_t>(id) + 2000001ULL);
+    for (int id : params.cfd_inlet_face_ids) mix_u64(static_cast<std::uint64_t>(id) + 3000001ULL);
+    for (int id : params.cfd_outlet_face_ids) mix_u64(static_cast<std::uint64_t>(id) + 4000001ULL);
+    mix_u64(static_cast<std::uint64_t>(params.ctrl_output_node_id));
+    mix_u64(params.ctrl_nodes.size());
+    for (const auto &cn : params.ctrl_nodes) {
+        mix_u64(static_cast<std::uint64_t>(cn.id));
+        mix_str(cn.block_id);
+        mix_str(cn.kind);
+        mix_f(static_cast<float>(cn.p0));
+        mix_f(static_cast<float>(cn.p1));
+        mix_f(static_cast<float>(cn.p2));
+        mix_u64(static_cast<std::uint64_t>(cn.in0 + 10));
+        mix_u64(static_cast<std::uint64_t>(cn.in1 + 10));
+        mix_u64(static_cast<std::uint64_t>(cn.in2 + 10));
+        mix_u64(static_cast<std::uint64_t>(cn.in3 + 10));
     }
     return (h & ((1ULL << 52) - 1ULL)) | (1ULL << 51);
 }

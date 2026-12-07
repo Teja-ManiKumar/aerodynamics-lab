@@ -1,0 +1,2644 @@
+{
+  "$defs": {
+    "AssemblyInstanceV2": {
+      "additionalProperties": false,
+      "properties": {
+        "attached_body_id": {
+          "default": "chassis",
+          "title": "Attached Body Id",
+          "type": "string"
+        },
+        "instance_id": {
+          "minLength": 1,
+          "title": "Instance Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "Part Instance",
+          "title": "Name",
+          "type": "string"
+        },
+        "orientation_wxyz": {
+          "default": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Orientation Wxyz",
+          "type": "array"
+        },
+        "parent_instance_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Instance Id"
+        },
+        "part_def_id": {
+          "minLength": 1,
+          "title": "Part Def Id",
+          "type": "string"
+        },
+        "position_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        }
+      },
+      "required": [
+        "instance_id",
+        "part_def_id"
+      ],
+      "title": "AssemblyInstanceV2",
+      "type": "object"
+    },
+    "AssemblyV2": {
+      "additionalProperties": false,
+      "properties": {
+        "bodies": {
+          "items": {
+            "$ref": "#/$defs/RigidBodyNodeV2"
+          },
+          "title": "Bodies",
+          "type": "array"
+        },
+        "electrical_connections": {
+          "items": {
+            "$ref": "#/$defs/ElectricalConnectionV2"
+          },
+          "title": "Electrical Connections",
+          "type": "array"
+        },
+        "instances": {
+          "items": {
+            "$ref": "#/$defs/AssemblyInstanceV2"
+          },
+          "title": "Instances",
+          "type": "array"
+        },
+        "mechanical_mates": {
+          "items": {
+            "$ref": "#/$defs/MechanicalMateV2"
+          },
+          "title": "Mechanical Mates",
+          "type": "array"
+        },
+        "part_definitions": {
+          "items": {
+            "$ref": "#/$defs/PartDefinitionV2"
+          },
+          "title": "Part Definitions",
+          "type": "array"
+        }
+      },
+      "title": "AssemblyV2",
+      "type": "object"
+    },
+    "BoundaryConditionsV2": {
+      "additionalProperties": false,
+      "properties": {
+        "cfd_inlet_face_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Cfd Inlet Face Ids",
+          "type": "array"
+        },
+        "cfd_outlet_face_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Cfd Outlet Face Ids",
+          "type": "array"
+        },
+        "conformal_mesh_tier": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Conformal Mesh Tier",
+          "type": "integer"
+        },
+        "fea_fixed_face_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Fea Fixed Face Ids",
+          "type": "array"
+        },
+        "fea_loaded_face_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Fea Loaded Face Ids",
+          "type": "array"
+        }
+      },
+      "title": "BoundaryConditionsV2",
+      "type": "object"
+    },
+    "ClassificationV2": {
+      "additionalProperties": false,
+      "properties": {
+        "benchmark_preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Benchmark Preset"
+        },
+        "design_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Design Template"
+        },
+        "native_family_enum": {
+          "default": 0,
+          "maximum": 16,
+          "minimum": 0,
+          "title": "Native Family Enum",
+          "type": "integer"
+        },
+        "vehicle_family": {
+          "default": "multirotor",
+          "enum": [
+            "multirotor",
+            "fixed_wing",
+            "helicopter",
+            "vtol",
+            "seaplane",
+            "jet",
+            "insect_flapper",
+            "morphing_wing",
+            "cargo_uav",
+            "tailsitter",
+            "flying_wing",
+            "rocket_spacecraft",
+            "airliner",
+            "human_scale",
+            "component_part"
+          ],
+          "title": "Vehicle Family",
+          "type": "string"
+        }
+      },
+      "title": "ClassificationV2",
+      "type": "object"
+    },
+    "CompositeLayupV2": {
+      "additionalProperties": false,
+      "properties": {
+        "plies": {
+          "items": {
+            "$ref": "#/$defs/CompositePlyV2"
+          },
+          "title": "Plies",
+          "type": "array"
+        }
+      },
+      "title": "CompositeLayupV2",
+      "type": "object"
+    },
+    "CompositePlyV2": {
+      "additionalProperties": false,
+      "properties": {
+        "angle_rad": {
+          "default": 0.0,
+          "title": "Angle Rad",
+          "type": "number"
+        },
+        "material": {
+          "default": "T700_EPOXY_UD",
+          "title": "Material",
+          "type": "string"
+        },
+        "thickness_m": {
+          "default": 0.00015,
+          "exclusiveMinimum": 0.0,
+          "title": "Thickness M",
+          "type": "number"
+        }
+      },
+      "title": "CompositePlyV2",
+      "type": "object"
+    },
+    "ControlGraphV2": {
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/ControlNodeV2"
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "output_node_id": {
+          "default": 10,
+          "title": "Output Node Id",
+          "type": "integer"
+        }
+      },
+      "title": "ControlGraphV2",
+      "type": "object"
+    },
+    "ControlNodeV2": {
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "id": {
+          "minimum": 0,
+          "title": "Id",
+          "type": "integer"
+        },
+        "in0": {
+          "default": -1,
+          "title": "In0",
+          "type": "integer"
+        },
+        "in1": {
+          "default": -1,
+          "title": "In1",
+          "type": "integer"
+        },
+        "in2": {
+          "default": -1,
+          "title": "In2",
+          "type": "integer"
+        },
+        "in3": {
+          "default": -1,
+          "title": "In3",
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "p0": {
+          "default": 1.0,
+          "title": "P0",
+          "type": "number"
+        },
+        "p1": {
+          "default": 0.0,
+          "title": "P1",
+          "type": "number"
+        },
+        "p2": {
+          "default": 0.0,
+          "title": "P2",
+          "type": "number"
+        },
+        "x": {
+          "default": 40.0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "default": 80.0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "block_id",
+        "kind"
+      ],
+      "title": "ControlNodeV2",
+      "type": "object"
+    },
+    "ConventionsV2": {
+      "additionalProperties": false,
+      "properties": {
+        "angle_unit": {
+          "const": "rad",
+          "default": "rad",
+          "title": "Angle Unit",
+          "type": "string"
+        },
+        "force_unit": {
+          "const": "N",
+          "default": "N",
+          "title": "Force Unit",
+          "type": "string"
+        },
+        "length_unit": {
+          "const": "m",
+          "default": "m",
+          "title": "Length Unit",
+          "type": "string"
+        },
+        "mass_unit": {
+          "const": "kg",
+          "default": "kg",
+          "title": "Mass Unit",
+          "type": "string"
+        },
+        "pressure_unit": {
+          "const": "Pa",
+          "default": "Pa",
+          "title": "Pressure Unit",
+          "type": "string"
+        },
+        "quaternion_order": {
+          "const": "wxyz",
+          "default": "wxyz",
+          "title": "Quaternion Order",
+          "type": "string"
+        },
+        "rotation_convention": {
+          "const": "active_hamilton",
+          "default": "active_hamilton",
+          "title": "Rotation Convention",
+          "type": "string"
+        },
+        "temperature_unit": {
+          "const": "K",
+          "default": "K",
+          "title": "Temperature Unit",
+          "type": "string"
+        },
+        "time_unit": {
+          "const": "s",
+          "default": "s",
+          "title": "Time Unit",
+          "type": "string"
+        },
+        "units": {
+          "const": "SI",
+          "default": "SI",
+          "title": "Units",
+          "type": "string"
+        },
+        "world_frame": {
+          "const": "local_right_handed_z_up",
+          "default": "local_right_handed_z_up",
+          "title": "World Frame",
+          "type": "string"
+        }
+      },
+      "title": "ConventionsV2",
+      "type": "object"
+    },
+    "CustomPartV2": {
+      "additionalProperties": false,
+      "properties": {
+        "active_workplane": {
+          "$ref": "#/$defs/WorkplaneV2"
+        },
+        "attach_custom_part": {
+          "default": false,
+          "title": "Attach Custom Part",
+          "type": "boolean"
+        },
+        "circular_pattern_count": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Circular Pattern Count",
+          "type": "integer"
+        },
+        "density_kg_m3": {
+          "default": 1580.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Density Kg M3",
+          "type": "number"
+        },
+        "freeform_features": {
+          "items": {
+            "$ref": "#/$defs/FreeformFeatureV2"
+          },
+          "title": "Freeform Features",
+          "type": "array"
+        },
+        "freeform_mode": {
+          "default": false,
+          "title": "Freeform Mode",
+          "type": "boolean"
+        },
+        "freeform_sketch": {
+          "$ref": "#/$defs/FreeformSketchV2"
+        },
+        "hole_radius_m": {
+          "default": 0.008,
+          "minimum": 0.0,
+          "title": "Hole Radius M",
+          "type": "number"
+        },
+        "length_m": {
+          "default": 0.24,
+          "exclusiveMinimum": 0.0,
+          "title": "Length M",
+          "type": "number"
+        },
+        "material_name": {
+          "default": "Carbon Fiber CFRP",
+          "title": "Material Name",
+          "type": "string"
+        },
+        "part_name": {
+          "default": "Custom Motor Arm",
+          "title": "Part Name",
+          "type": "string"
+        },
+        "picked_face_id": {
+          "default": -1,
+          "title": "Picked Face Id",
+          "type": "integer"
+        },
+        "revolve_360": {
+          "default": false,
+          "title": "Revolve 360",
+          "type": "boolean"
+        },
+        "sketch_kind": {
+          "default": "rounded_plate",
+          "title": "Sketch Kind",
+          "type": "string"
+        },
+        "thickness_m": {
+          "default": 0.012,
+          "exclusiveMinimum": 0.0,
+          "title": "Thickness M",
+          "type": "number"
+        },
+        "width_m": {
+          "default": 0.048,
+          "exclusiveMinimum": 0.0,
+          "title": "Width M",
+          "type": "number"
+        }
+      },
+      "title": "CustomPartV2",
+      "type": "object"
+    },
+    "DisciplineParamsV2": {
+      "additionalProperties": false,
+      "properties": {
+        "afc_backup_flaps_locked": {
+          "default": true,
+          "title": "Afc Backup Flaps Locked",
+          "type": "boolean"
+        },
+        "afc_bleed_pct": {
+          "default": 4.6,
+          "title": "Afc Bleed Pct",
+          "type": "number"
+        },
+        "afc_enabled": {
+          "default": false,
+          "title": "Afc Enabled",
+          "type": "boolean"
+        },
+        "afc_slots": {
+          "default": 14,
+          "title": "Afc Slots",
+          "type": "integer"
+        },
+        "brs_canopy_area_m2": {
+          "default": 105.0,
+          "title": "Brs Canopy Area M2",
+          "type": "number"
+        },
+        "brs_deploy_alt_m": {
+          "default": 80.0,
+          "title": "Brs Deploy Alt M",
+          "type": "number"
+        },
+        "cable_length_m": {
+          "default": 1.2,
+          "title": "Cable Length M",
+          "type": "number"
+        },
+        "cyclorotor_rpm": {
+          "default": 1650.0,
+          "title": "Cyclorotor Rpm",
+          "type": "number"
+        },
+        "duct_area_ratio": {
+          "default": 1.0,
+          "title": "Duct Area Ratio",
+          "type": "number"
+        },
+        "ehd_gap_m": {
+          "default": 0.025,
+          "title": "Ehd Gap M",
+          "type": "number"
+        },
+        "ehd_voltage_v": {
+          "default": 32000.0,
+          "title": "Ehd Voltage V",
+          "type": "number"
+        },
+        "flap_freq_hz": {
+          "default": 40.0,
+          "title": "Flap Freq Hz",
+          "type": "number"
+        },
+        "float_beam_m": {
+          "default": 0.14,
+          "title": "Float Beam M",
+          "type": "number"
+        },
+        "float_deadrise_rad": {
+          "default": 0.3141592653589793,
+          "title": "Float Deadrise Rad",
+          "type": "number"
+        },
+        "heli_descent_m_s": {
+          "default": 0.0,
+          "title": "Heli Descent M S",
+          "type": "number"
+        },
+        "human_scale_mode": {
+          "default": 0,
+          "title": "Human Scale Mode",
+          "type": "integer"
+        },
+        "hyd_pressure_pa": {
+          "default": 20700000.0,
+          "title": "Hyd Pressure Pa",
+          "type": "number"
+        },
+        "initial_crack_m": {
+          "default": 0.0012,
+          "title": "Initial Crack M",
+          "type": "number"
+        },
+        "intake_area_m2": {
+          "default": 0.0032,
+          "title": "Intake Area M2",
+          "type": "number"
+        },
+        "inventor_preset_idx": {
+          "default": 0,
+          "title": "Inventor Preset Idx",
+          "type": "integer"
+        },
+        "jet_afterburner": {
+          "default": false,
+          "title": "Jet Afterburner",
+          "type": "boolean"
+        },
+        "jet_ramjet": {
+          "default": false,
+          "title": "Jet Ramjet",
+          "type": "boolean"
+        },
+        "jet_throttle_pct": {
+          "default": 85.0,
+          "title": "Jet Throttle Pct",
+          "type": "number"
+        },
+        "lightning_ka": {
+          "default": 200.0,
+          "title": "Lightning Ka",
+          "type": "number"
+        },
+        "mfg_tolerance_pct": {
+          "default": 5.0,
+          "title": "Mfg Tolerance Pct",
+          "type": "number"
+        },
+        "morph_tuck_pct": {
+          "default": 0.0,
+          "title": "Morph Tuck Pct",
+          "type": "number"
+        },
+        "nozzle_area_ratio": {
+          "default": 1.15,
+          "title": "Nozzle Area Ratio",
+          "type": "number"
+        },
+        "orbit_target_alt_m": {
+          "default": 35786000.0,
+          "title": "Orbit Target Alt M",
+          "type": "number"
+        },
+        "payload_released": {
+          "default": false,
+          "title": "Payload Released",
+          "type": "boolean"
+        },
+        "ram_thickness_m": {
+          "default": 0.0018,
+          "title": "Ram Thickness M",
+          "type": "number"
+        },
+        "redundant_fcc_channels": {
+          "default": 3,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Redundant Fcc Channels",
+          "type": "integer"
+        },
+        "reentry_alt_m": {
+          "default": 68000.0,
+          "title": "Reentry Alt M",
+          "type": "number"
+        },
+        "reentry_speed_m_s": {
+          "default": 7650.0,
+          "title": "Reentry Speed M S",
+          "type": "number"
+        },
+        "rf_distance_km": {
+          "default": 2.5,
+          "title": "Rf Distance Km",
+          "type": "number"
+        },
+        "rocket_isp1_s": {
+          "default": 295.0,
+          "title": "Rocket Isp1 S",
+          "type": "number"
+        },
+        "rocket_nose_radius_m": {
+          "default": 0.85,
+          "title": "Rocket Nose Radius M",
+          "type": "number"
+        },
+        "rocket_saturn_v_preset": {
+          "default": false,
+          "title": "Rocket Saturn V Preset",
+          "type": "boolean"
+        },
+        "rocket_stage1_prop_kg": {
+          "default": 18500.0,
+          "title": "Rocket Stage1 Prop Kg",
+          "type": "number"
+        },
+        "rocket_stage2_prop_kg": {
+          "default": 4200.0,
+          "title": "Rocket Stage2 Prop Kg",
+          "type": "number"
+        },
+        "rocket_thrust_n": {
+          "default": 340000.0,
+          "title": "Rocket Thrust N",
+          "type": "number"
+        },
+        "seat_stroke_m": {
+          "default": 0.28,
+          "title": "Seat Stroke M",
+          "type": "number"
+        },
+        "stealth_shaping": {
+          "default": false,
+          "title": "Stealth Shaping",
+          "type": "boolean"
+        },
+        "stroke_amp_rad": {
+          "default": 1.361356816555577,
+          "title": "Stroke Amp Rad",
+          "type": "number"
+        },
+        "tail_spread_pct": {
+          "default": 70.0,
+          "title": "Tail Spread Pct",
+          "type": "number"
+        },
+        "tail_tilt_rad": {
+          "default": 0.08726646259971647,
+          "title": "Tail Tilt Rad",
+          "type": "number"
+        },
+        "transition_pitch_rad": {
+          "default": 1.2217304763960306,
+          "title": "Transition Pitch Rad",
+          "type": "number"
+        },
+        "use_stealth_ram": {
+          "default": true,
+          "title": "Use Stealth Ram",
+          "type": "boolean"
+        },
+        "vortex_generators": {
+          "default": false,
+          "title": "Vortex Generators",
+          "type": "boolean"
+        },
+        "water_chop_m": {
+          "default": 0.04,
+          "title": "Water Chop M",
+          "type": "number"
+        },
+        "wing_asymmetry_diff": {
+          "default": 0.0,
+          "title": "Wing Asymmetry Diff",
+          "type": "number"
+        }
+      },
+      "title": "DisciplineParamsV2",
+      "type": "object"
+    },
+    "DocumentMetadataV2": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "default": "lead_eng",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Author",
+          "type": "string"
+        },
+        "created_utc": {
+          "title": "Created Utc",
+          "type": "string"
+        },
+        "document_revision": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Document Revision",
+          "type": "integer"
+        },
+        "forked_from_project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forked From Project Id"
+        },
+        "forked_from_revision_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forked From Revision Id"
+        },
+        "legacy_migrated_items": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Legacy Migrated Items",
+          "type": "array"
+        },
+        "legacy_uuid5_migrated": {
+          "default": false,
+          "title": "Legacy Uuid5 Migrated",
+          "type": "boolean"
+        },
+        "migrated_from_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Migrated From Version"
+        },
+        "name": {
+          "default": "Quad MN3508 Baseline",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "parent_revision_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Revision Id"
+        },
+        "project_id": {
+          "title": "Project Id",
+          "type": "string"
+        },
+        "revision_id": {
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "unsupported_features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unsupported Features",
+          "type": "array"
+        },
+        "updated_utc": {
+          "title": "Updated Utc",
+          "type": "string"
+        }
+      },
+      "title": "DocumentMetadataV2",
+      "type": "object"
+    },
+    "ElectricalConnectionV2": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "length_m": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "title": "Length M",
+          "type": "number"
+        },
+        "net_name": {
+          "default": "DC_BUS",
+          "title": "Net Name",
+          "type": "string"
+        },
+        "source_node": {
+          "minLength": 1,
+          "title": "Source Node",
+          "type": "string"
+        },
+        "target_node": {
+          "minLength": 1,
+          "title": "Target Node",
+          "type": "string"
+        },
+        "wire_awg": {
+          "default": 12,
+          "maximum": 30,
+          "minimum": 2,
+          "title": "Wire Awg",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "source_node",
+        "target_node"
+      ],
+      "title": "ElectricalConnectionV2",
+      "type": "object"
+    },
+    "EnvironmentV2": {
+      "additionalProperties": false,
+      "properties": {
+        "altitude_asl_m": {
+          "default": 0.0,
+          "title": "Altitude Asl M",
+          "type": "number"
+        },
+        "ambient_temperature_k": {
+          "default": 298.15,
+          "exclusiveMinimum": 0.0,
+          "title": "Ambient Temperature K",
+          "type": "number"
+        },
+        "icing_requested": {
+          "default": false,
+          "title": "Icing Requested",
+          "type": "boolean"
+        },
+        "pressure_pa": {
+          "default": 101325.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Pressure Pa",
+          "type": "number"
+        },
+        "rain_mm_h": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Rain Mm H",
+          "type": "number"
+        },
+        "relative_humidity": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Relative Humidity",
+          "type": "number"
+        },
+        "snow_water_equivalent_mm_h": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Snow Water Equivalent Mm H",
+          "type": "number"
+        },
+        "terrain_asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Terrain Asset Id"
+        },
+        "turbulence_pct": {
+          "default": 10.0,
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "Turbulence Pct",
+          "type": "number"
+        },
+        "wind_world_m_s": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Wind World M S",
+          "type": "array"
+        },
+        "world_frame": {
+          "const": "local_right_handed_z_up",
+          "default": "local_right_handed_z_up",
+          "title": "World Frame",
+          "type": "string"
+        }
+      },
+      "title": "EnvironmentV2",
+      "type": "object"
+    },
+    "EvidenceRecordV2": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "document_revision": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Document Revision",
+          "type": "integer"
+        },
+        "engineering_input_sha256": {
+          "default": "",
+          "title": "Engineering Input Sha256",
+          "type": "string"
+        },
+        "evidence_id": {
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "title": "Metrics",
+          "type": "object"
+        },
+        "qualification_state": {
+          "default": "DEVELOPMENT",
+          "enum": [
+            "DEVELOPMENT",
+            "QUALIFIED",
+            "SYNTHETIC",
+            "UNVERIFIED"
+          ],
+          "title": "Qualification State",
+          "type": "string"
+        },
+        "revision_id": {
+          "default": "",
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "solver_id": {
+          "default": "lab_core",
+          "title": "Solver Id",
+          "type": "string"
+        },
+        "status": {
+          "default": "CURRENT",
+          "enum": [
+            "CURRENT",
+            "STALE",
+            "FAILED",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "title": "EvidenceRecordV2",
+      "type": "object"
+    },
+    "ExperimentRecordV2": {
+      "additionalProperties": false,
+      "properties": {
+        "backend_id": {
+          "default": "lab_core",
+          "title": "Backend Id",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "title": "Parameters",
+          "type": "object"
+        },
+        "scenario": {
+          "default": "hover-ideal",
+          "title": "Scenario",
+          "type": "string"
+        },
+        "seed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "title": "ExperimentRecordV2",
+      "type": "object"
+    },
+    "FreeformConstraintV2": {
+      "additionalProperties": false,
+      "properties": {
+        "a": {
+          "default": "",
+          "title": "A",
+          "type": "string"
+        },
+        "axis": {
+          "default": "",
+          "title": "Axis",
+          "type": "string"
+        },
+        "b": {
+          "default": "",
+          "title": "B",
+          "type": "string"
+        },
+        "kind": {
+          "default": "length",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pt_a": {
+          "default": 0,
+          "title": "Pt A",
+          "type": "integer"
+        },
+        "pt_b": {
+          "default": 0,
+          "title": "Pt B",
+          "type": "integer"
+        },
+        "target_xy": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Target Xy",
+          "type": "array"
+        },
+        "value": {
+          "default": 0.05,
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "title": "FreeformConstraintV2",
+      "type": "object"
+    },
+    "FreeformEntityV2": {
+      "additionalProperties": false,
+      "properties": {
+        "center": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Center"
+        },
+        "closed": {
+          "default": true,
+          "title": "Closed",
+          "type": "boolean"
+        },
+        "construction": {
+          "default": false,
+          "title": "Construction",
+          "type": "boolean"
+        },
+        "end_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Deg"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "default": "line",
+          "title": "Kind",
+          "type": "string"
+        },
+        "p0": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P0"
+        },
+        "p1": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P1"
+        },
+        "points": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Points"
+        },
+        "radius": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Radius"
+        },
+        "sides": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sides"
+        },
+        "slot_width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slot Width"
+        },
+        "start_deg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Deg"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "FreeformEntityV2",
+      "type": "object"
+    },
+    "FreeformFeatureV2": {
+      "additionalProperties": false,
+      "properties": {
+        "angle_rad": {
+          "default": 6.283185307179586,
+          "title": "Angle Rad",
+          "type": "number"
+        },
+        "count": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "depth_m": {
+          "default": 0.03,
+          "title": "Depth M",
+          "type": "number"
+        },
+        "flange_length_m": {
+          "default": 0.025,
+          "title": "Flange Length M",
+          "type": "number"
+        },
+        "k_factor": {
+          "default": 0.44,
+          "title": "K Factor",
+          "type": "number"
+        },
+        "loft_offset_m": {
+          "default": 0.06,
+          "title": "Loft Offset M",
+          "type": "number"
+        },
+        "loft_scale": {
+          "default": 0.55,
+          "title": "Loft Scale",
+          "type": "number"
+        },
+        "op": {
+          "default": "extrude_boss",
+          "title": "Op",
+          "type": "string"
+        },
+        "plane": {
+          "default": "YZ",
+          "title": "Plane",
+          "type": "string"
+        },
+        "radius_m": {
+          "default": 0.002,
+          "title": "Radius M",
+          "type": "number"
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FreeformSketchV2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "step_m": {
+          "default": [
+            0.05,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Step M",
+          "type": "array"
+        },
+        "suppressed": {
+          "default": false,
+          "title": "Suppressed",
+          "type": "boolean"
+        },
+        "symmetric": {
+          "default": false,
+          "title": "Symmetric",
+          "type": "boolean"
+        }
+      },
+      "title": "FreeformFeatureV2",
+      "type": "object"
+    },
+    "FreeformSketchV2": {
+      "additionalProperties": false,
+      "properties": {
+        "constraints": {
+          "items": {
+            "$ref": "#/$defs/FreeformConstraintV2"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "entities": {
+          "items": {
+            "$ref": "#/$defs/FreeformEntityV2"
+          },
+          "title": "Entities",
+          "type": "array"
+        },
+        "name": {
+          "default": "BaseSketch",
+          "title": "Name",
+          "type": "string"
+        },
+        "workplane": {
+          "$ref": "#/$defs/WorkplaneV2"
+        }
+      },
+      "title": "FreeformSketchV2",
+      "type": "object"
+    },
+    "GeometryAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "exact_geometry",
+            "display_mesh",
+            "drawing",
+            "parametric_source"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "sha256",
+        "role"
+      ],
+      "title": "GeometryAsset",
+      "type": "object"
+    },
+    "GeometrySectionV2": {
+      "additionalProperties": false,
+      "properties": {
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/GeometryAsset"
+          },
+          "title": "Assets",
+          "type": "array"
+        },
+        "legacy_parts": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Legacy Parts",
+          "type": "array"
+        },
+        "legacy_rotors": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Legacy Rotors",
+          "type": "array"
+        }
+      },
+      "title": "GeometrySectionV2",
+      "type": "object"
+    },
+    "MechanicalMateV2": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_child_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Anchor Child M",
+          "type": "array"
+        },
+        "anchor_parent_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Anchor Parent M",
+          "type": "array"
+        },
+        "axis_local": {
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Axis Local",
+          "type": "array"
+        },
+        "child_body": {
+          "minLength": 1,
+          "title": "Child Body",
+          "type": "string"
+        },
+        "coupled_mate_id": {
+          "default": "",
+          "title": "Coupled Mate Id",
+          "type": "string"
+        },
+        "drive_value": {
+          "default": 0.0,
+          "title": "Drive Value",
+          "type": "number"
+        },
+        "enforce_limits": {
+          "default": true,
+          "title": "Enforce Limits",
+          "type": "boolean"
+        },
+        "gear_ratio": {
+          "default": 1.0,
+          "title": "Gear Ratio",
+          "type": "number"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "default": "revolute",
+          "title": "Kind",
+          "type": "string"
+        },
+        "limit_max": {
+          "default": 180.0,
+          "title": "Limit Max",
+          "type": "number"
+        },
+        "limit_min": {
+          "default": -180.0,
+          "title": "Limit Min",
+          "type": "number"
+        },
+        "load_capacity_n": {
+          "default": 475.0,
+          "title": "Load Capacity N",
+          "type": "number"
+        },
+        "parent_body": {
+          "minLength": 1,
+          "title": "Parent Body",
+          "type": "string"
+        },
+        "pitch_radius_m": {
+          "default": 0.02,
+          "title": "Pitch Radius M",
+          "type": "number"
+        },
+        "secondary_value": {
+          "default": 0.0,
+          "title": "Secondary Value",
+          "type": "number"
+        },
+        "suppressed": {
+          "default": false,
+          "title": "Suppressed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "parent_body",
+        "child_body"
+      ],
+      "title": "MechanicalMateV2",
+      "type": "object"
+    },
+    "PartDefinitionV2": {
+      "additionalProperties": false,
+      "properties": {
+        "blades": {
+          "default": 2,
+          "minimum": 1,
+          "title": "Blades",
+          "type": "integer"
+        },
+        "catalog_id": {
+          "default": "",
+          "title": "Catalog Id",
+          "type": "string"
+        },
+        "category": {
+          "default": "Motors",
+          "title": "Category",
+          "type": "string"
+        },
+        "geometry_asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Geometry Asset Id"
+        },
+        "height_m": {
+          "default": 0.01,
+          "minimum": 0.0,
+          "title": "Height M",
+          "type": "number"
+        },
+        "id_m": {
+          "default": 0.005,
+          "minimum": 0.0,
+          "title": "Id M",
+          "type": "number"
+        },
+        "length_m": {
+          "default": 0.02,
+          "minimum": 0.0,
+          "title": "Length M",
+          "type": "number"
+        },
+        "mass_kg": {
+          "default": 0.01,
+          "minimum": 0.0,
+          "title": "Mass Kg",
+          "type": "number"
+        },
+        "name": {
+          "default": "Standard Part",
+          "title": "Name",
+          "type": "string"
+        },
+        "od_m": {
+          "default": 0.02,
+          "minimum": 0.0,
+          "title": "Od M",
+          "type": "number"
+        },
+        "part_def_id": {
+          "minLength": 1,
+          "title": "Part Def Id",
+          "type": "string"
+        },
+        "pitch_rad": {
+          "default": 0.2617993877991494,
+          "title": "Pitch Rad",
+          "type": "number"
+        },
+        "provenance": {
+          "default": "UNVERIFIED_ESTIMATE",
+          "title": "Provenance",
+          "type": "string"
+        },
+        "shape": {
+          "default": "motor_can",
+          "title": "Shape",
+          "type": "string"
+        },
+        "width_m": {
+          "default": 0.02,
+          "minimum": 0.0,
+          "title": "Width M",
+          "type": "number"
+        }
+      },
+      "required": [
+        "part_def_id"
+      ],
+      "title": "PartDefinitionV2",
+      "type": "object"
+    },
+    "PowertrainSelectionV2": {
+      "additionalProperties": false,
+      "properties": {
+        "active_battery_part_id": {
+          "default": "bat_6s_10000_hv",
+          "title": "Active Battery Part Id",
+          "type": "string"
+        },
+        "active_propulsion_part_id": {
+          "default": "motor_mn3508_kv380",
+          "title": "Active Propulsion Part Id",
+          "type": "string"
+        },
+        "alt_prop_mode": {
+          "default": 0,
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Alt Prop Mode",
+          "type": "integer"
+        },
+        "cal_measured_hover_a": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cal Measured Hover A",
+          "type": "number"
+        },
+        "cal_measured_mass_kg": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cal Measured Mass Kg",
+          "type": "number"
+        },
+        "cal_measured_max_thrust_n": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cal Measured Max Thrust N",
+          "type": "number"
+        },
+        "cal_measured_r0_ohm": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cal Measured R0 Ohm",
+          "type": "number"
+        },
+        "hardware_catalog_idx": {
+          "default": 0,
+          "maximum": 32,
+          "minimum": 0,
+          "title": "Hardware Catalog Idx",
+          "type": "integer"
+        },
+        "motor_cooling_grade": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Motor Cooling Grade",
+          "type": "integer"
+        },
+        "toroidal_prop_enabled": {
+          "default": false,
+          "title": "Toroidal Prop Enabled",
+          "type": "boolean"
+        },
+        "use_bench_calibration": {
+          "default": false,
+          "title": "Use Bench Calibration",
+          "type": "boolean"
+        }
+      },
+      "title": "PowertrainSelectionV2",
+      "type": "object"
+    },
+    "PresentationPreferencesV2": {
+      "additionalProperties": false,
+      "properties": {
+        "animate_flapping": {
+          "default": false,
+          "title": "Animate Flapping",
+          "type": "boolean"
+        },
+        "animate_mates": {
+          "default": false,
+          "title": "Animate Mates",
+          "type": "boolean"
+        },
+        "camera_distance_m": {
+          "default": 1.65,
+          "title": "Camera Distance M",
+          "type": "number"
+        },
+        "camera_pitch_rad": {
+          "default": 0.42,
+          "title": "Camera Pitch Rad",
+          "type": "number"
+        },
+        "camera_target_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Camera Target M",
+          "type": "array"
+        },
+        "camera_yaw_rad": {
+          "default": 0.65,
+          "title": "Camera Yaw Rad",
+          "type": "number"
+        },
+        "explode_factor": {
+          "default": 0.0,
+          "title": "Explode Factor",
+          "type": "number"
+        },
+        "nav_preset": {
+          "default": "Standard",
+          "enum": [
+            "Standard",
+            "Fusion360",
+            "SolidWorks",
+            "Blender",
+            "SiemensNX"
+          ],
+          "title": "Nav Preset",
+          "type": "string"
+        },
+        "no_python_mode": {
+          "default": false,
+          "title": "No Python Mode",
+          "type": "boolean"
+        },
+        "open_drawing_sheet": {
+          "default": false,
+          "title": "Open Drawing Sheet",
+          "type": "boolean"
+        },
+        "open_node_editor": {
+          "default": false,
+          "title": "Open Node Editor",
+          "type": "boolean"
+        },
+        "open_peer_sharing": {
+          "default": false,
+          "title": "Open Peer Sharing",
+          "type": "boolean"
+        },
+        "open_polar_convergence": {
+          "default": false,
+          "title": "Open Polar Convergence",
+          "type": "boolean"
+        },
+        "open_python_console": {
+          "default": false,
+          "title": "Open Python Console",
+          "type": "boolean"
+        },
+        "open_tutorial_gallery": {
+          "default": false,
+          "title": "Open Tutorial Gallery",
+          "type": "boolean"
+        },
+        "open_unified_workflow": {
+          "default": false,
+          "title": "Open Unified Workflow",
+          "type": "boolean"
+        },
+        "open_variables_window": {
+          "default": false,
+          "title": "Open Variables Window",
+          "type": "boolean"
+        },
+        "pdm_status_line": {
+          "default": "Vault idle (Rev A IN_WORK)",
+          "title": "Pdm Status Line",
+          "type": "string"
+        },
+        "pdm_user": {
+          "default": "lead_eng",
+          "title": "Pdm User",
+          "type": "string"
+        },
+        "pick_face_action": {
+          "default": 0,
+          "title": "Pick Face Action",
+          "type": "integer"
+        },
+        "shading_mode": {
+          "default": 0,
+          "title": "Shading Mode",
+          "type": "integer"
+        },
+        "show_cfd_isosurface": {
+          "default": false,
+          "title": "Show Cfd Isosurface",
+          "type": "boolean"
+        },
+        "show_class_a_gordon": {
+          "default": false,
+          "title": "Show Class A Gordon",
+          "type": "boolean"
+        },
+        "show_engineering_suites": {
+          "default": false,
+          "title": "Show Engineering Suites",
+          "type": "boolean"
+        },
+        "show_mate_gizmos": {
+          "default": false,
+          "title": "Show Mate Gizmos",
+          "type": "boolean"
+        },
+        "show_pfd_hud": {
+          "default": false,
+          "title": "Show Pfd Hud",
+          "type": "boolean"
+        },
+        "show_rc_hud": {
+          "default": false,
+          "title": "Show Rc Hud",
+          "type": "boolean"
+        },
+        "show_streamlines": {
+          "default": true,
+          "title": "Show Streamlines",
+          "type": "boolean"
+        },
+        "spin_phase_rad": {
+          "default": 0.0,
+          "title": "Spin Phase Rad",
+          "type": "number"
+        },
+        "suites_active_tab": {
+          "default": -1,
+          "title": "Suites Active Tab",
+          "type": "integer"
+        },
+        "unit_system": {
+          "default": "MetricSI",
+          "enum": [
+            "MetricSI",
+            "AviationImperial"
+          ],
+          "title": "Unit System",
+          "type": "string"
+        },
+        "use_usb_joystick": {
+          "default": false,
+          "title": "Use Usb Joystick",
+          "type": "boolean"
+        },
+        "viewport_layout": {
+          "default": 0,
+          "title": "Viewport Layout",
+          "type": "integer"
+        }
+      },
+      "title": "PresentationPreferencesV2",
+      "type": "object"
+    },
+    "RigidBodyNodeV2": {
+      "additionalProperties": false,
+      "properties": {
+        "collision_enabled": {
+          "default": true,
+          "title": "Collision Enabled",
+          "type": "boolean"
+        },
+        "grounded": {
+          "default": false,
+          "title": "Grounded",
+          "type": "boolean"
+        },
+        "half_extents_m": {
+          "default": [
+            0.05,
+            0.05,
+            0.02
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Half Extents M",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "local_quat_wxyz": {
+          "default": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Local Quat Wxyz",
+          "type": "array"
+        },
+        "mass_kg": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "title": "Mass Kg",
+          "type": "number"
+        },
+        "name": {
+          "default": "Body",
+          "title": "Name",
+          "type": "string"
+        },
+        "parent_body_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Body Id"
+        },
+        "subassembly_id": {
+          "default": "root",
+          "title": "Subassembly Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "RigidBodyNodeV2",
+      "type": "object"
+    },
+    "SolverConfigV2": {
+      "additionalProperties": false,
+      "properties": {
+        "bird_mass_kg": {
+          "default": 0.45,
+          "minimum": 0.0,
+          "title": "Bird Mass Kg",
+          "type": "number"
+        },
+        "bird_velocity_m_s": {
+          "default": 45.0,
+          "minimum": 0.0,
+          "title": "Bird Velocity M S",
+          "type": "number"
+        },
+        "cfd_include_rotors": {
+          "default": true,
+          "title": "Cfd Include Rotors",
+          "type": "boolean"
+        },
+        "cfd_outlet_gauge_pa": {
+          "default": 0.0,
+          "title": "Cfd Outlet Gauge Pa",
+          "type": "number"
+        },
+        "cfd_turbulence_intensity_pct": {
+          "default": 1.5,
+          "minimum": 0.0,
+          "title": "Cfd Turbulence Intensity Pct",
+          "type": "number"
+        },
+        "cfd_wall_roughness_m": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cfd Wall Roughness M",
+          "type": "number"
+        },
+        "fea_load_factor_g": {
+          "default": 4.5,
+          "title": "Fea Load Factor G",
+          "type": "number"
+        },
+        "nonlinear_fea_mode": {
+          "default": 2,
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Nonlinear Fea Mode",
+          "type": "integer"
+        },
+        "viscous_cfd_closure": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Viscous Cfd Closure",
+          "type": "integer"
+        },
+        "viscous_cfd_cont_tol": {
+          "default": 0.0005,
+          "exclusiveMinimum": 0.0,
+          "title": "Viscous Cfd Cont Tol",
+          "type": "number"
+        },
+        "viscous_cfd_max_iters": {
+          "default": 420,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Viscous Cfd Max Iters",
+          "type": "integer"
+        },
+        "viscous_cfd_mom_tol": {
+          "default": 0.001,
+          "exclusiveMinimum": 0.0,
+          "title": "Viscous Cfd Mom Tol",
+          "type": "number"
+        },
+        "viscous_cfd_res": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Viscous Cfd Res",
+          "type": "integer"
+        },
+        "wall_heat_flux_w_m2": {
+          "default": 0.0,
+          "title": "Wall Heat Flux W M2",
+          "type": "number"
+        }
+      },
+      "title": "SolverConfigV2",
+      "type": "object"
+    },
+    "VehicleParamsV2": {
+      "additionalProperties": false,
+      "properties": {
+        "airfoil_code": {
+          "default": "2412",
+          "minLength": 1,
+          "title": "Airfoil Code",
+          "type": "string"
+        },
+        "airspeed_m_s": {
+          "default": 18.0,
+          "minimum": 0.0,
+          "title": "Airspeed M S",
+          "type": "number"
+        },
+        "alpha_rad": {
+          "default": 0.09599310885968812,
+          "title": "Alpha Rad",
+          "type": "number"
+        },
+        "arm_length_m": {
+          "default": 0.3,
+          "exclusiveMinimum": 0.0,
+          "title": "Arm Length M",
+          "type": "number"
+        },
+        "battery_capacity_ah": {
+          "default": 10.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Battery Capacity Ah",
+          "type": "number"
+        },
+        "battery_cells_s": {
+          "default": 6,
+          "maximum": 24,
+          "minimum": 1,
+          "title": "Battery Cells S",
+          "type": "integer"
+        },
+        "battery_mass_kg": {
+          "default": 1.55,
+          "minimum": 0.0,
+          "title": "Battery Mass Kg",
+          "type": "number"
+        },
+        "battery_r0_ohm": {
+          "default": 0.025,
+          "exclusiveMinimum": 0.0,
+          "title": "Battery R0 Ohm",
+          "type": "number"
+        },
+        "cargo_mass_kg": {
+          "default": 1.8,
+          "minimum": 0.0,
+          "title": "Cargo Mass Kg",
+          "type": "number"
+        },
+        "dihedral_rad": {
+          "default": 0.07853981633974483,
+          "title": "Dihedral Rad",
+          "type": "number"
+        },
+        "frame_mass_kg": {
+          "default": 1.2,
+          "exclusiveMinimum": 0.0,
+          "title": "Frame Mass Kg",
+          "type": "number"
+        },
+        "frame_width_m": {
+          "default": 0.145,
+          "exclusiveMinimum": 0.0,
+          "title": "Frame Width M",
+          "type": "number"
+        },
+        "fuel_mass_kg": {
+          "default": 0.85,
+          "minimum": 0.0,
+          "title": "Fuel Mass Kg",
+          "type": "number"
+        },
+        "fuselage_length_m": {
+          "default": 1.12,
+          "exclusiveMinimum": 0.0,
+          "title": "Fuselage Length M",
+          "type": "number"
+        },
+        "fuselage_radius_m": {
+          "default": 0.085,
+          "exclusiveMinimum": 0.0,
+          "title": "Fuselage Radius M",
+          "type": "number"
+        },
+        "hub_height_m": {
+          "default": 0.048,
+          "exclusiveMinimum": 0.0,
+          "title": "Hub Height M",
+          "type": "number"
+        },
+        "main_rotor_diameter_m": {
+          "default": 1.48,
+          "exclusiveMinimum": 0.0,
+          "title": "Main Rotor Diameter M",
+          "type": "number"
+        },
+        "motor_mass_kg": {
+          "default": 0.103,
+          "exclusiveMinimum": 0.0,
+          "title": "Motor Mass Kg",
+          "type": "number"
+        },
+        "payload_mass_kg": {
+          "default": 0.35,
+          "minimum": 0.0,
+          "title": "Payload Mass Kg",
+          "type": "number"
+        },
+        "pilot_mass_kg": {
+          "default": 60.0,
+          "minimum": 0.0,
+          "title": "Pilot Mass Kg",
+          "type": "number"
+        },
+        "prop_blades": {
+          "default": 2,
+          "maximum": 12,
+          "minimum": 1,
+          "title": "Prop Blades",
+          "type": "integer"
+        },
+        "prop_diameter_m": {
+          "default": 0.381,
+          "exclusiveMinimum": 0.0,
+          "title": "Prop Diameter M",
+          "type": "number"
+        },
+        "prop_pitch_rad": {
+          "default": 0.2792526803190927,
+          "title": "Prop Pitch Rad",
+          "type": "number"
+        },
+        "root_chord_m": {
+          "default": 0.28,
+          "exclusiveMinimum": 0.0,
+          "title": "Root Chord M",
+          "type": "number"
+        },
+        "rotor_count": {
+          "default": 4,
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Rotor Count",
+          "type": "integer"
+        },
+        "rotor_rpm": {
+          "default": 4800.0,
+          "minimum": 0.0,
+          "title": "Rotor Rpm",
+          "type": "number"
+        },
+        "screw_size_idx": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Screw Size Idx",
+          "type": "integer"
+        },
+        "sweep_rad": {
+          "default": 0.20943951023931956,
+          "title": "Sweep Rad",
+          "type": "number"
+        },
+        "tail_boom_length_m": {
+          "default": 0.88,
+          "exclusiveMinimum": 0.0,
+          "title": "Tail Boom Length M",
+          "type": "number"
+        },
+        "tip_chord_m": {
+          "default": 0.16,
+          "exclusiveMinimum": 0.0,
+          "title": "Tip Chord M",
+          "type": "number"
+        },
+        "titanium_screws": {
+          "default": false,
+          "title": "Titanium Screws",
+          "type": "boolean"
+        },
+        "twist_tip_rad": {
+          "default": -0.04363323129985824,
+          "title": "Twist Tip Rad",
+          "type": "number"
+        },
+        "vtol_tilt_rad": {
+          "default": 0.0,
+          "title": "Vtol Tilt Rad",
+          "type": "number"
+        },
+        "wing_tc_ratio": {
+          "default": 0.09,
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Wing Tc Ratio",
+          "type": "number"
+        },
+        "wingspan_m": {
+          "default": 1.65,
+          "exclusiveMinimum": 0.0,
+          "title": "Wingspan M",
+          "type": "number"
+        },
+        "wire_awg": {
+          "default": 12,
+          "maximum": 30,
+          "minimum": 2,
+          "title": "Wire Awg",
+          "type": "integer"
+        }
+      },
+      "title": "VehicleParamsV2",
+      "type": "object"
+    },
+    "WorkplaneV2": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "XY",
+          "title": "Kind",
+          "type": "string"
+        },
+        "normal": {
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Normal",
+          "type": "array"
+        },
+        "origin_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Origin M",
+          "type": "array"
+        },
+        "u_axis": {
+          "default": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "U Axis",
+          "type": "array"
+        },
+        "v_axis": {
+          "default": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "V Axis",
+          "type": "array"
+        }
+      },
+      "title": "WorkplaneV2",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "assembly": {
+      "$ref": "#/$defs/AssemblyV2"
+    },
+    "boundary_conditions": {
+      "$ref": "#/$defs/BoundaryConditionsV2"
+    },
+    "classification": {
+      "$ref": "#/$defs/ClassificationV2"
+    },
+    "composite_layup": {
+      "$ref": "#/$defs/CompositeLayupV2"
+    },
+    "control_graph": {
+      "$ref": "#/$defs/ControlGraphV2"
+    },
+    "conventions": {
+      "$ref": "#/$defs/ConventionsV2"
+    },
+    "discipline_params": {
+      "$ref": "#/$defs/DisciplineParamsV2"
+    },
+    "document_version": {
+      "const": "2.0",
+      "default": "2.0",
+      "title": "Document Version",
+      "type": "string"
+    },
+    "environment": {
+      "$ref": "#/$defs/EnvironmentV2"
+    },
+    "evidence_records": {
+      "items": {
+        "$ref": "#/$defs/EvidenceRecordV2"
+      },
+      "title": "Evidence Records",
+      "type": "array"
+    },
+    "experiment": {
+      "$ref": "#/$defs/ExperimentRecordV2"
+    },
+    "geometry": {
+      "$ref": "#/$defs/GeometrySectionV2"
+    },
+    "metadata": {
+      "$ref": "#/$defs/DocumentMetadataV2"
+    },
+    "part_studio": {
+      "$ref": "#/$defs/CustomPartV2"
+    },
+    "powertrain_selection": {
+      "$ref": "#/$defs/PowertrainSelectionV2"
+    },
+    "presentation_preferences": {
+      "$ref": "#/$defs/PresentationPreferencesV2"
+    },
+    "schema_id": {
+      "const": "aeroforge.engineering_document.v2",
+      "default": "aeroforge.engineering_document.v2",
+      "title": "Schema Id",
+      "type": "string"
+    },
+    "solver_config": {
+      "$ref": "#/$defs/SolverConfigV2"
+    },
+    "vehicle_params": {
+      "$ref": "#/$defs/VehicleParamsV2"
+    }
+  },
+  "title": "EngineeringDocumentV2",
+  "type": "object"
+}

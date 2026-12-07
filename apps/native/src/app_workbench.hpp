@@ -27,22 +27,33 @@ public:
     ~AppWorkbench();
 
     bool init(gl33::Dispatch *gl, const std::filesystem::path &repo_root);
+    void init_headless_for_tests(const std::filesystem::path &repo_root);
     void shutdown();
 
     void apply_light_cad_theme();
     void render_ui_and_scene(float dt_s, int fb_w, int fb_h);
     bool export_viewport_png(const std::string &path);
 
-    // State manipulation + undo/redo
+    // State manipulation + undo/redo + Phase 2 Document Lifecycle
     void switch_family(VehicleFamily family);
+    bool new_project(VehicleFamily family);
+    bool open_project_file(const std::filesystem::path &path);
+    bool save_project_file(const std::filesystem::path &path, const lab::TransactionalFaultHook *fault_hook = nullptr);
+    bool save_project_copy_preserving_id(const std::filesystem::path &path);
+    bool fork_project_to_file(const std::filesystem::path &path, const std::string &new_name = "");
+    bool save_version_snapshot(const std::string &note = "");
+    std::vector<lab::DocumentVersionEntry> list_versions() const;
+    bool restore_version_snapshot(const lab::DocumentVersionEntry &entry);
     void push_undo_snapshot();
     void undo();
     void redo();
     void rebuild_geometry();
     bool autosave_session();
     bool restore_last_session();
+    bool restore_recovery_for_project(const std::string &project_id);
 
     AircraftDesignParams params;
+    DocumentIdentityMeta doc_meta;
     ViewportLayout viewport_layout = ViewportLayout::Single3D;
     ShadingMode shading_mode = ShadingMode::ShadedEdges;
     bool dark_canvas = false;
@@ -119,10 +130,13 @@ private:
     int last_vp_h_ = 640;
     float autosave_accum_s_ = 0.0f;
     std::uint64_t last_autosaved_rev_ = 0;
+    std::uint64_t last_engineering_rev_hash_ = 0;
     gl33::GLuint logo_tex_ = 0;
 
     struct PendingNativeSolve {
         enum class Kind { ViscousCfd, NonlinearFea, Conformal3D } kind = Kind::ViscousCfd;
+        std::string project_id;
+        std::string engineering_input_sha256;
         std::uint64_t design_rev_hash = 0;
         bool canceled = false;
         bool failed = false;

@@ -206,72 +206,67 @@ void AppWorkbench::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
 
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New Multirotor")) switch_family(VehicleFamily::Multirotor);
-        if (ImGui::MenuItem("New Fixed-Wing Airplane")) switch_family(VehicleFamily::FixedWing);
-        if (ImGui::MenuItem("New Helicopter")) switch_family(VehicleFamily::Helicopter);
-        if (ImGui::MenuItem("New VTOL Tiltrotor")) switch_family(VehicleFamily::VTOL);
-        if (ImGui::MenuItem("New Twin-Float Seaplane")) switch_family(VehicleFamily::Seaplane);
-        if (ImGui::MenuItem("New Swept Jet Aircraft")) switch_family(VehicleFamily::Jet);
-        if (ImGui::MenuItem("New Insect Micro-Flapper MAV")) switch_family(VehicleFamily::InsectFlapper);
-        if (ImGui::MenuItem("New Morphing-Wing Flyer (PigeonBot)")) switch_family(VehicleFamily::MorphingWing);
-        if (ImGui::MenuItem("New Cargo Slung-Load Hex (Carrier)")) switch_family(VehicleFamily::CargoUAV);
-        if (ImGui::MenuItem("New VTOL Tailsitter (dRehmFlight)")) switch_family(VehicleFamily::Tailsitter);
-        if (ImGui::MenuItem("New Swept Flying Wing (Project-Air)")) switch_family(VehicleFamily::FlyingWing);
-        if (ImGui::MenuItem("New 2-Stage Rocket / Hypersonic (Phase 4)")) switch_family(VehicleFamily::RocketSpacecraft);
-        if (ImGui::MenuItem("New Transonic Airliner (NASA CRM)")) switch_family(VehicleFamily::Airliner);
-        if (ImGui::MenuItem("New Custom Part Sketch")) switch_family(VehicleFamily::CustomPart);
+        if (ImGui::MenuItem("New Multirotor")) new_project(VehicleFamily::Multirotor);
+        if (ImGui::MenuItem("New Fixed-Wing Airplane")) new_project(VehicleFamily::FixedWing);
+        if (ImGui::MenuItem("New Helicopter")) new_project(VehicleFamily::Helicopter);
+        if (ImGui::MenuItem("New VTOL Tiltrotor")) new_project(VehicleFamily::VTOL);
+        if (ImGui::MenuItem("New Twin-Float Seaplane")) new_project(VehicleFamily::Seaplane);
+        if (ImGui::MenuItem("New Swept Jet Aircraft")) new_project(VehicleFamily::Jet);
+        if (ImGui::MenuItem("New Insect Micro-Flapper MAV")) new_project(VehicleFamily::InsectFlapper);
+        if (ImGui::MenuItem("New Morphing-Wing Flyer (PigeonBot)")) new_project(VehicleFamily::MorphingWing);
+        if (ImGui::MenuItem("New Cargo Slung-Load Hex (Carrier)")) new_project(VehicleFamily::CargoUAV);
+        if (ImGui::MenuItem("New VTOL Tailsitter (dRehmFlight)")) new_project(VehicleFamily::Tailsitter);
+        if (ImGui::MenuItem("New Swept Flying Wing (Project-Air)")) new_project(VehicleFamily::FlyingWing);
+        if (ImGui::MenuItem("New 2-Stage Rocket / Hypersonic (Phase 4)")) new_project(VehicleFamily::RocketSpacecraft);
+        if (ImGui::MenuItem("New Transonic Airliner (NASA CRM)")) new_project(VehicleFamily::Airliner);
+        if (ImGui::MenuItem("New Custom Part Sketch")) new_project(VehicleFamily::CustomPart);
         ImGui::Separator();
         if (ImGui::MenuItem("Open Project (.json)...")) {
             const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
             if (!path.empty()) {
-                std::ifstream ifs(path);
-                if (!ifs.is_open()) {
-                    export_banner = "Open failed (cannot read file): " + path;
-                } else {
-                    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                    AircraftDesignParams loaded{};
-                    if (!text.empty() && WorkerIPC::load_project_payload_json(text, loaded)) {
-                        push_undo_snapshot();
-                        params = std::move(loaded);
-                        cfd_fea_cache = EmbeddedCfdFeaCache{};
-                        rebuild_geometry();
-                        export_banner = "Opened: " + path;
-                    } else {
-                        export_banner = "Open failed (corrupted or unsupported JSON): " + path;
-                    }
+                open_project_file(std::filesystem::path(path));
+            }
+        }
+        if (ImGui::MenuItem("Save Project")) {
+            if (!doc_meta.active_file_path.empty()) {
+                save_project_file(std::filesystem::path(doc_meta.active_file_path));
+            } else {
+                const auto path = native_save_file_dialog("project.v2.json", "JSON Project", "json");
+                if (!path.empty()) {
+                    save_project_file(std::filesystem::path(path));
                 }
             }
         }
-        if (ImGui::MenuItem("Save Project Copy...")) {
-            const auto path = native_save_file_dialog("project.json", "JSON Project", "json");
+        if (ImGui::MenuItem("Save Project Copy (Preserve ID)...")) {
+            const auto path = native_save_file_dialog("project_copy.v2.json", "JSON Project", "json");
             if (!path.empty()) {
-                const auto dst = std::filesystem::path(path);
-                const auto tmp = std::filesystem::path(path + ".tmp");
-                std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-                bool write_ok = ofs.is_open();
-                if (write_ok) {
-                    ofs << ipc_->build_project_payload_json(params);
-                    ofs.flush();
-                    write_ok = ofs.good() && !ofs.fail();
-                }
-                ofs.close();
-                if (ofs.fail()) write_ok = false;
-                std::error_code ec;
-                if (write_ok) {
-                    std::filesystem::rename(tmp, dst, ec);
-                    if (ec) {
-                        std::filesystem::copy_file(tmp, dst, std::filesystem::copy_options::overwrite_existing, ec);
-                        std::error_code rm_ec;
-                        std::filesystem::remove(tmp, rm_ec);
-                    }
-                } else {
-                    std::filesystem::remove(tmp, ec);
-                }
-                export_banner = (write_ok && !ec) ? ("Saved project snapshot to " + path)
-                                                  : ("Save FAILED (" + ec.message() + "): " + path);
+                save_project_copy_preserving_id(std::filesystem::path(path));
             }
         }
-        if (ImGui::MenuItem("Restore Last Autosave Session")) {
+        if (ImGui::MenuItem("Fork As Independent Project (New ID)...")) {
+            const auto path = native_save_file_dialog("project_fork.v2.json", "JSON Project", "json");
+            if (!path.empty()) {
+                fork_project_to_file(std::filesystem::path(path));
+            }
+        }
+        if (ImGui::MenuItem("Save Version Snapshot")) {
+            save_version_snapshot("Manual snapshot");
+        }
+        if (ImGui::BeginMenu("Restore Version Snapshot")) {
+            const auto vers = list_versions();
+            if (vers.empty()) {
+                ImGui::MenuItem("No versions saved for this project", nullptr, false, false);
+            } else {
+                for (auto it = vers.rbegin(); it != vers.rend(); ++it) {
+                    const std::string lbl = "v" + std::to_string(it->version) + " [" + it->id + "] " + it->note;
+                    if (ImGui::MenuItem(lbl.c_str())) {
+                        restore_version_snapshot(*it);
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Restore Project Recovery Snapshot")) {
             restore_last_session();
         }
         ImGui::Separator();

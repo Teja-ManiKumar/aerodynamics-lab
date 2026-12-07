@@ -17,10 +17,16 @@ from desktop_worker.io import write_result, write_started  # noqa: E402
 from desktop_worker.learning_experiments import create_guided_experiment_bundle, save_and_reproduce_experiment  # noqa: E402
 from desktop_worker.project_workflow import (  # noqa: E402
     ProjectWorkflowError,
+    create_document_v2,
     create_project_document,
+    fork_project_document_file,
+    inspect_and_validate_document_v2,
     inspect_and_validate_project,
+    list_document_versions_v2,
     list_project_versions,
+    recover_last_valid_document_v2,
     recover_last_valid_project,
+    save_and_version_document_v2,
     save_and_version_project,
     write_recovery_snapshot,
 )
@@ -185,6 +191,12 @@ def main() -> int:
             "export-y145-svg",
             "import-vsp3",
             "export-pvd",
+            "validate-v2",
+            "migrate-v2",
+            "save-version-v2",
+            "list-versions-v2",
+            "recover-v2",
+            "fork-v2",
             "run",
         ),
     )
@@ -776,6 +788,25 @@ def main() -> int:
             project = import_legacy_project(raw)
             payload = project.model_dump(mode="json")
             write_result(args.output, payload)
+        elif args.command in ("validate-v2", "migrate-v2"):
+            asset_root = args.asset_root or args.input.parent
+            doc = inspect_and_validate_document_v2(args.input.read_text(encoding="utf-8"), asset_root)
+            payload = doc.model_dump(mode="json")
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            write_result(args.output, payload)
+        elif args.command == "save-version-v2":
+            asset_root = args.asset_root or args.input.parent
+            doc = inspect_and_validate_document_v2(args.input.read_text(encoding="utf-8"), asset_root)
+            payload = save_and_version_document_v2(doc, asset_root, args.output, create_version=True, note=args.note)
+        elif args.command == "list-versions-v2":
+            payload = list_document_versions_v2(args.input)
+            write_result(args.output, payload)
+        elif args.command == "recover-v2":
+            payload = recover_last_valid_document_v2(args.input, restore_to=args.restore_to)
+            write_result(args.output, payload)
+        elif args.command == "fork-v2":
+            asset_root = args.asset_root or args.input.parent
+            payload = fork_project_document_file(args.input, args.output, asset_root=asset_root, new_name=args.note or None)
         else:
             asset_root = args.asset_root or args.input.parent
             raw_text = args.input.read_text(encoding="utf-8")

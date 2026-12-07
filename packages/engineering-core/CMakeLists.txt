@@ -38,10 +38,14 @@ add_library(lab_core STATIC
     src/control_compiler_pro.cpp
     src/ecosystem_bridges.cpp
     src/peer_bundle.cpp
+    src/engineering_document.cpp
 )
 target_include_directories(lab_core PUBLIC include)
 target_compile_features(lab_core PUBLIC cxx_std_20)
 set_target_properties(lab_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+    target_link_libraries(lab_core PUBLIC bcrypt)
+endif()
 
 find_package(OpenMP QUIET)
 if(OpenMP_CXX_FOUND)
@@ -137,6 +141,10 @@ add_executable(ctest_cpp_core_pro tests/test_cpp_core_pro.cpp)
 target_link_libraries(ctest_cpp_core_pro PRIVATE lab_core)
 add_test(NAME engineering_cpp_core_pro COMMAND ctest_cpp_core_pro)
 
+add_executable(ctest_engineering_document tests/test_engineering_document.cpp)
+target_link_libraries(ctest_engineering_document PRIVATE lab_core)
+add_test(NAME engineering_document COMMAND ctest_engineering_document)
+
 add_executable(ctest_release_assert_guard tests/test_release_assert_guard.cpp)
 target_link_libraries(ctest_release_assert_guard PRIVATE lab_core)
 add_test(NAME engineering_release_assert_guard COMMAND ctest_release_assert_guard)
@@ -146,7 +154,7 @@ set_tests_properties(engineering_release_assert_guard PROPERTIES WILL_FAIL TRUE)
 foreach(_tst lab_core_test ctest_mms_vv ctest_amr_sparse ctest_advanced_fea_adjoint ctest_cad_hil_uq
              ctest_industrial_ext ctest_poly_hypersonic ctest_coupled_ekf_swarm ctest_g04_g30_solvers
              ctest_enterprise_nx_pro ctest_arbitrary_3d_solvers ctest_enterprise_tier1_suite
-             ctest_top_grade_suite ctest_cpp_core_pro)
+             ctest_top_grade_suite ctest_cpp_core_pro ctest_engineering_document)
     if(MSVC)
         target_compile_options(${_tst} PRIVATE /UNDEBUG)
     else()

@@ -14,6 +14,7 @@
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/control_compiler_pro.hpp"
+#include "lab/engineering_document.hpp"
 
 #include <array>
 #include <cstdint>
@@ -771,6 +772,29 @@ struct LiveEvidenceSummary {
     double harness_derating_factor = 1.0;
     double mates_swept_min_clearance_mm = 999.0;
     bool mates_swept_interference = false;
+};
+
+struct DocumentIdentityMeta {
+    std::string schema_id = "aeroforge.engineering_document.v2";
+    std::string document_version = "2.0";
+    std::string project_id;
+    std::string revision_id;
+    std::string parent_revision_id;
+    std::string forked_from_project_id;
+    std::string forked_from_revision_id;
+    int document_revision = 1;
+    std::string author = "lead_eng";
+    std::string migrated_from_version;
+    bool legacy_uuid5_migrated = false;
+    std::string design_template;
+    std::string benchmark_preset;
+    std::string active_file_path;
+    std::string engineering_input_sha256;
+    std::string experiment_scenario = "hover-ideal";
+    std::string experiment_backend_id = "lab_core";
+    int experiment_seed = 0;
+    std::vector<lab::DocumentEvidenceRecord> evidence_records;
+    std::vector<std::string> unsupported_features;
 };
 
 } // namespace aerolab

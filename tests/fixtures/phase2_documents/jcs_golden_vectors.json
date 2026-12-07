@@ -1,0 +1,32 @@
+[
+  {
+    "id": "empty_object",
+    "json_text": "{}",
+    "expected_jcs": "{}",
+    "expected_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+    "id": "ascii_key_sort_and_primitives",
+    "json_text": "{\"z\": true, \"a\": null, \"B\": false, \"10\": 42}",
+    "expected_jcs": "{\"10\":42,\"B\":false,\"a\":null,\"z\":true}",
+    "expected_sha256": "545b49f3f32ced5c8eeed5e202a8ab39e334b1472f7282536ffda80358ace187"
+  },
+  {
+    "id": "number_normalization",
+    "json_text": "{\"neg_zero\": -0.0, \"pos_one\": 1.000, \"small\": 0.000001, \"exp_small\": 0.0000001, \"exp_large\": 1e21, \"int_neg\": -15}",
+    "expected_jcs": "{\"exp_large\":1e+21,\"exp_small\":1e-7,\"int_neg\":-15,\"neg_zero\":0,\"pos_one\":1,\"small\":0.000001}",
+    "expected_sha256": "6d382d4f6f805f4d3da853569b641cb0c217131f60cda38f3c2b85f5c4f6df88"
+  },
+  {
+    "id": "utf16_key_sort_order",
+    "json_text": "{\"\\uffff\": 4, \"\\ud83d\\ude00\": 3, \"\\u00e9\": 2, \"a\": 1}",
+    "expected_jcs": "{\"a\":1,\"\u00e9\":2,\"\ud83d\ude00\":3,\"\uffff\":4}",
+    "expected_sha256": "8a2ac6a54a6975c8dcd83c8ae0e9855db5f4976a1908991f0070bbcab8c183be"
+  },
+  {
+    "id": "rfc8785_string_escapes",
+    "json_text": "{\"s\": \"line1\\n\\t\\\"quote\\\"\\\\slash\\u0008\\u000c\"}",
+    "expected_jcs": "{\"s\":\"line1\\n\\t\\\"quote\\\"\\\\slash\\b\\f\"}",
+    "expected_sha256": "4c6344b834ae00d65ad4cfcc08eebc662e7d7b93fcd1039901a9b595cb6ded12"
+  }
+]

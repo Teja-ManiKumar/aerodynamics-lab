@@ -1,0 +1,276 @@
+{
+  "manifest_version": "1.0",
+  "phase": "Original Phase 2 \u2014 Universal Engineering Document Architecture",
+  "fixtures": [
+    {
+      "filename": "legacy_multirotor.json",
+      "source_origin": "data/designs/quad_mn3508_6s.json",
+      "category": "legacy_multirotor",
+      "sha256": "32087645cc69ea66ab79208905c35a512b5053d6d78a1c6c7421252ccd3d5716",
+      "byte_size": 3452,
+      "legacy_version": "0.1",
+      "supported_fields_summary": [
+        "schema_version",
+        "name",
+        "parts",
+        "rotors",
+        "powertrain",
+        "frame"
+      ],
+      "known_historical_omissions": [
+        "No project UUID",
+        "No units declaration field",
+        "No dependency invalidation metadata"
+      ]
+    },
+    {
+      "filename": "v1_engineering_project.json",
+      "source_origin": "data/benchmarks/assembly-200/project.json",
+      "category": "v1_engineering_project",
+      "sha256": "f89ffd29b1a67b5a0fcad056b882ba56b9cded52b39722e93e474db5e78a7666",
+      "byte_size": 53184,
+      "legacy_version": "1.0",
+      "supported_fields_summary": [
+        "document_version",
+        "id",
+        "name",
+        "aircraft_family",
+        "units",
+        "vehicle.nodes",
+        "assets",
+        "environment",
+        "experiment"
+      ],
+      "known_historical_omissions": [
+        "UUIDv5 derived from family+name instead of independent UUIDv4",
+        "Shared recovery/version store in legacy workflow",
+        "Benchmark200 represented via vehicle name rather than separate benchmark tag"
+      ]
+    },
+    {
+      "filename": "native_multirotor.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_multirotor",
+      "sha256": "3a38ee107669e219eebfbf64a86df7f225bbfa2bac948e34a0e6abf1e9b2145f",
+      "byte_size": 1669,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "core AircraftDesignParams multirotor fields"
+      ],
+      "known_historical_omissions": [
+        "Missing fuselage_length_m, composite_plies, ctrl_nodes, face BCs, UUIDv4, document_version"
+      ]
+    },
+    {
+      "filename": "native_fixed_wing.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_fixed_wing",
+      "sha256": "41a9adbbbb7a1fb02d3470790b43a800987f66404159c354b1fa7c9124a13e14",
+      "byte_size": 1667,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "core AircraftDesignParams fixed_wing fields"
+      ],
+      "known_historical_omissions": [
+        "Missing fuselage_length_m, fuselage_radius_m, document_version"
+      ]
+    },
+    {
+      "filename": "native_helicopter.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_helicopter",
+      "sha256": "54f7f8cbe05659f0d78494e33cb4ee9210176536fa2732aeb7837faa7990a0c0",
+      "byte_size": 1697,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "core AircraftDesignParams helicopter fields"
+      ],
+      "known_historical_omissions": [
+        "Missing document_version, UUIDv4, structured schema"
+      ]
+    },
+    {
+      "filename": "native_vtol.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_vtol",
+      "sha256": "7df6ef5f7b88a37838ae96b3564850e415bc10054f05c45e06106d19750b6ded",
+      "byte_size": 1666,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "core AircraftDesignParams vtol fields"
+      ],
+      "known_historical_omissions": [
+        "Missing document_version, UUIDv4, structured schema"
+      ]
+    },
+    {
+      "filename": "native_custom_part.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_custom_part",
+      "sha256": "225022438b849d575b79c329e86465600fb01c6ca0efd8868ab299f4f06b09c0",
+      "byte_size": 1661,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "CustomPartParams scalar fields"
+      ],
+      "known_historical_omissions": [
+        "Missing active_part.material_name, density_kg_m3, workplane"
+      ]
+    },
+    {
+      "filename": "native_advanced_jet.json",
+      "source_origin": "synthetic-representative-WorkerIPC",
+      "category": "native_advanced_jet",
+      "sha256": "6e4372b18473e35490de023a596fc7cf9d9916db0faeaeb2802d26947d5a54c6",
+      "byte_size": 1808,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "Jet propulsion and aerodynamic scalar fields"
+      ],
+      "known_historical_omissions": [
+        "Missing document_version, UUIDv4, structured schema"
+      ]
+    },
+    {
+      "filename": "with_library_parts.json",
+      "source_origin": "synthetic-representative-LibraryMatesUI",
+      "category": "with_library_parts",
+      "sha256": "ddf19efb376147144853d432e3200a209b6de4829e93d3f3753e494a99e037ee",
+      "byte_size": 2530,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "inserted_parts under library_mates_payload"
+      ],
+      "known_historical_omissions": [
+        "Omitted rot_deg in legacy serializer",
+        "Not separated into PartDefinition + AssemblyInstance"
+      ]
+    },
+    {
+      "filename": "with_freeform_sketch.json",
+      "source_origin": "synthetic-representative-FreeformCAD",
+      "category": "with_freeform_sketch",
+      "sha256": "568d4394c8d216c99847168277fd165ad4135d1ad5c8dc2f8ea1a413eaab2fc8",
+      "byte_size": 3466,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "freeform_payload sketch entities, constraints, features"
+      ],
+      "known_historical_omissions": [
+        "Legacy parser depended on substring matching freeform_mode: true"
+      ]
+    },
+    {
+      "filename": "with_mechanical_mates.json",
+      "source_origin": "synthetic-representative-LibraryMatesUI",
+      "category": "with_mechanical_mates",
+      "sha256": "5a237b2766f8683184c37017c17b7683cf910164b5c20210299eb818583335cb",
+      "byte_size": 3111,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "mate_bodies",
+        "mechanical_mates"
+      ],
+      "known_historical_omissions": [
+        "Omitted RigidBodyNode.subassembly_id, local_quat_wxyz, MechanicalMateSpec.anchor_child_m"
+      ]
+    },
+    {
+      "filename": "with_composite_plies.json",
+      "source_origin": "synthetic-representative-AircraftDesignParams",
+      "category": "with_composite_plies",
+      "sha256": "f6dab19a990afe0af06362e6682f43cac2c52b2daf40f0f492362a13b663eefa",
+      "byte_size": 2180,
+      "legacy_version": "native-flat-extension",
+      "supported_fields_summary": [
+        "composite_plies",
+        "nonlinear_fea_mode",
+        "fea_load_factor_g"
+      ],
+      "known_historical_omissions": [
+        "Omitted completely by legacy WorkerIPC::build_project_payload_json and load_project_payload_json"
+      ]
+    },
+    {
+      "filename": "with_controller_dag.json",
+      "source_origin": "synthetic-representative-AircraftDesignParams",
+      "category": "with_controller_dag",
+      "sha256": "717535cfd70eb370225387ce9e7c0e4603a24ad1afaf82713b4372ec94bbcc33",
+      "byte_size": 2463,
+      "legacy_version": "native-flat-extension",
+      "supported_fields_summary": [
+        "ctrl_nodes",
+        "ctrl_output_node_id"
+      ],
+      "known_historical_omissions": [
+        "Omitted completely by legacy WorkerIPC::build_project_payload_json and load_project_payload_json"
+      ]
+    },
+    {
+      "filename": "with_cfd_fea_bcs.json",
+      "source_origin": "synthetic-representative-AircraftDesignParams",
+      "category": "with_cfd_fea_bcs",
+      "sha256": "395a3fa9e9ff7158319ec915ca95543b1db16e762228f2313d817756ea2388ad",
+      "byte_size": 1877,
+      "legacy_version": "native-flat-extension",
+      "supported_fields_summary": [
+        "fea_fixed_face_ids",
+        "fea_loaded_face_ids",
+        "cfd_inlet_face_ids",
+        "cfd_outlet_face_ids"
+      ],
+      "known_historical_omissions": [
+        "Omitted completely by legacy WorkerIPC::build_project_payload_json and load_project_payload_json"
+      ]
+    },
+    {
+      "filename": "legacy_recovery_snapshot.json",
+      "source_origin": "synthetic-representative-.local/recovery/autosave_session.json",
+      "category": "legacy_recovery_snapshot",
+      "sha256": "bf65eba5057e4f2e9dbf1e08da204bc9740e8f4dcf9160518556f9dc4be0fcbc",
+      "byte_size": 1684,
+      "legacy_version": "native-flat-1.x",
+      "supported_fields_summary": [
+        "flat recovery snapshot matching AppWorkbench::autosave_session"
+      ],
+      "known_historical_omissions": [
+        "Shared singleton file across all projects without project_id isolation"
+      ]
+    },
+    {
+      "filename": "legacy_evidence_bundle_meta.json",
+      "source_origin": "synthetic-representative-PeerBundleManifest",
+      "category": "legacy_evidence_bundle_meta",
+      "sha256": "d28a9fb0681aa3aa73934d2faadc30ce8162af95f9ee4e3556b1bb6f873c6e3a",
+      "byte_size": 329,
+      "legacy_version": "peer-bundle-1.0",
+      "supported_fields_summary": [
+        "project_name",
+        "author_handle",
+        "note",
+        "validation_status",
+        "parent_sha256",
+        "ancestry",
+        "file_sha256"
+      ],
+      "known_historical_omissions": [
+        "No binding to authoritative document revision UUID or engineering_input_sha256"
+      ]
+    },
+    {
+      "filename": "jcs_golden_vectors.json",
+      "source_origin": "RFC-8785-Section-3.2",
+      "category": "jcs_golden_vectors",
+      "sha256": "d54538e7097de3a5c271c163276312c50082ecbee4d4a43968b9a489be904d6c",
+      "byte_size": 1489,
+      "legacy_version": "rfc8785-1.0",
+      "supported_fields_summary": [
+        "UTF-16 code unit key ordering",
+        "ES6 IEEE-754 shortest number formatting",
+        "RFC 8785 string escaping",
+        "Cross-language SHA-256 parity"
+      ],
+      "known_historical_omissions": []
+    }
+  ]
+}

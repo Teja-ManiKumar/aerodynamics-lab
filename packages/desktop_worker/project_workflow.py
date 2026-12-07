@@ -11,10 +11,21 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
+from uuid import uuid4
 
 from pydantic import ValidationError
 
+from aeroforge_schemas.document_v2 import (
+    DOCUMENT_V2_VERSION,
+    ClassificationV2,
+    DocumentMetadataV2,
+    EngineeringDocumentV2,
+    fork_document,
+    jcs_canonicalize,
+    migrate_to_v2,
+    new_uuid4,
+    strict_json_loads,
+)
 from aeroforge_schemas.project import (
     AssemblyVehicle,
     EngineeringProject,
@@ -66,9 +77,8 @@ def create_project_document(
         return project.model_copy(update={"name": clean_name})
     if template != "assembly_empty":
         raise ProjectWorkflowError("invalid_input", f"Unsupported project template: {template!r}", recoverable=False)
-    identity = sha256(f"{aircraft_family}:{clean_name}".encode("utf-8")).hexdigest()
     return EngineeringProject(
-        id=uuid5(NAMESPACE_URL, "aerodynamics-lab:project:" + identity),
+        id=str(uuid4()),
         name=clean_name,
         aircraft_family=aircraft_family,
         vehicle=AssemblyVehicle(),
@@ -77,7 +87,7 @@ def create_project_document(
 
 def inspect_and_validate_project(raw_text: str, asset_root: Path) -> EngineeringProject:
     try:
-        parsed = json.loads(raw_text, parse_constant=_reject_nonfinite)
+        parsed = strict_json_loads(raw_text)
     except (json.JSONDecodeError, ValueError) as exc:
         raise ProjectWorkflowError("corrupt_document", f"Malformed project JSON: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -100,8 +110,9 @@ def _reject_nonfinite(constant: str) -> None:
     raise ValueError(f"Nonfinite JSON constant {constant!r} is forbidden")
 
 
-def _verify_assets_classified(project: EngineeringProject, asset_root: Path) -> None:
-    for asset in project.assets:
+def _verify_assets_classified(project: Any, asset_root: Path) -> None:
+    assets = project.geometry.assets if hasattr(project, "geometry") else project.assets
+    for asset in assets:
         try:
             asset_bytes(asset_root, asset.path, asset.sha256)
         except FileNotFoundError as exc:
@@ -110,19 +121,59 @@ def _verify_assets_classified(project: EngineeringProject, asset_root: Path) -> 
             raise ProjectWorkflowError("corrupt_asset", f"Corrupt or invalid asset {asset.path}: {exc}") from exc
 
 
+def _target_key(project_path: Path) -> str:
+    try:
+        resolved = str(project_path.resolve())
+    except OSError:
+        resolved = str(project_path.absolute())
+    return sha256(resolved.encode("utf-8")).hexdigest()[:24]
+
+
+def _resolve_project_id_for_path(root: Path, project_path: Path) -> str | None:
+    if project_path.is_file():
+        try:
+            parsed = json.loads(project_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("metadata"), dict) and isinstance(parsed["metadata"].get("project_id"), str):
+                    return parsed["metadata"]["project_id"].lower()
+                if isinstance(parsed.get("id"), str):
+                    return parsed["id"].lower()
+        except (OSError, ValueError):
+            pass
+    ptr = root / RECOVERY_DIR / "by-target" / f"{_target_key(project_path)}.json"
+    if ptr.is_file():
+        try:
+            data = json.loads(ptr.read_text(encoding="utf-8"))
+            pid = data.get("project_id")
+            if isinstance(pid, str) and pid:
+                return pid.lower()
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _record_target_pointer(root: Path, project_path: Path, project_id: str) -> None:
+    by_target = root / RECOVERY_DIR / "by-target"
+    by_target.mkdir(parents=True, exist_ok=True)
+    write_result(by_target / f"{_target_key(project_path)}.json", {"project_id": project_id, "project_file": project_path.name})
+
+
 def write_recovery_snapshot(project: EngineeringProject, project_path: Path, source_root: Path) -> Path:
-    """Persist an atomic last-valid recovery snapshot alongside the saved project."""
-    recovery_root = project_path.parent / RECOVERY_DIR
+    """Persist an atomic last-valid recovery snapshot isolated by project UUID."""
+    pid = str(project.id).lower()
+    recovery_root = project_path.parent / RECOVERY_DIR / pid
     recovery_root.mkdir(parents=True, exist_ok=True)
     snapshot_path = recovery_root / "last-valid.json"
     copy_assets(project, source_root, snapshot_path)
     write_result(snapshot_path, project.model_dump(mode="json"))
     manifest = {
+        "project_id": pid,
         "project_path": project_path.name,
         "project_sha256": project.fingerprint(),
         "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     write_result(recovery_root / "manifest.json", manifest)
+    _record_target_pointer(project_path.parent, project_path, pid)
     return snapshot_path
 
 
@@ -134,7 +185,7 @@ def save_and_version_project(
     create_version: bool = True,
     note: str = "",
 ) -> dict[str, Any]:
-    """Verify source assets, publish project + recovery snapshot, and optionally append a version."""
+    """Verify source assets, publish project + isolated recovery snapshot, and optionally append a version."""
     _verify_assets_classified(project, source_root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     copy_assets(project, source_root, destination)
@@ -143,17 +194,19 @@ def save_and_version_project(
 
     version_entry = None
     if create_version:
-        versions_root = destination.parent / VERSIONS_DIR
+        pid = str(project.id).lower()
+        versions_root = destination.parent / VERSIONS_DIR / pid
         versions_root.mkdir(parents=True, exist_ok=True)
         index_path = versions_root / "index.json"
         existing: list[dict[str, Any]] = []
         if index_path.is_file():
             try:
-                loaded = json.loads(index_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict) and isinstance(loaded.get("versions"), list):
-                    existing = list(loaded["versions"])
-            except json.JSONDecodeError:
-                existing = []
+                loaded = strict_json_loads(index_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise ProjectWorkflowError("corrupt_version_index", f"Version index is corrupted: {exc}") from exc
+            if not isinstance(loaded, dict) or not isinstance(loaded.get("versions"), list):
+                raise ProjectWorkflowError("corrupt_version_index", "Version index has invalid structure")
+            existing = list(loaded["versions"])
         next_num = (max((int(item.get("version", 0)) for item in existing), default=0) + 1)
         fp = project.fingerprint()
         rel_dir = f"v{next_num:04d}_{fp[:12]}"
@@ -165,14 +218,15 @@ def save_and_version_project(
         version_entry = {
             "version": next_num,
             "id": rel_dir,
-            "path": f"{VERSIONS_DIR}/{rel_dir}/project.json",
+            "project_id": pid,
+            "path": f"{VERSIONS_DIR}/{pid}/{rel_dir}/project.json",
             "project_sha256": fp,
             "parent_sha256": existing[-1]["project_sha256"] if existing else None,
             "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "note": note,
         }
         existing.append(version_entry)
-        write_result(index_path, {"project_name": project.name, "versions": existing})
+        write_result(index_path, {"project_id": pid, "project_name": project.name, "versions": existing})
 
     return {
         "project": project.model_dump(mode="json"),
@@ -185,21 +239,28 @@ def save_and_version_project(
 
 def list_project_versions(project_path: Path) -> dict[str, Any]:
     root = project_path if project_path.is_dir() else project_path.parent
-    index_path = root / VERSIONS_DIR / "index.json"
+    pid = _resolve_project_id_for_path(root, project_path) if not project_path.is_dir() else None
     versions: list[dict[str, Any]] = []
+    index_path = (root / VERSIONS_DIR / pid / "index.json") if pid else (root / VERSIONS_DIR / "index.json")
+    if not index_path.is_file() and pid:
+        legacy_idx = root / VERSIONS_DIR / "index.json"
+        if legacy_idx.is_file():
+            index_path = legacy_idx
     if index_path.is_file():
         data = json.loads(index_path.read_text(encoding="utf-8"))
         versions = list(data.get("versions", []))
-    recovery_manifest = root / RECOVERY_DIR / "manifest.json"
+    rec_base = (root / RECOVERY_DIR / pid) if pid and (root / RECOVERY_DIR / pid / "last-valid.json").is_file() else (root / RECOVERY_DIR)
+    recovery_manifest = rec_base / "manifest.json"
     recovery = None
-    if recovery_manifest.is_file() and (root / RECOVERY_DIR / "last-valid.json").is_file():
+    if recovery_manifest.is_file() and (rec_base / "last-valid.json").is_file():
         recovery = json.loads(recovery_manifest.read_text(encoding="utf-8"))
-    return {"versions": versions, "recovery": recovery}
+    return {"versions": versions, "recovery": recovery, "project_id": pid}
 
 
 def recover_last_valid_project(project_path: Path, restore_to: Path | None = None) -> dict[str, Any]:
     root = project_path if project_path.is_dir() else project_path.parent
-    recovery_root = root / RECOVERY_DIR
+    pid = _resolve_project_id_for_path(root, project_path) if not project_path.is_dir() else None
+    recovery_root = (root / RECOVERY_DIR / pid) if pid and (root / RECOVERY_DIR / pid / "last-valid.json").is_file() else (root / RECOVERY_DIR)
     snapshot_path = recovery_root / "last-valid.json"
     manifest_path = recovery_root / "manifest.json"
     if not snapshot_path.is_file():
@@ -219,3 +280,226 @@ def recover_last_valid_project(project_path: Path, restore_to: Path | None = Non
         "project_sha256": project.fingerprint(),
         "restored_to": str(restore_to) if restore_to else None,
     }
+
+
+def _copy_v2_assets(doc: EngineeringDocumentV2, source_root: Path, destination: Path) -> None:
+    if not doc.geometry.assets:
+        return
+    from types import SimpleNamespace
+    copy_assets(SimpleNamespace(assets=doc.geometry.assets), source_root, destination)  # type: ignore[arg-type]
+
+
+def _write_jcs_file(destination: Path, payload_text: str) -> None:
+    from desktop_worker.io import _windows_access_lock
+    import os
+    import tempfile
+    import time
+
+    descriptor, temporary = tempfile.mkstemp(prefix=".lab-docv2-", dir=destination.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(payload_text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        deadline = time.monotonic() + 0.5
+        while True:
+            try:
+                os.replace(temporary, destination)
+                break
+            except OSError as error:
+                if not _windows_access_lock(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def create_document_v2(
+    name: str,
+    *,
+    vehicle_family: str = "multirotor",
+    design_template: str | None = None,
+    benchmark_preset: str | None = None,
+    author: str = "lead_eng",
+) -> EngineeringDocumentV2:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ProjectWorkflowError("invalid_input", "Project name must be non-empty", recoverable=False)
+    return EngineeringDocumentV2(
+        metadata=DocumentMetadataV2(project_id=new_uuid4(), name=clean_name, author=author),
+        classification=ClassificationV2(
+            vehicle_family=vehicle_family,  # type: ignore[arg-type]
+            design_template=design_template,
+            benchmark_preset=benchmark_preset,
+        ),
+    )
+
+
+def inspect_and_validate_document_v2(raw_text: str, asset_root: Path | None = None) -> EngineeringDocumentV2:
+    try:
+        parsed = strict_json_loads(raw_text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ProjectWorkflowError("corrupt_document", f"Malformed document JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ProjectWorkflowError("corrupt_document", "Document root must be a JSON object")
+    try:
+        doc = migrate_to_v2(parsed)
+    except (ValidationError, ValueError) as exc:
+        raise ProjectWorkflowError("invalid_project", f"Document schema v2 validation failed: {exc}") from exc
+    if asset_root is not None:
+        _verify_assets_classified(doc, asset_root)
+    return doc
+
+
+def write_recovery_snapshot_v2(doc: EngineeringDocumentV2, project_path: Path, source_root: Path) -> Path:
+    pid = doc.metadata.project_id.lower()
+    recovery_root = project_path.parent / RECOVERY_DIR / pid
+    recovery_root.mkdir(parents=True, exist_ok=True)
+    snapshot_path = recovery_root / "last-valid.v2.json"
+    _copy_v2_assets(doc, source_root, snapshot_path)
+    _write_jcs_file(snapshot_path, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+    write_result(
+        recovery_root / "manifest.v2.json",
+        {
+            "document_version": DOCUMENT_V2_VERSION,
+            "project_id": pid,
+            "revision_id": doc.metadata.revision_id,
+            "document_revision": doc.metadata.document_revision,
+            "project_path": project_path.name,
+            "document_sha256": doc.fingerprint(),
+            "engineering_input_sha256": doc.engineering_input_sha256(),
+            "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+    )
+    _record_target_pointer(project_path.parent, project_path, pid)
+    return snapshot_path
+
+
+def save_and_version_document_v2(
+    doc: EngineeringDocumentV2,
+    source_root: Path,
+    destination: Path,
+    *,
+    create_version: bool = True,
+    note: str = "",
+) -> dict[str, Any]:
+    _verify_assets_classified(doc, source_root)
+    doc.reconcile_evidence_staleness()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _copy_v2_assets(doc, source_root, destination)
+    _write_jcs_file(destination, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+    recovery_path = write_recovery_snapshot_v2(doc, destination, source_root)
+
+    version_entry = None
+    if create_version:
+        pid = doc.metadata.project_id.lower()
+        versions_root = destination.parent / VERSIONS_DIR / pid
+        versions_root.mkdir(parents=True, exist_ok=True)
+        index_path = versions_root / "index.v2.json"
+        existing: list[dict[str, Any]] = []
+        if index_path.is_file():
+            try:
+                loaded = strict_json_loads(index_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise ProjectWorkflowError("corrupt_version_index", f"Version index is corrupted: {exc}") from exc
+            if not isinstance(loaded, dict) or not isinstance(loaded.get("versions"), list):
+                raise ProjectWorkflowError("corrupt_version_index", "Version index has invalid structure")
+            existing = list(loaded["versions"])
+        next_num = max((int(item.get("version", 0)) for item in existing), default=0) + 1
+        fp = doc.fingerprint()
+        rel_dir = f"v{next_num:04d}_{fp[:12]}"
+        version_dir = versions_root / rel_dir
+        version_dir.mkdir(parents=True, exist_ok=True)
+        version_file = version_dir / "project.v2.json"
+        _copy_v2_assets(doc, source_root, version_file)
+        _write_jcs_file(version_file, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+        version_entry = {
+            "version": next_num,
+            "id": rel_dir,
+            "project_id": pid,
+            "revision_id": doc.metadata.revision_id,
+            "document_revision": doc.metadata.document_revision,
+            "path": f"{VERSIONS_DIR}/{pid}/{rel_dir}/project.v2.json",
+            "document_sha256": fp,
+            "engineering_input_sha256": doc.engineering_input_sha256(),
+            "parent_sha256": existing[-1]["document_sha256"] if existing else None,
+            "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "note": note,
+        }
+        existing.append(version_entry)
+        write_result(index_path, {"project_id": pid, "project_name": doc.metadata.name, "versions": existing})
+
+    return {
+        "document": doc.model_dump(mode="json"),
+        "project_id": doc.metadata.project_id,
+        "document_sha256": doc.fingerprint(),
+        "engineering_input_sha256": doc.engineering_input_sha256(),
+        "recovery_path": str(recovery_path),
+        "version": version_entry,
+    }
+
+
+def list_document_versions_v2(project_path: Path) -> dict[str, Any]:
+    root = project_path if project_path.is_dir() else project_path.parent
+    pid = _resolve_project_id_for_path(root, project_path)
+    if not pid:
+        return {"versions": [], "recovery": None, "project_id": None}
+    versions: list[dict[str, Any]] = []
+    index_path = root / VERSIONS_DIR / pid / "index.v2.json"
+    if index_path.is_file():
+        data = strict_json_loads(index_path.read_text(encoding="utf-8"))
+        versions = list(data.get("versions", []))
+    rec_manifest = root / RECOVERY_DIR / pid / "manifest.v2.json"
+    recovery = None
+    if rec_manifest.is_file() and (root / RECOVERY_DIR / pid / "last-valid.v2.json").is_file():
+        recovery = strict_json_loads(rec_manifest.read_text(encoding="utf-8"))
+    return {"versions": versions, "recovery": recovery, "project_id": pid}
+
+
+def recover_last_valid_document_v2(project_path: Path, restore_to: Path | None = None) -> dict[str, Any]:
+    root = project_path if project_path.is_dir() else project_path.parent
+    pid = _resolve_project_id_for_path(root, project_path)
+    if not pid:
+        raise ProjectWorkflowError("missing_recovery", "No project-scoped v2 recovery snapshot found", recoverable=False)
+    recovery_root = root / RECOVERY_DIR / pid
+    snapshot_path = recovery_root / "last-valid.v2.json"
+    manifest_path = recovery_root / "manifest.v2.json"
+    if not snapshot_path.is_file():
+        raise ProjectWorkflowError("missing_recovery", "No v2 recovery snapshot exists", recoverable=False)
+    doc = inspect_and_validate_document_v2(snapshot_path.read_text(encoding="utf-8"), recovery_root)
+    if manifest_path.is_file():
+        manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
+        expected_sha = manifest.get("document_sha256")
+        if expected_sha and doc.fingerprint() != expected_sha:
+            raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
+    if restore_to is not None:
+        _copy_v2_assets(doc, recovery_root, restore_to)
+        _write_jcs_file(restore_to, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+    return {
+        "recovered": True,
+        "document": doc.model_dump(mode="json"),
+        "document_sha256": doc.fingerprint(),
+        "restored_to": str(restore_to) if restore_to else None,
+    }
+
+
+def fork_project_document_file(
+    source_path: Path,
+    destination_path: Path,
+    *,
+    asset_root: Path | None = None,
+    new_name: str | None = None,
+) -> dict[str, Any]:
+    doc = inspect_and_validate_document_v2(source_path.read_text(encoding="utf-8"), asset_root)
+    forked = fork_document(doc, new_name=new_name)
+    return save_and_version_document_v2(
+        forked,
+        asset_root or source_root_for(source_path),
+        destination_path,
+        create_version=True,
+        note="Forked independent project",
+    )
+
+
+def source_root_for(path: Path) -> Path:
+    return path if path.is_dir() else path.parent

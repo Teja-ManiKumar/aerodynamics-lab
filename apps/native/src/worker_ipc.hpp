@@ -52,6 +52,27 @@ public:
     std::string build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const;
     std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
+
+    // Structured EngineeringDocumentV2 (document_version = "2.0") persistent serializer & strict validator
+    static std::string build_document_v2_json(
+        const AircraftDesignParams &params,
+        const DocumentIdentityMeta &meta,
+        const CameraOrbitState *camera = nullptr,
+        const SectionCutState *section_cut = nullptr,
+        ShadingMode shading_mode = ShadingMode::ShadedEdges,
+        ViewportLayout viewport_layout = ViewportLayout::Single3D);
+
+    static bool load_document_v2_json(
+        const std::string &json_text,
+        AircraftDesignParams &params,
+        DocumentIdentityMeta &meta,
+        CameraOrbitState *camera = nullptr,
+        SectionCutState *section_cut = nullptr,
+        ShadingMode *shading_mode = nullptr,
+        ViewportLayout *viewport_layout = nullptr,
+        std::string *error_out = nullptr,
+        const std::filesystem::path &asset_root = {});
+
     static bool load_project_payload_json(const std::string &json_text, AircraftDesignParams &params);
 
 private:

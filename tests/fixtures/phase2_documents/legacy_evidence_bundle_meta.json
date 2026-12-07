@@ -1,0 +1,13 @@
+{
+  "project_name": "AerolabModel",
+  "author_handle": "peer_engineer",
+  "note": "Baseline design",
+  "validation_status": "UNVALIDATED_CUSTOM",
+  "parent_sha256": "root",
+  "ancestry": [
+    "root"
+  ],
+  "file_sha256": {
+    "design.json": "7043255fc3acf0ac7aeda97bd5d4c0fb796d3640e02cc7647c14002aa10ca371"
+  }
+}
