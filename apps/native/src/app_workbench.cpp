@@ -713,6 +713,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     auto idx_copy = scene.indices;
+    const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
     const float airspeed_snap = params.airspeed_m_s;
     const float alpha_snap = params.alpha_deg;
@@ -833,12 +834,23 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     cfg.impactor_mass_kg = static_cast<double>(params.bird_mass_kg);
     cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
     cfg.plies = params.composite_plies;
-    if (cfd_fea_cache.has_field && cfd_fea_cache.panel_cp.size() == scene.indices.size() / 3) {
-        cfg.tri_cp = cfd_fea_cache.panel_cp;
-    }
-
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
+    if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
+        cfd_fea_cache.panel_cp.size() == scene.indices.size() / 3) {
+        cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
+        cfg.tri_cp = cfd_fea_cache.panel_cp;
+        cfg.cfd_provenance.source_design_rev_hash = cfd_fea_cache.design_rev_hash;
+        cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
+        cfg.cfd_provenance.dynamic_pressure_pa =
+            0.5 * std::max(0.01, evidence.air_density_kg_m3) *
+            static_cast<double>(params.airspeed_m_s) * static_cast<double>(params.airspeed_m_s);
+        cfg.cfd_provenance.solver_name = "Native_CFD_Field";
+        cfg.cfd_provenance.cfd_qualified = cfd_fea_cache.last_unstruct_rans.valid;
+    } else {
+        cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
+    }
     auto idx_copy = scene.indices;
+    const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
     cfd_cancel_flag.store(false);
@@ -874,10 +886,17 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 done.updated_cache.panel_damage_fi = r.tri_damage_fi;
                 done.updated_cache.nonlinear_res = r;
 
-                char msg[240];
-                std::snprintf(msg, sizeof(msg), "%s [%s]: VM=%.1f MPa, Disp=%.2f mm, FPF=%.2fx / LPF=%.2fx, Imp=%.0f N",
+                char fpf_buf[32], lpf_buf[32], fos_buf[32];
+                if (r.fpf_observed && std::isfinite(r.fpf_load_factor)) std::snprintf(fpf_buf, sizeof(fpf_buf), "%.2fx", r.fpf_load_factor);
+                else std::snprintf(fpf_buf, sizeof(fpf_buf), "NotObs");
+                if (r.lpf_observed && std::isfinite(r.lpf_ultimate_factor)) std::snprintf(lpf_buf, sizeof(lpf_buf), "%.2fx", r.lpf_ultimate_factor);
+                else std::snprintf(lpf_buf, sizeof(lpf_buf), "NotObs");
+                if (r.structural_fos_available && std::isfinite(r.structural_fos)) std::snprintf(fos_buf, sizeof(fos_buf), "%.2fx", r.structural_fos);
+                else std::snprintf(fos_buf, sizeof(fos_buf), "Unavail");
+                char msg[280];
+                std::snprintf(msg, sizeof(msg), "%s [%s]: VM(gp)=%.1f MPa, Disp=%.2f mm, FoS=%s, FPF=%s/LPF=%s, Imp=%.0f N",
                               r.solver_name.c_str(), r.termination_reason.c_str(), r.peak_von_mises_mpa, r.max_disp_mm,
-                              r.fpf_load_factor, r.lpf_ultimate_factor, r.peak_contact_force_n);
+                              fos_buf, fpf_buf, lpf_buf, r.peak_contact_force_n);
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||
@@ -927,6 +946,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
     const double lift_n = std::max(0.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81 * params.fea_load_factor_g);
+    const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
     cfd_cancel_flag.store(false);
@@ -945,7 +965,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
                                           cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
-                                          fea_nx, fea_ny, fea_nz, airspeed, alpha_deg,
+                                          fea_nx, fea_ny, fea_nz, airspeed, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, base_cache = std::move(base_cache)]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
@@ -975,11 +995,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
             cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
 
-        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
-            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
-        const auto fea_res = lab::solve_fea_on_conformal_mesh(
-            fea_mesh, fea_fix, fea_load, {0.15 * lift_n, 0.0, lift_n}, 70.0e9, 0.33);
-
         bool canceled = cfd_cancel_flag.load();
         if (!canceled && cfd_res.valid) {
             lab::UnstructuredCompRansConfig rcfg;
@@ -1003,6 +1018,33 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 lab::solve_unstructured_compressible_rans(cfd_mesh, v_pos, idx_copy, rcfg);
             canceled = canceled || done.updated_cache.last_unstruct_rans.canceled_by_user;
         }
+        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
+            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
+        lab::ConformalFeaLoadConfig fea_cfg;
+        fea_cfg.fixed_face_ids = fea_fix;
+        fea_cfg.loaded_face_ids = fea_load;
+        fea_cfg.allow_default_cantilever_bc = fea_fix.empty();
+        fea_cfg.youngs_modulus_pa = 70.0e9;
+        fea_cfg.poisson_ratio = 0.33;
+        fea_cfg.yield_strength_mpa = 270.0;
+        const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
+                                  done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
+        const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
+        if (have_rans_cp || have_pot_cp) {
+            fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
+            fea_cfg.tri_verts = v_pos;
+            fea_cfg.tri_indices = idx_copy;
+            fea_cfg.tri_cp = have_rans_cp ? done.updated_cache.last_unstruct_rans.tri_cp : cfd_res.tri_cp;
+            fea_cfg.cfd_provenance.source_design_rev_hash = rev_hash;
+            fea_cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
+            fea_cfg.cfd_provenance.dynamic_pressure_pa = 0.5 * air_density_snap * airspeed * airspeed;
+            fea_cfg.cfd_provenance.solver_name = have_rans_cp ? "Unstructured_Comp_RANS" : "Conformal_Potential";
+            fea_cfg.cfd_provenance.cfd_qualified = have_rans_cp && done.updated_cache.last_unstruct_rans.converged;
+        } else {
+            fea_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+            fea_cfg.total_force_n = {0.15 * lift_n, 0.0, lift_n};
+        }
+        const auto fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
         done.canceled = canceled;
 
         if (!canceled) {
@@ -1066,10 +1108,12 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     }
                 }
                 if (fea_res.valid && !fea_mesh.quad_faces.empty()) {
-                    done.updated_cache.has_nonlinear_fea = true;
+                    done.updated_cache.has_conformal_fea = true;
+                    done.updated_cache.last_conformal_fea_res = fea_res;
                     done.updated_cache.n_solid_elems = fea_res.n_elements;
                     done.updated_cache.peak_vm_mpa = fea_res.peak_von_mises_mpa;
                     done.updated_cache.max_disp_mm = fea_res.max_disp_mm;
+                    done.updated_cache.structural_fos = fea_res.structural_fos;
                     const std::size_t n_tris = idx_copy.size() / 3;
                     done.updated_cache.panel_vm_mpa.assign(n_tris, 0.0f);
                     std::vector<std::array<double, 3>> qctr(fea_mesh.quad_faces.size());

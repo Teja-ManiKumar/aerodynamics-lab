@@ -323,12 +323,42 @@ void draw_engineering_suites_window(
             ImGui::Separator();
             if (cfd_fea.has_nonlinear_fea) {
                 const auto &nf = cfd_fea.nonlinear_res;
-                ImGui::Text("Mesh: %d C3D8 hex elements (%d nodes) | Steps=%d | NR Res=%.2e",
-                            nf.n_elements, nf.n_nodes, nf.load_steps_completed, nf.newton_final_residual);
-                ImGui::Text("Max Disp=%.3f mm (NL/Lin=%.3fx) | Peak VM=%.1f MPa | Eq Plastic Strain=%.5f",
-                            nf.max_disp_mm, nf.geometric_nonlinear_ratio, nf.peak_von_mises_mpa, nf.peak_eq_plastic_strain);
-                ImGui::Text("CLT Ex=%.1f GPa Ey=%.1f GPa | FPF=%.2fx | LPF Ultimate=%.2fx | ILSS=%.1f MPa",
-                            nf.eff_ex_gpa, nf.eff_ey_gpa, nf.fpf_load_factor, nf.lpf_ultimate_factor, nf.peak_interlaminar_tau_mpa);
+                ImGui::Text("Element: %s | Model: %s | Load: %s",
+                            nf.element_type_label.c_str(), nf.material_model_label.c_str(), nf.load_source_label.c_str());
+                ImGui::Text("BC: %s | Term=%s | EqVerified=%s | Accepted=%s",
+                            nf.boundary_condition_label.c_str(), nf.termination_reason.c_str(),
+                            nf.equilibrium.equilibrium_verified ? "YES" : "NO",
+                            nf.authoritative_result_accepted ? "YES" : "NO");
+                ImGui::Text("Mesh: %d C3D8 hex (%d nodes) | Steps=%d | Clamps=%d | PostNR=%.2e",
+                            nf.n_elements, nf.n_nodes, nf.load_steps_completed, nf.clamp_activations, nf.final_post_update_res_ratio);
+                ImGui::Text("Mass=%.3f kg | Reaction=(%.1f, %.1f, %.1f) N | EnergyDisc=%.2e J",
+                            nf.equilibrium.structural_mass_kg,
+                            nf.equilibrium.reaction_force_total_n[0],
+                            nf.equilibrium.reaction_force_total_n[1],
+                            nf.equilibrium.reaction_force_total_n[2],
+                            nf.equilibrium.energy_equilibrium_discrepancy_j);
+                ImGui::Text("Disp=%.3f mm (NL/Lin=%.3fx) | VM Gauss=%.1f / ElemAvg=%.1f / Nodal=%.1f MPa | EqP=%.5f",
+                            nf.max_disp_mm, nf.geometric_nonlinear_ratio,
+                            nf.equilibrium.peak_vm_gauss_mpa, nf.equilibrium.peak_vm_elem_avg_mpa,
+                            nf.equilibrium.peak_vm_nodal_extrap_mpa, nf.peak_eq_plastic_strain);
+                char fos_s[48], fpf_s[48], lpf_s[48], ilss_s[48];
+                if (nf.structural_fos_available && std::isfinite(nf.structural_fos)) std::snprintf(fos_s, sizeof(fos_s), "%.2fx", nf.structural_fos);
+                else std::snprintf(fos_s, sizeof(fos_s), "%s", nf.structural_fos_status.c_str());
+                if (nf.fpf_observed && std::isfinite(nf.fpf_load_factor)) std::snprintf(fpf_s, sizeof(fpf_s), "%.2fx", nf.fpf_load_factor);
+                else std::snprintf(fpf_s, sizeof(fpf_s), "%s", nf.fpf_status.c_str());
+                if (nf.lpf_observed && std::isfinite(nf.lpf_ultimate_factor)) std::snprintf(lpf_s, sizeof(lpf_s), "%.2fx", nf.lpf_ultimate_factor);
+                else std::snprintf(lpf_s, sizeof(lpf_s), "%s", nf.lpf_status.c_str());
+                if (nf.interlaminar_shear_available && std::isfinite(nf.peak_interlaminar_tau_mpa)) std::snprintf(ilss_s, sizeof(ilss_s), "%.1f MPa", nf.peak_interlaminar_tau_mpa);
+                else std::snprintf(ilss_s, sizeof(ilss_s), "%s", nf.interlaminar_shear_status.c_str());
+                ImGui::Text("CLT Ex=%.1f Ey=%.1f GPa | FoS=%s | FPF=%s | LPF=%s | ILSS=%s",
+                            nf.eff_ex_gpa, nf.eff_ey_gpa, fos_s, fpf_s, lpf_s, ilss_s);
+                if (!nf.authoritative_result_accepted) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
+                                       "Advisory Only: applicability=%s%s%s",
+                                       nf.constitutive_applicability_status.c_str(),
+                                       nf.exploratory_unqualified_cfd_load ? " [UNQUALIFIED_CFD_LOAD]" : "",
+                                       nf.used_synthetic_teaching_load ? " [SYNTHETIC_DEMO_LOAD]" : "");
+                }
                 if (nf.peak_contact_force_n > 0.0) {
                     ImGui::Text("Impact Contact: Force=%.0f N | Peak Decel=%.1f g | Residual Dent=%.2f mm",
                                 nf.peak_contact_force_n, nf.peak_impact_accel_g, nf.residual_dent_mm);
@@ -341,6 +371,19 @@ void draw_engineering_suites_window(
                     }
                 }
                 ImGui::EndChild();
+            } else if (cfd_fea.has_conformal_fea) {
+                const auto &cf = cfd_fea.last_conformal_fea_res;
+                ImGui::Text("Conformal 3D FEA: %s | %s | %s | BC=%s",
+                            cf.element_type_label.c_str(), cf.material_model_label.c_str(),
+                            cf.load_source_label.c_str(), cf.boundary_condition_label.c_str());
+                ImGui::Text("Term=%s | Mass=%.3f kg | FreeRes=%.2e | ForceBalErr=%.2e N | Eq=%s",
+                            cf.termination_reason.c_str(), cf.equilibrium.structural_mass_kg,
+                            cf.equilibrium.free_dof_rel_residual, cf.equilibrium.force_balance_discrepancy_n,
+                            cf.equilibrium.equilibrium_verified ? "OK" : "FAIL");
+                ImGui::Text("Disp=%.3f mm | VM Gauss=%.1f / ElemAvg=%.1f / Nodal=%.1f MPa | Accepted=%s",
+                            cf.max_disp_mm, cf.equilibrium.peak_vm_gauss_mpa,
+                            cf.equilibrium.peak_vm_elem_avg_mpa, cf.equilibrium.peak_vm_nodal_extrap_mpa,
+                            cf.authoritative_result_accepted ? "YES" : "NO");
             } else {
                 ImGui::TextDisabled("Click 'Run Nonlinear / Composite FEA' to solve Total Lagrangian, J2 plasticity, Hashin CDM, or Bird-Strike.");
             }

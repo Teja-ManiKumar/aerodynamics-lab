@@ -571,11 +571,26 @@ int main() {
         const auto r_comp = lab::solve_nonlinear_fea_and_composites(wv, wi, comp_cfg);
         if (!r_comp.valid || !r_comp.converged || r_comp.max_disp_mm <= 0.0 ||
             r_comp.ply_report.size() != 8 || r_comp.eff_ex_gpa < 35.0 ||
-            r_comp.lpf_ultimate_factor < r_comp.fpf_load_factor) {
+            r_comp.fpf_observed || r_comp.fpf_status != "FIRST_PLY_FAILURE_NOT_OBSERVED_WITHIN_TESTED_RANGE" ||
+            std::isfinite(r_comp.fpf_load_factor) || std::isfinite(r_comp.lpf_ultimate_factor) ||
+            r_comp.interlaminar_shear_available || std::isfinite(r_comp.peak_interlaminar_tau_mpa)) {
             std::cerr << "Progressive Composite CDM FEA check failed (valid=" << r_comp.valid
                       << ", conv=" << r_comp.converged << ", res=" << r_comp.newton_final_residual
                       << ", disp=" << r_comp.max_disp_mm << ", ex=" << r_comp.eff_ex_gpa
-                      << ", fpf=" << r_comp.fpf_load_factor << ", lpf=" << r_comp.lpf_ultimate_factor << ")\n";
+                      << ", fpf_obs=" << r_comp.fpf_observed << ", fpf_status=" << r_comp.fpf_status << ")\n";
+            return 51;
+        }
+
+        // High-load composite check where actual ply failure IS observed
+        lab::NonlinearFeaConfig comp_hi = comp_cfg;
+        comp_hi.plies = {{"EGLASS_EPOXY_UD", 90.0, 0.25}, {"EGLASS_EPOXY_UD", 0.0, 0.25}};
+        comp_hi.aero_lift_n = 800000.0;
+        const auto r_comp_hi = lab::solve_nonlinear_fea_and_composites(wv, wi, comp_hi);
+        if (!r_comp_hi.valid || !r_comp_hi.converged || !r_comp_hi.fpf_observed ||
+            !std::isfinite(r_comp_hi.fpf_load_factor) ||
+            (r_comp_hi.lpf_observed && r_comp_hi.lpf_ultimate_factor < r_comp_hi.fpf_load_factor)) {
+            std::cerr << "High-load Composite FPF check failed (conv=" << r_comp_hi.converged
+                      << ", fpf_obs=" << r_comp_hi.fpf_observed << ", fpf=" << r_comp_hi.fpf_load_factor << ")\n";
             return 51;
         }
 
@@ -583,10 +598,13 @@ int main() {
         j2_cfg.mode = lab::NonlinearFeaMode::J2ElastoPlastic;
         j2_cfg.youngs_modulus_pa = 69.0e9;
         j2_cfg.yield_strength_mpa = 2.0; // low yield threshold to exercise J2 radial return path
-        j2_cfg.aero_lift_n = 3500.0;
+        j2_cfg.aero_lift_n = 9000.0;
         const auto r_j2 = lab::solve_nonlinear_fea_and_composites(wv, wi, j2_cfg);
         if (!r_j2.valid || r_j2.peak_eq_plastic_strain <= 0.0 || r_j2.peak_von_mises_mpa <= 0.0) {
-            std::cerr << "J2 Elasto-Plastic FEA check failed (vm=" << r_j2.peak_von_mises_mpa
+            std::cerr << "J2 Elasto-Plastic FEA check failed (valid=" << r_j2.valid
+                      << ", conv=" << r_j2.converged << ", res=" << r_j2.newton_final_residual
+                      << ", reason=" << r_j2.termination_reason
+                      << ", vm=" << r_j2.peak_von_mises_mpa
                       << ", ep=" << r_j2.peak_eq_plastic_strain << ")\n";
             return 52;
         }

@@ -2467,10 +2467,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.fem_solid_elems = cfd_fea->n_solid_elems;
         summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
         summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
-        if (params.family == VehicleFamily::CustomPart) {
-            summary.structural_fos = cfd_fea->structural_fos;
-        } else {
-            summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
+        if (std::isfinite(cfd_fea->structural_fos)) {
+            if (params.family == VehicleFamily::CustomPart) {
+                summary.structural_fos = cfd_fea->structural_fos;
+            } else {
+                summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
+            }
         }
     } else {
         summary.cfd_fea_solved = false;

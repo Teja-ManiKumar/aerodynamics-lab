@@ -76,7 +76,7 @@ double solve_c3d10_patch_test(int &out_nodes, int &out_tets) {
         {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
     };
     const int tets[5][4] = {
-        {0, 1, 2, 5}, {0, 2, 3, 7}, {0, 5, 7, 4}, {2, 5, 7, 6}, {0, 5, 2, 7}
+        {0, 1, 2, 5}, {0, 2, 3, 7}, {0, 5, 7, 4}, {2, 7, 5, 6}, {0, 5, 2, 7}
     };
 
     // Unique edge map to generate mid-side nodes cleanly
@@ -139,7 +139,10 @@ double solve_c3d10_patch_test(int &out_nodes, int &out_tets) {
         for (int q = 0; q < 4; ++q) {
             double dN[10][3], detJ = 0.0;
             tet10_shape_grad_xyz(ec, gp[q], dN, detJ);
-            const double wt = std::abs(detJ) * wq;
+            if (!std::isfinite(detJ) || detJ <= 1e-18) {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            const double wt = detJ * wq;
             double B[6][30]{};
             for (int a = 0; a < 10; ++a) {
                 const int c = 3 * a;

@@ -106,6 +106,7 @@ struct QualificationThresholds {
     bool require_reference_comparison = false;
     bool require_force_balance_consistency = true;
     double max_force_balance_eps_star = 0.05;
+    bool require_fluid_conservation = true;
 };
 
 /// Evaluates the mandatory qualification contract on a production report.
@@ -204,6 +205,56 @@ struct DirectCfdVerificationSuite {
     double mms_upwind_u_l2 = 0.0, mms_upwind_v_l2 = 0.0, mms_upwind_w_l2 = 0.0, mms_upwind_p_l2 = 0.0;
 };
 
+struct StructuralPhase6aVvReport {
+    bool all_passed = false;
+    // Analytical & mathematical benchmarks (Sections 14, 18.1-18.6, 19)
+    bool axial_bar_exact_ok = false;
+    double axial_bar_disp_mm = 0.0;
+    double axial_bar_vm_mpa = 0.0;
+    double axial_bar_reaction_x_n = 0.0;
+    double axial_bar_energy_err_j = 0.0;
+    bool affine_patch_test_ok = false;
+    double affine_patch_max_err = 0.0;
+    bool cantilever_refinement_ok = false;
+    double cantilever_eb_analytical_mm = 0.0;
+    double cantilever_timo_analytical_mm = 0.0;
+    double cantilever_coarse_mm = 0.0, cantilever_med_mm = 0.0, cantilever_fine_mm = 0.0;
+    double cantilever_err_eb_coarse_pct = 0.0, cantilever_err_eb_med_pct = 0.0, cantilever_err_eb_fine_pct = 0.0;
+    double cantilever_err_timo_coarse_pct = 0.0, cantilever_err_timo_med_pct = 0.0, cantilever_err_timo_fine_pct = 0.0;
+    bool gravity_rotation_hetero_ok = false;
+    double gravity_mass_err_kg = 0.0;
+    double gravity_reaction_err_n = 0.0;
+    double rotation_disp_diff_pct = 0.0;
+    bool uniform_pressure_closed_ok = false;
+    double uniform_pressure_box_fres_n = 0.0;
+    double uniform_pressure_wing_fres_n = 0.0;
+    bool cfd_load_transfer_moment_ok = false;
+    double cfd_transfer_force_err_n = 0.0;
+    double cfd_transfer_moment_err_nm = 0.0;
+    bool stress_invariant_states_ok = false;
+    bool cquad8_navier_refinement_ok = false;
+    double cquad8_err_3x2_pct = 0.0, cquad8_err_6x4_pct = 0.0, cquad8_err_12x8_pct = 0.0;
+    double cquad8_navier_trunc_diff_mm = 0.0;
+    // 14 negative fail-closed checks (Section 18.7)
+    int negative_tests_passed = 0;
+    int negative_tests_total = 14;
+    bool neg_invalid_youngs_rejected = false;
+    bool neg_invalid_poisson_rejected = false;
+    bool neg_inverted_hex_rejected = false;
+    bool neg_degenerate_geom_rejected = false;
+    bool neg_unconstrained_rbm_rejected = false;
+    bool neg_conflicting_bc_rejected = false;
+    bool neg_missing_cfd_cp_rejected = false;
+    bool neg_stale_cfd_hash_rejected = false;
+    bool neg_nonfinite_load_rejected = false;
+    bool neg_failed_linear_solve_rejected = false;
+    bool neg_disp_clamp_rejected = false;
+    bool neg_missing_yield_fos_unavail = false;
+    bool neg_large_creep_unqualified = false;
+    bool neg_unobserved_fpf_not_fabricated = false;
+    std::string detail{};
+};
+
 struct CanonicalVvDossier {
     bool all_passed = false;
     bool core_math_and_conservation_passed = false;
@@ -226,6 +277,7 @@ struct CanonicalVvDossier {
     GciStudyReport nasa_tmr_naca0012_val;      // NASA TMR Re=6e6 M=0.15 T=300K alpha=10 deg NACA 0012 (AR=3, INCOMPATIBLE_REFERENCE vs 2D)
     GciStudyReport onera_m6_wing;              // Swept Transonic M=0.8395 3-Grid Comp-RANS
     GciStudyReport nafems_le1_membrane;
+    StructuralPhase6aVvReport structural_phase6a;
     double domain_sensitivity_cl_spread = 0.0;
     double domain_sensitivity_cd_spread = 0.0;
     double sphere_domain_sensitivity_cd_diff_pct = 0.0;
@@ -276,6 +328,12 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification();
 
 // Formal multi-grid MMS verification of 3D elasticity discretization (H8 & C3D10).
 MmsOrderReport run_fea_mms_order_verification();
+
+// Phase 6A Structural Load Integrity, Elastic Equilibrium & 14-Case Negative Verification Suite
+StructuralPhase6aVvReport run_structural_phase6a_verification();
+
+// Export machine-readable Phase 6A structural verification dossier JSON.
+bool export_vv_structural_phase6a_json(const std::string &out_path);
 
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();

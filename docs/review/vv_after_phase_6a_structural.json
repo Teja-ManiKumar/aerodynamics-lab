@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "phase": "6A_STRUCTURAL_LOAD_INTEGRITY_AND_ELASTIC_EQUILIBRIUM",
+  "all_passed": true,
+  "benchmarks": {
+    "uniform_axial_bar": {
+      "passed": true,
+      "analytical_disp_mm": 0.05,
+      "computed_disp_mm": 0.05,
+      "analytical_vm_mpa": 10.0,
+      "computed_vm_mpa": 10,
+      "reaction_x_n": -1000,
+      "energy_err_j": 4.66953e-14
+    },
+    "affine_patch_distorted_h8": {
+      "passed": true,
+      "max_nodal_disp_err_m": 4.33681e-19
+    },
+    "slender_cantilever_3grid": {
+      "passed": true,
+      "euler_bernoulli_mm": 0.914286,
+      "timoshenko_mm": 0.91611,
+      "computed_mm": [0.431456, 0.705347, 0.813281],
+      "rel_err_eb_pct": [52.8095, 22.8526, 11.0474],
+      "rel_err_timoshenko_pct": [52.9035, 23.0062, 11.2245]
+    },
+    "gravity_rotation_heterogeneous": {
+      "passed": true,
+      "mass_err_kg": 1.49214e-13,
+      "reaction_err_n": 2.37094e-10,
+      "rigid_rotation_disp_diff_pct": 1.82773e-10
+    },
+    "uniform_pressure_closed_bodies": {
+      "passed": true,
+      "box_resultant_force_n": 4.37126e-11,
+      "wing_resultant_force_n": 1.75758e-12
+    },
+    "cfd_load_transfer_conservation": {
+      "passed": true,
+      "force_transfer_err_n": 4.54751e-13,
+      "moment_transfer_err_nm": 1.49425e-13
+    },
+    "stress_invariant_states_passed": true,
+    "cquad8_navier_plate_refinement": {
+      "passed": true,
+      "benchmark_label": "Rectangular_Mindlin_CQUAD8_vs_Navier_Plate",
+      "fluid_conservation_applicable": false,
+      "rel_err_3x2_6x4_12x8_pct": [7.41707, 2.52283, 2.06978],
+      "navier_series_trunc_diff_mm": 2.01597e-07
+    }
+  },
+  "negative_tests": {
+    "passed": 14,
+    "total": 14,
+    "invalid_youngs_rejected": true,
+    "invalid_poisson_rejected": true,
+    "inverted_hex_rejected": true,
+    "degenerate_geometry_rejected": true,
+    "unconstrained_rbm_rejected": true,
+    "conflicting_bc_rejected": true,
+    "missing_cfd_cp_rejected": true,
+    "stale_cfd_hash_rejected": true,
+    "nonfinite_load_rejected": true,
+    "failed_linear_solve_rejected": true,
+    "displacement_clamp_rejected": true,
+    "missing_yield_fos_unavailable": true,
+    "large_creep_outside_applicability": true,
+    "unobserved_composite_fpf_not_fabricated": true
+  }
+}

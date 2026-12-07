@@ -363,3 +363,49 @@ Building on Sections 1–8 (`040f97d7713549da5c2656e3419b6b84b14e926b`, CI [`477
 - Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **all 5 exited `0`**.
 - Frozen historical review JSONs (`docs/review/vv_after_phase_geo.json`, `docs/review/vv_after_phase_operator.json`, `docs/review/vv_after_phase_steady.json`, `docs/review/vv_after_phase_external_flow.json`): **unmodified**.
 - All 20 registered external datasets remain `DEVELOPMENT`; physical custodian/reviewer gates remain open.
+
+---
+
+## 10. Phase 6A: Structural Load Integrity, Elastic Equilibrium & FEA Verification (`745cd40` -> HEAD)
+
+Building on Sections 1–9 (`745cd403b374b492e3f4a72ccc12b532dd9c8f60`, previous CI [`47771314803`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47771314803)) while keeping all five historical CFD review JSONs ([`vv_after_phase_geo.json`](vv_after_phase_geo.json), [`vv_after_phase_operator.json`](vv_after_phase_operator.json), [`vv_after_phase_steady.json`](vv_after_phase_steady.json), [`vv_after_phase_external_flow.json`](vv_after_phase_external_flow.json), and [`vv_after_phase_force_balance.json`](vv_after_phase_force_balance.json)) strictly frozen and untouched, and preserving open CFD aerodynamic limitations (`sphere_re100_laminar`, `subsonic_wing_controlled_cd`, `subsonic_wing_controlled_cm`) explicitly `UNQUALIFIED`, Phase 6A audits and repairs structural mechanics load transfer, elastic equilibrium, element quality, constitutive applicability, and failure reporting across [`vv_after_phase_6a_structural.json`](vv_after_phase_6a_structural.json).
+
+### 10.1 Repaired Phase 6A Structural Defects & Formulation Contracts
+1. **Fabricated Surface Pressure & Double-Counted / Arbitrarily Scaled Loads (`nonlinear_fea.cpp`, `conformal_volume_mesher.cpp`, `app_workbench.cpp`):**
+   - Removed the hardcoded `-0.45` `tri_cp` synthetic fallback, simultaneous addition of surface pressure + spanwise lift + ungrounded inertial forces, arbitrary `max(1.0, g_scale) / 4.5` lift scaling, `0.12` gravity multiplier, and `std::max(0.0, g)` clamp (negative-`g` load factors now act cleanly in the signed direction).
+   - Introduced explicit `StructuralLoadSource` (`ExplicitNodalAndBodyLoads`, `CfdSurfacePressure`, `IntegratedForceElliptical`, `SyntheticTeachingDemo`) and `CfdLoadProvenance` (`source_design_rev_hash`, `expected_design_rev_hash`, `dynamic_pressure_pa`, `cfd_qualified`), rejecting missing `tri_cp` or stale revision mismatches fail-closed and transferring surface tractions via a moment-conserving 4x4 minimum-norm projector (`distribute_point_load_moment_conserving`).
+2. **Signed Gauss-Point Jacobians & Rigid-Body / BC Validation (`conformal_volume_mesher.cpp`, `fea_enterprise_pro.cpp`, `advanced_fea_adjoint.cpp`, `nonlinear_fea.cpp`):**
+   - Removed `std::abs(detJ)` masking in `compute_h8_ke_me`, `compute_tet4_ke`, `compute_quad8_shell_ke`, `tet10_shape_grad_xyz`, and repaired an inverted right-hand winding tet (`{2,5,7,6}` -> `{2,7,5,6}`) in `solve_c3d10_patch_test`. All Gauss points require strictly positive `detJ > 1e-18`.
+   - Added connected-component 6-mode rigid-body Gram eigenvalue checking (`analyze_rigid_body_constraints_3d`) and conflicting Dirichlet checks (`CONFLICTING_BOUNDARY_CONDITIONS`), rejecting unconstrained, collinear, or partially constrained multi-component meshes unless explicitly permitted.
+3. **Partitioned SPD Skyline $L D L^T$ Equilibrium, J2 Consistent Tangent & Honest Clamps/Residuals (`conformal_volume_mesher.cpp`, `nonlinear_fea.cpp`, `fea_enterprise_pro.cpp`):**
+   - Replaced unreliable small-system iterative PCG stagnation (e.g., thin composite wings stalling at `res=0.0156` masked by `< 0.08`) with sparse CSR symmetric skyline $L D L^T$ + iterative refinement (`solve_spd_skyline_ldlt_csr`) for $n \le 2500$, exact free-DOF residual verification (`final_post_update_res_ratio <= nr_tol`), partitioned reaction force/moment recovery, and Gauss-vs-global strain-energy checks.
+   - Repaired J2 radial-return consistent tangent operator in `nonlinear_fea.cpp` (eliminating double softening) and augmented-Lagrangian non-collinear bolt contact in `solve_multistep_nonlinear_fea`. Displacement clamping (`clamp_activations > 0`) now forces `!valid`, `!converged`, and `DISPLACEMENT_CLAMP_TRIGGERED`.
+4. **Honest Stress Separation, Failure Criteria, Creep Applicability & Non-Fluid CQUAD8 Classification (`nonlinear_fea.cpp`, `fea_enterprise_pro.cpp`, `verification_vv.cpp`, `engineering_suites_ui.cpp`):**
+   - Separated raw Gauss-point VM, element-averaged VM, and nodal-extrapolated contour VM across results and UI.
+   - Removed fabricated `ilss = vm * 0.14`, fake `fpf = 1.5 / lpf = 1.875` defaults (`NaN` + `FIRST_PLY_FAILURE_NOT_OBSERVED_WITHIN_TESTED_RANGE` / `UNAVAILABLE_3D_TRANSVERSE_ILSS_NOT_MODELED_BY_2D_CLT`), and arbitrary zero-stress FoS caps (`UNBOUNDED_ZERO_EQUIVALENT_STRESS` / `UNAVAILABLE_MISSING_YIELD_STRENGTH`).
+   - Marked Norton creep `> 5%` in `solve_external_fea_deck` as `!creep_within_small_strain_regime` and `!model_within_applicability`.
+   - Renamed `nafems_le1_membrane` to `"Rectangular_Mindlin_CQUAD8_vs_Navier_Plate"` with `mass_cons_diag_status = NotApplicable`, `momentum_cons_diag_status = NotApplicable`, and `NaN` fluid conservation fields (replacing previously hardcoded `0.0` values).
+
+### 10.2 Phase 6A Analytical, Refinement & Negative Verification Results ([`vv_after_phase_6a_structural.json`](vv_after_phase_6a_structural.json))
+- **Uniform Axial Bar (`L=1 m, A=1e-4 m^2, E=200 GPa, F=1000 N`):** `disp = 0.05 mm` (exact `0.05 mm`), `VM = 10.0 MPa` (exact `10.0 MPa`), `R_x = -1000 N`, energy discrepancy `4.67e-14 J`.
+- **Distorted H8 Constant-Strain Affine Patch Test:** Max nodal displacement error `4.34e-19 m`.
+- **Slender Rectangular Cantilever (`L/h = 20`, 3-grid refinement `12x2x2 -> 24x3x3 -> 40x3x3`):** Raw displacements `[0.431456, 0.705347, 0.813281] mm` vs Euler–Bernoulli `0.914286 mm` / Timoshenko `0.916110 mm` (`[52.90%, 23.01%, 11.22%]` Timoshenko error — monotonic shear-locking relief preserved without artificial scaling).
+- **Gravity, Rotation Invariance & Heterogeneous 2-Material Solid:** Mass error `1.49e-13 kg`, gravity reaction error `2.37e-10 N`, rigid-rotation displacement difference `1.83e-10%`, shifted composite CoM exact.
+- **Closed-Body Uniform Pressure (`-p*n`) & Manufactured Wing CFD Load Transfer:** Closed box/wing net force `4.37e-11 N` / `1.76e-12 N`; CFD-to-FEA transfer force error `4.55e-13 N`, moment error `1.49e-13 N-m`.
+- **Cauchy vs Principal Stress Invariants & CQUAD8 Navier Shell (`3x2 -> 6x4 -> 12x8`):** Triaxial/shear/hydrostatic VM exact to `< 1e-10`; CQUAD8 Mindlin error `[7.41707%, 2.52283%, 2.06978%]` (`trunc_diff = 2.016e-7 mm`, fluid conservation `NotApplicable`).
+- **14/14 Mandatory Negative Fail-Closed Tests Passed:** Invalid `E <= 0`, invalid `nu`, inverted hex, zero-volume geometry, unconstrained/collinear/disconnected rigid body, conflicting Dirichlet BCs, missing `tri_cp`, stale CFD revision hash, `NaN` loads, failed linear solve, triggered displacement clamp, missing yield strength (`FoS = NaN`), large-strain creep (`> 5%`), and unobserved composite FPF/LPF/ILSS (`NaN`).
+
+### 10.3 External Literature & Code References Checked
+- **MFEM** ([`mfem.org`](https://mfem.org), BSD-3-Clause, `ex2.cpp` linear elasticity weak form and Voigt bilinear assembly patterns).
+- **NAFEMS Background Documents / Standard Benchmarks** (NAFEMS LE1 elliptic membrane vs Mindlin–Reissner Navier series Series classification; constant-strain MacNeal–Harder patch test formulation).
+- **NASA-STD-7009B** (Standard for Models and Simulations — separation of code verification, solution verification, constitutive applicability, and external physical validation).
+
+### 10.4 Observed Post-Edit Verification Receipts (Final Tree)
+- Phase 6A suite (`ctest_mms_vv --structural-fast`) and JSON export (`--dump-structural-json docs/review/vv_after_phase_6a_structural.json`): **`STRUCTURAL_PHASE6A passed=1 ... neg=14/14` (`exit 0`)**.
+- Standalone `packages/engineering-core` Release CTest (`ctest --test-dir packages/engineering-core/build --output-on-failure`): **`15/15` passed (`271.74 s`; `engineering_mms_vv` `244.61 s`)**.
+- Native Release desktop build + CTest (`apps/native/build`, Release): **`16/16` passed (`351.68 s`; `native_cad_tests` `85.49 s`, `engineering_mms_vv` `239.06 s`)**, including Test #24 conformal CFD provenance & stale-hash rejection.
+- Native GUI smoke runs (`--smoke-test`, `--smoke-test --no-python`, `--viscous-cfd --no-python --smoke-test`, `--nonlinear-fea --no-python --smoke-test`): **all 4 exited `0`**.
+- Python suites: full `python -m pytest -q` exited **`0`** at `[100%]`; `tests/cad tests/integration/test_project_assets.py -ra -q` exited **`0`** (`15` optional `cadquery` skips); worker lifecycle suite (`-o addopts='' -ra -s`) **`19 passed, 2 skipped in 4.45 s`**.
+- Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **all 5 exited `0`**.
+- Historical CFD JSONs (`vv_after_phase_geo/operator/steady/external_flow/force_balance.json`): **unmodified**.
+- Physical wind-tunnel/flight validation & multi-PC hardware gates remain `DEVELOPMENT` / open (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`–`P0D-032`).

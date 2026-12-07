@@ -8,6 +8,7 @@
 #include "lab/whole_aircraft.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/nonlinear_fea.hpp"
+#include "lab/fea_enterprise_pro.hpp"
 #include "lab/spatial_bvh.hpp"
 #include "lab/industrial_extensions.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
@@ -563,6 +564,8 @@ struct EmbeddedCfdFeaCache {
     std::vector<float> transient_times_s;
     lab::ViscousCfdResult viscous_res{};
     lab::NonlinearFeaResult nonlinear_res{};
+    lab::ArbitraryMeshFeaResult last_conformal_fea_res{};
+    bool has_conformal_fea = false;
     lab::GordonSurfaceContinuity gordon_patch{};
     lab::ConformalCfdMesh last_cfd_mesh{};
     lab::UnstructuredCompRansResult last_unstruct_rans{};

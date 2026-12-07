@@ -24,16 +24,16 @@ void isotropic_dmat(double E, double nu, double D[6][6]) {
 }
 
 // 8-node serendipity quadratic Mindlin-Reissner curved shell (5 DOFs/node: global ux, uy, uz, local rx, ry -> 40x40 Ke)
-void compute_quad8_shell_ke(
+bool compute_quad8_shell_ke(
     const std::array<std::array<double, 3>, 8> &xn,
     double thickness_m,
     double E,
     double nu,
-    double ke_out[40][40]) {
+    double ke_out[40][40],
+    double *out_min_jac = nullptr) {
     for (int i = 0; i < 40; ++i)
         for (int j = 0; j < 40; ++j) ke_out[i][j] = 0.0;
 
-    // Local shell orthonormal basis (t1, t2, n) from corner diagonals
     auto sub3 = [](const std::array<double, 3> &a, const std::array<double, 3> &b) -> std::array<double, 3> {
         return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
     };
@@ -41,13 +41,19 @@ void compute_quad8_shell_ke(
         return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
     };
     auto norm3 = [](std::array<double, 3> v) -> std::array<double, 3> {
-        const double l = std::max(1e-12, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
+        const double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (l <= 1e-18) return {0.0, 0.0, 0.0};
         return {v[0] / l, v[1] / l, v[2] / l};
     };
     const auto d02 = sub3(xn[2], xn[0]), d13 = sub3(xn[3], xn[1]);
     const auto n_hat = norm3(cross3(d02, d13));
     const auto t1_hat = norm3(sub3(xn[1], xn[0]));
     const auto t2_hat = norm3(cross3(n_hat, t1_hat));
+    if (std::sqrt(n_hat[0]*n_hat[0] + n_hat[1]*n_hat[1] + n_hat[2]*n_hat[2]) < 0.5 ||
+        std::sqrt(t2_hat[0]*t2_hat[0] + t2_hat[1]*t2_hat[1] + t2_hat[2]*t2_hat[2]) < 0.5) {
+        if (out_min_jac) *out_min_jac = -1.0;
+        return false;
+    }
 
     std::array<double, 8> lx{}, ly{};
     for (int a = 0; a < 8; ++a) {
@@ -65,7 +71,6 @@ void compute_quad8_shell_ke(
             dNxi[i] = 0.25 * x0 * (1.0 + e0 * eta) * (2.0 * x0 * xi + e0 * eta);
             dNeta[i] = 0.25 * e0 * (1.0 + x0 * xi) * (x0 * xi + 2.0 * e0 * eta);
         }
-        // Midside nodes: 4:(0,-1), 5:(1,0), 6:(0,1), 7:(-1,0)
         N[4] = 0.5 * (1.0 - xi * xi) * (1.0 - eta); dNxi[4] = -xi * (1.0 - eta); dNeta[4] = -0.5 * (1.0 - xi * xi);
         N[5] = 0.5 * (1.0 + xi) * (1.0 - eta * eta); dNxi[5] = 0.5 * (1.0 - eta * eta); dNeta[5] = -(1.0 + xi) * eta;
         N[6] = 0.5 * (1.0 - xi * xi) * (1.0 + eta); dNxi[6] = -xi * (1.0 + eta); dNeta[6] = 0.5 * (1.0 - xi * xi);
@@ -76,12 +81,17 @@ void compute_quad8_shell_ke(
     const double gw3[3]{5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
     const double gp2[2]{-0.5773502691896257, 0.5773502691896257};
 
-    const double h = std::max(1e-4, thickness_m);
+    const double h = thickness_m;
+    if (!std::isfinite(h) || h <= 0.0) {
+        if (out_min_jac) *out_min_jac = -1.0;
+        return false;
+    }
     const double cm = E * h / (1.0 - nu * nu);
     const double cb = E * h * h * h / (12.0 * (1.0 - nu * nu));
     const double ks = (5.0 / 6.0) * (E / (2.0 * (1.0 + nu))) * h;
 
     double ke_loc[40][40]{};
+    double min_jac_obs = std::numeric_limits<double>::max();
 
     auto eval_dNxy = [&](double xi, double eta, std::array<double, 8> &N, std::array<double, 8> &dNx, std::array<double, 8> &dNy) -> double {
         std::array<double, 8> dNxi{}, dNeta{};
@@ -94,25 +104,26 @@ void compute_quad8_shell_ke(
             J11 += dNeta[a] * ly[a];
         }
         const double detJ = J00 * J11 - J01 * J10;
-        if (std::abs(detJ) < 1e-18) return 0.0;
+        min_jac_obs = std::min(min_jac_obs, detJ);
+        if (!std::isfinite(detJ) || detJ <= 1e-18) return -1.0; // Strictly reject inverted/degenerate Jacobians
         const double invJ00 = J11 / detJ, invJ01 = -J01 / detJ;
         const double invJ10 = -J10 / detJ, invJ11 = J00 / detJ;
         for (int a = 0; a < 8; ++a) {
             dNx[a] = invJ00 * dNxi[a] + invJ01 * dNeta[a];
             dNy[a] = invJ10 * dNxi[a] + invJ11 * dNeta[a];
         }
-        return std::abs(detJ);
+        return detJ;
     };
 
-    // Full 3x3 quadrature for membrane + bending stiffness
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             std::array<double, 8> N{}, dNx{}, dNy{};
             const double detJ = eval_dNxy(gp3[i], gp3[j], N, dNx, dNy);
-            if (detJ <= 0.0) continue;
+            if (detJ <= 0.0) {
+                if (out_min_jac) *out_min_jac = min_jac_obs;
+                return false;
+            }
             const double wt = gw3[i] * gw3[j] * detJ;
-
-            // Assemble Bm (3x40) on DOFs [u, v] and Bb (3x40) on DOFs [rx, ry]
             for (int a = 0; a < 8; ++a) {
                 for (int b = 0; b < 8; ++b) {
                     const int oa = 5 * a, ob = 5 * b;
@@ -131,12 +142,14 @@ void compute_quad8_shell_ke(
         }
     }
 
-    // Reduced 2x2 quadrature for transverse shear (prevents Mindlin shear locking)
     for (int i = 0; i < 2; ++i) {
         for (int j = 0; j < 2; ++j) {
             std::array<double, 8> N{}, dNx{}, dNy{};
             const double detJ = eval_dNxy(gp2[i], gp2[j], N, dNx, dNy);
-            if (detJ <= 0.0) continue;
+            if (detJ <= 0.0) {
+                if (out_min_jac) *out_min_jac = min_jac_obs;
+                return false;
+            }
             const double wt = detJ * ks;
             for (int a = 0; a < 8; ++a) {
                 const int oa = 5 * a;
@@ -154,7 +167,6 @@ void compute_quad8_shell_ke(
         }
     }
 
-    // Rotate 3 translational DOFs per node from local (t1, t2, n) -> global (x, y, z)
     double T[5][5]{};
     T[0][0] = t1_hat[0]; T[0][1] = t1_hat[1]; T[0][2] = t1_hat[2];
     T[1][0] = t2_hat[0]; T[1][1] = t2_hat[1]; T[1][2] = t2_hat[2];
@@ -174,15 +186,18 @@ void compute_quad8_shell_ke(
             }
         }
     }
+    if (out_min_jac) *out_min_jac = min_jac_obs;
+    return true;
 }
 
-void compute_h8_ke_me(
+bool compute_h8_ke_me(
     const std::array<std::array<double, 3>, 8> &xn,
     double E,
     double nu,
     double rho,
     double ke[24][24],
-    double me_lumped[24]) {
+    double me_lumped[24],
+    double *out_min_jac = nullptr) {
     double D[6][6];
     isotropic_dmat(E, nu, D);
     for (int i = 0; i < 24; ++i) {
@@ -197,6 +212,7 @@ void compute_h8_ke_me(
     };
 
     double tot_vol = 0.0;
+    double min_jac = std::numeric_limits<double>::max();
     for (int ix = 0; ix < 2; ++ix) {
         for (int iy = 0; iy < 2; ++iy) {
             for (int iz = 0; iz < 2; ++iz) {
@@ -208,16 +224,21 @@ void compute_h8_ke_me(
                     dN_nat[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
                     dN_nat[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
                     dN_nat[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
-                    for (int r = 0; r < 3; ++r) {
-                        for (int c = 0; c < 3; ++c) {
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c)
                             J[r][c] += xn[a][r] * dN_nat[a][c];
-                        }
-                    }
                 }
                 const double detJ = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
                                     J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
                                     J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
-                const double dj = std::max(1e-18, std::abs(detJ));
+                min_jac = std::min(min_jac, detJ);
+                if (!std::isfinite(detJ) || detJ <= 1e-18) {
+                    for (int ii = 0; ii < 24; ++ii)
+                        for (int jj = 0; jj < 24; ++jj) ke[ii][jj] = 0.0;
+                    if (out_min_jac) *out_min_jac = std::isfinite(detJ) ? min_jac : -1.0;
+                    return false;
+                }
+                const double dj = detJ;
                 tot_vol += dj;
 
                 double invJ[3][3];
@@ -262,35 +283,38 @@ void compute_h8_ke_me(
 
     const double node_m = rho * tot_vol / 8.0;
     for (int i = 0; i < 24; ++i) me_lumped[i] = node_m;
+    if (out_min_jac) *out_min_jac = min_jac;
+    return true;
 }
 
-void compute_tet4_ke(
+bool compute_tet4_ke(
     const std::array<std::array<double, 3>, 4> &xn,
     double E,
     double nu,
-    double ke[12][12]) {
+    double ke[12][12],
+    double *out_det6 = nullptr) {
     double D[6][6];
     isotropic_dmat(E, nu, D);
     for (int i = 0; i < 12; ++i)
         for (int j = 0; j < 12; ++j) ke[i][j] = 0.0;
 
-    // Constant strain tetrahedron volume & linear shape gradients
     const double x1 = xn[0][0], y1 = xn[0][1], z1 = xn[0][2];
     const double x21 = xn[1][0] - x1, y21 = xn[1][1] - y1, z21 = xn[1][2] - z1;
     const double x31 = xn[2][0] - x1, y31 = xn[2][1] - y1, z31 = xn[2][2] - z1;
     const double x41 = xn[3][0] - x1, y41 = xn[3][1] - y1, z41 = xn[3][2] - z1;
     const double det6 = x21 * (y31 * z41 - z31 * y41) - y21 * (x31 * z41 - z31 * x41) + z21 * (x31 * y41 - y31 * x41);
-    const double vol = std::max(1e-18, std::abs(det6) / 6.0);
+    if (out_det6) *out_det6 = det6;
+    if (!std::isfinite(det6) || det6 <= 1e-18) return false;
+    const double vol = det6 / 6.0;
 
     auto cross_grad = [&](int a, int b, int c) -> std::array<double, 3> {
         const std::array<double, 3> u{xn[b][0] - xn[a][0], xn[b][1] - xn[a][1], xn[b][2] - xn[a][2]};
         const std::array<double, 3> v{xn[c][0] - xn[a][0], xn[c][1] - xn[a][1], xn[c][2] - xn[a][2]};
-        const double inv = 1.0 / (6.0 * vol);
-        const double sgn = (det6 >= 0.0) ? 1.0 : -1.0;
+        const double inv = 1.0 / det6;
         return {
-            sgn * inv * (u[1] * v[2] - u[2] * v[1]),
-            sgn * inv * (u[2] * v[0] - u[0] * v[2]),
-            sgn * inv * (u[0] * v[1] - u[1] * v[0]),
+            inv * (u[1] * v[2] - u[2] * v[1]),
+            inv * (u[2] * v[0] - u[0] * v[2]),
+            inv * (u[0] * v[1] - u[1] * v[0]),
         };
     };
     const std::array<std::array<double, 3>, 4> gN{
@@ -314,6 +338,92 @@ void compute_tet4_ke(
             for (int k = 0; k < 6; ++k) s += B[k][i] * DB[k][j];
             ke[i][j] = s * vol;
         }
+    return true;
+}
+
+// Evaluate both 2x2x2 Gauss-point max/avg VM stress [Pa] and exact element strain energy [J]
+void evaluate_h8_gauss_stress_and_energy(
+    const std::array<std::array<double, 3>, 8> &xn,
+    const std::array<int, 8> &conn,
+    const std::vector<double> &u,
+    double E,
+    double nu,
+    double &out_gauss_vm_max_pa,
+    double &out_elem_avg_vm_pa,
+    double &out_energy_j) {
+    double D[6][6];
+    isotropic_dmat(E, nu, D);
+    const double sn[8][3] = {
+        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
+    };
+    const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
+    out_gauss_vm_max_pa = 0.0;
+    out_energy_j = 0.0;
+    double sig_vol_sum[6]{};
+    double tot_vol = 0.0;
+
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int iz = 0; iz < 2; ++iz) {
+                const double xi = gp[ix], eta = gp[iy], zeta = gp[iz];
+                double dN_nat[8][3], J[3][3]{};
+                for (int a = 0; a < 8; ++a) {
+                    const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+                    dN_nat[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
+                    dN_nat[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
+                    dN_nat[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c)
+                            J[r][c] += xn[a][r] * dN_nat[a][c];
+                }
+                const double dj = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
+                                  J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                                  J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+                if (!std::isfinite(dj) || dj <= 1e-18) continue;
+                tot_vol += dj;
+
+                double invJ[3][3];
+                invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) / dj;
+                invJ[0][1] = (J[0][2] * J[2][1] - J[0][1] * J[2][2]) / dj;
+                invJ[0][2] = (J[0][1] * J[1][2] - J[0][2] * J[1][1]) / dj;
+                invJ[1][0] = (J[1][2] * J[2][0] - J[1][0] * J[2][2]) / dj;
+                invJ[1][1] = (J[0][0] * J[2][2] - J[0][2] * J[2][0]) / dj;
+                invJ[1][2] = (J[0][2] * J[1][0] - J[0][0] * J[1][2]) / dj;
+                invJ[2][0] = (J[1][0] * J[2][1] - J[1][1] * J[2][0]) / dj;
+                invJ[2][1] = (J[0][1] * J[2][0] - J[0][0] * J[2][1]) / dj;
+                invJ[2][2] = (J[0][0] * J[1][1] - J[0][1] * J[1][0]) / dj;
+
+                double eps[6]{};
+                for (int a = 0; a < 8; ++a) {
+                    const double dNx = dN_nat[a][0] * invJ[0][0] + dN_nat[a][1] * invJ[1][0] + dN_nat[a][2] * invJ[2][0];
+                    const double dNy = dN_nat[a][0] * invJ[0][1] + dN_nat[a][1] * invJ[1][1] + dN_nat[a][2] * invJ[2][1];
+                    const double dNz = dN_nat[a][0] * invJ[0][2] + dN_nat[a][1] * invJ[1][2] + dN_nat[a][2] * invJ[2][2];
+                    const double ux = u[3 * conn[a]], uy = u[3 * conn[a] + 1], uz = u[3 * conn[a] + 2];
+                    eps[0] += dNx * ux; eps[1] += dNy * uy; eps[2] += dNz * uz;
+                    eps[3] += dNy * ux + dNx * uy;
+                    eps[4] += dNz * uy + dNy * uz;
+                    eps[5] += dNz * ux + dNx * uz;
+                }
+                double sig[6]{};
+                for (int i = 0; i < 6; ++i)
+                    for (int j = 0; j < 6; ++j) sig[i] += D[i][j] * eps[j];
+                out_gauss_vm_max_pa = std::max(out_gauss_vm_max_pa, compute_von_mises_from_cauchy(sig));
+                double gp_u = 0.0;
+                for (int i = 0; i < 6; ++i) {
+                    sig_vol_sum[i] += sig[i] * dj;
+                    gp_u += 0.5 * sig[i] * eps[i];
+                }
+                out_energy_j += gp_u * dj;
+            }
+        }
+    }
+    if (tot_vol > 0.0) {
+        for (int i = 0; i < 6; ++i) sig_vol_sum[i] /= tot_vol;
+        out_elem_avg_vm_pa = compute_von_mises_from_cauchy(sig_vol_sum);
+    } else {
+        out_elem_avg_vm_pa = 0.0;
+    }
 }
 
 double element_h8_center_vm_pa(
@@ -322,52 +432,9 @@ double element_h8_center_vm_pa(
     const std::vector<double> &u,
     double E,
     double nu) {
-    double D[6][6];
-    isotropic_dmat(E, nu, D);
-    const double sn[8][3] = {
-        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
-        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
-    };
-    double J[3][3]{};
-    for (int a = 0; a < 8; ++a) {
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) {
-                J[r][c] += xn[a][r] * (0.125 * sn[a][c]);
-            }
-        }
-    }
-    const double dj = std::max(1e-18, std::abs(
-        J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
-        J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
-        J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0])));
-    double invJ[3][3];
-    invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) / dj;
-    invJ[0][1] = (J[0][2] * J[2][1] - J[0][1] * J[2][2]) / dj;
-    invJ[0][2] = (J[0][1] * J[1][2] - J[0][2] * J[1][1]) / dj;
-    invJ[1][0] = (J[1][2] * J[2][0] - J[1][0] * J[2][2]) / dj;
-    invJ[1][1] = (J[0][0] * J[2][2] - J[0][2] * J[2][0]) / dj;
-    invJ[1][2] = (J[0][2] * J[1][0] - J[0][0] * J[1][2]) / dj;
-    invJ[2][0] = (J[1][0] * J[2][1] - J[1][1] * J[2][0]) / dj;
-    invJ[2][1] = (J[0][1] * J[2][0] - J[0][0] * J[2][1]) / dj;
-    invJ[2][2] = (J[0][0] * J[1][1] - J[0][1] * J[1][0]) / dj;
-
-    double eps[6]{};
-    for (int a = 0; a < 8; ++a) {
-        const double dNx = 0.125 * (sn[a][0] * invJ[0][0] + sn[a][1] * invJ[1][0] + sn[a][2] * invJ[2][0]);
-        const double dNy = 0.125 * (sn[a][0] * invJ[0][1] + sn[a][1] * invJ[1][1] + sn[a][2] * invJ[2][1]);
-        const double dNz = 0.125 * (sn[a][0] * invJ[0][2] + sn[a][1] * invJ[1][2] + sn[a][2] * invJ[2][2]);
-        const double ux = u[3 * conn[a]], uy = u[3 * conn[a] + 1], uz = u[3 * conn[a] + 2];
-        eps[0] += dNx * ux; eps[1] += dNy * uy; eps[2] += dNz * uz;
-        eps[3] += dNy * ux + dNx * uy;
-        eps[4] += dNz * uy + dNy * uz;
-        eps[5] += dNz * ux + dNx * uz;
-    }
-    double sig[6]{};
-    for (int i = 0; i < 6; ++i)
-        for (int j = 0; j < 6; ++j) sig[i] += D[i][j] * eps[j];
-    const double s01 = sig[0] - sig[1], s12 = sig[1] - sig[2], s20 = sig[2] - sig[0];
-    return std::sqrt(0.5 * (s01 * s01 + s12 * s12 + s20 * s20) +
-                     3.0 * (sig[3] * sig[3] + sig[4] * sig[4] + sig[5] * sig[5]));
+    double gvm = 0.0, avm = 0.0, en = 0.0;
+    evaluate_h8_gauss_stress_and_energy(xn, conn, u, E, nu, gvm, avm, en);
+    return avm;
 }
 
 // Small dense symmetric generalized eigensolve (Jacobi rotation for M^-1/2 K M^-1/2, n <= 40)
@@ -435,55 +502,810 @@ double solve_hermitian_lowest_hz(const std::vector<std::complex<double>> &Kh, co
     return freqs.empty() ? 0.0 : freqs.front();
 }
 
-// Deterministic Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite 3-DOF elasticity.
-bool solve_spd_jacobi_cg(
+// Check sparse matrix symmetry within relative diagonal tolerance.
+bool is_csr_symmetric(const CsrMatrix &K, double rel_tol = 1e-9) {
+    const int n = K.n;
+    if (n <= 0 || static_cast<int>(K.row_ptr.size()) != n + 1) return false;
+    double max_diag = 1.0;
+    for (int i = 0; i < n; ++i) {
+        for (int idx = K.row_ptr[i]; idx < K.row_ptr[i + 1]; ++idx) {
+            if (!std::isfinite(K.values[idx])) return false;
+            if (K.col_ind[idx] == i) max_diag = std::max(max_diag, std::abs(K.values[idx]));
+        }
+    }
+    const double tol = rel_tol * max_diag;
+    for (int i = 0; i < n; ++i) {
+        for (int idx = K.row_ptr[i]; idx < K.row_ptr[i + 1]; ++idx) {
+            const int j = K.col_ind[idx];
+            if (j <= i) continue;
+            const double vij = K.values[idx];
+            double vji = 0.0;
+            for (int k = K.row_ptr[j]; k < K.row_ptr[j + 1]; ++k) {
+                if (K.col_ind[k] == i) { vji = K.values[k]; break; }
+            }
+            if (std::abs(vij - vji) > tol) return false;
+        }
+    }
+    return true;
+}
+
+// Deterministic Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite systems
+// with strict post-solve residual recomputation (never relaxes tol or masks zero/negative pivots).
+bool solve_spd_jacobi_cg_checked(
     const CsrMatrix &K,
     const std::vector<double> &rhs,
     std::vector<double> &u,
-    int max_iters = 2000,
-    double rel_tol = 1e-10) {
+    int max_iters,
+    double rel_tol,
+    double &out_rel_res,
+    std::string &out_reason) {
     const int n = K.n;
-    if (n <= 0 || static_cast<int>(rhs.size()) != n) return false;
+    out_rel_res = std::numeric_limits<double>::quiet_NaN();
+    if (n <= 0 || static_cast<int>(rhs.size()) != n) {
+        out_reason = "INVALID_LINEAR_SYSTEM";
+        return false;
+    }
+    for (double bi : rhs) {
+        if (!std::isfinite(bi)) { out_reason = "NONFINITE_RHS"; return false; }
+    }
     u.assign(n, 0.0);
-    const std::vector<double> diag = K.diagonal();
+    if (n <= 2500) {
+        return solve_spd_skyline_ldlt_csr(K, rhs, u, rel_tol, out_rel_res, out_reason);
+    }
+    const auto diag = K.diagonal();
     std::vector<double> inv_d(n, 1.0);
+    double max_diag = 0.0;
     for (int i = 0; i < n; ++i) {
-        inv_d[i] = (diag[i] > 1e-18) ? (1.0 / diag[i]) : 1.0;
+        if (!std::isfinite(diag[i]) || diag[i] <= 1e-18) {
+            out_reason = "SINGULAR_OR_NONPOSITIVE_DIAGONAL";
+            return false;
+        }
+        max_diag = std::max(max_diag, diag[i]);
+        inv_d[i] = 1.0 / diag[i];
     }
     auto dot = [&](const std::vector<double> &a, const std::vector<double> &b) {
         double s = 0.0;
         for (int i = 0; i < n; ++i) s += a[i] * b[i];
         return s;
     };
-    double b2 = dot(rhs, rhs);
-    if (b2 < 1e-30) return true;
+    const double b2 = dot(rhs, rhs);
+    if (b2 == 0.0) {
+        out_rel_res = 0.0;
+        out_reason = "CONVERGED_ZERO_RHS";
+        return true;
+    }
+    const double b_norm = std::sqrt(b2);
     const double tol2 = rel_tol * rel_tol * b2;
 
     std::vector<double> r = rhs, z(n, 0.0), p(n, 0.0), kp(n, 0.0);
     for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
     p = z;
     double rz = dot(r, z);
+    if (!std::isfinite(rz) || rz < 0.0) {
+        out_reason = "NONPOSITIVE_PRECONDITIONED_NORM";
+        return false;
+    }
     for (int it = 0; it < max_iters; ++it) {
         K.matvec(p, kp);
         const double pkp = dot(p, kp);
-        if (pkp <= 1e-30) break;
+        if (!std::isfinite(pkp)) { out_reason = "NONFINITE_ABORT"; return false; }
+        if (pkp <= 0.0) { out_reason = "INDEFINITE_OR_SINGULAR_OPERATOR"; return false; }
         const double alpha = rz / pkp;
         for (int i = 0; i < n; ++i) {
             u[i] += alpha * p[i];
             r[i] -= alpha * kp[i];
         }
-        if (dot(r, r) <= tol2) return true;
+        const double r2 = dot(r, r);
+        if (!std::isfinite(r2)) { out_reason = "NONFINITE_ABORT"; return false; }
+        if (r2 <= tol2) break;
         for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
         const double rz_next = dot(r, z);
-        if (rz <= 1e-36) break;
+        if (!std::isfinite(rz_next) || rz <= 1e-36) { out_reason = "STAGNATED_BREAKDOWN"; return false; }
         const double beta = rz_next / rz;
         for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
         rz = rz_next;
     }
-    return dot(r, r) <= 1e-12 * b2;
+    // Recompute exact residual r = rhs - K*u after final update
+    K.matvec(u, kp);
+    double true_r2 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double diff = rhs[i] - kp[i];
+        true_r2 += diff * diff;
+    }
+    if (!std::isfinite(true_r2)) { out_reason = "NONFINITE_ABORT"; return false; }
+    out_rel_res = std::sqrt(true_r2) / b_norm;
+    if (out_rel_res <= rel_tol * 1.05) {
+        out_reason = "CONVERGED";
+        return true;
+    }
+    out_reason = "ITERATION_LIMIT";
+    return false;
+}
+
+bool solve_spd_jacobi_cg(
+    const CsrMatrix &K,
+    const std::vector<double> &rhs,
+    std::vector<double> &u,
+    int max_iters = 2000,
+    double rel_tol = 1e-10) {
+    double rel = 0.0;
+    std::string why;
+    return solve_spd_jacobi_cg_checked(K, rhs, u, max_iters, rel_tol, rel, why);
+}
+
+inline double norm3_arr(const std::array<double, 3> &v) {
+    return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+inline std::array<double, 3> cross3_arr(const std::array<double, 3> &a, const std::array<double, 3> &b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 
 } // namespace
+
+ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
+    const ConformalFeaMesh &mesh,
+    const ConformalFeaLoadConfig &cfg) {
+    ArbitraryMeshFeaResult res;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    res.element_type_label = "C3D8_Hexahedron_8GP_LinearElastic";
+    res.material_model_label = "Homogeneous_Isotropic_LinearElastic";
+    if (!mesh.valid || mesh.hex_elements.empty() || mesh.nodes_m.empty() || mesh.inverted_or_degenerate_elements > 0) {
+        res.inverted_elements = mesh.inverted_or_degenerate_elements;
+        res.termination_reason = (mesh.inverted_or_degenerate_elements > 0) ? "INVERTED_OR_DEGENERATE_ELEMENT" : "INVALID_MESH";
+        return res;
+    }
+    for (const auto &pt : mesh.nodes_m) {
+        if (!std::isfinite(pt[0]) || !std::isfinite(pt[1]) || !std::isfinite(pt[2])) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_MESH";
+            return res;
+        }
+    }
+
+    std::string mat_err;
+    if (!validate_isotropic_elastic_material(cfg.youngs_modulus_pa, cfg.poisson_ratio, cfg.density_kg_m3, mat_err)) {
+        res.nonfinite_detected = !std::isfinite(cfg.youngs_modulus_pa) || !std::isfinite(cfg.poisson_ratio) ||
+                                 !std::isfinite(cfg.density_kg_m3);
+        res.termination_reason = mat_err;
+        return res;
+    }
+    if (!std::isfinite(cfg.total_force_n[0]) || !std::isfinite(cfg.total_force_n[1]) || !std::isfinite(cfg.total_force_n[2]) ||
+        !std::isfinite(cfg.uniform_surface_pressure_pa) ||
+        !std::isfinite(cfg.body_accel_m_s2[0]) || !std::isfinite(cfg.body_accel_m_s2[1]) || !std::isfinite(cfg.body_accel_m_s2[2]) ||
+        !std::isfinite(cfg.moment_ref_m[0]) || !std::isfinite(cfg.moment_ref_m[1]) || !std::isfinite(cfg.moment_ref_m[2])) {
+        res.nonfinite_detected = true;
+        res.termination_reason = "NONFINITE_APPLIED_LOAD";
+        return res;
+    }
+
+    const int nn = static_cast<int>(mesh.nodes_m.size());
+    const int ndof = 3 * nn;
+    const int ne = static_cast<int>(mesh.hex_elements.size());
+    res.n_nodes = nn;
+    res.n_elements = ne;
+    if (!cfg.elem_youngs_modulus_pa.empty() && static_cast<int>(cfg.elem_youngs_modulus_pa.size()) != ne) {
+        res.termination_reason = "ELEMENT_MATERIAL_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_density_kg_m3.empty() && static_cast<int>(cfg.elem_density_kg_m3.size()) != ne) {
+        res.termination_reason = "ELEMENT_DENSITY_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_youngs_modulus_pa.empty() || !cfg.elem_density_kg_m3.empty()) {
+        res.material_model_label = "Piecewise_Isotropic_LinearElastic";
+    }
+
+    std::vector<int> k_rows, k_cols;
+    std::vector<double> k_vals;
+    k_rows.reserve(ne * 576);
+    k_cols.reserve(ne * 576);
+    k_vals.reserve(ne * 576);
+
+    double ke[24][24], me[24];
+    double min_jac_all = std::numeric_limits<double>::max();
+    double total_mass = 0.0;
+    std::array<double, 3> com_num{0.0, 0.0, 0.0};
+    std::vector<std::vector<int>> elem_conn_list;
+    elem_conn_list.reserve(ne);
+    std::vector<std::array<double, 3>> elem_centers(ne);
+    std::vector<double> f_ext(ndof, 0.0);
+
+    const double gp2[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
+    const double sn[8][3] = {
+        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
+    };
+
+    for (int ei = 0; ei < ne; ++ei) {
+        const auto &el = mesh.hex_elements[ei];
+        std::vector<int> conn_v(8);
+        std::array<std::array<double, 3>, 8> xn{};
+        std::array<double, 3> ec{0.0, 0.0, 0.0};
+        for (int a = 0; a < 8; ++a) {
+            if (el[a] < 0 || el[a] >= nn) {
+                res.termination_reason = "INVALID_ELEMENT_NODE_INDEX";
+                return res;
+            }
+            conn_v[a] = el[a];
+            xn[a] = mesh.nodes_m[el[a]];
+            for (int c = 0; c < 3; ++c) ec[c] += 0.125 * xn[a][c];
+        }
+        elem_centers[ei] = ec;
+        elem_conn_list.push_back(std::move(conn_v));
+
+        const double Ei = cfg.elem_youngs_modulus_pa.empty() ? cfg.youngs_modulus_pa : cfg.elem_youngs_modulus_pa[ei];
+        const double rhoi = cfg.elem_density_kg_m3.empty() ? cfg.density_kg_m3 : cfg.elem_density_kg_m3[ei];
+        if (!validate_isotropic_elastic_material(Ei, cfg.poisson_ratio, rhoi, mat_err)) {
+            res.termination_reason = mat_err;
+            return res;
+        }
+
+        double j_el = 0.0;
+        if (!compute_h8_ke_me(xn, Ei, cfg.poisson_ratio, rhoi, ke, me, &j_el)) {
+            ++res.inverted_elements;
+            res.min_jacobian = std::min(min_jac_all, j_el);
+            res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+            return res;
+        }
+        min_jac_all = std::min(min_jac_all, j_el);
+        for (int a = 0; a < 8; ++a)
+            for (int b = 0; b < 8; ++b)
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) {
+                        k_rows.push_back(3 * el[a] + r);
+                        k_cols.push_back(3 * el[b] + c);
+                        k_vals.push_back(ke[3 * a + r][3 * b + c]);
+                    }
+
+        // Exact Gauss-integrated mass, center of mass & consistent body force f_body = int_Omega N^T rho b dV
+        const bool has_body = (norm3_arr(cfg.body_accel_m_s2) > 0.0);
+        for (int ix = 0; ix < 2; ++ix) {
+            for (int iy = 0; iy < 2; ++iy) {
+                for (int iz = 0; iz < 2; ++iz) {
+                    const double xi = gp2[ix], eta = gp2[iy], zeta = gp2[iz];
+                    double dN[8][3], J[3][3]{};
+                    double N[8]{}, x_gp[3]{};
+                    for (int a = 0; a < 8; ++a) {
+                        const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+                        N[a] = 0.125 * (1.0 + sx * xi) * (1.0 + sy * eta) * (1.0 + sz * zeta);
+                        dN[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
+                        dN[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
+                        dN[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
+                        for (int r = 0; r < 3; ++r) {
+                            x_gp[r] += N[a] * xn[a][r];
+                            for (int c = 0; c < 3; ++c) J[r][c] += xn[a][r] * dN[a][c];
+                        }
+                    }
+                    const double dj = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
+                                      J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                                      J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+                    const double dm = rhoi * dj;
+                    total_mass += dm;
+                    for (int r = 0; r < 3; ++r) com_num[r] += dm * x_gp[r];
+                    if (has_body) {
+                        for (int a = 0; a < 8; ++a) {
+                            for (int c = 0; c < 3; ++c) f_ext[3 * el[a] + c] += N[a] * dm * cfg.body_accel_m_s2[c];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    res.min_jacobian = min_jac_all;
+    res.equilibrium.structural_mass_kg = total_mass;
+    if (total_mass > 0.0) {
+        res.equilibrium.center_of_mass_m = {com_num[0] / total_mass, com_num[1] / total_mass, com_num[2] / total_mass};
+    }
+
+    // 2. Dirichlet BCs & 6-Mode Rigid-Body Verification
+    std::vector<uint8_t> dof_fixed(ndof, 0);
+    std::vector<double> d_prescribed(ndof, 0.0);
+    if (!cfg.prescribed_dofs.empty()) {
+        res.boundary_condition_label = "Prescribed_PerDOF_Dirichlet";
+        for (const auto &pd : cfg.prescribed_dofs) {
+            if (pd.node < 0 || pd.node >= nn || pd.comp < 0 || pd.comp >= 3 || !std::isfinite(pd.value_m)) {
+                res.termination_reason = !std::isfinite(pd.value_m) ? "NONFINITE_BC_VALUE" : "INVALID_BC_NODE_INDEX";
+                return res;
+            }
+            const int gd = 3 * pd.node + pd.comp;
+            if (dof_fixed[gd] && std::abs(d_prescribed[gd] - pd.value_m) > 1e-12) {
+                res.termination_reason = "CONFLICTING_BOUNDARY_CONDITIONS";
+                return res;
+            }
+            dof_fixed[gd] = 1;
+            d_prescribed[gd] = pd.value_m;
+        }
+    }
+    if (!cfg.fixed_face_ids.empty()) {
+        if (cfg.prescribed_dofs.empty()) res.boundary_condition_label = "CAD_FaceID_Dirichlet_SPC";
+        int matched = 0;
+        for (int fid : cfg.fixed_face_ids) {
+            auto it = mesh.face_id_to_nodes.find(fid);
+            if (it != mesh.face_id_to_nodes.end()) {
+                for (int nid : it->second) {
+                    if (nid < 0 || nid >= nn) continue;
+                    ++matched;
+                    for (int c = 0; c < 3; ++c) {
+                        const int gd = 3 * nid + c;
+                        if (dof_fixed[gd] && std::abs(d_prescribed[gd]) > 1e-12) {
+                            res.termination_reason = "CONFLICTING_BOUNDARY_CONDITIONS";
+                            return res;
+                        }
+                        dof_fixed[gd] = 1;
+                        d_prescribed[gd] = 0.0;
+                    }
+                }
+            }
+        }
+        if (matched < 3 && cfg.prescribed_dofs.empty()) {
+            res.termination_reason = "UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS";
+            return res;
+        }
+    }
+    if (cfg.prescribed_dofs.empty() && cfg.fixed_face_ids.empty() && cfg.allow_default_cantilever_bc) {
+        res.used_default_cantilever_bc = true;
+        res.boundary_condition_label = "ExplicitDefault_MinX_Cantilever";
+        res.warnings.push_back("No fixed_face_ids provided; default min-X root cantilever fixture applied.");
+        double min_x = mesh.nodes_m[0][0], max_x = mesh.nodes_m[0][0];
+        for (const auto &p : mesh.nodes_m) { min_x = std::min(min_x, p[0]); max_x = std::max(max_x, p[0]); }
+        const double span_x = std::max(1e-4, max_x - min_x);
+        for (int i = 0; i < nn; ++i) {
+            if (mesh.nodes_m[i][0] <= min_x + 0.06 * span_x) {
+                for (int c = 0; c < 3; ++c) dof_fixed[3 * i + c] = 1;
+            }
+        }
+    }
+
+    res.fixed_dofs = static_cast<int>(std::count(dof_fixed.begin(), dof_fixed.end(), 1));
+    int comps = 0, rbm_modes = 0;
+    double rbm_eig = 0.0;
+    std::string rbm_err;
+    if (!analyze_rigid_body_constraints_3d(mesh.nodes_m, elem_conn_list, dof_fixed, comps, rbm_modes, rbm_eig, rbm_err)) {
+        res.equilibrium.connected_components = comps;
+        res.equilibrium.rigid_body_constrained_modes = rbm_modes;
+        res.equilibrium.rigid_body_min_gram_eig = rbm_eig;
+        res.termination_reason = rbm_err;
+        return res;
+    }
+    res.equilibrium.connected_components = comps;
+    res.equilibrium.rigid_body_constrained_modes = rbm_modes;
+    res.equilibrium.rigid_body_min_gram_eig = rbm_eig;
+
+    // 3. Authoritative Loads (nodal, consistent surface tractions, closed/open uniform pressure, moment-conserving tri transfer)
+    res.load_source_label = "Explicit_Consistent_Tractions_And_Body_Forces";
+    for (const auto &nf : cfg.nodal_forces_n) {
+        if (nf.first < 0 || nf.first >= nn) { res.termination_reason = "INVALID_LOAD_NODE_INDEX"; return res; }
+        if (!std::isfinite(nf.second[0]) || !std::isfinite(nf.second[1]) || !std::isfinite(nf.second[2])) {
+            res.nonfinite_detected = true; res.termination_reason = "NONFINITE_APPLIED_LOAD"; return res;
+        }
+        for (int c = 0; c < 3; ++c) f_ext[3 * nf.first + c] += nf.second[c];
+    }
+
+    // Consistent uniform-traction surface force integration on loaded_face_ids quads
+    if (norm3_arr(cfg.total_force_n) > 0.0) {
+        double area_tot = 0.0;
+        std::vector<std::size_t> matched_quads;
+        auto face_selected = [&](int fid) {
+            return std::find(cfg.loaded_face_ids.begin(), cfg.loaded_face_ids.end(), fid) != cfg.loaded_face_ids.end();
+        };
+        if (!cfg.loaded_face_ids.empty() && mesh.boundary_quad_face_ids.size() == mesh.quad_faces.size()) {
+            for (std::size_t q = 0; q < mesh.quad_faces.size(); ++q) {
+                if (face_selected(mesh.boundary_quad_face_ids[q])) {
+                    matched_quads.push_back(q);
+                    const auto &qf = mesh.quad_faces[q];
+                    const auto &p0 = mesh.nodes_m[qf[0]], &p1 = mesh.nodes_m[qf[1]];
+                    const auto &p2 = mesh.nodes_m[qf[2]], &p3 = mesh.nodes_m[qf[3]];
+                    const double qx[4]{p0[0], p1[0], p2[0], p3[0]};
+                    const double qy[4]{p0[1], p1[1], p2[1], p3[1]};
+                    const double qz[4]{p0[2], p1[2], p2[2], p3[2]};
+                    const double xi_n[4]{-1, 1, 1, -1}, et_n[4]{-1, -1, 1, 1};
+                    for (int ix = 0; ix < 2; ++ix) {
+                        for (int iy = 0; iy < 2; ++iy) {
+                            const double xi = gp2[ix], eta = gp2[iy];
+                            std::array<double, 3> dxi{}, deta{};
+                            for (int a = 0; a < 4; ++a) {
+                                const double d0 = 0.25 * xi_n[a] * (1.0 + et_n[a] * eta);
+                                const double d1 = 0.25 * et_n[a] * (1.0 + xi_n[a] * xi);
+                                dxi[0] += d0 * qx[a]; dxi[1] += d0 * qy[a]; dxi[2] += d0 * qz[a];
+                                deta[0] += d1 * qx[a]; deta[1] += d1 * qy[a]; deta[2] += d1 * qz[a];
+                            }
+                            area_tot += norm3_arr(cross3_arr(dxi, deta));
+                        }
+                    }
+                }
+            }
+        }
+        if (area_tot > 1e-14 && !matched_quads.empty()) {
+            const std::array<double, 3> traction{
+                cfg.total_force_n[0] / area_tot,
+                cfg.total_force_n[1] / area_tot,
+                cfg.total_force_n[2] / area_tot,
+            };
+            const double xi_n[4]{-1, 1, 1, -1}, et_n[4]{-1, -1, 1, 1};
+            for (std::size_t q : matched_quads) {
+                const auto &qf = mesh.quad_faces[q];
+                const auto &p0 = mesh.nodes_m[qf[0]], &p1 = mesh.nodes_m[qf[1]];
+                const auto &p2 = mesh.nodes_m[qf[2]], &p3 = mesh.nodes_m[qf[3]];
+                const double qx[4]{p0[0], p1[0], p2[0], p3[0]};
+                const double qy[4]{p0[1], p1[1], p2[1], p3[1]};
+                const double qz[4]{p0[2], p1[2], p2[2], p3[2]};
+                for (int ix = 0; ix < 2; ++ix) {
+                    for (int iy = 0; iy < 2; ++iy) {
+                        const double xi = gp2[ix], eta = gp2[iy];
+                        std::array<double, 3> dxi{}, deta{};
+                        double N4[4]{};
+                        for (int a = 0; a < 4; ++a) {
+                            N4[a] = 0.25 * (1.0 + xi_n[a] * xi) * (1.0 + et_n[a] * eta);
+                            const double d0 = 0.25 * xi_n[a] * (1.0 + et_n[a] * eta);
+                            const double d1 = 0.25 * et_n[a] * (1.0 + xi_n[a] * xi);
+                            dxi[0] += d0 * qx[a]; dxi[1] += d0 * qy[a]; dxi[2] += d0 * qz[a];
+                            deta[0] += d1 * qx[a]; deta[1] += d1 * qy[a]; deta[2] += d1 * qz[a];
+                        }
+                        const double dA = norm3_arr(cross3_arr(dxi, deta));
+                        for (int a = 0; a < 4; ++a) {
+                            for (int c = 0; c < 3; ++c) f_ext[3 * qf[a] + c] += N4[a] * traction[c] * dA;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Fallback node-set distribution when face quads do not map to loaded_face_ids or loaded_face_ids is empty
+            std::vector<int> load_nodes;
+            for (int fid : cfg.loaded_face_ids) {
+                auto it = mesh.face_id_to_nodes.find(fid);
+                if (it != mesh.face_id_to_nodes.end()) {
+                    for (int nid : it->second) {
+                        if (!dof_fixed[3 * nid] && std::find(load_nodes.begin(), load_nodes.end(), nid) == load_nodes.end())
+                            load_nodes.push_back(nid);
+                    }
+                }
+            }
+            if (load_nodes.empty() && cfg.loaded_face_ids.empty()) {
+                double min_x = mesh.nodes_m[0][0], max_x = mesh.nodes_m[0][0];
+                for (const auto &p : mesh.nodes_m) { min_x = std::min(min_x, p[0]); max_x = std::max(max_x, p[0]); }
+                const double span_x = std::max(1e-4, max_x - min_x);
+                for (int i = 0; i < nn; ++i) {
+                    if (!dof_fixed[3 * i] && mesh.nodes_m[i][0] >= max_x - 0.06 * span_x) load_nodes.push_back(i);
+                }
+            }
+            if (!load_nodes.empty()) {
+                const double inv_n = 1.0 / static_cast<double>(load_nodes.size());
+                for (int nid : load_nodes) {
+                    for (int c = 0; c < 3; ++c) f_ext[3 * nid + c] += cfg.total_force_n[c] * inv_n;
+                }
+            }
+        }
+    }
+
+    // Consistent uniform external pressure t = -p * n_out on boundary quads
+    if (std::abs(cfg.uniform_surface_pressure_pa) > 0.0) {
+        const double xi_n[4]{-1, 1, 1, -1}, et_n[4]{-1, -1, 1, 1};
+        for (std::size_t q = 0; q < mesh.quad_faces.size(); ++q) {
+            if (!cfg.uniform_pressure_all_boundary) {
+                if (q >= mesh.boundary_quad_face_ids.size()) continue;
+                const int fid = mesh.boundary_quad_face_ids[q];
+                if (std::find(cfg.uniform_pressure_face_ids.begin(), cfg.uniform_pressure_face_ids.end(), fid) ==
+                    cfg.uniform_pressure_face_ids.end()) continue;
+            }
+            const auto &qf = mesh.quad_faces[q];
+            const auto &p0 = mesh.nodes_m[qf[0]], &p1 = mesh.nodes_m[qf[1]];
+            const auto &p2 = mesh.nodes_m[qf[2]], &p3 = mesh.nodes_m[qf[3]];
+            const double qx[4]{p0[0], p1[0], p2[0], p3[0]};
+            const double qy[4]{p0[1], p1[1], p2[1], p3[1]};
+            const double qz[4]{p0[2], p1[2], p2[2], p3[2]};
+            for (int ix = 0; ix < 2; ++ix) {
+                for (int iy = 0; iy < 2; ++iy) {
+                    const double xi = gp2[ix], eta = gp2[iy];
+                    std::array<double, 3> dxi{}, deta{};
+                    double N4[4]{};
+                    for (int a = 0; a < 4; ++a) {
+                        N4[a] = 0.25 * (1.0 + xi_n[a] * xi) * (1.0 + et_n[a] * eta);
+                        const double d0 = 0.25 * xi_n[a] * (1.0 + et_n[a] * eta);
+                        const double d1 = 0.25 * et_n[a] * (1.0 + xi_n[a] * xi);
+                        dxi[0] += d0 * qx[a]; dxi[1] += d0 * qy[a]; dxi[2] += d0 * qz[a];
+                        deta[0] += d1 * qx[a]; deta[1] += d1 * qy[a]; deta[2] += d1 * qz[a];
+                    }
+                    const auto n_dA = cross3_arr(dxi, deta); // outward normal * dA
+                    for (int a = 0; a < 4; ++a) {
+                        for (int c = 0; c < 3; ++c) f_ext[3 * qf[a] + c] += -cfg.uniform_surface_pressure_pa * N4[a] * n_dA[c];
+                    }
+                }
+            }
+        }
+    }
+
+    // Moment-conserving CFD pressure or explicit triangle traction transfer (Section 10)
+    if (cfg.load_source == StructuralLoadSource::CfdSurfacePressure || !cfg.tri_tractions_pa.empty()) {
+        const std::size_t n_tris = cfg.tri_indices.size() / 3;
+        const bool using_cp = (cfg.load_source == StructuralLoadSource::CfdSurfacePressure);
+        if (cfg.tri_verts.empty() || n_tris == 0 ||
+            (using_cp && cfg.tri_cp.size() != n_tris) ||
+            (!using_cp && cfg.tri_tractions_pa.size() != n_tris)) {
+            res.termination_reason = "MISSING_OR_MISMATCHED_CFD_PRESSURE";
+            return res;
+        }
+        if (using_cp) {
+            if (!std::isfinite(cfg.cfd_provenance.dynamic_pressure_pa) || cfg.cfd_provenance.dynamic_pressure_pa <= 0.0 ||
+                !std::isfinite(cfg.cfd_provenance.reference_pressure_pa)) {
+                res.termination_reason = "INVALID_CFD_REFERENCE_PRESSURE";
+                return res;
+            }
+            if (cfg.cfd_provenance.expected_design_rev_hash != 0 &&
+                cfg.cfd_provenance.source_design_rev_hash != cfg.cfd_provenance.expected_design_rev_hash) {
+                res.termination_reason = "STALE_CFD_DESIGN_REVISION";
+                return res;
+            }
+            res.exploratory_unqualified_cfd_load = !cfg.cfd_provenance.cfd_qualified;
+            res.load_source_label = "CFD_Surface_Pressure_MomentConservingTransfer";
+        } else {
+            res.load_source_label = "Explicit_Surface_Traction_MomentConservingTransfer";
+        }
+        std::array<double, 3> src_F{0.0, 0.0, 0.0}, src_M{0.0, 0.0, 0.0};
+        std::vector<double> f_tri_nodal(ndof, 0.0);
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &p0 = cfg.tri_verts[cfg.tri_indices[3 * t + 0]];
+            const auto &p1 = cfg.tri_verts[cfg.tri_indices[3 * t + 1]];
+            const auto &p2 = cfg.tri_verts[cfg.tri_indices[3 * t + 2]];
+            const std::array<double, 3> ctr{(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0};
+            const double ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+            const double vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+            const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+            const double dl = std::sqrt(cx * cx + cy * cy + cz * cz);
+            const double area = 0.5 * dl;
+            if (area <= 1e-16) continue;
+            std::array<double, 3> ft{0.0, 0.0, 0.0};
+            if (using_cp) {
+                const double cp = static_cast<double>(cfg.tri_cp[t]);
+                if (!std::isfinite(cp)) { res.nonfinite_detected = true; res.termination_reason = "NONFINITE_CFD_PRESSURE"; return res; }
+                const double p_abs = cfg.cfd_provenance.reference_pressure_pa + cfg.cfd_provenance.dynamic_pressure_pa * cp;
+                const std::array<double, 3> nrm{cx / dl, cy / dl, cz / dl};
+                ft = {-p_abs * area * nrm[0], -p_abs * area * nrm[1], -p_abs * area * nrm[2]};
+            } else {
+                const auto &tr = cfg.tri_tractions_pa[t];
+                if (!std::isfinite(tr[0]) || !std::isfinite(tr[1]) || !std::isfinite(tr[2])) {
+                    res.nonfinite_detected = true; res.termination_reason = "NONFINITE_APPLIED_LOAD"; return res;
+                }
+                ft = {tr[0] * area, tr[1] * area, tr[2] * area};
+            }
+            const auto mt = cross3_arr({ctr[0] - cfg.moment_ref_m[0], ctr[1] - cfg.moment_ref_m[1], ctr[2] - cfg.moment_ref_m[2]}, ft);
+            for (int c = 0; c < 3; ++c) { src_F[c] += ft[c]; src_M[c] += mt[c]; }
+
+            int best_e = 0;
+            double best_d2 = std::numeric_limits<double>::max();
+            for (int ei = 0; ei < ne; ++ei) {
+                const double dx = ctr[0] - elem_centers[ei][0], dy = ctr[1] - elem_centers[ei][1], dz = ctr[2] - elem_centers[ei][2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) { best_d2 = d2; best_e = ei; }
+            }
+            if (!distribute_point_load_moment_conserving(ctr, ft, mesh.nodes_m, elem_conn_list[best_e], f_tri_nodal)) {
+                res.termination_reason = "LOAD_TRANSFER_SINGULAR_ELEMENT";
+                return res;
+            }
+        }
+        std::array<double, 3> tgt_F{0.0, 0.0, 0.0}, tgt_M{0.0, 0.0, 0.0};
+        for (int i = 0; i < nn; ++i) {
+            const std::array<double, 3> fn{f_tri_nodal[3 * i], f_tri_nodal[3 * i + 1], f_tri_nodal[3 * i + 2]};
+            const auto mn = cross3_arr({mesh.nodes_m[i][0] - cfg.moment_ref_m[0], mesh.nodes_m[i][1] - cfg.moment_ref_m[1], mesh.nodes_m[i][2] - cfg.moment_ref_m[2]}, fn);
+            for (int c = 0; c < 3; ++c) { tgt_F[c] += fn[c]; tgt_M[c] += mn[c]; f_ext[3 * i + c] += fn[c]; }
+        }
+        res.equilibrium.source_load_force_n = src_F;
+        res.equilibrium.source_load_moment_nm = src_M;
+        res.equilibrium.load_transfer_force_err_n = norm3_arr({tgt_F[0] - src_F[0], tgt_F[1] - src_F[1], tgt_F[2] - src_F[2]});
+        res.equilibrium.load_transfer_moment_err_nm = norm3_arr({tgt_M[0] - src_M[0], tgt_M[1] - src_M[1], tgt_M[2] - src_M[2]});
+    }
+
+    // Record exact total applied force & moment before partitioning
+    {
+        std::array<double, 3> app_F{0.0, 0.0, 0.0}, app_M{0.0, 0.0, 0.0};
+        for (int i = 0; i < nn; ++i) {
+            const std::array<double, 3> fn{f_ext[3 * i + 0], f_ext[3 * i + 1], f_ext[3 * i + 2]};
+            const auto mn = cross3_arr({mesh.nodes_m[i][0] - cfg.moment_ref_m[0], mesh.nodes_m[i][1] - cfg.moment_ref_m[1], mesh.nodes_m[i][2] - cfg.moment_ref_m[2]}, fn);
+            for (int c = 0; c < 3; ++c) { app_F[c] += fn[c]; app_M[c] += mn[c]; }
+        }
+        res.equilibrium.applied_force_total_n = app_F;
+        res.equilibrium.applied_moment_total_nm = app_M;
+    }
+
+    // 4. Assemble Full K_full, Partition Free DOFs (K_ff d_f = f_f - K_fc d_c), Check Symmetry, Solve SPD CG
+    CsrMatrix K_full;
+    K_full.build_from_triplets(ndof, k_rows, k_cols, k_vals);
+
+    std::vector<int> free_map(ndof, -1), free_to_full;
+    for (int d = 0; d < ndof; ++d) {
+        if (!dof_fixed[d]) {
+            free_map[d] = static_cast<int>(free_to_full.size());
+            free_to_full.push_back(d);
+        }
+    }
+    const int n_free = static_cast<int>(free_to_full.size());
+    std::vector<double> u(ndof, 0.0);
+    for (int d = 0; d < ndof; ++d) if (dof_fixed[d]) u[d] = d_prescribed[d];
+
+    std::vector<double> rhs_f(n_free, 0.0);
+    if (n_free > 0) {
+        std::vector<double> Kd_c(ndof, 0.0);
+        K_full.matvec(u, Kd_c);
+        for (int fi = 0; fi < n_free; ++fi) {
+            const int d = free_to_full[fi];
+            rhs_f[fi] = f_ext[d] - Kd_c[d];
+        }
+        std::vector<int> ff_r, ff_c;
+        std::vector<double> ff_v;
+        ff_r.reserve(k_rows.size());
+        ff_c.reserve(k_cols.size());
+        ff_v.reserve(k_vals.size());
+        for (std::size_t idx = 0; idx < k_rows.size(); ++idx) {
+            const int rf = free_map[k_rows[idx]], cf = free_map[k_cols[idx]];
+            if (rf >= 0 && cf >= 0) {
+                ff_r.push_back(rf); ff_c.push_back(cf); ff_v.push_back(k_vals[idx]);
+            }
+        }
+        CsrMatrix K_ff;
+        K_ff.build_from_triplets(n_free, ff_r, ff_c, ff_v);
+        res.equilibrium.linear_system_symmetric = is_csr_symmetric(K_ff);
+        res.equilibrium.linear_solve_tol = cfg.solver_rel_tol;
+
+        std::vector<double> u_f;
+        double rel_res = kNaN;
+        std::string cg_why;
+        const bool cg_ok = solve_spd_jacobi_cg_checked(K_ff, rhs_f, u_f, 12000, cfg.solver_rel_tol, rel_res, cg_why);
+        res.equilibrium.linear_relative_residual = rel_res;
+        res.equilibrium.linear_solve_converged = cg_ok;
+        res.converged = cg_ok && res.equilibrium.linear_system_symmetric;
+        res.nonfinite_detected = (cg_why == "NONFINITE_ABORT" || cg_why == "NONFINITE_RHS");
+        res.termination_reason = !res.equilibrium.linear_system_symmetric ? "NONSYMMETRIC_STIFFNESS" : cg_why;
+        if (u_f.size() == static_cast<std::size_t>(n_free)) {
+            for (int fi = 0; fi < n_free; ++fi) u[free_to_full[fi]] = u_f[fi];
+        }
+    } else {
+        res.equilibrium.linear_system_symmetric = true;
+        res.equilibrium.linear_solve_converged = true;
+        res.equilibrium.linear_relative_residual = 0.0;
+        res.converged = true;
+        res.termination_reason = "CONVERGED_ALL_DOFS_PRESCRIBED";
+    }
+
+    // 5. Recompute Full Uneliminated Residual r = K*d - f_ext, Reactions, and Strain Energy
+    std::vector<double> Ku(ndof, 0.0);
+    K_full.matvec(u, Ku);
+
+    double free_r2 = 0.0, rhs_f2 = 0.0;
+    for (int fi = 0; fi < n_free; ++fi) {
+        const int d = free_to_full[fi];
+        const double rf = Ku[d] - f_ext[d];
+        free_r2 += rf * rf;
+        rhs_f2 += rhs_f[fi] * rhs_f[fi];
+    }
+    res.equilibrium.free_dof_residual_l2 = std::sqrt(free_r2);
+    res.equilibrium.free_dof_rhs_l2 = std::sqrt(rhs_f2);
+    res.equilibrium.free_dof_rel_residual = (rhs_f2 > 0.0) ? (res.equilibrium.free_dof_residual_l2 / res.equilibrium.free_dof_rhs_l2) : 0.0;
+
+    std::array<double, 3> r_tot_F{0.0, 0.0, 0.0}, r_tot_M{0.0, 0.0, 0.0};
+    double u_dot_f_ext_react = 0.0, u_dot_Ku = 0.0;
+    for (int i = 0; i < nn; ++i) {
+        std::array<double, 3> r_node{0.0, 0.0, 0.0};
+        for (int c = 0; c < 3; ++c) {
+            const int d = 3 * i + c;
+            u_dot_Ku += u[d] * Ku[d];
+            if (dof_fixed[d]) {
+                r_node[c] = Ku[d] - f_ext[d];
+                u_dot_f_ext_react += u[d] * Ku[d]; // f_ext[d] + r_node[c] == Ku[d]
+            } else {
+                u_dot_f_ext_react += u[d] * f_ext[d];
+            }
+        }
+        const auto mn = cross3_arr({mesh.nodes_m[i][0] - cfg.moment_ref_m[0], mesh.nodes_m[i][1] - cfg.moment_ref_m[1], mesh.nodes_m[i][2] - cfg.moment_ref_m[2]}, r_node);
+        for (int c = 0; c < 3; ++c) { r_tot_F[c] += r_node[c]; r_tot_M[c] += mn[c]; }
+    }
+    res.equilibrium.reaction_force_total_n = r_tot_F;
+    res.equilibrium.reaction_moment_total_nm = r_tot_M;
+    res.equilibrium.force_balance_discrepancy_n = norm3_arr({
+        r_tot_F[0] + res.equilibrium.applied_force_total_n[0],
+        r_tot_F[1] + res.equilibrium.applied_force_total_n[1],
+        r_tot_F[2] + res.equilibrium.applied_force_total_n[2],
+    });
+    res.equilibrium.moment_balance_discrepancy_nm = norm3_arr({
+        r_tot_M[0] + res.equilibrium.applied_moment_total_nm[0],
+        r_tot_M[1] + res.equilibrium.applied_moment_total_nm[1],
+        r_tot_M[2] + res.equilibrium.applied_moment_total_nm[2],
+    });
+
+    double max_d = 0.0;
+    for (int i = 0; i < nn; ++i) {
+        max_d = std::max(max_d, std::sqrt(u[3 * i] * u[3 * i] + u[3 * i + 1] * u[3 * i + 1] + u[3 * i + 2] * u[3 * i + 2]));
+    }
+    res.max_disp_mm = max_d * 1000.0;
+    res.nodal_disp_m = u;
+
+    // 6. Stress (Gauss max vs element average vs extrapolated nodal) & Strain Energy Verification
+    res.elem_vm_mpa.resize(ne, 0.0);
+    res.elem_gauss_vm_max_mpa.resize(ne, 0.0);
+    res.node_vm_mpa.assign(nn, 0.0f);
+    std::vector<double> node_vm_acc(nn, 0.0);
+    std::vector<int> n_cnt(nn, 0);
+    double peak_vm_gauss = 0.0, peak_vm_elem = 0.0, total_elem_energy_j = 0.0;
+    for (int ei = 0; ei < ne; ++ei) {
+        const auto &el = mesh.hex_elements[ei];
+        std::array<std::array<double, 3>, 8> xn{};
+        for (int a = 0; a < 8; ++a) xn[a] = mesh.nodes_m[el[a]];
+        const double Ei = cfg.elem_youngs_modulus_pa.empty() ? cfg.youngs_modulus_pa : cfg.elem_youngs_modulus_pa[ei];
+        double gvm_pa = 0.0, avm_pa = 0.0, e_j = 0.0;
+        evaluate_h8_gauss_stress_and_energy(xn, el, u, Ei, cfg.poisson_ratio, gvm_pa, avm_pa, e_j);
+        const double gvm_mpa = gvm_pa * 1e-6, avm_mpa = avm_pa * 1e-6;
+        res.elem_gauss_vm_max_mpa[ei] = gvm_mpa;
+        res.elem_vm_mpa[ei] = avm_mpa;
+        peak_vm_gauss = std::max(peak_vm_gauss, gvm_mpa);
+        peak_vm_elem = std::max(peak_vm_elem, avm_mpa);
+        total_elem_energy_j += e_j;
+        for (int a = 0; a < 8; ++a) {
+            node_vm_acc[el[a]] += avm_mpa;
+            ++n_cnt[el[a]];
+        }
+    }
+    double peak_nodal = 0.0;
+    for (int i = 0; i < nn; ++i) {
+        if (n_cnt[i] > 0) {
+            const double val = node_vm_acc[i] / static_cast<double>(n_cnt[i]);
+            res.node_vm_mpa[i] = static_cast<float>(val);
+            peak_nodal = std::max(peak_nodal, val);
+        }
+    }
+    res.quad_vm_mpa.reserve(mesh.quad_faces.size());
+    for (const auto &qf : mesh.quad_faces) {
+        res.quad_vm_mpa.push_back(0.25f * (res.node_vm_mpa[qf[0]] + res.node_vm_mpa[qf[1]] + res.node_vm_mpa[qf[2]] + res.node_vm_mpa[qf[3]]));
+    }
+
+    res.peak_von_mises_mpa = peak_vm_gauss;
+    res.equilibrium.peak_vm_gauss_mpa = peak_vm_gauss;
+    res.equilibrium.peak_vm_elem_avg_mpa = peak_vm_elem;
+    res.equilibrium.peak_vm_nodal_extrap_mpa = peak_nodal;
+
+    res.equilibrium.strain_energy_global_j = 0.5 * u_dot_Ku;
+    res.equilibrium.strain_energy_element_j = total_elem_energy_j;
+    res.equilibrium.external_work_j = 0.5 * u_dot_f_ext_react;
+    res.equilibrium.energy_assembly_discrepancy_j = std::abs(total_elem_energy_j - 0.5 * u_dot_Ku);
+    res.equilibrium.energy_equilibrium_discrepancy_j = std::abs(0.5 * u_dot_Ku - 0.5 * u_dot_f_ext_react);
+    const double en_scale = std::max(1e-12, std::abs(total_elem_energy_j));
+    res.equilibrium.energy_conservation_verified =
+        res.converged &&
+        (res.equilibrium.energy_assembly_discrepancy_j <= 1e-6 * en_scale + 1e-12) &&
+        (res.equilibrium.energy_equilibrium_discrepancy_j <= 1e-6 * en_scale + 1e-12);
+
+    const double f_scale = std::max(1.0, norm3_arr(res.equilibrium.applied_force_total_n));
+    res.equilibrium.equilibrium_verified =
+        res.converged && res.equilibrium.linear_system_symmetric &&
+        (res.equilibrium.free_dof_rel_residual <= cfg.solver_rel_tol * 2.0 + 1e-14) &&
+        (res.equilibrium.force_balance_discrepancy_n <= 1e-6 * f_scale + 1e-10) &&
+        res.equilibrium.energy_conservation_verified;
+
+    const double max_strain_est = (peak_vm_gauss * 1e6) / std::max(1.0, cfg.youngs_modulus_pa);
+    res.model_within_applicability = res.converged && (max_strain_est <= 0.05);
+
+    if (!res.converged) {
+        res.structural_fos_available = false;
+        res.structural_fos_status = "UNAVAILABLE_UNCONVERGED";
+    } else if (cfg.yield_strength_mpa <= 0.0 || !std::isfinite(cfg.yield_strength_mpa)) {
+        res.structural_fos_available = false;
+        res.structural_fos_status = "UNAVAILABLE_MISSING_YIELD_STRENGTH";
+    } else if (peak_vm_gauss <= 1e-12) {
+        res.structural_fos_available = false;
+        res.structural_fos_status = "UNBOUNDED_ZERO_EQUIVALENT_STRESS";
+    } else {
+        res.structural_fos_available = true;
+        res.structural_fos = cfg.yield_strength_mpa / peak_vm_gauss;
+        res.structural_fos_status = res.exploratory_unqualified_cfd_load
+                                        ? "DUCTILE_YIELD_RATIO_ONLY_UNQUALIFIED_CFD_LOAD"
+                                        : "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
+    }
+
+    res.valid = res.converged && (res.inverted_elements == 0) &&
+                std::isfinite(res.max_disp_mm) && std::isfinite(res.peak_von_mises_mpa);
+    res.authoritative_result_accepted =
+        res.valid && res.equilibrium.equilibrium_verified && res.model_within_applicability &&
+        !res.exploratory_unqualified_cfd_load;
+    return res;
+}
 
 ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
     const ConformalFeaMesh &mesh,
@@ -492,196 +1314,46 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
     const std::array<double, 3> &total_force_n,
     double youngs_modulus_pa,
     double poisson_ratio) {
-    ArbitraryMeshFeaResult res;
-    if (!mesh.valid || mesh.hex_elements.empty()) return res;
-
-    const int nn = static_cast<int>(mesh.nodes_m.size());
-    const int ndof = 3 * nn;
-    res.n_nodes = nn;
-    res.n_elements = static_cast<int>(mesh.hex_elements.size());
-
-    std::vector<int> rows, cols;
-    std::vector<double> vals;
-    rows.reserve(res.n_elements * 576);
-    cols.reserve(res.n_elements * 576);
-    vals.reserve(res.n_elements * 576);
-
-    double ke[24][24], me[24];
-    for (const auto &el : mesh.hex_elements) {
-        std::array<std::array<double, 3>, 8> xn{};
-        for (int a = 0; a < 8; ++a) xn[a] = mesh.nodes_m[el[a]];
-        compute_h8_ke_me(xn, youngs_modulus_pa, poisson_ratio, 2700.0, ke, me);
-        for (int a = 0; a < 8; ++a) {
-            for (int b = 0; b < 8; ++b) {
-                for (int r = 0; r < 3; ++r) {
-                    for (int c = 0; c < 3; ++c) {
-                        rows.push_back(3 * el[a] + r);
-                        cols.push_back(3 * el[b] + c);
-                        vals.push_back(ke[3 * a + r][3 * b + c]);
-                    }
-                }
-            }
-        }
-    }
-
-    // Collect fixed nodes from requested face_ids (only fall back to minimum-X cantilever if none were specified)
-    std::vector<uint8_t> is_fixed(nn, 0);
-    for (int fid : fixed_face_ids) {
-        auto it = mesh.face_id_to_nodes.find(fid);
-        if (it != mesh.face_id_to_nodes.end()) {
-            for (int nid : it->second) is_fixed[nid] = 1;
-        }
-    }
-    int fixed_cnt = static_cast<int>(std::count(is_fixed.begin(), is_fixed.end(), 1));
-    double min_x = mesh.nodes_m[0][0], max_x = mesh.nodes_m[0][0];
-    for (const auto &p : mesh.nodes_m) {
-        min_x = std::min(min_x, p[0]);
-        max_x = std::max(max_x, p[0]);
-    }
-    const double span_x = std::max(1e-3, max_x - min_x);
-    if (!fixed_face_ids.empty() && fixed_cnt < 3) {
-        res.fixed_dofs = 3 * fixed_cnt;
-        res.termination_reason = "UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS";
-        return res;
-    }
-    if (fixed_face_ids.empty() && fixed_cnt < 3) {
-        res.used_default_cantilever_bc = true;
-        res.warnings.push_back("No fixed_face_ids provided; default min-X root cantilever fixture applied.");
-        for (int i = 0; i < nn; ++i) {
-            if (!is_fixed[i] && mesh.nodes_m[i][0] <= min_x + 0.06 * span_x) {
-                is_fixed[i] = 1;
-                ++fixed_cnt;
-            }
-        }
-        if (fixed_cnt < 3) {
-            std::vector<int> idx(nn);
-            for (int i = 0; i < nn; ++i) idx[i] = i;
-            std::sort(idx.begin(), idx.end(), [&](int a, int b) { return mesh.nodes_m[a][0] < mesh.nodes_m[b][0]; });
-            for (int k = 0; k < std::min(nn, 4); ++k) {
-                if (!is_fixed[idx[k]]) { is_fixed[idx[k]] = 1; ++fixed_cnt; }
-            }
-        }
-    }
-    res.fixed_dofs = 3 * fixed_cnt;
-    if (res.fixed_dofs < 6) {
-        res.termination_reason = "UNCONSTRAINED_RIGID_BODY";
-        return res;
-    }
-
-    std::vector<int> load_nodes;
-    for (int fid : loaded_face_ids) {
-        auto it = mesh.face_id_to_nodes.find(fid);
-        if (it != mesh.face_id_to_nodes.end()) {
-            for (int nid : it->second) {
-                if (!is_fixed[nid] && std::find(load_nodes.begin(), load_nodes.end(), nid) == load_nodes.end()) {
-                    load_nodes.push_back(nid);
-                }
-            }
-        }
-    }
-    if (load_nodes.empty()) {
-        for (int i = 0; i < nn; ++i) {
-            if (!is_fixed[i] && mesh.nodes_m[i][0] >= max_x - 0.06 * span_x) load_nodes.push_back(i);
-        }
-    }
-    std::vector<double> rhs(ndof, 0.0), u(ndof, 0.0);
-    if (!load_nodes.empty()) {
-        const double inv_n = 1.0 / static_cast<double>(load_nodes.size());
-        for (int nid : load_nodes) {
-            rhs[3 * nid] += total_force_n[0] * inv_n;
-            rhs[3 * nid + 1] += total_force_n[1] * inv_n;
-            rhs[3 * nid + 2] += total_force_n[2] * inv_n;
-        }
-    }
-
-    CsrMatrix K;
-    {
-        std::vector<int> e_rows, e_cols;
-        std::vector<double> e_vals;
-        e_rows.reserve(rows.size() + ndof);
-        e_cols.reserve(cols.size() + ndof);
-        e_vals.reserve(vals.size() + ndof);
-        double diag_sum = 0.0;
-        int diag_cnt = 0;
-        for (std::size_t k = 0; k < rows.size(); ++k) {
-            if (rows[k] == cols[k] && !is_fixed[rows[k] / 3]) {
-                diag_sum += vals[k];
-                ++diag_cnt;
-            }
-            if (!is_fixed[rows[k] / 3] && !is_fixed[cols[k] / 3]) {
-                e_rows.push_back(rows[k]);
-                e_cols.push_back(cols[k]);
-                e_vals.push_back(vals[k]);
-            }
-        }
-        const double k_ref = std::max(1.0, (diag_cnt > 0) ? (diag_sum / diag_cnt) : youngs_modulus_pa);
-        for (int i = 0; i < nn; ++i) {
-            if (!is_fixed[i]) continue;
-            for (int d = 0; d < 3; ++d) {
-                e_rows.push_back(3 * i + d);
-                e_cols.push_back(3 * i + d);
-                e_vals.push_back(k_ref);
-                rhs[3 * i + d] = 0.0;
-            }
-        }
-        K.build_from_triplets(ndof, e_rows, e_cols, e_vals);
-    }
-    // K is symmetric positive definite (3-DOF/node H8 elasticity); use Jacobi-preconditioned BiCGSTAB cleanly
-    // (scalar pair-AMG in units_and_sparse pairs interleaved x/y/z DOFs, so Krylov Jacobi BiCGSTAB is safer here).
-    const auto rep = solve_bicgstab(K, rhs, u, 5000, 1e-7);
-    res.nonfinite_detected = rep.nonfinite_detected;
-    res.converged = !rep.nonfinite_detected && (rep.converged || (rep.relative_residual < 1e-4));
-    res.termination_reason = res.nonfinite_detected ? "NONFINITE_ABORT" : (res.converged ? "CONVERGED" : "ITERATION_LIMIT");
-
-    double max_d = 0.0;
-    for (int i = 0; i < nn; ++i) {
-        const double mag = std::sqrt(u[3 * i] * u[3 * i] + u[3 * i + 1] * u[3 * i + 1] + u[3 * i + 2] * u[3 * i + 2]);
-        max_d = std::max(max_d, mag);
-    }
-    res.max_disp_mm = max_d * 1000.0;
-    res.nodal_disp_m = u;
-
-    res.node_vm_mpa.assign(nn, 0.0f);
-    std::vector<int> n_cnt(nn, 0);
-    double peak_vm = 0.0;
-    for (const auto &el : mesh.hex_elements) {
-        std::array<std::array<double, 3>, 8> xn{};
-        for (int a = 0; a < 8; ++a) xn[a] = mesh.nodes_m[el[a]];
-        const double vm_mpa = element_h8_center_vm_pa(xn, el, u, youngs_modulus_pa, poisson_ratio) * 1e-6;
-        peak_vm = std::max(peak_vm, vm_mpa);
-        for (int a = 0; a < 8; ++a) {
-            res.node_vm_mpa[el[a]] += static_cast<float>(vm_mpa);
-            ++n_cnt[el[a]];
-        }
-    }
-    for (int i = 0; i < nn; ++i) {
-        if (n_cnt[i] > 0) res.node_vm_mpa[i] /= static_cast<float>(n_cnt[i]);
-    }
-    res.quad_vm_mpa.reserve(mesh.quad_faces.size());
-    for (const auto &qf : mesh.quad_faces) {
-        const float qv = 0.25f * (res.node_vm_mpa[qf[0]] + res.node_vm_mpa[qf[1]] + res.node_vm_mpa[qf[2]] + res.node_vm_mpa[qf[3]]);
-        res.quad_vm_mpa.push_back(qv);
-    }
-    res.peak_von_mises_mpa = peak_vm;
-    res.valid = res.converged && std::isfinite(res.max_disp_mm) && std::isfinite(res.peak_von_mises_mpa);
-    return res;
+    ConformalFeaLoadConfig cfg;
+    cfg.fixed_face_ids = fixed_face_ids;
+    cfg.loaded_face_ids = loaded_face_ids;
+    cfg.total_force_n = total_force_n;
+    cfg.youngs_modulus_pa = youngs_modulus_pa;
+    cfg.poisson_ratio = poisson_ratio;
+    cfg.allow_default_cantilever_bc = fixed_face_ids.empty();
+    return solve_fea_on_conformal_mesh_ext(mesh, cfg);
 }
 
 ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     ArbitraryMeshFeaResult res;
-    if (!deck.valid || deck.nodes_m.empty() || !std::isfinite(deck.youngs_modulus_pa) ||
-        deck.youngs_modulus_pa <= 0.0 || !std::isfinite(deck.poisson_ratio) ||
-        deck.poisson_ratio <= -0.99 || deck.poisson_ratio >= 0.499) {
-        res.nonfinite_detected = !std::isfinite(deck.youngs_modulus_pa) || !std::isfinite(deck.poisson_ratio);
-        res.termination_reason = "INVALID_DECK";
+    res.element_type_label = "ExternalDeck_Mixed_Tet4_Hex8_Quad8";
+    res.material_model_label = "LinearElastic_ExternalDeck";
+    res.load_source_label = "ExternalDeck_CLOAD_FORCE_FOLLOWER";
+    std::string mat_err;
+    if (!deck.valid || deck.nodes_m.empty() ||
+        !validate_isotropic_elastic_material(deck.youngs_modulus_pa, deck.poisson_ratio, deck.density_kg_m3, mat_err)) {
+        res.nonfinite_detected = !std::isfinite(deck.youngs_modulus_pa) || !std::isfinite(deck.poisson_ratio) ||
+                                 !std::isfinite(deck.density_kg_m3);
+        res.termination_reason = deck.valid ? mat_err : "INVALID_DECK";
         return res;
     }
     const int nn = static_cast<int>(deck.nodes_m.size());
+    for (const auto &pt : deck.nodes_m) {
+        if (!std::isfinite(pt[0]) || !std::isfinite(pt[1]) || !std::isfinite(pt[2])) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_MESH";
+            return res;
+        }
+    }
     const bool has_shells = !deck.quad8_elements.empty();
     const int stride = has_shells ? 5 : 3;
     const int ndof = stride * nn;
     res.n_nodes = nn;
     res.n_elements = static_cast<int>(deck.tet_elements.size() + deck.hex_elements.size() + deck.quad8_elements.size());
+    if (res.n_elements == 0) {
+        res.termination_reason = "EMPTY_DECK_ELEMENTS";
+        return res;
+    }
 
     double E_eff = deck.youngs_modulus_pa;
     if (deck.mat8_e1_pa > 0.0 && deck.mat8_e2_pa > 0.0 && !deck.pcomp_plies.empty()) {
@@ -700,11 +1372,26 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     std::vector<int> base_rows, base_cols;
     std::vector<double> base_vals;
     double ke_tet[12][12], ke_hex[24][24], me_hex[24], ke_q8[40][40];
+    double min_jac_deck = std::numeric_limits<double>::max();
+    std::vector<std::vector<int>> solid_conn_list;
 
     for (const auto &tet : deck.tet_elements) {
         std::array<std::array<double, 3>, 4> xn{};
-        for (int a = 0; a < 4; ++a) xn[a] = deck.nodes_m[tet[a]];
-        compute_tet4_ke(xn, E_eff, deck.poisson_ratio, ke_tet);
+        std::vector<int> cv(4);
+        for (int a = 0; a < 4; ++a) {
+            if (tet[a] < 0 || tet[a] >= nn) { res.termination_reason = "INVALID_ELEMENT_NODE_INDEX"; return res; }
+            xn[a] = deck.nodes_m[tet[a]];
+            cv[a] = tet[a];
+        }
+        solid_conn_list.push_back(std::move(cv));
+        double det6 = 0.0;
+        if (!compute_tet4_ke(xn, E_eff, deck.poisson_ratio, ke_tet, &det6)) {
+            ++res.inverted_elements;
+            res.min_jacobian = det6 / 6.0;
+            res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+            return res;
+        }
+        min_jac_deck = std::min(min_jac_deck, det6 / 6.0);
         for (int a = 0; a < 4; ++a)
             for (int b = 0; b < 4; ++b)
                 for (int r = 0; r < 3; ++r)
@@ -716,8 +1403,21 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     }
     for (const auto &hex : deck.hex_elements) {
         std::array<std::array<double, 3>, 8> xn{};
-        for (int a = 0; a < 8; ++a) xn[a] = deck.nodes_m[hex[a]];
-        compute_h8_ke_me(xn, E_eff, deck.poisson_ratio, deck.density_kg_m3, ke_hex, me_hex);
+        std::vector<int> cv(8);
+        for (int a = 0; a < 8; ++a) {
+            if (hex[a] < 0 || hex[a] >= nn) { res.termination_reason = "INVALID_ELEMENT_NODE_INDEX"; return res; }
+            xn[a] = deck.nodes_m[hex[a]];
+            cv[a] = hex[a];
+        }
+        solid_conn_list.push_back(std::move(cv));
+        double j_hex = 0.0;
+        if (!compute_h8_ke_me(xn, E_eff, deck.poisson_ratio, deck.density_kg_m3, ke_hex, me_hex, &j_hex)) {
+            ++res.inverted_elements;
+            res.min_jacobian = j_hex;
+            res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+            return res;
+        }
+        min_jac_deck = std::min(min_jac_deck, j_hex);
         for (int a = 0; a < 8; ++a)
             for (int b = 0; b < 8; ++b)
                 for (int r = 0; r < 3; ++r)
@@ -729,8 +1429,18 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     }
     for (const auto &q8 : deck.quad8_elements) {
         std::array<std::array<double, 3>, 8> xn{};
-        for (int a = 0; a < 8; ++a) xn[a] = deck.nodes_m[q8[a]];
-        compute_quad8_shell_ke(xn, deck.shell_thickness_m, E_eff, deck.poisson_ratio, ke_q8);
+        for (int a = 0; a < 8; ++a) {
+            if (q8[a] < 0 || q8[a] >= nn) { res.termination_reason = "INVALID_ELEMENT_NODE_INDEX"; return res; }
+            xn[a] = deck.nodes_m[q8[a]];
+        }
+        double j_q8 = 0.0;
+        if (!compute_quad8_shell_ke(xn, deck.shell_thickness_m, E_eff, deck.poisson_ratio, ke_q8, &j_q8)) {
+            ++res.inverted_elements;
+            res.min_jacobian = j_q8;
+            res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+            return res;
+        }
+        min_jac_deck = std::min(min_jac_deck, j_q8);
         for (int a = 0; a < 8; ++a)
             for (int b = 0; b < 8; ++b)
                 for (int r = 0; r < 5; ++r)
@@ -740,6 +1450,7 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
                         base_vals.push_back(ke_q8[5 * a + r][5 * b + c]);
                     }
     }
+    res.min_jacobian = std::isfinite(min_jac_deck) ? min_jac_deck : 0.0;
     if (has_shells && (!deck.tet_elements.empty() || !deck.hex_elements.empty())) {
         const double k_rot_reg = std::max(1.0, E_eff * 1e-4);
         for (int i = 0; i < nn; ++i) {
@@ -748,7 +1459,6 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
         }
     }
 
-    // RBE2 rigid spider MPC penalty springs
     const double k_rbe = E_eff * 0.25;
     for (const auto &sp : deck.rbe2_spiders) {
         if (sp.master_node < 0 || sp.master_node >= nn) continue;
@@ -762,31 +1472,20 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             }
         }
     }
-
-    // RBE3 interpolation spider constraints: u_dep = sum(w_i u_i) / sum(w_i)
     for (const auto &r3 : deck.rbe3_spiders) {
         if (r3.dep_node < 0 || r3.dep_node >= nn || r3.weighted_nodes.empty()) continue;
         double w_tot = 0.0;
-        for (const auto &[sn, w] : r3.weighted_nodes) {
-            if (sn >= 0 && sn < nn) w_tot += std::max(0.0, w);
-        }
+        for (const auto &[sn, w] : r3.weighted_nodes) if (sn >= 0 && sn < nn) w_tot += std::max(0.0, w);
         if (w_tot <= 1e-12) continue;
         for (int d = 0; d < 3; ++d) {
             std::vector<std::pair<int, double>> eq_terms{{stride * r3.dep_node + d, 1.0}};
-            for (const auto &[sn, w] : r3.weighted_nodes) {
-                if (sn >= 0 && sn < nn) eq_terms.push_back({stride * sn + d, -w / w_tot});
-            }
-            for (const auto &[di, ci] : eq_terms) {
+            for (const auto &[sn, w] : r3.weighted_nodes) if (sn >= 0 && sn < nn) eq_terms.push_back({stride * sn + d, -w / w_tot});
+            for (const auto &[di, ci] : eq_terms)
                 for (const auto &[dj, cj] : eq_terms) {
-                    base_rows.push_back(di);
-                    base_cols.push_back(dj);
-                    base_vals.push_back(k_rbe * ci * cj);
+                    base_rows.push_back(di); base_cols.push_back(dj); base_vals.push_back(k_rbe * ci * cj);
                 }
-            }
         }
     }
-
-    // General linear MPC equations: sum(c_i * u_i) = 0 via penalty k_rbe
     for (const auto &mpc : deck.mpc_equations) {
         for (const auto &ti : mpc.terms) {
             if (ti.node < 0 || ti.node >= nn) continue;
@@ -794,13 +1493,10 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             for (const auto &tj : mpc.terms) {
                 if (tj.node < 0 || tj.node >= nn) continue;
                 const int dj = stride * tj.node + (std::clamp(tj.dof, 1, 3) - 1);
-                base_rows.push_back(di);
-                base_cols.push_back(dj);
-                base_vals.push_back(k_rbe * ti.coeff * tj.coeff);
+                base_rows.push_back(di); base_cols.push_back(dj); base_vals.push_back(k_rbe * ti.coeff * tj.coeff);
             }
         }
     }
-
     for (const auto &cb : deck.cbush_joints) {
         if (cb.ga < 0 || cb.ga >= nn || cb.gb < 0 || cb.gb >= nn) continue;
         for (int d = 0; d < 3; ++d) {
@@ -822,19 +1518,34 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
     }
 
     std::vector<uint8_t> spc_mask(nn, 0);
-    for (int nid : deck.spc_fixed_nodes) {
-        if (nid >= 0 && nid < nn) spc_mask[nid] = 1;
-    }
+    for (int nid : deck.spc_fixed_nodes) if (nid >= 0 && nid < nn) spc_mask[nid] = 1;
     res.fixed_dofs = static_cast<int>(stride * std::count(spc_mask.begin(), spc_mask.end(), 1));
     if (res.fixed_dofs == 0) {
         res.termination_reason = "UNCONSTRAINED_RIGID_BODY";
         return res;
     }
+    if (!has_shells && !solid_conn_list.empty() && deck.rbe2_spiders.empty() && deck.rbe3_spiders.empty() && deck.cbush_joints.empty()) {
+        std::vector<std::uint8_t> dof_f(3 * nn, 0);
+        for (int i = 0; i < nn; ++i) if (spc_mask[i]) dof_f[3*i] = dof_f[3*i+1] = dof_f[3*i+2] = 1;
+        int c_cnt = 0, m_cnt = 0; double eig = 0.0; std::string why;
+        if (!analyze_rigid_body_constraints_3d(deck.nodes_m, solid_conn_list, dof_f, c_cnt, m_cnt, eig, why)) {
+            res.equilibrium.connected_components = c_cnt;
+            res.equilibrium.rigid_body_constrained_modes = m_cnt;
+            res.equilibrium.rigid_body_min_gram_eig = eig;
+            res.termination_reason = why;
+            return res;
+        }
+        res.equilibrium.connected_components = c_cnt;
+        res.equilibrium.rigid_body_constrained_modes = m_cnt;
+        res.equilibrium.rigid_body_min_gram_eig = eig;
+    }
 
-    // Unilateral CGAP + geometric follower load iteration (2-3 outer active-set updates)
     std::vector<uint8_t> gap_closed(deck.cgap_elements.size(), 1);
-    std::vector<double> u(ndof, 0.0);
+    std::vector<double> u(ndof, 0.0), rhs_final(ndof, 0.0);
+    CsrMatrix K_final_full;
     const int outer_passes = (deck.cgap_elements.empty() && deck.follower_loads.empty()) ? 1 : 3;
+    double linear_rel = 0.0;
+    bool linear_ok = false;
 
     for (int pass = 0; pass < outer_passes; ++pass) {
         std::vector<int> rows = base_rows, cols = base_cols;
@@ -842,27 +1553,24 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
         std::vector<double> rhs(ndof, 0.0);
 
         for (const auto &[nid, fv] : deck.nodal_forces_n) {
+            if (!std::isfinite(fv[0]) || !std::isfinite(fv[1]) || !std::isfinite(fv[2])) {
+                res.nonfinite_detected = true; res.termination_reason = "NONFINITE_APPLIED_LOAD"; return res;
+            }
             if (nid >= 0 && nid < nn) {
-                rhs[stride * nid] += fv[0];
-                rhs[stride * nid + 1] += fv[1];
-                rhs[stride * nid + 2] += fv[2];
+                rhs[stride * nid] += fv[0]; rhs[stride * nid + 1] += fv[1]; rhs[stride * nid + 2] += fv[2];
             }
         }
-        // Follower pressure traction updates direction slightly with local deformation gradient
         for (const auto &fl : deck.follower_loads) {
             if (fl.node < 0 || fl.node >= nn) continue;
             const double du_x = (pass > 0) ? std::clamp(u[stride * fl.node + 0], -0.2, 0.2) : 0.0;
             const double du_z = (pass > 0) ? std::clamp(u[stride * fl.node + 2], -0.2, 0.2) : 0.0;
-            double nx = fl.ref_normal[0] + 0.25 * du_x;
-            double ny = fl.ref_normal[1];
-            double nz = fl.ref_normal[2] + 0.25 * du_z;
+            double nx = fl.ref_normal[0] + 0.25 * du_x, ny = fl.ref_normal[1], nz = fl.ref_normal[2] + 0.25 * du_z;
             const double nl = std::max(1e-12, std::sqrt(nx * nx + ny * ny + nz * nz));
             const double fmag = fl.pressure_pa * fl.area_m2;
             rhs[stride * fl.node + 0] += fmag * (nx / nl);
             rhs[stride * fl.node + 1] += fmag * (ny / nl);
             rhs[stride * fl.node + 2] += fmag * (nz / nl);
         }
-        // Active CGAP elements
         for (std::size_t gi = 0; gi < deck.cgap_elements.size(); ++gi) {
             const auto &gp = deck.cgap_elements[gi];
             if (gp.ga < 0 || gp.ga >= nn || gp.gb < 0 || gp.gb >= nn) continue;
@@ -875,11 +1583,11 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             }
         }
 
-        CsrMatrix K;
+        CsrMatrix K_full;
+        K_full.build_from_triplets(ndof, rows, cols, vals);
         std::vector<int> e_rows, e_cols;
         std::vector<double> e_vals;
-        double diag_sum = 0.0;
-        int diag_cnt = 0;
+        double diag_sum = 0.0; int diag_cnt = 0;
         for (std::size_t k = 0; k < rows.size(); ++k) {
             if (rows[k] == cols[k] && !spc_mask[rows[k] / stride]) { diag_sum += vals[k]; ++diag_cnt; }
             if (!spc_mask[rows[k] / stride] && !spc_mask[cols[k] / stride]) {
@@ -887,17 +1595,23 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             }
         }
         const double k_ref = std::max(1.0, (diag_cnt > 0) ? (diag_sum / diag_cnt) : E_eff);
+        std::vector<double> rhs_solve = rhs;
         for (int i = 0; i < nn; ++i) {
             if (!spc_mask[i]) continue;
             for (int d = 0; d < stride; ++d) {
                 e_rows.push_back(stride * i + d); e_cols.push_back(stride * i + d); e_vals.push_back(k_ref);
-                rhs[stride * i + d] = 0.0;
+                rhs_solve[stride * i + d] = 0.0;
             }
         }
+        CsrMatrix K;
         K.build_from_triplets(ndof, e_rows, e_cols, e_vals);
         std::fill(u.begin(), u.end(), 0.0);
-        const auto rep = solve_bicgstab(K, rhs, u, 3000, 1e-6);
-        res.converged = rep.converged || (rep.relative_residual < 1e-4);
+        const auto rep = solve_bicgstab(K, rhs_solve, u, 4000, 1e-8);
+        linear_rel = rep.relative_residual;
+        linear_ok = !rep.nonfinite_detected && (rep.converged || rep.relative_residual <= 1e-6);
+        res.nonfinite_detected = rep.nonfinite_detected;
+        K_final_full = K_full;
+        rhs_final = std::move(rhs);
 
         for (std::size_t gi = 0; gi < deck.cgap_elements.size(); ++gi) {
             const auto &gp = deck.cgap_elements[gi];
@@ -905,6 +1619,51 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             gap_closed[gi] = (rel_z <= -gp.u0_m) ? 1 : 0;
         }
     }
+
+    res.converged = linear_ok;
+    res.equilibrium.linear_solve_converged = linear_ok;
+    res.equilibrium.linear_relative_residual = linear_rel;
+    res.equilibrium.linear_solve_tol = 1e-6;
+    res.equilibrium.linear_system_symmetric = is_csr_symmetric(K_final_full);
+
+    // Recover applied forces, reactions, free residual, and global work-energy
+    std::vector<double> Ku(ndof, 0.0);
+    K_final_full.matvec(u, Ku);
+    double r_f2 = 0.0, rhs_f2 = 0.0, u_dot_Ku = 0.0;
+    std::array<double, 3> app_F{0.0, 0.0, 0.0}, app_M{0.0, 0.0, 0.0};
+    std::array<double, 3> r_tot_F{0.0, 0.0, 0.0}, r_tot_M{0.0, 0.0, 0.0};
+    for (int i = 0; i < nn; ++i) {
+        std::array<double, 3> f_node{rhs_final[stride * i], rhs_final[stride * i + 1], rhs_final[stride * i + 2]};
+        std::array<double, 3> r_node{0.0, 0.0, 0.0};
+        for (int c = 0; c < stride; ++c) u_dot_Ku += u[stride * i + c] * Ku[stride * i + c];
+        if (!spc_mask[i]) {
+            for (int c = 0; c < 3; ++c) {
+                const double rf = Ku[stride * i + c] - rhs_final[stride * i + c];
+                r_f2 += rf * rf;
+                rhs_f2 += rhs_final[stride * i + c] * rhs_final[stride * i + c];
+            }
+        } else {
+            for (int c = 0; c < 3; ++c) r_node[c] = Ku[stride * i + c] - rhs_final[stride * i + c];
+        }
+        const auto m_a = cross3_arr(deck.nodes_m[i], f_node);
+        const auto m_r = cross3_arr(deck.nodes_m[i], r_node);
+        for (int c = 0; c < 3; ++c) {
+            app_F[c] += f_node[c]; app_M[c] += m_a[c];
+            r_tot_F[c] += r_node[c]; r_tot_M[c] += m_r[c];
+        }
+    }
+    res.equilibrium.applied_force_total_n = app_F;
+    res.equilibrium.applied_moment_total_nm = app_M;
+    res.equilibrium.reaction_force_total_n = r_tot_F;
+    res.equilibrium.reaction_moment_total_nm = r_tot_M;
+    res.equilibrium.free_dof_residual_l2 = std::sqrt(r_f2);
+    res.equilibrium.free_dof_rhs_l2 = std::sqrt(rhs_f2);
+    res.equilibrium.free_dof_rel_residual = (rhs_f2 > 0.0) ? (std::sqrt(r_f2) / std::sqrt(rhs_f2)) : 0.0;
+    res.equilibrium.force_balance_discrepancy_n = norm3_arr({r_tot_F[0] + app_F[0], r_tot_F[1] + app_F[1], r_tot_F[2] + app_F[2]});
+    res.equilibrium.moment_balance_discrepancy_nm = norm3_arr({r_tot_M[0] + app_M[0], r_tot_M[1] + app_M[1], r_tot_M[2] + app_M[2]});
+    res.equilibrium.strain_energy_global_j = 0.5 * u_dot_Ku;
+    res.equilibrium.equilibrium_verified =
+        res.converged && (res.equilibrium.free_dof_rel_residual <= 1e-4);
 
     res.active_gap_closed = static_cast<int>(std::count(gap_closed.begin(), gap_closed.end(), 1));
     res.nodal_disp_m.resize(3 * nn, 0.0);
@@ -918,14 +1677,15 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             res.nodal_disp_m[3 * i + 2] * res.nodal_disp_m[3 * i + 2]));
     }
 
-    // Real Cauchy / Kirchoff element tensor stress recovery (eliminates heuristic disp * 12)
     double D_iso[6][6];
     isotropic_dmat(E_eff, deck.poisson_ratio, D_iso);
     double peak_vm_pa = 0.0;
     for (const auto &hex : deck.hex_elements) {
         std::array<std::array<double, 3>, 8> xn{};
         for (int a = 0; a < 8; ++a) xn[a] = deck.nodes_m[hex[a]];
-        peak_vm_pa = std::max(peak_vm_pa, element_h8_center_vm_pa(xn, hex, res.nodal_disp_m, E_eff, deck.poisson_ratio));
+        double gvm = 0.0, avm = 0.0, en = 0.0;
+        evaluate_h8_gauss_stress_and_energy(xn, hex, res.nodal_disp_m, E_eff, deck.poisson_ratio, gvm, avm, en);
+        peak_vm_pa = std::max(peak_vm_pa, gvm);
     }
     for (const auto &tet : deck.tet_elements) {
         const auto &p0 = deck.nodes_m[tet[0]], &p1 = deck.nodes_m[tet[1]], &p2 = deck.nodes_m[tet[2]], &p3 = deck.nodes_m[tet[3]];
@@ -937,7 +1697,7 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
         const double detJ = Jt[0][0] * (Jt[1][1] * Jt[2][2] - Jt[1][2] * Jt[2][1]) -
                             Jt[0][1] * (Jt[1][0] * Jt[2][2] - Jt[1][2] * Jt[2][0]) +
                             Jt[0][2] * (Jt[1][0] * Jt[2][1] - Jt[1][1] * Jt[2][0]);
-        if (std::abs(detJ) > 1e-18) {
+        if (detJ > 1e-18) {
             double grad_u[3][3]{};
             for (int d = 0; d < 3; ++d) {
                 const double du[3]{
@@ -945,7 +1705,6 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
                     res.nodal_disp_m[3 * tet[2] + d] - res.nodal_disp_m[3 * tet[0] + d],
                     res.nodal_disp_m[3 * tet[3] + d] - res.nodal_disp_m[3 * tet[0] + d],
                 };
-                // Cramer inverse for physical gradient F_d = du * Jt^-1
                 const double c00 = Jt[1][1] * Jt[2][2] - Jt[1][2] * Jt[2][1];
                 const double c01 = Jt[1][2] * Jt[2][0] - Jt[1][0] * Jt[2][2];
                 const double c02 = Jt[1][0] * Jt[2][1] - Jt[1][1] * Jt[2][0];
@@ -962,12 +1721,10 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
             double sig[6]{};
             for (int r = 0; r < 6; ++r)
                 for (int c = 0; c < 6; ++c) sig[r] += D_iso[r][c] * eps[c];
-            const double s01 = sig[0] - sig[1], s12 = sig[1] - sig[2], s20 = sig[2] - sig[0];
-            peak_vm_pa = std::max(peak_vm_pa, std::sqrt(0.5 * (s01 * s01 + s12 * s12 + s20 * s20) + 3.0 * (sig[3] * sig[3] + sig[4] * sig[4] + sig[5] * sig[5])));
+            peak_vm_pa = std::max(peak_vm_pa, compute_von_mises_from_cauchy(sig));
         }
     }
     for (const auto &q8 : deck.quad8_elements) {
-        // Evaluate corner-node rotational curvature & membrane strain across CQUAD8 diagonal
         const double l_diag = std::max(1e-4, std::hypot(deck.nodes_m[q8[2]][0] - deck.nodes_m[q8[0]][0], deck.nodes_m[q8[2]][1] - deck.nodes_m[q8[0]][1]));
         const double w_bend = std::abs(u[stride * q8[2] + 2] - u[stride * q8[0] + 2]);
         const double d_rot = std::abs(u[stride * q8[2] + 3] - u[stride * q8[0] + 3]) + std::abs(u[stride * q8[2] + 4] - u[stride * q8[0] + 4]);
@@ -975,34 +1732,56 @@ ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck) {
         peak_vm_pa = std::max(peak_vm_pa, (E_eff / (1.0 - deck.poisson_ratio * deck.poisson_ratio)) * eps_b);
     }
     res.peak_von_mises_mpa = peak_vm_pa * 1.0e-6;
+    res.equilibrium.peak_vm_gauss_mpa = res.peak_von_mises_mpa;
+
+    // Secondary Norton creep: A in [MPa^-n * s^-1], creep = A * sigma_MPa^n * hold_s; zero at zero stress!
+    res.model_within_applicability = res.converged;
     if (deck.creep_a > 0.0 && deck.creep_hold_s > 0.0) {
-        const double sig_pa = std::max(1.0e5, res.peak_von_mises_mpa * 1.0e6);
-        res.creep_strain_pct = 100.0 * deck.creep_a * std::pow(sig_pa / 1.0e6, deck.creep_n) * deck.creep_hold_s;
-        if (res.creep_strain_pct > 10.0) {
-            res.warnings.push_back("Computed Norton creep strain > 10%; small-strain secondary creep law exceeded.");
+        res.creep_model_evaluated = true;
+        const double sig_mpa = std::max(0.0, res.peak_von_mises_mpa);
+        res.creep_strain_pct = (sig_mpa > 0.0) ? (100.0 * deck.creep_a * std::pow(sig_mpa, deck.creep_n) * deck.creep_hold_s) : 0.0;
+        if (!std::isfinite(res.creep_strain_pct) || res.creep_strain_pct > 5.0) {
+            res.creep_within_small_strain_regime = false;
+            res.creep_applicability_status = "UNSUPPORTED_LARGE_STRAIN_CREEP_REGIME";
+            res.model_within_applicability = false;
+            res.warnings.push_back("Norton secondary creep exceeds 5% small-strain applicability; prediction unaccepted.");
+        } else {
+            res.creep_within_small_strain_regime = true;
+            res.creep_applicability_status = "WITHIN_SMALL_STRAIN_SECONDARY_REGIME";
         }
     }
-    res.valid = !res.nonfinite_detected && res.converged && std::isfinite(res.peak_von_mises_mpa) && std::isfinite(res.max_disp_mm);
+    res.valid = !res.nonfinite_detected && res.converged && (res.inverted_elements == 0) &&
+                std::isfinite(res.peak_von_mises_mpa) && std::isfinite(res.max_disp_mm);
+    res.authoritative_result_accepted = res.valid && res.equilibrium.equilibrium_verified && res.model_within_applicability;
     res.termination_reason = res.nonfinite_detected ? "NONFINITE_ABORT" : (res.converged ? "CONVERGED" : "ITERATION_LIMIT");
     return res;
 }
 
-Quad8ShellResult solve_cquad8_shell_mesh(
+Quad8ShellResult solve_cquad8_shell_mesh_refined(
     double len_m,
     double width_m,
     double thickness_m,
     double pressure_pa,
     double E_pa,
-    double nu) {
+    double nu,
+    int ex_in,
+    int ey_in) {
     Quad8ShellResult res;
-    const int ex = 6, ey = 4; // 6x4 CQUAD8 quadratic serendipity grid (2*ex+1 x 2*ey+1 lattice without interior midnode)
+    std::string mat_err;
+    if (!validate_isotropic_elastic_material(E_pa, nu, 2700.0, mat_err) ||
+        !std::isfinite(len_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) || !std::isfinite(pressure_pa) ||
+        len_m <= 0.0 || width_m <= 0.0 || thickness_m <= 0.0 || ex_in < 1 || ey_in < 1) {
+        res.termination_reason = "INVALID_SHELL_INPUT";
+        return res;
+    }
+    const int ex = std::clamp(ex_in, 1, 24), ey = std::clamp(ey_in, 1, 24);
     const int gx = 2 * ex + 1, gy = 2 * ey + 1;
     std::vector<int> grid_to_nid(gx * gy, -1);
     std::vector<std::array<double, 3>> nodes;
 
     for (int iy = 0; iy < gy; ++iy) {
         for (int ix = 0; ix < gx; ++ix) {
-            if ((ix % 2 == 1) && (iy % 2 == 1)) continue; // serendipity skips cell-center point
+            if ((ix % 2 == 1) && (iy % 2 == 1)) continue;
             const int nid = static_cast<int>(nodes.size());
             grid_to_nid[iy * gx + ix] = nid;
             nodes.push_back({(static_cast<double>(ix) / (gx - 1)) * len_m, (static_cast<double>(iy) / (gy - 1)) * width_m, 0.0});
@@ -1017,6 +1796,7 @@ Quad8ShellResult solve_cquad8_shell_mesh(
     std::vector<int> rows, cols;
     std::vector<double> vals, rhs(ndof, 0.0), u(ndof, 0.0);
     double ke[40][40];
+    double min_jac = std::numeric_limits<double>::max();
 
     const double gp3[3]{-0.7745966692414834, 0.0, 0.7745966692414834};
     const double gw3[3]{5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
@@ -1025,18 +1805,21 @@ Quad8ShellResult solve_cquad8_shell_mesh(
         for (int ie = 0; ie < ex; ++ie) {
             const int x0 = 2 * ie, y0 = 2 * je;
             const int conn[8]{
-                grid_to_nid[y0 * gx + x0],
-                grid_to_nid[y0 * gx + x0 + 2],
-                grid_to_nid[(y0 + 2) * gx + x0 + 2],
-                grid_to_nid[(y0 + 2) * gx + x0],
-                grid_to_nid[y0 * gx + x0 + 1],
-                grid_to_nid[(y0 + 1) * gx + x0 + 2],
-                grid_to_nid[(y0 + 2) * gx + x0 + 1],
-                grid_to_nid[(y0 + 1) * gx + x0],
+                grid_to_nid[y0 * gx + x0], grid_to_nid[y0 * gx + x0 + 2],
+                grid_to_nid[(y0 + 2) * gx + x0 + 2], grid_to_nid[(y0 + 2) * gx + x0],
+                grid_to_nid[y0 * gx + x0 + 1], grid_to_nid[(y0 + 1) * gx + x0 + 2],
+                grid_to_nid[(y0 + 2) * gx + x0 + 1], grid_to_nid[(y0 + 1) * gx + x0],
             };
             std::array<std::array<double, 3>, 8> xn{};
             for (int a = 0; a < 8; ++a) xn[a] = nodes[conn[a]];
-            compute_quad8_shell_ke(xn, thickness_m, E_pa, nu, ke);
+            double j_el = 0.0;
+            if (!compute_quad8_shell_ke(xn, thickness_m, E_pa, nu, ke, &j_el)) {
+                ++res.inverted_elements;
+                res.min_jacobian = j_el;
+                res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
+                return res;
+            }
+            min_jac = std::min(min_jac, j_el);
             for (int a = 0; a < 8; ++a)
                 for (int b = 0; b < 8; ++b)
                     for (int r = 0; r < 5; ++r)
@@ -1046,30 +1829,24 @@ Quad8ShellResult solve_cquad8_shell_mesh(
                             vals.push_back(ke[5 * a + r][5 * b + c]);
                         }
 
-            // Consistent transverse pressure integral over CQUAD8
             const double area_jac = (len_m / ex) * (width_m / ey) * 0.25;
-            const double xc[4]{-1.0, 1.0, 1.0, -1.0};
-            const double ec[4]{-1.0, -1.0, 1.0, 1.0};
+            const double xc[4]{-1.0, 1.0, 1.0, -1.0}, ec[4]{-1.0, -1.0, 1.0, 1.0};
             for (int i = 0; i < 3; ++i) {
                 for (int j = 0; j < 3; ++j) {
                     const double xi = gp3[i], eta = gp3[j], wt = gw3[i] * gw3[j] * area_jac;
                     double N[8]{};
-                    for (int a = 0; a < 4; ++a) {
-                        N[a] = 0.25 * (1.0 + xc[a] * xi) * (1.0 + ec[a] * eta) * (xc[a] * xi + ec[a] * eta - 1.0);
-                    }
+                    for (int a = 0; a < 4; ++a) N[a] = 0.25 * (1.0 + xc[a] * xi) * (1.0 + ec[a] * eta) * (xc[a] * xi + ec[a] * eta - 1.0);
                     N[4] = 0.5 * (1.0 - xi * xi) * (1.0 - eta);
                     N[5] = 0.5 * (1.0 + xi) * (1.0 - eta * eta);
                     N[6] = 0.5 * (1.0 - xi * xi) * (1.0 + eta);
                     N[7] = 0.5 * (1.0 - xi) * (1.0 - eta * eta);
-                    for (int a = 0; a < 8; ++a) {
-                        rhs[5 * conn[a] + 2] += wt * pressure_pa * N[a];
-                    }
+                    for (int a = 0; a < 8; ++a) rhs[5 * conn[a] + 2] += wt * pressure_pa * N[a];
                 }
             }
         }
     }
+    res.min_jacobian = min_jac;
 
-    // Hard simply supported edges: fix (u, v, w) on x=0, x=L, y=0, y=W
     std::vector<uint8_t> fix_dof(ndof, 0);
     for (int i = 0; i < nn; ++i) {
         if (nodes[i][0] < 1e-9 || std::abs(nodes[i][0] - len_m) < 1e-9 ||
@@ -1080,48 +1857,90 @@ Quad8ShellResult solve_cquad8_shell_mesh(
         }
     }
 
-    std::vector<int> e_rows, e_cols;
-    std::vector<double> e_vals;
-    double d_sum = 0.0;
-    int d_cnt = 0;
-    for (std::size_t k = 0; k < rows.size(); ++k) {
-        if (rows[k] == cols[k] && !fix_dof[rows[k]]) { d_sum += vals[k]; ++d_cnt; }
-        if (!fix_dof[rows[k]] && !fix_dof[cols[k]]) {
-            e_rows.push_back(rows[k]); e_cols.push_back(cols[k]); e_vals.push_back(vals[k]);
-        }
-    }
-    const double k_ref = std::max(1.0, (d_cnt > 0) ? (d_sum / d_cnt) : E_pa);
+    CsrMatrix K_full;
+    K_full.build_from_triplets(ndof, rows, cols, vals);
+    std::vector<int> free_map(ndof, -1), free_to_full;
     for (int d = 0; d < ndof; ++d) {
-        if (fix_dof[d]) {
-            e_rows.push_back(d); e_cols.push_back(d); e_vals.push_back(k_ref);
-            rhs[d] = 0.0;
+        if (!fix_dof[d]) { free_map[d] = static_cast<int>(free_to_full.size()); free_to_full.push_back(d); }
+    }
+    const int n_free = static_cast<int>(free_to_full.size());
+    std::vector<double> rhs_f(n_free, 0.0), u_f;
+    for (int fi = 0; fi < n_free; ++fi) rhs_f[fi] = rhs[free_to_full[fi]];
+    std::vector<int> ff_r, ff_c; std::vector<double> ff_v;
+    for (std::size_t k = 0; k < rows.size(); ++k) {
+        const int rf = free_map[rows[k]], cf = free_map[cols[k]];
+        if (rf >= 0 && cf >= 0) { ff_r.push_back(rf); ff_c.push_back(cf); ff_v.push_back(vals[k]); }
+    }
+    CsrMatrix K_ff;
+    K_ff.build_from_triplets(n_free, ff_r, ff_c, ff_v);
+    double rel_res = 0.0; std::string why;
+    res.converged = solve_spd_jacobi_cg_checked(K_ff, rhs_f, u_f, 8000, 1e-10, rel_res, why);
+    res.termination_reason = why;
+    for (int fi = 0; fi < n_free; ++fi) u[free_to_full[fi]] = u_f[fi];
+
+    std::vector<double> Ku(ndof, 0.0);
+    K_full.matvec(u, Ku);
+    double rf2 = 0.0, rhsf2 = 0.0, r_z_tot = 0.0, u_dot_Ku = 0.0, u_dot_f = 0.0;
+    for (int d = 0; d < ndof; ++d) {
+        u_dot_Ku += u[d] * Ku[d];
+        if (!fix_dof[d]) {
+            const double df = Ku[d] - rhs[d];
+            rf2 += df * df;
+            rhsf2 += rhs[d] * rhs[d];
+            u_dot_f += u[d] * rhs[d];
+        } else if ((d % 5) == 2) {
+            r_z_tot += Ku[d] - rhs[d];
         }
     }
-    CsrMatrix K;
-    K.build_from_triplets(ndof, e_rows, e_cols, e_vals);
-    const auto rep = solve_bicgstab(K, rhs, u, 3000, 1e-8);
-    res.converged = rep.converged || (rep.relative_residual < 1e-5);
+    res.total_applied_force_z_n = pressure_pa * len_m * width_m;
+    res.reaction_force_z_n = r_z_tot;
+    res.force_balance_discrepancy_n = std::abs(r_z_tot + res.total_applied_force_z_n);
+    res.free_dof_rel_residual = (rhsf2 > 0.0) ? (std::sqrt(rf2) / std::sqrt(rhsf2)) : 0.0;
+    res.strain_energy_global_j = 0.5 * u_dot_Ku;
+    res.external_work_j = 0.5 * u_dot_f;
+    res.energy_discrepancy_j = std::abs(res.strain_energy_global_j - res.external_work_j);
+    const double en_s = std::max(1e-12, std::abs(res.strain_energy_global_j));
+    const double f_s = std::max(1.0, std::abs(res.total_applied_force_z_n));
+    res.equilibrium_verified = res.converged &&
+                               (res.free_dof_rel_residual <= 1e-8) &&
+                               (res.force_balance_discrepancy_n <= 1e-6 * f_s + 1e-10) &&
+                               (res.energy_discrepancy_j <= 1e-6 * en_s + 1e-12);
 
     double w_max = 0.0;
     for (int i = 0; i < nn; ++i) w_max = std::max(w_max, std::abs(u[5 * i + 2]));
     res.max_deflection_mm = 1000.0 * w_max;
 
-    // Analytical Navier Fourier series for simply supported Kirchhoff plate under uniform pressure q
+    // Analytical Navier Fourier series for simply supported Kirchhoff plate under uniform pressure q (verify M=15 vs M=99)
     const double D_plate = E_pa * thickness_m * thickness_m * thickness_m / (12.0 * (1.0 - nu * nu));
-    double nav_m = 0.0;
-    for (int m = 1; m <= 15; m += 2) {
-        for (int n = 1; n <= 15; n += 2) {
-            const double denom = m * n * std::pow((m * m) / (len_m * len_m) + (n * n) / (width_m * width_m), 2.0);
-            const double sgn = ((((m + n) / 2) - 1) % 2 == 0) ? 1.0 : -1.0;
-            nav_m += sgn / denom;
+    auto eval_navier = [&](int max_m) {
+        double nav_m = 0.0;
+        for (int m = 1; m <= max_m; m += 2) {
+            for (int n = 1; n <= max_m; n += 2) {
+                const double denom = m * n * std::pow((m * m) / (len_m * len_m) + (n * n) / (width_m * width_m), 2.0);
+                const double sgn = ((((m + n) / 2) - 1) % 2 == 0) ? 1.0 : -1.0;
+                nav_m += sgn / denom;
+            }
         }
-    }
-    nav_m *= (16.0 * pressure_pa) / (std::pow(kPi, 6.0) * D_plate);
-    res.navier_plate_analytical_mm = 1000.0 * std::abs(nav_m);
+        return 1000.0 * std::abs(nav_m * (16.0 * pressure_pa) / (std::pow(kPi, 6.0) * D_plate));
+    };
+    const double w_15 = eval_navier(15);
+    const double w_99 = eval_navier(99);
+    res.navier_series_truncation_diff_mm = std::abs(w_99 - w_15);
+    res.navier_plate_analytical_mm = w_99;
     res.relative_error_pct = 100.0 * std::abs(res.max_deflection_mm - res.navier_plate_analytical_mm) /
                              std::max(1e-9, res.navier_plate_analytical_mm);
-    res.valid = res.converged && std::isfinite(res.relative_error_pct);
+    res.valid = res.converged && (res.inverted_elements == 0) && res.equilibrium_verified && std::isfinite(res.relative_error_pct);
     return res;
+}
+
+Quad8ShellResult solve_cquad8_shell_mesh(
+    double len_m,
+    double width_m,
+    double thickness_m,
+    double pressure_pa,
+    double E_pa,
+    double nu) {
+    return solve_cquad8_shell_mesh_refined(len_m, width_m, thickness_m, pressure_pa, E_pa, nu, 6, 4);
 }
 
 BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double external_pull_n) {
@@ -2073,10 +2892,10 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     const std::size_t n_cp = contact_pairs.size();
     std::vector<double> lambda_cp(n_cp, 0.0), elem_E(elems.size(), E_al), u(ndof, 0.0), elem_creep_strain(elems.size(), 0.0);
     std::vector<uint8_t> closed_cp(n_cp, 1);
-    std::vector<int> bolt_top{nid_blk(b_up, 1, 1, 1), nid_blk(b_up, 2, 1, 1)};
-    std::vector<int> bolt_bot{nid_blk(b_low, 1, 1, 0), nid_blk(b_low, 2, 1, 0)};
+    std::vector<int> bolt_top{nid_blk(b_up, 1, 0, 1), nid_blk(b_up, 2, 0, 1), nid_blk(b_up, 1, 2, 1), nid_blk(b_up, 2, 2, 1)};
+    std::vector<int> bolt_bot{nid_blk(b_low, 1, 0, 0), nid_blk(b_low, 2, 0, 0), nid_blk(b_low, 1, 2, 0), nid_blk(b_low, 2, 2, 0)};
 
-    auto solve_3d_step = [&](double load_pull_n, double dt_k, const std::vector<double> &extra_rhs, int max_al_iters) {
+    auto solve_3d_step = [&](double load_pull_n, double dt_k, const std::vector<double> &extra_rhs, int max_al_iters) -> bool {
         for (int al = 0; al < max_al_iters; ++al) {
             std::vector<int> rows, cols;
             std::vector<double> vals, rhs(ndof, 0.0);
@@ -2089,7 +2908,7 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
                     const int id = el[a];
                     xn[a] = {nodes[id][0] + u[3 * id], nodes[id][1] + u[3 * id + 1], nodes[id][2] + u[3 * id + 2]};
                 }
-                compute_h8_ke_me(xn, elem_E[ei], nu, 2700.0, ke, me);
+                if (!compute_h8_ke_me(xn, elem_E[ei], nu, 2700.0, ke, me)) return false;
                 for (int a = 0; a < 8; ++a)
                     for (int b = 0; b < 8; ++b)
                         for (int r = 0; r < 3; ++r)
@@ -2171,15 +2990,16 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
             }
             CsrMatrix K;
             K.build_from_triplets(ndof, f_rows, f_cols, f_vals);
-            solve_spd_jacobi_cg(K, rhs, u, 3000, 1e-10);
+            if (!solve_spd_jacobi_cg(K, rhs, u, 3000, 1e-10)) return false;
             bool changed = false;
             double max_pen_m = 0.0;
             for (std::size_t pi = 0; pi < n_cp; ++pi) {
                 const int n0 = contact_pairs[pi].first, n1 = contact_pairs[pi].second;
                 const double gap = u[3 * n1 + 2] - u[3 * n0 + 2];
-                if (gap < 0.0) { max_pen_m = std::max(max_pen_m, -gap); lambda_cp[pi] += k_aug * (-gap) / static_cast<double>(n_cp); }
-                else { lambda_cp[pi] = 0.0; }
-                const uint8_t wc = (gap <= 1e-11) ? 1 : 0;
+                if (gap < 0.0) max_pen_m = std::max(max_pen_m, -gap);
+                const double lam_new = lambda_cp[pi] + kc * (-gap);
+                lambda_cp[pi] = std::max(0.0, lam_new);
+                const uint8_t wc = (lam_new > 0.0 || gap <= 1e-11) ? 1 : 0;
                 if (wc != closed_cp[pi]) { closed_cp[pi] = wc; changed = true; }
             }
             for (std::size_t ei = 0; ei < elems.size(); ++ei) {
@@ -2190,10 +3010,11 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
             }
             if (!changed && max_pen_m < 1e-5) break;
         }
+        return true;
     };
 
     std::vector<double> creep_rhs(ndof, 0.0);
-    solve_3d_step(0.0, 0.0, creep_rhs, 4);
+    if (!solve_3d_step(0.0, 0.0, creep_rhs, 4)) return res;
     const double kc_eff = k_aug / static_cast<double>(n_cp);
     double clamp1 = 0.0;
     for (std::size_t pi = 0; pi < n_cp; ++pi) {
@@ -2205,7 +3026,7 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
 
     double max_creep_pct = 0.0;
     for (int sub = 0; sub < 4; ++sub) {
-        solve_3d_step(0.0, std::max(0.0, delta_t_k), creep_rhs, 2);
+        if (!solve_3d_step(0.0, std::max(0.0, delta_t_k), creep_rhs, 2)) return res;
         std::fill(creep_rhs.begin(), creep_rhs.end(), 0.0);
         for (std::size_t ei = 0; ei < elems.size(); ++ei) {
             std::array<std::array<double, 3>, 8> xn{};
@@ -2226,7 +3047,7 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     res.step2_creep_strain_pct = max_creep_pct;
     res.steps_completed = 2;
 
-    solve_3d_step(ext_load_n, std::max(0.0, delta_t_k), creep_rhs, 8);
+    if (!solve_3d_step(ext_load_n, std::max(0.0, delta_t_k), creep_rhs, 12)) return res;
     double max_pen_mm = 0.0, peak_vm_mpa = 0.0;
     for (std::size_t pi = 0; pi < n_cp; ++pi) {
         const double gap = u[3 * contact_pairs[pi].second + 2] - u[3 * contact_pairs[pi].first + 2];
@@ -2379,45 +3200,9 @@ bool solve_spd_jacobi_cg(
     std::vector<double> &u,
     int max_iters = 2000,
     double rel_tol = 1e-10) {
-    const int n = K.n;
-    if (n <= 0 || static_cast<int>(rhs.size()) != n) return false;
-    u.assign(n, 0.0);
-    const std::vector<double> diag = K.diagonal();
-    std::vector<double> inv_d(n, 1.0);
-    for (int i = 0; i < n; ++i) {
-        inv_d[i] = (diag[i] > 1e-18) ? (1.0 / diag[i]) : 1.0;
-    }
-    auto dot = [&](const std::vector<double> &a, const std::vector<double> &b) {
-        double s = 0.0;
-        for (int i = 0; i < n; ++i) s += a[i] * b[i];
-        return s;
-    };
-    double b2 = dot(rhs, rhs);
-    if (b2 < 1e-30) return true;
-    const double tol2 = rel_tol * rel_tol * b2;
-
-    std::vector<double> r = rhs, z(n, 0.0), p(n, 0.0), kp(n, 0.0);
-    for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
-    p = z;
-    double rz = dot(r, z);
-    for (int it = 0; it < max_iters; ++it) {
-        K.matvec(p, kp);
-        const double pkp = dot(p, kp);
-        if (pkp <= 1e-30) break;
-        const double alpha = rz / pkp;
-        for (int i = 0; i < n; ++i) {
-            u[i] += alpha * p[i];
-            r[i] -= alpha * kp[i];
-        }
-        if (dot(r, r) <= tol2) return true;
-        for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
-        const double rz_next = dot(r, z);
-        if (rz <= 1e-36) break;
-        const double beta = rz_next / rz;
-        for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
-        rz = rz_next;
-    }
-    return dot(r, r) <= 1e-12 * b2;
+    double rel = 0.0;
+    std::string why;
+    return solve_spd_jacobi_cg_checked(K, rhs, u, max_iters, rel_tol, rel, why);
 }
 
 } // namespace lab

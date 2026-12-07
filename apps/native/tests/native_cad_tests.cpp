@@ -1331,6 +1331,29 @@ int main() {
         LAB_CHECK(fea_m.valid && fea_m.min_jacobian > 0.0);
         const auto fea_s = lab::solve_fea_on_conformal_mesh(fea_m, {}, {}, {0.0, 0.0, 120.0}, 70.0e9, 0.33);
         LAB_CHECK(fea_s.valid && fea_s.peak_von_mises_mpa > 0.01);
+        // Phase 6A conformal CFD-load provenance, equilibrium, and fail-closed stale-hash checks
+        {
+            lab::ConformalFeaLoadConfig p6_cfg;
+            p6_cfg.allow_default_cantilever_bc = true;
+            p6_cfg.yield_strength_mpa = 270.0;
+            p6_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
+            p6_cfg.tri_verts = wv;
+            p6_cfg.tri_indices = wi;
+            p6_cfg.tri_cp = cfd_s.tri_cp;
+            p6_cfg.cfd_provenance.source_design_rev_hash = 42ULL;
+            p6_cfg.cfd_provenance.expected_design_rev_hash = 42ULL;
+            p6_cfg.cfd_provenance.dynamic_pressure_pa = 0.5 * 1.225 * 28.0 * 28.0;
+            p6_cfg.cfd_provenance.cfd_qualified = true;
+            const auto p6_ok = lab::solve_fea_on_conformal_mesh_ext(fea_m, p6_cfg);
+            LAB_CHECK(p6_ok.valid && p6_ok.converged && p6_ok.equilibrium.equilibrium_verified &&
+                      p6_ok.authoritative_result_accepted &&
+                      p6_ok.equilibrium.load_transfer_force_err_n < 1e-6 &&
+                      p6_ok.equilibrium.load_transfer_moment_err_nm < 1e-5);
+
+            p6_cfg.cfd_provenance.expected_design_rev_hash = 99ULL; // stale hash must refuse
+            const auto p6_stale = lab::solve_fea_on_conformal_mesh_ext(fea_m, p6_cfg);
+            LAB_CHECK(!p6_stale.valid && !p6_stale.converged && !p6_stale.authoritative_result_accepted);
+        }
 
         // 9. Zero-Python --no-python WorkerIPC guard, Ray-Picked Gizmo Axis, Volume Marching-Tets & Nav Presets
         aerolab::WorkerIPC ipc_nopy(aerolab::detect_repo_root());

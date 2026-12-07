@@ -76,16 +76,33 @@ struct ArbitraryMeshFeaResult {
     int fixed_dofs = 0;
     int active_gap_closed = 0;
     int inverted_elements = 0;
+    double min_jacobian = 0.0;
     bool used_default_cantilever_bc = false;
     bool nonfinite_detected = false;
     std::string termination_reason = "NOT_RUN";
+    std::string element_type_label = "Unspecified";
+    std::string material_model_label = "Unspecified";
+    std::string load_source_label = "Unspecified";
+    std::string boundary_condition_label = "Unspecified";
+    bool creep_model_evaluated = false;
+    bool creep_within_small_strain_regime = true;
+    std::string creep_applicability_status = "NOT_APPLICABLE";
+    bool structural_fos_available = false;
+    std::string structural_fos_status = "UNAVAILABLE";
+    double structural_fos = std::numeric_limits<double>::quiet_NaN();
+    bool model_within_applicability = false;
+    bool authoritative_result_accepted = false;
+    bool exploratory_unqualified_cfd_load = false;
     std::vector<std::string> warnings;
     double creep_strain_pct = 0.0;
     double max_disp_mm = 0.0;
     double peak_von_mises_mpa = 0.0;
+    StructuralEquilibriumReport equilibrium{};
     std::vector<double> nodal_disp_m;      // 3 * n_nodes
+    std::vector<double> elem_vm_mpa;       // per element averaged VM [MPa]
+    std::vector<double> elem_gauss_vm_max_mpa; // per element max Gauss-point VM [MPa]
     std::vector<float> quad_vm_mpa;        // per mesh.quad_faces stress
-    std::vector<float> node_vm_mpa;        // per mesh.nodes_m stress
+    std::vector<float> node_vm_mpa;        // per mesh.nodes_m extrapolated contour stress
 };
 
 struct Quad8ShellResult {
@@ -93,12 +110,26 @@ struct Quad8ShellResult {
     bool converged = false;
     int n_nodes = 0;
     int n_cquad8 = 0;
+    int inverted_elements = 0;
+    double min_jacobian = 0.0;
+    std::string element_type_label = "CQUAD8_MindlinReissner_8Node";
+    std::string support_condition_label = "SS_HardSimplySupported_u_v_w_zero";
+    std::string termination_reason = "NOT_RUN";
     double max_deflection_mm = 0.0;
     double navier_plate_analytical_mm = 0.0;
+    double navier_series_truncation_diff_mm = 0.0;
     double relative_error_pct = 100.0;
+    double total_applied_force_z_n = 0.0;
+    double reaction_force_z_n = 0.0;
+    double force_balance_discrepancy_n = 0.0;
+    double free_dof_rel_residual = 0.0;
+    double strain_energy_global_j = 0.0;
+    double external_work_j = 0.0;
+    double energy_discrepancy_j = 0.0;
+    bool equilibrium_verified = false;
 };
 
-// Solve arbitrary conformal 3D solid FEA mesh with face-picked Dirichlet SPC and surface force loads via sparse AMG-PCG.
+// Solve arbitrary conformal 3D solid FEA mesh with face-picked Dirichlet SPC and surface force loads via SPD PCG.
 ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
     const ConformalFeaMesh &mesh,
     const std::vector<int> &fixed_face_ids,
@@ -107,7 +138,12 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh(
     double youngs_modulus_pa = 70.0e9,
     double poisson_ratio = 0.33);
 
-// Solve external Nastran .bdf or CalculiX .inp deck natively with sparse AMG-PCG / BiCGSTAB.
+// Full-featured conformal 3D linear-elastic FEA entry point supporting per-DOF BCs, uniform pressures, body forces, multi-material regions & CFD provenance.
+ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
+    const ConformalFeaMesh &mesh,
+    const ConformalFeaLoadConfig &cfg);
+
+// Solve external Nastran .bdf or CalculiX .inp deck natively with sparse Krylov verification.
 ArbitraryMeshFeaResult solve_external_fea_deck(const ExternalFeaDeck &deck);
 
 // 8-node quadratic serendipity curved Mindlin-Reissner shell (CQUAD8 / S8R) verified against analytical Navier plate.
@@ -118,6 +154,16 @@ Quad8ShellResult solve_cquad8_shell_mesh(
     double pressure_pa = 2500.0,
     double E_pa = 70.0e9,
     double nu = 0.33);
+
+Quad8ShellResult solve_cquad8_shell_mesh_refined(
+    double len_m,
+    double width_m,
+    double thickness_m,
+    double pressure_pa,
+    double E_pa,
+    double nu,
+    int ex,
+    int ey);
 
 // 2-Stage 3D H8 Bolt Pretension Step (Clamp Load -> External Separation + Unilateral Flange Contact).
 BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n = 6500.0, double external_pull_n = 2800.0);

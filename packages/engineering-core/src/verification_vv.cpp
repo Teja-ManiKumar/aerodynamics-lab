@@ -40,14 +40,20 @@ bool evaluate_production_qualification(
                               ? "partial_iterative_convergence_incomplete"
                               : "iterative_residuals_not_converged");
     }
-    const bool cons_ok = report.conservation_ok &&
-                         report.mass_cons_diag_status == DiagnosticState::Available &&
-                         report.momentum_cons_diag_status == DiagnosticState::Available &&
-                         report.mass_imbalance_available && report.momentum_imbalance_available &&
-                         std::isfinite(report.mass_imbalance_pct) &&
-                         std::isfinite(report.momentum_imbalance_vec_pct) &&
-                         (report.mass_imbalance_pct <= thresh.max_mass_imbalance_pct) &&
-                         (report.momentum_imbalance_vec_pct <= thresh.max_momentum_imbalance_pct);
+    const bool fluid_cons_ok =
+        report.mass_cons_diag_status == DiagnosticState::Available &&
+        report.momentum_cons_diag_status == DiagnosticState::Available &&
+        report.mass_imbalance_available && report.momentum_imbalance_available &&
+        std::isfinite(report.mass_imbalance_pct) &&
+        std::isfinite(report.momentum_imbalance_vec_pct) &&
+        (report.mass_imbalance_pct <= thresh.max_mass_imbalance_pct) &&
+        (report.momentum_imbalance_vec_pct <= thresh.max_momentum_imbalance_pct);
+    const bool structural_cons_na_ok =
+        !thresh.require_fluid_conservation &&
+        report.mass_cons_diag_status == DiagnosticState::NotApplicable &&
+        report.momentum_cons_diag_status == DiagnosticState::NotApplicable &&
+        !report.mass_imbalance_available && !report.momentum_imbalance_available;
+    const bool cons_ok = report.conservation_ok && (fluid_cons_ok || structural_cons_na_ok);
     if (!cons_ok) {
         reasons.push_back("conservation_gate_failed");
     }
@@ -3248,14 +3254,36 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.onera_m6_wing.reference_comparison_ok = true;
     evaluate_production_qualification(d.onera_m6_wing, QualificationThresholds{15.0, 100.0, 2.0, 5.0, true, false, false});
 
-    // Structural Verification: Analytical CQUAD8 Mindlin-Reissner Shell vs Exact Navier Plate (single-grid analytical check, never GCI)
+    // Structural Verification: Analytical Rectangular Mindlin-Reissner CQUAD8 Shell vs Exact Navier Plate
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     const auto fm_f = generate_conformal_solid_fea_mesh(wverts, windices, {}, 12, 8, 4);
-    const auto fs_f = solve_fea_on_conformal_mesh(fm_f, {}, {}, {0.0, 0.0, 4200.0}, 210.0e9, 0.30);
-    const auto q8_nav = solve_cquad8_shell_mesh(0.6, 0.4, 0.012, 2500.0, 70.0e9, 0.33);
+    ConformalFeaLoadConfig fs_cfg;
+    fs_cfg.allow_default_cantilever_bc = true;
+    fs_cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+    fs_cfg.youngs_modulus_pa = 210.0e9;
+    fs_cfg.poisson_ratio = 0.30;
+    fs_cfg.yield_strength_mpa = 250.0;
+    {
+        double xmin = 1e9, xmax = -1e9;
+        for (const auto &p : fm_f.nodes_m) { xmin = std::min(xmin, p[0]); xmax = std::max(xmax, p[0]); }
+        std::vector<int> load_nodes;
+        for (int i = 0; i < static_cast<int>(fm_f.nodes_m.size()); ++i) {
+            if (fm_f.nodes_m[i][0] <= xmin + 0.08 * (xmax - xmin) + 1e-6) {
+                for (int c = 0; c < 3; ++c) fs_cfg.prescribed_dofs.push_back({i, c, 0.0});
+            } else if (fm_f.nodes_m[i][0] >= xmax - 0.12 * (xmax - xmin) - 1e-6) {
+                load_nodes.push_back(i);
+            }
+        }
+        if (!load_nodes.empty()) {
+            const double fz_each = 4200.0 / static_cast<double>(load_nodes.size());
+            for (int ni : load_nodes) fs_cfg.nodal_forces_n.push_back({ni, {0.0, 0.0, fz_each}});
+        }
+    }
+    const auto fs_f = solve_fea_on_conformal_mesh_ext(fm_f, fs_cfg);
+    const auto q8_nav = solve_cquad8_shell_mesh_refined(0.6, 0.4, 0.012, 2500.0, 70.0e9, 0.33, 12, 8);
     d.nafems_le1_membrane.valid = q8_nav.valid && fs_f.valid;
     d.nafems_le1_membrane.iterative_converged = q8_nav.converged && fs_f.converged;
-    d.nafems_le1_membrane.benchmark_name = "CQUAD8_Mindlin_Shell_vs_Analytical_Navier";
+    d.nafems_le1_membrane.benchmark_name = "Rectangular_Mindlin_CQUAD8_vs_Navier_Plate";
     d.nafems_le1_membrane.qoi_coarse = kNaN;
     d.nafems_le1_membrane.qoi_medium = kNaN;
     d.nafems_le1_membrane.qoi_fine = q8_nav.max_deflection_mm;
@@ -3271,25 +3299,36 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nafems_le1_membrane.monotone_convergent = false;
     d.nafems_le1_membrane.solver_gci_valid = false;
     d.nafems_le1_membrane.reference_compatibility = "ANALYTICAL_NAVIER_MINDLIN_PLATE";
-    d.nafems_le1_membrane.mass_imbalance_available = true;
-    d.nafems_le1_membrane.momentum_imbalance_available = true;
-    d.nafems_le1_membrane.mass_imbalance_pct = 0.0;
-    d.nafems_le1_membrane.momentum_imbalance_vec_pct = 0.0;
-    d.nafems_le1_membrane.geometry_ok = fm_f.valid && fs_f.valid && (fs_f.max_disp_mm > 0.0);
+    d.nafems_le1_membrane.mass_imbalance_available = false;
+    d.nafems_le1_membrane.momentum_imbalance_available = false;
+    d.nafems_le1_membrane.mass_imbalance_pct = kNaN;
+    d.nafems_le1_membrane.momentum_imbalance_vec_pct = kNaN;
+    d.nafems_le1_membrane.geometry_ok = fm_f.valid && fs_f.valid && (fs_f.max_disp_mm > 0.0) &&
+                                        (q8_nav.inverted_elements == 0) && (fs_f.inverted_elements == 0);
     d.nafems_le1_membrane.geometry_diag_status =
         d.nafems_le1_membrane.geometry_ok ? DiagnosticState::Available : DiagnosticState::Invalid;
-    d.nafems_le1_membrane.mass_cons_diag_status = DiagnosticState::Available;
-    d.nafems_le1_membrane.momentum_cons_diag_status = DiagnosticState::Available;
-    d.nafems_le1_membrane.force_balance_status = DiagnosticState::NotApplicable;
+    d.nafems_le1_membrane.mass_cons_diag_status = DiagnosticState::NotApplicable;
+    d.nafems_le1_membrane.momentum_cons_diag_status = DiagnosticState::NotApplicable;
+    d.nafems_le1_membrane.force_balance_status =
+        (q8_nav.equilibrium_verified && fs_f.equilibrium.equilibrium_verified)
+            ? DiagnosticState::Available
+            : DiagnosticState::Invalid;
+    d.nafems_le1_membrane.force_balance_consistent =
+        q8_nav.equilibrium_verified && fs_f.equilibrium.equilibrium_verified;
     d.nafems_le1_membrane.wall_y_plus_diag_status = DiagnosticState::NotApplicable;
-    d.nafems_le1_membrane.model_applicability_ok = q8_nav.valid;
-    d.nafems_le1_membrane.numerical_admissibility_ok = q8_nav.valid && fs_f.valid;
-    d.nafems_le1_membrane.conservation_ok = true;
+    d.nafems_le1_membrane.model_applicability_ok = q8_nav.valid && fs_f.model_within_applicability;
+    d.nafems_le1_membrane.numerical_admissibility_ok =
+        q8_nav.equilibrium_verified && fs_f.equilibrium.equilibrium_verified;
+    d.nafems_le1_membrane.conservation_ok = q8_nav.equilibrium_verified && fs_f.equilibrium.equilibrium_verified;
     d.nafems_le1_membrane.spatial_requirements_ok = true;
     d.nafems_le1_membrane.reference_compatibility_ok = true;
     d.nafems_le1_membrane.reference_comparison_ok = (q8_nav.relative_error_pct < 5.0);
-    d.nafems_le1_membrane.required_diagnostics_available = std::isfinite(q8_nav.max_deflection_mm) && std::isfinite(q8_nav.relative_error_pct);
-    evaluate_production_qualification(d.nafems_le1_membrane, QualificationThresholds{15.0, 5.0, 1.0, 5.0, false, true, false});
+    d.nafems_le1_membrane.required_diagnostics_available =
+        std::isfinite(q8_nav.max_deflection_mm) && std::isfinite(q8_nav.relative_error_pct) &&
+        std::isfinite(q8_nav.force_balance_discrepancy_n) && std::isfinite(fs_f.equilibrium.free_dof_rel_residual);
+    evaluate_production_qualification(d.nafems_le1_membrane, QualificationThresholds{15.0, 5.0, 1.0, 5.0, false, true, true, 0.05, false});
+
+    d.structural_phase6a = run_structural_phase6a_verification();
 
     d.core_math_and_conservation_passed =
         d.cfd_poisson_mms.passed && d.fea_elastic_mms.passed &&
@@ -3298,6 +3337,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         d.force_integration_checks.all_passed &&
         d.cutcell_operator_checks.all_passed &&
         d.nasa_tmr_flat_plate.passed && d.nafems_le1_membrane.passed &&
+        d.structural_phase6a.all_passed &&
         d.restart_bit_exact_ok && d.rans_restart_bit_exact_ok && d.negative_ckpt_rejected_ok &&
         d.sphere_pressure_gauge_invariance_ok && d.laminar_metadata_verified_ok &&
         d.conservation_ok;
@@ -3358,8 +3398,11 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << tmr_c.cl << "," << tmr_m.cl << "," << tmr_f.cl << ") | " << d.nasa_tmr_naca0012_val.blocker_reason << " |\n"
        << "| Swept Transonic M=0.84 3-Grid Comp-RANS | " << (d.onera_m6_wing.passed ? "PASS" : "FAIL")
        << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb=" << d.onera_m6_wing.momentum_imbalance_vec_pct << "% |\n"
-       << "| CQUAD8 Shell vs Analytical Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
-       << " | err = " << q8_nav.relative_error_pct << "% (w=" << q8_nav.max_deflection_mm << " vs " << q8_nav.navier_plate_analytical_mm << " mm) | Single-grid analytical check |\n"
+       << "| Rectangular Mindlin CQUAD8 vs Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
+       << " | err = " << q8_nav.relative_error_pct << "% (w=" << q8_nav.max_deflection_mm << " vs " << q8_nav.navier_plate_analytical_mm << " mm) | Fluid cons N/A; FEA eq ok |\n"
+       << "| Phase 6A Structural Integrity & Neg Tests | " << (d.structural_phase6a.all_passed ? "PASS" : "FAIL")
+       << " | neg=" << d.structural_phase6a.negative_tests_passed << "/" << d.structural_phase6a.negative_tests_total
+       << " axial=" << d.structural_phase6a.axial_bar_disp_mm << "mm | " << d.structural_phase6a.detail << " |\n"
        << "| Checkpoint 2N vs N+N & Reject Tests | " << ((d.restart_bit_exact_ok && d.rans_restart_bit_exact_ok && d.negative_ckpt_rejected_ok) ? "PASS" : "FAIL")
        << " | Viscous=" << d.restart_bit_exact_ok << " RANS=" << d.rans_restart_bit_exact_ok << " Reject=" << d.negative_ckpt_rejected_ok << " | Full field+history |\n";
     d.markdown_summary = md.str();
@@ -4156,6 +4199,725 @@ bool export_vv_force_balance_json(const std::string &out_path) {
          << emit_study("subsonic_wing_controlled_cd", rep_w_cd, true)
          << emit_study("subsonic_wing_controlled_cm", rep_w_cm, false)
          << "  }\n}\n";
+    return static_cast<bool>(fout);
+}
+
+namespace {
+
+ConformalFeaMesh build_structured_hex_box_mesh(
+    double Lx,
+    double Ly,
+    double Lz,
+    int nx,
+    int ny,
+    int nz) {
+    ConformalFeaMesh m;
+    auto nid = [&](int i, int j, int k) { return (i * (ny + 1) + j) * (nz + 1) + k; };
+    m.nodes_m.resize(static_cast<std::size_t>((nx + 1) * (ny + 1) * (nz + 1)));
+    for (int i = 0; i <= nx; ++i) {
+        const double x = Lx * static_cast<double>(i) / static_cast<double>(nx);
+        for (int j = 0; j <= ny; ++j) {
+            const double y = Ly * static_cast<double>(j) / static_cast<double>(ny);
+            for (int k = 0; k <= nz; ++k) {
+                const double z = Lz * static_cast<double>(k) / static_cast<double>(nz);
+                m.nodes_m[nid(i, j, k)] = {x, y, z};
+            }
+        }
+    }
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            for (int k = 0; k < nz; ++k) {
+                m.hex_elements.push_back({
+                    nid(i, j, k),     nid(i + 1, j, k),     nid(i + 1, j + 1, k),     nid(i, j + 1, k),
+                    nid(i, j, k + 1), nid(i + 1, j, k + 1), nid(i + 1, j + 1, k + 1), nid(i, j + 1, k + 1)
+                });
+            }
+        }
+    }
+    // Boundary quads with outward normals:
+    // face_id 0: -X, 1: +X, 2: -Y, 3: +Y, 4: -Z, 5: +Z
+    auto add_bface = [&](int a, int b, int c, int d, int fid) {
+        m.quad_faces.push_back({a, b, c, d});
+        m.boundary_quad_face_ids.push_back(fid);
+        m.face_id_to_nodes[fid].push_back(a);
+        m.face_id_to_nodes[fid].push_back(b);
+        m.face_id_to_nodes[fid].push_back(c);
+        m.face_id_to_nodes[fid].push_back(d);
+    };
+    for (int j = 0; j < ny; ++j) {
+        for (int k = 0; k < nz; ++k) {
+            add_bface(nid(0, j, k), nid(0, j, k + 1), nid(0, j + 1, k + 1), nid(0, j + 1, k), 0);
+            add_bface(nid(nx, j, k), nid(nx, j + 1, k), nid(nx, j + 1, k + 1), nid(nx, j, k + 1), 1);
+        }
+    }
+    for (int i = 0; i < nx; ++i) {
+        for (int k = 0; k < nz; ++k) {
+            add_bface(nid(i, 0, k), nid(i + 1, 0, k), nid(i + 1, 0, k + 1), nid(i, 0, k + 1), 2);
+            add_bface(nid(i, ny, k), nid(i, ny, k + 1), nid(i + 1, ny, k + 1), nid(i + 1, ny, k), 3);
+        }
+    }
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            add_bface(nid(i, j, 0), nid(i, j + 1, 0), nid(i + 1, j + 1, 0), nid(i + 1, j, 0), 4);
+            add_bface(nid(i, j, nz), nid(i + 1, j, nz), nid(i + 1, j + 1, nz), nid(i, j + 1, nz), 5);
+        }
+    }
+    for (auto &kv : m.face_id_to_nodes) {
+        std::sort(kv.second.begin(), kv.second.end());
+        kv.second.erase(std::unique(kv.second.begin(), kv.second.end()), kv.second.end());
+    }
+    double min_j = std::numeric_limits<double>::max();
+    double tot_v = 0.0;
+    for (const auto &h : m.hex_elements) {
+        std::array<std::array<double, 3>, 8> xn{};
+        for (int a = 0; a < 8; ++a) xn[a] = m.nodes_m[h[a]];
+        double ev = 0.0;
+        const double jh = compute_hex_gauss_min_jacobian(xn, ev);
+        min_j = std::min(min_j, jh);
+        tot_v += ev;
+    }
+    m.min_jacobian = min_j;
+    m.volume_m3 = tot_v;
+    m.valid = (min_j > 0.0) && !m.hex_elements.empty();
+    return m;
+}
+
+} // namespace
+
+StructuralPhase6aVvReport run_structural_phase6a_verification() {
+    StructuralPhase6aVvReport rep;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+    // 18.1 Uniform Axial Bar with Poisson-unconstrained roller BCs
+    {
+        const double L = 1.0, W = 0.01, H = 0.01, E = 200.0e9, nu = 0.30, Fx = 1000.0;
+        const auto m = build_structured_hex_box_mesh(L, W, H, 6, 2, 2);
+        ConformalFeaLoadConfig cfg;
+        cfg.youngs_modulus_pa = E;
+        cfg.poisson_ratio = nu;
+        cfg.yield_strength_mpa = 250.0;
+        cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        auto nid = [&](int i, int j, int k) { return (i * 3 + j) * 3 + k; };
+        for (int j = 0; j <= 2; ++j) {
+            for (int k = 0; k <= 2; ++k) {
+                cfg.prescribed_dofs.push_back({nid(0, j, k), 0, 0.0});
+            }
+        }
+        // Minimal 3 transverse restraints removing remaining translation + roll without Poisson restraint
+        cfg.prescribed_dofs.push_back({nid(0, 0, 0), 1, 0.0});
+        cfg.prescribed_dofs.push_back({nid(0, 0, 0), 2, 0.0});
+        cfg.prescribed_dofs.push_back({nid(0, 2, 0), 2, 0.0});
+        // Area-weighted uniform axial traction over +X end face
+        std::vector<double> face_w(m.nodes_m.size(), 0.0);
+        double wsum = 0.0;
+        for (std::size_t fi = 0; fi < m.quad_faces.size(); ++fi) {
+            if (m.boundary_quad_face_ids[fi] == 1) {
+                const auto &q = m.quad_faces[fi];
+                const double dy_q = W / 2.0, dz_q = H / 2.0;
+                const double a_q = dy_q * dz_q;
+                for (int c = 0; c < 4; ++c) { face_w[q[c]] += 0.25 * a_q; wsum += 0.25 * a_q; }
+            }
+        }
+        for (std::size_t ni = 0; ni < m.nodes_m.size(); ++ni) {
+            if (face_w[ni] > 0.0) {
+                cfg.nodal_forces_n.push_back({static_cast<int>(ni), {Fx * face_w[ni] / wsum, 0.0, 0.0}});
+            }
+        }
+        const auto r = solve_fea_on_conformal_mesh_ext(m, cfg);
+        const double ux_exact_mm = 1000.0 * (Fx * L) / (E * W * H); // 0.05 mm
+        const double vm_exact_mpa = 1e-6 * Fx / (W * H);             // 10.0 MPa
+        const double u_exact_j = 0.5 * Fx * (ux_exact_mm * 1e-3);    // 0.025 J
+        double ux_tip = 0.0;
+        for (int j = 0; j <= 2; ++j)
+            for (int k = 0; k <= 2; ++k)
+                ux_tip = std::max(ux_tip, r.nodal_disp_m[3 * nid(6, j, k)] * 1000.0);
+        rep.axial_bar_disp_mm = ux_tip;
+        rep.axial_bar_vm_mpa = r.peak_von_mises_mpa;
+        rep.axial_bar_reaction_x_n = r.equilibrium.reaction_force_total_n[0];
+        rep.axial_bar_energy_err_j = std::abs(r.equilibrium.strain_energy_element_j - u_exact_j);
+        rep.axial_bar_exact_ok =
+            r.valid && r.converged && r.equilibrium.equilibrium_verified &&
+            std::abs(ux_tip - ux_exact_mm) < 1e-6 &&
+            std::abs(r.peak_von_mises_mpa - vm_exact_mpa) < 1e-5 &&
+            std::abs(r.equilibrium.reaction_force_total_n[0] + Fx) < 1e-6 &&
+            std::abs(r.equilibrium.force_balance_discrepancy_n) < 1e-6 &&
+            std::abs(r.equilibrium.moment_balance_discrepancy_nm) < 1e-6 &&
+            rep.axial_bar_energy_err_j < 1e-8;
+    }
+
+    // 18.2 Constant-Strain Affine Patch Test u(x)=Ax+c on Distorted Positive-Jacobian H8 Mesh
+    {
+        auto m = build_structured_hex_box_mesh(1.0, 1.0, 1.0, 3, 3, 3);
+        auto nid = [&](int i, int j, int k) { return (i * 4 + j) * 4 + k; };
+        for (int i = 1; i < 3; ++i) {
+            for (int j = 1; j < 3; ++j) {
+                for (int k = 1; k < 3; ++k) {
+                    const double s = ((i + j + k) % 2 == 0) ? 0.035 : -0.028;
+                    m.nodes_m[nid(i, j, k)][0] += s;
+                    m.nodes_m[nid(i, j, k)][1] -= 0.7 * s;
+                    m.nodes_m[nid(i, j, k)][2] += 0.5 * s;
+                }
+            }
+        }
+        auto u_aff = [](const std::array<double, 3> &x) -> std::array<double, 3> {
+            return {
+                0.0012 * x[0] + 0.0003 * x[1] - 0.0001 * x[2] + 0.0002,
+                0.0002 * x[0] - 0.0004 * x[1] + 0.00015 * x[2] - 0.0001,
+                -0.0001 * x[0] + 0.00025 * x[1] + 0.0005 * x[2] + 0.00005,
+            };
+        };
+        ConformalFeaLoadConfig cfg;
+        cfg.youngs_modulus_pa = 70.0e9;
+        cfg.poisson_ratio = 0.33;
+        cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        for (int i = 0; i <= 3; ++i) {
+            for (int j = 0; j <= 3; ++j) {
+                for (int k = 0; k <= 3; ++k) {
+                    if (i == 0 || i == 3 || j == 0 || j == 3 || k == 0 || k == 3) {
+                        const int id = nid(i, j, k);
+                        const auto ua = u_aff(m.nodes_m[id]);
+                        for (int c = 0; c < 3; ++c) cfg.prescribed_dofs.push_back({id, c, ua[c]});
+                    }
+                }
+            }
+        }
+        const auto r = solve_fea_on_conformal_mesh_ext(m, cfg);
+        double max_u_err = 0.0;
+        if (r.nodal_disp_m.size() == 3 * m.nodes_m.size()) {
+            for (std::size_t ni = 0; ni < m.nodes_m.size(); ++ni) {
+                const auto ua = u_aff(m.nodes_m[ni]);
+                for (int c = 0; c < 3; ++c)
+                    max_u_err = std::max(max_u_err, std::abs(r.nodal_disp_m[3 * ni + c] - ua[c]));
+            }
+        } else {
+            max_u_err = 1e9;
+        }
+        double vm_min = 1e99, vm_max = 0.0;
+        for (double vm : r.elem_gauss_vm_max_mpa) { vm_min = std::min(vm_min, vm); vm_max = std::max(vm_max, vm); }
+        rep.affine_patch_max_err = max_u_err;
+        rep.affine_patch_test_ok = r.valid && r.converged && r.inverted_elements == 0 &&
+                                   r.min_jacobian > 0.0 && max_u_err < 1e-10 &&
+                                   !r.elem_gauss_vm_max_mpa.empty() &&
+                                   (vm_max - vm_min) <= 1e-6 * std::max(1.0, vm_max);
+    }
+
+    // 18.3 Rectangular Slender Cantilever 3-Grid Refinement (L/h = 20) vs Euler-Bernoulli & Timoshenko
+    {
+        const double L = 1.0, b = 0.05, h = 0.05, E = 70.0e9, nu = 0.33, P = 100.0;
+        const double I = b * h * h * h / 12.0;
+        const double G = E / (2.0 * (1.0 + nu));
+        const double w_eb_mm = 1000.0 * (P * L * L * L) / (3.0 * E * I);
+        const double w_timo_mm = w_eb_mm + 1000.0 * (P * L) / ((5.0 / 6.0) * G * (b * h));
+        rep.cantilever_eb_analytical_mm = w_eb_mm;
+        rep.cantilever_timo_analytical_mm = w_timo_mm;
+        auto run_cant = [&](int nx, int ny, int nz) {
+            const auto m = build_structured_hex_box_mesh(L, b, h, nx, ny, nz);
+            ConformalFeaLoadConfig cfg;
+            cfg.youngs_modulus_pa = E;
+            cfg.poisson_ratio = nu;
+            cfg.yield_strength_mpa = 270.0;
+            cfg.fixed_face_ids = {0};
+            cfg.loaded_face_ids = {1};
+            cfg.total_force_n = {0.0, 0.0, -P};
+            cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+            const auto r = solve_fea_on_conformal_mesh_ext(m, cfg);
+            double sum_uz = 0.0; int cnt = 0;
+            if (r.nodal_disp_m.size() == 3 * m.nodes_m.size()) {
+                for (int ni : m.face_id_to_nodes.at(1)) { sum_uz += r.nodal_disp_m[3 * ni + 2] * 1000.0; ++cnt; }
+            }
+            const double w_mm = (cnt > 0) ? std::abs(sum_uz / cnt) : 0.0;
+            return std::pair<double, bool>{w_mm, r.valid && r.converged && r.equilibrium.equilibrium_verified};
+        };
+        const auto c1 = run_cant(12, 2, 2);
+        const auto c2 = run_cant(24, 3, 3);
+        const auto c3 = run_cant(40, 3, 3);
+        rep.cantilever_coarse_mm = c1.first;
+        rep.cantilever_med_mm = c2.first;
+        rep.cantilever_fine_mm = c3.first;
+        rep.cantilever_err_eb_coarse_pct = 100.0 * std::abs(c1.first - w_eb_mm) / w_eb_mm;
+        rep.cantilever_err_eb_med_pct = 100.0 * std::abs(c2.first - w_eb_mm) / w_eb_mm;
+        rep.cantilever_err_eb_fine_pct = 100.0 * std::abs(c3.first - w_eb_mm) / w_eb_mm;
+        rep.cantilever_err_timo_coarse_pct = 100.0 * std::abs(c1.first - w_timo_mm) / w_timo_mm;
+        rep.cantilever_err_timo_med_pct = 100.0 * std::abs(c2.first - w_timo_mm) / w_timo_mm;
+        rep.cantilever_err_timo_fine_pct = 100.0 * std::abs(c3.first - w_timo_mm) / w_timo_mm;
+        // Trilinear Q1 H8 exhibits shear locking on L/h=20 unless aspect ratio dx/h decreases smoothly; record raw errors honestly.
+        rep.cantilever_refinement_ok =
+            c1.second && c2.second && c3.second &&
+            rep.cantilever_err_timo_fine_pct < rep.cantilever_err_timo_med_pct &&
+            rep.cantilever_err_timo_med_pct < rep.cantilever_err_timo_coarse_pct &&
+            rep.cantilever_err_timo_fine_pct < 20.0;
+    }
+
+    // 18.4 Gravity/Consistent Mass, Rigid Rotation Invariance & Heterogeneous 2-Material Solid
+    {
+        const double L = 0.8, W = 0.2, H = 0.1, rho = 2700.0, g = 9.81;
+        const auto m = build_structured_hex_box_mesh(L, W, H, 6, 2, 2);
+        ConformalFeaLoadConfig cfg_g;
+        cfg_g.youngs_modulus_pa = 70.0e9;
+        cfg_g.poisson_ratio = 0.33;
+        cfg_g.density_kg_m3 = rho;
+        cfg_g.fixed_face_ids = {0};
+        cfg_g.body_accel_m_s2 = {0.0, 0.0, -g};
+        cfg_g.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        const auto rg = solve_fea_on_conformal_mesh_ext(m, cfg_g);
+        const double exact_mass = rho * L * W * H;
+        rep.gravity_mass_err_kg = std::abs(rg.equilibrium.structural_mass_kg - exact_mass);
+        rep.gravity_reaction_err_n = std::abs(rg.equilibrium.reaction_force_total_n[2] - exact_mass * g);
+
+        // Rigid rotation of mesh + load by 37 deg about Z & 23 deg about Y
+        const double thz = 37.0 * std::numbers::pi / 180.0;
+        const double thy = 23.0 * std::numbers::pi / 180.0;
+        const double cz = std::cos(thz), sz = std::sin(thz), cy = std::cos(thy), sy = std::sin(thy);
+        auto rot_v = [&](const std::array<double, 3> &p) -> std::array<double, 3> {
+            const double x1 = cz * p[0] - sz * p[1], y1 = sz * p[0] + cz * p[1], z1 = p[2];
+            return {cy * x1 + sy * z1, y1, -sy * x1 + cy * z1};
+        };
+        auto m_rot = m;
+        for (auto &nd : m_rot.nodes_m) nd = rot_v(nd);
+        ConformalFeaLoadConfig cfg_tip0 = cfg_g;
+        cfg_tip0.body_accel_m_s2 = {0.0, 0.0, 0.0};
+        cfg_tip0.loaded_face_ids = {1};
+        cfg_tip0.total_force_n = {0.0, 0.0, -500.0};
+        const auto r0 = solve_fea_on_conformal_mesh_ext(m, cfg_tip0);
+        ConformalFeaLoadConfig cfg_rot = cfg_tip0;
+        cfg_rot.total_force_n = rot_v(cfg_tip0.total_force_n);
+        const auto rr = solve_fea_on_conformal_mesh_ext(m_rot, cfg_rot);
+        rep.rotation_disp_diff_pct = (r0.max_disp_mm > 1e-12)
+                                         ? (100.0 * std::abs(rr.max_disp_mm - r0.max_disp_mm) / r0.max_disp_mm)
+                                         : 100.0;
+
+        // Heterogeneous 2-material block (x < L/2 => Al 2700/70 GPa, x >= L/2 => Steel 7850/210 GPa)
+        ConformalFeaLoadConfig cfg_het = cfg_g;
+        cfg_het.elem_density_kg_m3.resize(m.hex_elements.size(), 2700.0);
+        cfg_het.elem_youngs_modulus_pa.resize(m.hex_elements.size(), 70.0e9);
+        for (std::size_t ei = 0; ei < m.hex_elements.size(); ++ei) {
+            double cx = 0.0;
+            for (int a = 0; a < 8; ++a) cx += 0.125 * m.nodes_m[m.hex_elements[ei][a]][0];
+            if (cx > 0.5 * L) {
+                cfg_het.elem_density_kg_m3[ei] = 7850.0;
+                cfg_het.elem_youngs_modulus_pa[ei] = 210.0e9;
+            }
+        }
+        const auto rh = solve_fea_on_conformal_mesh_ext(m, cfg_het);
+        const double exact_het_mass = 0.5 * L * W * H * (2700.0 + 7850.0);
+        const double exact_het_com_x = L * (2700.0 * 0.25 + 7850.0 * 0.75) / (2700.0 + 7850.0);
+        rep.gravity_rotation_hetero_ok =
+            rg.valid && rg.converged && rg.equilibrium.equilibrium_verified &&
+            rep.gravity_mass_err_kg < 1e-10 && rep.gravity_reaction_err_n < 1e-8 &&
+            std::abs(rg.equilibrium.center_of_mass_m[0] - 0.5 * L) < 1e-10 &&
+            r0.valid && rr.valid && rr.converged && rep.rotation_disp_diff_pct < 1e-7 &&
+            rh.valid && rh.converged && rh.equilibrium.equilibrium_verified &&
+            std::abs(rh.equilibrium.structural_mass_kg - exact_het_mass) < 1e-9 &&
+            std::abs(rh.equilibrium.center_of_mass_m[0] - exact_het_com_x) < 1e-9;
+    }
+
+    // 18.5 Uniform Pressure -p*n on Closed Box & Closed Wing Surface -> Resultant Force/Moment = 0
+    {
+        const auto mbox = build_structured_hex_box_mesh(1.0, 1.0, 1.0, 3, 3, 3);
+        auto nid = [&](int i, int j, int k) { return (i * 4 + j) * 4 + k; };
+        ConformalFeaLoadConfig cfg;
+        cfg.youngs_modulus_pa = 70.0e9;
+        cfg.poisson_ratio = 0.33;
+        cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        cfg.uniform_pressure_all_boundary = true;
+        cfg.uniform_surface_pressure_pa = 100000.0;
+        // Minimally constrain rigid body modes only (free contraction under hydrostatic pressure!)
+        cfg.prescribed_dofs = {
+            {nid(0, 0, 0), 0, 0.0}, {nid(0, 0, 0), 1, 0.0}, {nid(0, 0, 0), 2, 0.0},
+            {nid(3, 0, 0), 1, 0.0}, {nid(3, 0, 0), 2, 0.0},
+            {nid(0, 3, 0), 2, 0.0}
+        };
+        const auto rbox = solve_fea_on_conformal_mesh_ext(mbox, cfg);
+        rep.uniform_pressure_box_fres_n = std::sqrt(
+            rbox.equilibrium.applied_force_total_n[0] * rbox.equilibrium.applied_force_total_n[0] +
+            rbox.equilibrium.applied_force_total_n[1] * rbox.equilibrium.applied_force_total_n[1] +
+            rbox.equilibrium.applied_force_total_n[2] * rbox.equilibrium.applied_force_total_n[2]);
+
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+        const auto mw = generate_conformal_solid_fea_mesh(wv, wi, {}, 8, 4, 2);
+        ConformalFeaLoadConfig cfgw;
+        cfgw.youngs_modulus_pa = 70.0e9;
+        cfgw.poisson_ratio = 0.33;
+        cfgw.allow_default_cantilever_bc = true;
+        cfgw.uniform_pressure_all_boundary = true;
+        cfgw.uniform_surface_pressure_pa = 50000.0;
+        cfgw.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        const auto rwing = solve_fea_on_conformal_mesh_ext(mw, cfgw);
+        rep.uniform_pressure_wing_fres_n = std::sqrt(
+            rwing.equilibrium.applied_force_total_n[0] * rwing.equilibrium.applied_force_total_n[0] +
+            rwing.equilibrium.applied_force_total_n[1] * rwing.equilibrium.applied_force_total_n[1] +
+            rwing.equilibrium.applied_force_total_n[2] * rwing.equilibrium.applied_force_total_n[2]);
+
+        rep.uniform_pressure_closed_ok =
+            rbox.valid && rbox.converged && rbox.equilibrium.equilibrium_verified &&
+            rep.uniform_pressure_box_fres_n < 1e-8 && rbox.peak_von_mises_mpa < 1e-6 &&
+            rwing.valid && rwing.converged && rep.uniform_pressure_wing_fres_n < 1e-6;
+    }
+
+    // 18.6 Manufactured Spatially Varying CFD Pressure Load Transfer with Moment Conservation
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+        const auto mw = generate_conformal_solid_fea_mesh(wv, wi, {}, 8, 4, 2);
+        const std::size_t n_tris = wi.size() / 3;
+        std::vector<float> cp(n_tris, 0.0f);
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &a = wv[wi[3 * t]], &b = wv[wi[3 * t + 1]], &c = wv[wi[3 * t + 2]];
+            const double xc = (a[0] + b[0] + c[0]) / 3.0;
+            const double yc = (a[1] + b[1] + c[1]) / 3.0;
+            const double zc = (a[2] + b[2] + c[2]) / 3.0;
+            cp[t] = static_cast<float>((zc >= 0.0 ? -0.8 : 0.4) * (1.0 - 0.35 * yc / 1.5) * (1.0 - 0.5 * xc));
+        }
+        ConformalFeaLoadConfig cfg;
+        cfg.youngs_modulus_pa = 70.0e9;
+        cfg.poisson_ratio = 0.33;
+        cfg.yield_strength_mpa = 270.0;
+        cfg.allow_default_cantilever_bc = true;
+        cfg.load_source = StructuralLoadSource::CfdSurfacePressure;
+        cfg.tri_verts = wv;
+        cfg.tri_indices = wi;
+        cfg.tri_cp = cp;
+        cfg.cfd_provenance.source_geometry_id = "verification_wing_v1";
+        cfg.cfd_provenance.source_design_rev_hash = 0x12345678ABCDEF01ULL;
+        cfg.cfd_provenance.expected_design_rev_hash = 0x12345678ABCDEF01ULL;
+        cfg.cfd_provenance.solver_name = "Manufactured_CFD_Surface_Field";
+        cfg.cfd_provenance.dynamic_pressure_pa = 1500.0;
+        cfg.cfd_provenance.cfd_qualified = true;
+        const auto rt = solve_fea_on_conformal_mesh_ext(mw, cfg);
+        rep.cfd_transfer_force_err_n = rt.equilibrium.load_transfer_force_err_n;
+        rep.cfd_transfer_moment_err_nm = rt.equilibrium.load_transfer_moment_err_nm;
+        rep.cfd_load_transfer_moment_ok =
+            rt.valid && rt.converged && rt.authoritative_result_accepted &&
+            rt.equilibrium.equilibrium_verified &&
+            rep.cfd_transfer_force_err_n < 1e-6 && rep.cfd_transfer_moment_err_nm < 1e-6 &&
+            rt.equilibrium.force_balance_discrepancy_n < 1e-6 &&
+            rt.equilibrium.moment_balance_discrepancy_nm < 1e-5;
+    }
+
+    // Section 14: Synthetic Stress Invariant Checks (Cauchy vs Principal)
+    {
+        const double uni_t[6] = {100.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        const double uni_c[6] = {-100.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        const double shear[6] = {0.0, 0.0, 0.0, 50.0, 0.0, 0.0};
+        const double hydro[6] = {-250.0, -250.0, -250.0, 0.0, 0.0, 0.0};
+        const double comb[6]  = {120.0, -40.0, 20.0, 35.0, -15.0, 25.0};
+        const double vm_ut = compute_von_mises_from_cauchy(uni_t);
+        const double vm_uc = compute_von_mises_from_cauchy(uni_c);
+        const double vm_sh = compute_von_mises_from_cauchy(shear);
+        const double vm_hy = compute_von_mises_from_cauchy(hydro);
+        const double vm_cb = compute_von_mises_from_cauchy(comb);
+        // Expected von Mises for comb directly from tensor trace formula
+        const double p_m = (120.0 - 40.0 + 20.0) / 3.0;
+        const double s11 = 120.0 - p_m, s22 = -40.0 - p_m, s33 = 20.0 - p_m;
+        const double j2 = 0.5 * (s11 * s11 + s22 * s22 + s33 * s33) + 35.0 * 35.0 + 15.0 * 15.0 + 25.0 * 25.0;
+        const double vm_cb_ref = std::sqrt(3.0 * j2);
+        rep.stress_invariant_states_ok =
+            std::abs(vm_ut - 100.0) < 1e-12 &&
+            std::abs(vm_uc - 100.0) < 1e-12 &&
+            std::abs(vm_sh - 50.0 * std::sqrt(3.0)) < 1e-10 &&
+            std::abs(compute_von_mises_from_principal(50.0, -50.0, 0.0) - vm_sh) < 1e-10 &&
+            std::abs(vm_hy) < 1e-12 &&
+            std::abs(vm_cb - vm_cb_ref) < 1e-10;
+    }
+
+    // Section 19: CQUAD8 Navier Shell Refinement & Truncation Convergence
+    {
+        const auto q32 = solve_cquad8_shell_mesh_refined(0.6, 0.4, 0.012, 2500.0, 70.0e9, 0.33, 3, 2);
+        const auto q64 = solve_cquad8_shell_mesh_refined(0.6, 0.4, 0.012, 2500.0, 70.0e9, 0.33, 6, 4);
+        const auto q12 = solve_cquad8_shell_mesh_refined(0.6, 0.4, 0.012, 2500.0, 70.0e9, 0.33, 12, 8);
+        rep.cquad8_err_3x2_pct = q32.relative_error_pct;
+        rep.cquad8_err_6x4_pct = q64.relative_error_pct;
+        rep.cquad8_err_12x8_pct = q12.relative_error_pct;
+        rep.cquad8_navier_trunc_diff_mm = q12.navier_series_truncation_diff_mm;
+        rep.cquad8_navier_refinement_ok =
+            q32.valid && q64.valid && q12.valid &&
+            q32.equilibrium_verified && q64.equilibrium_verified && q12.equilibrium_verified &&
+            q12.force_balance_discrepancy_n < 1e-6 && q12.free_dof_rel_residual < 1e-8 &&
+            q12.relative_error_pct < q64.relative_error_pct &&
+            q64.relative_error_pct < q32.relative_error_pct &&
+            q12.relative_error_pct < 3.0 && q12.navier_series_truncation_diff_mm < 1e-4;
+    }
+
+    // Section 18.7: 14 Mandatory Negative Fail-Closed Tests
+    {
+        const auto mbox = build_structured_hex_box_mesh(1.0, 0.1, 0.1, 2, 1, 1);
+        ConformalFeaLoadConfig base_cfg;
+        base_cfg.youngs_modulus_pa = 70.0e9;
+        base_cfg.poisson_ratio = 0.33;
+        base_cfg.density_kg_m3 = 2700.0;
+        base_cfg.yield_strength_mpa = 270.0;
+        base_cfg.fixed_face_ids = {0};
+        base_cfg.loaded_face_ids = {1};
+        base_cfg.total_force_n = {100.0, 0.0, 0.0};
+        base_cfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+
+        // N1: Invalid Young's modulus E <= 0
+        {
+            auto cfg = base_cfg; cfg.youngs_modulus_pa = -10.0e9;
+            const auto r = solve_fea_on_conformal_mesh_ext(mbox, cfg);
+            rep.neg_invalid_youngs_rejected = (!r.valid && !r.converged && !r.authoritative_result_accepted);
+        }
+        // N2: Invalid Poisson's ratio nu >= 0.5 / <= -1
+        {
+            auto cfg1 = base_cfg; cfg1.poisson_ratio = 0.52;
+            auto cfg2 = base_cfg; cfg2.poisson_ratio = -1.1;
+            const auto r1 = solve_fea_on_conformal_mesh_ext(mbox, cfg1);
+            const auto r2 = solve_fea_on_conformal_mesh_ext(mbox, cfg2);
+            rep.neg_invalid_poisson_rejected = (!r1.valid && !r2.valid && !r1.authoritative_result_accepted && !r2.authoritative_result_accepted);
+        }
+        // N3: Inverted hex element (no abs(detJ) masking)
+        {
+            auto minv = mbox;
+            std::swap(minv.hex_elements[0][1], minv.hex_elements[0][3]);
+            const auto r = solve_fea_on_conformal_mesh_ext(minv, base_cfg);
+            rep.neg_inverted_hex_rejected = (!r.valid && !r.converged && r.inverted_elements > 0 && r.min_jacobian < 0.0);
+        }
+        // N4: Degenerate zero-volume geometry
+        {
+            auto mdeg = build_structured_hex_box_mesh(0.0, 0.0, 0.0, 1, 1, 1);
+            const auto r = solve_fea_on_conformal_mesh_ext(mdeg, base_cfg);
+            rep.neg_degenerate_geom_rejected = (!r.valid && !r.converged && !r.authoritative_result_accepted);
+        }
+        // N5: Unconstrained rigid body (empty BCs, collinear BCs, disconnected part)
+        {
+            auto cfg_empty = base_cfg; cfg_empty.fixed_face_ids.clear();
+            const auto r_e = solve_fea_on_conformal_mesh_ext(mbox, cfg_empty);
+
+            auto cfg_col = base_cfg; cfg_col.fixed_face_ids.clear();
+            cfg_col.prescribed_dofs = {{0,0,0},{0,1,0},{0,2,0},{1,0,0},{1,1,0},{1,2,0}}; // only along X/Z-collinear edge? Pick nodes (0,0,0) and (nx,0,0)
+            cfg_col.prescribed_dofs.clear();
+            cfg_col.prescribed_dofs = {{0,0,0},{0,1,0},{0,2,0},{8,0,0},{8,1,0},{8,2,0}}; // roll around X axis free
+            const auto r_c = solve_fea_on_conformal_mesh_ext(mbox, cfg_col);
+
+            auto m_disc = mbox;
+            const int off = static_cast<int>(m_disc.nodes_m.size());
+            for (const auto &p : mbox.nodes_m) m_disc.nodes_m.push_back({p[0] + 5.0, p[1], p[2]});
+            for (auto h : mbox.hex_elements) {
+                for (int &vi : h) vi += off;
+                m_disc.hex_elements.push_back(h);
+            }
+            const auto r_d = solve_fea_on_conformal_mesh_ext(m_disc, base_cfg); // only part 1 fixed!
+            rep.neg_unconstrained_rbm_rejected = (!r_e.valid && !r_c.valid && !r_d.valid && r_d.equilibrium.connected_components >= 2);
+        }
+        // N6: Conflicting prescribed supports on same DOF
+        {
+            auto cfg = base_cfg; cfg.fixed_face_ids.clear();
+            cfg.prescribed_dofs = {{0, 0, 0.0}, {0, 0, 0.01}, {0, 1, 0.0}, {0, 2, 0.0}};
+            const auto r = solve_fea_on_conformal_mesh_ext(mbox, cfg);
+            rep.neg_conflicting_bc_rejected = (!r.valid && !r.converged && r.termination_reason == "CONFLICTING_BOUNDARY_CONDITIONS");
+        }
+        // N7: Missing tri_cp when CFD surface pressure selected
+        {
+            std::vector<std::array<float, 3>> wv; std::vector<std::uint32_t> wi;
+            build_verification_wing_mesh(1.2, 0.25, 0.15, 5.0, 0.12, wv, wi);
+            const auto mw = generate_conformal_solid_fea_mesh(wv, wi, {}, 4, 2, 2);
+            auto cfg = base_cfg;
+            cfg.fixed_face_ids.clear(); cfg.loaded_face_ids.clear();
+            cfg.allow_default_cantilever_bc = true;
+            cfg.load_source = StructuralLoadSource::CfdSurfacePressure;
+            cfg.tri_verts = wv; cfg.tri_indices = wi;
+            cfg.cfd_provenance.dynamic_pressure_pa = 1000.0;
+            const auto r = solve_fea_on_conformal_mesh_ext(mw, cfg);
+            rep.neg_missing_cfd_cp_rejected = (!r.valid && !r.converged && !r.authoritative_result_accepted);
+        }
+        // N8: Stale CFD design revision hash mismatch
+        {
+            std::vector<std::array<float, 3>> wv; std::vector<std::uint32_t> wi;
+            build_verification_wing_mesh(1.2, 0.25, 0.15, 5.0, 0.12, wv, wi);
+            const auto mw = generate_conformal_solid_fea_mesh(wv, wi, {}, 4, 2, 2);
+            auto cfg = base_cfg;
+            cfg.fixed_face_ids.clear(); cfg.loaded_face_ids.clear();
+            cfg.allow_default_cantilever_bc = true;
+            cfg.load_source = StructuralLoadSource::CfdSurfacePressure;
+            cfg.tri_verts = wv; cfg.tri_indices = wi;
+            cfg.tri_cp.assign(wi.size() / 3, -0.5f);
+            cfg.cfd_provenance.dynamic_pressure_pa = 1000.0;
+            cfg.cfd_provenance.source_design_rev_hash = 111ULL;
+            cfg.cfd_provenance.expected_design_rev_hash = 222ULL;
+            const auto r = solve_fea_on_conformal_mesh_ext(mw, cfg);
+            rep.neg_stale_cfd_hash_rejected = (!r.valid && !r.converged && !r.authoritative_result_accepted);
+        }
+        // N9: Non-finite load NaN/Inf
+        {
+            auto cfg = base_cfg; cfg.total_force_n = {kNaN, 0.0, 0.0};
+            const auto r = solve_fea_on_conformal_mesh_ext(mbox, cfg);
+            rep.neg_nonfinite_load_rejected = (!r.valid && r.nonfinite_detected && !r.authoritative_result_accepted);
+        }
+        // N10: Failed linear solve (nonsymmetric / singular matrix rejected by direct solver)
+        {
+            CsrMatrix Kbad;
+            Kbad.build_from_triplets(2, {0, 0, 1, 1}, {0, 1, 0, 1}, {10.0, 5.0, 1.0, 10.0});
+            std::vector<double> xbad; double rel_bad = 0.0; std::string why_bad;
+            const bool ok_bad = solve_spd_skyline_ldlt_csr(Kbad, {1.0, 1.0}, xbad, 1e-10, rel_bad, why_bad);
+            rep.neg_failed_linear_solve_rejected = (!ok_bad && !why_bad.empty());
+        }
+        // N11: Active displacement clamp triggered (must fail-closed)
+        {
+            std::vector<std::array<float, 3>> wv; std::vector<std::uint32_t> wi;
+            build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+            NonlinearFeaConfig ncfg;
+            ncfg.nx = 3; ncfg.ny = 4; ncfg.nz = 2;
+            ncfg.aero_lift_n = 1.0e8; // huge load triggering displacement clamp (> 0.45 * span)
+            ncfg.allow_displacement_clamp = true;
+            const auto rn = solve_nonlinear_fea_and_composites(wv, wi, ncfg);
+            rep.neg_disp_clamp_rejected = (!rn.valid && !rn.converged && rn.clamp_activations > 0 && !rn.authoritative_result_accepted);
+        }
+        // N12: Missing yield strength -> FoS unavailable (never arbitrary cap/0)
+        {
+            auto cfg = base_cfg; cfg.yield_strength_mpa = 0.0;
+            const auto r = solve_fea_on_conformal_mesh_ext(mbox, cfg);
+            rep.neg_missing_yield_fos_unavail = (r.valid && r.converged && !r.structural_fos_available && std::isnan(r.structural_fos));
+        }
+        // N13: Creep strain exceeding small-strain (< 5%) threshold marked outside applicability
+        {
+            ExternalFeaDeck deck;
+            deck.valid = true;
+            deck.format = "TEST_CREEP";
+            deck.nodes_m = mbox.nodes_m;
+            deck.hex_elements = mbox.hex_elements;
+            deck.youngs_modulus_pa = 70.0e9;
+            deck.poisson_ratio = 0.33;
+            deck.density_kg_m3 = 2700.0;
+            deck.creep_a = 1e-4;
+            deck.creep_n = 2.0;
+            deck.creep_hold_s = 1000.0;
+            for (int ni : mbox.face_id_to_nodes.at(0)) deck.spc_fixed_nodes.push_back(ni);
+            for (int ni : mbox.face_id_to_nodes.at(1)) deck.nodal_forces_n.push_back({ni, {50000.0, 0.0, 0.0}});
+            const auto rd = solve_external_fea_deck(deck);
+            rep.neg_large_creep_unqualified = (rd.creep_model_evaluated && !rd.creep_within_small_strain_regime &&
+                                               !rd.model_within_applicability && !rd.authoritative_result_accepted);
+        }
+        // N14: Composite progressive failure not observed within load range -> FPF/LPF/ILSS NOT fabricated
+        {
+            std::vector<std::array<float, 3>> wv; std::vector<std::uint32_t> wi;
+            build_verification_wing_mesh(1.5, 0.28, 0.16, 12.0, 0.12, wv, wi);
+            NonlinearFeaConfig ccfg;
+            ccfg.mode = NonlinearFeaMode::ProgressiveCompositeCDM;
+            ccfg.nx = 3; ccfg.ny = 4; ccfg.nz = 2;
+            ccfg.aero_lift_n = 150.0;
+            const auto rc = solve_nonlinear_fea_and_composites(wv, wi, ccfg);
+            rep.neg_unobserved_fpf_not_fabricated =
+                rc.valid && rc.converged && !rc.fpf_observed && std::isnan(rc.fpf_load_factor) &&
+                !rc.lpf_observed && std::isnan(rc.lpf_ultimate_factor) &&
+                !rc.interlaminar_shear_available && std::isnan(rc.peak_interlaminar_tau_mpa);
+        }
+
+        const bool flags[14] = {
+            rep.neg_invalid_youngs_rejected, rep.neg_invalid_poisson_rejected,
+            rep.neg_inverted_hex_rejected, rep.neg_degenerate_geom_rejected,
+            rep.neg_unconstrained_rbm_rejected, rep.neg_conflicting_bc_rejected,
+            rep.neg_missing_cfd_cp_rejected, rep.neg_stale_cfd_hash_rejected,
+            rep.neg_nonfinite_load_rejected, rep.neg_failed_linear_solve_rejected,
+            rep.neg_disp_clamp_rejected, rep.neg_missing_yield_fos_unavail,
+            rep.neg_large_creep_unqualified, rep.neg_unobserved_fpf_not_fabricated
+        };
+        for (bool b : flags) if (b) ++rep.negative_tests_passed;
+    }
+
+    rep.all_passed =
+        rep.axial_bar_exact_ok &&
+        rep.affine_patch_test_ok &&
+        rep.cantilever_refinement_ok &&
+        rep.gravity_rotation_hetero_ok &&
+        rep.uniform_pressure_closed_ok &&
+        rep.cfd_load_transfer_moment_ok &&
+        rep.stress_invariant_states_ok &&
+        rep.cquad8_navier_refinement_ok &&
+        (rep.negative_tests_passed == rep.negative_tests_total);
+
+    std::ostringstream det;
+    det << "axial=" << rep.axial_bar_exact_ok << "(" << rep.axial_bar_disp_mm << "mm," << rep.axial_bar_vm_mpa << "MPa)"
+        << " patch=" << rep.affine_patch_test_ok << "(err=" << rep.affine_patch_max_err << ")"
+        << " cant=" << rep.cantilever_refinement_ok << "(timo_err=" << rep.cantilever_err_timo_coarse_pct << "/" << rep.cantilever_err_timo_med_pct << "/" << rep.cantilever_err_timo_fine_pct << "%)"
+        << " grav_rot=" << rep.gravity_rotation_hetero_ok
+        << " p0=" << rep.uniform_pressure_closed_ok
+        << " cfd_tr=" << rep.cfd_load_transfer_moment_ok
+        << " vm_inv=" << rep.stress_invariant_states_ok
+        << " q8=" << rep.cquad8_navier_refinement_ok << "(" << rep.cquad8_err_3x2_pct << "/" << rep.cquad8_err_6x4_pct << "/" << rep.cquad8_err_12x8_pct << "%)"
+        << " neg=" << rep.negative_tests_passed << "/" << rep.negative_tests_total;
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_structural_phase6a_json(const std::string &out_path) {
+    const auto rep = run_structural_phase6a_verification();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"6A_STRUCTURAL_LOAD_INTEGRITY_AND_ELASTIC_EQUILIBRIUM\",\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"benchmarks\": {\n"
+         << "    \"uniform_axial_bar\": {\n"
+         << "      \"passed\": " << (rep.axial_bar_exact_ok ? "true" : "false") << ",\n"
+         << "      \"analytical_disp_mm\": 0.05,\n"
+         << "      \"computed_disp_mm\": " << json_num_or_null(rep.axial_bar_disp_mm) << ",\n"
+         << "      \"analytical_vm_mpa\": 10.0,\n"
+         << "      \"computed_vm_mpa\": " << json_num_or_null(rep.axial_bar_vm_mpa) << ",\n"
+         << "      \"reaction_x_n\": " << json_num_or_null(rep.axial_bar_reaction_x_n) << ",\n"
+         << "      \"energy_err_j\": " << json_num_or_null(rep.axial_bar_energy_err_j) << "\n"
+         << "    },\n"
+         << "    \"affine_patch_distorted_h8\": {\n"
+         << "      \"passed\": " << (rep.affine_patch_test_ok ? "true" : "false") << ",\n"
+         << "      \"max_nodal_disp_err_m\": " << json_num_or_null(rep.affine_patch_max_err) << "\n"
+         << "    },\n"
+         << "    \"slender_cantilever_3grid\": {\n"
+         << "      \"passed\": " << (rep.cantilever_refinement_ok ? "true" : "false") << ",\n"
+         << "      \"euler_bernoulli_mm\": " << json_num_or_null(rep.cantilever_eb_analytical_mm) << ",\n"
+         << "      \"timoshenko_mm\": " << json_num_or_null(rep.cantilever_timo_analytical_mm) << ",\n"
+         << "      \"computed_mm\": [" << json_num_or_null(rep.cantilever_coarse_mm) << ", " << json_num_or_null(rep.cantilever_med_mm) << ", " << json_num_or_null(rep.cantilever_fine_mm) << "],\n"
+         << "      \"rel_err_eb_pct\": [" << json_num_or_null(rep.cantilever_err_eb_coarse_pct) << ", " << json_num_or_null(rep.cantilever_err_eb_med_pct) << ", " << json_num_or_null(rep.cantilever_err_eb_fine_pct) << "],\n"
+         << "      \"rel_err_timoshenko_pct\": [" << json_num_or_null(rep.cantilever_err_timo_coarse_pct) << ", " << json_num_or_null(rep.cantilever_err_timo_med_pct) << ", " << json_num_or_null(rep.cantilever_err_timo_fine_pct) << "]\n"
+         << "    },\n"
+         << "    \"gravity_rotation_heterogeneous\": {\n"
+         << "      \"passed\": " << (rep.gravity_rotation_hetero_ok ? "true" : "false") << ",\n"
+         << "      \"mass_err_kg\": " << json_num_or_null(rep.gravity_mass_err_kg) << ",\n"
+         << "      \"reaction_err_n\": " << json_num_or_null(rep.gravity_reaction_err_n) << ",\n"
+         << "      \"rigid_rotation_disp_diff_pct\": " << json_num_or_null(rep.rotation_disp_diff_pct) << "\n"
+         << "    },\n"
+         << "    \"uniform_pressure_closed_bodies\": {\n"
+         << "      \"passed\": " << (rep.uniform_pressure_closed_ok ? "true" : "false") << ",\n"
+         << "      \"box_resultant_force_n\": " << json_num_or_null(rep.uniform_pressure_box_fres_n) << ",\n"
+         << "      \"wing_resultant_force_n\": " << json_num_or_null(rep.uniform_pressure_wing_fres_n) << "\n"
+         << "    },\n"
+         << "    \"cfd_load_transfer_conservation\": {\n"
+         << "      \"passed\": " << (rep.cfd_load_transfer_moment_ok ? "true" : "false") << ",\n"
+         << "      \"force_transfer_err_n\": " << json_num_or_null(rep.cfd_transfer_force_err_n) << ",\n"
+         << "      \"moment_transfer_err_nm\": " << json_num_or_null(rep.cfd_transfer_moment_err_nm) << "\n"
+         << "    },\n"
+         << "    \"stress_invariant_states_passed\": " << (rep.stress_invariant_states_ok ? "true" : "false") << ",\n"
+         << "    \"cquad8_navier_plate_refinement\": {\n"
+         << "      \"passed\": " << (rep.cquad8_navier_refinement_ok ? "true" : "false") << ",\n"
+         << "      \"benchmark_label\": \"Rectangular_Mindlin_CQUAD8_vs_Navier_Plate\",\n"
+         << "      \"fluid_conservation_applicable\": false,\n"
+         << "      \"rel_err_3x2_6x4_12x8_pct\": [" << json_num_or_null(rep.cquad8_err_3x2_pct) << ", " << json_num_or_null(rep.cquad8_err_6x4_pct) << ", " << json_num_or_null(rep.cquad8_err_12x8_pct) << "],\n"
+         << "      \"navier_series_trunc_diff_mm\": " << json_num_or_null(rep.cquad8_navier_trunc_diff_mm) << "\n"
+         << "    }\n"
+         << "  },\n"
+         << "  \"negative_tests\": {\n"
+         << "    \"passed\": " << rep.negative_tests_passed << ",\n"
+         << "    \"total\": " << rep.negative_tests_total << ",\n"
+         << "    \"invalid_youngs_rejected\": " << (rep.neg_invalid_youngs_rejected ? "true" : "false") << ",\n"
+         << "    \"invalid_poisson_rejected\": " << (rep.neg_invalid_poisson_rejected ? "true" : "false") << ",\n"
+         << "    \"inverted_hex_rejected\": " << (rep.neg_inverted_hex_rejected ? "true" : "false") << ",\n"
+         << "    \"degenerate_geometry_rejected\": " << (rep.neg_degenerate_geom_rejected ? "true" : "false") << ",\n"
+         << "    \"unconstrained_rbm_rejected\": " << (rep.neg_unconstrained_rbm_rejected ? "true" : "false") << ",\n"
+         << "    \"conflicting_bc_rejected\": " << (rep.neg_conflicting_bc_rejected ? "true" : "false") << ",\n"
+         << "    \"missing_cfd_cp_rejected\": " << (rep.neg_missing_cfd_cp_rejected ? "true" : "false") << ",\n"
+         << "    \"stale_cfd_hash_rejected\": " << (rep.neg_stale_cfd_hash_rejected ? "true" : "false") << ",\n"
+         << "    \"nonfinite_load_rejected\": " << (rep.neg_nonfinite_load_rejected ? "true" : "false") << ",\n"
+         << "    \"failed_linear_solve_rejected\": " << (rep.neg_failed_linear_solve_rejected ? "true" : "false") << ",\n"
+         << "    \"displacement_clamp_rejected\": " << (rep.neg_disp_clamp_rejected ? "true" : "false") << ",\n"
+         << "    \"missing_yield_fos_unavailable\": " << (rep.neg_missing_yield_fos_unavail ? "true" : "false") << ",\n"
+         << "    \"large_creep_outside_applicability\": " << (rep.neg_large_creep_unqualified ? "true" : "false") << ",\n"
+         << "    \"unobserved_composite_fpf_not_fabricated\": " << (rep.neg_unobserved_fpf_not_fabricated ? "true" : "false") << "\n"
+         << "  }\n"
+         << "}\n";
     return static_cast<bool>(fout);
 }
 

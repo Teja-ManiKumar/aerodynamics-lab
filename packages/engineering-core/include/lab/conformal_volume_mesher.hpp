@@ -80,7 +80,129 @@ struct ConformalFeaMesh {
     double min_jacobian = 0.0;
     double volume_m3 = 0.0;
     int snapped_surface_nodes = 0;
+    int inverted_or_degenerate_elements = 0;
 };
+
+enum class StructuralLoadSource {
+    AutoExplicitOrIntegrated = 0, // explicit nodal/body loads or integrated aero_lift_n without fabricated Cp
+    ExplicitNodalAndBodyLoads = 1,// explicit nodal/surface/body loads only (no synthetic/CFD lift scaling)
+    CfdSurfacePressure = 2,       // requires explicit tri_cp matching triangles + positive q_inf + valid provenance
+    IntegratedForceElliptical = 3,// integrated aero_lift_n distributed spanwise without fabricating Cp
+    SyntheticTeachingDemo = 4,    // explicit teaching demo mode only (marked authoritative_result_accepted=false)
+};
+
+struct CfdLoadProvenance {
+    std::string source_geometry_id{};
+    std::uint64_t source_design_rev_hash = 0;
+    std::uint64_t expected_design_rev_hash = 0; // non-zero rejects stale CFD revision
+    std::string solver_name = "Unspecified";
+    std::string pressure_convention = "Cp=(p-p_inf)/q_inf; t=-(p_ref+q_inf*Cp)*n_out";
+    double dynamic_pressure_pa = 0.0;
+    double reference_pressure_pa = 0.0;
+    double reference_area_m2 = 0.0;
+    std::array<double, 3> cfd_total_force_n{0.0, 0.0, 0.0};
+    std::array<double, 3> cfd_total_moment_nm{0.0, 0.0, 0.0};
+    bool cfd_converged = false;
+    bool cfd_qualified = false;
+    std::string qualification_note = "UNQUALIFIED_EXPLORATORY_CFD";
+};
+
+struct StructuralPrescribedDof {
+    int node = -1;
+    int comp = 0;       // 0=X, 1=Y, 2=Z
+    double value_m = 0.0;
+};
+
+struct StructuralEquilibriumReport {
+    bool linear_system_symmetric = false;
+    bool linear_solve_converged = false;
+    double linear_solve_tol = 0.0;
+    double linear_relative_residual = std::numeric_limits<double>::quiet_NaN();
+    double free_dof_residual_l2 = std::numeric_limits<double>::quiet_NaN();
+    double free_dof_rhs_l2 = std::numeric_limits<double>::quiet_NaN();
+    double free_dof_rel_residual = std::numeric_limits<double>::quiet_NaN();
+    int connected_components = 0;
+    int rigid_body_constrained_modes = 0;
+    double rigid_body_min_gram_eig = 0.0;
+    double structural_mass_kg = 0.0;
+    std::array<double, 3> center_of_mass_m{0.0, 0.0, 0.0};
+    std::array<double, 3> applied_force_total_n{0.0, 0.0, 0.0};
+    std::array<double, 3> applied_moment_total_nm{0.0, 0.0, 0.0};
+    std::array<double, 3> reaction_force_total_n{0.0, 0.0, 0.0};
+    std::array<double, 3> reaction_moment_total_nm{0.0, 0.0, 0.0};
+    double force_balance_discrepancy_n = std::numeric_limits<double>::quiet_NaN();
+    double moment_balance_discrepancy_nm = std::numeric_limits<double>::quiet_NaN();
+    std::array<double, 3> source_load_force_n{0.0, 0.0, 0.0};
+    std::array<double, 3> source_load_moment_nm{0.0, 0.0, 0.0};
+    double load_transfer_force_err_n = 0.0;
+    double load_transfer_moment_err_nm = 0.0;
+    double strain_energy_global_j = std::numeric_limits<double>::quiet_NaN();
+    double strain_energy_element_j = std::numeric_limits<double>::quiet_NaN();
+    double external_work_j = std::numeric_limits<double>::quiet_NaN();
+    double energy_assembly_discrepancy_j = std::numeric_limits<double>::quiet_NaN();
+    double energy_equilibrium_discrepancy_j = std::numeric_limits<double>::quiet_NaN();
+    bool energy_conservation_verified = false;
+    double peak_vm_gauss_mpa = std::numeric_limits<double>::quiet_NaN();
+    double peak_vm_elem_avg_mpa = std::numeric_limits<double>::quiet_NaN();
+    double peak_vm_nodal_extrap_mpa = std::numeric_limits<double>::quiet_NaN();
+    bool equilibrium_verified = false;
+};
+
+struct ConformalFeaLoadConfig {
+    std::vector<int> fixed_face_ids{};
+    std::vector<int> loaded_face_ids{};
+    std::vector<StructuralPrescribedDof> prescribed_dofs{};
+    std::vector<std::pair<int, std::array<double, 3>>> nodal_forces_n{};
+    std::array<double, 3> total_force_n{0.0, 0.0, 0.0};
+    double uniform_surface_pressure_pa = 0.0; // external pressure t = -p * n_out on selected/all faces
+    bool uniform_pressure_all_boundary = false;
+    std::vector<int> uniform_pressure_face_ids{};
+    std::array<double, 3> body_accel_m_s2{0.0, 0.0, 0.0};
+    double density_kg_m3 = 2700.0;
+    double youngs_modulus_pa = 70.0e9;
+    double poisson_ratio = 0.33;
+    double yield_strength_mpa = 0.0; // <= 0 => FoS unavailable
+    std::vector<double> elem_density_kg_m3{};     // optional per-element density override
+    std::vector<double> elem_youngs_modulus_pa{}; // optional per-element E override
+    std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
+    bool allow_default_cantilever_bc = false;
+    double solver_rel_tol = 1e-10;
+    StructuralLoadSource load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+    CfdLoadProvenance cfd_provenance{};
+    std::vector<std::array<float, 3>> tri_verts{};
+    std::vector<std::uint32_t> tri_indices{};
+    std::vector<float> tri_cp{};
+    std::vector<std::array<double, 3>> tri_tractions_pa{}; // optional explicit traction t(r) [Pa] per tri
+};
+
+bool validate_isotropic_elastic_material(
+    double youngs_modulus_pa,
+    double poisson_ratio,
+    double density_kg_m3,
+    std::string &out_reason);
+
+double compute_hex_gauss_min_jacobian(
+    const std::array<std::array<double, 3>, 8> &xn,
+    double &out_vol_m3);
+
+double compute_von_mises_from_cauchy(const double sig[6]);
+double compute_von_mises_from_principal(double s1, double s2, double s3);
+
+bool analyze_rigid_body_constraints_3d(
+    const std::vector<std::array<double, 3>> &nodes_xyz,
+    const std::vector<std::vector<int>> &elem_nodes_list,
+    const std::vector<std::uint8_t> &dof_fixed,
+    int &out_components,
+    int &out_min_modes,
+    double &out_min_gram_eig,
+    std::string &out_reason);
+
+bool distribute_point_load_moment_conserving(
+    const std::array<double, 3> &pt_m,
+    const std::array<double, 3> &force_n,
+    const std::vector<std::array<double, 3>> &nodes_xyz,
+    const std::vector<int> &target_nodes,
+    std::vector<double> &f_ext);
 
 struct ConformalCfdMesh {
     bool valid = false;
@@ -341,5 +463,15 @@ ConformalCfdMesh heal_and_mesh_multi_part_dirty_cad(
     int nx = 26,
     int ny = 18,
     int nz = 14);
+
+struct CsrMatrix;
+
+bool solve_spd_skyline_ldlt_csr(
+    const CsrMatrix &K,
+    const std::vector<double> &rhs,
+    std::vector<double> &x,
+    double rel_tol,
+    double &out_rel_res,
+    std::string &out_reason);
 
 } // namespace lab

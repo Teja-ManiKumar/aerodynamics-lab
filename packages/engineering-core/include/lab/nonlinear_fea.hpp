@@ -1,7 +1,10 @@
 #pragma once
 
+#include "lab/conformal_volume_mesher.hpp"
+
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -38,8 +41,18 @@ struct NonlinearFeaConfig {
     double impact_velocity_m_s = 45.0;  // bird-strike / drop velocity
     double impactor_mass_kg = 0.45;     // 0.45 kg - 1.8 kg projectile
     double wall_temp_k = 288.15;
+    double newton_tol = 1e-5;
     bool enforce_default_root_y_mid_bc = true;
+    bool enable_gravity_inertia = true;
+    bool allow_displacement_clamp = false;
+    bool allow_large_displacement_linear_fallback = false;
+    StructuralLoadSource load_source = StructuralLoadSource::AutoExplicitOrIntegrated;
+    CfdLoadProvenance cfd_provenance{};
+    std::array<double, 3> body_accel_m_s2{0.0, 0.0, -9.80665};
+    std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
     std::vector<int> fixed_node_indices{};
+    std::vector<StructuralPrescribedDof> prescribed_dofs{};
+    std::vector<std::pair<int, std::array<double, 3>>> nodal_forces_n{};
     std::vector<CompositePlySpec> plies{};
     std::vector<float> tri_cp{};        // optional CFD pressure mapping
 };
@@ -61,7 +74,18 @@ struct PlyFailureSummary {
 struct NonlinearFeaResult {
     bool valid = false;
     bool converged = false;
+    bool linear_solve_converged = false;
+    bool model_within_applicability = false;
+    bool authoritative_result_accepted = false;
+    bool exploratory_unqualified_cfd_load = false;
+    bool used_synthetic_teaching_load = false;
+    bool fabricated_pressure_detected = false;
     std::string solver_name = "Progressive_Composite_CDM_TL";
+    std::string element_type_label = "C3D8_TotalLagrangian_8GP";
+    std::string material_model_label = "Unspecified";
+    std::string load_source_label = "Unspecified";
+    std::string boundary_condition_label = "Unspecified";
+    std::string constitutive_applicability_status = "Unspecified";
     int n_elements = 0;
     int n_nodes = 0;
     int inverted_elements = 0;
@@ -72,27 +96,38 @@ struct NonlinearFeaResult {
     std::string termination_reason = "NOT_RUN";
     int load_steps_completed = 0;
     double newton_final_residual = 0.0;
+    double final_post_update_res_ratio = std::numeric_limits<double>::quiet_NaN();
 
-    // Key Structural Metrics
+    // Key Structural Metrics (NaN when unavailable or outside applicability)
     double max_disp_mm = 0.0;
     double geometric_nonlinear_ratio = 1.0; // Total Lagrangian disp / linearized disp
     double peak_von_mises_mpa = 0.0;
     double peak_eq_plastic_strain = 0.0;
-    double structural_fos = 1.0;
-    double fpf_load_factor = 1.0;           // First-Ply Failure factor
-    double lpf_ultimate_factor = 1.0;       // Last-Ply Ultimate collapse factor
-    double peak_interlaminar_tau_mpa = 0.0;
+    bool structural_fos_available = false;
+    std::string structural_fos_status = "UNAVAILABLE";
+    double structural_fos = std::numeric_limits<double>::quiet_NaN();
+    bool fpf_observed = false;
+    bool lpf_observed = false;
+    std::string fpf_status = "NOT_EVALUATED";
+    std::string lpf_status = "NOT_EVALUATED";
+    double fpf_load_factor = std::numeric_limits<double>::quiet_NaN();
+    double lpf_ultimate_factor = std::numeric_limits<double>::quiet_NaN();
+    bool interlaminar_shear_available = false;
+    std::string interlaminar_shear_status = "NOT_APPLICABLE";
+    double peak_interlaminar_tau_mpa = std::numeric_limits<double>::quiet_NaN();
     double peak_impact_accel_g = 0.0;
     double peak_contact_force_n = 0.0;
-    double residual_dent_mm = 0.0;
+    double residual_dent_mm = std::numeric_limits<double>::quiet_NaN();
     double eff_ex_gpa = 0.0;
     double eff_ey_gpa = 0.0;
     double eff_gxy_gpa = 0.0;
+    StructuralEquilibriumReport equilibrium{};
+    std::vector<std::string> warnings;
 
     std::vector<PlyFailureSummary> ply_report;
     std::vector<float> tri_vm_mpa;
     std::vector<float> tri_plastic_strain;
-    std::vector<float> tri_damage_fi; // Hashin / CDM damage index per surface triangle
+    std::vector<float> tri_damage_fi; // Hashin failure index ONLY for composite laminate plies
 };
 
 NonlinearFeaResult solve_nonlinear_fea_and_composites(
