@@ -51,8 +51,8 @@
       "filename": "native_multirotor.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_multirotor",
-      "sha256": "3a38ee107669e219eebfbf64a86df7f225bbfa2bac948e34a0e6abf1e9b2145f",
-      "byte_size": 1669,
+      "sha256": "56c546e87fc335900345ad50678cd4342b3015759627d4735eb0ee89200e7931",
+      "byte_size": 1609,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "core AircraftDesignParams multirotor fields"
@@ -65,8 +65,8 @@
       "filename": "native_fixed_wing.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_fixed_wing",
-      "sha256": "41a9adbbbb7a1fb02d3470790b43a800987f66404159c354b1fa7c9124a13e14",
-      "byte_size": 1667,
+      "sha256": "4d408a9b18cadaa3b87c61ff3299beaf80ae6b5d2996bec917bbc172222aaa55",
+      "byte_size": 1607,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "core AircraftDesignParams fixed_wing fields"
@@ -79,8 +79,8 @@
       "filename": "native_helicopter.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_helicopter",
-      "sha256": "54f7f8cbe05659f0d78494e33cb4ee9210176536fa2732aeb7837faa7990a0c0",
-      "byte_size": 1697,
+      "sha256": "bfd4ee80fa51843db426e05d8f8c6fb958afa9f411c4fa1f0a5e1a07c7c2f82a",
+      "byte_size": 1636,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "core AircraftDesignParams helicopter fields"
@@ -93,8 +93,8 @@
       "filename": "native_vtol.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_vtol",
-      "sha256": "7df6ef5f7b88a37838ae96b3564850e415bc10054f05c45e06106d19750b6ded",
-      "byte_size": 1666,
+      "sha256": "874fb9c059e08071ee14fa41235fb9bc5c02e783b0881813e9db25f0cc291c48",
+      "byte_size": 1606,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "core AircraftDesignParams vtol fields"
@@ -107,8 +107,8 @@
       "filename": "native_custom_part.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_custom_part",
-      "sha256": "225022438b849d575b79c329e86465600fb01c6ca0efd8868ab299f4f06b09c0",
-      "byte_size": 1661,
+      "sha256": "4266248ca8455c66afb4cad313ae1a6892a70aac653ab327ee0ed936ec26baa8",
+      "byte_size": 1601,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "CustomPartParams scalar fields"
@@ -121,8 +121,8 @@
       "filename": "native_advanced_jet.json",
       "source_origin": "synthetic-representative-WorkerIPC",
       "category": "native_advanced_jet",
-      "sha256": "6e4372b18473e35490de023a596fc7cf9d9916db0faeaeb2802d26947d5a54c6",
-      "byte_size": 1808,
+      "sha256": "1c18854aec4d097916e6f76b8c2b88d9fd7c4c6cb8c0bd9d19447cde05c8d48b",
+      "byte_size": 1743,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "Jet propulsion and aerodynamic scalar fields"
@@ -135,8 +135,8 @@
       "filename": "with_library_parts.json",
       "source_origin": "synthetic-representative-LibraryMatesUI",
       "category": "with_library_parts",
-      "sha256": "ddf19efb376147144853d432e3200a209b6de4829e93d3f3753e494a99e037ee",
-      "byte_size": 2530,
+      "sha256": "9d06c3fcfee7363fdd3575e1ca0ef379b8cecbdaa2da82a3866a3e6854c80a05",
+      "byte_size": 2438,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "inserted_parts under library_mates_payload"
@@ -150,8 +150,8 @@
       "filename": "with_freeform_sketch.json",
       "source_origin": "synthetic-representative-FreeformCAD",
       "category": "with_freeform_sketch",
-      "sha256": "568d4394c8d216c99847168277fd165ad4135d1ad5c8dc2f8ea1a413eaab2fc8",
-      "byte_size": 3466,
+      "sha256": "98c24d83d1d75ee4ddca709f4b91351ebb65912d1e6d9c6d47ce68cb80bfb6e3",
+      "byte_size": 3316,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "freeform_payload sketch entities, constraints, features"
@@ -164,8 +164,8 @@
       "filename": "with_mechanical_mates.json",
       "source_origin": "synthetic-representative-LibraryMatesUI",
       "category": "with_mechanical_mates",
-      "sha256": "5a237b2766f8683184c37017c17b7683cf910164b5c20210299eb818583335cb",
-      "byte_size": 3111,
+      "sha256": "6ba46935b635c870bd58abda158e0c88ae7a90f2f8bb5d4645ff265fdb0a86c5",
+      "byte_size": 2990,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "mate_bodies",
@@ -179,8 +179,8 @@
       "filename": "with_composite_plies.json",
       "source_origin": "synthetic-representative-AircraftDesignParams",
       "category": "with_composite_plies",
-      "sha256": "f6dab19a990afe0af06362e6682f43cac2c52b2daf40f0f492362a13b663eefa",
-      "byte_size": 2180,
+      "sha256": "cbed143856090cd618a051c5677f52125c2a3eea2290809075282b50da119484",
+      "byte_size": 2096,
       "legacy_version": "native-flat-extension",
       "supported_fields_summary": [
         "composite_plies",
@@ -195,8 +195,8 @@
       "filename": "with_controller_dag.json",
       "source_origin": "synthetic-representative-AircraftDesignParams",
       "category": "with_controller_dag",
-      "sha256": "717535cfd70eb370225387ce9e7c0e4603a24ad1afaf82713b4372ec94bbcc33",
-      "byte_size": 2463,
+      "sha256": "57f2c928436fe6868131ca85d7518602607500b3dfe584470990107f42bb2a03",
+      "byte_size": 2358,
       "legacy_version": "native-flat-extension",
       "supported_fields_summary": [
         "ctrl_nodes",
@@ -210,8 +210,8 @@
       "filename": "with_cfd_fea_bcs.json",
       "source_origin": "synthetic-representative-AircraftDesignParams",
       "category": "with_cfd_fea_bcs",
-      "sha256": "395a3fa9e9ff7158319ec915ca95543b1db16e762228f2313d817756ea2388ad",
-      "byte_size": 1877,
+      "sha256": "e8330d7aac4037426a789cfce0eb136b142ecc98871964f61137fd0922a96bf8",
+      "byte_size": 1802,
       "legacy_version": "native-flat-extension",
       "supported_fields_summary": [
         "fea_fixed_face_ids",
@@ -227,8 +227,8 @@
       "filename": "legacy_recovery_snapshot.json",
       "source_origin": "synthetic-representative-.local/recovery/autosave_session.json",
       "category": "legacy_recovery_snapshot",
-      "sha256": "bf65eba5057e4f2e9dbf1e08da204bc9740e8f4dcf9160518556f9dc4be0fcbc",
-      "byte_size": 1684,
+      "sha256": "3d020b2a2c585422960aed37bb0a424c5698237ec140e65d4a042ded0a1e6b7e",
+      "byte_size": 1624,
       "legacy_version": "native-flat-1.x",
       "supported_fields_summary": [
         "flat recovery snapshot matching AppWorkbench::autosave_session"
@@ -241,8 +241,8 @@
       "filename": "legacy_evidence_bundle_meta.json",
       "source_origin": "synthetic-representative-PeerBundleManifest",
       "category": "legacy_evidence_bundle_meta",
-      "sha256": "d28a9fb0681aa3aa73934d2faadc30ce8162af95f9ee4e3556b1bb6f873c6e3a",
-      "byte_size": 329,
+      "sha256": "31bc41e3eb8bb1f4b2ea1e034b92971dc573b3614cbdcb7594a15b606321f5bc",
+      "byte_size": 316,
       "legacy_version": "peer-bundle-1.0",
       "supported_fields_summary": [
         "project_name",
@@ -261,8 +261,8 @@
       "filename": "jcs_golden_vectors.json",
       "source_origin": "RFC-8785-Section-3.2",
       "category": "jcs_golden_vectors",
-      "sha256": "d54538e7097de3a5c271c163276312c50082ecbee4d4a43968b9a489be904d6c",
-      "byte_size": 1489,
+      "sha256": "6a2f1fb44ed6f6f9bdef6568582d15c9e159a56766075bcaf13ca1e37c133b8e",
+      "byte_size": 1457,
       "legacy_version": "rfc8785-1.0",
       "supported_fields_summary": [
         "UTF-16 code unit key ordering",
