@@ -257,7 +257,7 @@ def _nonneg_float(v: float) -> float:
 
 
 class DocV2Model(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class ConventionsV2(DocV2Model):
@@ -438,6 +438,8 @@ class DisciplineParamsV2(DocV2Model):
 
 class WorkplaneV2(DocV2Model):
     kind: str = "XY"
+    picked_face_id: int = -1
+    face_topo_id: str = ""
     origin_m: Vector3 = (0.0, 0.0, 0.0)
     normal: Vector3 = (0.0, 0.0, 1.0)
     u_axis: Vector3 = (1.0, 0.0, 0.0)
@@ -492,6 +494,7 @@ class FreeformFeatureV2(DocV2Model):
     plane: str = "YZ"
     count: int = Field(default=3, ge=1)
     step_m: Vector3 = (0.05, 0.0, 0.0)
+    target_indices: list[int] = Field(default_factory=list)
     sketch: FreeformSketchV2 | None = None
 
 
@@ -526,7 +529,7 @@ class PartDefinitionV2(DocV2Model):
     length_m: Annotated[float, Field(ge=0.0)] = 0.020
     width_m: Annotated[float, Field(ge=0.0)] = 0.020
     height_m: Annotated[float, Field(ge=0.0)] = 0.010
-    blades: int = Field(default=2, ge=1)
+    blades: int = Field(default=2, ge=0)
     pitch_rad: float = math.radians(15.0)
     provenance: str = "UNVERIFIED_ESTIMATE"
     geometry_asset_id: str | None = None
@@ -759,6 +762,13 @@ class EvidenceRecordV2(DocV2Model):
     artifacts: list[str] = Field(default_factory=list)
 
 
+class SectionCutV2(DocV2Model):
+    enabled: bool = False
+    axis: int = Field(default=1, ge=0, le=2)
+    offset_m: float = 0.0
+    flip: bool = False
+
+
 class PresentationPreferencesV2(DocV2Model):
     unit_system: Literal["MetricSI", "AviationImperial"] = "MetricSI"
     nav_preset: Literal["Standard", "Fusion360", "SolidWorks", "Blender", "SiemensNX"] = "Standard"
@@ -768,6 +778,7 @@ class PresentationPreferencesV2(DocV2Model):
     camera_pitch_rad: float = 0.42
     camera_distance_m: float = 1.65
     camera_target_m: Vector3 = (0.0, 0.0, 0.0)
+    section_cut: SectionCutV2 = Field(default_factory=SectionCutV2)
     explode_factor: float = 0.0
     spin_phase_rad: float = 0.0
     show_rc_hud: bool = False
@@ -1261,11 +1272,133 @@ def migrate_to_v2(raw_input: dict[str, Any] | str | bytes) -> EngineeringDocumen
     raise ValueError("Unrecognized engineering document format")
 
 
-def export_v2_to_v1(doc: EngineeringDocumentV2) -> EngineeringProject:
+V1_SUPPORTED_FAMILIES: tuple[str, ...] = ("multirotor", "fixed_wing", "helicopter", "vtol")
+V1_SUPPORTED_BACKENDS: tuple[str, ...] = ("unassigned", "legacy_python")
+
+
+class LegacyExportIncompatibilityError(ValueError):
+    """Raised when lossless Version 1.0 export is requested for non-representable Version 2.0 content."""
+
+    def __init__(self, incompatibilities: list[str]) -> None:
+        self.incompatibilities = list(incompatibilities)
+        joined = "; ".join(self.incompatibilities)
+        super().__init__(f"Version 2.0 document cannot be losslessly exported to Version 1.0: {joined}")
+
+
+def check_v1_export_compatibility(doc: EngineeringDocumentV2) -> list[str]:
+    """Detect Version 2.0 engineering semantics that frozen Version 1.0 cannot represent losslessly."""
+    issues: list[str] = []
+    fam = doc.classification.vehicle_family
+    if fam not in V1_SUPPORTED_FAMILIES:
+        issues.append(f"classification.vehicle_family={fam!r} (V1 supports only {V1_SUPPORTED_FAMILIES})")
+    if doc.classification.design_template is not None:
+        issues.append(f"classification.design_template={doc.classification.design_template!r}")
+    if doc.classification.benchmark_preset is not None:
+        can_infer_b200 = (
+            doc.classification.benchmark_preset == "benchmark_200"
+            and fam == "multirotor"
+            and "200" in doc.metadata.name
+            and "benchmark" in doc.metadata.name.lower()
+        )
+        if not can_infer_b200:
+            issues.append(f"classification.benchmark_preset={doc.classification.benchmark_preset!r}")
+
+    if doc.experiment.backend_id not in V1_SUPPORTED_BACKENDS:
+        issues.append(f"experiment.backend_id={doc.experiment.backend_id!r} (V1 supports only {V1_SUPPORTED_BACKENDS})")
+
+    if doc.assembly.bodies:
+        issues.append(f"assembly.bodies ({len(doc.assembly.bodies)} rigid bodies)")
+    if doc.assembly.mechanical_mates:
+        issues.append(f"assembly.mechanical_mates ({len(doc.assembly.mechanical_mates)} mates)")
+    if doc.assembly.electrical_connections:
+        issues.append(f"assembly.electrical_connections ({len(doc.assembly.electrical_connections)} connections)")
+
+    has_instances = bool(doc.assembly.instances)
+    has_legacy = bool(doc.geometry.legacy_parts or doc.geometry.legacy_rotors)
+    if has_instances and has_legacy:
+        issues.append("geometry.legacy_parts/legacy_rotors combined with assembly.instances")
+    if has_legacy and fam != "multirotor":
+        issues.append(f"geometry.legacy_parts/legacy_rotors incompatible with V1 family {fam!r}")
+
+    referenced_defs = {inst.part_def_id for inst in doc.assembly.instances}
+    unreferenced = [d.part_def_id for d in doc.assembly.part_definitions if d.part_def_id not in referenced_defs]
+    if unreferenced:
+        issues.append(f"assembly.unreferenced_part_definitions ({len(unreferenced)})")
+    for pd in doc.assembly.part_definitions:
+        baseline_pd = PartDefinitionV2(
+            part_def_id=pd.part_def_id,
+            catalog_id=pd.part_def_id,
+            name=pd.name,
+            category=pd.category if pd.category in ("AssemblyComponent", "Motors") else "AssemblyComponent",
+            geometry_asset_id=pd.geometry_asset_id,
+        )
+        if pd.category not in ("AssemblyComponent", "Motors") or pd.model_copy(update={"catalog_id": pd.part_def_id, "category": baseline_pd.category}) != baseline_pd:
+            # Allow catalog_id == "" when it matches default PartDefinitionV2 without custom CAD scalars
+            if (
+                pd.mass_kg != 0.01
+                or pd.od_m != 0.020
+                or pd.id_m != 0.005
+                or pd.length_m != 0.020
+                or pd.width_m != 0.020
+                or pd.height_m != 0.010
+                or pd.blades != 2
+                or not math.isclose(pd.pitch_rad, math.radians(15.0), abs_tol=1e-9)
+                or pd.provenance != "UNVERIFIED_ESTIMATE"
+                or pd.shape != "motor_can"
+            ):
+                issues.append(f"assembly.part_definitions[{pd.part_def_id!r}] custom physical attributes")
+                break
+    for inst in doc.assembly.instances:
+        if inst.attached_body_id != "chassis":
+            issues.append(f"assembly.instances[{inst.instance_id!r}].attached_body_id={inst.attached_body_id!r}")
+            break
+
+    if doc.composite_layup != CompositeLayupV2():
+        issues.append("composite_layup")
+    if doc.boundary_conditions != BoundaryConditionsV2():
+        issues.append("boundary_conditions")
+    if doc.solver_config != SolverConfigV2():
+        issues.append("solver_config")
+    if doc.control_graph != ControlGraphV2():
+        issues.append("control_graph")
+    if doc.part_studio != CustomPartV2():
+        issues.append("part_studio")
+    if doc.powertrain_selection != PowertrainSelectionV2():
+        issues.append("powertrain_selection")
+    if doc.discipline_params != DisciplineParamsV2():
+        issues.append("discipline_params")
+    if doc.evidence_records:
+        issues.append(f"evidence_records ({len(doc.evidence_records)} records)")
+
+    default_vp = VehicleParamsV2().model_dump(mode="json")
+    cur_vp = doc.vehicle_params.model_dump(mode="json")
+    v1_allowed_vp = {"rotor_count", "arm_length_m"} if has_legacy else set()
+    changed_vp = [k for k, v in cur_vp.items() if k not in v1_allowed_vp and v != default_vp[k]]
+    if changed_vp:
+        issues.append(f"vehicle_params ({', '.join(changed_vp[:5])}{'...' if len(changed_vp) > 5 else ''})")
+
+    if doc.environment.altitude_asl_m != 0.0 or doc.environment.turbulence_pct != 10.0:
+        issues.append("environment.altitude_asl_m/turbulence_pct")
+
+    return issues
+
+
+def export_v2_to_v1_with_report(doc: EngineeringDocumentV2, *, allow_lossy: bool = False) -> dict[str, Any]:
+    """Export to Version 1.0 EngineeringProject, returning conversion metadata without mutating doc."""
     from aeroforge_schemas.design import DroneDesign
     from aeroforge_schemas.project import AssemblyNode, AssemblyVehicle, Environment, Experiment, LegacyMultirotorVehicle
 
-    fam_v1 = "multirotor" if doc.classification.vehicle_family in ("multirotor", "component_part") else doc.classification.vehicle_family
+    incompatibilities = check_v1_export_compatibility(doc)
+    if incompatibilities and not allow_lossy:
+        raise LegacyExportIncompatibilityError(incompatibilities)
+
+    fam_v1 = doc.classification.vehicle_family
+    if fam_v1 not in V1_SUPPORTED_FAMILIES:
+        # Only reachable when allow_lossy=True was explicitly authorized by caller
+        fam_v1 = "fixed_wing" if fam_v1 in ("jet", "seaplane", "flying_wing", "airliner", "morphing_wing") else (
+            "vtol" if fam_v1 == "tailsitter" else "multirotor"
+        )
+
     env_v1 = Environment(
         world_frame="local_right_handed_z_up",
         temperature_k=doc.environment.ambient_temperature_k,
@@ -1277,12 +1410,14 @@ def export_v2_to_v1(doc: EngineeringDocumentV2) -> EngineeringProject:
         wind_world_m_s=doc.environment.wind_world_m_s,
         terrain_asset_id=doc.environment.terrain_asset_id,
     )
+    defs_by_id = {d.part_def_id: d for d in doc.assembly.part_definitions}
     if doc.assembly.instances:
         nodes = [
             AssemblyNode(
                 id=i.instance_id,
                 name=i.name,
                 parent_id=i.parent_instance_id,
+                geometry_asset_id=defs_by_id[i.part_def_id].geometry_asset_id if i.part_def_id in defs_by_id else None,
                 component_reference=i.part_def_id,
                 position_m=i.position_m,
                 orientation_wxyz=i.orientation_wxyz,
@@ -1298,38 +1433,32 @@ def export_v2_to_v1(doc: EngineeringDocumentV2) -> EngineeringProject:
         )
         fam_v1 = "multirotor"
         vehicle = LegacyMultirotorVehicle(format="legacy_multirotor_0.1", snapshot=snap)
-    elif fam_v1 == "multirotor":
-        nr = doc.vehicle_params.rotor_count
-        arm = doc.vehicle_params.arm_length_m
-        rotors = []
-        for idx in range(nr):
-            ang = (math.pi / nr) + (2.0 * math.pi * idx / nr) if nr > 1 else 0.0
-            rotors.append({"position_m": [arm * math.cos(ang), arm * math.sin(ang), 0.015], "spin_direction": 1 if idx % 2 == 0 else -1})
-        snap = DroneDesign(
-            name=doc.metadata.name,
-            parts=[{"name": "center_frame", "mass_kg": doc.vehicle_params.frame_mass_kg, "position_m": [0.0, 0.0, 0.0]}],
-            rotors=rotors,
-        )
-        vehicle = LegacyMultirotorVehicle(format="legacy_multirotor_0.1", snapshot=snap)
     else:
-        vehicle = AssemblyVehicle(
-            format="assembly_1",
-            nodes=[AssemblyNode(id="root", name=doc.metadata.name)],
-        )
+        vehicle = AssemblyVehicle(format="assembly_1", nodes=[])
 
-    return EngineeringProject(
+    backend_v1 = doc.experiment.backend_id if doc.experiment.backend_id in V1_SUPPORTED_BACKENDS else "unassigned"
+    proj = EngineeringProject(
         document_version="1.0",
         id=doc.metadata.project_id,
         name=doc.metadata.name,
-        aircraft_family=fam_v1 if fam_v1 in ("multirotor", "fixed_wing", "vtol") else "multirotor",
+        aircraft_family=fam_v1,  # type: ignore[arg-type]
         units="SI",
         vehicle=vehicle,
-        assets=doc.geometry.assets,
+        assets=list(doc.geometry.assets),
         environment=env_v1,
         experiment=Experiment(
             scenario=doc.experiment.scenario,
-            backend_id=doc.experiment.backend_id if doc.experiment.backend_id in ("unassigned", "legacy_python") else "unassigned",
+            backend_id=backend_v1,  # type: ignore[arg-type]
             seed=doc.experiment.seed,
-            parameters=doc.experiment.parameters,
+            parameters=dict(doc.experiment.parameters),
         ),
     )
+    return {
+        "project": proj,
+        "lossy": bool(incompatibilities),
+        "incompatible_properties": incompatibilities,
+    }
+
+
+def export_v2_to_v1(doc: EngineeringDocumentV2, *, allow_lossy: bool = False) -> EngineeringProject:
+    return export_v2_to_v1_with_report(doc, allow_lossy=allow_lossy)["project"]

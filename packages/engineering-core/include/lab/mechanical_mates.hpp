@@ -27,6 +27,7 @@ struct RigidBodyNode {
     bool collision_enabled = true;
     std::string subassembly_id = "root";
     std::array<double, 4> local_quat_wxyz{1.0, 0.0, 0.0, 0.0};
+    std::string parent_body_id;
 };
 
 struct MechanicalMateSpec {

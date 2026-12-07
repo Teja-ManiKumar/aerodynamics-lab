@@ -778,6 +778,107 @@ std::array<double, 3> quat_rotate_wxyz(const std::array<double, 4> &q, const std
     };
 }
 
+RigidTransform3D compose_transform_wxyz(const RigidTransform3D &parent_world, const RigidTransform3D &child_local) {
+    RigidTransform3D out;
+    const auto rotated = quat_rotate_wxyz(parent_world.orientation_wxyz, child_local.position_m);
+    for (int i = 0; i < 3; ++i) {
+        out.position_m[i] = parent_world.position_m[i] + rotated[i];
+    }
+    out.orientation_wxyz = quat_multiply_wxyz(parent_world.orientation_wxyz, child_local.orientation_wxyz);
+    return out;
+}
+
+std::array<double, 3> transform_point_wxyz(const RigidTransform3D &t, const std::array<double, 3> &p_local) {
+    const auto r = quat_rotate_wxyz(t.orientation_wxyz, p_local);
+    return {t.position_m[0] + r[0], t.position_m[1] + r[1], t.position_m[2] + r[2]};
+}
+
+bool same_physical_rotation_wxyz(const std::array<double, 4> &a, const std::array<double, 4> &b, double tol) {
+    if (!is_unit_quaternion_wxyz(a, 1e-3) || !is_unit_quaternion_wxyz(b, 1e-3)) {
+        return false;
+    }
+    const double na = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+    const double nb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
+    const double dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (na * nb);
+    return std::abs(dot) >= (1.0 - tol);
+}
+
+bool compute_assembly_world_transforms(
+    const json::Value &doc_v2,
+    std::map<std::string, RigidTransform3D> &out_world_poses,
+    std::string *error_out) {
+    out_world_poses.clear();
+    const auto *assem = doc_v2.find("assembly");
+    if (!assem || !assem->is_object()) return true;
+    const auto *insts = assem->find("instances");
+    if (!insts || !insts->as_array()) return true;
+
+    struct InstLocal {
+        std::string parent_id;
+        RigidTransform3D local;
+    };
+    std::map<std::string, InstLocal> locals;
+    for (const auto &inst : *insts->as_array()) {
+        const std::string id = inst.find("instance_id") ? inst.find("instance_id")->get_string() : "";
+        if (id.empty()) {
+            if (error_out) *error_out = "Assembly instance missing instance_id";
+            return false;
+        }
+        InstLocal il;
+        if (const auto *pv = inst.find("parent_instance_id"); pv && pv->is_string()) {
+            il.parent_id = pv->get_string();
+        }
+        if (const auto *pos = inst.find("position_m"); pos && pos->as_array() && pos->as_array()->size() == 3) {
+            for (int k = 0; k < 3; ++k) {
+                if (!(*pos->as_array())[k].try_double(il.local.position_m[k])) {
+                    if (error_out) *error_out = "Non-numeric position_m on instance " + id;
+                    return false;
+                }
+            }
+        }
+        if (const auto *qv = inst.find("orientation_wxyz"); qv && qv->as_array() && qv->as_array()->size() == 4) {
+            for (int k = 0; k < 4; ++k) {
+                if (!(*qv->as_array())[k].try_double(il.local.orientation_wxyz[k])) {
+                    if (error_out) *error_out = "Non-numeric orientation_wxyz on instance " + id;
+                    return false;
+                }
+            }
+            if (!is_unit_quaternion_wxyz(il.local.orientation_wxyz)) {
+                if (error_out) *error_out = "Non-unit orientation_wxyz on instance " + id;
+                return false;
+            }
+        }
+        locals[id] = il;
+    }
+
+    std::set<std::string> visiting;
+    std::function<bool(const std::string &)> resolve = [&](const std::string &id) -> bool {
+        if (out_world_poses.count(id)) return true;
+        if (!visiting.insert(id).second) {
+            if (error_out) *error_out = "Cycle detected in assembly instances at " + id;
+            return false;
+        }
+        const auto it = locals.find(id);
+        if (it == locals.end()) {
+            if (error_out) *error_out = "Missing parent_instance_id " + id;
+            return false;
+        }
+        if (it->second.parent_id.empty()) {
+            out_world_poses[id] = it->second.local;
+        } else {
+            if (!resolve(it->second.parent_id)) return false;
+            out_world_poses[id] = compose_transform_wxyz(out_world_poses[it->second.parent_id], it->second.local);
+        }
+        visiting.erase(id);
+        return true;
+    };
+
+    for (const auto &[id, _] : locals) {
+        if (!resolve(id)) return false;
+    }
+    return true;
+}
+
 FileWriteResult atomic_write_file(
     const std::filesystem::path &destination,
     const std::string &content,
@@ -1019,6 +1120,74 @@ bool verify_document_assets_safe(
     return true;
 }
 
+FileWriteResult stage_document_assets_cpp(
+    const json::Value &doc_v2,
+    const std::filesystem::path &source_root,
+    const std::filesystem::path &destination_root,
+    bool verify_only) {
+    const auto *geom = doc_v2.find("geometry");
+    if (!geom) return {true, ""};
+    const auto *assets = geom->find("assets");
+    if (!assets) return {true, ""};
+    const auto *arr = assets->as_array();
+    if (!arr) {
+        return {false, "geometry.assets must be an array"};
+    }
+    if (arr->empty()) return {true, ""};
+    if (source_root.empty()) {
+        return {false, "Missing source asset root for document with " + std::to_string(arr->size()) + " required geometry assets"};
+    }
+    std::string err_cat, err_det;
+    if (!verify_document_assets_safe(doc_v2, source_root, &err_cat, &err_det)) {
+        return {false, err_det};
+    }
+    if (verify_only || destination_root.empty()) {
+        return {true, ""};
+    }
+    std::error_code ec;
+    const auto norm_src = std::filesystem::weakly_canonical(source_root, ec);
+    const auto norm_dst = std::filesystem::weakly_canonical(destination_root, ec);
+    if (!ec && norm_src == norm_dst) {
+        return {true, ""};
+    }
+
+    for (const auto &item : *arr) {
+        const std::string rel = item.find("path")->get_string();
+        const std::string expected_sha = item.find("sha256")->get_string();
+        std::string path_err;
+        if (!verify_safe_relative_asset_path(destination_root, rel, &path_err)) {
+            return {false, "Destination asset path blocked: " + path_err};
+        }
+        const auto src_file = source_root / std::filesystem::path(rel);
+        const auto dst_file = destination_root / std::filesystem::path(rel);
+        std::ifstream ifs(src_file, std::ios::binary);
+        if (!ifs.is_open()) {
+            return {false, "Cannot open source asset for staging: " + rel};
+        }
+        std::string bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        if (sha256_hex_str(bytes) != expected_sha) {
+            return {false, "Source asset SHA-256 mismatch during staging: " + rel};
+        }
+        if (std::filesystem::exists(dst_file, ec)) {
+            if (!std::filesystem::is_regular_file(dst_file, ec)) {
+                return {false, "Destination asset path exists and is not a regular file: " + rel};
+            }
+            std::ifstream difs(dst_file, std::ios::binary);
+            if (difs.is_open()) {
+                std::string dbytes((std::istreambuf_iterator<char>(difs)), std::istreambuf_iterator<char>());
+                if (sha256_hex_str(dbytes) == expected_sha) {
+                    continue;
+                }
+            }
+        }
+        auto wr = atomic_write_file(dst_file, bytes);
+        if (!wr.ok) {
+            return {false, "Failed to stage asset '" + rel + "': " + wr.error_message};
+        }
+    }
+    return {true, ""};
+}
+
 std::filesystem::path resolve_writable_state_dir(
     const std::filesystem::path &preferred_root,
     const std::string &subdir) {
@@ -1138,15 +1307,53 @@ void reconcile_v2_evidence_staleness(json::Value &doc_v2) {
 }
 
 bool validate_v2_assembly_and_graphs(const json::Value &doc_v2, std::string *error_out) {
+    auto is_vec3 = [](const json::Value *v) -> bool {
+        if (!v || !v->as_array() || v->as_array()->size() != 3) return false;
+        double d = 0.0;
+        for (const auto &el : *v->as_array()) {
+            if (!el.try_double(d)) return false;
+        }
+        return true;
+    };
     const auto *assem = doc_v2.find("assembly");
-    if (assem && assem->is_object()) {
+    if (assem) {
+        if (!assem->is_object()) {
+            if (error_out) *error_out = "assembly must be an object";
+            return false;
+        }
         std::set<std::string> def_ids;
         if (const auto *defs = assem->find("part_definitions")) {
-            if (const auto *da = defs->as_array()) {
-                for (const auto &d : *da) {
-                    const std::string id = d.find("part_def_id") ? d.find("part_def_id")->get_string() : "";
-                    if (id.empty() || !def_ids.insert(id).second) {
-                        if (error_out) *error_out = "Duplicate or empty part_def_id in assembly";
+            if (!defs->as_array()) {
+                if (error_out) *error_out = "assembly.part_definitions must be an array";
+                return false;
+            }
+            for (const auto &d : *defs->as_array()) {
+                if (!d.is_object()) {
+                    if (error_out) *error_out = "part_definition entry must be an object";
+                    return false;
+                }
+                const auto *idv = d.find("part_def_id");
+                const std::string id = (idv && idv->is_string()) ? idv->get_string() : "";
+                if (id.empty() || !def_ids.insert(id).second) {
+                    if (error_out) *error_out = "Duplicate or empty part_def_id in assembly";
+                    return false;
+                }
+                auto check_nonneg = [&](const char *k) -> bool {
+                    if (const auto *fv = d.find(k)) {
+                        double x = 0.0;
+                        if (!fv->try_double(x) || x < 0.0) return false;
+                    }
+                    return true;
+                };
+                if (!check_nonneg("mass_kg") || !check_nonneg("od_m") || !check_nonneg("id_m") ||
+                    !check_nonneg("length_m") || !check_nonneg("width_m") || !check_nonneg("height_m")) {
+                    if (error_out) *error_out = "Negative or non-numeric dimension/mass on part_definition " + id;
+                    return false;
+                }
+                if (const auto *bv = d.find("blades")) {
+                    int b = 0;
+                    if (!bv->try_int(b) || b < 0) {
+                        if (error_out) *error_out = "blades must be integer >= 0 on part_definition " + id;
                         return false;
                     }
                 }
@@ -1154,96 +1361,204 @@ bool validate_v2_assembly_and_graphs(const json::Value &doc_v2, std::string *err
         }
         std::map<std::string, std::string> inst_parent;
         if (const auto *insts = assem->find("instances")) {
-            if (const auto *ia = insts->as_array()) {
-                for (const auto &inst : *ia) {
-                    const std::string id = inst.find("instance_id") ? inst.find("instance_id")->get_string() : "";
-                    const std::string pid = inst.find("part_def_id") ? inst.find("part_def_id")->get_string() : "";
-                    if (id.empty() || pid.empty() || def_ids.find(pid) == def_ids.end()) {
-                        if (error_out) *error_out = "Assembly instance references missing part_def_id";
+            if (!insts->as_array()) {
+                if (error_out) *error_out = "assembly.instances must be an array";
+                return false;
+            }
+            for (const auto &inst : *insts->as_array()) {
+                if (!inst.is_object()) {
+                    if (error_out) *error_out = "instance entry must be an object";
+                    return false;
+                }
+                const auto *idv = inst.find("instance_id");
+                const auto *pidv = inst.find("part_def_id");
+                const std::string id = (idv && idv->is_string()) ? idv->get_string() : "";
+                const std::string pid = (pidv && pidv->is_string()) ? pidv->get_string() : "";
+                if (id.empty() || pid.empty() || def_ids.find(pid) == def_ids.end()) {
+                    if (error_out) *error_out = "Assembly instance references missing part_def_id";
+                    return false;
+                }
+                if (inst_parent.count(id)) {
+                    if (error_out) *error_out = "Duplicate assembly instance_id: " + id;
+                    return false;
+                }
+                if (const auto *pm = inst.find("position_m"); pm && !is_vec3(pm)) {
+                    if (error_out) *error_out = "Invalid position_m vector on instance " + id;
+                    return false;
+                }
+                if (const auto *qv = inst.find("orientation_wxyz")) {
+                    if (const auto *qa = qv->as_array(); !qa || qa->size() != 4) {
+                        if (error_out) *error_out = "Invalid orientation_wxyz array on instance " + id;
                         return false;
-                    }
-                    if (inst_parent.count(id)) {
-                        if (error_out) *error_out = "Duplicate assembly instance_id: " + id;
-                        return false;
-                    }
-                    if (const auto *qv = inst.find("orientation_wxyz")) {
-                        if (const auto *qa = qv->as_array(); !qa || qa->size() != 4) {
-                            if (error_out) *error_out = "Invalid orientation_wxyz array on instance " + id;
-                            return false;
-                        } else {
-                            std::array<double, 4> q{};
-                            for (int k = 0; k < 4; ++k) {
-                                if (!(*qa)[k].try_double(q[k])) {
-                                    if (error_out) *error_out = "Non-numeric quaternion component";
-                                    return false;
-                                }
-                            }
-                            if (!is_unit_quaternion_wxyz(q)) {
-                                if (error_out) *error_out = "Non-unit orientation quaternion on instance " + id;
+                    } else {
+                        std::array<double, 4> q{};
+                        for (int k = 0; k < 4; ++k) {
+                            if (!(*qa)[k].try_double(q[k])) {
+                                if (error_out) *error_out = "Non-numeric quaternion component";
                                 return false;
                             }
                         }
+                        if (!is_unit_quaternion_wxyz(q)) {
+                            if (error_out) *error_out = "Non-unit orientation quaternion on instance " + id;
+                            return false;
+                        }
                     }
-                    const auto *pv = inst.find("parent_instance_id");
-                    inst_parent[id] = (pv && pv->is_string()) ? pv->get_string() : "";
                 }
-                for (const auto &[id, _] : inst_parent) {
-                    std::set<std::string> seen{id};
-                    std::string cur = inst_parent[id];
-                    while (!cur.empty()) {
-                        if (!inst_parent.count(cur)) {
-                            if (error_out) *error_out = "Missing parent_instance_id: " + cur;
-                            return false;
-                        }
-                        if (!seen.insert(cur).second) {
-                            if (error_out) *error_out = "Containment cycle in assembly.instances involving " + cur;
-                            return false;
-                        }
-                        cur = inst_parent[cur];
+                const auto *pv = inst.find("parent_instance_id");
+                if (pv && !pv->is_null() && !pv->is_string()) {
+                    if (error_out) *error_out = "parent_instance_id must be string or null on instance " + id;
+                    return false;
+                }
+                inst_parent[id] = (pv && pv->is_string()) ? pv->get_string() : "";
+            }
+            for (const auto &[id, _] : inst_parent) {
+                std::set<std::string> seen{id};
+                std::string cur = inst_parent[id];
+                while (!cur.empty()) {
+                    if (!inst_parent.count(cur)) {
+                        if (error_out) *error_out = "Missing parent_instance_id: " + cur;
+                        return false;
                     }
+                    if (!seen.insert(cur).second) {
+                        if (error_out) *error_out = "Containment cycle in assembly.instances involving " + cur;
+                        return false;
+                    }
+                    cur = inst_parent[cur];
                 }
             }
         }
         std::map<std::string, std::string> body_parent;
         if (const auto *bodies = assem->find("bodies")) {
-            if (const auto *ba = bodies->as_array()) {
-                for (const auto &b : *ba) {
-                    const std::string id = b.find("id") ? b.find("id")->get_string() : "";
-                    if (id.empty() || body_parent.count(id)) {
-                        if (error_out) *error_out = "Duplicate or empty rigid body id";
+            if (!bodies->as_array()) {
+                if (error_out) *error_out = "assembly.bodies must be an array";
+                return false;
+            }
+            for (const auto &b : *bodies->as_array()) {
+                if (!b.is_object()) {
+                    if (error_out) *error_out = "body entry must be an object";
+                    return false;
+                }
+                const auto *idv = b.find("id");
+                const std::string id = (idv && idv->is_string()) ? idv->get_string() : "";
+                if (id.empty() || body_parent.count(id)) {
+                    if (error_out) *error_out = "Duplicate or empty rigid body id";
+                    return false;
+                }
+                if (const auto *mv = b.find("mass_kg")) {
+                    double m = 0.0;
+                    if (!mv->try_double(m) || m < 0.0) {
+                        if (error_out) *error_out = "Invalid mass_kg on rigid body " + id;
                         return false;
                     }
-                    const auto *pv = b.find("parent_body_id");
-                    body_parent[id] = (pv && pv->is_string()) ? pv->get_string() : "";
                 }
-                for (const auto &[id, _] : body_parent) {
-                    std::set<std::string> seen{id};
-                    std::string cur = body_parent[id];
-                    while (!cur.empty()) {
-                        if (!body_parent.count(cur)) {
-                            if (error_out) *error_out = "Missing parent_body_id: " + cur;
-                            return false;
-                        }
-                        if (!seen.insert(cur).second) {
-                            if (error_out) *error_out = "Containment cycle in assembly.bodies involving " + cur;
-                            return false;
-                        }
-                        cur = body_parent[cur];
+                if (const auto *he = b.find("half_extents_m"); he && !is_vec3(he)) {
+                    if (error_out) *error_out = "Invalid half_extents_m on rigid body " + id;
+                    return false;
+                }
+                if (const auto *lq = b.find("local_quat_wxyz")) {
+                    const auto *qa = lq->as_array();
+                    if (!qa || qa->size() != 4) {
+                        if (error_out) *error_out = "Invalid local_quat_wxyz on rigid body " + id;
+                        return false;
                     }
+                    std::array<double, 4> q{};
+                    for (int k = 0; k < 4; ++k) {
+                        if (!(*qa)[k].try_double(q[k])) {
+                            if (error_out) *error_out = "Non-numeric local_quat_wxyz on rigid body " + id;
+                            return false;
+                        }
+                    }
+                    if (!is_unit_quaternion_wxyz(q)) {
+                        if (error_out) *error_out = "Non-unit local_quat_wxyz on rigid body " + id;
+                        return false;
+                    }
+                }
+                const auto *pv = b.find("parent_body_id");
+                if (pv && !pv->is_null() && !pv->is_string()) {
+                    if (error_out) *error_out = "parent_body_id must be string or null on rigid body " + id;
+                    return false;
+                }
+                body_parent[id] = (pv && pv->is_string()) ? pv->get_string() : "";
+            }
+            for (const auto &[id, _] : body_parent) {
+                std::set<std::string> seen{id};
+                std::string cur = body_parent[id];
+                while (!cur.empty()) {
+                    if (!body_parent.count(cur)) {
+                        if (error_out) *error_out = "Missing parent_body_id: " + cur;
+                        return false;
+                    }
+                    if (!seen.insert(cur).second) {
+                        if (error_out) *error_out = "Containment cycle in assembly.bodies involving " + cur;
+                        return false;
+                    }
+                    cur = body_parent[cur];
                 }
             }
         }
         if (const auto *mates = assem->find("mechanical_mates")) {
-            if (const auto *ma = mates->as_array()) {
-                for (const auto &m : *ma) {
-                    const std::string pb = m.find("parent_body") ? m.find("parent_body")->get_string() : "";
-                    const std::string cb = m.find("child_body") ? m.find("child_body")->get_string() : "";
-                    if (pb.empty() || cb.empty() || pb == cb) {
-                        if (error_out) *error_out = "Invalid or self-referential mechanical mate";
+            if (!mates->as_array()) {
+                if (error_out) *error_out = "assembly.mechanical_mates must be an array";
+                return false;
+            }
+            for (const auto &m : *mates->as_array()) {
+                if (!m.is_object()) {
+                    if (error_out) *error_out = "mechanical mate must be an object";
+                    return false;
+                }
+                const std::string mid = (m.find("id") && m.find("id")->is_string()) ? m.find("id")->get_string() : "";
+                const std::string pb = (m.find("parent_body") && m.find("parent_body")->is_string()) ? m.find("parent_body")->get_string() : "";
+                const std::string cb = (m.find("child_body") && m.find("child_body")->is_string()) ? m.find("child_body")->get_string() : "";
+                if (mid.empty() || pb.empty() || cb.empty() || pb == cb) {
+                    if (error_out) *error_out = "Invalid or self-referential mechanical mate";
+                    return false;
+                }
+                if (!body_parent.empty() && (!body_parent.count(pb) || !body_parent.count(cb))) {
+                    if (error_out) *error_out = "Mechanical mate references unknown rigid body";
+                    return false;
+                }
+                if (m.find("anchor_parent_m") && !is_vec3(m.find("anchor_parent_m"))) {
+                    if (error_out) *error_out = "Invalid anchor_parent_m on mate " + mid;
+                    return false;
+                }
+                if (m.find("anchor_child_m") && !is_vec3(m.find("anchor_child_m"))) {
+                    if (error_out) *error_out = "Invalid anchor_child_m on mate " + mid;
+                    return false;
+                }
+                if (m.find("axis_local") && !is_vec3(m.find("axis_local"))) {
+                    if (error_out) *error_out = "Invalid axis_local on mate " + mid;
+                    return false;
+                }
+            }
+        }
+        if (const auto *elecs = assem->find("electrical_connections")) {
+            if (!elecs->as_array()) {
+                if (error_out) *error_out = "assembly.electrical_connections must be an array";
+                return false;
+            }
+            for (const auto &ec_v : *elecs->as_array()) {
+                if (!ec_v.is_object()) {
+                    if (error_out) *error_out = "electrical_connection must be an object";
+                    return false;
+                }
+                const std::string eid = (ec_v.find("id") && ec_v.find("id")->is_string()) ? ec_v.find("id")->get_string() : "";
+                const std::string sn = (ec_v.find("source_node") && ec_v.find("source_node")->is_string()) ? ec_v.find("source_node")->get_string() : "";
+                const std::string tn = (ec_v.find("target_node") && ec_v.find("target_node")->is_string()) ? ec_v.find("target_node")->get_string() : "";
+                if (eid.empty() || sn.empty() || tn.empty()) {
+                    if (error_out) *error_out = "electrical_connection requires non-empty id, source_node, and target_node";
+                    return false;
+                }
+                if (const auto *awg = ec_v.find("wire_awg")) {
+                    int w = 0;
+                    if (!awg->try_int(w) || w < 2 || w > 30) {
+                        if (error_out) *error_out = "electrical_connection wire_awg must be int in [2, 30]";
                         return false;
                     }
-                    if (!body_parent.empty() && (!body_parent.count(pb) || !body_parent.count(cb))) {
-                        if (error_out) *error_out = "Mechanical mate references unknown rigid body";
+                }
+                if (const auto *lm = ec_v.find("length_m")) {
+                    double d = 0.0;
+                    if (!lm->try_double(d) || d < 0.0) {
+                        if (error_out) *error_out = "electrical_connection length_m must be >= 0";
                         return false;
                     }
                 }
@@ -1251,18 +1566,528 @@ bool validate_v2_assembly_and_graphs(const json::Value &doc_v2, std::string *err
         }
     }
     if (const auto *cg = doc_v2.find("control_graph")) {
+        if (!cg->is_object()) {
+            if (error_out) *error_out = "control_graph must be an object";
+            return false;
+        }
         if (const auto *nodes = cg->find("nodes")) {
-            if (const auto *na = nodes->as_array()) {
-                std::set<int> ids;
-                for (const auto &n : *na) {
-                    int nid = -1;
-                    if (!n.find("id") || !n.find("id")->try_int(nid) || nid < 0 || !ids.insert(nid).second) {
-                        if (error_out) *error_out = "Duplicate or invalid control graph node id";
-                        return false;
+            if (!nodes->as_array()) {
+                if (error_out) *error_out = "control_graph.nodes must be an array";
+                return false;
+            }
+            std::set<int> ids;
+            for (const auto &n : *nodes->as_array()) {
+                if (!n.is_object()) {
+                    if (error_out) *error_out = "control_graph node must be an object";
+                    return false;
+                }
+                int nid = -1;
+                if (!n.find("id") || !n.find("id")->try_int(nid) || nid < 0 || !ids.insert(nid).second) {
+                    if (error_out) *error_out = "Duplicate or invalid control graph node id";
+                    return false;
+                }
+                if (!n.find("block_id") || !n.find("block_id")->is_string() || n.find("block_id")->get_string().empty() ||
+                    !n.find("kind") || !n.find("kind")->is_string() || n.find("kind")->get_string().empty()) {
+                    if (error_out) *error_out = "control_graph node missing non-empty block_id or kind";
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool validate_v2_document_strict(
+    const json::Value &doc_v2,
+    std::string *error_category_out,
+    std::string *error_detail_out) {
+    auto fail = [&](const char *cat, const std::string &msg) -> bool {
+        if (error_category_out) *error_category_out = cat;
+        if (error_detail_out) *error_detail_out = msg;
+        return false;
+    };
+    if (!doc_v2.is_object()) {
+        return fail("corrupt_document", "Document root must be a JSON object");
+    }
+
+    auto check_allowed_keys = [&](const json::Value &obj, const char *ctx, std::initializer_list<const char *> allowed) -> bool {
+        const auto *entries = obj.as_object();
+        if (!entries) return fail("invalid_project", std::string(ctx) + " must be a JSON object");
+        for (const auto &[k, _] : *entries) {
+            bool found = false;
+            for (const char *a : allowed) {
+                if (k == a) { found = true; break; }
+            }
+            if (!found) {
+                return fail("invalid_project", std::string("Unsupported property or extension '") + k + "' in " + ctx);
+            }
+        }
+        return true;
+    };
+
+    if (!check_allowed_keys(doc_v2, "root", {
+            "schema_id", "document_version", "conventions", "metadata", "classification",
+            "vehicle_params", "environment", "powertrain_selection", "discipline_params",
+            "part_studio", "assembly", "composite_layup", "boundary_conditions",
+            "solver_config", "control_graph", "geometry", "experiment",
+            "evidence_records", "presentation_preferences"})) {
+        return false;
+    }
+
+    const auto *ver = doc_v2.find("document_version");
+    if (!ver || !ver->is_string() || ver->get_string() != "2.0") {
+        return fail("incompatible_version", "Expected document_version == '2.0'");
+    }
+    const auto *sid = doc_v2.find("schema_id");
+    if (!sid || !sid->is_string() || sid->get_string() != "aeroforge.engineering_document.v2") {
+        return fail("invalid_project", "v2.0 document requires schema_id == 'aeroforge.engineering_document.v2'");
+    }
+
+    if (const auto *conv = doc_v2.find("conventions")) {
+        if (!conv->is_object()) return fail("invalid_project", "conventions must be an object");
+        if (!check_allowed_keys(*conv, "conventions", {
+                "units", "world_frame", "quaternion_order", "rotation_convention",
+                "length_unit", "mass_unit", "time_unit", "angle_unit",
+                "temperature_unit", "pressure_unit", "force_unit"})) return false;
+        auto req_lit = [&](const char *k, const char *expected) -> bool {
+            if (const auto *v = conv->find(k)) {
+                if (!v->is_string() || v->get_string() != expected) {
+                    return fail("invalid_project", std::string("Unsupported conventions.") + k + ": expected '" + expected + "'");
+                }
+            }
+            return true;
+        };
+        if (!req_lit("units", "SI") ||
+            !req_lit("world_frame", "local_right_handed_z_up") ||
+            !req_lit("quaternion_order", "wxyz") ||
+            !req_lit("rotation_convention", "active_hamilton") ||
+            !req_lit("length_unit", "m") ||
+            !req_lit("mass_unit", "kg") ||
+            !req_lit("time_unit", "s") ||
+            !req_lit("angle_unit", "rad") ||
+            !req_lit("temperature_unit", "K") ||
+            !req_lit("pressure_unit", "Pa") ||
+            !req_lit("force_unit", "N")) {
+            return false;
+        }
+    }
+
+    const auto *meta = doc_v2.find("metadata");
+    if (!meta || !meta->is_object()) {
+        return fail("invalid_project", "v2.0 document missing metadata object");
+    }
+    if (!check_allowed_keys(*meta, "metadata", {
+            "project_id", "name", "document_revision", "revision_id",
+            "parent_revision_id", "forked_from_project_id", "forked_from_revision_id",
+            "author", "created_utc", "updated_utc", "migrated_from_version",
+            "legacy_uuid5_migrated", "legacy_migrated_items", "unsupported_features"})) return false;
+
+    const std::string pid = (meta->find("project_id") && meta->find("project_id")->is_string()) ? meta->find("project_id")->get_string() : "";
+    const std::string rid = (meta->find("revision_id") && meta->find("revision_id")->is_string()) ? meta->find("revision_id")->get_string() : "";
+    const std::string name = (meta->find("name") && meta->find("name")->is_string()) ? meta->find("name")->get_string() : "";
+    if (!is_valid_uuid(pid) || !is_valid_uuid(rid) || name.empty() || name.size() > 256) {
+        return fail("invalid_project", "v2.0 metadata requires valid UUIDv4/UUID project_id, revision_id, and non-empty name");
+    }
+    if (const auto *dr = meta->find("document_revision")) {
+        int drv = 0;
+        if (!dr->try_int(drv) || drv < 1) {
+            return fail("invalid_project", "metadata.document_revision must be integer >= 1");
+        }
+    }
+    for (const char *opt_uuid : {"parent_revision_id", "forked_from_project_id", "forked_from_revision_id"}) {
+        if (const auto *uv = meta->find(opt_uuid); uv && !uv->is_null()) {
+            if (!uv->is_string() || !is_valid_uuid(uv->get_string())) {
+                return fail("invalid_project", std::string("Invalid UUID in metadata.") + opt_uuid);
+            }
+        }
+    }
+    if (const auto *av = meta->find("author")) {
+        if (!av->is_string() || av->get_string().empty() || av->get_string().size() > 128) {
+            return fail("invalid_project", "metadata.author must be non-empty string");
+        }
+    }
+    if (const auto *lum = meta->find("legacy_uuid5_migrated"); lum && !lum->is_bool()) {
+        return fail("invalid_project", "metadata.legacy_uuid5_migrated must be boolean");
+    }
+
+    auto chk_num = [&](const json::Value &o, const char *k, const char *ctx, bool strict_pos, bool nonneg) -> bool {
+        const auto *v = o.find(k);
+        if (!v) return true;
+        double d = 0.0;
+        if (!v->try_double(d)) return fail("invalid_project", std::string(ctx) + "." + k + " must be finite number");
+        if (strict_pos && d <= 0.0) return fail("invalid_project", std::string(ctx) + "." + k + " must be > 0");
+        if (nonneg && d < 0.0) return fail("invalid_project", std::string(ctx) + "." + k + " must be >= 0");
+        return true;
+    };
+    auto chk_int = [&](const json::Value &o, const char *k, const char *ctx, int lo, int hi) -> bool {
+        const auto *v = o.find(k);
+        if (!v) return true;
+        int iv = 0;
+        if (!v->try_int(iv) || iv < lo || iv > hi) {
+            return fail("invalid_project", std::string(ctx) + "." + k + " must be integer in [" + std::to_string(lo) + ", " + std::to_string(hi) + "]");
+        }
+        return true;
+    };
+    auto chk_bool = [&](const json::Value &o, const char *k, const char *ctx) -> bool {
+        const auto *v = o.find(k);
+        if (!v) return true;
+        if (!v->is_bool()) return fail("invalid_project", std::string(ctx) + "." + k + " must be boolean");
+        return true;
+    };
+    auto chk_str = [&](const json::Value &o, const char *k, const char *ctx, bool non_empty = false) -> bool {
+        const auto *v = o.find(k);
+        if (!v) return true;
+        if (!v->is_string() || (non_empty && v->get_string().empty())) {
+            return fail("invalid_project", std::string(ctx) + "." + k + (non_empty ? " must be non-empty string" : " must be string"));
+        }
+        return true;
+    };
+
+    if (const auto *cls = doc_v2.find("classification")) {
+        if (!cls->is_object()) return fail("invalid_project", "classification must be an object");
+        if (!check_allowed_keys(*cls, "classification", {
+                "vehicle_family", "design_template", "benchmark_preset", "native_family_enum"})) return false;
+        static constexpr const char *kValidFamilies[] = {
+            "multirotor", "fixed_wing", "helicopter", "vtol", "seaplane", "jet",
+            "insect_flapper", "morphing_wing", "cargo_uav", "tailsitter",
+            "flying_wing", "rocket_spacecraft", "airliner", "human_scale", "component_part"
+        };
+        if (const auto *vf = cls->find("vehicle_family")) {
+            if (!vf->is_string()) return fail("invalid_project", "classification.vehicle_family must be string");
+            bool known = false;
+            for (const char *kf : kValidFamilies) {
+                if (vf->get_string() == kf) { known = true; break; }
+            }
+            if (!known) {
+                return fail("invalid_project", "Unsupported classification.vehicle_family '" + vf->get_string() + "'");
+            }
+        }
+        if (const auto *dt = cls->find("design_template"); dt && !dt->is_null() && !dt->is_string()) {
+            return fail("invalid_project", "classification.design_template must be string or null");
+        }
+        if (const auto *bp = cls->find("benchmark_preset"); bp && !bp->is_null() && !bp->is_string()) {
+            return fail("invalid_project", "classification.benchmark_preset must be string or null");
+        }
+        if (!chk_int(*cls, "native_family_enum", "classification", 0, 16)) return false;
+    }
+
+    if (const auto *vp = doc_v2.find("vehicle_params")) {
+        if (!vp->is_object()) return fail("invalid_project", "vehicle_params must be an object");
+        if (!check_allowed_keys(*vp, "vehicle_params", {
+                "rotor_count", "arm_length_m", "frame_width_m", "hub_height_m", "prop_diameter_m",
+                "prop_pitch_rad", "prop_blades", "vtol_tilt_rad", "wingspan_m", "root_chord_m",
+                "tip_chord_m", "sweep_rad", "dihedral_rad", "twist_tip_rad", "airfoil_code",
+                "fuselage_length_m", "fuselage_radius_m", "main_rotor_diameter_m", "tail_boom_length_m",
+                "frame_mass_kg", "motor_mass_kg", "battery_mass_kg", "payload_mass_kg", "fuel_mass_kg",
+                "cargo_mass_kg", "pilot_mass_kg", "battery_capacity_ah", "battery_r0_ohm", "battery_cells_s",
+                "rotor_rpm", "alpha_rad", "airspeed_m_s", "wing_tc_ratio", "screw_size_idx",
+                "titanium_screws", "wire_awg"})) return false;
+        if (!chk_int(*vp, "rotor_count", "vehicle_params", 1, 32) ||
+            !chk_num(*vp, "arm_length_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "frame_width_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "hub_height_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "prop_diameter_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "prop_pitch_rad", "vehicle_params", false, false) ||
+            !chk_int(*vp, "prop_blades", "vehicle_params", 1, 12) ||
+            !chk_num(*vp, "vtol_tilt_rad", "vehicle_params", false, false) ||
+            !chk_num(*vp, "wingspan_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "root_chord_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "tip_chord_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "sweep_rad", "vehicle_params", false, false) ||
+            !chk_num(*vp, "dihedral_rad", "vehicle_params", false, false) ||
+            !chk_num(*vp, "twist_tip_rad", "vehicle_params", false, false) ||
+            !chk_str(*vp, "airfoil_code", "vehicle_params", true) ||
+            !chk_num(*vp, "fuselage_length_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "fuselage_radius_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "main_rotor_diameter_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "tail_boom_length_m", "vehicle_params", true, false) ||
+            !chk_num(*vp, "frame_mass_kg", "vehicle_params", true, false) ||
+            !chk_num(*vp, "motor_mass_kg", "vehicle_params", true, false) ||
+            !chk_num(*vp, "battery_mass_kg", "vehicle_params", false, true) ||
+            !chk_num(*vp, "payload_mass_kg", "vehicle_params", false, true) ||
+            !chk_num(*vp, "fuel_mass_kg", "vehicle_params", false, true) ||
+            !chk_num(*vp, "cargo_mass_kg", "vehicle_params", false, true) ||
+            !chk_num(*vp, "pilot_mass_kg", "vehicle_params", false, true) ||
+            !chk_num(*vp, "battery_capacity_ah", "vehicle_params", true, false) ||
+            !chk_num(*vp, "battery_r0_ohm", "vehicle_params", true, false) ||
+            !chk_int(*vp, "battery_cells_s", "vehicle_params", 1, 24) ||
+            !chk_num(*vp, "rotor_rpm", "vehicle_params", false, true) ||
+            !chk_num(*vp, "alpha_rad", "vehicle_params", false, false) ||
+            !chk_num(*vp, "airspeed_m_s", "vehicle_params", false, true) ||
+            !chk_int(*vp, "screw_size_idx", "vehicle_params", 0, 5) ||
+            !chk_bool(*vp, "titanium_screws", "vehicle_params") ||
+            !chk_int(*vp, "wire_awg", "vehicle_params", 2, 30)) {
+            return false;
+        }
+        if (const auto *tc = vp->find("wing_tc_ratio")) {
+            double d = 0.0;
+            if (!tc->try_double(d) || d <= 0.0 || d >= 1.0) {
+                return fail("invalid_project", "vehicle_params.wing_tc_ratio must be in (0, 1)");
+            }
+        }
+    }
+
+    if (const auto *env = doc_v2.find("environment")) {
+        if (!env->is_object()) return fail("invalid_project", "environment must be an object");
+        if (!check_allowed_keys(*env, "environment", {
+                "world_frame", "ambient_temperature_k", "pressure_pa", "altitude_asl_m",
+                "rain_mm_h", "relative_humidity", "snow_water_equivalent_mm_h",
+                "icing_requested", "wind_world_m_s", "turbulence_pct", "terrain_asset_id"})) return false;
+        if (const auto *wf = env->find("world_frame")) {
+            if (!wf->is_string() || wf->get_string() != "local_right_handed_z_up") {
+                return fail("invalid_project", "Unsupported environment.world_frame (expected local_right_handed_z_up)");
+            }
+        }
+        if (!chk_num(*env, "ambient_temperature_k", "environment", true, false) ||
+            !chk_num(*env, "pressure_pa", "environment", true, false) ||
+            !chk_num(*env, "altitude_asl_m", "environment", false, false) ||
+            !chk_num(*env, "rain_mm_h", "environment", false, true) ||
+            !chk_num(*env, "snow_water_equivalent_mm_h", "environment", false, true) ||
+            !chk_bool(*env, "icing_requested", "environment")) {
+            return false;
+        }
+        if (const auto *rh = env->find("relative_humidity")) {
+            double d = 0.0;
+            if (!rh->try_double(d) || d < 0.0 || d > 1.0) return fail("invalid_project", "environment.relative_humidity must be in [0, 1]");
+        }
+        if (const auto *tp = env->find("turbulence_pct")) {
+            double d = 0.0;
+            if (!tp->try_double(d) || d < 0.0 || d > 100.0) return fail("invalid_project", "environment.turbulence_pct must be in [0, 100]");
+        }
+        if (const auto *wv = env->find("wind_world_m_s")) {
+            if (!wv->as_array() || wv->as_array()->size() != 3) {
+                return fail("invalid_project", "environment.wind_world_m_s must be 3-element numeric vector");
+            }
+            double tmp = 0.0;
+            for (const auto &c : *wv->as_array()) {
+                if (!c.try_double(tmp)) return fail("invalid_project", "environment.wind_world_m_s contains non-numeric entry");
+            }
+        }
+        if (const auto *ta = env->find("terrain_asset_id"); ta && !ta->is_null() && !ta->is_string()) {
+            return fail("invalid_project", "environment.terrain_asset_id must be string or null");
+        }
+    }
+
+    if (const auto *pws = doc_v2.find("powertrain_selection")) {
+        if (!pws->is_object()) return fail("invalid_project", "powertrain_selection must be an object");
+        if (!check_allowed_keys(*pws, "powertrain_selection", {
+                "hardware_catalog_idx", "active_propulsion_part_id", "active_battery_part_id",
+                "motor_cooling_grade", "alt_prop_mode", "toroidal_prop_enabled", "use_bench_calibration",
+                "cal_measured_mass_kg", "cal_measured_max_thrust_n", "cal_measured_r0_ohm", "cal_measured_hover_a"})) return false;
+        if (!chk_int(*pws, "hardware_catalog_idx", "powertrain_selection", 0, 32) ||
+            !chk_str(*pws, "active_propulsion_part_id", "powertrain_selection") ||
+            !chk_str(*pws, "active_battery_part_id", "powertrain_selection") ||
+            !chk_int(*pws, "motor_cooling_grade", "powertrain_selection", 0, 2) ||
+            !chk_int(*pws, "alt_prop_mode", "powertrain_selection", 0, 4) ||
+            !chk_bool(*pws, "toroidal_prop_enabled", "powertrain_selection") ||
+            !chk_bool(*pws, "use_bench_calibration", "powertrain_selection") ||
+            !chk_num(*pws, "cal_measured_mass_kg", "powertrain_selection", false, true) ||
+            !chk_num(*pws, "cal_measured_max_thrust_n", "powertrain_selection", false, true) ||
+            !chk_num(*pws, "cal_measured_r0_ohm", "powertrain_selection", false, true) ||
+            !chk_num(*pws, "cal_measured_hover_a", "powertrain_selection", false, true)) {
+            return false;
+        }
+    }
+
+    if (const auto *dp = doc_v2.find("discipline_params")) {
+        if (!dp->is_object()) return fail("invalid_project", "discipline_params must be an object");
+        if (!chk_int(*dp, "redundant_fcc_channels", "discipline_params", 1, 8)) return false;
+        for (const auto &[k, v] : *dp->as_object()) {
+            if (k == "payload_released" || k == "stealth_shaping" || k == "vortex_generators" ||
+                k == "use_stealth_ram" || k == "jet_afterburner" || k == "jet_ramjet" ||
+                k == "rocket_saturn_v_preset" || k == "afc_enabled" || k == "afc_backup_flaps_locked") {
+                if (!v.is_bool()) return fail("invalid_project", "discipline_params." + k + " must be bool");
+            } else if (k == "redundant_fcc_channels" || k == "afc_slots" || k == "inventor_preset_idx" || k == "human_scale_mode") {
+                int iv = 0;
+                if (!v.try_int(iv)) return fail("invalid_project", "discipline_params." + k + " must be int");
+            } else {
+                double d = 0.0;
+                if (!v.try_double(d)) return fail("invalid_project", "discipline_params." + k + " must be numeric");
+            }
+        }
+    }
+
+    if (const auto *ps = doc_v2.find("part_studio")) {
+        if (!ps->is_object()) return fail("invalid_project", "part_studio must be an object");
+        if (!check_allowed_keys(*ps, "part_studio", {
+                "part_name", "sketch_kind", "width_m", "length_m", "thickness_m", "hole_radius_m",
+                "revolve_360", "circular_pattern_count", "material_name", "density_kg_m3",
+                "freeform_mode", "picked_face_id", "active_workplane", "freeform_sketch",
+                "freeform_features", "attach_custom_part"})) return false;
+        if (!chk_num(*ps, "width_m", "part_studio", true, false) ||
+            !chk_num(*ps, "length_m", "part_studio", true, false) ||
+            !chk_num(*ps, "thickness_m", "part_studio", true, false) ||
+            !chk_num(*ps, "hole_radius_m", "part_studio", false, true) ||
+            !chk_int(*ps, "circular_pattern_count", "part_studio", 1, 64) ||
+            !chk_num(*ps, "density_kg_m3", "part_studio", true, false)) {
+            return false;
+        }
+    }
+
+    if (const auto *cl = doc_v2.find("composite_layup")) {
+        if (!cl->is_object()) return fail("invalid_project", "composite_layup must be an object");
+        if (!check_allowed_keys(*cl, "composite_layup", {"plies"})) return false;
+        if (const auto *pa = cl->find("plies")) {
+            if (!pa->as_array()) return fail("invalid_project", "composite_layup.plies must be an array");
+            for (const auto &ply : *pa->as_array()) {
+                if (!ply.is_object()) return fail("invalid_project", "composite ply must be an object");
+                if (!check_allowed_keys(ply, "composite_ply", {"material", "angle_rad", "thickness_m"})) return false;
+                if (!chk_str(ply, "material", "composite_ply") ||
+                    !chk_num(ply, "angle_rad", "composite_ply", false, false) ||
+                    !chk_num(ply, "thickness_m", "composite_ply", true, false)) return false;
+            }
+        }
+    }
+
+    if (const auto *bcs = doc_v2.find("boundary_conditions")) {
+        if (!bcs->is_object()) return fail("invalid_project", "boundary_conditions must be an object");
+        if (!check_allowed_keys(*bcs, "boundary_conditions", {
+                "conformal_mesh_tier", "fea_fixed_face_ids", "fea_loaded_face_ids",
+                "cfd_inlet_face_ids", "cfd_outlet_face_ids"})) return false;
+        if (!chk_int(*bcs, "conformal_mesh_tier", "boundary_conditions", 0, 2)) return false;
+        for (const char *fk : {"fea_fixed_face_ids", "fea_loaded_face_ids", "cfd_inlet_face_ids", "cfd_outlet_face_ids"}) {
+            if (const auto *fa = bcs->find(fk)) {
+                if (!fa->as_array()) return fail("invalid_project", std::string("boundary_conditions.") + fk + " must be array");
+                for (const auto &item : *fa->as_array()) {
+                    int id = -1;
+                    if (!item.try_int(id) || id < 0) {
+                        return fail("invalid_project", std::string("boundary_conditions.") + fk + " values must be int >= 0");
                     }
                 }
             }
         }
+    }
+
+    if (const auto *sc = doc_v2.find("solver_config")) {
+        if (!sc->is_object()) return fail("invalid_project", "solver_config must be an object");
+        if (!check_allowed_keys(*sc, "solver_config", {
+                "viscous_cfd_closure", "viscous_cfd_res", "viscous_cfd_max_iters",
+                "viscous_cfd_cont_tol", "viscous_cfd_mom_tol", "wall_heat_flux_w_m2",
+                "cfd_turbulence_intensity_pct", "cfd_wall_roughness_m", "cfd_outlet_gauge_pa",
+                "cfd_include_rotors", "nonlinear_fea_mode", "fea_load_factor_g",
+                "bird_velocity_m_s", "bird_mass_kg"})) return false;
+        if (!chk_int(*sc, "viscous_cfd_closure", "solver_config", 0, 3) ||
+            !chk_int(*sc, "viscous_cfd_res", "solver_config", 0, 2) ||
+            !chk_int(*sc, "viscous_cfd_max_iters", "solver_config", 1, 100000) ||
+            !chk_num(*sc, "viscous_cfd_cont_tol", "solver_config", true, false) ||
+            !chk_num(*sc, "viscous_cfd_mom_tol", "solver_config", true, false) ||
+            !chk_num(*sc, "wall_heat_flux_w_m2", "solver_config", false, false) ||
+            !chk_num(*sc, "cfd_turbulence_intensity_pct", "solver_config", false, true) ||
+            !chk_num(*sc, "cfd_wall_roughness_m", "solver_config", false, true) ||
+            !chk_num(*sc, "cfd_outlet_gauge_pa", "solver_config", false, false) ||
+            !chk_bool(*sc, "cfd_include_rotors", "solver_config") ||
+            !chk_int(*sc, "nonlinear_fea_mode", "solver_config", 0, 3) ||
+            !chk_num(*sc, "fea_load_factor_g", "solver_config", false, false) ||
+            !chk_num(*sc, "bird_velocity_m_s", "solver_config", false, true) ||
+            !chk_num(*sc, "bird_mass_kg", "solver_config", false, true)) {
+            return false;
+        }
+    }
+
+    if (const auto *geom = doc_v2.find("geometry")) {
+        if (!geom->is_object()) return fail("invalid_project", "geometry must be an object");
+        if (!check_allowed_keys(*geom, "geometry", {"assets", "legacy_parts", "legacy_rotors"})) return false;
+        if (const auto *assets = geom->find("assets")) {
+            if (!assets->as_array()) return fail("invalid_project", "geometry.assets must be an array");
+            std::set<std::string> seen_ids;
+            for (const auto &a : *assets->as_array()) {
+                if (!a.is_object()) return fail("invalid_project", "geometry.asset entry must be object");
+                if (!check_allowed_keys(a, "geometry.asset", {"id", "path", "sha256", "role"})) return false;
+                const auto *aid = a.find("id");
+                const auto *ap = a.find("path");
+                const auto *as = a.find("sha256");
+                const auto *ar = a.find("role");
+                if (!aid || !aid->is_string() || aid->get_string().empty() ||
+                    !ap || !ap->is_string() || ap->get_string().empty() ||
+                    !as || !as->is_string() || as->get_string().size() != 64 ||
+                    !ar || !ar->is_string()) {
+                    return fail("invalid_project", "geometry.asset requires valid id, path, 64-hex sha256, and role");
+                }
+                if (!seen_ids.insert(aid->get_string()).second) {
+                    return fail("invalid_project", "Duplicate geometry asset id: " + aid->get_string());
+                }
+                for (unsigned char c : as->get_string()) {
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                        return fail("invalid_project", "geometry.asset sha256 must be lowercase hex");
+                    }
+                }
+                const std::string &rstr = ar->get_string();
+                if (rstr != "exact_geometry" && rstr != "display_mesh" && rstr != "drawing" && rstr != "parametric_source") {
+                    return fail("invalid_project", "Invalid geometry.asset role: " + rstr);
+                }
+            }
+        }
+    }
+
+    if (const auto *exp = doc_v2.find("experiment")) {
+        if (!exp->is_object()) return fail("invalid_project", "experiment must be an object");
+        if (!check_allowed_keys(*exp, "experiment", {"scenario", "backend_id", "seed", "parameters"})) return false;
+        if (!chk_str(*exp, "scenario", "experiment", true) || !chk_str(*exp, "backend_id", "experiment", true)) return false;
+        if (const auto *sd = exp->find("seed")) {
+            std::int64_t s = -1;
+            if (!sd->try_i64(s) || s < 0) return fail("invalid_project", "experiment.seed must be >= 0");
+        }
+        if (const auto *pr = exp->find("parameters"); pr && !pr->is_object()) {
+            return fail("invalid_project", "experiment.parameters must be an object");
+        }
+    }
+
+    if (const auto *evs = doc_v2.find("evidence_records")) {
+        if (!evs->as_array()) return fail("invalid_project", "evidence_records must be an array");
+        for (const auto &ev : *evs->as_array()) {
+            if (!ev.is_object()) return fail("invalid_project", "evidence_record must be an object");
+            if (!check_allowed_keys(ev, "evidence_record", {
+                    "evidence_id", "status", "qualification_state", "solver_id",
+                    "document_revision", "revision_id", "engineering_input_sha256",
+                    "summary", "metrics", "artifacts"})) return false;
+            if (const auto *st = ev.find("status")) {
+                if (!st->is_string() ||
+                    (st->get_string() != "CURRENT" && st->get_string() != "STALE" &&
+                     st->get_string() != "FAILED" && st->get_string() != "INCONCLUSIVE")) {
+                    return fail("invalid_project", "Invalid evidence_record.status");
+                }
+            }
+            if (const auto *qs = ev.find("qualification_state")) {
+                if (!qs->is_string() ||
+                    (qs->get_string() != "DEVELOPMENT" && qs->get_string() != "QUALIFIED" &&
+                     qs->get_string() != "SYNTHETIC" && qs->get_string() != "UNVERIFIED")) {
+                    return fail("invalid_project", "Invalid evidence_record.qualification_state");
+                }
+            }
+            if (const auto *dr = ev.find("document_revision")) {
+                int dv = 0;
+                if (!dr->try_int(dv) || dv < 1) return fail("invalid_project", "evidence_record.document_revision must be >= 1");
+            }
+            if (const auto *mt = ev.find("metrics"); mt && !mt->is_object()) {
+                return fail("invalid_project", "evidence_record.metrics must be an object");
+            }
+            if (const auto *ar = ev.find("artifacts")) {
+                if (!ar->as_array()) return fail("invalid_project", "evidence_record.artifacts must be an array");
+                for (const auto &a : *ar->as_array()) {
+                    if (!a.is_string()) return fail("invalid_project", "evidence_record.artifacts items must be strings");
+                }
+            }
+        }
+    }
+
+    if (const auto *prefs = doc_v2.find("presentation_preferences")) {
+        if (!prefs->is_object()) return fail("invalid_project", "presentation_preferences must be an object");
+        if (const auto *us = prefs->find("unit_system")) {
+            if (!us->is_string() || (us->get_string() != "MetricSI" && us->get_string() != "AviationImperial")) {
+                return fail("invalid_project", "Invalid presentation_preferences.unit_system");
+            }
+        }
+        if (const auto *np = prefs->find("nav_preset")) {
+            const std::string s = np->is_string() ? np->get_string() : "";
+            if (s != "Standard" && s != "Fusion360" && s != "SolidWorks" && s != "Blender" && s != "SiemensNX") {
+                return fail("invalid_project", "Invalid presentation_preferences.nav_preset");
+            }
+        }
+    }
+
+    std::string g_err;
+    if (!validate_v2_assembly_and_graphs(doc_v2, &g_err)) {
+        return fail("invalid_project", g_err);
     }
     return true;
 }
@@ -1296,24 +2121,10 @@ DocumentValidationResult normalize_to_v2_document(const json::Value &parsed_root
     };
 
     if (doc_ver == "2.0") {
-        const auto *meta = parsed_root.find("metadata");
-        if (!meta || !meta->is_object()) {
-            res.error_category = "invalid_project";
-            res.error_message = "v2.0 document missing metadata object";
-            return res;
-        }
-        const std::string pid = meta->find("project_id") ? meta->find("project_id")->get_string() : "";
-        const std::string rid = meta->find("revision_id") ? meta->find("revision_id")->get_string() : "";
-        const std::string name = meta->find("name") ? meta->find("name")->get_string() : "";
-        if (!is_valid_uuid(pid) || !is_valid_uuid(rid) || name.empty()) {
-            res.error_category = "invalid_project";
-            res.error_message = "v2.0 document requires valid project_id, revision_id, and non-empty name";
-            return res;
-        }
-        std::string g_err;
-        if (!validate_v2_assembly_and_graphs(parsed_root, &g_err)) {
-            res.error_category = "invalid_project";
-            res.error_message = g_err;
+        std::string cat, msg;
+        if (!validate_v2_document_strict(parsed_root, &cat, &msg)) {
+            res.error_category = cat;
+            res.error_message = msg;
             return res;
         }
         out_v2 = parsed_root;
@@ -1601,10 +2412,21 @@ DocumentValidationResult normalize_to_v2_document(const json::Value &parsed_root
     }
     doc.set("solver_config", std::move(scfg));
 
-    // Geometry assets (if v1)
+    // Geometry assets + legacy parts/rotors (if v1 or v0.1)
     json::Value geom{json::Object{}};
     if (const auto *assets = parsed_root.find("assets")) geom.set("assets", *assets);
     else geom.set("assets", json::Array{});
+    if (is_v1 && parsed_root.find("vehicle") && parsed_root.find("vehicle")->find("snapshot")) {
+        const auto *snap = parsed_root.find("vehicle")->find("snapshot");
+        geom.set("legacy_parts", snap->find("parts") ? *snap->find("parts") : json::Value(json::Array{}));
+        geom.set("legacy_rotors", snap->find("rotors") ? *snap->find("rotors") : json::Value(json::Array{}));
+    } else if (is_legacy_01) {
+        geom.set("legacy_parts", parsed_root.find("parts") ? *parsed_root.find("parts") : json::Value(json::Array{}));
+        geom.set("legacy_rotors", parsed_root.find("rotors") ? *parsed_root.find("rotors") : json::Value(json::Array{}));
+    } else {
+        geom.set("legacy_parts", json::Array{});
+        geom.set("legacy_rotors", json::Array{});
+    }
     doc.set("geometry", std::move(geom));
 
     // Preserve structural v1 nodes cleanly as part_definitions + assembly.instances
@@ -1627,6 +2449,12 @@ DocumentValidationResult normalize_to_v2_document(const json::Value &parsed_root
                     pd.set("part_def_id", comp);
                     pd.set("catalog_id", comp);
                     pd.set("name", nd.find("name") ? nd.find("name")->get_string(comp) : comp);
+                    pd.set("category", "AssemblyComponent");
+                    if (const auto *ga = nd.find("geometry_asset_id"); ga && ga->is_string()) {
+                        pd.set("geometry_asset_id", *ga);
+                    } else {
+                        pd.set("geometry_asset_id", nullptr);
+                    }
                     pdefs.push_back(std::move(pd));
                 }
                 json::Value ins{json::Object{}};
@@ -1759,29 +2587,184 @@ bool save_project_recovery_snapshot_cpp(
     const std::string &v2_json_text,
     const std::string &doc_sha256,
     const std::string &eng_input_sha256,
-    std::string *error_out) {
+    std::string *error_out,
+    const std::filesystem::path &asset_source_root,
+    const std::string &session_id,
+    std::uint64_t expected_base_generation,
+    bool enforce_conflict_check,
+    std::uint64_t *out_committed_generation,
+    const RecoveryFaultHook *fault_hook) {
     if (!is_valid_uuid(project_id)) {
         if (error_out) *error_out = "Invalid project_id UUID for recovery snapshot";
         return false;
     }
+    std::string perr;
+    const auto parsed = json::parse(v2_json_text, &perr);
+    if (!parsed.has_value()) {
+        if (error_out) *error_out = "Recovery snapshot JSON parse failed: " + perr;
+        return false;
+    }
+
     const auto rec_dir = workspace_state_dir / "recovery" / project_id;
-    const auto snap_path = rec_dir / "last-valid.v2.json";
+    std::error_code ec;
+    std::filesystem::create_directories(rec_dir, ec);
+    if (ec) {
+        if (error_out) *error_out = "Failed to create recovery directory: " + ec.message();
+        return false;
+    }
+
+    std::uint64_t cur_gen = 0;
+    std::string cur_session;
+    const auto committed_path = rec_dir / "committed.v2.json";
+    if (std::filesystem::exists(committed_path, ec)) {
+        std::ifstream cfs(committed_path, std::ios::binary);
+        if (cfs.is_open()) {
+            std::string ctxt((std::istreambuf_iterator<char>(cfs)), std::istreambuf_iterator<char>());
+            if (const auto cp = json::parse(ctxt); cp.has_value() && cp->is_object()) {
+                std::int64_t g = 0;
+                if (cp->find("generation") && cp->find("generation")->try_i64(g) && g >= 0) {
+                    cur_gen = static_cast<std::uint64_t>(g);
+                }
+                if (cp->find("session_id") && cp->find("session_id")->is_string()) {
+                    cur_session = cp->find("session_id")->get_string();
+                }
+            }
+        }
+    }
+    if (enforce_conflict_check && !session_id.empty() && !cur_session.empty() &&
+        cur_session != session_id && cur_gen != expected_base_generation) {
+        if (error_out) {
+            *error_out = "Concurrent session conflict on project " + project_id +
+                         ": committed generation " + std::to_string(cur_gen) +
+                         " != session base generation " + std::to_string(expected_base_generation);
+        }
+        return false;
+    }
+
+    std::uint64_t max_seen_gen = cur_gen;
+    for (const auto &ent : std::filesystem::directory_iterator(rec_dir, ec)) {
+        if (!ent.is_directory()) continue;
+        const std::string fn = ent.path().filename().string();
+        if (fn.rfind("gen_", 0) == 0 && fn.size() > 4) {
+            try {
+                const auto gnum = static_cast<std::uint64_t>(std::stoull(fn.substr(4)));
+                max_seen_gen = std::max(max_seen_gen, gnum);
+            } catch (...) {
+            }
+        }
+    }
+
+    const std::uint64_t next_gen = max_seen_gen + 1;
+    char gbuf[32]{};
+    std::snprintf(gbuf, sizeof(gbuf), "gen_%06llu", static_cast<unsigned long long>(next_gen));
+    const std::string gen_dir_name(gbuf);
+    const auto gen_dir = rec_dir / gen_dir_name;
+    std::filesystem::remove_all(gen_dir, ec);
+    std::filesystem::create_directories(gen_dir, ec);
+    if (ec) {
+        if (error_out) *error_out = "Failed to create recovery generation directory: " + ec.message();
+        return false;
+    }
+
+    const std::filesystem::path eff_asset_src =
+        !asset_source_root.empty() ? asset_source_root : target_file_hint.parent_path();
+    const auto asset_stage = stage_document_assets_cpp(*parsed, eff_asset_src, gen_dir, false);
+    if (!asset_stage.ok) {
+        std::filesystem::remove_all(gen_dir, ec);
+        if (error_out) *error_out = asset_stage.error_message;
+        return false;
+    }
+
+    if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::BeforeSnapshotWrite) {
+        std::filesystem::remove_all(gen_dir, ec);
+        if (error_out) *error_out = "Simulated fault before recovery snapshot write";
+        return false;
+    }
+
+    const auto snap_path = gen_dir / "snapshot.v2.json";
     auto w1 = atomic_write_file(snap_path, v2_json_text);
     if (!w1.ok) {
+        std::filesystem::remove_all(gen_dir, ec);
         if (error_out) *error_out = w1.error_message;
         return false;
     }
+
+    if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::AfterSnapshotBeforeManifest) {
+        if (error_out) *error_out = "Simulated fault after snapshot write before manifest write";
+        return false;
+    }
+
+    std::string rev_id;
+    int doc_rev = 1;
+    if (const auto *mo = parsed->find("metadata")) {
+        if (mo->find("revision_id") && mo->find("revision_id")->is_string()) rev_id = mo->find("revision_id")->get_string();
+        if (mo->find("document_revision")) mo->find("document_revision")->try_int(doc_rev);
+    }
+    const std::string actual_doc_sha = doc_sha256.empty() ? json::jcs_sha256_hex(*parsed) : doc_sha256;
+    const std::string actual_eng_sha = eng_input_sha256.empty() ? compute_v2_engineering_input_sha256(*parsed) : eng_input_sha256;
+
     json::Value man{json::Object{}};
     man.set("document_version", "2.0");
+    man.set("generation", static_cast<std::int64_t>(next_gen));
+    man.set("base_generation", static_cast<std::int64_t>(cur_gen));
+    man.set("session_id", session_id);
     man.set("project_id", project_id);
+    man.set("revision_id", rev_id);
+    man.set("document_revision", doc_rev);
     man.set("project_path", target_file_hint.filename().string());
-    man.set("document_sha256", doc_sha256);
-    man.set("engineering_input_sha256", eng_input_sha256);
-    auto w2 = atomic_write_file(rec_dir / "manifest.v2.json", json::serialize_pretty(man));
+    man.set("document_sha256", actual_doc_sha);
+    man.set("engineering_input_sha256", actual_eng_sha);
+    auto w2 = atomic_write_file(gen_dir / "manifest.v2.json", json::serialize_pretty(man));
     if (!w2.ok) {
         if (error_out) *error_out = w2.error_message;
         return false;
     }
+
+    if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::AfterManifestBeforeCommitPointer) {
+        if (error_out) *error_out = "Simulated fault after manifest write before committed generation pointer";
+        return false;
+    }
+
+    json::Value committed{json::Object{}};
+    committed.set("document_version", "2.0");
+    committed.set("generation", static_cast<std::int64_t>(next_gen));
+    committed.set("generation_dir", gen_dir_name);
+    committed.set("session_id", session_id);
+    committed.set("project_id", project_id);
+    committed.set("revision_id", rev_id);
+    committed.set("document_revision", doc_rev);
+    committed.set("document_sha256", actual_doc_sha);
+    committed.set("engineering_input_sha256", actual_eng_sha);
+
+    TransactionalFaultHook commit_hook;
+    const TransactionalFaultHook *tx_hook = nullptr;
+    if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::AtCommitPointerReplace) {
+        commit_hook.fail_at = TransactionalFaultHook::Stage::BeforeAtomicReplace;
+        tx_hook = &commit_hook;
+    }
+    auto w3 = atomic_write_file(committed_path, json::serialize_pretty(committed), tx_hook);
+    if (!w3.ok) {
+        if (error_out) *error_out = w3.error_message;
+        return false;
+    }
+
+    // Retain committed generation + previous valid generation; clean older ones only after commit succeeds.
+    for (const auto &ent : std::filesystem::directory_iterator(rec_dir, ec)) {
+        if (!ent.is_directory()) continue;
+        const std::string fn = ent.path().filename().string();
+        if (fn.rfind("gen_", 0) == 0 && fn.size() > 4) {
+            try {
+                const auto gnum = static_cast<std::uint64_t>(std::stoull(fn.substr(4)));
+                if (gnum != cur_gen && gnum != next_gen && next_gen > 2 && gnum < next_gen - 1) {
+                    std::filesystem::remove_all(ent.path(), ec);
+                }
+            } catch (...) {
+            }
+        }
+    }
+
+    if (out_committed_generation) *out_committed_generation = next_gen;
+
     if (!target_file_hint.empty()) {
         const std::string hint_key = sha256_hex_str(target_file_hint.lexically_normal().generic_string()).substr(0, 24);
         json::Value ptr{json::Object{}};
@@ -1803,15 +2786,24 @@ bool save_project_version_snapshot_cpp(
     const std::string &eng_input_sha256,
     const std::string &note,
     DocumentVersionEntry *out_entry,
-    std::string *error_out) {
+    std::string *error_out,
+    const std::filesystem::path &asset_source_root) {
     if (!is_valid_uuid(project_id)) {
         if (error_out) *error_out = "Invalid project_id UUID for version snapshot";
         return false;
     }
+    std::string perr;
+    const auto parsed = json::parse(v2_json_text, &perr);
+    if (!parsed.has_value()) {
+        if (error_out) *error_out = "Version snapshot JSON parse failed: " + perr;
+        return false;
+    }
     const auto ver_root = workspace_state_dir / "versions" / project_id;
     const auto idx_path = ver_root / "index.v2.json";
-    std::vector<DocumentVersionEntry> existing = list_project_versions_cpp(workspace_state_dir, project_id, error_out);
-    if (error_out && !error_out->empty()) {
+    std::string idx_err;
+    std::vector<DocumentVersionEntry> existing = list_project_versions_cpp(workspace_state_dir, project_id, &idx_err);
+    if (!idx_err.empty()) {
+        if (error_out) *error_out = idx_err;
         return false;
     }
     int max_v = 0;
@@ -1820,7 +2812,15 @@ bool save_project_version_snapshot_cpp(
     char dir_buf[64]{};
     std::snprintf(dir_buf, sizeof(dir_buf), "v%04d_%s", next_v, doc_sha256.substr(0, 12).c_str());
     const std::string rel_id(dir_buf);
-    const auto ver_file = ver_root / rel_id / "project.v2.json";
+    const auto ver_dir = ver_root / rel_id;
+    const auto ver_file = ver_dir / "project.v2.json";
+
+    const auto stage_res = stage_document_assets_cpp(*parsed, asset_source_root, ver_dir, false);
+    if (!stage_res.ok) {
+        if (error_out) *error_out = stage_res.error_message;
+        return false;
+    }
+
     auto wf = atomic_write_file(ver_file, v2_json_text);
     if (!wf.ok) {
         if (error_out) *error_out = wf.error_message;
@@ -1906,38 +2906,159 @@ bool recover_project_snapshot_cpp(
     const std::filesystem::path &workspace_state_dir,
     const std::string &project_id,
     std::string &out_v2_json_text,
-    std::string *error_out) {
+    std::string *error_out,
+    const std::filesystem::path &restore_assets_to_root,
+    std::uint64_t *out_generation,
+    std::string *out_error_category) {
+    auto fail = [&](const char *cat, const std::string &msg) -> bool {
+        if (out_error_category) *out_error_category = cat;
+        if (error_out) *error_out = msg;
+        return false;
+    };
     if (!is_valid_uuid(project_id)) {
-        if (error_out) *error_out = "Invalid project_id UUID";
-        return false;
+        return fail("invalid_project", "Invalid project_id UUID");
     }
+
     const auto rec_dir = workspace_state_dir / "recovery" / project_id;
-    const auto snap_path = rec_dir / "last-valid.v2.json";
-    std::ifstream ifs(snap_path);
+    std::error_code ec;
+    const auto committed_path = rec_dir / "committed.v2.json";
+    std::filesystem::path gen_dir;
+    std::filesystem::path snap_path;
+    std::filesystem::path man_path;
+    std::string committed_doc_sha;
+    std::string committed_rev_id;
+    std::uint64_t gen_num = 0;
+    bool has_committed_ptr = false;
+
+    if (std::filesystem::exists(committed_path, ec)) {
+        has_committed_ptr = true;
+        std::ifstream cfs(committed_path, std::ios::binary);
+        if (!cfs.is_open()) {
+            return fail("corrupt_recovery", "Unable to open committed recovery pointer");
+        }
+        std::string ctxt((std::istreambuf_iterator<char>(cfs)), std::istreambuf_iterator<char>());
+        std::string cerr;
+        const auto cp = json::parse(ctxt, &cerr);
+        if (!cp.has_value() || !cp->is_object()) {
+            return fail("corrupt_recovery", "Committed recovery pointer corrupted: " + cerr);
+        }
+        if (!cp->find("project_id") || !cp->find("project_id")->is_string() ||
+            cp->find("project_id")->get_string() != project_id) {
+            return fail("corrupt_recovery", "Committed recovery pointer project_id mismatch");
+        }
+        const auto *gdv = cp->find("generation_dir");
+        if (!gdv || !gdv->is_string() || gdv->get_string().empty() ||
+            gdv->get_string().find('/') != std::string::npos ||
+            gdv->get_string().find('\\') != std::string::npos ||
+            gdv->get_string().find("..") != std::string::npos) {
+            return fail("corrupt_recovery", "Committed recovery pointer has invalid generation_dir");
+        }
+        std::int64_t g = 0;
+        if (cp->find("generation") && cp->find("generation")->try_i64(g) && g >= 1) {
+            gen_num = static_cast<std::uint64_t>(g);
+        }
+        if (cp->find("document_sha256") && cp->find("document_sha256")->is_string()) {
+            committed_doc_sha = cp->find("document_sha256")->get_string();
+        }
+        if (cp->find("revision_id") && cp->find("revision_id")->is_string()) {
+            committed_rev_id = cp->find("revision_id")->get_string();
+        }
+        gen_dir = rec_dir / gdv->get_string();
+        snap_path = gen_dir / "snapshot.v2.json";
+        man_path = gen_dir / "manifest.v2.json";
+    } else {
+        gen_dir = rec_dir;
+        snap_path = rec_dir / "last-valid.v2.json";
+        man_path = rec_dir / "manifest.v2.json";
+        if (!std::filesystem::exists(snap_path, ec) && !std::filesystem::exists(man_path, ec)) {
+            return fail("missing_recovery", "No recovery snapshot found for project " + project_id);
+        }
+    }
+
+    // Strictly require manifest to exist, open cleanly, parse as valid JSON, and carry required fields.
+    std::ifstream mfs(man_path, std::ios::binary);
+    if (!mfs.is_open()) {
+        return fail("corrupt_recovery", "Required recovery manifest is missing or unreadable");
+    }
+    std::string mtext((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
+    std::string merr;
+    const auto mp = json::parse(mtext, &merr);
+    if (!mp.has_value() || !mp->is_object()) {
+        return fail("corrupt_recovery", "Recovery manifest corrupted: " + merr);
+    }
+    if (!mp->find("document_version") || !mp->find("document_version")->is_string() ||
+        mp->find("document_version")->get_string() != "2.0") {
+        return fail("corrupt_recovery", "Recovery manifest document_version invalid or missing");
+    }
+    if (!mp->find("project_id") || !mp->find("project_id")->is_string() ||
+        mp->find("project_id")->get_string() != project_id) {
+        return fail("corrupt_recovery", "Recovery manifest project_id mismatch");
+    }
+    const auto *es_v = mp->find("document_sha256");
+    const auto *eh_v = mp->find("engineering_input_sha256");
+    const auto *rid_v = mp->find("revision_id");
+    int man_doc_rev = 0;
+    const auto *dr_v = mp->find("document_revision");
+    if (!es_v || !es_v->is_string() || es_v->get_string().size() != 64 ||
+        !eh_v || !eh_v->is_string() || eh_v->get_string().size() != 64 ||
+        !rid_v || !rid_v->is_string() || !is_valid_uuid(rid_v->get_string()) ||
+        !dr_v || !dr_v->try_int(man_doc_rev) || man_doc_rev < 1) {
+        return fail("corrupt_recovery", "Recovery manifest missing required digests or revision identity");
+    }
+    if (has_committed_ptr) {
+        if (committed_doc_sha != es_v->get_string() || (!committed_rev_id.empty() && committed_rev_id != rid_v->get_string())) {
+            return fail("corrupt_recovery", "Committed recovery pointer mismatches generation manifest");
+        }
+    }
+
+    std::ifstream ifs(snap_path, std::ios::binary);
     if (!ifs.is_open()) {
-        if (error_out) *error_out = "No recovery snapshot found for project " + project_id;
-        return false;
+        return fail("missing_recovery", "Recovery snapshot file is missing or unreadable");
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     std::string perr;
     const auto parsed = json::parse(text, &perr);
     if (!parsed.has_value()) {
-        if (error_out) *error_out = "Recovery snapshot corrupted: " + perr;
-        return false;
+        return fail("corrupt_recovery", "Recovery snapshot corrupted: " + perr);
     }
-    const auto man_path = rec_dir / "manifest.v2.json";
-    std::ifstream mfs(man_path);
-    if (mfs.is_open()) {
-        std::string mtext((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
-        if (const auto mp = json::parse(mtext); mp.has_value()) {
-            if (const auto *es = mp->find("document_sha256")) {
-                if (json::jcs_sha256_hex(*parsed) != es->get_string()) {
-                    if (error_out) *error_out = "Recovery snapshot failed SHA-256 integrity verification";
-                    return false;
-                }
-            }
+
+    json::Value validated_v2;
+    const auto norm = normalize_to_v2_document(*parsed, validated_v2);
+    if (!norm.ok) {
+        return fail(norm.error_category.c_str(), "Recovery snapshot schema validation failed: " + norm.error_message);
+    }
+    const auto *smeta = validated_v2.find("metadata");
+    if (!smeta ||
+        !smeta->find("project_id") || smeta->find("project_id")->get_string() != project_id ||
+        !smeta->find("revision_id") || smeta->find("revision_id")->get_string() != rid_v->get_string()) {
+        return fail("corrupt_recovery", "Recovery snapshot identity mismatches manifest");
+    }
+    int snap_doc_rev = 1;
+    if (smeta->find("document_revision") && !smeta->find("document_revision")->try_int(snap_doc_rev)) {
+        return fail("corrupt_recovery", "Recovery snapshot document_revision invalid");
+    }
+    if (snap_doc_rev != man_doc_rev) {
+        return fail("corrupt_recovery", "Recovery snapshot document_revision mismatches manifest");
+    }
+    if (json::jcs_sha256_hex(*parsed) != es_v->get_string()) {
+        return fail("corrupt_recovery", "Recovery snapshot failed JCS SHA-256 integrity verification");
+    }
+    if (compute_v2_engineering_input_sha256(validated_v2) != eh_v->get_string()) {
+        return fail("corrupt_recovery", "Recovery snapshot failed engineering fingerprint verification");
+    }
+
+    std::string asset_cat, asset_det;
+    if (!verify_document_assets_safe(validated_v2, gen_dir, &asset_cat, &asset_det)) {
+        return fail(asset_cat.c_str(), asset_det);
+    }
+    if (!restore_assets_to_root.empty()) {
+        const auto stage_res = stage_document_assets_cpp(validated_v2, gen_dir, restore_assets_to_root, false);
+        if (!stage_res.ok) {
+            return fail("corrupt_asset", stage_res.error_message);
         }
     }
+
+    if (out_generation) *out_generation = gen_num;
     out_v2_json_text = std::move(text);
     return true;
 }

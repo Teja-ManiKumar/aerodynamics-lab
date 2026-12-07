@@ -18,17 +18,22 @@ sys.path[:0] = [str(ROOT / "apps/api"), str(ROOT / "packages"), str(ROOT / "pack
 from aeroforge_schemas.document_v2 import (  # noqa: E402
     AssemblyInstanceV2,
     AssemblyV2,
+    ElectricalConnectionV2,
     EngineeringDocumentV2,
     EvidenceRecordV2,
+    LegacyExportIncompatibilityError,
     MechanicalMateV2,
     PartDefinitionV2,
+    check_v1_export_compatibility,
     export_v2_to_v1,
+    export_v2_to_v1_with_report,
     fork_document,
     jcs_canonical_bytes,
     jcs_canonicalize,
     migrate_to_v2,
     strict_json_loads,
 )
+from aeroforge_schemas.project import GeometryAsset  # noqa: E402
 from app.services.project_assets import asset_bytes  # noqa: E402
 from desktop_worker.project_workflow import (  # noqa: E402
     ProjectWorkflowError,
@@ -110,8 +115,34 @@ def test_all_frozen_phase2_fixtures_migrate_and_preserve_unknown_backends() -> N
         if fn == "with_cfd_fea_bcs.json":
             assert doc.boundary_conditions.fea_fixed_face_ids == [0, 3]
             assert doc.boundary_conditions.cfd_inlet_face_ids == [4]
-        v1_back = export_v2_to_v1(doc)
-        assert v1_back.document_version == "1.0"
+        if fn in ("legacy_multirotor.json", "v1_engineering_project.json"):
+            # True Version 1.0 compatible fixtures MUST export cleanly and match representable semantics on re-import
+            assert check_v1_export_compatibility(doc) == []
+            v1_back = export_v2_to_v1(doc)
+            assert v1_back.document_version == "1.0"
+            reimported = migrate_to_v2(v1_back.model_dump(mode="json"))
+            assert reimported.metadata.project_id == doc.metadata.project_id
+            assert reimported.metadata.name == doc.metadata.name
+            assert reimported.classification.vehicle_family == doc.classification.vehicle_family
+            assert reimported.environment.model_dump(mode="json") == doc.environment.model_dump(mode="json")
+            assert reimported.experiment.model_dump(mode="json") == doc.experiment.model_dump(mode="json")
+            assert [a.model_dump(mode="json") for a in reimported.geometry.assets] == [
+                a.model_dump(mode="json") for a in doc.geometry.assets
+            ]
+            assert len(reimported.assembly.instances) == len(doc.assembly.instances)
+            assert reimported.geometry.legacy_parts == doc.geometry.legacy_parts
+            assert reimported.geometry.legacy_rotors == doc.geometry.legacy_rotors
+        else:
+            # Fixtures with native V2 properties/backends CANNOT pretend lossless V1 export without lossy consent
+            issues = check_v1_export_compatibility(doc)
+            assert issues
+            with pytest.raises(LegacyExportIncompatibilityError):
+                export_v2_to_v1(doc)
+            orig_fp = doc.fingerprint()
+            lossy_rep = export_v2_to_v1_with_report(doc, allow_lossy=True)
+            assert lossy_rep["lossy"] is True
+            assert lossy_rep["incompatible_properties"] == issues
+            assert doc.fingerprint() == orig_fp  # Original V2 document unchanged
 
     # Unknown historical backend_id preserved cleanly without dropping experiment record
     custom_v2 = create_document_v2("Historical Solver Doc")
@@ -245,3 +276,145 @@ def test_benchmark_200_v2_migration_and_save_open_latency(tmp_path: Path) -> Non
     open_s = time.perf_counter() - t1
     assert reopened.fingerprint() == doc.fingerprint()
     assert json_s < 1.0 and open_s < 3.0 and save_cold_assets_s < 20.0 and save_warm_s < 20.0
+
+
+def test_supported_and_unsupported_v1_export_contract_all_families() -> None:
+    """Test F & G: all 4 V1 classifications roundtrip without helicopter->multirotor substitution;
+    unsupported classifications/backends/properties fail closed unless lossy export explicitly authorized."""
+    for fam in ("multirotor", "fixed_wing", "helicopter", "vtol"):
+        doc = create_document_v2(f"Clean V1 {fam}", vehicle_family=fam)
+        doc.experiment.backend_id = "unassigned"
+        doc.experiment.parameters = {"alpha_rad": 0.12, "tag": fam}
+        doc.assembly.part_definitions.append(
+            PartDefinitionV2(part_def_id="comp_root", catalog_id="comp_root", name="Root", category="AssemblyComponent")
+        )
+        doc.assembly.instances.append(
+            AssemblyInstanceV2(instance_id="root", part_def_id="comp_root", name="Root", orientation_wxyz=(1.0, 0.0, 0.0, 0.0))
+        )
+        assert check_v1_export_compatibility(doc) == []
+        v1 = export_v2_to_v1(doc)
+        assert v1.aircraft_family == fam
+        assert v1.experiment.backend_id == "unassigned"
+        assert v1.experiment.parameters == {"alpha_rad": 0.12, "tag": fam}
+        reimp = migrate_to_v2(v1.model_dump(mode="json"))
+        assert reimp.classification.vehicle_family == fam
+        assert reimp.metadata.project_id == doc.metadata.project_id
+        assert [i.instance_id for i in reimp.assembly.instances] == ["root"]
+
+    # Unsupported backend or family or electrical connections refuses lossless export cleanly
+    heli_native = create_document_v2("Native Heli", vehicle_family="helicopter")
+    heli_native.experiment.backend_id = "custom_rotary_cfd_solver"
+    heli_native.assembly.electrical_connections.append(
+        ElectricalConnectionV2(id="wire_1", source_node="bat", target_node="esc")
+    )
+    orig_fp = heli_native.fingerprint()
+    with pytest.raises(LegacyExportIncompatibilityError) as exc_info:
+        export_v2_to_v1(heli_native)
+    assert any("experiment.backend_id" in s for s in exc_info.value.incompatibilities)
+    assert any("electrical_connections" in s for s in exc_info.value.incompatibilities)
+    rep = export_v2_to_v1_with_report(heli_native, allow_lossy=True)
+    assert rep["lossy"] is True
+    assert rep["project"].aircraft_family == "helicopter"
+    assert heli_native.fingerprint() == orig_fp
+
+
+def test_python_recovery_failures_interruption_and_concurrent_sessions(tmp_path: Path) -> None:
+    """Test H & I & K in Python workflow: missing/corrupt manifest, digest/project mismatch, missing asset,
+    interrupted generation updates preserving prior generation, concurrent conflict, and immutable version protection."""
+    from desktop_worker.project_workflow import write_recovery_snapshot_v2
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    asset_rel = "assets/wing.step"
+    asset_file = work_dir / asset_rel
+    asset_file.parent.mkdir(parents=True)
+    asset_bytes_data = b"ISO-10303-21;SYNTHETIC_WING;"
+    asset_file.write_bytes(asset_bytes_data)
+    asset_sha = sha256(asset_bytes_data).hexdigest()
+
+    doc = create_document_v2("Recovery Suite")
+    doc.geometry.assets.append(GeometryAsset(id="wing_step", path=asset_rel, sha256=asset_sha, role="exact_geometry"))
+    doc.evidence_records.append(
+        EvidenceRecordV2(
+            status="CURRENT",
+            qualification_state="DEVELOPMENT",
+            solver_id="lab_core_viscous_cfd",
+            document_revision=1,
+            revision_id=doc.metadata.revision_id,
+            engineering_input_sha256=doc.engineering_input_sha256(),
+            summary="Baseline CFD",
+            metrics={"cl": 0.72, "cd": 0.045},
+            artifacts=["results/cl_cd.csv"],
+        )
+    )
+    proj_file = work_dir / "proj.v2.json"
+    save1 = save_and_version_document_v2(doc, work_dir, proj_file, session_id="sess_a", expected_base_generation=0, note="v1")
+    gen1 = save1["recovery_generation"]
+    assert gen1 == 1
+
+    # Test K: attempting to save directly onto immutable version snapshot file refuses fail-closed
+    ver_file = work_dir / save1["version"]["path"]
+    ver_bytes_before = ver_file.read_bytes()
+    with pytest.raises(ProjectWorkflowError, match="immutable"):
+        save_and_version_document_v2(doc, work_dir, ver_file, create_version=False)
+    assert ver_file.read_bytes() == ver_bytes_before
+
+    # Interrupted gen 2 across all fault stages leaves gen 1 cleanly recoverable
+    doc2 = EngineeringDocumentV2.model_validate(doc.model_dump(mode="json"))
+    doc2.vehicle_params.wingspan_m = 2.9
+    doc2.bump_revision("expand span")
+    for stage in ("before_snapshot", "after_snapshot_before_manifest", "after_manifest_before_commit", "at_commit"):
+        with pytest.raises(ProjectWorkflowError):
+            write_recovery_snapshot_v2(
+                doc2, proj_file, work_dir, session_id="sess_a", expected_base_generation=gen1, fault_stage=stage
+            )
+        rec = recover_last_valid_document_v2(proj_file)
+        assert rec["recovered"] is True
+        assert rec["document"]["metadata"]["document_revision"] == 1
+        assert rec["document"]["evidence_records"][0]["metrics"] == {"cl": 0.72, "cd": 0.045}
+        assert rec["document"]["evidence_records"][0]["artifacts"] == ["results/cl_cd.csv"]
+
+    # Commit gen 2 cleanly under sess_a; concurrent stale sess_b at base gen1 MUST fail conflict check
+    write_recovery_snapshot_v2(doc2, proj_file, work_dir, session_id="sess_a", expected_base_generation=gen1)
+    with pytest.raises(ProjectWorkflowError, match="Concurrent session conflict"):
+        write_recovery_snapshot_v2(doc, proj_file, work_dir, session_id="sess_b", expected_base_generation=gen1)
+
+    # Corrupt/missing manifest, digest, project_id, missing asset on committed generation MUST fail closed
+    rec_root = work_dir / ".aerolab-recovery" / doc.metadata.project_id
+    man_file = rec_root / "gen_000002" / "manifest.v2.json"
+    orig_man = man_file.read_text(encoding="utf-8")
+
+    man_file.write_text('{"document_version":"2.0","project_id":"' + doc.metadata.project_id + '"}', encoding="utf-8")
+    with pytest.raises(ProjectWorkflowError):
+        recover_last_valid_document_v2(proj_file)
+
+    man_file.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ProjectWorkflowError):
+        recover_last_valid_document_v2(proj_file)
+
+    man_file.unlink()
+    with pytest.raises(ProjectWorkflowError):
+        recover_last_valid_document_v2(proj_file)
+
+    # Missing asset inside generation dir fails recovery
+    man_file.write_text(orig_man, encoding="utf-8")
+    (rec_root / "gen_000002" / asset_rel).unlink()
+    with pytest.raises(ProjectWorkflowError):
+        recover_last_valid_document_v2(proj_file)
+
+
+def test_python_v2_validation_rejects_invalid_variants() -> None:
+    """Section 10 validation coverage in Python matching strict C++ rules."""
+    base = create_document_v2("Validation Parity Base").model_dump(mode="json")
+    bad_cases = [
+        dict(base, schema_id="wrong.schema"),
+        dict(base, conventions=dict(base["conventions"], units="Imperial")),
+        dict(base, conventions=dict(base["conventions"], world_frame="ned")),
+        dict(base, vehicle_params=dict(base["vehicle_params"], rotor_count="four")),
+        dict(base, vehicle_params=dict(base["vehicle_params"], wingspan_m=-1.5)),
+        dict(base, classification=dict(base["classification"], vehicle_family="submarine")),
+        dict(base, mandatory_extension={"active": True}),
+    ]
+    for bad in bad_cases:
+        with pytest.raises(ProjectWorkflowError):
+            inspect_and_validate_document_v2(json.dumps(bad))

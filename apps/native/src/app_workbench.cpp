@@ -38,6 +38,7 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     doc_meta = DocumentIdentityMeta{};
     doc_meta.project_id = lab::generate_uuid_v4();
     doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
     init_default_mates_for_params(params);
     load_or_init_keymap();
@@ -52,6 +53,7 @@ void AppWorkbench::init_headless_for_tests(const std::filesystem::path &repo_roo
     doc_meta = DocumentIdentityMeta{};
     doc_meta.project_id = lab::generate_uuid_v4();
     doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
     init_default_mates_for_params(params);
     rebuild_geometry();
@@ -89,6 +91,51 @@ void AppWorkbench::recenter_section_cut() {
     section_cut.offset_m = 0.5f * (bmin[a] + bmax[a]);
 }
 
+namespace {
+
+bool is_inside_immutable_versions_dir(const std::filesystem::path &state_dir, const std::filesystem::path &candidate) {
+    std::error_code ec;
+    const auto ver_root = std::filesystem::weakly_canonical(state_dir / "versions", ec);
+    if (ec) return false;
+    const auto cand_canon = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) return false;
+    const std::string vr = ver_root.generic_string();
+    const std::string cp = cand_canon.generic_string();
+    return cp.size() > vr.size() && cp.compare(0, vr.size(), vr) == 0 && cp[vr.size()] == '/';
+}
+
+std::uint64_t read_committed_recovery_gen(const std::filesystem::path &state_dir, const std::string &project_id) {
+    if (!lab::is_valid_uuid(project_id)) return 0;
+    const auto cpath = state_dir / "recovery" / project_id / "committed.v2.json";
+    std::ifstream ifs(cpath, std::ios::binary);
+    if (!ifs.is_open()) return 0;
+    const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto parsed = lab::json::parse(txt);
+    if (!parsed.has_value()) return 0;
+    std::int64_t g = 0;
+    if (parsed->find("generation") && parsed->find("generation")->try_i64(g) && g > 0) {
+        return static_cast<std::uint64_t>(g);
+    }
+    return 0;
+}
+
+std::filesystem::path resolve_committed_recovery_dir(const std::filesystem::path &state_dir, const std::string &project_id) {
+    const auto rec_dir = state_dir / "recovery" / project_id;
+    const auto cpath = rec_dir / "committed.v2.json";
+    std::ifstream ifs(cpath, std::ios::binary);
+    if (ifs.is_open()) {
+        const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
+            if (const auto *gd = parsed->find("generation_dir"); gd && gd->is_string() && !gd->get_string().empty()) {
+                return rec_dir / gd->get_string();
+            }
+        }
+    }
+    return rec_dir;
+}
+
+} // namespace
+
 bool AppWorkbench::autosave_session() {
     if (!ipc_) return false;
     if (!lab::is_valid_uuid(doc_meta.project_id)) {
@@ -97,27 +144,43 @@ bool AppWorkbench::autosave_session() {
     if (!lab::is_valid_uuid(doc_meta.revision_id)) {
         doc_meta.revision_id = lab::generate_uuid_v4();
     }
-    const std::uint64_t cur_rev = compute_design_revision_hash(params);
-    if (cur_rev == last_autosaved_rev_ && cur_rev != 0) {
-        return true;
+    if (!lab::is_valid_uuid(doc_meta.recovery_session_id)) {
+        doc_meta.recovery_session_id = lab::generate_uuid_v4();
     }
+    const std::uint64_t cur_rev = compute_design_revision_hash(params);
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     const std::string text = WorkerIPC::build_document_v2_json(
         params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
-    const auto parsed = lab::json::parse(text);
-    const std::string doc_sha = parsed.has_value() ? lab::json::jcs_sha256_hex(*parsed) : std::string{};
-    const std::string eng_sha = parsed.has_value() ? lab::compute_v2_engineering_input_sha256(*parsed) : doc_meta.engineering_input_sha256;
+    auto parsed = lab::json::parse(text);
+    if (!parsed.has_value()) return false;
+    lab::reconcile_v2_evidence_staleness(*parsed);
+    const std::string doc_sha = lab::json::jcs_sha256_hex(*parsed);
+    const std::string eng_sha = lab::compute_v2_engineering_input_sha256(*parsed);
     doc_meta.engineering_input_sha256 = eng_sha;
+
+    if (cur_rev == last_autosaved_rev_ && cur_rev != 0 && doc_sha == last_autosaved_doc_sha_) {
+        return true;
+    }
 
     const std::filesystem::path hint = doc_meta.active_file_path.empty()
                                            ? (state_dir / "untitled.aeroproj.json")
                                            : std::filesystem::path(doc_meta.active_file_path);
+    const std::filesystem::path eff_asset_src =
+        !doc_meta.source_asset_root.empty()
+            ? std::filesystem::path(doc_meta.source_asset_root)
+            : (doc_meta.active_file_path.empty() ? std::filesystem::path{} : std::filesystem::path(doc_meta.active_file_path).parent_path());
+
     std::string err;
+    std::uint64_t new_gen = doc_meta.recovery_generation;
     if (lab::save_project_recovery_snapshot_cpp(
-            state_dir, doc_meta.project_id, hint, text, doc_sha, eng_sha, &err)) {
+            state_dir, doc_meta.project_id, hint, text, doc_sha, eng_sha, &err,
+            eff_asset_src, doc_meta.recovery_session_id, doc_meta.recovery_generation, true, &new_gen, nullptr)) {
+        doc_meta.recovery_generation = new_gen;
         last_autosaved_rev_ = cur_rev;
+        last_autosaved_doc_sha_ = doc_sha;
         return true;
     }
+    export_banner = "Autosave recovery failed: " + err;
     return false;
 }
 
@@ -125,10 +188,13 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     std::string text;
     std::string err;
-    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err)) {
+    std::uint64_t rec_gen = 0;
+    std::string err_cat;
+    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err, {}, &rec_gen, &err_cat)) {
         export_banner = "Recovery failed: " + err;
         return false;
     }
+    const auto gen_dir = resolve_committed_recovery_dir(state_dir, project_id);
     AircraftDesignParams loaded{};
     DocumentIdentityMeta loaded_meta{};
     CameraOrbitState cam_cand = camera;
@@ -136,11 +202,16 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     ShadingMode sh_cand = shading_mode;
     ViewportLayout vl_cand = viewport_layout;
     if (!WorkerIPC::load_document_v2_json(
-            text, loaded, loaded_meta, &cam_cand, &sec_cand, &sh_cand, &vl_cand, &err)) {
+            text, loaded, loaded_meta, &cam_cand, &sec_cand, &sh_cand, &vl_cand, &err, gen_dir)) {
         export_banner = "Recovery validation failed: " + err;
         return false;
     }
     push_undo_snapshot();
+    loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
+                                          ? doc_meta.recovery_session_id
+                                          : lab::generate_uuid_v4();
+    loaded_meta.recovery_generation = rec_gen;
+    loaded_meta.active_file_path = (doc_meta.project_id == loaded_meta.project_id) ? doc_meta.active_file_path : "";
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     camera = cam_cand;
@@ -162,6 +233,11 @@ bool AppWorkbench::restore_last_session() {
         if (lab::recover_project_snapshot_cpp(state_dir, doc_meta.project_id, text, &err)) {
             return restore_recovery_for_project(doc_meta.project_id);
         }
+        // Only fall back to legacy single-file autosave when no project-scoped generation or pointer existed at all
+        if (std::filesystem::exists(state_dir / "recovery" / doc_meta.project_id)) {
+            export_banner = "Recovery failed: " + err;
+            return false;
+        }
     }
     const auto legacy_src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
     std::ifstream ifs(legacy_src);
@@ -175,6 +251,9 @@ bool AppWorkbench::restore_last_session() {
     std::string err;
     if (!text.empty() && WorkerIPC::load_document_v2_json(text, loaded, loaded_meta, nullptr, nullptr, nullptr, nullptr, &err)) {
         push_undo_snapshot();
+        loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
+                                              ? doc_meta.recovery_session_id
+                                              : lab::generate_uuid_v4();
         params = std::move(loaded);
         doc_meta = std::move(loaded_meta);
         cfd_fea_cache = EmbeddedCfdFeaCache{};
@@ -191,8 +270,10 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     doc_meta = DocumentIdentityMeta{};
     doc_meta.project_id = lab::generate_uuid_v4();
     doc_meta.revision_id = lab::generate_uuid_v4();
+    doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
     last_autosaved_rev_ = 0;
+    last_autosaved_doc_sha_.clear();
     switch_family(family);
     export_banner = "Created new project (" + doc_meta.project_id.substr(0, 8) + ")";
     return true;
@@ -219,6 +300,12 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     }
     push_undo_snapshot();
     loaded_meta.active_file_path = path.string();
+    loaded_meta.source_asset_root = path.parent_path().string();
+    loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
+                                          ? doc_meta.recovery_session_id
+                                          : lab::generate_uuid_v4();
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    loaded_meta.recovery_generation = read_committed_recovery_gen(state_dir, loaded_meta.project_id);
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     camera = cam_cand;
@@ -232,40 +319,133 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     return true;
 }
 
+lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
+    const std::filesystem::path &path,
+    const lab::TransactionalFaultHook *fault_hook,
+    const lab::RecoveryFaultHook *rec_fault_hook) {
+    lab::SaveOperationResult out;
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    if (is_inside_immutable_versions_dir(state_dir, path)) {
+        out.status = lab::SaveStatus::Failed;
+        out.detail = "Refused overwrite of immutable historical version snapshot: " + path.string();
+        doc_meta.last_save_result = out;
+        export_banner = "Save REFUSED: " + out.detail;
+        return out;
+    }
+    if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
+    if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
+    if (!lab::is_valid_uuid(doc_meta.recovery_session_id)) doc_meta.recovery_session_id = lab::generate_uuid_v4();
+
+    const std::string text = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    auto parsed = lab::json::parse(text);
+    if (!parsed.has_value()) {
+        out.status = lab::SaveStatus::Failed;
+        out.detail = "Serialized document failed strict parse";
+        doc_meta.last_save_result = out;
+        export_banner = "Save FAILED: " + out.detail;
+        return out;
+    }
+    const std::string doc_sha = lab::json::jcs_sha256_hex(*parsed);
+    const std::string eng_sha = lab::compute_v2_engineering_input_sha256(*parsed);
+    doc_meta.engineering_input_sha256 = eng_sha;
+
+    const std::filesystem::path eff_asset_src =
+        !doc_meta.source_asset_root.empty() ? std::filesystem::path(doc_meta.source_asset_root) : path.parent_path();
+    const auto stage_res = lab::stage_document_assets_cpp(*parsed, eff_asset_src, path.parent_path(), false);
+    if (!stage_res.ok) {
+        out.status = lab::SaveStatus::Failed;
+        out.detail = stage_res.error_message;
+        doc_meta.last_save_result = out;
+        export_banner = "Save FAILED (asset integrity error): " + stage_res.error_message;
+        return out;
+    }
+
+    const auto wr = lab::atomic_write_file(path, text, fault_hook);
+    if (!wr.ok) {
+        out.status = lab::SaveStatus::Failed;
+        out.detail = wr.error_message;
+        doc_meta.last_save_result = out;
+        export_banner = "Save FAILED (" + wr.error_message + "): " + path.string();
+        return out;
+    }
+
+    out.main_document_saved = true;
+    doc_meta.active_file_path = path.string();
+    doc_meta.source_asset_root = path.parent_path().string();
+    doc_meta.has_authoritative_doc = true;
+    doc_meta.authoritative_doc = *parsed;
+    doc_meta.baseline_owned_state = WorkerIPC::capture_owned_runtime_snapshot(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+
+    std::string rec_err;
+    std::uint64_t new_gen = doc_meta.recovery_generation;
+    const bool rec_ok = lab::save_project_recovery_snapshot_cpp(
+        state_dir, doc_meta.project_id, path, text, doc_sha, eng_sha, &rec_err,
+        path.parent_path(), doc_meta.recovery_session_id, doc_meta.recovery_generation, true, &new_gen, rec_fault_hook);
+    if (!rec_ok) {
+        out.status = lab::SaveStatus::PartialRecoveryFailed;
+        out.recovery_snapshot_saved = false;
+        out.detail = "Main document saved cleanly, but recovery snapshot failed: " + rec_err;
+        doc_meta.last_save_result = out;
+        export_banner = "Saved main document to " + path.string() + " [PARTIAL: recovery FAILED: " + rec_err + "]";
+        return out;
+    }
+
+    doc_meta.recovery_generation = new_gen;
+    last_autosaved_rev_ = compute_design_revision_hash(params);
+    last_autosaved_doc_sha_ = doc_sha;
+    out.status = lab::SaveStatus::CompleteSuccess;
+    out.recovery_snapshot_saved = true;
+    out.detail = "Main document, assets, and recovery snapshot verified";
+    doc_meta.last_save_result = out;
+    export_banner = "Saved project [" + doc_meta.project_id.substr(0, 8) + " rev " +
+                    std::to_string(doc_meta.document_revision) + "] to " + path.string();
+    return out;
+}
+
 bool AppWorkbench::save_project_file(const std::filesystem::path &path, const lab::TransactionalFaultHook *fault_hook) {
+    const auto res = save_project_file_detailed(path, fault_hook, nullptr);
+    return res.status == lab::SaveStatus::CompleteSuccess;
+}
+
+bool AppWorkbench::save_project_copy_preserving_id(const std::filesystem::path &path) {
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    if (is_inside_immutable_versions_dir(state_dir, path)) {
+        export_banner = "Save Copy REFUSED: cannot overwrite historical version snapshot";
+        return false;
+    }
     if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
     if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
     const std::string text = WorkerIPC::build_document_v2_json(
         params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
     const auto parsed = lab::json::parse(text);
-    const std::string doc_sha = parsed.has_value() ? lab::json::jcs_sha256_hex(*parsed) : std::string{};
-    const std::string eng_sha = parsed.has_value() ? lab::compute_v2_engineering_input_sha256(*parsed) : std::string{};
-    doc_meta.engineering_input_sha256 = eng_sha;
-
-    const auto wr = lab::atomic_write_file(path, text, fault_hook);
-    if (!wr.ok) {
-        export_banner = "Save FAILED (" + wr.error_message + "): " + path.string();
+    if (!parsed.has_value()) {
+        export_banner = "Save Copy FAILED: internal serialization parse error";
         return false;
     }
-    doc_meta.active_file_path = path.string();
-    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
-    lab::save_project_recovery_snapshot_cpp(state_dir, doc_meta.project_id, path, text, doc_sha, eng_sha);
-    last_autosaved_rev_ = compute_design_revision_hash(params);
-    export_banner = "Saved project [" + doc_meta.project_id.substr(0, 8) + " rev " +
-                    std::to_string(doc_meta.document_revision) + "] to " + path.string();
+    const std::filesystem::path eff_asset_src =
+        !doc_meta.source_asset_root.empty() ? std::filesystem::path(doc_meta.source_asset_root) : path.parent_path();
+    const auto stage_res = lab::stage_document_assets_cpp(*parsed, eff_asset_src, path.parent_path(), false);
+    if (!stage_res.ok) {
+        export_banner = "Save Copy FAILED (asset integrity error): " + stage_res.error_message;
+        return false;
+    }
+    const auto wr = lab::atomic_write_file(path, text);
+    if (!wr.ok) {
+        export_banner = "Save Copy FAILED (" + wr.error_message + "): " + path.string();
+        return false;
+    }
+    export_banner = "Saved copy [" + doc_meta.project_id.substr(0, 8) + "] with verified assets to " + path.string();
     return true;
 }
 
-bool AppWorkbench::save_project_copy_preserving_id(const std::filesystem::path &path) {
-    const std::string prev_active = doc_meta.active_file_path;
-    const bool ok = save_project_file(path, nullptr);
-    if (ok && !prev_active.empty()) {
-        doc_meta.active_file_path = prev_active;
-    }
-    return ok;
-}
-
 bool AppWorkbench::fork_project_to_file(const std::filesystem::path &path, const std::string &new_name) {
+    const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    if (is_inside_immutable_versions_dir(state_dir, path)) {
+        export_banner = "Fork REFUSED: cannot overwrite historical version snapshot";
+        return false;
+    }
     if (!lab::is_valid_uuid(doc_meta.project_id)) doc_meta.project_id = lab::generate_uuid_v4();
     if (!lab::is_valid_uuid(doc_meta.revision_id)) doc_meta.revision_id = lab::generate_uuid_v4();
     DocumentIdentityMeta forked_meta = doc_meta;
@@ -283,6 +463,18 @@ bool AppWorkbench::fork_project_to_file(const std::filesystem::path &path, const
     }
     const std::string text = WorkerIPC::build_document_v2_json(
         forked_params, forked_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    const auto parsed = lab::json::parse(text);
+    if (!parsed.has_value()) {
+        export_banner = "Fork FAILED: serialized document invalid";
+        return false;
+    }
+    const std::filesystem::path eff_asset_src =
+        !doc_meta.source_asset_root.empty() ? std::filesystem::path(doc_meta.source_asset_root) : path.parent_path();
+    const auto stage_res = lab::stage_document_assets_cpp(*parsed, eff_asset_src, path.parent_path(), false);
+    if (!stage_res.ok) {
+        export_banner = "Fork FAILED (asset integrity error): " + stage_res.error_message;
+        return false;
+    }
     const auto wr = lab::atomic_write_file(path, text);
     if (!wr.ok) {
         export_banner = "Fork FAILED (" + wr.error_message + "): " + path.string();
@@ -304,11 +496,15 @@ bool AppWorkbench::save_version_snapshot(const std::string &note) {
     doc_meta.engineering_input_sha256 = eng_sha;
 
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
+    const std::filesystem::path eff_asset_src =
+        !doc_meta.source_asset_root.empty()
+            ? std::filesystem::path(doc_meta.source_asset_root)
+            : (doc_meta.active_file_path.empty() ? std::filesystem::path{} : std::filesystem::path(doc_meta.active_file_path).parent_path());
     lab::DocumentVersionEntry entry;
     std::string err;
     if (!lab::save_project_version_snapshot_cpp(
             state_dir, doc_meta.project_id, params.project_name, doc_meta.revision_id,
-            doc_meta.document_revision, text, doc_sha, eng_sha, note, &entry, &err)) {
+            doc_meta.document_revision, text, doc_sha, eng_sha, note, &entry, &err, eff_asset_src)) {
         export_banner = "Version save FAILED: " + err;
         return false;
     }
@@ -325,7 +521,23 @@ std::vector<lab::DocumentVersionEntry> AppWorkbench::list_versions() const {
 bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &entry) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     const auto full_path = state_dir / std::filesystem::path(entry.path);
-    return open_project_file(full_path);
+    const std::string prev_active = doc_meta.active_file_path;
+    const std::string prev_pid = doc_meta.project_id;
+    if (!open_project_file(full_path)) {
+        return false;
+    }
+    // Critical safety invariant: restoring a historical version MUST NOT set active_file_path
+    // to the immutable snapshot file inside versions/<project_id>/.
+    if (prev_pid == doc_meta.project_id && !prev_active.empty() &&
+        !is_inside_immutable_versions_dir(state_dir, std::filesystem::path(prev_active))) {
+        doc_meta.active_file_path = prev_active;
+    } else {
+        doc_meta.active_file_path.clear();
+    }
+    doc_meta.source_asset_root = full_path.parent_path().string();
+    export_banner = "Restored historical version v" + std::to_string(entry.version) +
+                    " [" + entry.id + "] (historical snapshot remains read-only)";
+    return true;
 }
 
 void AppWorkbench::apply_light_cad_theme() {
@@ -875,6 +1087,13 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         ev.revision_id = doc_meta.revision_id;
         ev.engineering_input_sha256 = done.engineering_input_sha256;
         ev.summary = done.export_banner;
+        lab::json::Value m{lab::json::Object{}};
+        if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
+        if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
+        if (cfd_fea_cache.n_fluid_cells > 0) m.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
+        if (cfd_fea_cache.peak_vm_mpa > 0.0) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
+        if (cfd_fea_cache.max_disp_mm > 0.0) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
+        ev.metrics = std::move(m);
         doc_meta.evidence_records.push_back(std::move(ev));
     }
     if (!done.macro_stmt.empty()) {
@@ -945,7 +1164,12 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     const std::string project_id_snap = doc_meta.project_id;
-    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
+    const auto live_parsed = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    const std::string eng_sha_snap = live_parsed.has_value()
+                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
+                                         : doc_meta.engineering_input_sha256;
+    doc_meta.engineering_input_sha256 = eng_sha_snap;
     auto idx_copy = scene.indices;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
@@ -1088,7 +1312,12 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     }
     auto idx_copy = scene.indices;
     const std::string project_id_snap = doc_meta.project_id;
-    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
+    const auto live_parsed_fea = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    const std::string eng_sha_snap = live_parsed_fea.has_value()
+                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed_fea)
+                                         : doc_meta.engineering_input_sha256;
+    doc_meta.engineering_input_sha256 = eng_sha_snap;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
@@ -1177,7 +1406,12 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     const std::string project_id_snap = doc_meta.project_id;
-    const std::string eng_sha_snap = doc_meta.engineering_input_sha256;
+    const auto live_parsed = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    const std::string eng_sha_snap = live_parsed.has_value()
+                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
+                                         : doc_meta.engineering_input_sha256;
+    doc_meta.engineering_input_sha256 = eng_sha_snap;
     auto idx_copy = scene.indices;
     auto fids_copy = scene.tri_face_ids;
     auto cfd_in = params.cfd_inlet_face_ids;

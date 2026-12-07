@@ -438,3 +438,25 @@ Building cleanly on Section 11 (`06498698aed181bd755a24c296f6ba53bc60d703`, CI [
    - Implemented unique-temp + `FlushFileBuffers`/`fsync` + `ReplaceFileW`/`MoveFileExW`/`rename` atomic writes (`lab::atomic_write_file`) with deterministic fault-injection verification; blocked `..` traversal, symlinks, and Win32 reparse points/junctions in [`project_assets.py`](../../apps/api/app/services/project_assets.py) and `lab::verify_safe_relative_asset_path`.
    - Isolated recovery snapshots and version histories by `project_id` UUID across C++ (`--no-python` compatible) and Python, updated [`PHASE_1_BASELINE_CLOSEOUT.md`](PHASE_1_BASELINE_CLOSEOUT.md) crosswalk IDs (`80/80` valid), documented all fields and 17 frozen fixtures in [`PHASE_2_FIELD_INVENTORY_AND_FIXTURES.md`](PHASE_2_FIELD_INVENTORY_AND_FIXTURES.md) and [`PHASE_2_DOCUMENT_ARCHITECTURE_REPORT.md`](PHASE_2_DOCUMENT_ARCHITECTURE_REPORT.md).
 
+---
+
+## 13. Original Phase 2 Final Acceptance Correction (`7e5f5b1` -> HEAD)
+
+Building on Section 12 (`7e5f5b1ee7d07f8614725b0db2654dc1d1a0736c`, CI [`47855092461`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47855092461)) to resolve every data-loss, export-mutation, recovery, history-immutability, and C++/Python schema parity gap documented in [`PHASE_2_DOCUMENT_ARCHITECTURE_REPORT.md`](PHASE_2_DOCUMENT_ARCHITECTURE_REPORT.md):
+
+1. **Authoritative V2 Surgical Merge & Asset Staging (`worker_ipc.cpp`, `app_workbench.cpp`, `cad_mesh_builder.cpp`):**
+   - Replaced lossy full-rebuild serialization with authoritative V2 document backing + baseline diff merge (`has_authoritative_doc`, `authoritative_doc`, `baseline_owned_state`), preserving `geometry.assets`, `legacy_parts`, `legacy_rotors`, unreferenced `part_definitions`, `geometry_asset_id`, `parent_instance_id`, exact `q`/`-q` signs, `bodies[].parent_body_id`, `electrical_connections`, `experiment.parameters`, `evidence_records[].metrics`/`artifacts`, and unedited optional sections verbatim.
+   - Added `stage_document_assets_cpp` across save, copy, fork, version snapshot, and recovery staging, plus hierarchical SE(3) composition (`compose_transform_wxyz`, `compute_assembly_world_transforms`) in C++20 and `cad_mesh_builder.cpp`.
+2. **Fail-Closed V1 Export Contract & Cross-Language Parity (`document_v2.py`, `engineering_document.cpp`):**
+   - Preserved `"helicopter"` cleanly in `V1_SUPPORTED_FAMILIES`, refused lossy V1 exports via `LegacyExportIncompatibilityError` unless `allow_lossy=True` (without mutating the caller document), synced `WorkplaneV2.picked_face_id`, `FreeformFeatureV2.target_indices`, `PresentationPreferencesV2.section_cut`, `allow_inf_nan=False`, and `blades >= 0` across Pydantic/JSON Schema and `validate_v2_document_strict`.
+3. **Generation-Staged Atomic Recovery & Immutable Version History (`project_workflow.py`, `engineering_document.cpp`, `app_workbench.cpp`):**
+   - Implemented `gen_00000N/` atomic recovery commits with asset staging, deterministic fault hooks, session conflict checks, strict fail-closed manifest/digest/asset verification, explicit `SaveStatus` (`PartialRecoveryFailed`) propagation, and immutable `versions/<pid>/` write guards.
+4. **Verified Post-Edit Local Receipts (`win32`, Python `3.11.9`, Release C++20):**
+   - Standalone `packages/engineering-core/build`: **`16/16` passed (`611.71 sec`)**.
+   - Native Release desktop `apps/native/build`: **`17/17` passed (`724.85 sec`; `native_cad_tests` `92.15 sec` incl. Tests A–K)**.
+   - Four `AerodynamicsLab.exe --smoke-test` runs: **all 4 exited `0`**.
+   - Full `python -m pytest -q`: **`1522 passed, 23 skipped`** (all skips optional `cadquery`).
+   - Phase 2 & project suites (`-ra`): **`32 passed in 97.58s`**; worker lifecycle (`-ra`): **`19 passed, 2 skipped in 3.30s`**; governance checks (`export_contracts`, `reconcile_registry`, `check_master_plan`, `build_scientific_dossier`, `generate_capability_matrix`, `sync_issue_checklists`): **all 6 exited `0`**.
+   - Phase 3+ and physical validation gates (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`, `P0D-022`) remain honestly open.
+
+

@@ -93,9 +93,46 @@ std::array<double, 3> quat_wxyz_to_euler_deg(const std::array<double, 4> &q);
 std::array<double, 4> quat_multiply_wxyz(const std::array<double, 4> &a, const std::array<double, 4> &b);
 std::array<double, 3> quat_rotate_wxyz(const std::array<double, 4> &q, const std::array<double, 3> &v);
 
+struct RigidTransform3D {
+    std::array<double, 3> position_m{0.0, 0.0, 0.0};
+    std::array<double, 4> orientation_wxyz{1.0, 0.0, 0.0, 0.0};
+};
+
+RigidTransform3D compose_transform_wxyz(const RigidTransform3D &parent_world, const RigidTransform3D &child_local);
+std::array<double, 3> transform_point_wxyz(const RigidTransform3D &t, const std::array<double, 3> &p_local);
+bool same_physical_rotation_wxyz(const std::array<double, 4> &a, const std::array<double, 4> &b, double tol = 1e-6);
+bool compute_assembly_world_transforms(
+    const json::Value &doc_v2,
+    std::map<std::string, RigidTransform3D> &out_world_poses,
+    std::string *error_out = nullptr);
+
 struct TransactionalFaultHook {
     enum class Stage { None, AfterTempWriteBeforeSync, BeforeAtomicReplace };
     Stage fail_at = Stage::None;
+};
+
+struct RecoveryFaultHook {
+    enum class Stage {
+        None,
+        BeforeSnapshotWrite,
+        AfterSnapshotBeforeManifest,
+        AfterManifestBeforeCommitPointer,
+        AtCommitPointerReplace
+    };
+    Stage fail_at = Stage::None;
+};
+
+enum class SaveStatus {
+    CompleteSuccess,
+    PartialRecoveryFailed,
+    Failed
+};
+
+struct SaveOperationResult {
+    SaveStatus status = SaveStatus::Failed;
+    bool main_document_saved = false;
+    bool recovery_snapshot_saved = false;
+    std::string detail;
 };
 
 struct FileWriteResult {
@@ -124,6 +161,14 @@ bool verify_document_assets_safe(
     std::string *error_category_out = nullptr,
     std::string *error_detail_out = nullptr);
 
+// Verifies every declared geometry asset in source_root and atomically stages them into destination_root.
+// Refuses symlinks, Win32 reparse points, path traversals, missing files, and SHA-256 mismatches.
+FileWriteResult stage_document_assets_cpp(
+    const json::Value &doc_v2,
+    const std::filesystem::path &source_root,
+    const std::filesystem::path &destination_root,
+    bool verify_only = false);
+
 // Returns preferred_root/.local/<subdir> if writable, otherwise OS writable app-state directory.
 std::filesystem::path resolve_writable_state_dir(
     const std::filesystem::path &preferred_root,
@@ -143,6 +188,13 @@ int native_family_enum_from_classification(
     const std::string &benchmark_preset,
     int fallback_enum = 0);
 
+struct GeometryAssetSpec {
+    std::string id;
+    std::string path;
+    std::string sha256;
+    std::string role = "exact_geometry";
+};
+
 struct DocumentEvidenceRecord {
     std::string evidence_id;
     std::string status = "CURRENT";               // CURRENT | STALE | FAILED | INCONCLUSIVE
@@ -152,6 +204,8 @@ struct DocumentEvidenceRecord {
     std::string revision_id;
     std::string engineering_input_sha256;
     std::string summary;
+    json::Value metrics{json::Object{}};
+    std::vector<std::string> artifacts;
 };
 
 struct DocumentVersionEntry {
@@ -182,10 +236,16 @@ void reconcile_v2_evidence_staleness(json::Value &doc_v2);
 // Validates containment tree cycles, body references, self-mates, unit quaternions, and control DAG uniqueness.
 bool validate_v2_assembly_and_graphs(const json::Value &doc_v2, std::string *error_out = nullptr);
 
+// Validates complete Version 2.0 contract (schema_id, conventions, classification, ranges, references, extra="forbid").
+bool validate_v2_document_strict(
+    const json::Value &doc_v2,
+    std::string *error_category_out = nullptr,
+    std::string *error_detail_out = nullptr);
+
 // Migrates parsed JSON (v2.0, v1.0, v0.1, or legacy native-flat) into normalized v2.0 JSON Value.
 DocumentValidationResult normalize_to_v2_document(const json::Value &parsed_root, json::Value &out_v2);
 
-// Project-UUID-isolated C++20 recovery & version history store (supports --no-python mode).
+// Project-UUID-isolated generation-staged C++20 recovery & version history store (supports --no-python mode).
 bool save_project_recovery_snapshot_cpp(
     const std::filesystem::path &workspace_state_dir,
     const std::string &project_id,
@@ -193,7 +253,13 @@ bool save_project_recovery_snapshot_cpp(
     const std::string &v2_json_text,
     const std::string &doc_sha256,
     const std::string &eng_input_sha256,
-    std::string *error_out = nullptr);
+    std::string *error_out = nullptr,
+    const std::filesystem::path &asset_source_root = {},
+    const std::string &session_id = "",
+    std::uint64_t expected_base_generation = 0,
+    bool enforce_conflict_check = false,
+    std::uint64_t *out_committed_generation = nullptr,
+    const RecoveryFaultHook *fault_hook = nullptr);
 
 bool save_project_version_snapshot_cpp(
     const std::filesystem::path &workspace_state_dir,
@@ -206,7 +272,8 @@ bool save_project_version_snapshot_cpp(
     const std::string &eng_input_sha256,
     const std::string &note,
     DocumentVersionEntry *out_entry = nullptr,
-    std::string *error_out = nullptr);
+    std::string *error_out = nullptr,
+    const std::filesystem::path &asset_source_root = {});
 
 std::vector<DocumentVersionEntry> list_project_versions_cpp(
     const std::filesystem::path &workspace_state_dir,
@@ -217,6 +284,9 @@ bool recover_project_snapshot_cpp(
     const std::filesystem::path &workspace_state_dir,
     const std::string &project_id,
     std::string &out_v2_json_text,
-    std::string *error_out = nullptr);
+    std::string *error_out = nullptr,
+    const std::filesystem::path &restore_assets_to_root = {},
+    std::uint64_t *out_generation = nullptr,
+    std::string *out_error_category = nullptr);
 
 } // namespace lab

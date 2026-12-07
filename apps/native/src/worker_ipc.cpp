@@ -935,7 +935,26 @@ void sketch_from_json(const lab::json::Value &sk_obj, FreeformSketchState &sk) {
 
 } // namespace
 
-std::string WorkerIPC::build_document_v2_json(
+namespace {
+
+lab::json::Value evidence_record_to_json(const lab::DocumentEvidenceRecord &ev) {
+    lab::json::Value eo{lab::json::Object{}};
+    eo.set("evidence_id", ev.evidence_id);
+    eo.set("status", ev.status);
+    eo.set("qualification_state", ev.qualification_state);
+    eo.set("solver_id", ev.solver_id);
+    eo.set("document_revision", std::max(1, ev.document_revision));
+    eo.set("revision_id", ev.revision_id);
+    eo.set("engineering_input_sha256", ev.engineering_input_sha256);
+    eo.set("summary", ev.summary);
+    eo.set("metrics", ev.metrics.is_object() ? ev.metrics : lab::json::Value(lab::json::Object{}));
+    lab::json::Array arts;
+    for (const auto &a : ev.artifacts) arts.push_back(a);
+    eo.set("artifacts", std::move(arts));
+    return eo;
+}
+
+lab::json::Value build_owned_v2_doc_impl(
     const AircraftDesignParams &params,
     const DocumentIdentityMeta &meta,
     const CameraOrbitState *camera,
@@ -972,9 +991,17 @@ std::string WorkerIPC::build_document_v2_json(
     if (meta.forked_from_revision_id.empty()) mobj.set("forked_from_revision_id", nullptr);
     else mobj.set("forked_from_revision_id", meta.forked_from_revision_id);
     mobj.set("author", meta.author.empty() ? std::string("lead_eng") : meta.author);
+    if (!meta.created_utc.empty()) mobj.set("created_utc", meta.created_utc);
+    if (!meta.updated_utc.empty()) mobj.set("updated_utc", meta.updated_utc);
     if (meta.migrated_from_version.empty()) mobj.set("migrated_from_version", nullptr);
     else mobj.set("migrated_from_version", meta.migrated_from_version);
     mobj.set("legacy_uuid5_migrated", meta.legacy_uuid5_migrated);
+    lab::json::Array mig_items;
+    for (const auto &s : meta.legacy_migrated_items) mig_items.push_back(s);
+    mobj.set("legacy_migrated_items", std::move(mig_items));
+    lab::json::Array unsup;
+    for (const auto &s : meta.unsupported_features) unsup.push_back(s);
+    mobj.set("unsupported_features", std::move(unsup));
     doc.set("metadata", std::move(mobj));
 
     const auto cls = lab::classify_native_family_enum(static_cast<int>(params.family));
@@ -1032,8 +1059,12 @@ std::string WorkerIPC::build_document_v2_json(
     env.set("pressure_pa", 101325.0);
     env.set("altitude_asl_m", static_cast<double>(params.altitude_asl_m));
     env.set("rain_mm_h", static_cast<double>(params.rain_mm_h));
+    env.set("relative_humidity", 0.0);
+    env.set("snow_water_equivalent_mm_h", 0.0);
+    env.set("icing_requested", false);
     env.set("wind_world_m_s", vec3_to_json(params.wind_x_m_s, params.wind_y_m_s, 0.0));
     env.set("turbulence_pct", static_cast<double>(params.turbulence_pct));
+    env.set("terrain_asset_id", nullptr);
     doc.set("environment", std::move(env));
 
     lab::json::Value pws{lab::json::Object{}};
@@ -1135,19 +1166,24 @@ std::string WorkerIPC::build_document_v2_json(
         fo.set("plane", ft.mirror_plane);
         fo.set("count", ft.pattern_count);
         fo.set("step_m", vec3_to_json(ft.pattern_step_m[0], ft.pattern_step_m[1], ft.pattern_step_m[2]));
+        lab::json::Array tids;
+        for (int ti : ft.target_indices) tids.push_back(ti);
+        fo.set("target_indices", std::move(tids));
         fo.set("sketch", sketch_to_json(ft.sketch));
         fts.push_back(std::move(fo));
     }
     ps.set("freeform_features", std::move(fts));
     doc.set("part_studio", std::move(ps));
 
-    // Assembly (PartDefinition + AssemblyInstance + RigidBodyNode + MechanicalMate)
+    // Assembly (PartDefinition + AssemblyInstance + RigidBodyNode + MechanicalMate + ElectricalConnection)
     lab::json::Value assem{lab::json::Object{}};
     lab::json::Array pdefs;
     lab::json::Array insts;
     std::set<std::string> seen_defs;
     for (const auto &ip : params.inserted_parts) {
-        const std::string def_id = !ip.catalog_id.empty() ? ip.catalog_id : ip.instance_id;
+        const std::string def_id = !ip.part_def_id.empty()
+                                       ? ip.part_def_id
+                                       : (!ip.catalog_id.empty() ? ip.catalog_id : ip.instance_id);
         if (seen_defs.insert(def_id).second) {
             lab::json::Value pd{lab::json::Object{}};
             pd.set("part_def_id", def_id);
@@ -1164,16 +1200,29 @@ std::string WorkerIPC::build_document_v2_json(
             pd.set("blades", ip.blades);
             pd.set("pitch_rad", static_cast<double>(ip.pitch_deg) * kDeg2RadDoc);
             pd.set("provenance", ip.provenance);
+            pd.set("geometry_asset_id", nullptr);
             pdefs.push_back(std::move(pd));
         }
         lab::json::Value ins{lab::json::Object{}};
         ins.set("instance_id", ip.instance_id);
         ins.set("part_def_id", def_id);
         ins.set("name", ip.name);
-        ins.set("parent_instance_id", nullptr);
+        if (ip.parent_instance_id.empty()) ins.set("parent_instance_id", nullptr);
+        else ins.set("parent_instance_id", ip.parent_instance_id);
         ins.set("attached_body_id", ip.attached_body_id);
         ins.set("position_m", vec3_to_json(ip.pos_m[0], ip.pos_m[1], ip.pos_m[2]));
-        const auto q = lab::euler_deg_to_quat_wxyz(ip.rot_deg[0], ip.rot_deg[1], ip.rot_deg[2]);
+        std::array<double, 4> q = ip.has_orientation_quat
+                                      ? ip.orientation_wxyz
+                                      : lab::euler_deg_to_quat_wxyz(ip.rot_deg[0], ip.rot_deg[1], ip.rot_deg[2]);
+        if (ip.has_orientation_quat) {
+            const auto from_eul = lab::euler_deg_to_quat_wxyz(ip.rot_deg[0], ip.rot_deg[1], ip.rot_deg[2]);
+            const auto back_eul = lab::quat_wxyz_to_euler_deg(ip.orientation_wxyz);
+            if (std::abs(ip.rot_deg[0] - static_cast<float>(back_eul[0])) > 1e-3f ||
+                std::abs(ip.rot_deg[1] - static_cast<float>(back_eul[1])) > 1e-3f ||
+                std::abs(ip.rot_deg[2] - static_cast<float>(back_eul[2])) > 1e-3f) {
+                q = from_eul;
+            }
+        }
         ins.set("orientation_wxyz", lab::json::Array{q[0], q[1], q[2], q[3]});
         insts.push_back(std::move(ins));
     }
@@ -1190,6 +1239,8 @@ std::string WorkerIPC::build_document_v2_json(
         bo.set("grounded", b.grounded);
         bo.set("collision_enabled", b.collision_enabled);
         bo.set("subassembly_id", b.subassembly_id);
+        if (b.parent_body_id.empty()) bo.set("parent_body_id", nullptr);
+        else bo.set("parent_body_id", b.parent_body_id);
         bo.set("local_quat_wxyz", lab::json::Array{b.local_quat_wxyz[0], b.local_quat_wxyz[1], b.local_quat_wxyz[2], b.local_quat_wxyz[3]});
         bodies.push_back(std::move(bo));
     }
@@ -1286,28 +1337,32 @@ std::string WorkerIPC::build_document_v2_json(
     doc.set("control_graph", std::move(cg));
 
     lab::json::Value geom{lab::json::Object{}};
-    geom.set("assets", lab::json::Array{});
+    lab::json::Array g_assets;
+    for (const auto &ga : meta.geometry_assets) {
+        lab::json::Value ao{lab::json::Object{}};
+        ao.set("id", ga.id);
+        ao.set("path", ga.path);
+        ao.set("sha256", ga.sha256);
+        ao.set("role", ga.role);
+        g_assets.push_back(std::move(ao));
+    }
+    geom.set("assets", std::move(g_assets));
+    geom.set("legacy_parts", meta.legacy_parts.is_array() ? meta.legacy_parts : lab::json::Value(lab::json::Array{}));
+    geom.set("legacy_rotors", meta.legacy_rotors.is_array() ? meta.legacy_rotors : lab::json::Value(lab::json::Array{}));
     doc.set("geometry", std::move(geom));
 
     lab::json::Value exp{lab::json::Object{}};
     exp.set("scenario", meta.experiment_scenario);
     exp.set("backend_id", meta.experiment_backend_id);
     exp.set("seed", meta.experiment_seed);
-    exp.set("parameters", lab::json::Value{lab::json::Object{}});
+    exp.set("parameters", meta.experiment_parameters.is_object()
+                              ? meta.experiment_parameters
+                              : lab::json::Value(lab::json::Object{}));
     doc.set("experiment", std::move(exp));
 
     lab::json::Array evs;
     for (const auto &ev : meta.evidence_records) {
-        lab::json::Value eo{lab::json::Object{}};
-        eo.set("evidence_id", ev.evidence_id);
-        eo.set("status", ev.status);
-        eo.set("qualification_state", ev.qualification_state);
-        eo.set("solver_id", ev.solver_id);
-        eo.set("document_revision", ev.document_revision);
-        eo.set("revision_id", ev.revision_id);
-        eo.set("engineering_input_sha256", ev.engineering_input_sha256);
-        eo.set("summary", ev.summary);
-        evs.push_back(std::move(eo));
+        evs.push_back(evidence_record_to_json(ev));
     }
     doc.set("evidence_records", std::move(evs));
 
@@ -1362,6 +1417,221 @@ std::string WorkerIPC::build_document_v2_json(
     prefs.set("pick_face_action", params.pick_face_action);
     doc.set("presentation_preferences", std::move(prefs));
 
+    return doc;
+}
+
+} // namespace
+
+lab::json::Value WorkerIPC::capture_owned_runtime_snapshot(
+    const AircraftDesignParams &params,
+    const DocumentIdentityMeta &meta,
+    const CameraOrbitState *camera,
+    const SectionCutState *section_cut,
+    ShadingMode shading_mode,
+    ViewportLayout viewport_layout) {
+    return build_owned_v2_doc_impl(params, meta, camera, section_cut, shading_mode, viewport_layout);
+}
+
+std::string WorkerIPC::build_document_v2_json(
+    const AircraftDesignParams &params,
+    const DocumentIdentityMeta &meta,
+    const CameraOrbitState *camera,
+    const SectionCutState *section_cut,
+    ShadingMode shading_mode,
+    ViewportLayout viewport_layout) {
+    lab::json::Value fresh = build_owned_v2_doc_impl(
+        params, meta, camera, section_cut, shading_mode, viewport_layout);
+    if (!meta.has_authoritative_doc || !meta.authoritative_doc.is_object()) {
+        return lab::json::serialize_pretty(fresh);
+    }
+
+    auto jcs_eq = [](const lab::json::Value *a, const lab::json::Value *b) -> bool {
+        if (!a && !b) return true;
+        if (!a || !b) return false;
+        return lab::json::serialize_jcs(*a) == lab::json::serialize_jcs(*b);
+    };
+
+    lab::json::Value doc = meta.authoritative_doc;
+    const lab::json::Value &base = meta.baseline_owned_state;
+
+    // 1. Metadata & Experiment are directly owned by meta
+    if (const auto *fm = fresh.find("metadata")) {
+        auto *dm = doc.find_mut("metadata");
+        if (!dm || !dm->is_object()) {
+            doc.set("metadata", *fm);
+        } else {
+            for (const auto &[k, v] : *fm->as_object()) {
+                dm->set(k, v);
+            }
+        }
+    }
+    auto merge_section_diff = [&](const char *sec_name) {
+        const auto *fs = fresh.find(sec_name);
+        if (!fs || !fs->is_object()) return;
+        const auto *bs = base.find(sec_name);
+        auto *ds = doc.find_mut(sec_name);
+        if (!ds || !ds->is_object()) {
+            if (!bs || !jcs_eq(fs, bs)) {
+                doc.set(sec_name, *fs);
+            }
+            return;
+        }
+        for (const auto &[k, fv] : *fs->as_object()) {
+            const auto *bv = (bs && bs->is_object()) ? bs->find(k) : nullptr;
+            if (!bv) {
+                if (!ds->find(k)) {
+                    ds->set(k, fv);
+                }
+            } else if (!jcs_eq(&fv, bv)) {
+                if (std::string(sec_name) == "environment" && k == "wind_world_m_s" &&
+                    fv.as_array() && fv.as_array()->size() >= 2 &&
+                    ds->find(k) && ds->find(k)->as_array() && ds->find(k)->as_array()->size() == 3) {
+                    auto wa = *ds->find(k)->as_array();
+                    wa[0] = (*fv.as_array())[0];
+                    wa[1] = (*fv.as_array())[1];
+                    ds->set(k, lab::json::Value(std::move(wa)));
+                } else {
+                    ds->set(k, fv);
+                }
+            }
+        }
+    };
+
+    for (const char *sec : {
+             "classification", "vehicle_params", "environment", "powertrain_selection",
+             "discipline_params", "part_studio", "composite_layup", "boundary_conditions",
+             "solver_config", "control_graph", "experiment", "presentation_preferences"}) {
+        merge_section_diff(sec);
+    }
+
+    // 3. Geometry (assets + legacy_parts + legacy_rotors preserved; asset manifest updates if modified on meta)
+    {
+        const auto *fg = fresh.find("geometry");
+        const auto *bg = base.find("geometry");
+        auto *dg = doc.find_mut("geometry");
+        if (!dg || !dg->is_object()) {
+            if (fg && (!bg || !jcs_eq(fg, bg))) doc.set("geometry", *fg);
+        } else if (fg) {
+            if (bg && !jcs_eq(fg->find("assets"), bg->find("assets"))) {
+                dg->set("assets", *fg->find("assets"));
+            }
+            if (bg && !jcs_eq(fg->find("legacy_parts"), bg->find("legacy_parts"))) {
+                dg->set("legacy_parts", *fg->find("legacy_parts"));
+            }
+            if (bg && !jcs_eq(fg->find("legacy_rotors"), bg->find("legacy_rotors"))) {
+                dg->set("legacy_rotors", *fg->find("legacy_rotors"));
+            }
+        }
+    }
+
+    // 4. Assembly (preserve hierarchy, -q quaternions, unreferenced part_definitions, geometry_asset_id, electrical_connections)
+    {
+        const auto *fa = fresh.find("assembly");
+        const auto *ba = base.find("assembly");
+        auto *da = doc.find_mut("assembly");
+        if (!da || !da->is_object()) {
+            if (fa && (!ba || !jcs_eq(fa, ba))) doc.set("assembly", *fa);
+        } else if (fa) {
+            const auto *f_insts = fa->find("instances");
+            const auto *b_insts = ba ? ba->find("instances") : nullptr;
+            const auto *f_defs = fa->find("part_definitions");
+            const auto *b_defs = ba ? ba->find("part_definitions") : nullptr;
+            if (!jcs_eq(f_insts, b_insts) || !jcs_eq(f_defs, b_defs)) {
+                // Keep all existing part_definitions (including unreferenced + geometry_asset_id), update/add any changed ones.
+                lab::json::Array merged_defs;
+                if (const auto *existing_defs = da->find("part_definitions"); existing_defs && existing_defs->as_array()) {
+                    merged_defs = *existing_defs->as_array();
+                }
+                if (f_defs && f_defs->as_array()) {
+                    for (const auto &fdef : *f_defs->as_array()) {
+                        const std::string did = fdef.find("part_def_id") ? fdef.find("part_def_id")->get_string() : "";
+                        bool updated = false;
+                        const lab::json::Value *bdef_match = nullptr;
+                        if (b_defs && b_defs->as_array()) {
+                            for (const auto &bd : *b_defs->as_array()) {
+                                if (bd.find("part_def_id") && bd.find("part_def_id")->get_string() == did) {
+                                    bdef_match = &bd;
+                                    break;
+                                }
+                            }
+                        }
+                        for (auto &ed : merged_defs) {
+                            if (ed.find("part_def_id") && ed.find("part_def_id")->get_string() == did) {
+                                updated = true;
+                                if (!bdef_match || !jcs_eq(&fdef, bdef_match)) {
+                                    for (const auto &[k, v] : *fdef.as_object()) {
+                                        if (k == "geometry_asset_id" && v.is_null() && ed.find(k) && !ed.find(k)->is_null()) {
+                                            continue;
+                                        }
+                                        ed.set(k, v);
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                        if (!updated) {
+                            merged_defs.push_back(fdef);
+                        }
+                    }
+                }
+                da->set("part_definitions", std::move(merged_defs));
+
+                // Rebuild instances preserving untouched authoritative instances verbatim (exact q sign, hierarchy, etc.)
+                lab::json::Array merged_insts;
+                if (f_insts && f_insts->as_array()) {
+                    for (const auto &fi : *f_insts->as_array()) {
+                        const std::string iid = fi.find("instance_id") ? fi.find("instance_id")->get_string() : "";
+                        const lab::json::Value *di_match = nullptr;
+                        if (const auto *d_insts = da->find("instances"); d_insts && d_insts->as_array()) {
+                            for (const auto &di : *d_insts->as_array()) {
+                                if (di.find("instance_id") && di.find("instance_id")->get_string() == iid) {
+                                    di_match = &di;
+                                    break;
+                                }
+                            }
+                        }
+                        const lab::json::Value *bi_match = nullptr;
+                        if (b_insts && b_insts->as_array()) {
+                            for (const auto &bi : *b_insts->as_array()) {
+                                if (bi.find("instance_id") && bi.find("instance_id")->get_string() == iid) {
+                                    bi_match = &bi;
+                                    break;
+                                }
+                            }
+                        }
+                        if (di_match && bi_match && jcs_eq(&fi, bi_match)) {
+                            merged_insts.push_back(*di_match);
+                        } else if (di_match && bi_match) {
+                            lab::json::Value patched = *di_match;
+                            for (const auto &[k, fv] : *fi.as_object()) {
+                                const auto *bv = bi_match->find(k);
+                                if (!bv || !jcs_eq(&fv, bv)) {
+                                    patched.set(k, fv);
+                                }
+                            }
+                            merged_insts.push_back(std::move(patched));
+                        } else {
+                            merged_insts.push_back(fi);
+                        }
+                    }
+                }
+                da->set("instances", std::move(merged_insts));
+            }
+
+            if (!jcs_eq(fa->find("bodies"), ba ? ba->find("bodies") : nullptr)) {
+                da->set("bodies", *fa->find("bodies"));
+            }
+            if (!jcs_eq(fa->find("mechanical_mates"), ba ? ba->find("mechanical_mates") : nullptr)) {
+                da->set("mechanical_mates", *fa->find("mechanical_mates"));
+            }
+        }
+    }
+
+    // 5. Evidence records (always emit meta.evidence_records with full metrics & artifacts)
+    if (const auto *fevs = fresh.find("evidence_records")) {
+        doc.set("evidence_records", *fevs);
+    }
+
     return lab::json::serialize_pretty(doc);
 }
 
@@ -1409,8 +1679,20 @@ bool WorkerIPC::load_document_v2_json(
     cm.forked_from_revision_id = (mobj->find("forked_from_revision_id") && mobj->find("forked_from_revision_id")->is_string()) ? mobj->find("forked_from_revision_id")->get_string() : "";
     if (const auto *dr = mobj->find("document_revision")) dr->try_int(cm.document_revision);
     cm.author = mobj->find("author") ? mobj->find("author")->get_string("lead_eng") : "lead_eng";
+    if (const auto *cu = mobj->find("created_utc"); cu && cu->is_string()) cm.created_utc = cu->get_string();
+    if (const auto *uu = mobj->find("updated_utc"); uu && uu->is_string()) cm.updated_utc = uu->get_string();
     cm.migrated_from_version = (mobj->find("migrated_from_version") && mobj->find("migrated_from_version")->is_string()) ? mobj->find("migrated_from_version")->get_string() : "";
     cm.legacy_uuid5_migrated = mobj->find("legacy_uuid5_migrated") ? mobj->find("legacy_uuid5_migrated")->get_bool(false) : false;
+    if (const auto *lmi = mobj->find("legacy_migrated_items"); lmi && lmi->as_array()) {
+        for (const auto &it : *lmi->as_array()) {
+            if (it.is_string()) cm.legacy_migrated_items.push_back(it.get_string());
+        }
+    }
+    if (const auto *uf = mobj->find("unsupported_features"); uf && uf->as_array()) {
+        for (const auto &it : *uf->as_array()) {
+            if (it.is_string()) cm.unsupported_features.push_back(it.get_string());
+        }
+    }
     cand.project_name = mobj->find("name") ? mobj->find("name")->get_string("Quad MN3508 Baseline") : "Quad MN3508 Baseline";
 
     if (const auto *cobj = v2.find("classification")) {
@@ -1419,7 +1701,11 @@ bool WorkerIPC::load_document_v2_json(
         if (const auto *bp = cobj->find("benchmark_preset"); bp && bp->is_string()) cm.benchmark_preset = bp->get_string();
         int ne = -1;
         if (const auto *nev = cobj->find("native_family_enum")) nev->try_int(ne);
-        if (ne < 0 || ne > 16) ne = lab::native_family_enum_from_classification(vf, cm.design_template, cm.benchmark_preset, 0);
+        if (ne < 0 || ne > 16) ne = lab::native_family_enum_from_classification(vf, cm.design_template, cm.benchmark_preset, -1);
+        if (ne < 0 || ne > 16) {
+            if (error_out) *error_out = "Unsupported vehicle classification: " + vf;
+            return false;
+        }
         cand.family = static_cast<VehicleFamily>(ne);
     }
 
@@ -1633,6 +1919,12 @@ bool WorkerIPC::load_document_v2_json(
                 if (const auto *sm = fo.find("step_m"); sm && sm->as_array() && sm->as_array()->size() == 3) {
                     for (int i = 0; i < 3; ++i) (*sm->as_array())[i].try_float(ft.pattern_step_m[i]);
                 }
+                if (const auto *tids = fo.find("target_indices"); tids && tids->as_array()) {
+                    for (const auto &ti : *tids->as_array()) {
+                        int tv = 0;
+                        if (ti.try_int(tv)) ft.target_indices.push_back(tv);
+                    }
+                }
                 if (const auto *fsk = fo.find("sketch")) {
                     sketch_from_json(*fsk, ft.sketch);
                 }
@@ -1654,6 +1946,10 @@ bool WorkerIPC::load_document_v2_json(
                 InsertedLibraryPart ip;
                 ip.instance_id = inst.find("instance_id") ? inst.find("instance_id")->get_string("lib_1") : "lib_1";
                 const std::string pdid = inst.find("part_def_id") ? inst.find("part_def_id")->get_string() : "";
+                ip.part_def_id = pdid;
+                if (const auto *pv = inst.find("parent_instance_id"); pv && pv->is_string()) {
+                    ip.parent_instance_id = pv->get_string();
+                }
                 ip.name = inst.find("name") ? inst.find("name")->get_string("Standard Part") : "Standard Part";
                 ip.attached_body_id = inst.find("attached_body_id") ? inst.find("attached_body_id")->get_string("chassis") : "chassis";
                 if (const auto *pm = inst.find("position_m"); pm && pm->as_array() && pm->as_array()->size() == 3) {
@@ -1662,6 +1958,8 @@ bool WorkerIPC::load_document_v2_json(
                 if (const auto *qm = inst.find("orientation_wxyz"); qm && qm->as_array() && qm->as_array()->size() == 4) {
                     std::array<double, 4> q{1, 0, 0, 0};
                     for (int i = 0; i < 4; ++i) (*qm->as_array())[i].try_double(q[i]);
+                    ip.orientation_wxyz = q;
+                    ip.has_orientation_quat = true;
                     const auto eul = lab::quat_wxyz_to_euler_deg(q);
                     ip.rot_deg = {static_cast<float>(eul[0]), static_cast<float>(eul[1]), static_cast<float>(eul[2])};
                 }
@@ -1696,6 +1994,7 @@ bool WorkerIPC::load_document_v2_json(
                 bn.grounded = bo.find("grounded") ? bo.find("grounded")->get_bool(false) : false;
                 bn.collision_enabled = bo.find("collision_enabled") ? bo.find("collision_enabled")->get_bool(true) : true;
                 if (const auto *sa = bo.find("subassembly_id")) bn.subassembly_id = sa->get_string("root");
+                if (const auto *pbid = bo.find("parent_body_id"); pbid && pbid->is_string()) bn.parent_body_id = pbid->get_string();
                 if (const auto *lq = bo.find("local_quat_wxyz"); lq && lq->as_array() && lq->as_array()->size() == 4) {
                     for (int i = 0; i < 4; ++i) (*lq->as_array())[i].try_double(bn.local_quat_wxyz[i]);
                 }
@@ -1815,10 +2114,26 @@ bool WorkerIPC::load_document_v2_json(
         }
     }
 
+    if (const auto *geom = v2.find("geometry")) {
+        if (const auto *assets = geom->find("assets"); assets && assets->as_array()) {
+            for (const auto &ao : *assets->as_array()) {
+                lab::GeometryAssetSpec gs;
+                gs.id = ao.find("id") ? ao.find("id")->get_string() : "";
+                gs.path = ao.find("path") ? ao.find("path")->get_string() : "";
+                gs.sha256 = ao.find("sha256") ? ao.find("sha256")->get_string() : "";
+                gs.role = ao.find("role") ? ao.find("role")->get_string("exact_geometry") : "exact_geometry";
+                cm.geometry_assets.push_back(std::move(gs));
+            }
+        }
+        if (const auto *lp = geom->find("legacy_parts"); lp && lp->is_array()) cm.legacy_parts = *lp;
+        if (const auto *lr = geom->find("legacy_rotors"); lr && lr->is_array()) cm.legacy_rotors = *lr;
+    }
+
     if (const auto *exp = v2.find("experiment")) {
         if (const auto *s = exp->find("scenario")) cm.experiment_scenario = s->get_string("hover-ideal");
         if (const auto *b = exp->find("backend_id")) cm.experiment_backend_id = b->get_string("lab_core");
         if (const auto *sd = exp->find("seed")) sd->try_int(cm.experiment_seed);
+        if (const auto *ep = exp->find("parameters"); ep && ep->is_object()) cm.experiment_parameters = *ep;
     }
 
     if (const auto *evs = v2.find("evidence_records"); evs && evs->as_array()) {
@@ -1832,6 +2147,12 @@ bool WorkerIPC::load_document_v2_json(
             er.revision_id = eo.find("revision_id") ? eo.find("revision_id")->get_string() : "";
             er.engineering_input_sha256 = eo.find("engineering_input_sha256") ? eo.find("engineering_input_sha256")->get_string() : "";
             er.summary = eo.find("summary") ? eo.find("summary")->get_string() : "";
+            if (const auto *mt = eo.find("metrics"); mt && mt->is_object()) er.metrics = *mt;
+            if (const auto *ar = eo.find("artifacts"); ar && ar->as_array()) {
+                for (const auto &a : *ar->as_array()) {
+                    if (a.is_string()) er.artifacts.push_back(a.get_string());
+                }
+            }
             cm.evidence_records.push_back(std::move(er));
         }
     }
@@ -1907,6 +2228,13 @@ bool WorkerIPC::load_document_v2_json(
     }
 
     cm.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(v2);
+    cm.source_asset_root = asset_root.empty() ? std::string{} : asset_root.string();
+    cm.has_authoritative_doc = true;
+    cm.authoritative_doc = std::move(v2);
+    cm.baseline_owned_state = capture_owned_runtime_snapshot(
+        cand, cm, camera, section_cut,
+        shading_mode ? *shading_mode : ShadingMode::ShadedEdges,
+        viewport_layout ? *viewport_layout : ViewportLayout::Single3D);
     params = std::move(cand);
     meta = std::move(cm);
     return true;

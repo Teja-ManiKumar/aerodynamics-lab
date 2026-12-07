@@ -1148,9 +1148,42 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
-    // Render all inserted Standard Library parts in their solved SE(3) body poses
+    // Render all inserted Standard Library parts in their hierarchical SE(3) / solved body poses
+    std::unordered_map<std::string, lab::RigidTransform3D> inst_world_cache;
+    auto resolve_inst_world = [&](const std::string &target_id) -> lab::RigidTransform3D {
+        auto find_ip = [&](const std::string &id) -> const InsertedLibraryPart * {
+            for (const auto &it : params.inserted_parts) {
+                if (it.instance_id == id) return &it;
+            }
+            return nullptr;
+        };
+        std::function<lab::RigidTransform3D(const std::string &, int)> eval = [&](const std::string &id, int depth) -> lab::RigidTransform3D {
+            if (const auto cit = inst_world_cache.find(id); cit != inst_world_cache.end()) {
+                return cit->second;
+            }
+            const InsertedLibraryPart *cur = find_ip(id);
+            if (!cur || depth > 64) {
+                return {};
+            }
+            lab::RigidTransform3D local;
+            local.position_m = {cur->pos_m[0], cur->pos_m[1], cur->pos_m[2]};
+            local.orientation_wxyz = cur->has_orientation_quat
+                                         ? cur->orientation_wxyz
+                                         : lab::euler_deg_to_quat_wxyz(cur->rot_deg[0], cur->rot_deg[1], cur->rot_deg[2]);
+            if (cur->parent_instance_id.empty()) {
+                inst_world_cache[id] = local;
+                return local;
+            }
+            const auto pw = eval(cur->parent_instance_id, depth + 1);
+            const auto w = lab::compose_transform_wxyz(pw, local);
+            inst_world_cache[id] = w;
+            return w;
+        };
+        return eval(target_id, 0);
+    };
     for (const auto &ip : params.inserted_parts) {
-        Vec3 wpos{ip.pos_m[0], ip.pos_m[1], ip.pos_m[2]};
+        const auto wt = resolve_inst_world(ip.instance_id);
+        Vec3 wpos{static_cast<float>(wt.position_m[0]), static_cast<float>(wt.position_m[1]), static_cast<float>(wt.position_m[2])};
         for (const auto &bp : out.latest_mates_solution.body_poses) {
             if (bp.body_id == ip.instance_id && bp.visited) {
                 wpos = {static_cast<float>(bp.world_pos_m[0]), static_cast<float>(bp.world_pos_m[1]),
@@ -2785,9 +2818,15 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
     for (const auto &ip : params.inserted_parts) {
         mix_str(ip.instance_id);
         mix_str(ip.catalog_id);
+        mix_str(ip.part_def_id);
+        mix_str(ip.parent_instance_id);
+        mix_str(ip.attached_body_id);
         mix_f(static_cast<float>(ip.mass_kg));
         mix_f(ip.pos_m[0]); mix_f(ip.pos_m[1]); mix_f(ip.pos_m[2]);
         mix_f(ip.rot_deg[0]); mix_f(ip.rot_deg[1]); mix_f(ip.rot_deg[2]);
+        if (ip.has_orientation_quat) {
+            for (double qc : ip.orientation_wxyz) mix_f(static_cast<float>(qc));
+        }
     }
     mix_u64(params.mate_bodies.size());
     for (const auto &mb : params.mate_bodies) {

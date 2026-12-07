@@ -351,26 +351,155 @@ def inspect_and_validate_document_v2(raw_text: str, asset_root: Path | None = No
     return doc
 
 
-def write_recovery_snapshot_v2(doc: EngineeringDocumentV2, project_path: Path, source_root: Path) -> Path:
+def _read_committed_v2_pointer(recovery_root: Path, pid: str) -> dict[str, Any] | None:
+    committed_path = recovery_root / "committed.v2.json"
+    if not committed_path.is_file():
+        return None
+    try:
+        data = strict_json_loads(committed_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, ValueError, OSError) as exc:
+        raise ProjectWorkflowError("corrupt_recovery", f"Committed recovery pointer is corrupted: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ProjectWorkflowError("corrupt_recovery", "Committed recovery pointer must be a JSON object")
+    if str(data.get("project_id", "")).lower() != pid.lower():
+        raise ProjectWorkflowError("corrupt_recovery", "Committed recovery pointer project_id mismatch")
+    return data
+
+
+def _verify_recovery_manifest_and_doc(
+    manifest_path: Path,
+    snapshot_path: Path,
+    asset_root: Path,
+    expected_project_id: str,
+    committed_meta: dict[str, Any] | None = None,
+) -> tuple[EngineeringDocumentV2, dict[str, Any]]:
+    if not snapshot_path.is_file():
+        raise ProjectWorkflowError("missing_recovery", "Recovery snapshot file is missing", recoverable=False)
+    if not manifest_path.is_file():
+        raise ProjectWorkflowError("corrupt_recovery", "Required recovery manifest is missing", recoverable=False)
+    try:
+        manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, ValueError, OSError) as exc:
+        raise ProjectWorkflowError("corrupt_recovery", f"Recovery manifest is corrupted: {exc}", recoverable=False) from exc
+    if not isinstance(manifest, dict):
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest must be a JSON object", recoverable=False)
+    if manifest.get("document_version") != DOCUMENT_V2_VERSION:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest document_version mismatch", recoverable=False)
+    man_pid = str(manifest.get("project_id", "")).lower()
+    if man_pid != expected_project_id.lower():
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest project_id mismatch", recoverable=False)
+    expected_sha = manifest.get("document_sha256")
+    expected_eng_sha = manifest.get("engineering_input_sha256")
+    expected_rev_id = str(manifest.get("revision_id", "")).lower()
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing valid document_sha256", recoverable=False)
+    if not isinstance(expected_eng_sha, str) or len(expected_eng_sha) != 64:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing valid engineering_input_sha256", recoverable=False)
+    if not expected_rev_id:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing revision_id", recoverable=False)
+
+    doc = inspect_and_validate_document_v2(snapshot_path.read_text(encoding="utf-8"), asset_root)
+    if doc.metadata.project_id.lower() != expected_project_id.lower():
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot project_id mismatches requested project", recoverable=False)
+    if doc.metadata.revision_id.lower() != expected_rev_id:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot revision_id mismatches manifest", recoverable=False)
+    if doc.fingerprint() != expected_sha:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
+    if doc.engineering_input_sha256() != expected_eng_sha:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed engineering fingerprint check", recoverable=False)
+    if committed_meta is not None:
+        cmd_sha = committed_meta.get("document_sha256")
+        if not isinstance(cmd_sha, str) or cmd_sha != expected_sha:
+            raise ProjectWorkflowError("corrupt_recovery", "Committed pointer digest mismatches recovery manifest", recoverable=False)
+    return doc, manifest
+
+
+def write_recovery_snapshot_v2(
+    doc: EngineeringDocumentV2,
+    project_path: Path,
+    source_root: Path,
+    *,
+    session_id: str | None = None,
+    expected_base_generation: int | None = None,
+    fault_stage: str | None = None,
+) -> Path:
+    import shutil
+
     pid = doc.metadata.project_id.lower()
     recovery_root = project_path.parent / RECOVERY_DIR / pid
     recovery_root.mkdir(parents=True, exist_ok=True)
-    snapshot_path = recovery_root / "last-valid.v2.json"
+    cur_gen = 0
+    existing_committed = _read_committed_v2_pointer(recovery_root, pid) if (recovery_root / "committed.v2.json").is_file() else None
+    if existing_committed is not None:
+        cur_gen = int(existing_committed.get("generation", 0))
+        cur_sess = str(existing_committed.get("session_id", ""))
+        if expected_base_generation is not None and session_id is not None:
+            if cur_gen != expected_base_generation and cur_sess and cur_sess != session_id:
+                raise ProjectWorkflowError(
+                    "recovery_conflict",
+                    f"Concurrent session conflict on project {pid}: committed generation {cur_gen} != expected {expected_base_generation}",
+                )
+
+    next_gen = cur_gen + 1
+    gen_name = f"gen_{next_gen:06d}"
+    gen_dir = recovery_root / gen_name
+    if gen_dir.exists():
+        shutil.rmtree(gen_dir, ignore_errors=True)
+    gen_dir.mkdir(parents=True, exist_ok=True)
+
+    snapshot_path = gen_dir / "snapshot.v2.json"
     _copy_v2_assets(doc, source_root, snapshot_path)
+    if fault_stage == "before_snapshot":
+        raise ProjectWorkflowError("recovery_fault", "Simulated fault before snapshot publication")
     _write_jcs_file(snapshot_path, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
-    write_result(
-        recovery_root / "manifest.v2.json",
-        {
-            "document_version": DOCUMENT_V2_VERSION,
-            "project_id": pid,
-            "revision_id": doc.metadata.revision_id,
-            "document_revision": doc.metadata.document_revision,
-            "project_path": project_path.name,
-            "document_sha256": doc.fingerprint(),
-            "engineering_input_sha256": doc.engineering_input_sha256(),
-            "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        },
-    )
+    if fault_stage == "after_snapshot_before_manifest":
+        raise ProjectWorkflowError("recovery_fault", "Simulated fault after snapshot before manifest publication")
+
+    doc_sha = doc.fingerprint()
+    eng_sha = doc.engineering_input_sha256()
+    manifest = {
+        "document_version": DOCUMENT_V2_VERSION,
+        "generation": next_gen,
+        "base_generation": cur_gen,
+        "session_id": session_id or "",
+        "project_id": pid,
+        "revision_id": doc.metadata.revision_id,
+        "document_revision": doc.metadata.document_revision,
+        "project_path": project_path.name,
+        "document_sha256": doc_sha,
+        "engineering_input_sha256": eng_sha,
+        "asset_count": len(doc.geometry.assets),
+        "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    _write_jcs_file(gen_dir / "manifest.v2.json", json.dumps(manifest, indent=2) + "\n")
+    if fault_stage == "after_manifest_before_commit":
+        raise ProjectWorkflowError("recovery_fault", "Simulated fault after manifest before generation commit")
+
+    committed_payload = {
+        "document_version": DOCUMENT_V2_VERSION,
+        "generation": next_gen,
+        "generation_dir": gen_name,
+        "session_id": session_id or "",
+        "project_id": pid,
+        "revision_id": doc.metadata.revision_id,
+        "document_revision": doc.metadata.document_revision,
+        "document_sha256": doc_sha,
+        "engineering_input_sha256": eng_sha,
+    }
+    if fault_stage == "at_commit":
+        raise ProjectWorkflowError("recovery_fault", "Simulated fault at committed generation pointer")
+    _write_jcs_file(recovery_root / "committed.v2.json", json.dumps(committed_payload, indent=2) + "\n")
+
+    # Keep the committed generation plus the previous generation cleanly, prune older ones
+    for entry in sorted(recovery_root.iterdir()):
+        if entry.is_dir() and entry.name.startswith("gen_"):
+            try:
+                gnum = int(entry.name.split("_", 1)[1])
+            except ValueError:
+                continue
+            if gnum < next_gen - 1:
+                shutil.rmtree(entry, ignore_errors=True)
+
     _record_target_pointer(project_path.parent, project_path, pid)
     return snapshot_path
 
@@ -382,17 +511,28 @@ def save_and_version_document_v2(
     *,
     create_version: bool = True,
     note: str = "",
+    session_id: str | None = None,
+    expected_base_generation: int | None = None,
 ) -> dict[str, Any]:
     _verify_assets_classified(doc, source_root)
     doc.reconcile_evidence_staleness()
+    pid = doc.metadata.project_id.lower()
+    # Guard immutable historical version snapshots from being overwritten by a normal save
+    if f"/{VERSIONS_DIR}/{pid}/" in destination.resolve().as_posix().lower() or (destination.parent.parent.name == pid and destination.parent.parent.parent.name == VERSIONS_DIR):
+        raise ProjectWorkflowError("immutable_version_target", "Cannot overwrite immutable historical version snapshot")
     destination.parent.mkdir(parents=True, exist_ok=True)
     _copy_v2_assets(doc, source_root, destination)
     _write_jcs_file(destination, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
-    recovery_path = write_recovery_snapshot_v2(doc, destination, source_root)
+    recovery_path = write_recovery_snapshot_v2(
+        doc,
+        destination,
+        source_root,
+        session_id=session_id,
+        expected_base_generation=expected_base_generation,
+    )
 
     version_entry = None
     if create_version:
-        pid = doc.metadata.project_id.lower()
         versions_root = destination.parent / VERSIONS_DIR / pid
         versions_root.mkdir(parents=True, exist_ok=True)
         index_path = versions_root / "index.v2.json"
@@ -429,12 +569,14 @@ def save_and_version_document_v2(
         existing.append(version_entry)
         write_result(index_path, {"project_id": pid, "project_name": doc.metadata.name, "versions": existing})
 
+    committed = _read_committed_v2_pointer(destination.parent / RECOVERY_DIR / pid, pid)
     return {
         "document": doc.model_dump(mode="json"),
         "project_id": doc.metadata.project_id,
         "document_sha256": doc.fingerprint(),
         "engineering_input_sha256": doc.engineering_input_sha256(),
         "recovery_path": str(recovery_path),
+        "recovery_generation": committed.get("generation") if committed else None,
         "version": version_entry,
     }
 
@@ -449,10 +591,19 @@ def list_document_versions_v2(project_path: Path) -> dict[str, Any]:
     if index_path.is_file():
         data = strict_json_loads(index_path.read_text(encoding="utf-8"))
         versions = list(data.get("versions", []))
-    rec_manifest = root / RECOVERY_DIR / pid / "manifest.v2.json"
+    recovery_root = root / RECOVERY_DIR / pid
     recovery = None
-    if rec_manifest.is_file() and (root / RECOVERY_DIR / pid / "last-valid.v2.json").is_file():
-        recovery = strict_json_loads(rec_manifest.read_text(encoding="utf-8"))
+    committed_path = recovery_root / "committed.v2.json"
+    if committed_path.is_file():
+        committed = strict_json_loads(committed_path.read_text(encoding="utf-8"))
+        gen_dir = recovery_root / str(committed.get("generation_dir", ""))
+        man_path = gen_dir / "manifest.v2.json"
+        if man_path.is_file() and (gen_dir / "snapshot.v2.json").is_file():
+            recovery = strict_json_loads(man_path.read_text(encoding="utf-8"))
+    else:
+        rec_manifest = recovery_root / "manifest.v2.json"
+        if rec_manifest.is_file() and (recovery_root / "last-valid.v2.json").is_file():
+            recovery = strict_json_loads(rec_manifest.read_text(encoding="utf-8"))
     return {"versions": versions, "recovery": recovery, "project_id": pid}
 
 
@@ -462,23 +613,47 @@ def recover_last_valid_document_v2(project_path: Path, restore_to: Path | None =
     if not pid:
         raise ProjectWorkflowError("missing_recovery", "No project-scoped v2 recovery snapshot found", recoverable=False)
     recovery_root = root / RECOVERY_DIR / pid
-    snapshot_path = recovery_root / "last-valid.v2.json"
-    manifest_path = recovery_root / "manifest.v2.json"
-    if not snapshot_path.is_file():
-        raise ProjectWorkflowError("missing_recovery", "No v2 recovery snapshot exists", recoverable=False)
-    doc = inspect_and_validate_document_v2(snapshot_path.read_text(encoding="utf-8"), recovery_root)
-    if manifest_path.is_file():
-        manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
-        expected_sha = manifest.get("document_sha256")
-        if expected_sha and doc.fingerprint() != expected_sha:
-            raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
+    committed_path = recovery_root / "committed.v2.json"
+    if committed_path.is_file():
+        committed = _read_committed_v2_pointer(recovery_root, pid)
+        assert committed is not None
+        gen_dir_name = committed.get("generation_dir")
+        if not isinstance(gen_dir_name, str) or not gen_dir_name:
+            raise ProjectWorkflowError("corrupt_recovery", "Committed recovery pointer missing generation_dir", recoverable=False)
+        gen_dir = recovery_root / gen_dir_name
+        doc, manifest = _verify_recovery_manifest_and_doc(
+            gen_dir / "manifest.v2.json",
+            gen_dir / "snapshot.v2.json",
+            gen_dir,
+            pid,
+            committed_meta=committed,
+        )
+        asset_src_root = gen_dir
+    else:
+        # Legacy single-generation recovery still MUST pass strict manifest verification
+        legacy_snap = recovery_root / "last-valid.v2.json"
+        legacy_man = recovery_root / "manifest.v2.json"
+        if not legacy_snap.is_file() and not legacy_man.is_file():
+            raise ProjectWorkflowError("missing_recovery", "No v2 recovery snapshot exists", recoverable=False)
+        doc, manifest = _verify_recovery_manifest_and_doc(
+            legacy_man,
+            legacy_snap,
+            recovery_root,
+            pid,
+            committed_meta=None,
+        )
+        asset_src_root = recovery_root
+
     if restore_to is not None:
-        _copy_v2_assets(doc, recovery_root, restore_to)
+        restore_to.parent.mkdir(parents=True, exist_ok=True)
+        _copy_v2_assets(doc, asset_src_root, restore_to)
         _write_jcs_file(restore_to, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
     return {
         "recovered": True,
         "document": doc.model_dump(mode="json"),
+        "manifest": manifest,
         "document_sha256": doc.fingerprint(),
+        "engineering_input_sha256": doc.engineering_input_sha256(),
         "restored_to": str(restore_to) if restore_to else None,
     }
 

@@ -143,18 +143,155 @@ int main() {
         // Two distinct project UUIDs sharing the same state directory remain strictly isolated
         const std::string doc_a = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"name\":\"ProjA\"}}";
         const std::string doc_b = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u2 + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"name\":\"ProjB\"}}";
-        const std::string jcs_sha_a = lab::json::jcs_sha256_hex(*lab::json::parse(doc_a));
-        const std::string jcs_sha_b = lab::json::jcs_sha256_hex(*lab::json::parse(doc_b));
-        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(tmp_dir, u1, target, doc_a, jcs_sha_a, "abc"));
-        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(tmp_dir, u2, tmp_dir / "other.json", doc_b, jcs_sha_b, "def"));
+        const auto parsed_a = lab::json::parse(doc_a);
+        const auto parsed_b = lab::json::parse(doc_b);
+        const std::string jcs_sha_a = lab::json::jcs_sha256_hex(*parsed_a);
+        const std::string jcs_sha_b = lab::json::jcs_sha256_hex(*parsed_b);
+        const std::string eng_sha_a = lab::compute_v2_engineering_input_sha256(*parsed_a);
+        const std::string eng_sha_b = lab::compute_v2_engineering_input_sha256(*parsed_b);
+        std::uint64_t gen_a1 = 0, gen_b1 = 0;
+        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(
+            tmp_dir, u1, target, doc_a, jcs_sha_a, eng_sha_a, &err, {}, "sess_a", 0, false, &gen_a1));
+        LAB_CHECK(gen_a1 == 1);
+        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(
+            tmp_dir, u2, tmp_dir / "other.json", doc_b, jcs_sha_b, eng_sha_b, &err, {}, "sess_b", 0, false, &gen_b1));
+        LAB_CHECK(gen_b1 == 1);
 
         std::string rec_a, rec_b;
-        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_a));
-        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u2, rec_b));
-        LAB_CHECK(rec_a == doc_a && rec_b == doc_b);
+        std::uint64_t rgen_a = 0;
+        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_a, &err, {}, &rgen_a));
+        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u2, rec_b, &err));
+        LAB_CHECK(rec_a == doc_a && rec_b == doc_b && rgen_a == 1);
 
-        LAB_CHECK(lab::save_project_version_snapshot_cpp(tmp_dir, u1, "ProjA", lab::generate_uuid_v4(), 1, doc_a, jcs_sha_a, "abc", "v1"));
-        LAB_CHECK(lab::save_project_version_snapshot_cpp(tmp_dir, u2, "ProjB", lab::generate_uuid_v4(), 1, doc_b, jcs_sha_b, "def", "v1"));
+        // Interrupted generation 2 recovery updates preserve committed generation 1 (Test H)
+        const std::string doc_a2 = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"document_revision\":2,\"name\":\"ProjA_v2\"}}";
+        const auto parsed_a2 = lab::json::parse(doc_a2);
+        const std::string jcs_a2 = lab::json::jcs_sha256_hex(*parsed_a2);
+        const std::string eng_a2 = lab::compute_v2_engineering_input_sha256(*parsed_a2);
+        for (auto st : {
+                 lab::RecoveryFaultHook::Stage::BeforeSnapshotWrite,
+                 lab::RecoveryFaultHook::Stage::AfterSnapshotBeforeManifest,
+                 lab::RecoveryFaultHook::Stage::AfterManifestBeforeCommitPointer,
+                 lab::RecoveryFaultHook::Stage::AtCommitPointerReplace}) {
+            lab::RecoveryFaultHook rfh{st};
+            LAB_CHECK(!lab::save_project_recovery_snapshot_cpp(
+                tmp_dir, u1, target, doc_a2, jcs_a2, eng_a2, &err, {}, "sess_a", gen_a1, true, nullptr, &rfh));
+            std::string rec_after_fault;
+            std::uint64_t gen_after_fault = 0;
+            LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_after_fault, &err, {}, &gen_after_fault));
+            LAB_CHECK(rec_after_fault == doc_a && gen_after_fault == 1);
+        }
+
+        // Concurrent session conflict detection
+        std::uint64_t gen_a2 = 0;
+        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(
+            tmp_dir, u1, target, doc_a2, jcs_a2, eng_a2, &err, {}, "sess_a", gen_a1, true, &gen_a2));
+        LAB_CHECK(gen_a2 > gen_a1);
+        LAB_CHECK(!lab::save_project_recovery_snapshot_cpp(
+            tmp_dir, u1, target, doc_a, jcs_sha_a, eng_sha_a, &err, {}, "sess_other", gen_a1, true));
+        std::string rec_concurrent;
+        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_concurrent, &err));
+        LAB_CHECK(rec_concurrent == doc_a2);
+
+        // Tampering or missing manifest/digest/project_id on a recovery dir MUST fail closed (Test H)
+        const auto bad_u = lab::generate_uuid_v4();
+        const std::string bad_doc = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + bad_u + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"name\":\"BadRec\"}}";
+        const auto p_bad = lab::json::parse(bad_doc);
+        std::uint64_t bgen = 0;
+        LAB_CHECK(lab::save_project_recovery_snapshot_cpp(
+            tmp_dir, bad_u, tmp_dir / "bad.json", bad_doc,
+            lab::json::jcs_sha256_hex(*p_bad), lab::compute_v2_engineering_input_sha256(*p_bad),
+            &err, {}, "sb", 0, false, &bgen));
+        const auto man_path = tmp_dir / "recovery" / bad_u / "gen_000001" / "manifest.v2.json";
+        {
+            const std::string orig_man = read_file_str(man_path);
+            // Missing digest in manifest
+            LAB_CHECK(lab::atomic_write_file(man_path, "{\"document_version\":\"2.0\",\"project_id\":\"" + bad_u + "\"}").ok);
+            std::string dummy;
+            LAB_CHECK(!lab::recover_project_snapshot_cpp(tmp_dir, bad_u, dummy, &err));
+            // Corrupt JSON manifest
+            LAB_CHECK(lab::atomic_write_file(man_path, "{corrupt").ok);
+            LAB_CHECK(!lab::recover_project_snapshot_cpp(tmp_dir, bad_u, dummy, &err));
+            // Missing manifest entirely
+            std::filesystem::remove(man_path);
+            LAB_CHECK(!lab::recover_project_snapshot_cpp(tmp_dir, bad_u, dummy, &err));
+            LAB_CHECK(lab::atomic_write_file(man_path, orig_man).ok);
+            LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, bad_u, dummy, &err));
+        }
+
+        // Hierarchical SE(3) transforms + quaternion q/-q physical equivalence (Test E & Section 5)
+        {
+            const std::string hdoc = R"({
+                "schema_id": "aeroforge.engineering_document.v2",
+                "document_version": "2.0",
+                "metadata": {
+                    "project_id": ")" + u1 + R"(",
+                    "revision_id": ")" + lab::generate_uuid_v4() + R"(",
+                    "name": "HierarchyTest"
+                },
+                "assembly": {
+                    "part_definitions": [{"part_def_id": "d1"}],
+                    "instances": [
+                        {
+                            "instance_id": "root_p",
+                            "part_def_id": "d1",
+                            "parent_instance_id": null,
+                            "position_m": [1.0, 2.0, 0.0],
+                            "orientation_wxyz": [-0.7071067811865476, 0.0, 0.0, -0.7071067811865475]
+                        },
+                        {
+                            "instance_id": "child_c",
+                            "part_def_id": "d1",
+                            "parent_instance_id": "root_p",
+                            "position_m": [1.0, 0.0, 0.0],
+                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0]
+                        }
+                    ]
+                }
+            })";
+            const auto hp = lab::json::parse(hdoc, &err);
+            LAB_CHECK(hp.has_value());
+            lab::json::Value hv2;
+            LAB_CHECK(lab::normalize_to_v2_document(*hp, hv2).ok);
+            std::map<std::string, lab::RigidTransform3D> poses;
+            LAB_CHECK(lab::compute_assembly_world_transforms(hv2, poses, &err));
+            const auto &wc = poses.at("child_c");
+            LAB_CHECK(std::abs(wc.position_m[0] - 1.0) < 1e-6);
+            LAB_CHECK(std::abs(wc.position_m[1] - 3.0) < 1e-6);
+            LAB_CHECK(std::abs(wc.position_m[2] - 0.0) < 1e-6);
+            LAB_CHECK(lab::same_physical_rotation_wxyz(wc.orientation_wxyz, {0.7071067811865476, 0.0, 0.0, 0.7071067811865475}));
+        }
+
+        // Strict C++20 Section 10 validation parity checks
+        {
+            const std::string base_rid = lab::generate_uuid_v4();
+            const std::vector<std::string> invalid_docs = {
+                // Wrong schema_id
+                "{\"schema_id\":\"wrong.schema.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"}}",
+                // Unsupported units
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"conventions\":{\"units\":\"Imperial\"},\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"}}",
+                // Wrong coordinate frame
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"conventions\":{\"world_frame\":\"ned\"},\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"}}",
+                // Malformed field type
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"},\"vehicle_params\":{\"rotor_count\":\"four\"}}",
+                // Invalid physical range
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"},\"vehicle_params\":{\"wingspan_m\":-2.0}}",
+                // Invalid classification
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"},\"classification\":{\"vehicle_family\":\"submarine\"}}",
+                // Unsupported mandatory extension
+                "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + base_rid + "\",\"name\":\"X\"},\"mandatory_extension\":{\"enabled\":true}}"
+            };
+            for (const auto &inv : invalid_docs) {
+                const auto p = lab::json::parse(inv);
+                LAB_CHECK(p.has_value());
+                lab::json::Value out;
+                const auto vr = lab::normalize_to_v2_document(*p, out);
+                LAB_CHECK(!vr.ok);
+            }
+        }
+
+        LAB_CHECK(lab::save_project_version_snapshot_cpp(tmp_dir, u1, "ProjA", lab::generate_uuid_v4(), 1, doc_a, jcs_sha_a, eng_sha_a, "v1"));
+        LAB_CHECK(lab::save_project_version_snapshot_cpp(tmp_dir, u2, "ProjB", lab::generate_uuid_v4(), 1, doc_b, jcs_sha_b, eng_sha_b, "v1"));
         LAB_CHECK(lab::list_project_versions_cpp(tmp_dir, u1).size() == 1);
         LAB_CHECK(lab::list_project_versions_cpp(tmp_dir, u2).size() == 1);
 

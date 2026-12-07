@@ -1,3 +1,4 @@
+#include "lab/peer_bundle.hpp"
 #include "lab/test_assert.hpp"
 #include "app_workbench.hpp"
 #include "cad_mesh_builder.hpp"
@@ -1683,6 +1684,342 @@ int main() {
         LAB_CHECK(wb_fork.list_versions().empty());
 
         std::filesystem::remove_all(tmp_wb);
+    }
+
+    // 15. Phase 2 Final Acceptance Tests A-K: Lossless Native Roundtrip, Hierarchy, Assets, Lineage & Recovery Integrity
+    {
+        auto locate_repo_for_tests = []() -> std::filesystem::path {
+            auto walk_up = [](std::filesystem::path p) -> std::filesystem::path {
+                for (int i = 0; i < 8; ++i) {
+                    if (!p.empty() && std::filesystem::exists(p / "data" / "benchmarks" / "assembly-200" / "project.json")) {
+                        return p;
+                    }
+                    if (!p.has_parent_path() || p == p.parent_path()) break;
+                    p = p.parent_path();
+                }
+                return {};
+            };
+            if (auto r = walk_up(std::filesystem::current_path()); !r.empty()) return r;
+            return walk_up(std::filesystem::path(__FILE__).parent_path());
+        };
+        const auto repo_root = locate_repo_for_tests();
+        LAB_CHECK(!repo_root.empty());
+
+        const auto suite_root = std::filesystem::temp_directory_path() / ("aerolab_phase2_tests_ak_" + lab::generate_uuid_v4().substr(0, 8));
+        std::filesystem::remove_all(suite_root);
+        std::filesystem::create_directories(suite_root);
+
+        auto read_str = [](const std::filesystem::path &p) -> std::string {
+            std::ifstream ifs(p, std::ios::binary);
+            LAB_CHECK(ifs.is_open());
+            return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        };
+
+        // Test A: Asset-preserving native roundtrip using Benchmark200 (21 assets, 200 instances)
+        {
+            const auto b200_src = repo_root / "data" / "benchmarks" / "assembly-200" / "project.json";
+            aerolab::AppWorkbench wb_a;
+            wb_a.init_headless_for_tests(suite_root / "wb_bench_state");
+            wb_a.set_no_python_mode(true);
+            LAB_CHECK(wb_a.open_project_file(b200_src));
+            LAB_CHECK(wb_a.doc_meta.geometry_assets.size() == 21);
+            LAB_CHECK(wb_a.params.inserted_parts.size() == 200);
+            const std::string eng_before = wb_a.doc_meta.engineering_input_sha256;
+            const auto assets_before = wb_a.doc_meta.geometry_assets;
+
+            const auto reloc_dir = suite_root / "reloc_bench200";
+            const auto reloc_proj = reloc_dir / "bench200.v2.json";
+            LAB_CHECK(wb_a.save_project_file(reloc_proj));
+            for (const auto &ga : assets_before) {
+                LAB_CHECK(std::filesystem::exists(reloc_dir / std::filesystem::path(ga.path)));
+            }
+
+            aerolab::AppWorkbench wb_a2;
+            wb_a2.init_headless_for_tests(suite_root / "wb_bench_state2");
+            wb_a2.set_no_python_mode(true);
+            LAB_CHECK(wb_a2.open_project_file(reloc_proj));
+            LAB_CHECK(wb_a2.doc_meta.geometry_assets.size() == 21);
+            LAB_CHECK(wb_a2.params.inserted_parts.size() == 200);
+            LAB_CHECK(wb_a2.doc_meta.engineering_input_sha256 == eng_before);
+            for (std::size_t i = 0; i < assets_before.size(); ++i) {
+                LAB_CHECK(wb_a2.doc_meta.geometry_assets[i].id == assets_before[i].id);
+                LAB_CHECK(wb_a2.doc_meta.geometry_assets[i].path == assets_before[i].path);
+                LAB_CHECK(wb_a2.doc_meta.geometry_assets[i].sha256 == assets_before[i].sha256);
+            }
+        }
+
+        // Tests B, C, D, E, H, I, J, K: Populated synthetic V2 fixture through full AppWorkbench workflow
+        {
+            const auto work_a = suite_root / "proj_work_a";
+            std::filesystem::create_directories(work_a / "assets");
+            const std::string step_bytes = "ISO-10303-21;HEADER;SYNTHETIC_WING_BAY;ENDSEC;DATA;ENDSEC;END-ISO-10303-21;";
+            const std::string mesh_bytes = "{\"synthetic_mesh\":true,\"tris\":12}";
+            const std::string step_sha = lab::sha256_hex_str(step_bytes);
+            const std::string mesh_sha = lab::sha256_hex_str(mesh_bytes);
+            LAB_CHECK(lab::atomic_write_file(work_a / "assets" / "wing_bay.step", step_bytes).ok);
+            LAB_CHECK(lab::atomic_write_file(work_a / "assets" / "rib.mesh.json", mesh_bytes).ok);
+
+            const std::string pid = lab::generate_uuid_v4();
+            const std::string rid = lab::generate_uuid_v4();
+            const std::string ev_id = lab::generate_uuid_v4();
+
+            // Build populated synthetic V2 fixture first without evidence hash, compute exact H(E), then attach CURRENT evidence
+            std::string doc_base_json = std::string(R"({
+                "schema_id": "aeroforge.engineering_document.v2",
+                "document_version": "2.0",
+                "conventions": {
+                    "units": "SI",
+                    "world_frame": "local_right_handed_z_up",
+                    "quaternion_order": "wxyz",
+                    "rotation_convention": "active_hamilton",
+                    "length_unit": "m", "mass_unit": "kg", "time_unit": "s",
+                    "angle_unit": "rad", "temperature_unit": "K", "pressure_unit": "Pa", "force_unit": "N"
+                },
+                "metadata": {
+                    "project_id": ")") + pid + R"(",
+                    "name": "[SYNTHETIC_FIXTURE] Populated Assembly Twin",
+                    "document_revision": 1,
+                    "revision_id": ")" + rid + R"(",
+                    "author": "test_runner"
+                },
+                "classification": {
+                    "vehicle_family": "fixed_wing",
+                    "design_template": null,
+                    "benchmark_preset": null,
+                    "native_family_enum": 1
+                },
+                "assembly": {
+                    "part_definitions": [
+                        {
+                            "part_def_id": "def_bay",
+                            "catalog_id": "cat_wing_bay",
+                            "name": "Wing Bay",
+                            "category": "Structures",
+                            "shape": "structural_tube",
+                            "mass_kg": 0.42,
+                            "geometry_asset_id": "wing_bay_exact"
+                        },
+                        {
+                            "part_def_id": "def_unused_spare",
+                            "catalog_id": "cat_unused",
+                            "name": "Intentionally Unreferenced Spare Def",
+                            "category": "Spares",
+                            "mass_kg": 0.15,
+                            "geometry_asset_id": "rib_mesh"
+                        }
+                    ],
+                    "instances": [
+                        {
+                            "instance_id": "inst_parent",
+                            "part_def_id": "def_bay",
+                            "name": "Root Bay",
+                            "parent_instance_id": null,
+                            "attached_body_id": "chassis",
+                            "position_m": [1.0, 2.0, 0.0],
+                            "orientation_wxyz": [-0.7071067811865476, 0.0, 0.0, -0.7071067811865475]
+                        },
+                        {
+                            "instance_id": "inst_child",
+                            "part_def_id": "def_bay",
+                            "name": "Child Bracket",
+                            "parent_instance_id": "inst_parent",
+                            "attached_body_id": "gimbal",
+                            "position_m": [1.0, 0.0, 0.0],
+                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0]
+                        }
+                    ],
+                    "bodies": [
+                        {"id": "chassis", "name": "Airframe", "grounded": true, "parent_body_id": null},
+                        {"id": "gimbal", "name": "Payload Bay", "grounded": false, "parent_body_id": "chassis"}
+                    ],
+                    "mechanical_mates": [
+                        {"id": "m_pivot", "kind": "revolute", "parent_body": "chassis", "child_body": "gimbal", "drive_value": 12.5}
+                    ],
+                    "electrical_connections": [
+                        {"id": "wire_hv_1", "source_node": "bat_main", "target_node": "esc_left", "wire_awg": 10, "length_m": 0.45, "net_name": "HV_BUS"}
+                    ]
+                },
+                "geometry": {
+                    "assets": [
+                        {"id": "wing_bay_exact", "path": "assets/wing_bay.step", "sha256": ")" + step_sha + R"(", "role": "exact_geometry"},
+                        {"id": "rib_mesh", "path": "assets/rib.mesh.json", "sha256": ")" + mesh_sha + R"(", "role": "display_mesh"}
+                    ],
+                    "legacy_parts": [{"name": "legacy_spar", "mass_kg": 0.3}],
+                    "legacy_rotors": [{"position_m": [0.25, 0.0, 0.02], "spin_direction": 1}]
+                },
+                "experiment": {
+                    "scenario": "synthetic_aero_struct_sweep",
+                    "backend_id": "custom_synthetic_panel_solver",
+                    "seed": 4242,
+                    "parameters": {"mach": 0.22, "nested": {"tier": "fine", "tags": ["s1", "s2"]}}
+                },
+                "evidence_records": []
+            })";
+            auto doc_pop = lab::json::parse(doc_base_json);
+            LAB_CHECK(doc_pop.has_value());
+            const std::string eng_hash0 = lab::compute_v2_engineering_input_sha256(*doc_pop);
+
+            lab::json::Value ev0{lab::json::Object{}};
+            ev0.set("evidence_id", ev_id);
+            ev0.set("status", "CURRENT");
+            ev0.set("qualification_state", "SYNTHETIC");
+            ev0.set("solver_id", "custom_synthetic_panel_solver");
+            ev0.set("document_revision", 1);
+            ev0.set("revision_id", rid);
+            ev0.set("engineering_input_sha256", eng_hash0);
+            ev0.set("summary", "Synthetic baseline run [SYNTHETIC]");
+            lab::json::Value met0{lab::json::Object{}};
+            met0.set("cl", 0.842);
+            met0.set("cd", 0.0391);
+            met0.set("cells", 32000);
+            ev0.set("metrics", std::move(met0));
+            ev0.set("artifacts", lab::json::Array{"results/polar.csv", "fields/cp.vtu"});
+            doc_pop->set("evidence_records", lab::json::Array{ev0});
+
+            const auto pop_path = work_a / "populated.v2.json";
+            LAB_CHECK(lab::atomic_write_file(pop_path, lab::json::serialize_pretty(*doc_pop)).ok);
+
+            // Test B & E: Native Open -> Unchanged Save -> Reopen semantic + fingerprint + hierarchy equality
+            aerolab::AppWorkbench wb_b;
+            wb_b.init_headless_for_tests(suite_root / "wb_state_b");
+            wb_b.set_no_python_mode(true);
+            LAB_CHECK(wb_b.open_project_file(pop_path));
+            LAB_CHECK(wb_b.doc_meta.engineering_input_sha256 == eng_hash0);
+            LAB_CHECK(wb_b.doc_meta.evidence_records.size() == 1 && wb_b.doc_meta.evidence_records[0].status == "CURRENT");
+
+            // Verify Test E nested scene transform (root_p at (1,2,0) rotated +90 deg Z + child (1,0,0) -> (1,3,0))
+            bool found_child_in_scene = false;
+            for (const auto &ap : wb_b.scene.assembly_parts) {
+                if (ap.name == "Child Bracket") {
+                    found_child_in_scene = true;
+                    LAB_CHECK(std::abs(ap.position_m[0] - 1.0) < 1e-4);
+                    LAB_CHECK(std::abs(ap.position_m[1] - 3.0) < 1e-4);
+                    LAB_CHECK(std::abs(ap.position_m[2] - 0.0) < 1e-4);
+                }
+            }
+            LAB_CHECK(found_child_in_scene);
+
+            const auto roundtrip_dir = suite_root / "proj_work_rt";
+            const auto roundtrip_path = roundtrip_dir / "populated_rt.v2.json";
+            LAB_CHECK(wb_b.save_project_file(roundtrip_path));
+            LAB_CHECK(std::filesystem::exists(roundtrip_dir / "assets" / "wing_bay.step"));
+            LAB_CHECK(std::filesystem::exists(roundtrip_dir / "assets" / "rib.mesh.json"));
+
+            const auto saved_rt_json = lab::json::parse(read_str(roundtrip_path));
+            LAB_CHECK(saved_rt_json.has_value());
+            LAB_CHECK(lab::compute_v2_engineering_input_sha256(*saved_rt_json) == eng_hash0);
+            LAB_CHECK(saved_rt_json->find("geometry")->find("assets")->as_array()->size() == 2);
+            LAB_CHECK(saved_rt_json->find("geometry")->find("legacy_parts")->as_array()->size() == 1);
+            LAB_CHECK(saved_rt_json->find("geometry")->find("legacy_rotors")->as_array()->size() == 1);
+            LAB_CHECK(saved_rt_json->find("assembly")->find("part_definitions")->as_array()->size() == 2);
+            LAB_CHECK((*saved_rt_json->find("assembly")->find("part_definitions")->as_array())[1].find("part_def_id")->get_string() == "def_unused_spare");
+            LAB_CHECK((*saved_rt_json->find("assembly")->find("part_definitions")->as_array())[0].find("geometry_asset_id")->get_string() == "wing_bay_exact");
+            LAB_CHECK(saved_rt_json->find("assembly")->find("electrical_connections")->as_array()->size() == 1);
+            LAB_CHECK((*saved_rt_json->find("assembly")->find("instances")->as_array())[1].find("parent_instance_id")->get_string() == "inst_parent");
+            // Exact quaternion sign preserved on unchanged parent instance
+            double qw0 = 0.0;
+            LAB_CHECK((*(*saved_rt_json->find("assembly")->find("instances")->as_array())[0].find("orientation_wxyz")->as_array())[0].try_double(qw0) && qw0 < 0.0);
+            double mach_val = 0.0;
+            LAB_CHECK(saved_rt_json->find("experiment")->find("parameters")->find("mach")->try_double(mach_val) && std::abs(mach_val - 0.22) < 1e-12);
+            LAB_CHECK(saved_rt_json->find("evidence_records")->as_array()->size() == 1);
+            LAB_CHECK((*saved_rt_json->find("evidence_records")->as_array())[0].find("status")->get_string() == "CURRENT");
+            LAB_CHECK((*saved_rt_json->find("evidence_records")->as_array())[0].find("artifacts")->as_array()->size() == 2);
+            double cl_val = 0.0;
+            LAB_CHECK((*saved_rt_json->find("evidence_records")->as_array())[0].find("metrics")->find("cl")->try_double(cl_val) && std::abs(cl_val - 0.842) < 1e-12);
+
+            // Reopen in fresh AppWorkbench & test SE(3) world poses
+            aerolab::AppWorkbench wb_rt;
+            wb_rt.init_headless_for_tests(suite_root / "wb_state_rt");
+            wb_rt.set_no_python_mode(true);
+            LAB_CHECK(wb_rt.open_project_file(roundtrip_path));
+            std::map<std::string, lab::RigidTransform3D> wposes;
+            LAB_CHECK(lab::compute_assembly_world_transforms(*saved_rt_json, wposes));
+            LAB_CHECK(std::abs(wposes.at("inst_child").position_m[0] - 1.0) < 1e-6);
+            LAB_CHECK(std::abs(wposes.at("inst_child").position_m[1] - 3.0) < 1e-6);
+
+            // Test D: Presentation-only edit preserves H(E) & CURRENT evidence
+            wb_rt.camera.yaw_deg = 123.5f;
+            wb_rt.shading_mode = aerolab::ShadingMode::ZebraStripes;
+            wb_rt.section_cut.enabled = true;
+            wb_rt.rebuild_geometry();
+            LAB_CHECK(wb_rt.save_project_file(roundtrip_path));
+            const auto after_pres = lab::json::parse(read_str(roundtrip_path));
+            LAB_CHECK(after_pres.has_value());
+            LAB_CHECK(lab::compute_v2_engineering_input_sha256(*after_pres) == eng_hash0);
+            LAB_CHECK((*after_pres->find("evidence_records")->as_array())[0].find("status")->get_string() == "CURRENT");
+
+            // Test J (save v1 with CURRENT evidence & metrics/artifacts) BEFORE engineering edit
+            LAB_CHECK(wb_rt.save_version_snapshot("Pre-edit CURRENT snapshot"));
+
+            // Test C: Edit single supported field (wingspan_m), preserve ALL unrelated fields & mark evidence STALE
+            wb_rt.params.wingspan_m = 3.45f;
+            wb_rt.rebuild_geometry();
+            LAB_CHECK(wb_rt.save_project_file(roundtrip_path));
+            const auto after_edit = lab::json::parse(read_str(roundtrip_path));
+            LAB_CHECK(after_edit.has_value());
+            LAB_CHECK(lab::compute_v2_engineering_input_sha256(*after_edit) != eng_hash0);
+            LAB_CHECK(after_edit->find("assembly")->find("electrical_connections")->as_array()->size() == 1);
+            LAB_CHECK(after_edit->find("assembly")->find("part_definitions")->as_array()->size() == 2);
+            LAB_CHECK(after_edit->find("geometry")->find("assets")->as_array()->size() == 2);
+            LAB_CHECK((*after_edit->find("evidence_records")->as_array())[0].find("status")->get_string() == "STALE");
+            LAB_CHECK((*after_edit->find("evidence_records")->as_array())[0].find("metrics")->find("cl")->try_double(cl_val) && std::abs(cl_val - 0.842) < 1e-12);
+
+            // Test I: Copy (preserves ID, keeps active path, stages assets), Fork (new ID + lineage + assets + evidence)
+            const auto copy_file = suite_root / "copy_dir" / "copy.v2.json";
+            const auto fork_file = suite_root / "fork_dir" / "fork.v2.json";
+            LAB_CHECK(wb_rt.save_project_copy_preserving_id(copy_file));
+            LAB_CHECK(wb_rt.doc_meta.active_file_path == roundtrip_path.string());
+            LAB_CHECK(std::filesystem::exists(suite_root / "copy_dir" / "assets" / "wing_bay.step"));
+            LAB_CHECK(wb_rt.fork_project_to_file(fork_file, "Forked Synthetic"));
+            LAB_CHECK(std::filesystem::exists(suite_root / "fork_dir" / "assets" / "wing_bay.step"));
+            aerolab::AppWorkbench wb_fork_check;
+            wb_fork_check.init_headless_for_tests(suite_root / "wb_state_fork");
+            wb_fork_check.set_no_python_mode(true);
+            LAB_CHECK(wb_fork_check.open_project_file(fork_file));
+            LAB_CHECK(wb_fork_check.doc_meta.project_id != pid);
+            LAB_CHECK(wb_fork_check.doc_meta.forked_from_project_id == pid);
+            LAB_CHECK(wb_fork_check.doc_meta.forked_from_revision_id == wb_rt.doc_meta.revision_id);
+            LAB_CHECK(wb_fork_check.doc_meta.evidence_records.size() == 1);
+            LAB_CHECK(wb_fork_check.doc_meta.evidence_records[0].artifacts.size() == 2);
+
+            // Test K: Restore historical version does NOT redirect active_file_path to versions/ & refuses overwrite of immutable snapshot
+            const auto vers = wb_rt.list_versions();
+            LAB_CHECK(vers.size() == 1);
+            const auto v1_hist_path = (suite_root / "wb_state_rt" / ".local" / "state" / std::filesystem::path(vers[0].path));
+            const std::string v1_hist_bytes = read_str(v1_hist_path);
+            LAB_CHECK(!wb_rt.save_project_file(v1_hist_path));
+            LAB_CHECK(read_str(v1_hist_path) == v1_hist_bytes);
+            LAB_CHECK(wb_rt.restore_version_snapshot(vers[0]));
+            LAB_CHECK(wb_rt.doc_meta.active_file_path == roundtrip_path.string());
+            LAB_CHECK(wb_rt.doc_meta.evidence_records[0].status == "CURRENT");
+            LAB_CHECK(wb_rt.save_project_file(roundtrip_path));
+            LAB_CHECK(read_str(v1_hist_path) == v1_hist_bytes);
+
+            // Test H (native partial failure propagation & concurrent session conflict)
+            lab::RecoveryFaultHook rfail{lab::RecoveryFaultHook::Stage::AfterManifestBeforeCommitPointer};
+            const auto partial = wb_rt.save_project_file_detailed(roundtrip_path, nullptr, &rfail);
+            LAB_CHECK(partial.status == lab::SaveStatus::PartialRecoveryFailed);
+            LAB_CHECK(partial.main_document_saved);
+            LAB_CHECK(!partial.recovery_snapshot_saved);
+
+            aerolab::AppWorkbench wb_sess1, wb_sess2;
+            wb_sess1.init_headless_for_tests(suite_root / "wb_shared_state");
+            wb_sess1.set_no_python_mode(true);
+            wb_sess2.init_headless_for_tests(suite_root / "wb_shared_state");
+            wb_sess2.set_no_python_mode(true);
+            LAB_CHECK(wb_sess1.open_project_file(roundtrip_path));
+            LAB_CHECK(wb_sess2.open_project_file(roundtrip_path));
+            wb_sess1.params.wingspan_m = 4.1f;
+            wb_sess1.rebuild_geometry();
+            const auto s1_res = wb_sess1.save_project_file_detailed(roundtrip_path);
+            LAB_CHECK(s1_res.status == lab::SaveStatus::CompleteSuccess);
+            wb_sess2.params.wingspan_m = 4.9f;
+            wb_sess2.rebuild_geometry();
+            const auto s2_res = wb_sess2.save_project_file_detailed(roundtrip_path);
+            LAB_CHECK(s2_res.status == lab::SaveStatus::PartialRecoveryFailed);
+        }
+
+        std::filesystem::remove_all(suite_root);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

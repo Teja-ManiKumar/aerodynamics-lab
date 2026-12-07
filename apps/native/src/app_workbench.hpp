@@ -38,6 +38,10 @@ public:
     void switch_family(VehicleFamily family);
     bool new_project(VehicleFamily family);
     bool open_project_file(const std::filesystem::path &path);
+    lab::SaveOperationResult save_project_file_detailed(
+        const std::filesystem::path &path,
+        const lab::TransactionalFaultHook *fault_hook = nullptr,
+        const lab::RecoveryFaultHook *rec_fault_hook = nullptr);
     bool save_project_file(const std::filesystem::path &path, const lab::TransactionalFaultHook *fault_hook = nullptr);
     bool save_project_copy_preserving_id(const std::filesystem::path &path);
     bool fork_project_to_file(const std::filesystem::path &path, const std::string &new_name = "");
@@ -130,6 +134,7 @@ private:
     int last_vp_h_ = 640;
     float autosave_accum_s_ = 0.0f;
     std::uint64_t last_autosaved_rev_ = 0;
+    std::string last_autosaved_doc_sha_;
     std::uint64_t last_engineering_rev_hash_ = 0;
     gl33::GLuint logo_tex_ = 0;
 

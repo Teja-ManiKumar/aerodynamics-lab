@@ -217,6 +217,10 @@ struct InsertedLibraryPart {
     std::array<float, 3> rot_deg{0.0f, 0.0f, 0.0f};
     std::string attached_body_id = "chassis";
     std::string provenance = "UNVERIFIED_ESTIMATE";
+    std::string part_def_id;
+    std::string parent_instance_id;
+    std::array<double, 4> orientation_wxyz{1.0, 0.0, 0.0, 0.0};
+    bool has_orientation_quat = false;
 };
 
 struct CustomPartParams {
@@ -784,17 +788,33 @@ struct DocumentIdentityMeta {
     std::string forked_from_revision_id;
     int document_revision = 1;
     std::string author = "lead_eng";
+    std::string created_utc;
+    std::string updated_utc;
     std::string migrated_from_version;
     bool legacy_uuid5_migrated = false;
+    std::vector<std::string> legacy_migrated_items;
     std::string design_template;
     std::string benchmark_preset;
     std::string active_file_path;
+    std::string source_asset_root;
     std::string engineering_input_sha256;
     std::string experiment_scenario = "hover-ideal";
     std::string experiment_backend_id = "lab_core";
     int experiment_seed = 0;
+    lab::json::Value experiment_parameters{lab::json::Object{}};
+    std::vector<lab::GeometryAssetSpec> geometry_assets;
+    lab::json::Value legacy_parts{lab::json::Array{}};
+    lab::json::Value legacy_rotors{lab::json::Array{}};
     std::vector<lab::DocumentEvidenceRecord> evidence_records;
     std::vector<std::string> unsupported_features;
+    lab::SaveOperationResult last_save_result{};
+    std::string recovery_session_id;
+    std::uint64_t recovery_generation = 0;
+
+    // Validated authoritative persistent V2 document + runtime baseline snapshot for lossless roundtrip.
+    bool has_authoritative_doc = false;
+    lab::json::Value authoritative_doc;
+    lab::json::Value baseline_owned_state;
 };
 
 } // namespace aerolab

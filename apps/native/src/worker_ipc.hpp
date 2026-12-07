@@ -54,6 +54,14 @@ public:
     std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
 
     // Structured EngineeringDocumentV2 (document_version = "2.0") persistent serializer & strict validator
+    static lab::json::Value capture_owned_runtime_snapshot(
+        const AircraftDesignParams &params,
+        const DocumentIdentityMeta &meta,
+        const CameraOrbitState *camera = nullptr,
+        const SectionCutState *section_cut = nullptr,
+        ShadingMode shading_mode = ShadingMode::ShadedEdges,
+        ViewportLayout viewport_layout = ViewportLayout::Single3D);
+
     static std::string build_document_v2_json(
         const AircraftDesignParams &params,
         const DocumentIdentityMeta &meta,
