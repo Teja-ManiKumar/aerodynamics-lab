@@ -25,7 +25,8 @@ bool evaluate_production_qualification(
     if (!report.valid || !std::isfinite(report.qoi_fine)) {
         reasons.push_back("invalid_or_nonfinite_qoi");
     }
-    if (!report.geometry_ok) {
+    if (!report.geometry_ok || report.geometry_diag_status == DiagnosticState::Invalid ||
+        report.geometry_diag_status == DiagnosticState::Unavailable) {
         reasons.push_back("geometry_gate_failed");
     }
     if (!report.model_applicability_ok) {
@@ -40,6 +41,8 @@ bool evaluate_production_qualification(
                               : "iterative_residuals_not_converged");
     }
     const bool cons_ok = report.conservation_ok &&
+                         report.mass_cons_diag_status == DiagnosticState::Available &&
+                         report.momentum_cons_diag_status == DiagnosticState::Available &&
                          report.mass_imbalance_available && report.momentum_imbalance_available &&
                          std::isfinite(report.mass_imbalance_pct) &&
                          std::isfinite(report.momentum_imbalance_vec_pct) &&
@@ -48,16 +51,24 @@ bool evaluate_production_qualification(
     if (!cons_ok) {
         reasons.push_back("conservation_gate_failed");
     }
+    if (thresh.require_force_balance_consistency) {
+        if (report.force_balance_status != DiagnosticState::Available || !report.force_balance_consistent) {
+            reasons.push_back("force_balance_consistency_failed");
+        }
+    }
     bool spatial_ok = report.spatial_requirements_ok;
     if (thresh.require_spatial_gci) {
         spatial_ok = spatial_ok &&
                      std::isfinite(report.qoi_coarse) && std::isfinite(report.qoi_medium) && std::isfinite(report.qoi_fine) &&
                      report.monotone_convergent && report.solver_gci_valid &&
                      std::isfinite(report.observed_order_p) && (report.observed_order_p > 0.0) &&
+                     report.asymptotic_range_verified &&
                      std::isfinite(report.gci_fine_pct) && (report.gci_fine_pct <= thresh.max_gci_pct);
     }
     if (!spatial_ok) {
-        reasons.push_back("spatial_requirements_failed");
+        reasons.push_back(report.asymptotic_range_verified
+                              ? "spatial_requirements_failed"
+                              : "asymptotic_order_out_of_theoretical_range");
     }
     const bool incompat_str = (report.reference_compatibility.rfind("INCOMPATIBLE", 0) == 0);
     const bool compat_ok = report.reference_compatibility_ok && !incompat_str &&
@@ -245,14 +256,25 @@ GciStudyReport make_gci_report(
         g.reference_value = kNaN;
         g.error_vs_reference_pct = -1.0;
     }
-    // Conservative defaults when constructed from raw scalars; 3-grid callers populate full geometry/model/admissibility
+    // Conservative defaults when constructed from raw scalars; 3-grid callers populate full geometry/model/admissibility/force-balance
     g.geometry_ok = g.valid;
+    g.geometry_diag_status = g.valid ? DiagnosticState::Available : DiagnosticState::Invalid;
     g.model_applicability_ok = g.valid;
     g.numerical_admissibility_ok = g.valid;
+    g.mass_cons_diag_status = g.mass_imbalance_available ? DiagnosticState::Available : DiagnosticState::Unavailable;
+    g.momentum_cons_diag_status = g.momentum_imbalance_available ? DiagnosticState::Available : DiagnosticState::Unavailable;
+    g.wall_y_plus_diag_status = DiagnosticState::NotApplicable;
+    g.force_balance_status = DiagnosticState::NotApplicable;
+    g.force_balance_consistent = false;
     g.conservation_ok = g.mass_imbalance_available && g.momentum_imbalance_available &&
                         std::isfinite(mass_imb_pct) && std::isfinite(mom_imb_pct) &&
                         (mass_imb_pct <= 1.0) && (mom_imb_pct <= 5.0);
-    g.spatial_requirements_ok = g.solver_gci_valid && g.monotone_convergent &&
+    g.asymptotic_range_verified = !(g.solver_gci_valid && std::isfinite(g.observed_order_p) && g.observed_order_p > 2.5);
+    if (!g.asymptotic_range_verified) {
+        g.asymptotic_applicability_note =
+            "APPARENT_HIGH_ORDER_NOT_ASYMPTOTIC: observed_order_p exceeds formal <=2 order (possible error cancellation / pre-asymptotic grids)";
+    }
+    g.spatial_requirements_ok = g.solver_gci_valid && g.monotone_convergent && g.asymptotic_range_verified &&
                                 std::isfinite(g.gci_fine_pct) && (g.gci_fine_pct < (g.has_independent_reference ? 15.0 : max_err_pct));
     g.reference_compatibility_ok = (g.reference_compatibility.rfind("INCOMPATIBLE", 0) != 0);
     g.reference_comparison_ok = g.has_independent_reference
@@ -265,12 +287,14 @@ GciStudyReport make_gci_report(
     qt.max_ref_err_pct = max_err_pct;
     qt.require_spatial_gci = true;
     qt.require_reference_comparison = g.has_independent_reference;
+    qt.require_force_balance_consistency = false;
     evaluate_production_qualification(g, qt);
     return g;
 }
 
-template <typename ResultT>
-void apply_3grid_viscous_gates_and_qualify(
+} // namespace
+
+void qualify_3grid_viscous_study(
     GciStudyReport &g,
     const ViscousCfdResult &rc,
     const ViscousCfdResult &rm,
@@ -278,14 +302,48 @@ void apply_3grid_viscous_gates_and_qualify(
     double max_gci_pct,
     double max_ref_err_pct,
     bool require_ref_cmp) {
-    (void)sizeof(ResultT);
+    auto grid_geom_ok = [](const ViscousCfdResult &r) -> bool {
+        return r.valid &&
+               r.axis_bounds_valid && r.mesh_mapping_verified && r.solid_contained_in_domain &&
+               std::isfinite(r.volume_error_rel) && (r.volume_error_rel <= 0.10) &&
+               std::isfinite(r.area_error_rel) && (r.area_error_rel <= 0.10);
+    };
+    auto grid_diag_ok = [](const ViscousCfdResult &r) -> bool {
+        const bool yp_ok = (r.wall_face_count == 0 || !r.y_plus_applicable)
+                               ? true
+                               : (r.wall_y_plus_available && r.wall_y_plus_diag_status == DiagnosticState::Available);
+        return r.coeffs_available &&
+               std::isfinite(r.recomputed_final_cont_residual) &&
+               std::isfinite(r.recomputed_final_momentum_residual) &&
+               std::isfinite(r.phys_mom_norm_l2) &&
+               r.mass_conservation_available && r.momentum_conservation_available &&
+               (r.mass_cons_diag_status == DiagnosticState::Available) &&
+               (r.momentum_cons_diag_status == DiagnosticState::Available) &&
+               yp_ok &&
+               (r.outer_cv_report.status == DiagnosticState::Available) &&
+               (r.outer_cv_report.coeff_diff_status == DiagnosticState::Available);
+    };
+    auto grid_cons_ok = [](const ViscousCfdResult &r) -> bool {
+        return r.conservation_ok &&
+               r.mass_conservation_available && r.momentum_conservation_available &&
+               std::isfinite(r.mass_imbalance_pct) && std::isfinite(r.momentum_imbalance_vec_pct);
+    };
+    constexpr double kMaxForceBalanceEpsStar = 0.05;
+    auto grid_fb_ok = [&](const ViscousCfdResult &r) -> bool {
+        if (r.outer_cv_report.status != DiagnosticState::Available ||
+            r.outer_cv_report.coeff_diff_status != DiagnosticState::Available) {
+            return false;
+        }
+        const bool phys_ok = std::isfinite(r.outer_cv_report.eps_f_star_phys) &&
+                             (r.outer_cv_report.eps_f_star_phys <= kMaxForceBalanceEpsStar);
+        const bool disc_ok = !r.outer_cv_report.has_discrete_fluxes ||
+                             (std::isfinite(r.outer_cv_report.eps_f_star_disc) &&
+                              (r.outer_cv_report.eps_f_star_disc <= kMaxForceBalanceEpsStar));
+        return phys_ok && disc_ok;
+    };
+
     const bool all_valid = rc.valid && rm.valid && rf.valid;
-    const bool all_geom = all_valid &&
-                          rc.axis_bounds_valid && rm.axis_bounds_valid && rf.axis_bounds_valid &&
-                          rc.mesh_mapping_verified && rm.mesh_mapping_verified && rf.mesh_mapping_verified &&
-                          rc.solid_contained_in_domain && rm.solid_contained_in_domain && rf.solid_contained_in_domain &&
-                          (!std::isfinite(rf.volume_error_rel) || rf.volume_error_rel <= 0.10) &&
-                          (!std::isfinite(rf.area_error_rel) || rf.area_error_rel <= 0.10);
+    const bool all_geom = grid_geom_ok(rc) && grid_geom_ok(rm) && grid_geom_ok(rf);
     const bool all_conv = rc.converged && rm.converged && rf.converged;
     const bool any_conv = rc.converged || rm.converged || rf.converged;
     const bool all_admiss = all_valid &&
@@ -293,14 +351,9 @@ void apply_3grid_viscous_gates_and_qualify(
                             (rc.clamp_activations == 0) && (rm.clamp_activations == 0) && (rf.clamp_activations == 0) &&
                             (!rc.nonfinite_detected && !rm.nonfinite_detected && !rf.nonfinite_detected);
     const bool all_model = rc.model_applicability_ok && rm.model_applicability_ok && rf.model_applicability_ok;
-    const bool all_cons = rc.conservation_ok && rm.conservation_ok && rf.conservation_ok &&
-                          rf.mass_conservation_available && rf.momentum_conservation_available;
-    const bool all_diag = rf.coeffs_available &&
-                          std::isfinite(rf.recomputed_final_cont_residual) &&
-                          std::isfinite(rf.recomputed_final_momentum_residual) &&
-                          std::isfinite(rf.phys_mom_norm_l2) &&
-                          rf.mass_conservation_available && rf.momentum_conservation_available &&
-                          (rf.wall_face_count == 0 || rf.wall_y_plus_available);
+    const bool all_cons = grid_cons_ok(rc) && grid_cons_ok(rm) && grid_cons_ok(rf);
+    const bool all_diag = grid_diag_ok(rc) && grid_diag_ok(rm) && grid_diag_ok(rf);
+    const bool all_fb = grid_fb_ok(rc) && grid_fb_ok(rm) && grid_fb_ok(rf);
 
     g.mesh_type_label = rf.mesh_type_label;
     g.raw_mass_imbalance_pct = rf.raw_mass_imbalance_pct;
@@ -316,12 +369,42 @@ void apply_3grid_viscous_gates_and_qualify(
         g.wall_y_plus_p95 = rf.p95_y_plus;
     }
     g.geometry_ok = all_geom;
+    g.geometry_diag_status = all_geom ? DiagnosticState::Available : DiagnosticState::Invalid;
     g.model_applicability_ok = all_model;
     g.numerical_admissibility_ok = all_admiss;
     g.iterative_converged = all_conv;
     g.partial_iterative_convergence_detected = any_conv && !all_conv;
     g.conservation_ok = all_cons;
-    g.spatial_requirements_ok = g.monotone_convergent && g.solver_gci_valid &&
+    g.mass_cons_diag_status = (rc.mass_cons_diag_status == DiagnosticState::Available &&
+                               rm.mass_cons_diag_status == DiagnosticState::Available &&
+                               rf.mass_cons_diag_status == DiagnosticState::Available)
+                                  ? DiagnosticState::Available
+                                  : DiagnosticState::Unavailable;
+    g.momentum_cons_diag_status = (rc.momentum_cons_diag_status == DiagnosticState::Available &&
+                                   rm.momentum_cons_diag_status == DiagnosticState::Available &&
+                                   rf.momentum_cons_diag_status == DiagnosticState::Available)
+                                      ? DiagnosticState::Available
+                                      : DiagnosticState::Unavailable;
+    g.wall_y_plus_diag_status = rf.wall_y_plus_diag_status;
+    g.force_balance_status = (rc.outer_cv_report.status == DiagnosticState::Available &&
+                              rm.outer_cv_report.status == DiagnosticState::Available &&
+                              rf.outer_cv_report.status == DiagnosticState::Available)
+                                 ? DiagnosticState::Available
+                                 : rf.outer_cv_report.status;
+    g.force_balance_consistent = all_fb;
+    g.fine_cv_vs_surface_eps_star_phys = rf.outer_cv_report.eps_f_star_phys;
+    g.fine_cv_vs_surface_eps_star_disc = rf.outer_cv_report.eps_f_star_disc;
+
+    g.asymptotic_range_verified = !(g.solver_gci_valid && std::isfinite(g.observed_order_p) && g.observed_order_p > 2.5);
+    if (!g.asymptotic_range_verified) {
+        g.asymptotic_applicability_note =
+            "APPARENT_HIGH_ORDER_NOT_ASYMPTOTIC: observed_order_p=" + std::to_string(g.observed_order_p) +
+            " exceeds formal <=2 order; indicates possible error cancellation, mixed error terms, or non-asymptotic grids";
+    } else {
+        g.asymptotic_applicability_note.clear();
+    }
+
+    g.spatial_requirements_ok = g.monotone_convergent && g.solver_gci_valid && g.asymptotic_range_verified &&
                                 std::isfinite(g.observed_order_p) && (g.observed_order_p > 0.0) &&
                                 std::isfinite(g.gci_fine_pct) && (g.gci_fine_pct <= max_gci_pct);
     g.reference_compatibility_ok = (g.reference_compatibility.rfind("INCOMPATIBLE", 0) != 0) &&
@@ -337,7 +420,24 @@ void apply_3grid_viscous_gates_and_qualify(
     qt.max_ref_err_pct = max_ref_err_pct;
     qt.require_spatial_gci = true;
     qt.require_reference_comparison = require_ref_cmp;
+    qt.require_force_balance_consistency = true;
+    qt.max_force_balance_eps_star = kMaxForceBalanceEpsStar;
     evaluate_production_qualification(g, qt);
+}
+
+namespace {
+
+template <typename ResultT>
+void apply_3grid_viscous_gates_and_qualify(
+    GciStudyReport &g,
+    const ViscousCfdResult &rc,
+    const ViscousCfdResult &rm,
+    const ViscousCfdResult &rf,
+    double max_gci_pct,
+    double max_ref_err_pct,
+    bool require_ref_cmp) {
+    (void)sizeof(ResultT);
+    qualify_3grid_viscous_study(g, rc, rm, rf, max_gci_pct, max_ref_err_pct, require_ref_cmp);
 }
 
 void make_box_mesh(
@@ -963,18 +1063,208 @@ ForceIntegrationVvSummary run_force_and_channel_verification() {
                  << "/ex=" << q_poi_exact << ")";
             s.detail = cdet.str();
         }
+
+        // Section 11 Analytical Control-Volume Tests A-F via shared evaluate_control_volume_force_balance
+        {
+            const int cnx = 10, cny = 8, cnz = 10;
+            const int cn = cnx * cny * cnz;
+            auto cid_c = [&](int i, int j, int k) { return (i * cny + j) * cnz + k; };
+            std::vector<double> xs(cnx + 1), ys(cny + 1), zs(cnz + 1);
+            // Nonuniform stretched coordinates for Test A/B/C
+            double xacc = 0.0, yacc = 0.0, zacc = 0.0;
+            for (int i = 0; i <= cnx; ++i) { xs[i] = xacc; xacc += 0.08 * (1.0 + 0.12 * i); }
+            for (int j = 0; j <= cny; ++j) { ys[j] = yacc; yacc += 0.07 * (1.0 + 0.10 * j); }
+            for (int k = 0; k <= cnz; ++k) { zs[k] = zacc; zacc += 0.06 * (1.0 + 0.15 * k); }
+            const double rho_a = 1.2, u0 = -1.5, v0 = 0.4, w0 = -0.25;
+            std::vector<double> ua(cn, u0), va(cn, v0), wa(cn, w0), pa(cn, 15.0), rhoa(cn, rho_a);
+            ControlVolumeForceInput cv_a;
+            cv_a.nx = cnx; cv_a.ny = cny; cv_a.nz = cnz;
+            cv_a.xs = &xs; cv_a.ys = &ys; cv_a.zs = &zs;
+            cv_a.u = &ua; cv_a.v = &va; cv_a.w = &wa; cv_a.p = &pa; cv_a.rho = &rhoa;
+            cv_a.mu_mol_pa_s = 0.01;
+            cv_a.cv_box = ControlVolumeBox{1, cnx - 1, 1, cny - 1, 1, cnz - 1};
+            const auto rep_a = evaluate_control_volume_force_balance(cv_a);
+            auto norm_v3 = [](const std::array<double, 3> &a) { return std::sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2]); };
+            s.cv_uniform_flow_zero_ok = (rep_a.status == DiagnosticState::Available) &&
+                                        rep_a.surface_closed &&
+                                        (norm_v3(rep_a.phys_cv_force_n) < 1e-11) &&
+                                        (norm_v3(rep_a.phys_viscous_traction_n) < 1e-12);
+
+            // Test B: Constant pressure offset (+1000 Pa) on Test A
+            std::vector<double> pb(cn, 1015.0);
+            cv_a.p = &pb;
+            const auto rep_b = evaluate_control_volume_force_balance(cv_a);
+            s.cv_gauge_offset_invariant_ok = (rep_b.status == DiagnosticState::Available) &&
+                                             (norm_v3(rep_b.surface_closure_vector_m2) < 1e-12) &&
+                                             (norm_v3(rep_b.phys_cv_force_n) < 1e-10);
+
+            // Test C: Linear pressure gradient with body force on nonuniform stretched grid (u = 0, p = p0 + rho b.x)
+            std::vector<double> u0v(cn, 0.0), pc(cn, 0.0), fx_c(cn, 0.0), fy_c(cn, 0.0), fz_c(cn, 0.0), vf_c(cn, 0.0);
+            const double bx_c = 1.8, by_c = -0.9, bz_c = -9.81;
+            for (int i = 0; i < cnx; ++i) {
+                const double xm = 0.5 * (xs[i] + xs[i + 1]);
+                for (int j = 0; j < cny; ++j) {
+                    const double ym = 0.5 * (ys[j] + ys[j + 1]);
+                    for (int k = 0; k < cnz; ++k) {
+                        const double zm = 0.5 * (zs[k] + zs[k + 1]);
+                        const int id = cid_c(i, j, k);
+                        pc[id] = 100.0 + rho_a * (bx_c * xm + by_c * ym + bz_c * zm);
+                        fx_c[id] = rho_a * bx_c; fy_c[id] = rho_a * by_c; fz_c[id] = rho_a * bz_c;
+                        vf_c[id] = (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]) * (zs[k + 1] - zs[k]);
+                    }
+                }
+            }
+            ControlVolumeForceInput cv_c;
+            cv_c.nx = cnx; cv_c.ny = cny; cv_c.nz = cnz;
+            cv_c.xs = &xs; cv_c.ys = &ys; cv_c.zs = &zs;
+            cv_c.u = &u0v; cv_c.v = &u0v; cv_c.w = &u0v; cv_c.p = &pc; cv_c.rho = &rhoa;
+            cv_c.cell_vfluid = &vf_c; cv_c.fx_body = &fx_c; cv_c.fy_body = &fy_c; cv_c.fz_body = &fz_c;
+            cv_c.mu_mol_pa_s = 0.01;
+            cv_c.cv_box = ControlVolumeBox{2, cnx - 2, 2, cny - 2, 2, cnz - 2};
+            const auto rep_c = evaluate_control_volume_force_balance(cv_c);
+            s.cv_hydrostatic_nonuniform_ok = (rep_c.status == DiagnosticState::Available) &&
+                                             (norm_v3(rep_c.phys_cv_force_n) < 1e-10) &&
+                                             (norm_v3(rep_c.included_body_force_n) > 1e-2);
+
+            // Test D: Couette flow individual face tractions via evaluate_control_volume_force_balance
+            auto make_double_vec = [](const std::vector<float> &src) {
+                std::vector<double> dst(src.size());
+                for (std::size_t q = 0; q < src.size(); ++q) dst[q] = static_cast<double>(src[q]);
+                return dst;
+            };
+            // Test D: Analytical linear shear field (exact < 1e-12) + solved CFD ChannelCouette face tractions
+            bool cv_d_exact_ok = false;
+            {
+                std::vector<double> u_ex(cn, 0.0), v_ex(cn, 0.0), w_ex(cn, 0.0), p_ex(cn, 15.0);
+                for (int i = 0; i < cnx; ++i)
+                    for (int j = 0; j < cny; ++j)
+                        for (int k = 0; k < cnz; ++k) {
+                            const double zc = 0.5 * (zs[k] + zs[k + 1]);
+                            u_ex[cid_c(i, j, k)] = Utop * zc / H;
+                        }
+                ControlVolumeForceInput cv_dex = cv_a;
+                cv_dex.u = &u_ex; cv_dex.v = &v_ex; cv_dex.w = &w_ex; cv_dex.p = &p_ex;
+                cv_dex.mu_mol_pa_s = mu;
+                const auto rep_dex = evaluate_control_volume_force_balance(cv_dex);
+                const double area_dex = (xs[cnx - 1] - xs[1]) * (ys[cny - 1] - ys[1]);
+                const double f_ex = tau_cou_exact * area_dex;
+                cv_d_exact_ok = (rep_dex.status == DiagnosticState::Available) &&
+                                (std::abs(rep_dex.face_viscous_traction_n[4][0] + f_ex) / f_ex < 1e-12) &&
+                                (std::abs(rep_dex.face_viscous_traction_n[5][0] - f_ex) / f_ex < 1e-12) &&
+                                (norm_v3(rep_dex.phys_cv_force_n) < 1e-12 * f_ex);
+            }
+            if (r_cou.valid && r_cou.field_u.size() == static_cast<std::size_t>(r_cou.nx * r_cou.ny * r_cou.nz)) {
+                auto uc = make_double_vec(r_cou.field_u), vc = make_double_vec(r_cou.field_v), wc = make_double_vec(r_cou.field_w);
+                auto pc_cou = make_double_vec(r_cou.field_p_pa);
+                std::vector<double> rc_vec(uc.size(), 1.225);
+                ControlVolumeForceInput cv_d;
+                cv_d.nx = r_cou.nx; cv_d.ny = r_cou.ny; cv_d.nz = r_cou.nz;
+                cv_d.xs = &r_cou.x_coords_m; cv_d.ys = &r_cou.y_coords_m; cv_d.zs = &r_cou.z_coords_m;
+                cv_d.u = &uc; cv_d.v = &vc; cv_d.w = &wc; cv_d.p = &pc_cou; cv_d.rho = &rc_vec;
+                cv_d.mu_mol_pa_s = mu;
+                cv_d.cv_box = ControlVolumeBox{1, r_cou.nx - 1, 1, r_cou.ny - 1, 1, r_cou.nz - 1};
+                const auto rep_d = evaluate_control_volume_force_balance(cv_d);
+                const double area_plate = (r_cou.x_coords_m[r_cou.nx - 1] - r_cou.x_coords_m[1]) *
+                                          (r_cou.y_coords_m[r_cou.ny - 1] - r_cou.y_coords_m[1]);
+                const double f_wall_ex = tau_cou_exact * area_plate;
+                s.cv_couette_face_tractions_ok = cv_d_exact_ok &&
+                                                 (rep_d.status == DiagnosticState::Available) &&
+                                                 (std::abs(rep_d.face_viscous_traction_n[4][0] + f_wall_ex) / f_wall_ex < 0.02) &&
+                                                 (std::abs(rep_d.face_viscous_traction_n[5][0] - f_wall_ex) / f_wall_ex < 0.02) &&
+                                                 (norm_v3(rep_d.phys_cv_force_n) < 0.04 * f_wall_ex);
+                if (!s.cv_couette_face_tractions_ok) {
+                    std::ostringstream ddet;
+                    ddet << "cvD(ex_ok=" << cv_d_exact_ok
+                         << ",st=" << diagnostic_state_str(rep_d.status)
+                         << ",reason=" << rep_d.status_reason
+                         << ",fex=" << f_wall_ex
+                         << ",f4x=" << rep_d.face_viscous_traction_n[4][0]
+                         << ",f5x=" << rep_d.face_viscous_traction_n[5][0]
+                         << ",net=[" << rep_d.phys_cv_force_n[0] << "," << rep_d.phys_cv_force_n[1] << "," << rep_d.phys_cv_force_n[2] << "])";
+                    s.detail += (s.detail.empty() ? "" : " ") + ddet.str();
+                }
+            }
+
+            // Test E: Poiseuille body force vs top/bottom wall viscous tractions
+            if (r_poi.valid && r_poi.field_u.size() == static_cast<std::size_t>(r_poi.nx * r_poi.ny * r_poi.nz)) {
+                auto up = make_double_vec(r_poi.field_u), vp = make_double_vec(r_poi.field_v), wp = make_double_vec(r_poi.field_w);
+                auto pp_poi = make_double_vec(r_poi.field_p_pa);
+                std::vector<double> rp_vec(up.size(), 1.225), fxp(up.size(), fx);
+                ControlVolumeForceInput cv_e;
+                cv_e.nx = r_poi.nx; cv_e.ny = r_poi.ny; cv_e.nz = r_poi.nz;
+                cv_e.xs = &r_poi.x_coords_m; cv_e.ys = &r_poi.y_coords_m; cv_e.zs = &r_poi.z_coords_m;
+                cv_e.u = &up; cv_e.v = &vp; cv_e.w = &wp; cv_e.p = &pp_poi; cv_e.rho = &rp_vec;
+                cv_e.fx_body = &fxp;
+                cv_e.mu_mol_pa_s = mu;
+                cv_e.cv_box = ControlVolumeBox{1, r_poi.nx - 1, 1, r_poi.ny - 1, 1, r_poi.nz - 1};
+                const auto rep_e = evaluate_control_volume_force_balance(cv_e);
+                const double area_plate = (r_poi.x_coords_m[r_poi.nx - 1] - r_poi.x_coords_m[1]) *
+                                          (r_poi.y_coords_m[r_poi.ny - 1] - r_poi.y_coords_m[1]);
+                const double f_wall_ex = tau_poi_exact * area_plate;
+                const double b_ex = fx * H * area_plate;
+                s.cv_poiseuille_balance_ok = (rep_e.status == DiagnosticState::Available) &&
+                                             (std::abs(rep_e.included_body_force_n[0] - b_ex) / b_ex < 0.01) &&
+                                             (std::abs(rep_e.face_viscous_traction_n[4][0] + f_wall_ex) / f_wall_ex < 0.02) &&
+                                             (std::abs(rep_e.face_viscous_traction_n[5][0] + f_wall_ex) / f_wall_ex < 0.02) &&
+                                             (std::abs(rep_e.phys_cv_force_n[0]) / b_ex < 0.02);
+            }
+
+            // Test F: 6 Invalid CV rejections (open/missing face, inverted normal, solid intersection, body not enclosed, NaN field, source mismatch)
+            int f_rej = 0;
+            cv_a.p = &pa;
+            {
+                auto inv1 = cv_a; inv1.omit_face_mask = 1;
+                if (evaluate_control_volume_force_balance(inv1).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            {
+                auto inv2 = cv_a; inv2.invert_face_normal_mask = 2;
+                if (evaluate_control_volume_force_balance(inv2).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            {
+                std::vector<std::uint8_t> sol3(cn, 0);
+                sol3[cid_c(1, 2, 2)] = 1;
+                auto inv3 = cv_a; inv3.solid = &sol3;
+                if (evaluate_control_volume_force_balance(inv3).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            {
+                std::vector<std::uint8_t> sol4(cn, 0);
+                sol4[cid_c(1, 2, 2)] = 1;
+                auto inv4 = cv_a; inv4.solid = &sol4; inv4.cv_box = ControlVolumeBox{3, cnx - 2, 2, cny - 2, 2, cnz - 2};
+                inv4.expect_immersed_body = true;
+                inv4.body_bbox_min_m = {xs[1], ys[2], zs[2]}; inv4.body_bbox_max_m = {xs[2], ys[3], zs[3]};
+                if (evaluate_control_volume_force_balance(inv4).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            {
+                auto p_nan = pa; p_nan[cid_c(3, 3, 3)] = std::numeric_limits<double>::quiet_NaN();
+                auto inv5 = cv_a; inv5.p = &p_nan;
+                if (evaluate_control_volume_force_balance(inv5).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            {
+                auto inv6 = cv_a; inv6.has_explicit_source_box = true;
+                inv6.source_box = ControlVolumeBox{2, cnx - 1, 1, cny - 1, 1, cnz - 1};
+                if (evaluate_control_volume_force_balance(inv6).status == DiagnosticState::Invalid) ++f_rej;
+            }
+            s.cv_invalid_surfaces_rejected_count = f_rej;
+            s.cv_invalid_surfaces_all_rejected_ok = (f_rej == 6);
+        }
     }
 
     s.all_passed = s.uniform_pressure_zero_ok && s.linear_pressure_grad_ok &&
                    s.moment_shift_invariance_ok && s.wind_axis_sign_invariance_ok &&
                    s.invalid_ref_area_and_zero_q_refused_ok &&
-                   s.couette_shear_direction_ok && s.poiseuille_flow_rate_and_shear_ok;
+                   s.couette_shear_direction_ok && s.poiseuille_flow_rate_and_shear_ok &&
+                   s.cv_uniform_flow_zero_ok && s.cv_gauge_offset_invariant_ok &&
+                   s.cv_hydrostatic_nonuniform_ok && s.cv_couette_face_tractions_ok &&
+                   s.cv_poiseuille_balance_ok && s.cv_invalid_surfaces_all_rejected_ok;
     {
         std::ostringstream fdet;
         fdet << "[unif=" << s.uniform_pressure_zero_ok << " lin=" << s.linear_pressure_grad_ok
              << " mom=" << s.moment_shift_invariance_ok << " wind=" << s.wind_axis_sign_invariance_ok
              << " ref=" << s.invalid_ref_area_and_zero_q_refused_ok << " cou=" << s.couette_shear_direction_ok
-             << " poi=" << s.poiseuille_flow_rate_and_shear_ok << "]";
+             << " poi=" << s.poiseuille_flow_rate_and_shear_ok
+             << " cvA=" << s.cv_uniform_flow_zero_ok << " cvB=" << s.cv_gauge_offset_invariant_ok
+             << " cvC=" << s.cv_hydrostatic_nonuniform_ok << " cvD=" << s.cv_couette_face_tractions_ok
+             << " cvE=" << s.cv_poiseuille_balance_ok << " cvF=" << s.cv_invalid_surfaces_rejected_count << "/6]";
         if (!s.detail.empty()) fdet << " " << s.detail;
         s.detail = fdet.str();
     }
@@ -2647,7 +2937,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         "Analytical_Schultz_Grunow_Flat_Plate_Quadrature",
         cf_c, cf_m, cf_f, cf_ref, 2.0, 2.0, true, 0.0, 0.0, 6.0);
     d.nasa_tmr_flat_plate.reference_compatibility = "ANALYTICAL_CORRELATION_1D_QUADRATURE";
-    evaluate_production_qualification(d.nasa_tmr_flat_plate, QualificationThresholds{15.0, 6.0, 1.0, 5.0, true, true});
+    evaluate_production_qualification(d.nasa_tmr_flat_plate, QualificationThresholds{15.0, 6.0, 1.0, 5.0, true, true, false});
 
     // 3-grid Viscous FVM Subsonic Wing Discretization GCI Study (Cut-Cell, Staircase Comparison, True-Ref Stretched + Domain Sensitivity)
     constexpr double kNoRef = std::numeric_limits<double>::quiet_NaN();
@@ -2793,6 +3083,8 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         // Check Laminar metadata contract + 1000 Pa gauge pressure invariance + controlled domain + tessellation/offset sensitivity
         const auto jp_c_gauge = run_jp(28, 22, 22, 1000, 1000.0);
         d.sphere_gauge_invariance_dcd = std::abs(jp_c_gauge.cd_total - jp_c.cd_total);
+        const double cv_phys_dcd = std::abs(jp_c_gauge.outer_cv_report.phys_cv_cd - jp_c.outer_cv_report.phys_cv_cd);
+        const double cv_disc_dcd = std::abs(jp_c_gauge.outer_cv_report.disc_cv_cd - jp_c.outer_cv_report.disc_cv_cd);
         double max_shift_err = 0.0;
         if (jp_c_gauge.field_p_pa.size() == jp_c.field_p_pa.size()) {
             for (std::size_t q = 0; q < jp_c.field_p_pa.size(); ++q) {
@@ -2801,7 +3093,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
                 }
             }
         }
-        d.sphere_pressure_gauge_invariance_ok = (d.sphere_gauge_invariance_dcd < 1e-10) && (max_shift_err < 1e-2);
+        d.sphere_pressure_gauge_invariance_ok = (d.sphere_gauge_invariance_dcd < 1e-10) &&
+                                                (cv_phys_dcd < 1e-10) && (cv_disc_dcd < 1e-10) &&
+                                                (max_shift_err < 1e-2);
         d.laminar_metadata_verified_ok =
             (jp_f.closure_name == "Laminar_NS") &&
             (jp_f.requested_closure == "Laminar") && (jp_f.executed_closure == "Laminar") &&
@@ -2952,7 +3246,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.onera_m6_wing.required_diagnostics_available = onera_f.valid && onera_f.mass_conservation_available && onera_f.momentum_conservation_available;
     d.onera_m6_wing.reference_compatibility_ok = true;
     d.onera_m6_wing.reference_comparison_ok = true;
-    evaluate_production_qualification(d.onera_m6_wing, QualificationThresholds{15.0, 100.0, 2.0, 5.0, true, false});
+    evaluate_production_qualification(d.onera_m6_wing, QualificationThresholds{15.0, 100.0, 2.0, 5.0, true, false, false});
 
     // Structural Verification: Analytical CQUAD8 Mindlin-Reissner Shell vs Exact Navier Plate (single-grid analytical check, never GCI)
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
@@ -2982,6 +3276,12 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nafems_le1_membrane.mass_imbalance_pct = 0.0;
     d.nafems_le1_membrane.momentum_imbalance_vec_pct = 0.0;
     d.nafems_le1_membrane.geometry_ok = fm_f.valid && fs_f.valid && (fs_f.max_disp_mm > 0.0);
+    d.nafems_le1_membrane.geometry_diag_status =
+        d.nafems_le1_membrane.geometry_ok ? DiagnosticState::Available : DiagnosticState::Invalid;
+    d.nafems_le1_membrane.mass_cons_diag_status = DiagnosticState::Available;
+    d.nafems_le1_membrane.momentum_cons_diag_status = DiagnosticState::Available;
+    d.nafems_le1_membrane.force_balance_status = DiagnosticState::NotApplicable;
+    d.nafems_le1_membrane.wall_y_plus_diag_status = DiagnosticState::NotApplicable;
     d.nafems_le1_membrane.model_applicability_ok = q8_nav.valid;
     d.nafems_le1_membrane.numerical_admissibility_ok = q8_nav.valid && fs_f.valid;
     d.nafems_le1_membrane.conservation_ok = true;
@@ -2989,7 +3289,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nafems_le1_membrane.reference_compatibility_ok = true;
     d.nafems_le1_membrane.reference_comparison_ok = (q8_nav.relative_error_pct < 5.0);
     d.nafems_le1_membrane.required_diagnostics_available = std::isfinite(q8_nav.max_deflection_mm) && std::isfinite(q8_nav.relative_error_pct);
-    evaluate_production_qualification(d.nafems_le1_membrane, QualificationThresholds{15.0, 5.0, 1.0, 5.0, false, true});
+    evaluate_production_qualification(d.nafems_le1_membrane, QualificationThresholds{15.0, 5.0, 1.0, 5.0, false, true, false});
 
     d.core_math_and_conservation_passed =
         d.cfd_poisson_mms.passed && d.fea_elastic_mms.passed &&
@@ -3574,6 +3874,287 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
          << "      \"gauge_1000pa_dcd\": " << json_num_or_null(sp_gauge_dcd) << ",\n"
          << "      \"gauge_1000pa_max_tri_dcp_err\": " << json_num_or_null(sp_gauge_max_dp_err) << "\n"
          << "    }\n"
+         << "  }\n}\n";
+    return static_cast<bool>(fout);
+}
+
+bool export_vv_force_balance_json(const std::string &out_path) {
+    std::ofstream fout(out_path);
+    if (!fout.is_open()) return false;
+
+    auto emit_v3 = [&](const std::array<double, 3> &a) {
+        std::ostringstream os;
+        os << "[" << json_num_or_null(a[0]) << ", " << json_num_or_null(a[1]) << ", " << json_num_or_null(a[2]) << "]";
+        return os.str();
+    };
+    auto emit_cv = [&](const ControlVolumeForceReport &cv, const char *indent) {
+        std::ostringstream os;
+        os << indent << "\"status\": \"" << diagnostic_state_str(cv.status) << "\",\n"
+           << indent << "\"status_reason\": \"" << cv.status_reason << "\",\n"
+           << indent << "\"surface_closed\": " << (cv.surface_closed ? "true" : "false") << ",\n"
+           << indent << "\"body_fully_enclosed\": " << (cv.body_fully_enclosed ? "true" : "false") << ",\n"
+           << indent << "\"intersects_solid\": " << (cv.intersects_solid ? "true" : "false") << ",\n"
+           << indent << "\"source_region_consistent\": " << (cv.source_region_consistent ? "true" : "false") << ",\n"
+           << indent << "\"box\": [" << cv.box.i0 << ", " << cv.box.i1 << ", " << cv.box.j0 << ", " << cv.box.j1 << ", " << cv.box.k0 << ", " << cv.box.k1 << "],\n"
+           << indent << "\"bounds_min_m\": " << emit_v3(cv.bounds_min_m) << ",\n"
+           << indent << "\"bounds_max_m\": " << emit_v3(cv.bounds_max_m) << ",\n"
+           << indent << "\"surface_closure_vector_m2\": " << emit_v3(cv.surface_closure_vector_m2) << ",\n"
+           << indent << "\"mass_flux_net_phys_kg_s\": " << json_num_or_null(cv.mass_flux_net_phys_kg_s) << ",\n"
+           << indent << "\"mass_flux_in_phys_kg_s\": " << json_num_or_null(cv.mass_flux_in_phys_kg_s) << ",\n"
+           << indent << "\"mass_flux_net_disc_kg_s\": " << json_num_or_null(cv.mass_flux_net_disc_kg_s) << ",\n"
+           << indent << "\"mass_flux_in_disc_kg_s\": " << json_num_or_null(cv.mass_flux_in_disc_kg_s) << ",\n"
+           << indent << "\"included_body_force_n\": " << emit_v3(cv.included_body_force_n) << ",\n"
+           << indent << "\"physical_cv\": {\n"
+           << indent << "  \"convective_flux_n\": " << emit_v3(cv.phys_convective_flux_n) << ",\n"
+           << indent << "  \"pressure_force_n\": " << emit_v3(cv.phys_pressure_force_n) << ",\n"
+           << indent << "  \"viscous_traction_n\": " << emit_v3(cv.phys_viscous_traction_n) << ",\n"
+           << indent << "  \"cv_force_n\": " << emit_v3(cv.phys_cv_force_n) << ",\n"
+           << indent << "  \"cv_drag_n\": " << json_num_or_null(cv.phys_cv_drag_n) << ",\n"
+           << indent << "  \"cv_cd\": " << json_num_or_null(cv.phys_cv_cd) << ",\n"
+           << indent << "  \"delta_f_n\": " << emit_v3(cv.delta_f_phys_n) << ",\n"
+           << indent << "  \"eps_f_n\": " << json_num_or_null(cv.eps_f_phys_n) << ",\n"
+           << indent << "  \"eps_f_star\": " << json_num_or_null(cv.eps_f_star_phys) << ",\n"
+           << indent << "  \"rel_drag_diff_pct\": " << json_num_or_null(cv.rel_drag_diff_phys_pct) << "\n"
+           << indent << "},\n"
+           << indent << "\"discrete_cv\": {\n"
+           << indent << "  \"has_discrete_fluxes\": " << (cv.has_discrete_fluxes ? "true" : "false") << ",\n"
+           << indent << "  \"convective_flux_n\": " << emit_v3(cv.disc_convective_flux_n) << ",\n"
+           << indent << "  \"pressure_force_n\": " << emit_v3(cv.disc_pressure_force_n) << ",\n"
+           << indent << "  \"viscous_traction_n\": " << emit_v3(cv.disc_viscous_traction_n) << ",\n"
+           << indent << "  \"cv_force_n\": " << emit_v3(cv.disc_cv_force_n) << ",\n"
+           << indent << "  \"cv_drag_n\": " << json_num_or_null(cv.disc_cv_drag_n) << ",\n"
+           << indent << "  \"cv_cd\": " << json_num_or_null(cv.disc_cv_cd) << ",\n"
+           << indent << "  \"delta_f_n\": " << emit_v3(cv.delta_f_disc_n) << ",\n"
+           << indent << "  \"eps_f_n\": " << json_num_or_null(cv.eps_f_disc_n) << ",\n"
+           << indent << "  \"eps_f_star\": " << json_num_or_null(cv.eps_f_star_disc) << ",\n"
+           << indent << "  \"rel_drag_diff_pct\": " << json_num_or_null(cv.rel_drag_diff_disc_pct) << "\n"
+           << indent << "},\n"
+           << indent << "\"coeff_diff_status\": \"" << diagnostic_state_str(cv.coeff_diff_status) << "\",\n"
+           << indent << "\"rel_drag_diff_status\": \"" << diagnostic_state_str(cv.rel_drag_diff_status) << "\"\n";
+        return os.str();
+    };
+    auto emit_study = [&](const char *key, const GciStudyReport &rep, bool comma) {
+        std::ostringstream os;
+        os << "    \"" << key << "\": {\n"
+           << "      \"benchmark_name\": \"" << rep.benchmark_name << "\",\n"
+           << "      \"passed\": " << (rep.passed ? "true" : "false") << ",\n"
+           << "      \"convergence_regime\": \"" << rep.convergence_regime << "\",\n"
+           << "      \"blocker_reason\": \"" << rep.blocker_reason << "\",\n"
+           << "      \"qoi\": [" << json_num_or_null(rep.qoi_coarse) << ", " << json_num_or_null(rep.qoi_medium) << ", " << json_num_or_null(rep.qoi_fine) << "],\n"
+           << "      \"extrapolated_value\": " << json_num_or_null(rep.extrapolated_value) << ",\n"
+           << "      \"observed_order_p\": " << json_num_or_null(rep.observed_order_p) << ",\n"
+           << "      \"gci_fine_pct\": " << json_num_or_null(rep.gci_fine_pct) << ",\n"
+           << "      \"asymptotic_range_verified\": " << (rep.asymptotic_range_verified ? "true" : "false") << ",\n"
+           << "      \"asymptotic_applicability_note\": \"" << rep.asymptotic_applicability_note << "\",\n"
+           << "      \"force_balance_status\": \"" << diagnostic_state_str(rep.force_balance_status) << "\",\n"
+           << "      \"force_balance_consistent\": " << (rep.force_balance_consistent ? "true" : "false") << ",\n"
+           << "      \"fine_cv_vs_surface_eps_star_phys\": " << json_num_or_null(rep.fine_cv_vs_surface_eps_star_phys) << ",\n"
+           << "      \"fine_cv_vs_surface_eps_star_disc\": " << json_num_or_null(rep.fine_cv_vs_surface_eps_star_disc) << ",\n"
+           << "      \"predicates\": {\n"
+           << "        \"geometry_ok\": " << (rep.geometry_ok ? "true" : "false") << ",\n"
+           << "        \"model_applicability_ok\": " << (rep.model_applicability_ok ? "true" : "false") << ",\n"
+           << "        \"numerical_admissibility_ok\": " << (rep.numerical_admissibility_ok ? "true" : "false") << ",\n"
+           << "        \"iterative_converged\": " << (rep.iterative_converged ? "true" : "false") << ",\n"
+           << "        \"conservation_ok\": " << (rep.conservation_ok ? "true" : "false") << ",\n"
+           << "        \"force_balance_consistent\": " << (rep.force_balance_consistent ? "true" : "false") << ",\n"
+           << "        \"spatial_requirements_ok\": " << (rep.spatial_requirements_ok ? "true" : "false") << ",\n"
+           << "        \"reference_compatibility_ok\": " << (rep.reference_compatibility_ok ? "true" : "false") << ",\n"
+           << "        \"reference_comparison_ok\": " << (rep.reference_comparison_ok ? "true" : "false") << ",\n"
+           << "        \"required_diagnostics_available\": " << (rep.required_diagnostics_available ? "true" : "false") << ",\n"
+           << "        \"partial_iterative_convergence_detected\": " << (rep.partial_iterative_convergence_detected ? "true" : "false") << "\n"
+           << "      }\n"
+           << "    }" << (comma ? "," : "") << "\n";
+        return os.str();
+    };
+
+    const auto fc = run_force_and_channel_verification();
+
+    // 4-grid Johnson & Patel (1999) Re_D = 100 sphere + 1000 Pa gauge invariance + controlled defect ablations
+    const double D = 0.20, R = 0.5 * D, rho = 1.0, V = 1.0, ReD = 100.0;
+    const double mu = rho * V * D / ReD, S_ref = kPi * R * R, q_dyn = 0.5 * rho * V * V;
+    std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
+    make_sphere_mesh({0.0, 0.0, 0.0}, R, 36, 20, sv, si);
+    const struct { const char *lvl; int nx, ny, nz, max_it; } jp_s[4] = {
+        {"coarse_28", 28, 22, 22, 1000}, {"medium_36", 36, 28, 28, 1800},
+        {"fine_46", 46, 34, 34, 1000}, {"extra_fine_58", 58, 44, 44, 1400},
+    };
+    ViscousCfdResult jp_r[4];
+    for (int idx_s = 0; idx_s < 4; ++idx_s) {
+        const auto &jp = jp_s[idx_s];
+        ViscousCfdConfig cfg;
+        cfg.closure = ViscousClosureMode::Laminar;
+        cfg.use_cut_cells = true; cfg.stretch_farfield_grid = true;
+        cfg.small_cell_precond_floor_frac = 0.0;
+        cfg.custom_domain_bounds = true;
+        cfg.custom_dom_min_m = {-1.2, -1.0, -1.0}; cfg.custom_dom_max_m = {2.0, 1.0, 1.0};
+        cfg.nx = jp.nx; cfg.ny = jp.ny; cfg.nz = jp.nz; cfg.max_outer_iters = jp.max_it;
+        cfg.airspeed_m_s = V; cfg.alpha_deg = 0.0;
+        cfg.air_density_kg_m3 = rho; cfg.dynamic_viscosity_override_pa_s = mu;
+        cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
+        jp_r[idx_s] = solve_viscous_3d_cfd(sv, si, cfg);
+    }
+
+    ViscousCfdConfig cfg_g;
+    cfg_g.closure = ViscousClosureMode::Laminar;
+    cfg_g.use_cut_cells = true; cfg_g.stretch_farfield_grid = true;
+    cfg_g.small_cell_precond_floor_frac = 0.0;
+    cfg_g.custom_domain_bounds = true;
+    cfg_g.custom_dom_min_m = {-1.2, -1.0, -1.0}; cfg_g.custom_dom_max_m = {2.0, 1.0, 1.0};
+    cfg_g.nx = 28; cfg_g.ny = 22; cfg_g.nz = 22; cfg_g.max_outer_iters = 1000;
+    cfg_g.airspeed_m_s = V; cfg_g.alpha_deg = 0.0;
+    cfg_g.air_density_kg_m3 = rho; cfg_g.dynamic_viscosity_override_pa_s = mu;
+    cfg_g.chord_ref_m = D; cfg_g.ref_area_m2 = S_ref;
+    cfg_g.outlet_gauge_pressure_pa = 1000.0;
+    const auto jp_c_gauge = solve_viscous_3d_cfd(sv, si, cfg_g);
+
+    // Controlled wing (3 grids) to expose CV force-balance & pitching moment p_observed=9.74429 applicability
+    std::vector<std::array<float, 3>> wv; std::vector<std::uint32_t> wi;
+    build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, wv, wi);
+    const struct { const char *lvl; int nx, ny, nz, max_it; } w_s[3] = {
+        {"coarse", 34, 22, 20, 600}, {"medium", 44, 28, 26, 800}, {"fine", 56, 36, 34, 1200},
+    };
+    ViscousCfdResult wr[3];
+    for (int i = 0; i < 3; ++i) {
+        ViscousCfdConfig wcfg;
+        wcfg.closure = ViscousClosureMode::RANS_KW_SST;
+        wcfg.nx = w_s[i].nx; wcfg.ny = w_s[i].ny; wcfg.nz = w_s[i].nz; wcfg.max_outer_iters = w_s[i].max_it;
+        wcfg.airspeed_m_s = 0.15 * 340.294; wcfg.alpha_deg = 6.0;
+        wcfg.chord_ref_m = 0.36; wcfg.ref_area_m2 = 0.648;
+        wr[i] = solve_viscous_3d_cfd(wv, wi, wcfg);
+    }
+
+    const double r21_jp = std::cbrt((46.0 * 34.0 * 34.0) / (36.0 * 28.0 * 28.0));
+    const double r32_jp = std::cbrt((36.0 * 28.0 * 28.0) / (28.0 * 22.0 * 22.0));
+    auto rep_sp = make_gci_report("Sphere_Laminar_Re100_JohnsonPatel1999", jp_r[0].cd_total, jp_r[1].cd_total, jp_r[2].cd_total,
+                                  1.08, r21_jp, r32_jp, (jp_r[0].converged && jp_r[1].converged && jp_r[2].converged),
+                                  jp_r[2].mass_imbalance_pct, jp_r[2].momentum_imbalance_vec_pct, 10.0);
+    rep_sp.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_sp, jp_r[0], jp_r[1], jp_r[2], 15.0, 10.0, true);
+
+    const double r32_w = std::cbrt((wr[0].dx_m * wr[0].dy_m * wr[0].dz_m) / std::max(1e-18, wr[1].dx_m * wr[1].dy_m * wr[1].dz_m));
+    const double r21_w = std::cbrt((wr[1].dx_m * wr[1].dy_m * wr[1].dz_m) / std::max(1e-18, wr[2].dx_m * wr[2].dy_m * wr[2].dz_m));
+    const bool w_conv = wr[0].converged && wr[1].converged && wr[2].converged;
+    auto rep_w_cl = make_gci_report("Subsonic_Wing_Controlled_CL", wr[0].cl, wr[1].cl, wr[2].cl,
+                                    std::numeric_limits<double>::quiet_NaN(), r21_w, r32_w, w_conv,
+                                    wr[2].mass_imbalance_pct, wr[2].momentum_imbalance_vec_pct, 15.0);
+    rep_w_cl.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_w_cl, wr[0], wr[1], wr[2], 15.0, 100.0, false);
+
+    auto rep_w_cd = make_gci_report("Subsonic_Wing_Controlled_CD", wr[0].cd_total, wr[1].cd_total, wr[2].cd_total,
+                                    std::numeric_limits<double>::quiet_NaN(), r21_w, r32_w, w_conv,
+                                    wr[2].mass_imbalance_pct, wr[2].momentum_imbalance_vec_pct, 15.0);
+    rep_w_cd.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_w_cd, wr[0], wr[1], wr[2], 15.0, 100.0, false);
+
+    auto rep_w_cm = make_gci_report("Subsonic_Wing_Controlled_CMy", wr[0].cm[1], wr[1].cm[1], wr[2].cm[1],
+                                    std::numeric_limits<double>::quiet_NaN(), r21_w, r32_w, w_conv,
+                                    wr[2].mass_imbalance_pct, wr[2].momentum_imbalance_vec_pct, 15.0);
+    rep_w_cm.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_w_cm, wr[0], wr[1], wr[2], 15.0, 100.0, false);
+
+    // Controlled coarse 28x22x22 ablation: nested CV boxes margin=1..5 on solved field_u/v/w/p
+    const auto &r28 = jp_r[0];
+    std::vector<double> u28(r28.field_u.size()), v28(r28.field_v.size()), w28(r28.field_w.size()), p28(r28.field_p_pa.size()), rho28(r28.field_u.size(), rho);
+    for (std::size_t q = 0; q < u28.size(); ++q) {
+        u28[q] = r28.field_u[q]; v28[q] = r28.field_v[q]; w28[q] = r28.field_w[q]; p28[q] = r28.field_p_pa[q];
+    }
+
+    fout << "{\n"
+         << "  \"schema_version\": \"5.0\",\n"
+         << "  \"phase\": \"Aerodynamic_Force_Balance_Integrity_And_Final_CFD_Handoff\",\n"
+         << "  \"baseline_commit\": \"040f97d7713549da5c2656e3419b6b84b14e926b\",\n"
+         << "  \"baseline_ci_run\": \"https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47754676674\",\n"
+         << "  \"analytical_verification_tests\": {\n"
+         << "    \"all_passed\": " << (fc.all_passed ? "true" : "false") << ",\n"
+         << "    \"uniform_pressure_zero_ok\": " << (fc.uniform_pressure_zero_ok ? "true" : "false") << ",\n"
+         << "    \"linear_pressure_grad_ok\": " << (fc.linear_pressure_grad_ok ? "true" : "false") << ",\n"
+         << "    \"moment_shift_invariance_ok\": " << (fc.moment_shift_invariance_ok ? "true" : "false") << ",\n"
+         << "    \"wind_axis_sign_invariance_ok\": " << (fc.wind_axis_sign_invariance_ok ? "true" : "false") << ",\n"
+         << "    \"invalid_ref_area_and_zero_q_refused_ok\": " << (fc.invalid_ref_area_and_zero_q_refused_ok ? "true" : "false") << ",\n"
+         << "    \"couette_shear_direction_ok\": " << (fc.couette_shear_direction_ok ? "true" : "false") << ",\n"
+         << "    \"poiseuille_flow_rate_and_shear_ok\": " << (fc.poiseuille_flow_rate_and_shear_ok ? "true" : "false") << ",\n"
+         << "    \"cv_A_uniform_flow_zero_ok\": " << (fc.cv_uniform_flow_zero_ok ? "true" : "false") << ",\n"
+         << "    \"cv_B_gauge_offset_invariant_ok\": " << (fc.cv_gauge_offset_invariant_ok ? "true" : "false") << ",\n"
+         << "    \"cv_C_hydrostatic_nonuniform_ok\": " << (fc.cv_hydrostatic_nonuniform_ok ? "true" : "false") << ",\n"
+         << "    \"cv_D_couette_face_tractions_ok\": " << (fc.cv_couette_face_tractions_ok ? "true" : "false") << ",\n"
+         << "    \"cv_E_poiseuille_balance_ok\": " << (fc.cv_poiseuille_balance_ok ? "true" : "false") << ",\n"
+         << "    \"cv_F_invalid_surfaces_rejected_count\": " << fc.cv_invalid_surfaces_rejected_count << ",\n"
+         << "    \"cv_F_invalid_surfaces_all_rejected_ok\": " << (fc.cv_invalid_surfaces_all_rejected_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"sphere_re100_force_balance\": [\n";
+    for (int idx_s = 0; idx_s < 4; ++idx_s) {
+        const auto &r = jp_r[idx_s];
+        const std::array<double, 3> f_surf{
+            r.force_pressure_n[0] + r.force_viscous_n[0],
+            r.force_pressure_n[1] + r.force_viscous_n[1],
+            r.force_pressure_n[2] + r.force_viscous_n[2],
+        };
+        fout << "    {\n"
+             << "      \"grid\": \"" << jp_s[idx_s].lvl << "\",\n"
+             << "      \"nx\": " << r.nx << ", \"ny\": " << r.ny << ", \"nz\": " << r.nz << ",\n"
+             << "      \"converged\": " << (r.converged ? "true" : "false") << ",\n"
+             << "      \"iterations_run\": " << r.iterations_run << ",\n"
+             << "      \"clamp_activations\": " << r.clamp_activations << ",\n"
+             << "      \"q_dyn_pa\": " << q_dyn << ", \"s_ref_m2\": " << S_ref << ",\n"
+             << "      \"cont_residual_final\": " << json_num_or_null(r.recomputed_final_cont_residual) << ",\n"
+             << "      \"cont_flux_projected_l2\": " << json_num_or_null(r.cont_flux_projected.l2_norm) << ",\n"
+             << "      \"mom_residual_final\": " << json_num_or_null(r.recomputed_final_momentum_residual) << ",\n"
+             << "      \"surface_pressure_force_n\": " << emit_v3(r.force_pressure_n) << ",\n"
+             << "      \"surface_viscous_force_n\": " << emit_v3(r.force_viscous_n) << ",\n"
+             << "      \"surface_total_force_n\": " << emit_v3(f_surf) << ",\n"
+             << "      \"surface_cd\": " << json_num_or_null(r.cd_total) << ",\n"
+             << "      \"surface_cdp\": " << json_num_or_null(r.cd_pressure) << ",\n"
+             << "      \"surface_cdf\": " << json_num_or_null(r.cd_friction) << ",\n"
+             << "      \"interior_cell_mom_residual_sum_n\": " << emit_v3(r.interior_cell_mom_residual_sum_n) << ",\n"
+             << "      \"interior_noncons_mom_defect_n\": " << emit_v3(r.interior_noncons_mom_defect_n) << ",\n"
+             << "      \"outer_cv\": {\n"
+             << emit_cv(r.outer_cv_report, "        ")
+             << "      },\n"
+             << "      \"tight_cv\": {\n"
+             << emit_cv(r.tight_cv_report, "        ")
+             << "      }\n"
+             << "    }" << (idx_s < 3 ? "," : "") << "\n";
+    }
+    fout << "  ],\n"
+         << "  \"sphere_28_nested_cv_ablation\": [\n";
+    for (int margin = 1; margin <= 5; ++margin) {
+        ControlVolumeForceInput cv_m;
+        cv_m.nx = r28.nx; cv_m.ny = r28.ny; cv_m.nz = r28.nz;
+        cv_m.xs = &r28.x_coords_m; cv_m.ys = &r28.y_coords_m; cv_m.zs = &r28.z_coords_m;
+        cv_m.u = &u28; cv_m.v = &v28; cv_m.w = &w28; cv_m.p = &p28; cv_m.rho = &rho28;
+        cv_m.solid = &r28.field_solid;
+        cv_m.mu_mol_pa_s = mu;
+        cv_m.cv_box = ControlVolumeBox{margin, r28.nx - margin, margin, r28.ny - margin, margin, r28.nz - margin};
+        cv_m.expect_immersed_body = true;
+        cv_m.body_bbox_min_m = {-R, -R, -R}; cv_m.body_bbox_max_m = {R, R, R};
+        cv_m.v_inf_hat = {-1.0, 0.0, 0.0};
+        cv_m.q_dyn_pa = q_dyn; cv_m.s_ref_m2 = S_ref;
+        const std::array<double, 3> fs28{r28.force_pressure_n[0] + r28.force_viscous_n[0],
+                                         r28.force_pressure_n[1] + r28.force_viscous_n[1],
+                                         r28.force_pressure_n[2] + r28.force_viscous_n[2]};
+        const auto rep_m = evaluate_control_volume_force_balance(cv_m, fs28, r28.drag_n);
+        fout << "    {\n"
+             << "      \"margin_cells\": " << margin << ",\n"
+             << emit_cv(rep_m, "      ")
+             << "    }" << (margin < 5 ? "," : "") << "\n";
+    }
+    fout << "  ],\n"
+         << "  \"gauge_invariance_1000pa_28x22x22\": {\n"
+         << "    \"surface_cd_0pa\": " << json_num_or_null(jp_r[0].cd_total) << ",\n"
+         << "    \"surface_cd_1000pa\": " << json_num_or_null(jp_c_gauge.cd_total) << ",\n"
+         << "    \"surface_dcd\": " << json_num_or_null(std::abs(jp_c_gauge.cd_total - jp_r[0].cd_total)) << ",\n"
+         << "    \"outer_cv_phys_cd_0pa\": " << json_num_or_null(jp_r[0].outer_cv_report.phys_cv_cd) << ",\n"
+         << "    \"outer_cv_phys_cd_1000pa\": " << json_num_or_null(jp_c_gauge.outer_cv_report.phys_cv_cd) << ",\n"
+         << "    \"outer_cv_phys_dcd\": " << json_num_or_null(std::abs(jp_c_gauge.outer_cv_report.phys_cv_cd - jp_r[0].outer_cv_report.phys_cv_cd)) << ",\n"
+         << "    \"outer_cv_disc_cd_0pa\": " << json_num_or_null(jp_r[0].outer_cv_report.disc_cv_cd) << ",\n"
+         << "    \"outer_cv_disc_cd_1000pa\": " << json_num_or_null(jp_c_gauge.outer_cv_report.disc_cv_cd) << ",\n"
+         << "    \"outer_cv_disc_dcd\": " << json_num_or_null(std::abs(jp_c_gauge.outer_cv_report.disc_cv_cd - jp_r[0].outer_cv_report.disc_cv_cd)) << "\n"
+         << "  },\n"
+         << "  \"qualification_studies\": {\n"
+         << emit_study("sphere_re100_laminar", rep_sp, true)
+         << emit_study("subsonic_wing_controlled_cl", rep_w_cl, true)
+         << emit_study("subsonic_wing_controlled_cd", rep_w_cd, true)
+         << emit_study("subsonic_wing_controlled_cm", rep_w_cm, false)
          << "  }\n}\n";
     return static_cast<bool>(fout);
 }

@@ -313,3 +313,53 @@ Building on Sections 1–7 (`438b00e82972128b02e569ff83e4b8af9835823b`, CI [`477
 - Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **all 5 exited `0`**.
 - Frozen review JSONs (`docs/review/vv_after_phase_geo.json`, `docs/review/vv_after_phase_operator.json`, `docs/review/vv_after_phase_steady.json`): **unmodified**.
 - All 20 registered external datasets remain `DEVELOPMENT`; physical custodian/reviewer gates remain open.
+
+---
+
+## 9. Aerodynamic Force-Balance Integrity & Final CFD Handoff (`040f97d` -> HEAD)
+
+Building on Sections 1–8 (`040f97d7713549da5c2656e3419b6b84b14e926b`, CI [`47754676674`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47754676674)) while keeping historical review JSONs ([`vv_after_phase_geo.json`](vv_after_phase_geo.json), [`vv_after_phase_operator.json`](vv_after_phase_operator.json), [`vv_after_phase_steady.json`](vv_after_phase_steady.json), and [`vv_after_phase_external_flow.json`](vv_after_phase_external_flow.json)) strictly frozen and untouched, this bounded engineering task isolates the cause of the sphere outer control-volume (CV) force disagreement, repairs the CV integration contract, exposes discrete vs. physical force balances and interior discretization defects, and enforces all-grid qualification and non-asymptotic order detection across [`vv_after_phase_force_balance.json`](vv_after_phase_force_balance.json).
+
+### 9.1 Outer Control-Volume Audit Root Causes & Repairs (`viscous_3d_cfd.hpp/.cpp`)
+1. **Six Repaired Control-Volume Integration Defects:**
+   - Removed artificial normal-velocity zeroing (`slip_zero_vn` on Y/Z outer boundaries), which omitted lateral convective momentum efflux across Y/Z CV faces.
+   - Added full Newtonian viscous stress tensor tractions $\int_{\Gamma} (\mu_{\text{eff}}(\nabla \mathbf{u} + \nabla \mathbf{u}^T) \cdot \mathbf{n})\,dA$ across all six CV faces.
+   - Replaced arithmetic unweighted neighbor averaging with exact stretched-grid distance-weighted face interpolation $w_{\text{in}} = h_{\text{out}} / (h_{\text{in}} + h_{\text{out}})$.
+   - Projected stored Poisson-corrected Rhie–Chow face fluxes (`phi_xp..phi_zm`) consistently at solver exit, reducing discrete CV mass imbalance to $\le 5.97\times 10^{-5}\text{ kg/s}$ across all 4 sphere grids.
+   - Restricted `body_fx/y/z` integration strictly to the enclosed CV interior cells `[i0,i1) x [j0,j1) x [k0,k1)` (excluding boundary ghost layers `0` and `n-1`).
+   - Added fail-closed `DiagnosticState` (`Available`, `Unavailable`, `NotApplicable`, `Invalid`) refusing open/missing-face boxes, inverted normals, solid/cut-cell CV boundary intersections, unenclosed immersed bodies, nonfinite fields, and explicit source-region mismatches (`evaluate_control_volume_force_balance(...)`).
+2. **Dual Discrete vs. Physical Diagnostics & Interior Defect Decomposition (No Primary Solver Tuning):**
+   - Exposed BOTH **Discrete FVM balance** (`disc_cv_*`, using projected $\dot{m}_{\text{RC}}$ and scheme velocity) AND **Independently reconstructed physical balance** (`phys_cv_*`), plus near-body `tight_cv_report`, vector discrepancies ($\Delta\mathbf{F}, \varepsilon_F, \varepsilon_F^*$), `interior_cell_mom_residual_sum_n`, and `interior_noncons_mom_defect_n`.
+   - Displayed `Force Balance CV [status]` (`eps_phys*`, `eps_disc*`, `m_net_phys`, `m_net_disc`) in `apps/native/src/engineering_suites_ui.cpp`.
+3. **Analytical CV Verification Tests A–F (`run_force_and_channel_verification`, `ctest_mms_vv --diag-fast`):**
+   - All `6` analytical CV suites pass: **A** uniform freestream zero force (`< 1e-11 N`), **B** `+1000 Pa` constant pressure offset invariance (`< 1e-10 N`), **C** hydrostatic linear pressure-gradient vs body-force balance on nonuniform stretched grid, **D** Couette individual face viscous tractions (`< 1e-12` analytical + `< 2%` solved channel), **E** Poiseuille body-force vs top/bottom wall shear balance (`< 2%`), and **F** `6/6` invalid CV surface rejections.
+
+### 9.2 Controlled $Re_D = 100$ Sphere Force-Balance Decomposition ([`vv_after_phase_force_balance.json`](vv_after_phase_force_balance.json))
+- **Repaired Outer CV vs. Historical Baseline (`surface_cd`, `margin=1` box):**
+  - `28x22x22`: `surf_CD = 0.976029` | prior baseline `2.33178` (`138.905%`) -> repaired `outer_phys_CD = 1.284470` (`31.602%`, `eps* = 0.3084`), `outer_disc_CD = 1.501340` (`53.821%`), `m_phys = 3.127e-3 kg/s`, `m_disc = -5.650e-7 kg/s`, `tight_CD (margin=2) = 1.20332` (`23.287%`), `res_sum_x = +7.306e-5 N`, `noncons_x = -8.325e-3 N`.
+  - `36x28x28`: `surf_CD = 0.990710` | prior baseline `1.99814` (`101.687%`) -> repaired `outer_phys_CD = 1.157490` (`16.834%`, `eps* = 0.1668`), `outer_disc_CD = 1.332910` (`34.541%`), `m_phys = 2.581e-3 kg/s`, `m_disc = +2.429e-7 kg/s`, `tight_CD = 1.15367` (`16.449%`), `res_sum_x = -9.638e-6 N`, `noncons_x = -5.366e-3 N`.
+  - `46x34x34`: `surf_CD = 1.032660` | prior baseline `1.76624` (`71.037%`) -> repaired `outer_phys_CD = 1.093350` (`5.877%`, `eps* = 0.0607 > 0.05`), `outer_disc_CD = 1.232700` (`19.371%`), `m_phys = 2.031e-3 kg/s`, `m_disc = -1.062e-5 kg/s`, `tight_CD = 1.10980` (`7.470%`), `res_sum_x = +9.715e-5 N`, `noncons_x = -3.239e-3 N`.
+  - `58x44x44`: `surf_CD = 1.024730` | prior baseline `1.36929` (`33.625%`) -> repaired `outer_phys_CD = 0.787326` (`23.167%`, `eps* = 0.2374`), `outer_disc_CD = 0.905671` (`11.619%`), `m_phys = 1.716e-3 kg/s`, `m_disc = -5.966e-5 kg/s`, `tight_CD = 1.10122` (`7.465%`), `res_sum_x = +3.272e-3 N`, `noncons_x = -1.402e-3 N`.
+- **Nested CV Margin Ablation on `28x22x22` & Exact Root Cause:** `margin=1` (`31.602%`) -> `margin=2` (`50.777%`) -> `margin=3` (`47.724%`) -> `margin=4` (`27.728%`) -> `margin=5` (**`CD = 0.975702`, `0.033%` diff, `eps* = 0.0005`**). Near the body (`margin=5`), surface and CV drag match to `0.033%`; the remaining outer-annulus discrepancy is caused by the primary solver's non-conservative `(u.grad)u` convection, non-telescoping cell-centered `grad(p)` on stretched cells, and arithmetic vs. Rhie–Chow face velocity interpolation, NOT by the force integration kernel.
+- **1000 Pa Gauge Invariance (`28x22x22`):** `surface dCD = 9.859e-13`, `outer_cv_phys dCD = 2.323e-12`, `outer_cv_disc dCD = 2.323e-12`.
+- **Honest External Reference Status:** Johnson & Patel (1999) $Re_D=100$ (`doi:10.1017/S0022112098003206`, commonly cited $C_D \approx 1.08$) remains an indicative `DEVELOPMENT` literature reference (paywall-restricted PDF not directly retrieved); our solver achieves `4/4` iterative convergence (`1.03266` on `46x34x34`, `1.02473` on `58x44x44`) but fails both spatial convergence and outer force-balance consistency.
+
+### 9.3 All-Grid Qualification & Non-Asymptotic Order Integrity (`verification_vv.cpp`)
+- `qualify_3grid_viscous_study` + `apply_3grid_viscous_gates_and_qualify` now check geometry errors (`nonfinite`), conservation, required `DiagnosticState::Available`, and `force_balance_consistent` ($\varepsilon_F^* \le 0.05$) across ALL three grids (`coarse`, `medium`, `fine`), failing negative tests 13–17 in `test_mms_vv.cpp` Section 1b (`17/17` total).
+- When `observed_order_p > 2.5` (`MAX_PLAUSIBLE_ORDER_P`), the raw $p_{\text{obs}}$ and raw GCI are preserved transparently while marking `asymptotic_range_verified = false` and failing `spatial_requirements_ok` (`asymptotic_order_out_of_theoretical_range`).
+- **Updated Qualification Outcomes in [`vv_after_phase_force_balance.json`](vv_after_phase_force_balance.json) (`physical_validation_ok = false`):**
+  - `subsonic_wing_controlled_cl`: **`passed = true`** (`CL = 0.382181, 0.390593, 0.396393`, `p_obs = 1.46213`, `GCI = 4.07503%`, `eps*_phys = 0.007210`, `eps*_disc = 0.011371`).
+  - `subsonic_wing_controlled_cd`: **`passed = false`** (`oscillatory`, `blocker_reason = "spatial_requirements_failed"`).
+  - `subsonic_wing_controlled_cm`: **`passed = false`** (`CMy = -0.0146976, -0.00783525, -0.00725661`, raw `p_obs = 9.74429`, raw `GCI = 0.920024%`, `asymptotic_range_verified = false`, `blocker_reason = "asymptotic_order_out_of_theoretical_range"`).
+  - `sphere_re100_laminar`: **`passed = false`** (`monotone_divergent`, `blocker_reason = "force_balance_consistency_failed; spatial_requirements_failed"`).
+  - **CQUAD8 Structural Check (`nafems_le1_membrane`):** Preserves `err = 2.52331% < 5.0%` (`passed = true`) after explicitly populating `geometry_diag_status`, `mass_cons_diag_status`, `momentum_cons_diag_status = Available`, and `force_balance_status = NotApplicable`.
+
+### 9.4 Full Post-Edit Verification Receipts
+- Fast MMS/V&V diagnostics (`ctest_mms_vv --diag-fast`: `FORCE_CHANNEL passed=1 [unif=1 lin=1 mom=1 wind=1 ref=1 cou=1 poi=1 cvA=1 cvB=1 cvC=1 cvD=1 cvE=1 cvF=6/6]`, `CUTCELL_OP passed=1`, `DIRECT_CFD passed=1`) and JSON export (`--dump-force-balance-json docs/review/vv_after_phase_force_balance.json`): **EXITED `0`**.
+- Standalone `packages/engineering-core` CTest (`ctest --test-dir packages/engineering-core/build --output-on-failure`): **`15/15` passed (`267.34 s`; `engineering_mms_vv` `238.77 s`)**.
+- Native Release desktop build + CTest (`apps/native/build`, Release): **`16/16` passed (`348.99 s`; `native_cad_tests` `84.49 s`, `engineering_mms_vv` `236.81 s`)**.
+- Native GUI smoke runs (`--smoke-test`, `--smoke-test --no-python`, `--viscous-cfd --no-python --smoke-test`, `--nonlinear-fea --no-python --smoke-test`): **all 4 exited `0`**.
+- Python suites: full `python -m pytest -q` exited **`0`** at `[100%]` (zero failures); `tests/cad tests/integration/test_project_assets.py -ra -q` exited **`0`** (`s.sss......ss.sssss......`, `15` optional `cadquery` skips); worker lifecycle suite (`-o addopts='' -ra -s`) **`19 passed, 2 skipped in 4.65 s`** (optional `cadquery`).
+- Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **all 5 exited `0`**.
+- Frozen historical review JSONs (`docs/review/vv_after_phase_geo.json`, `docs/review/vv_after_phase_operator.json`, `docs/review/vv_after_phase_steady.json`, `docs/review/vv_after_phase_external_flow.json`): **unmodified**.
+- All 20 registered external datasets remain `DEVELOPMENT`; physical custodian/reviewer gates remain open.

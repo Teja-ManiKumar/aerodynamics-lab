@@ -258,6 +258,13 @@ void draw_engineering_suites_window(
                             v.momentum_imbalance_vec_pct,
                             v.momentum_imbalance_xyz_pct[0], v.momentum_imbalance_xyz_pct[1], v.momentum_imbalance_xyz_pct[2],
                             v.clamp_activations);
+                ImGui::Text("Force Balance CV [%s]: PhysCD=%s DiscCD=%s | epsF*=(%s,%s) | TightCD=%s",
+                            lab::diagnostic_state_str(v.outer_cv_report.status),
+                            fmt_na(v.outer_cv_report.phys_cv_cd, "%.5f").c_str(),
+                            fmt_na(v.outer_cv_report.disc_cv_cd, "%.5f").c_str(),
+                            fmt_na(v.outer_cv_report.eps_f_star_phys, "%.4f").c_str(),
+                            fmt_na(v.outer_cv_report.eps_f_star_disc, "%.4f").c_str(),
+                            fmt_na(v.tight_cv_report.phys_cv_cd, "%.5f").c_str());
                 ImGui::Text("DDES Strouhal=%.3f | Q-Criterion Vortex Cores=%zu | Slice Cells=%zu",
                             v.strouhal_estimate, v.q_vortex_cores.size(), v.slice_cells.size());
             } else {

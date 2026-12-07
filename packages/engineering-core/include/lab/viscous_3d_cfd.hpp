@@ -155,6 +155,84 @@ struct ViscousClampCounts {
     int outlet_scale = 0;
 };
 
+enum class DiagnosticState {
+    Available = 0,
+    Unavailable = 1,
+    NotApplicable = 2,
+    Invalid = 3,
+};
+
+inline const char *diagnostic_state_str(DiagnosticState st) {
+    switch (st) {
+    case DiagnosticState::Available: return "Available";
+    case DiagnosticState::Unavailable: return "Unavailable";
+    case DiagnosticState::NotApplicable: return "NotApplicable";
+    case DiagnosticState::Invalid: return "Invalid";
+    }
+    return "Unavailable";
+}
+
+struct ControlVolumeBox {
+    int i0 = 0, i1 = 0; // cell-index half-open [i0, i1) => bounded by faces x_s[i0], x_s[i1]
+    int j0 = 0, j1 = 0;
+    int k0 = 0, k1 = 0;
+};
+
+struct ControlVolumeForceReport {
+    DiagnosticState status = DiagnosticState::Unavailable;
+    std::string status_reason{};
+    bool surface_closed = false;
+    bool body_fully_enclosed = false;
+    bool intersects_solid = false;
+    bool source_region_consistent = true;
+    bool has_discrete_fluxes = false;
+    ControlVolumeBox box{};
+    std::array<double, 3> bounds_min_m{0.0, 0.0, 0.0};
+    std::array<double, 3> bounds_max_m{0.0, 0.0, 0.0};
+    std::array<double, 3> surface_closure_vector_m2{0.0, 0.0, 0.0};
+    double total_surface_area_m2 = 0.0;
+    double mass_flux_net_phys_kg_s = std::numeric_limits<double>::quiet_NaN();
+    double mass_flux_in_phys_kg_s = std::numeric_limits<double>::quiet_NaN();
+    double mass_flux_net_disc_kg_s = std::numeric_limits<double>::quiet_NaN();
+    double mass_flux_in_disc_kg_s = std::numeric_limits<double>::quiet_NaN();
+
+    // 6.2 Independently reconstructed physical control-volume surface integral
+    std::array<double, 3> phys_convective_flux_n{0.0, 0.0, 0.0}; // sum_f mdot_f u_f
+    std::array<double, 3> phys_pressure_force_n{0.0, 0.0, 0.0};  // sum_f p_f S_f
+    std::array<double, 3> phys_viscous_traction_n{0.0, 0.0, 0.0}; // sum_f tau_f . S_f
+    std::array<double, 3> included_body_force_n{0.0, 0.0, 0.0};  // B = int_V rho b dV
+    std::array<double, 3> phys_cv_force_n{0.0, 0.0, 0.0};        // B - conv - press + visc
+    double phys_cv_drag_n = std::numeric_limits<double>::quiet_NaN();
+    double phys_cv_cd = std::numeric_limits<double>::quiet_NaN();
+
+    // 6.1 Authoritative discrete FVM balance (uses projected Rhie-Chow m_dot_RC + scheme velocity)
+    std::array<double, 3> disc_convective_flux_n{0.0, 0.0, 0.0};
+    std::array<double, 3> disc_pressure_force_n{0.0, 0.0, 0.0};
+    std::array<double, 3> disc_viscous_traction_n{0.0, 0.0, 0.0};
+    std::array<double, 3> disc_cv_force_n{0.0, 0.0, 0.0};
+    double disc_cv_drag_n = std::numeric_limits<double>::quiet_NaN();
+    double disc_cv_cd = std::numeric_limits<double>::quiet_NaN();
+
+    // Individual outer-face viscous tractions int_{Gamma_m} (tau . n) dA: 0:-X, 1:+X, 2:-Y, 3:+Y, 4:-Z, 5:+Z
+    std::array<std::array<double, 3>, 6> face_viscous_traction_n{};
+
+    // Section 13 discrepancy metrics vs surface-integrated force
+    std::array<double, 3> delta_f_phys_n{std::numeric_limits<double>::quiet_NaN(),
+                                         std::numeric_limits<double>::quiet_NaN(),
+                                         std::numeric_limits<double>::quiet_NaN()};
+    std::array<double, 3> delta_f_disc_n{std::numeric_limits<double>::quiet_NaN(),
+                                         std::numeric_limits<double>::quiet_NaN(),
+                                         std::numeric_limits<double>::quiet_NaN()};
+    double eps_f_phys_n = std::numeric_limits<double>::quiet_NaN();
+    double eps_f_disc_n = std::numeric_limits<double>::quiet_NaN();
+    double eps_f_star_phys = std::numeric_limits<double>::quiet_NaN();
+    double eps_f_star_disc = std::numeric_limits<double>::quiet_NaN();
+    double rel_drag_diff_phys_pct = std::numeric_limits<double>::quiet_NaN();
+    double rel_drag_diff_disc_pct = std::numeric_limits<double>::quiet_NaN();
+    DiagnosticState coeff_diff_status = DiagnosticState::NotApplicable;
+    DiagnosticState rel_drag_diff_status = DiagnosticState::NotApplicable;
+};
+
 struct ViscousCfdResult {
     bool valid = false;
     bool converged = false;
@@ -293,6 +371,19 @@ struct ViscousCfdResult {
     double outer_cv_drag_n = std::numeric_limits<double>::quiet_NaN();
     double outer_cv_cd = std::numeric_limits<double>::quiet_NaN();
     double outer_cv_vs_surface_drag_diff_pct = std::numeric_limits<double>::quiet_NaN();
+    ControlVolumeForceReport outer_cv_report{};
+    ControlVolumeForceReport tight_cv_report{};
+    std::array<double, 3> interior_cell_mom_residual_sum_n{std::numeric_limits<double>::quiet_NaN(),
+                                                           std::numeric_limits<double>::quiet_NaN(),
+                                                           std::numeric_limits<double>::quiet_NaN()};
+    std::array<double, 3> interior_noncons_mom_defect_n{std::numeric_limits<double>::quiet_NaN(),
+                                                        std::numeric_limits<double>::quiet_NaN(),
+                                                        std::numeric_limits<double>::quiet_NaN()};
+    DiagnosticState geometry_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState mass_cons_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState momentum_cons_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState wall_y_plus_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState force_balance_diag_status = DiagnosticState::Unavailable;
     double max_wall_temp_k = 288.15;
     double strouhal_estimate = 0.0;
     double prism_resolved_y_plus = std::numeric_limits<double>::quiet_NaN();
@@ -354,6 +445,55 @@ struct ViscousCfdResult {
     std::vector<std::uint8_t> field_solid;
     std::vector<std::array<double, 3>> cell_centroids_m;
 };
+
+struct ControlVolumeForceInput {
+    int nx = 0, ny = 0, nz = 0;
+    const std::vector<double> *xs = nullptr;
+    const std::vector<double> *ys = nullptr;
+    const std::vector<double> *zs = nullptr;
+    const std::vector<double> *u = nullptr;
+    const std::vector<double> *v = nullptr;
+    const std::vector<double> *w = nullptr;
+    const std::vector<double> *p = nullptr;
+    const std::vector<double> *rho = nullptr;
+    const std::vector<std::uint8_t> *solid = nullptr;
+    const std::vector<double> *alpha_cell = nullptr;
+    const std::vector<double> *cell_vfluid = nullptr;
+    // Optional projected Rhie-Chow face volume fluxes (for authoritative discrete balance)
+    const std::vector<double> *phi_xp = nullptr;
+    const std::vector<double> *phi_xm = nullptr;
+    const std::vector<double> *phi_yp = nullptr;
+    const std::vector<double> *phi_ym = nullptr;
+    const std::vector<double> *phi_zp = nullptr;
+    const std::vector<double> *phi_zm = nullptr;
+    // Optional volumetric body force densities [N/m^3]
+    const std::vector<double> *fx_body = nullptr;
+    const std::vector<double> *fy_body = nullptr;
+    const std::vector<double> *fz_body = nullptr;
+    double mu_mol_pa_s = 0.0;
+    const std::vector<double> *mu_eff_cell = nullptr;
+    ControlVolumeBox cv_box{};
+    ControlVolumeBox source_box{}; // default zero-sized => matches cv_box; mismatch triggers Invalid
+    bool has_explicit_source_box = false;
+    bool expect_immersed_body = false;
+    std::array<double, 3> body_bbox_min_m{0.0, 0.0, 0.0};
+    std::array<double, 3> body_bbox_max_m{0.0, 0.0, 0.0};
+    std::array<double, 3> v_inf_hat{-1.0, 0.0, 0.0};
+    double q_dyn_pa = 0.0;
+    double s_ref_m2 = 0.0;
+    bool use_central_advection = false;
+    // Negative-test hooks (Test F): bitmask 0..5 to omit a face or invert a face normal
+    int omit_face_mask = 0;
+    int invert_face_normal_mask = 0;
+};
+
+/// Shared production control-volume momentum-balance evaluator (6.1 discrete + 6.2 reconstructed physical).
+ControlVolumeForceReport evaluate_control_volume_force_balance(
+    const ControlVolumeForceInput &in,
+    const std::array<double, 3> &surface_force_n = {std::numeric_limits<double>::quiet_NaN(),
+                                                    std::numeric_limits<double>::quiet_NaN(),
+                                                    std::numeric_limits<double>::quiet_NaN()},
+    double surface_drag_n = std::numeric_limits<double>::quiet_NaN());
 
 struct CutCellForceBalanceCheck {
     double v_full_m3 = 1.0;

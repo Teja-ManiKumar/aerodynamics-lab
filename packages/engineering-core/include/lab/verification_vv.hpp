@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lab/viscous_3d_cfd.hpp"
+
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -73,7 +75,7 @@ struct GciStudyReport {
     double reference_value = 0.0;
     double error_vs_reference_pct = -1.0;
 
-    // Authoritative 9-predicate qualification contract (never bypassed by callers)
+    // Authoritative multi-predicate qualification contract (never bypassed by callers)
     bool geometry_ok = false;
     bool model_applicability_ok = false;
     bool numerical_admissibility_ok = false;
@@ -83,6 +85,16 @@ struct GciStudyReport {
     bool reference_comparison_ok = false;
     bool required_diagnostics_available = false;
     bool partial_iterative_convergence_detected = false;
+    bool force_balance_consistent = false;
+    bool asymptotic_range_verified = true;
+    std::string asymptotic_applicability_note{};
+    DiagnosticState force_balance_status = DiagnosticState::Unavailable;
+    DiagnosticState geometry_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState mass_cons_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState momentum_cons_diag_status = DiagnosticState::Unavailable;
+    DiagnosticState wall_y_plus_diag_status = DiagnosticState::Unavailable;
+    double fine_cv_vs_surface_eps_star_phys = std::numeric_limits<double>::quiet_NaN();
+    double fine_cv_vs_surface_eps_star_disc = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct QualificationThresholds {
@@ -92,13 +104,25 @@ struct QualificationThresholds {
     double max_momentum_imbalance_pct = 5.0;
     bool require_spatial_gci = true;
     bool require_reference_comparison = false;
+    bool require_force_balance_consistency = true;
+    double max_force_balance_eps_star = 0.05;
 };
 
-/// Evaluates the mandatory 9-predicate qualification contract on a production report.
+/// Evaluates the mandatory qualification contract on a production report.
 /// Any single failed predicate forces report.passed = false and populates report.blocker_reason.
 bool evaluate_production_qualification(
     GciStudyReport &report,
     const QualificationThresholds &thresh = QualificationThresholds{});
+
+/// Applies all 3-grid geometry, residual, conservation, y+, force-balance, and asymptotic-range gates across rc/rm/rf.
+void qualify_3grid_viscous_study(
+    GciStudyReport &report,
+    const ViscousCfdResult &rc,
+    const ViscousCfdResult &rm,
+    const ViscousCfdResult &rf,
+    double max_gci_pct,
+    double max_ref_err_pct,
+    bool require_ref_cmp);
 
 struct GeometryMeshingVvSummary {
     bool all_passed = false;
@@ -123,6 +147,14 @@ struct ForceIntegrationVvSummary {
     bool invalid_ref_area_and_zero_q_refused_ok = false;
     bool couette_shear_direction_ok = false;
     bool poiseuille_flow_rate_and_shear_ok = false;
+    // Control-volume analytical & negative Tests A-F (Section 11)
+    bool cv_uniform_flow_zero_ok = false;
+    bool cv_gauge_offset_invariant_ok = false;
+    bool cv_hydrostatic_nonuniform_ok = false;
+    bool cv_couette_face_tractions_ok = false;
+    bool cv_poiseuille_balance_ok = false;
+    int cv_invalid_surfaces_rejected_count = 0;
+    bool cv_invalid_surfaces_all_rejected_ok = false;
     std::string detail{};
 };
 
@@ -250,5 +282,8 @@ CanonicalVvDossier run_canonical_vv_dossiers();
 
 // Export full machine-readable JSON diagnostics (domain, grid spacing, forces, residuals, clamps, conservation) for both wing GCI studies.
 bool export_vv_wing_studies_json(const std::string &out_path);
+
+// Export dedicated Aerodynamic Force-Balance Integrity & Final CFD Handoff JSON evidence.
+bool export_vv_force_balance_json(const std::string &out_path);
 
 } // namespace lab

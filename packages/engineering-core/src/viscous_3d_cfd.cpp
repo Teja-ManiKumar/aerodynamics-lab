@@ -1874,8 +1874,26 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 }
                 if (gs > 8 && max_dpp < dpp_tol) break;
             }
+            // Project authoritative Rhie-Chow face volume fluxes in-place for continuity audit & CV force balance
+            for (int i = 1; i < nx - 1; ++i) {
+                for (int j = 1; j < ny - 1; ++j) {
+                    for (int k = 1; k < nz - 1; ++k) {
+                        const int id = cid(i, j, k);
+                        if (solid[id]) continue;
+                        const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
+                        const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
+                        const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
+                        phi_xp[id] -= p_dxp[id] * (pp[ip] - pp[id]);
+                        phi_xm[id] -= p_dxm[id] * (pp[id] - pp[im]);
+                        phi_yp[id] -= p_dyp[id] * (pp[jp] - pp[id]);
+                        phi_ym[id] -= p_dym[id] * (pp[id] - pp[jm]);
+                        phi_zp[id] -= p_dzp[id] * (pp[kp] - pp[id]);
+                        phi_zm[id] -= p_dzm[id] * (pp[id] - pp[km]);
+                    }
+                }
+            }
             if (sample_stages) {
-                // Measure authoritative Poisson-projected face-flux divergence: sum_f (phi_f* - D_f (p'_N - p'_P)) / V_fluid
+                // Measure authoritative Poisson-projected face-flux divergence: sum_f (phi_f_proj) / V_fluid
                 double v_sum = 0.0, l1_acc = 0.0, l2_acc = 0.0, linf = 0.0, max_pp_loc = 0.0;
                 for (int i = 1; i < nx - 1; ++i) {
                     for (int j = 1; j < ny - 1; ++j) {
@@ -1883,16 +1901,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             const int id = cid(i, j, k);
                             if (solid[id]) continue;
                             max_pp_loc = std::max(max_pp_loc, std::abs(pp[id]));
-                            const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
-                            const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
-                            const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                            const double ph_xp = phi_xp[id] - p_dxp[id] * (pp[ip] - pp[id]);
-                            const double ph_xm = phi_xm[id] - p_dxm[id] * (pp[id] - pp[im]);
-                            const double ph_yp = phi_yp[id] - p_dyp[id] * (pp[jp] - pp[id]);
-                            const double ph_ym = phi_ym[id] - p_dym[id] * (pp[id] - pp[jm]);
-                            const double ph_zp = phi_zp[id] - p_dzp[id] * (pp[kp] - pp[id]);
-                            const double ph_zm = phi_zm[id] - p_dzm[id] * (pp[id] - pp[km]);
-                            const double net_c = (ph_xp - ph_xm) + (ph_yp - ph_ym) + (ph_zp - ph_zm) - mms_mass_src[id] * cell_vfluid[id];
+                            const double net_c = (phi_xp[id] - phi_xm[id]) + (phi_yp[id] - phi_ym[id]) +
+                                                 (phi_zp[id] - phi_zm[id]) - mms_mass_src[id] * cell_vfluid[id];
                             const double vf = std::max(1e-18, cell_vfluid[id]);
                             const double di = net_c / vf;
                             v_sum += vf;
@@ -2698,62 +2708,127 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 add_face(cid(i, j, 0), 0.0, 0.0, -axy);
             }
         }
-        // Subtract interior body forces acting on fluid (equal and opposite to fluid force on body) and volume body forces (e.g. rotor/Poiseuille)
-        for (int id = 0; id < n_cells; ++id) {
-            if (solid[id]) continue;
-            body_fx += fx_disk[id] * cell_vfluid[id];
-            body_fy += fy_disk[id] * cell_vfluid[id];
-            body_fz += fz_disk[id] * cell_vfluid[id];
+        // Sum interior volumetric body forces acting exclusively inside [1..nx-2] x [1..ny-2] x [1..nz-2]
+        // (matching the outer control-volume bounds xs[1]..xs[nx-1], excluding ghost cells 0 & n-1).
+        for (int i = 1; i < nx - 1; ++i) {
+            for (int j = 1; j < ny - 1; ++j) {
+                for (int k = 1; k < nz - 1; ++k) {
+                    const int id = cid(i, j, k);
+                    if (solid[id]) continue;
+                    body_fx += fx_disk[id] * cell_vfluid[id];
+                    body_fy += fy_disk[id] * cell_vfluid[id];
+                    body_fz += fz_disk[id] * cell_vfluid[id];
+                }
+            }
         }
     }
     const double mom_res_x = mom_x_net + (fx_p + fx_v) - body_fx;
     const double mom_res_y = mom_y_net + (fy_p + fy_v) - body_fy;
     const double mom_res_z = mom_z_net + (fz_p + fz_v) - body_fz;
 
-    // Independent interior-control-volume (xs[1]..xs[nx-1], ys[1]..ys[ny-1], zs[1]..zs[nz-1]) momentum-flux drag audit
+    // Control-volume force-balance audit (6.1 authoritative discrete balance + 6.2 physical surface quadrature)
     if (!closed_box && !channel_mode && nx >= 4 && ny >= 4 && nz >= 4 && !cfg.disable_immersed_solid) {
-        double cv_fx = 0.0, cv_fy = 0.0, cv_fz = 0.0;
-        const Vec3d dir_inflow = v_inf_hat;
-        auto accum_face_flux = [&](int id_in, int id_out, double nx_f, double ny_f, double nz_f, double area, bool slip_zero_vn) {
-            const double u_f = 0.5 * (u[id_in] + u[id_out]);
-            const double v_f = 0.5 * (v[id_in] + v[id_out]);
-            const double w_f = 0.5 * (w[id_in] + w[id_out]);
-            const double vn_f = slip_zero_vn ? 0.0 : (u_f * nx_f + v_f * ny_f + w_f * nz_f);
-            const double m_f = 0.5 * (rho_f[id_in] + rho_f[id_out]) * vn_f * area;
-            const double p_f = 0.5 * (p[id_in] + p[id_out]);
-            cv_fx += m_f * u_f + p_f * nx_f * area;
-            cv_fy += m_f * v_f + p_f * ny_f * area;
-            cv_fz += m_f * w_f + p_f * nz_f * area;
-        };
-        for (int j = 1; j < ny - 1; ++j) {
-            for (int k = 1; k < nz - 1; ++k) {
-                const double ayz = dyc[j] * dzc[k];
-                accum_face_flux(cid(nx - 2, j, k), cid(nx - 1, j, k), 1.0, 0.0, 0.0, ayz, false);
-                accum_face_flux(cid(1, j, k), cid(0, j, k), -1.0, 0.0, 0.0, ayz, false);
+        std::vector<double> mu_eff_vec(n_cells, mu0);
+        for (int id = 0; id < n_cells; ++id) {
+            const double mu_m = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
+            mu_eff_vec[id] = mu_m + ((cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : mut[id]);
+        }
+        ControlVolumeForceInput cvin;
+        cvin.nx = nx; cvin.ny = ny; cvin.nz = nz;
+        cvin.xs = &xs; cvin.ys = &ys; cvin.zs = &zs;
+        cvin.u = &u; cvin.v = &v; cvin.w = &w; cvin.p = &p; cvin.rho = &rho_f;
+        cvin.solid = &solid; cvin.alpha_cell = &alpha_cell; cvin.cell_vfluid = &cell_vfluid;
+        cvin.phi_xp = &phi_xp; cvin.phi_xm = &phi_xm;
+        cvin.phi_yp = &phi_yp; cvin.phi_ym = &phi_ym;
+        cvin.phi_zp = &phi_zp; cvin.phi_zm = &phi_zm;
+        cvin.fx_body = &fx_disk; cvin.fy_body = &fy_disk; cvin.fz_body = &fz_disk;
+        cvin.mu_mol_pa_s = mu0;
+        cvin.mu_eff_cell = &mu_eff_vec;
+        cvin.cv_box = ControlVolumeBox{1, nx - 1, 1, ny - 1, 1, nz - 1};
+        cvin.expect_immersed_body = true;
+        cvin.body_bbox_min_m = {bmin.x, bmin.y, bmin.z};
+        cvin.body_bbox_max_m = {bmax.x, bmax.y, bmax.z};
+        cvin.v_inf_hat = {v_inf_hat.x, v_inf_hat.y, v_inf_hat.z};
+        cvin.q_dyn_pa = q_dyn;
+        cvin.s_ref_m2 = s_ref;
+        cvin.use_central_advection = cfg.use_central_advection;
+
+        const std::array<double, 3> f_surf_vec{fx_p + fx_v, fy_p + fy_v, fz_p + fz_v};
+        res.outer_cv_report = evaluate_control_volume_force_balance(cvin, f_surf_vec, res.drag_n);
+        res.force_balance_diag_status = res.outer_cv_report.status;
+        if (res.outer_cv_report.status == DiagnosticState::Available) {
+            res.outer_cv_drag_n = res.outer_cv_report.phys_cv_drag_n;
+            res.outer_cv_cd = res.outer_cv_report.phys_cv_cd;
+            res.outer_cv_vs_surface_drag_diff_pct = res.outer_cv_report.rel_drag_diff_phys_pct;
+        }
+
+        // Locate strictly-interior enclosing near-body CV (avoiding outer ghost BCs when grid allows)
+        int imn = nx, imx = -1, jmn = ny, jmx = -1, kmn = nz, kmx = -1;
+        for (int i = 0; i < nx; ++i) {
+            for (int j = 0; j < ny; ++j) {
+                for (int k = 0; k < nz; ++k) {
+                    const int id = cid(i, j, k);
+                    if (solid[id] || (active_cut_cells && alpha_cell[id] < 0.9999)) {
+                        imn = std::min(imn, i); imx = std::max(imx, i);
+                        jmn = std::min(jmn, j); jmx = std::max(jmx, j);
+                        kmn = std::min(kmn, k); kmx = std::max(kmx, k);
+                    }
+                }
             }
         }
+        if (imx >= imn) {
+            ControlVolumeBox tbox{
+                std::max(2, imn - 2), std::min(nx - 2, imx + 3),
+                std::max(2, jmn - 2), std::min(ny - 2, jmx + 3),
+                std::max(2, kmn - 2), std::min(nz - 2, kmx + 3),
+            };
+            if (tbox.i1 > tbox.i0 + 1 && tbox.j1 > tbox.j0 + 1 && tbox.k1 > tbox.k0 + 1) {
+                ControlVolumeForceInput tvin = cvin;
+                tvin.cv_box = tbox;
+                res.tight_cv_report = evaluate_control_volume_force_balance(tvin, f_surf_vec, res.drag_n);
+            } else {
+                res.tight_cv_report.status = DiagnosticState::Unavailable;
+                res.tight_cv_report.status_reason = "INSUFFICIENT_INTERIOR_MARGIN_FOR_TIGHT_CV";
+            }
+        }
+
+        // Accumulate interior-domain discrete momentum PDE residual sum & algebraic non-conservative defect
+        double rsum_x = 0.0, rsum_y = 0.0, rsum_z = 0.0;
         for (int i = 1; i < nx - 1; ++i) {
-            for (int k = 1; k < nz - 1; ++k) {
-                const double axz = dxc[i] * dzc[k];
-                const bool slip_y = (cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) && (std::abs(v_inf) < 1e-6);
-                accum_face_flux(cid(i, ny - 2, k), cid(i, ny - 1, k), 0.0, 1.0, 0.0, axz, slip_y);
-                accum_face_flux(cid(i, 1, k), cid(i, 0, k), 0.0, -1.0, 0.0, axz, slip_y);
-            }
             for (int j = 1; j < ny - 1; ++j) {
-                const double axy = dxc[i] * dyc[j];
-                const bool slip_z = (cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) && (std::abs(w_inf) < 1e-6);
-                accum_face_flux(cid(i, j, nz - 2), cid(i, j, nz - 1), 0.0, 0.0, 1.0, axy, slip_z);
-                accum_face_flux(cid(i, j, 1), cid(i, j, 0), 0.0, 0.0, -1.0, axy, slip_z);
+                for (int k = 1; k < nz - 1; ++k) {
+                    const int id = cid(i, j, k);
+                    if (solid[id]) continue;
+                    const double dt_loc = (n_steps > 1 || !cfg.stretch_farfield_grid)
+                                              ? dt_pseudo
+                                              : (0.55 * std::cbrt(cell_vfull[id]) / std::max(0.1, V_ref_diag));
+                    double ru = 0.0, rv = 0.0, rw = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
+                    double cx = 0.0, cy = 0.0, cz = 0.0, du = 0.0, dv = 0.0, dw = 0.0, dpc = 0.0;
+                    eval_cell_mom(i, j, k, dt_loc, ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
+                    rsum_x += ex;
+                    rsum_y += ey;
+                    rsum_z += ez;
+                }
             }
         }
-        // cv_f = flux out = force of immersed solid on fluid = -F_fluid_on_solid
-        const Vec3d f_body_est = {-cv_fx + body_fx, -cv_fy + body_fy, -cv_fz + body_fz};
-        res.outer_cv_drag_n = dot3(f_body_est, dir_inflow);
-        if (q_dyn > 1e-12 && s_ref > 0.0) {
-            res.outer_cv_cd = res.outer_cv_drag_n / (q_dyn * s_ref);
-            res.outer_cv_vs_surface_drag_diff_pct =
-                100.0 * std::abs(res.outer_cv_drag_n - res.drag_n) / std::max(1e-9, std::abs(res.drag_n));
+        res.interior_cell_mom_residual_sum_n = {rsum_x, rsum_y, rsum_z};
+        if (res.outer_cv_report.status == DiagnosticState::Available) {
+            const auto &fcv = res.outer_cv_report.has_discrete_fluxes
+                                  ? res.outer_cv_report.disc_cv_force_n
+                                  : res.outer_cv_report.phys_cv_force_n;
+            // Discrete Divergence Theorem balance: (F_CV - F_surf) - sum(R_ext) = scheme/telescoping defect
+            res.interior_noncons_mom_defect_n = {
+                (fcv[0] - f_surf_vec[0]) - rsum_x,
+                (fcv[1] - f_surf_vec[1]) - rsum_y,
+                (fcv[2] - f_surf_vec[2]) - rsum_z,
+            };
         }
+    } else {
+        res.outer_cv_report.status = DiagnosticState::NotApplicable;
+        res.outer_cv_report.status_reason = closed_box ? "CLOSED_BOX_HYDROSTATIC"
+                                                       : (channel_mode ? "CHANNEL_MODE" : "NO_IMMERSED_SOLID");
+        res.tight_cv_report = res.outer_cv_report;
+        res.force_balance_diag_status = DiagnosticState::NotApplicable;
     }
 
     // Centerline wake recirculation length L_w (downstream of bmin.x along body centerline y_c, z_c when flow is -X)
@@ -3103,6 +3178,18 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.physical_validation_ok = false;
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
     res.valid = res.numerical_admissibility_ok;
+    res.geometry_diag_status = (res.valid && res.axis_bounds_valid && res.mesh_mapping_verified &&
+                                res.solid_contained_in_domain && std::isfinite(res.volume_error_rel) &&
+                                (!active_cut_cells || std::isfinite(res.area_error_rel)))
+                                   ? DiagnosticState::Available
+                                   : DiagnosticState::Invalid;
+    res.mass_cons_diag_status = res.mass_conservation_available ? DiagnosticState::Available : DiagnosticState::Unavailable;
+    res.momentum_cons_diag_status = res.momentum_conservation_available ? DiagnosticState::Available : DiagnosticState::Unavailable;
+    if ((wall_face_cnt == 0 && !channel_mode) || !res.y_plus_applicable) {
+        res.wall_y_plus_diag_status = DiagnosticState::NotApplicable;
+    } else {
+        res.wall_y_plus_diag_status = res.wall_y_plus_available ? DiagnosticState::Available : DiagnosticState::Unavailable;
+    }
     return res;
 }
 
@@ -3318,6 +3405,380 @@ PoiseuilleValidationResult validate_poiseuille_channel_bc(
     out.valid = true;
     out.passed = (out.l2_profile_error_pct < 0.5) &&
                  (std::abs(out.u_centerline_num_m_s - out.u_centerline_analytic_m_s) / out.u_centerline_analytic_m_s < 0.01);
+    return out;
+}
+
+ControlVolumeForceReport evaluate_control_volume_force_balance(
+    const ControlVolumeForceInput &in,
+    const std::array<double, 3> &surface_force_n,
+    double surface_drag_n) {
+    ControlVolumeForceReport out;
+    const double kNaN = std::numeric_limits<double>::quiet_NaN();
+    out.box = in.cv_box;
+    const int nx = in.nx, ny = in.ny, nz = in.nz;
+    if (!in.xs || !in.ys || !in.zs || !in.u || !in.v || !in.w || !in.p || !in.rho ||
+        nx < 4 || ny < 4 || nz < 4 ||
+        static_cast<int>(in.xs->size()) != nx + 1 ||
+        static_cast<int>(in.ys->size()) != ny + 1 ||
+        static_cast<int>(in.zs->size()) != nz + 1) {
+        out.status = DiagnosticState::Invalid;
+        out.status_reason = "INVALID_GRID_OR_NULL_FIELDS";
+        return out;
+    }
+    const std::size_t n_cells = static_cast<std::size_t>(nx) * ny * nz;
+    if (in.u->size() != n_cells || in.v->size() != n_cells || in.w->size() != n_cells ||
+        in.p->size() != n_cells || in.rho->size() != n_cells ||
+        (in.solid && in.solid->size() != n_cells) ||
+        (in.alpha_cell && in.alpha_cell->size() != n_cells) ||
+        (in.cell_vfluid && in.cell_vfluid->size() != n_cells) ||
+        (in.fx_body && in.fx_body->size() != n_cells) ||
+        (in.fy_body && in.fy_body->size() != n_cells) ||
+        (in.fz_body && in.fz_body->size() != n_cells)) {
+        out.status = DiagnosticState::Invalid;
+        out.status_reason = "FIELD_ARRAY_SIZE_MISMATCH";
+        return out;
+    }
+    const int i0 = in.cv_box.i0, i1 = in.cv_box.i1;
+    const int j0 = in.cv_box.j0, j1 = in.cv_box.j1;
+    const int k0 = in.cv_box.k0, k1 = in.cv_box.k1;
+    if (i0 < 1 || i1 > nx - 1 || i0 >= i1 ||
+        j0 < 1 || j1 > ny - 1 || j0 >= j1 ||
+        k0 < 1 || k1 > nz - 1 || k0 >= k1) {
+        out.status = DiagnosticState::Invalid;
+        out.status_reason = "INVALID_CV_BOX_BOUNDS";
+        return out;
+    }
+    if (in.has_explicit_source_box &&
+        (in.source_box.i0 != i0 || in.source_box.i1 != i1 ||
+         in.source_box.j0 != j0 || in.source_box.j1 != j1 ||
+         in.source_box.k0 != k0 || in.source_box.k1 != k1)) {
+        out.status = DiagnosticState::Invalid;
+        out.source_region_consistent = false;
+        out.status_reason = "SOURCE_REGION_MISMATCH";
+        return out;
+    }
+    if ((in.omit_face_mask & 0x3F) != 0) {
+        out.status = DiagnosticState::Invalid;
+        out.surface_closed = false;
+        out.status_reason = "MISSING_FACE_OPEN_SURFACE";
+        return out;
+    }
+
+    const auto &xs = *in.xs;
+    const auto &ys = *in.ys;
+    const auto &zs = *in.zs;
+    std::vector<double> dxc(nx), dyc(ny), dzc(nz), xmid(nx), ymid(ny), zmid(nz);
+    for (int i = 0; i < nx; ++i) {
+        if (!std::isfinite(xs[i]) || !std::isfinite(xs[i + 1]) || xs[i + 1] <= xs[i] + 1e-15) {
+            out.status = DiagnosticState::Invalid; out.status_reason = "NONFINITE_OR_NONMONOTONIC_X_AXIS"; return out;
+        }
+        dxc[i] = xs[i + 1] - xs[i]; xmid[i] = 0.5 * (xs[i] + xs[i + 1]);
+    }
+    for (int j = 0; j < ny; ++j) {
+        if (!std::isfinite(ys[j]) || !std::isfinite(ys[j + 1]) || ys[j + 1] <= ys[j] + 1e-15) {
+            out.status = DiagnosticState::Invalid; out.status_reason = "NONFINITE_OR_NONMONOTONIC_Y_AXIS"; return out;
+        }
+        dyc[j] = ys[j + 1] - ys[j]; ymid[j] = 0.5 * (ys[j] + ys[j + 1]);
+    }
+    for (int k = 0; k < nz; ++k) {
+        if (!std::isfinite(zs[k]) || !std::isfinite(zs[k + 1]) || zs[k + 1] <= zs[k] + 1e-15) {
+            out.status = DiagnosticState::Invalid; out.status_reason = "NONFINITE_OR_NONMONOTONIC_Z_AXIS"; return out;
+        }
+        dzc[k] = zs[k + 1] - zs[k]; zmid[k] = 0.5 * (zs[k] + zs[k + 1]);
+    }
+    out.bounds_min_m = {xs[i0], ys[j0], zs[k0]};
+    out.bounds_max_m = {xs[i1], ys[j1], zs[k1]};
+
+    auto cid = [ny, nz](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
+    const auto &u = *in.u; const auto &v = *in.v; const auto &w = *in.w;
+    const auto &p = *in.p; const auto &rho = *in.rho;
+
+    for (int i = i0 - 1; i <= i1; ++i) {
+        for (int j = j0 - 1; j <= j1; ++j) {
+            for (int k = k0 - 1; k <= k1; ++k) {
+                const int id = cid(i, j, k);
+                if (!std::isfinite(u[id]) || !std::isfinite(v[id]) || !std::isfinite(w[id]) ||
+                    !std::isfinite(p[id]) || !std::isfinite(rho[id]) || rho[id] <= 0.0 ||
+                    (in.fx_body && !std::isfinite((*in.fx_body)[id])) ||
+                    (in.fy_body && !std::isfinite((*in.fy_body)[id])) ||
+                    (in.fz_body && !std::isfinite((*in.fz_body)[id]))) {
+                    out.status = DiagnosticState::Invalid;
+                    out.status_reason = "NONFINITE_FIELD_DATA";
+                    return out;
+                }
+            }
+        }
+    }
+
+    auto is_sol_or_cut = [&](int id) -> bool {
+        if (in.solid && (*in.solid)[id]) return true;
+        if (in.alpha_cell && (*in.alpha_cell)[id] < 0.9999) return true;
+        return false;
+    };
+
+    auto check_face_pair = [&](int ii, int io) -> bool { return is_sol_or_cut(ii) || is_sol_or_cut(io); };
+    for (int j = j0; j < j1 && !out.intersects_solid; ++j) {
+        for (int k = k0; k < k1; ++k) {
+            if (check_face_pair(cid(i0, j, k), cid(i0 - 1, j, k)) ||
+                check_face_pair(cid(i1 - 1, j, k), cid(i1, j, k))) { out.intersects_solid = true; break; }
+        }
+    }
+    for (int i = i0; i < i1 && !out.intersects_solid; ++i) {
+        for (int k = k0; k < k1; ++k) {
+            if (check_face_pair(cid(i, j0, k), cid(i, j0 - 1, k)) ||
+                check_face_pair(cid(i, j1 - 1, k), cid(i, j1, k))) { out.intersects_solid = true; break; }
+        }
+    }
+    for (int i = i0; i < i1 && !out.intersects_solid; ++i) {
+        for (int j = j0; j < j1; ++j) {
+            if (check_face_pair(cid(i, j, k0), cid(i, j, k0 - 1)) ||
+                check_face_pair(cid(i, j, k1 - 1), cid(i, j, k1))) { out.intersects_solid = true; break; }
+        }
+    }
+    if (out.intersects_solid) {
+        out.status = DiagnosticState::Invalid;
+        out.status_reason = "CV_INTERSECTS_SOLID";
+        return out;
+    }
+
+    out.body_fully_enclosed = true;
+    if (in.expect_immersed_body) {
+        if (in.body_bbox_max_m[0] >= xs[i1] || in.body_bbox_min_m[0] <= xs[i0] ||
+            in.body_bbox_max_m[1] >= ys[j1] || in.body_bbox_min_m[1] <= ys[j0] ||
+            in.body_bbox_max_m[2] >= zs[k1] || in.body_bbox_min_m[2] <= zs[k0]) {
+            out.body_fully_enclosed = false;
+        }
+        if (out.body_fully_enclosed && (in.solid || in.alpha_cell)) {
+            for (int i = 0; i < nx && out.body_fully_enclosed; ++i) {
+                for (int j = 0; j < ny && out.body_fully_enclosed; ++j) {
+                    for (int k = 0; k < nz; ++k) {
+                        if (i >= i0 && i < i1 && j >= j0 && j < j1 && k >= k0 && k < k1) continue;
+                        if (is_sol_or_cut(cid(i, j, k))) out.body_fully_enclosed = false;
+                    }
+                }
+            }
+        }
+        if (!out.body_fully_enclosed) {
+            out.status = DiagnosticState::Invalid;
+            out.status_reason = "BODY_NOT_ENCLOSED";
+            return out;
+        }
+    }
+
+    const bool has_disc = (in.phi_xp && in.phi_xm && in.phi_yp && in.phi_ym && in.phi_zp && in.phi_zm &&
+                           in.phi_xp->size() == n_cells && in.phi_xm->size() == n_cells &&
+                           in.phi_yp->size() == n_cells && in.phi_ym->size() == n_cells &&
+                           in.phi_zp->size() == n_cells && in.phi_zm->size() == n_cells);
+    out.has_discrete_fluxes = has_disc;
+
+    auto grad_axis = [&](const std::vector<double> &fld, int i, int j, int k, int axis) -> double {
+        if (axis == 0) {
+            const int il = std::max(0, i - 1), ir = std::min(nx - 1, i + 1);
+            return (fld[cid(ir, j, k)] - fld[cid(il, j, k)]) / (xmid[ir] - xmid[il]);
+        }
+        if (axis == 1) {
+            const int jl = std::max(0, j - 1), jr = std::min(ny - 1, j + 1);
+            return (fld[cid(i, jr, k)] - fld[cid(i, jl, k)]) / (ymid[jr] - ymid[jl]);
+        }
+        const int kl = std::max(0, k - 1), kr = std::min(nz - 1, k + 1);
+        return (fld[cid(i, j, kr)] - fld[cid(i, j, kl)]) / (zmid[kr] - zmid[kl]);
+    };
+
+    double s_net[3]{0.0, 0.0, 0.0}, area_tot = 0.0;
+    double m_net_p = 0.0, m_in_p = 0.0, m_net_d = 0.0, m_in_d = 0.0;
+    double conv_p[3]{0.0, 0.0, 0.0}, press_p[3]{0.0, 0.0, 0.0}, visc_p[3]{0.0, 0.0, 0.0};
+    double conv_d[3]{0.0, 0.0, 0.0}, press_d[3]{0.0, 0.0, 0.0}, visc_d[3]{0.0, 0.0, 0.0};
+    for (int f = 0; f < 6; ++f) out.face_viscous_traction_n[f] = {0.0, 0.0, 0.0};
+
+    auto accum = [&](int face_idx, int axis, int sgn,
+                     int ii, int ji, int ki, int io, int jo, int ko,
+                     double area, double hin, double hout, double phi_out_disc) {
+        const double flip = (in.invert_face_normal_mask & (1 << face_idx)) ? -1.0 : 1.0;
+        const double s_x = (axis == 0 ? sgn * flip * area : 0.0);
+        const double s_y = (axis == 1 ? sgn * flip * area : 0.0);
+        const double s_z = (axis == 2 ? sgn * flip * area : 0.0);
+        s_net[0] += s_x; s_net[1] += s_y; s_net[2] += s_z;
+        area_tot += area;
+
+        const int idi = cid(ii, ji, ki), ido = cid(io, jo, ko);
+        const double w_in = hout / (hin + hout), w_out = 1.0 - w_in;
+        const double uf = w_in * u[idi] + w_out * u[ido];
+        const double vf = w_in * v[idi] + w_out * v[ido];
+        const double wf = w_in * w[idi] + w_out * w[ido];
+        const double pf = w_in * p[idi] + w_out * p[ido];
+        const double rhof = w_in * rho[idi] + w_out * rho[ido];
+        const double mu_f = in.mu_eff_cell ? (w_in * (*in.mu_eff_cell)[idi] + w_out * (*in.mu_eff_cell)[ido]) : in.mu_mol_pa_s;
+
+        const double mf_p = rhof * (uf * (s_x / area) + vf * (s_y / area) + wf * (s_z / area)) * area;
+        m_net_p += mf_p;
+        if (mf_p < 0.0) m_in_p += -mf_p;
+        conv_p[0] += mf_p * uf; conv_p[1] += mf_p * vf; conv_p[2] += mf_p * wf;
+        press_p[0] += pf * s_x; press_p[1] += pf * s_y; press_p[2] += pf * s_z;
+
+        const double dcoord = (axis == 0) ? (xmid[io] - xmid[ii]) : ((axis == 1) ? (ymid[jo] - ymid[ji]) : (zmid[ko] - zmid[ki]));
+        double gu[3][3]{};
+        for (int a = 0; a < 3; ++a) {
+            if (a == axis) {
+                gu[0][a] = (u[ido] - u[idi]) / dcoord;
+                gu[1][a] = (v[ido] - v[idi]) / dcoord;
+                gu[2][a] = (w[ido] - w[idi]) / dcoord;
+            } else {
+                gu[0][a] = w_in * grad_axis(u, ii, ji, ki, a) + w_out * grad_axis(u, io, jo, ko, a);
+                gu[1][a] = w_in * grad_axis(v, ii, ji, ki, a) + w_out * grad_axis(v, io, jo, ko, a);
+                gu[2][a] = w_in * grad_axis(w, ii, ji, ki, a) + w_out * grad_axis(w, io, jo, ko, a);
+            }
+        }
+        const double tx = mu_f * ((gu[0][0] + gu[0][0]) * s_x + (gu[0][1] + gu[1][0]) * s_y + (gu[0][2] + gu[2][0]) * s_z);
+        const double ty = mu_f * ((gu[1][0] + gu[0][1]) * s_x + (gu[1][1] + gu[1][1]) * s_y + (gu[1][2] + gu[2][1]) * s_z);
+        const double tz = mu_f * ((gu[2][0] + gu[0][2]) * s_x + (gu[2][1] + gu[1][2]) * s_y + (gu[2][2] + gu[2][2]) * s_z);
+        visc_p[0] += tx; visc_p[1] += ty; visc_p[2] += tz;
+        out.face_viscous_traction_n[face_idx][0] += tx;
+        out.face_viscous_traction_n[face_idx][1] += ty;
+        out.face_viscous_traction_n[face_idx][2] += tz;
+
+        if (has_disc) {
+            const double mf_d = rhof * phi_out_disc * flip;
+            m_net_d += mf_d;
+            if (mf_d < 0.0) m_in_d += -mf_d;
+            const double utr = in.use_central_advection ? uf : ((mf_d >= 0.0) ? u[idi] : u[ido]);
+            const double vtr = in.use_central_advection ? vf : ((mf_d >= 0.0) ? v[idi] : v[ido]);
+            const double wtr = in.use_central_advection ? wf : ((mf_d >= 0.0) ? w[idi] : w[ido]);
+            conv_d[0] += mf_d * utr; conv_d[1] += mf_d * vtr; conv_d[2] += mf_d * wtr;
+            press_d[0] += pf * s_x; press_d[1] += pf * s_y; press_d[2] += pf * s_z;
+            visc_d[0] += tx; visc_d[1] += ty; visc_d[2] += tz;
+        }
+    };
+
+    for (int j = j0; j < j1; ++j) {
+        for (int k = k0; k < k1; ++k) {
+            const double ayz = dyc[j] * dzc[k];
+            const double ph_xm = has_disc ? -(*in.phi_xm)[cid(i0, j, k)] : 0.0;
+            const double ph_xp = has_disc ? (*in.phi_xp)[cid(i1 - 1, j, k)] : 0.0;
+            accum(0, 0, -1, i0, j, k, i0 - 1, j, k, ayz, 0.5 * dxc[i0], 0.5 * dxc[i0 - 1], ph_xm);
+            accum(1, 0, +1, i1 - 1, j, k, i1, j, k, ayz, 0.5 * dxc[i1 - 1], 0.5 * dxc[i1], ph_xp);
+        }
+    }
+    for (int i = i0; i < i1; ++i) {
+        for (int k = k0; k < k1; ++k) {
+            const double axz = dxc[i] * dzc[k];
+            const double ph_ym = has_disc ? -(*in.phi_ym)[cid(i, j0, k)] : 0.0;
+            const double ph_yp = has_disc ? (*in.phi_yp)[cid(i, j1 - 1, k)] : 0.0;
+            accum(2, 1, -1, i, j0, k, i, j0 - 1, k, axz, 0.5 * dyc[j0], 0.5 * dyc[j0 - 1], ph_ym);
+            accum(3, 1, +1, i, j1 - 1, k, i, j1, k, axz, 0.5 * dyc[j1 - 1], 0.5 * dyc[j1], ph_yp);
+        }
+    }
+    for (int i = i0; i < i1; ++i) {
+        for (int j = j0; j < j1; ++j) {
+            const double axy = dxc[i] * dyc[j];
+            const double ph_zm = has_disc ? -(*in.phi_zm)[cid(i, j, k0)] : 0.0;
+            const double ph_zp = has_disc ? (*in.phi_zp)[cid(i, j, k1 - 1)] : 0.0;
+            accum(4, 2, -1, i, j, k0, i, j, k0 - 1, axy, 0.5 * dzc[k0], 0.5 * dzc[k0 - 1], ph_zm);
+            accum(5, 2, +1, i, j, k1 - 1, i, j, k1, axy, 0.5 * dzc[k1 - 1], 0.5 * dzc[k1], ph_zp);
+        }
+    }
+
+    out.surface_closure_vector_m2 = {s_net[0], s_net[1], s_net[2]};
+    out.total_surface_area_m2 = area_tot;
+    const double s_err = std::sqrt(s_net[0] * s_net[0] + s_net[1] * s_net[1] + s_net[2] * s_net[2]);
+    if ((in.invert_face_normal_mask & 0x3F) != 0 || s_err > 1e-10 * std::max(1.0, area_tot)) {
+        out.surface_closed = false;
+        out.status = DiagnosticState::Invalid;
+        out.status_reason = "INCONSISTENT_FACE_ORIENTATION_OR_OPEN_SURFACE";
+        return out;
+    }
+    out.surface_closed = true;
+
+    double B[3]{0.0, 0.0, 0.0};
+    for (int i = i0; i < i1; ++i) {
+        for (int j = j0; j < j1; ++j) {
+            for (int k = k0; k < k1; ++k) {
+                const int id = cid(i, j, k);
+                if (in.solid && (*in.solid)[id]) continue;
+                const double vf = in.cell_vfluid ? (*in.cell_vfluid)[id] : (dxc[i] * dyc[j] * dzc[k]);
+                if (in.fx_body) B[0] += (*in.fx_body)[id] * vf;
+                if (in.fy_body) B[1] += (*in.fy_body)[id] * vf;
+                if (in.fz_body) B[2] += (*in.fz_body)[id] * vf;
+            }
+        }
+    }
+    out.included_body_force_n = {B[0], B[1], B[2]};
+    out.mass_flux_net_phys_kg_s = m_net_p;
+    out.mass_flux_in_phys_kg_s = m_in_p;
+    out.phys_convective_flux_n = {conv_p[0], conv_p[1], conv_p[2]};
+    out.phys_pressure_force_n = {press_p[0], press_p[1], press_p[2]};
+    out.phys_viscous_traction_n = {visc_p[0], visc_p[1], visc_p[2]};
+    out.phys_cv_force_n = {
+        B[0] - conv_p[0] - press_p[0] + visc_p[0],
+        B[1] - conv_p[1] - press_p[1] + visc_p[1],
+        B[2] - conv_p[2] - press_p[2] + visc_p[2],
+    };
+
+    const double vhn = std::sqrt(in.v_inf_hat[0] * in.v_inf_hat[0] +
+                                 in.v_inf_hat[1] * in.v_inf_hat[1] +
+                                 in.v_inf_hat[2] * in.v_inf_hat[2]);
+    const std::array<double, 3> vh = (vhn > 1e-12)
+                                         ? std::array<double, 3>{in.v_inf_hat[0] / vhn, in.v_inf_hat[1] / vhn, in.v_inf_hat[2] / vhn}
+                                         : std::array<double, 3>{-1.0, 0.0, 0.0};
+    out.phys_cv_drag_n = out.phys_cv_force_n[0] * vh[0] + out.phys_cv_force_n[1] * vh[1] + out.phys_cv_force_n[2] * vh[2];
+
+    if (has_disc) {
+        out.mass_flux_net_disc_kg_s = m_net_d;
+        out.mass_flux_in_disc_kg_s = m_in_d;
+        out.disc_convective_flux_n = {conv_d[0], conv_d[1], conv_d[2]};
+        out.disc_pressure_force_n = {press_d[0], press_d[1], press_d[2]};
+        out.disc_viscous_traction_n = {visc_d[0], visc_d[1], visc_d[2]};
+        out.disc_cv_force_n = {
+            B[0] - conv_d[0] - press_d[0] + visc_d[0],
+            B[1] - conv_d[1] - press_d[1] + visc_d[1],
+            B[2] - conv_d[2] - press_d[2] + visc_d[2],
+        };
+        out.disc_cv_drag_n = out.disc_cv_force_n[0] * vh[0] + out.disc_cv_force_n[1] * vh[1] + out.disc_cv_force_n[2] * vh[2];
+    }
+
+    const bool has_aero_scale = (in.q_dyn_pa > 1e-12 && in.s_ref_m2 > 0.0);
+    const double qA = has_aero_scale ? (in.q_dyn_pa * in.s_ref_m2) : kNaN;
+    if (has_aero_scale) {
+        out.coeff_diff_status = DiagnosticState::Available;
+        out.phys_cv_cd = out.phys_cv_drag_n / qA;
+        if (has_disc) out.disc_cv_cd = out.disc_cv_drag_n / qA;
+    } else {
+        out.coeff_diff_status = DiagnosticState::NotApplicable;
+    }
+
+    const bool has_surf = std::isfinite(surface_force_n[0]) && std::isfinite(surface_force_n[1]) && std::isfinite(surface_force_n[2]);
+    if (has_surf) {
+        out.delta_f_phys_n = {
+            out.phys_cv_force_n[0] - surface_force_n[0],
+            out.phys_cv_force_n[1] - surface_force_n[1],
+            out.phys_cv_force_n[2] - surface_force_n[2],
+        };
+        out.eps_f_phys_n = std::sqrt(out.delta_f_phys_n[0] * out.delta_f_phys_n[0] +
+                                     out.delta_f_phys_n[1] * out.delta_f_phys_n[1] +
+                                     out.delta_f_phys_n[2] * out.delta_f_phys_n[2]);
+        if (has_aero_scale) out.eps_f_star_phys = out.eps_f_phys_n / qA;
+        if (has_disc) {
+            out.delta_f_disc_n = {
+                out.disc_cv_force_n[0] - surface_force_n[0],
+                out.disc_cv_force_n[1] - surface_force_n[1],
+                out.disc_cv_force_n[2] - surface_force_n[2],
+            };
+            out.eps_f_disc_n = std::sqrt(out.delta_f_disc_n[0] * out.delta_f_disc_n[0] +
+                                         out.delta_f_disc_n[1] * out.delta_f_disc_n[1] +
+                                         out.delta_f_disc_n[2] * out.delta_f_disc_n[2]);
+            if (has_aero_scale) out.eps_f_star_disc = out.eps_f_disc_n / qA;
+        }
+        const double drag_min_scale = has_aero_scale ? (1e-3 * qA) : 1e-6;
+        if (std::isfinite(surface_drag_n) && std::abs(surface_drag_n) > drag_min_scale) {
+            out.rel_drag_diff_status = DiagnosticState::Available;
+            out.rel_drag_diff_phys_pct = 100.0 * std::abs(out.phys_cv_drag_n - surface_drag_n) / std::abs(surface_drag_n);
+            if (has_disc) out.rel_drag_diff_disc_pct = 100.0 * std::abs(out.disc_cv_drag_n - surface_drag_n) / std::abs(surface_drag_n);
+        } else {
+            out.rel_drag_diff_status = DiagnosticState::NotApplicable;
+        }
+    }
+
+    out.status = DiagnosticState::Available;
+    out.status_reason = "OK";
     return out;
 }
 

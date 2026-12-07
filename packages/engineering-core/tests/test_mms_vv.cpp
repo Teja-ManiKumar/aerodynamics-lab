@@ -10,6 +10,9 @@ int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
         return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
     }
+    if (argc >= 3 && std::string(argv[1]) == "--dump-force-balance-json") {
+        return lab::export_vv_force_balance_json(argv[2]) ? 0 : 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
         const auto fc = lab::run_force_and_channel_verification();
         const auto cc = lab::run_cutcell_operator_and_refinement_verification();
@@ -67,11 +70,18 @@ int main(int argc, char **argv) {
             r.mass_imbalance_available = true; r.momentum_imbalance_available = true;
             r.mass_imbalance_pct = 0.12; r.momentum_imbalance_vec_pct = 0.25;
             r.geometry_ok = true;
+            r.geometry_diag_status = lab::DiagnosticState::Available;
             r.model_applicability_ok = true;
             r.numerical_admissibility_ok = true;
             r.iterative_converged = true;
             r.partial_iterative_convergence_detected = false;
             r.conservation_ok = true;
+            r.mass_cons_diag_status = lab::DiagnosticState::Available;
+            r.momentum_cons_diag_status = lab::DiagnosticState::Available;
+            r.wall_y_plus_diag_status = lab::DiagnosticState::Available;
+            r.force_balance_status = lab::DiagnosticState::Available;
+            r.force_balance_consistent = true;
+            r.asymptotic_range_verified = true;
             r.spatial_requirements_ok = true;
             r.reference_compatibility_ok = true;
             r.reference_comparison_ok = true;
@@ -110,6 +120,86 @@ int main(int argc, char **argv) {
             auto cand = make_eligible();
             cand.reference_compatibility = "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL";
             LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed);
+        }
+        // 13-17. New force-balance & 3-grid multi-level acceptance gate negative tests (Section 14)
+        {
+            auto cand = make_eligible();
+            cand.force_balance_consistent = false;
+            LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed);
+
+            auto cand_unavail = make_eligible();
+            cand_unavail.force_balance_status = lab::DiagnosticState::Unavailable;
+            LAB_CHECK(!lab::evaluate_production_qualification(cand_unavail, qt) && !cand_unavail.passed);
+
+            auto make_good_grid = []() {
+                lab::ViscousCfdResult gr;
+                gr.valid = true; gr.converged = true;
+                gr.axis_bounds_valid = true; gr.mesh_mapping_verified = true; gr.solid_contained_in_domain = true;
+                gr.numerical_admissibility_ok = true; gr.model_applicability_ok = true; gr.conservation_ok = true;
+                gr.volume_error_rel = 0.02; gr.area_error_rel = 0.02;
+                gr.recomputed_final_cont_residual = 1e-6; gr.recomputed_final_momentum_residual = 1e-4;
+                gr.phys_mom_norm_l2 = 1e-4;
+                gr.coeffs_available = true;
+                gr.mass_conservation_available = true; gr.momentum_conservation_available = true;
+                gr.mass_imbalance_pct = 0.1; gr.momentum_imbalance_vec_pct = 0.2;
+                gr.mass_cons_diag_status = lab::DiagnosticState::Available;
+                gr.momentum_cons_diag_status = lab::DiagnosticState::Available;
+                gr.wall_y_plus_diag_status = lab::DiagnosticState::NotApplicable;
+                gr.outer_cv_report.status = lab::DiagnosticState::Available;
+                gr.outer_cv_report.coeff_diff_status = lab::DiagnosticState::Available;
+                gr.outer_cv_report.eps_f_star_phys = 0.01;
+                gr.outer_cv_report.eps_f_star_disc = 0.01;
+                gr.outer_cv_report.has_discrete_fluxes = true;
+                return gr;
+            };
+            auto make_3grid_report = [](double p_obs) {
+                lab::GciStudyReport rep;
+                rep.valid = true; rep.qoi_coarse = 1.00; rep.qoi_medium = 1.04; rep.qoi_fine = 1.05;
+                rep.observed_order_p = p_obs; rep.gci_fine_pct = 1.5;
+                rep.monotone_convergent = true; rep.solver_gci_valid = true;
+                rep.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+                return rep;
+            };
+
+            // Positive 3-grid baseline
+            {
+                auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
+                auto rep = make_3grid_report(1.5);
+                lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
+                LAB_CHECK(rep.passed && rep.force_balance_consistent && rep.geometry_ok);
+            }
+            // Nonfinite geometry error on fine grid MUST fail geometry_ok (no NaN bypass!)
+            {
+                auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
+                grf.volume_error_rel = std::numeric_limits<double>::quiet_NaN();
+                auto rep = make_3grid_report(1.5);
+                lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
+                LAB_CHECK(!rep.geometry_ok && rep.geometry_diag_status == lab::DiagnosticState::Invalid && !rep.passed);
+            }
+            // Coarse grid missing diagnostics while fine grid is valid MUST reject
+            {
+                auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
+                grc.coeffs_available = false;
+                auto rep = make_3grid_report(1.5);
+                lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
+                LAB_CHECK(!rep.required_diagnostics_available && !rep.passed);
+            }
+            // Coarse grid large CV force-balance disagreement MUST reject force_balance_consistent
+            {
+                auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
+                grc.outer_cv_report.eps_f_star_phys = 0.25;
+                auto rep = make_3grid_report(1.5);
+                lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
+                LAB_CHECK(!rep.force_balance_consistent && !rep.passed);
+            }
+            // Apparent super-theoretical observed order (p=9.74) preserved raw & marks asymptotic_range_verified=false
+            {
+                auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
+                auto rep = make_3grid_report(9.74429);
+                lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
+                LAB_CHECK(std::abs(rep.observed_order_p - 9.74429) < 1e-6 &&
+                          !rep.asymptotic_range_verified && !rep.passed);
+            }
         }
     }
 
@@ -217,13 +307,24 @@ int main(int argc, char **argv) {
     LAB_CHECK(dossier.subsonic_wing_controlled_cutcell.iterative_converged &&
               dossier.subsonic_wing_controlled_cutcell.monotone_convergent &&
               dossier.subsonic_wing_controlled_cutcell.solver_gci_valid &&
-              dossier.subsonic_wing_controlled_cutcell.passed);
+              (dossier.subsonic_wing_controlled_cutcell.passed ==
+               dossier.subsonic_wing_controlled_cutcell.force_balance_consistent));
+    LAB_CHECK(!dossier.subsonic_wing_controlled_cm.asymptotic_range_verified &&
+              dossier.subsonic_wing_controlled_cm.observed_order_p > 9.0 &&
+              !dossier.subsonic_wing_controlled_cm.passed);
     LAB_CHECK(!dossier.subsonic_wing_controlled_cd.passed);
     LAB_CHECK(dossier.sphere_re100_laminar.valid &&
               dossier.sphere_re100_laminar.iterative_converged &&
               dossier.sphere_re100_laminar.conservation_ok &&
+              !dossier.sphere_re100_laminar.passed &&
               dossier.sphere_re100_laminar.error_vs_reference_pct < 10.0);
     LAB_CHECK(dossier.sphere_pressure_gauge_invariance_ok && dossier.laminar_metadata_verified_ok);
+    LAB_CHECK(dossier.force_integration_checks.cv_uniform_flow_zero_ok &&
+              dossier.force_integration_checks.cv_gauge_offset_invariant_ok &&
+              dossier.force_integration_checks.cv_hydrostatic_nonuniform_ok &&
+              dossier.force_integration_checks.cv_couette_face_tractions_ok &&
+              dossier.force_integration_checks.cv_poiseuille_balance_ok &&
+              dossier.force_integration_checks.cv_invalid_surfaces_all_rejected_ok);
     LAB_CHECK(dossier.nasa_tmr_naca0012_val.reference_compatibility == "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL");
     LAB_CHECK(!dossier.nasa_tmr_naca0012_val.has_independent_reference);
     LAB_CHECK(std::isnan(dossier.nasa_tmr_naca0012_val.reference_value));
