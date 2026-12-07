@@ -1036,9 +1036,19 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
         dom_max = {surf.bmax.x + pad_px * char_len, surf.bmax.y + cfg.pad_y_mult * char_len, surf.bmax.z + cfg.pad_z_mult * char_len};
     }
 
-    const std::vector<double> xs = make_stretched_axis(dom_min.x, surf.bmin.x, surf.bmax.x, dom_max.x, nx, cfg.cluster_to_body);
-    const std::vector<double> ys = make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
-    const std::vector<double> zs = make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
+    const bool has_custom_axes = cfg.use_custom_axis_coords &&
+                                 (cfg.custom_x_coords_m.size() == static_cast<std::size_t>(nx + 1)) &&
+                                 (cfg.custom_y_coords_m.size() == static_cast<std::size_t>(ny + 1)) &&
+                                 (cfg.custom_z_coords_m.size() == static_cast<std::size_t>(nz + 1));
+    const std::vector<double> xs = has_custom_axes
+                                       ? cfg.custom_x_coords_m
+                                       : make_stretched_axis(dom_min.x, surf.bmin.x, surf.bmax.x, dom_max.x, nx, cfg.cluster_to_body);
+    const std::vector<double> ys = has_custom_axes
+                                       ? cfg.custom_y_coords_m
+                                       : make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
+    const std::vector<double> zs = has_custom_axes
+                                       ? cfg.custom_z_coords_m
+                                       : make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
 
     res.nx = nx; res.ny = ny; res.nz = nz;
     res.x_coords_m = xs; res.y_coords_m = ys; res.z_coords_m = zs;

@@ -18,6 +18,91 @@
 #include <sstream>
 
 namespace lab {
+bool evaluate_production_qualification(
+    GciStudyReport &report,
+    const QualificationThresholds &thresh) {
+    std::vector<std::string> reasons;
+    if (!report.valid || !std::isfinite(report.qoi_fine)) {
+        reasons.push_back("invalid_or_nonfinite_qoi");
+    }
+    if (!report.geometry_ok) {
+        reasons.push_back("geometry_gate_failed");
+    }
+    if (!report.model_applicability_ok) {
+        reasons.push_back("model_applicability_gate_failed");
+    }
+    if (!report.numerical_admissibility_ok) {
+        reasons.push_back("numerical_admissibility_gate_failed");
+    }
+    if (!report.iterative_converged || report.partial_iterative_convergence_detected) {
+        reasons.push_back(report.partial_iterative_convergence_detected
+                              ? "partial_iterative_convergence_incomplete"
+                              : "iterative_residuals_not_converged");
+    }
+    const bool cons_ok = report.conservation_ok &&
+                         report.mass_imbalance_available && report.momentum_imbalance_available &&
+                         std::isfinite(report.mass_imbalance_pct) &&
+                         std::isfinite(report.momentum_imbalance_vec_pct) &&
+                         (report.mass_imbalance_pct <= thresh.max_mass_imbalance_pct) &&
+                         (report.momentum_imbalance_vec_pct <= thresh.max_momentum_imbalance_pct);
+    if (!cons_ok) {
+        reasons.push_back("conservation_gate_failed");
+    }
+    bool spatial_ok = report.spatial_requirements_ok;
+    if (thresh.require_spatial_gci) {
+        spatial_ok = spatial_ok &&
+                     std::isfinite(report.qoi_coarse) && std::isfinite(report.qoi_medium) && std::isfinite(report.qoi_fine) &&
+                     report.monotone_convergent && report.solver_gci_valid &&
+                     std::isfinite(report.observed_order_p) && (report.observed_order_p > 0.0) &&
+                     std::isfinite(report.gci_fine_pct) && (report.gci_fine_pct <= thresh.max_gci_pct);
+    }
+    if (!spatial_ok) {
+        reasons.push_back("spatial_requirements_failed");
+    }
+    const bool incompat_str = (report.reference_compatibility.rfind("INCOMPATIBLE", 0) == 0);
+    const bool compat_ok = report.reference_compatibility_ok && !incompat_str &&
+                           (!thresh.require_reference_comparison ||
+                            (!report.reference_compatibility.empty() && report.reference_compatibility != "NONE"));
+    if (!compat_ok) {
+        reasons.push_back("reference_compatibility_failed");
+    }
+    const bool cmp_needed = report.has_independent_reference || thresh.require_reference_comparison;
+    const bool cmp_ok = report.reference_comparison_ok &&
+                        (!cmp_needed ||
+                         (report.has_independent_reference &&
+                          std::isfinite(report.reference_value) &&
+                          std::isfinite(report.error_vs_reference_pct) &&
+                          (report.error_vs_reference_pct >= 0.0) &&
+                          (report.error_vs_reference_pct <= thresh.max_ref_err_pct)));
+    if (!cmp_ok) {
+        reasons.push_back("reference_comparison_failed");
+    }
+    if (!report.required_diagnostics_available) {
+        reasons.push_back("required_diagnostics_missing");
+    }
+
+    report.passed = reasons.empty();
+    if (reasons.empty()) {
+        if (report.blocker_reason.rfind("INCOMPATIBLE", 0) != 0) {
+            report.blocker_reason.clear();
+        }
+    } else {
+        std::string joined;
+        for (std::size_t i = 0; i < reasons.size(); ++i) {
+            if (i > 0) joined += "; ";
+            joined += reasons[i];
+        }
+        if (report.blocker_reason.rfind("INCOMPATIBLE", 0) == 0) {
+            const std::size_t semi = report.blocker_reason.find("; ");
+            const std::string prefix = (semi == std::string::npos) ? report.blocker_reason : report.blocker_reason.substr(0, semi);
+            report.blocker_reason = prefix + "; " + joined;
+        } else {
+            report.blocker_reason = joined;
+        }
+    }
+    return report.passed;
+}
+
 RichardsonOrderAssessment assess_richardson_order_unequal(double f1, double f2, double f3, double r21, double r32) {
     RichardsonOrderAssessment out;
     if (!std::isfinite(f1) || !std::isfinite(f2) || !std::isfinite(f3) ||
@@ -117,6 +202,7 @@ GciStudyReport make_gci_report(
     g.momentum_imbalance_available = std::isfinite(mom_imb_pct);
     g.mass_imbalance_pct = mass_imb_pct;
     g.momentum_imbalance_pct = g.momentum_imbalance_available ? mom_imb_pct : kNaN;
+    g.momentum_imbalance_vec_pct = g.momentum_imbalance_pct;
     const bool near_zero_qoi = std::abs(q_fine) < 1e-4;
     if (g.valid && iterative_converged && ro.monotone_convergent &&
         std::isfinite(ro.observed_order_p) && ro.observed_order_p > 0.0 && !near_zero_qoi) {
@@ -153,17 +239,105 @@ GciStudyReport make_gci_report(
         g.discretization_only = false;
         g.reference_value = ref_val;
         g.error_vs_reference_pct = std::abs(q_fine - ref_val) / std::max(1e-9, std::abs(ref_val)) * 100.0;
-        g.passed = g.solver_gci_valid && iterative_converged && g.monotone_convergent &&
-                   (g.error_vs_reference_pct <= max_err_pct) && (g.gci_fine_pct < 15.0);
     } else {
         g.has_independent_reference = false;
         g.discretization_only = true;
         g.reference_value = kNaN;
         g.error_vs_reference_pct = -1.0;
-        g.passed = g.solver_gci_valid && iterative_converged && g.monotone_convergent &&
-                   (g.gci_fine_pct < max_err_pct) && std::isfinite(g.extrapolated_value);
     }
+    // Conservative defaults when constructed from raw scalars; 3-grid callers populate full geometry/model/admissibility
+    g.geometry_ok = g.valid;
+    g.model_applicability_ok = g.valid;
+    g.numerical_admissibility_ok = g.valid;
+    g.conservation_ok = g.mass_imbalance_available && g.momentum_imbalance_available &&
+                        std::isfinite(mass_imb_pct) && std::isfinite(mom_imb_pct) &&
+                        (mass_imb_pct <= 1.0) && (mom_imb_pct <= 5.0);
+    g.spatial_requirements_ok = g.solver_gci_valid && g.monotone_convergent &&
+                                std::isfinite(g.gci_fine_pct) && (g.gci_fine_pct < (g.has_independent_reference ? 15.0 : max_err_pct));
+    g.reference_compatibility_ok = (g.reference_compatibility.rfind("INCOMPATIBLE", 0) != 0);
+    g.reference_comparison_ok = g.has_independent_reference
+                                    ? (std::isfinite(g.error_vs_reference_pct) && (g.error_vs_reference_pct <= max_err_pct))
+                                    : true;
+    g.required_diagnostics_available = g.valid && g.mass_imbalance_available && g.momentum_imbalance_available;
+
+    QualificationThresholds qt;
+    qt.max_gci_pct = g.has_independent_reference ? 15.0 : max_err_pct;
+    qt.max_ref_err_pct = max_err_pct;
+    qt.require_spatial_gci = true;
+    qt.require_reference_comparison = g.has_independent_reference;
+    evaluate_production_qualification(g, qt);
     return g;
+}
+
+template <typename ResultT>
+void apply_3grid_viscous_gates_and_qualify(
+    GciStudyReport &g,
+    const ViscousCfdResult &rc,
+    const ViscousCfdResult &rm,
+    const ViscousCfdResult &rf,
+    double max_gci_pct,
+    double max_ref_err_pct,
+    bool require_ref_cmp) {
+    (void)sizeof(ResultT);
+    const bool all_valid = rc.valid && rm.valid && rf.valid;
+    const bool all_geom = all_valid &&
+                          rc.axis_bounds_valid && rm.axis_bounds_valid && rf.axis_bounds_valid &&
+                          rc.mesh_mapping_verified && rm.mesh_mapping_verified && rf.mesh_mapping_verified &&
+                          rc.solid_contained_in_domain && rm.solid_contained_in_domain && rf.solid_contained_in_domain &&
+                          (!std::isfinite(rf.volume_error_rel) || rf.volume_error_rel <= 0.10) &&
+                          (!std::isfinite(rf.area_error_rel) || rf.area_error_rel <= 0.10);
+    const bool all_conv = rc.converged && rm.converged && rf.converged;
+    const bool any_conv = rc.converged || rm.converged || rf.converged;
+    const bool all_admiss = all_valid &&
+                            rc.numerical_admissibility_ok && rm.numerical_admissibility_ok && rf.numerical_admissibility_ok &&
+                            (rc.clamp_activations == 0) && (rm.clamp_activations == 0) && (rf.clamp_activations == 0) &&
+                            (!rc.nonfinite_detected && !rm.nonfinite_detected && !rf.nonfinite_detected);
+    const bool all_model = rc.model_applicability_ok && rm.model_applicability_ok && rf.model_applicability_ok;
+    const bool all_cons = rc.conservation_ok && rm.conservation_ok && rf.conservation_ok &&
+                          rf.mass_conservation_available && rf.momentum_conservation_available;
+    const bool all_diag = rf.coeffs_available &&
+                          std::isfinite(rf.recomputed_final_cont_residual) &&
+                          std::isfinite(rf.recomputed_final_momentum_residual) &&
+                          std::isfinite(rf.phys_mom_norm_l2) &&
+                          rf.mass_conservation_available && rf.momentum_conservation_available &&
+                          (rf.wall_face_count == 0 || rf.wall_y_plus_available);
+
+    g.mesh_type_label = rf.mesh_type_label;
+    g.raw_mass_imbalance_pct = rf.raw_mass_imbalance_pct;
+    g.mass_imbalance_pct = rf.mass_imbalance_pct;
+    g.momentum_imbalance_pct = rf.momentum_imbalance_pct;
+    g.momentum_imbalance_vec_pct = rf.momentum_imbalance_vec_pct;
+    g.volume_error_rel = rf.volume_error_rel;
+    g.area_error_rel = rf.area_error_rel;
+    if (rf.wall_y_plus_available) {
+        g.wall_y_plus_min = rf.min_y_plus;
+        g.wall_y_plus_mean = rf.mean_y_plus;
+        g.wall_y_plus_max = rf.max_y_plus;
+        g.wall_y_plus_p95 = rf.p95_y_plus;
+    }
+    g.geometry_ok = all_geom;
+    g.model_applicability_ok = all_model;
+    g.numerical_admissibility_ok = all_admiss;
+    g.iterative_converged = all_conv;
+    g.partial_iterative_convergence_detected = any_conv && !all_conv;
+    g.conservation_ok = all_cons;
+    g.spatial_requirements_ok = g.monotone_convergent && g.solver_gci_valid &&
+                                std::isfinite(g.observed_order_p) && (g.observed_order_p > 0.0) &&
+                                std::isfinite(g.gci_fine_pct) && (g.gci_fine_pct <= max_gci_pct);
+    g.reference_compatibility_ok = (g.reference_compatibility.rfind("INCOMPATIBLE", 0) != 0) &&
+                                   (!require_ref_cmp || (!g.reference_compatibility.empty() && g.reference_compatibility != "NONE"));
+    g.reference_comparison_ok = require_ref_cmp
+                                    ? (g.has_independent_reference && std::isfinite(g.reference_value) &&
+                                       std::isfinite(g.error_vs_reference_pct) && (g.error_vs_reference_pct <= max_ref_err_pct))
+                                    : true;
+    g.required_diagnostics_available = all_diag;
+
+    QualificationThresholds qt;
+    qt.max_gci_pct = max_gci_pct;
+    qt.max_ref_err_pct = max_ref_err_pct;
+    qt.require_spatial_gci = true;
+    qt.require_reference_comparison = require_ref_cmp;
+    evaluate_production_qualification(g, qt);
 }
 
 void make_box_mesh(
@@ -351,7 +525,7 @@ GeometryMeshingVvSummary run_geometry_and_meshing_verification() {
         det << "box(aligned V_err=" << m1.volume_error_rel << ", rot V_err=" << m2.volume_error_rel << ") ";
     }
 
-    // 12.2 Sphere across 3 tessellations
+    // 12.2 Sphere across 3 tessellations + explicit separation vs cut-cell mesh (V, A, A_proj, d_w,min, grid offset)
     {
         const double R = 0.25;
         const double v_an = (4.0 / 3.0) * kPi * R * R * R;
@@ -365,16 +539,56 @@ GeometryMeshingVvSummary run_geometry_and_meshing_verification() {
             verr.push_back(std::abs(rep.cad_solid_volume_m3 - v_an) / v_an);
             aerr.push_back(std::abs(rep.cad_surface_area_m2 - a_an) / a_an);
         }
-        CutCellMeshConfig cfg;
-        cfg.nx = 24; cfg.ny = 18; cfg.nz = 18;
-        cfg.pad_upstream_plus_x_mult = 0.8; cfg.pad_downstream_minus_x_mult = 0.8; cfg.pad_y_mult = 0.8; cfg.pad_z_mult = 0.8;
-        std::vector<std::array<float, 3>> vsf; std::vector<std::uint32_t> isf;
-        make_sphere_mesh({0.0, 0.0, 0.0}, R, 28, 14, vsf, isf);
-        const auto msph = build_cutcell_cfd_mesh(vsf, isf, {}, cfg);
+        // Separate tessellation (36,20) vs (72,40) at Re=100 sphere R=0.10 against cut-cell V, A, A_proj, d_w,min and grid-offset
+        const double Rs = 0.10, Vs_ex = (4.0 / 3.0) * kPi * Rs * Rs * Rs, As_ex = 4.0 * kPi * Rs * Rs, Aproj_ex = kPi * Rs * Rs;
+        std::vector<std::array<float, 3>> vs36, vs72;
+        std::vector<std::uint32_t> is36, is72;
+        make_sphere_mesh({0.0, 0.0, 0.0}, Rs, 36, 20, vs36, is36);
+        make_sphere_mesh({0.0, 0.0, 0.0}, Rs, 72, 40, vs72, is72);
+        const auto s36 = validate_cad_surface_integrity(vs36, is36);
+        const auto s72 = validate_cad_surface_integrity(vs72, is72);
+        const double tess_v_err_36 = std::abs(s36.cad_solid_volume_m3 - Vs_ex) / Vs_ex;
+        const double tess_v_err_72 = std::abs(s72.cad_solid_volume_m3 - Vs_ex) / Vs_ex;
+        const double tess_a_err_36 = std::abs(s36.cad_surface_area_m2 - As_ex) / As_ex;
+        const double tess_a_err_72 = std::abs(s72.cad_surface_area_m2 - As_ex) / As_ex;
+
+        CutCellMeshConfig ccfg_s;
+        ccfg_s.nx = 36; ccfg_s.ny = 28; ccfg_s.nz = 28;
+        ccfg_s.use_custom_bounds = true; ccfg_s.cluster_to_body = true;
+        ccfg_s.dom_min_m = {-1.2, -1.0, -1.0}; ccfg_s.dom_max_m = {2.0, 1.0, 1.0};
+        const auto m_s36 = build_cutcell_cfd_mesh(vs36, is36, {}, ccfg_s);
+        const auto m_s72 = build_cutcell_cfd_mesh(vs72, is72, {}, ccfg_s);
+        auto calc_proj_x = [&](const ConformalCfdMesh &cm) {
+            double ax = 0.0;
+            for (const auto &f : cm.faces) {
+                if (f.patch == PolyPatchType::Wall && f.normal_area_m2[0] < 0.0) ax += -f.normal_area_m2[0];
+            }
+            return ax;
+        };
+        const double proj_err_36 = std::abs(calc_proj_x(m_s36) - Aproj_ex) / Aproj_ex;
+        const double proj_err_72 = std::abs(calc_proj_x(m_s72) - Aproj_ex) / Aproj_ex;
+        double dw_min_36 = 1e9;
+        for (double dw : m_s36.cell_wall_dist_m) dw_min_36 = std::min(dw_min_36, dw);
+
+        // Hold 36,20 triangulation fixed and shift relative to fixed grid axes by +0.0025 m
+        std::vector<std::array<float, 3>> vs36_shift;
+        std::vector<std::uint32_t> is36_shift;
+        make_sphere_mesh({0.0025, 0.0025, 0.0025}, Rs, 36, 20, vs36_shift, is36_shift);
+        CutCellMeshConfig ccfg_off = ccfg_s;
+        ccfg_off.use_custom_axis_coords = true;
+        ccfg_off.custom_x_coords_m = m_s36.x_coords_m;
+        ccfg_off.custom_y_coords_m = m_s36.y_coords_m;
+        ccfg_off.custom_z_coords_m = m_s36.z_coords_m;
+        const auto m_s36_off = build_cutcell_cfd_mesh(vs36_shift, is36_shift, {}, ccfg_off);
+
         s.sphere_tessellation_convergent_ok =
             (verr[2] < verr[1] && verr[1] < verr[0] && verr[2] < 0.02) &&
             (aerr[2] < aerr[1] && aerr[1] < aerr[0] && aerr[2] < 0.02) &&
-            msph.valid && (msph.volume_error_rel < 0.05);
+            (tess_v_err_72 < 0.35 * tess_v_err_36) && (tess_a_err_72 < 0.35 * tess_a_err_36) &&
+            m_s36.valid && m_s72.valid && m_s36_off.valid &&
+            (m_s36.volume_error_rel < 0.02) && (m_s36.area_error_rel < 0.02) &&
+            (proj_err_36 < 0.03) && (proj_err_72 < 0.03) && (dw_min_36 > 0.0) &&
+            (m_s36_off.volume_error_rel < 0.02) && (m_s36_off.max_closure_error < 1e-10);
     }
 
     // 12.3 Closed vs open cylinder
@@ -2193,6 +2407,8 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             const auto hr = solve_viscous_3d_cfd(vs, is, cfg);
             out_umax = 1e9; out_prel = 1e9; out_buoy_err_pct = 1e9;
             if (!hr.valid || !hr.converged || !hr.neumann_pressure_nullspace_handled || !hr.conservation_ok ||
+                hr.closure_name != "Laminar_NS" || hr.turbulence_model_label != "None_Laminar" ||
+                hr.eddy_viscosity_enabled || hr.wall_function_active || hr.y_plus_applicable ||
                 hr.field_u.empty() || hr.field_p_pa.size() != hr.field_u.size() || hr.cell_centroids_m.size() != hr.field_u.size()) {
                 return false;
             }
@@ -2430,6 +2646,8 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nasa_tmr_flat_plate = make_gci_report(
         "Analytical_Schultz_Grunow_Flat_Plate_Quadrature",
         cf_c, cf_m, cf_f, cf_ref, 2.0, 2.0, true, 0.0, 0.0, 6.0);
+    d.nasa_tmr_flat_plate.reference_compatibility = "ANALYTICAL_CORRELATION_1D_QUADRATURE";
+    evaluate_production_qualification(d.nasa_tmr_flat_plate, QualificationThresholds{15.0, 6.0, 1.0, 5.0, true, true});
 
     // 3-grid Viscous FVM Subsonic Wing Discretization GCI Study (Cut-Cell, Staircase Comparison, True-Ref Stretched + Domain Sensitivity)
     constexpr double kNoRef = std::numeric_limits<double>::quiet_NaN();
@@ -2443,36 +2661,46 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         "Subsonic_Wing_FVM_3Grid_GCI",
         r_coarse.cl, r_med.cl, r_fine.cl,
         kNoRef, sub_r21, sub_r32, sub_all_conv, r_fine.mass_imbalance_pct, r_fine.momentum_imbalance_vec_pct, 15.0);
-    d.nasa_tm4074_naca0012.mesh_type_label = r_fine.mesh_type_label;
-    d.nasa_tm4074_naca0012.raw_mass_imbalance_pct = r_fine.raw_mass_imbalance_pct;
-    d.nasa_tm4074_naca0012.momentum_imbalance_vec_pct = r_fine.momentum_imbalance_vec_pct;
-    d.nasa_tm4074_naca0012.volume_error_rel = r_fine.volume_error_rel;
-    d.nasa_tm4074_naca0012.area_error_rel = r_fine.area_error_rel;
-    d.nasa_tm4074_naca0012.wall_y_plus_min = r_fine.min_y_plus;
-    d.nasa_tm4074_naca0012.wall_y_plus_mean = r_fine.mean_y_plus;
-    d.nasa_tm4074_naca0012.wall_y_plus_max = r_fine.max_y_plus;
-    d.nasa_tm4074_naca0012.wall_y_plus_p95 = r_fine.p95_y_plus;
-    d.nasa_tm4074_naca0012.passed = d.nasa_tm4074_naca0012.passed && r_fine.valid && r_fine.cl > 0.05 &&
-                                   r_fine.cd_friction > 0.0 && r_fine.conservation_ok;
-    if (!d.nasa_tm4074_naca0012.passed && d.nasa_tm4074_naca0012.blocker_reason.empty()) {
-        d.nasa_tm4074_naca0012.blocker_reason = "subsonic_wing_cutcell_baseline_unconverged_or_nonmonotone";
-    }
+    d.nasa_tm4074_naca0012.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.nasa_tm4074_naca0012, r_coarse, r_med, r_fine, 15.0, 100.0, false);
 
+    // Quantity-specific wing reports on controlled S=0.648 cut-cell sequence: Lift C_L, Drag C_D, Moment C_My
     d.subsonic_wing_controlled_cutcell = make_gci_report(
-        "Subsonic_Wing_Controlled_CutCell_S0648",
+        "Subsonic_Wing_Controlled_CutCell_CL_S0648",
         cc_ctrl_c.cl, cc_ctrl_m.cl, cc_ctrl_f.cl,
         kNoRef, sub_r21, sub_r32, (cc_ctrl_c.converged && cc_ctrl_m.converged && cc_ctrl_f.converged),
         cc_ctrl_f.mass_imbalance_pct, cc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
-    d.subsonic_wing_controlled_cutcell.mesh_type_label = cc_ctrl_f.mesh_type_label;
-    d.subsonic_wing_controlled_cutcell.passed = d.subsonic_wing_controlled_cutcell.passed && cc_ctrl_f.conservation_ok;
+    d.subsonic_wing_controlled_cutcell.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_controlled_cutcell, cc_ctrl_c, cc_ctrl_m, cc_ctrl_f, 15.0, 100.0, false);
+
+    d.subsonic_wing_controlled_cd = make_gci_report(
+        "Subsonic_Wing_Controlled_CutCell_CD_S0648",
+        cc_ctrl_c.cd_total, cc_ctrl_m.cd_total, cc_ctrl_f.cd_total,
+        kNoRef, sub_r21, sub_r32, (cc_ctrl_c.converged && cc_ctrl_m.converged && cc_ctrl_f.converged),
+        cc_ctrl_f.mass_imbalance_pct, cc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
+    d.subsonic_wing_controlled_cd.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_controlled_cd, cc_ctrl_c, cc_ctrl_m, cc_ctrl_f, 15.0, 100.0, false);
+
+    d.subsonic_wing_controlled_cm = make_gci_report(
+        "Subsonic_Wing_Controlled_CutCell_CMy_S0648",
+        cc_ctrl_c.cm[1], cc_ctrl_m.cm[1], cc_ctrl_f.cm[1],
+        kNoRef, sub_r21, sub_r32, (cc_ctrl_c.converged && cc_ctrl_m.converged && cc_ctrl_f.converged),
+        cc_ctrl_f.mass_imbalance_pct, cc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
+    d.subsonic_wing_controlled_cm.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_controlled_cm, cc_ctrl_c, cc_ctrl_m, cc_ctrl_f, 15.0, 100.0, false);
 
     d.subsonic_wing_postpp_cutcell = make_gci_report(
         "Subsonic_Wing_PostPP_Redist_Comparison_S0648",
         cc_post_c.cl, cc_post_m.cl, cc_post_f.cl,
         kNoRef, sub_r21, sub_r32, (cc_post_c.converged && cc_post_m.converged && cc_post_f.converged),
         cc_post_f.mass_imbalance_pct, cc_post_f.momentum_imbalance_vec_pct, 15.0);
-    d.subsonic_wing_postpp_cutcell.mesh_type_label = cc_post_f.mesh_type_label;
-    d.subsonic_wing_postpp_cutcell.passed = d.subsonic_wing_postpp_cutcell.passed && cc_post_f.conservation_ok;
+    d.subsonic_wing_postpp_cutcell.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_postpp_cutcell, cc_post_c, cc_post_m, cc_post_f, 15.0, 100.0, false);
 
     const auto sc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, false, false, false);
     const auto sc_ctrl_m = run_subsonic_ctrl(44, 28, 26, 800, false, false, false);
@@ -2482,8 +2710,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         sc_ctrl_c.cl, sc_ctrl_m.cl, sc_ctrl_f.cl,
         kNoRef, sub_r21, sub_r32, (sc_ctrl_c.converged && sc_ctrl_m.converged && sc_ctrl_f.converged),
         sc_ctrl_f.mass_imbalance_pct, sc_ctrl_f.momentum_imbalance_vec_pct, 15.0);
-    d.subsonic_wing_controlled_staircase.mesh_type_label = sc_ctrl_f.mesh_type_label;
-    d.subsonic_wing_controlled_staircase.passed = d.subsonic_wing_controlled_staircase.passed && sc_ctrl_f.conservation_ok;
+    d.subsonic_wing_controlled_staircase.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_controlled_staircase, sc_ctrl_c, sc_ctrl_m, sc_ctrl_f, 15.0, 100.0, false);
     d.subsonic_wing_staircase = d.subsonic_wing_controlled_staircase;
     d.subsonic_wing_staircase.benchmark_name = "Subsonic_Wing_Staircase_Comparison";
 
@@ -2520,14 +2749,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         tr_s_c.cl, tr_s_m.cl, tr_s_f.cl,
         kNoRef, sub_r21, sub_r32, (tr_s_c.converged && tr_s_m.converged && tr_s_f.converged),
         tr_s_f.mass_imbalance_pct, tr_s_f.momentum_imbalance_vec_pct, 15.0);
-    d.subsonic_wing_true_ref.mesh_type_label = tr_s_f.mesh_type_label;
-    d.subsonic_wing_true_ref.wall_y_plus_min = tr_s_f.min_y_plus;
-    d.subsonic_wing_true_ref.wall_y_plus_mean = tr_s_f.mean_y_plus;
-    d.subsonic_wing_true_ref.wall_y_plus_max = tr_s_f.max_y_plus;
-    d.subsonic_wing_true_ref.wall_y_plus_p95 = tr_s_f.p95_y_plus;
-    d.subsonic_wing_true_ref.volume_error_rel = tr_s_f.volume_error_rel;
-    d.subsonic_wing_true_ref.area_error_rel = tr_s_f.area_error_rel;
-    d.subsonic_wing_true_ref.passed = d.subsonic_wing_true_ref.passed && tr_s_f.conservation_ok;
+    d.subsonic_wing_true_ref.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.subsonic_wing_true_ref, tr_s_c, tr_s_m, tr_s_f, 15.0, 100.0, false);
 
     // Domain sensitivity check (1x, 2x, 3x farfield padding at fixed 44x28x26 grid)
     {
@@ -2545,11 +2769,12 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         const double S_ref = kPi * R * R;
         std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
         make_sphere_mesh({0.0, 0.0, 0.0}, R, 36, 20, sv, si);
-        auto run_jp = [&](int nx, int ny, int nz, int max_it) {
+        auto run_jp = [&](int nx, int ny, int nz, int max_it, double gauge_p = 0.0) {
             ViscousCfdConfig cfg;
             cfg.closure = ViscousClosureMode::Laminar;
             cfg.use_cut_cells = true;
             cfg.stretch_farfield_grid = true;
+            cfg.small_cell_precond_floor_frac = 0.0; // steady point-implicit Jacobi avoids sliver starvation
             cfg.custom_domain_bounds = true;
             cfg.custom_dom_min_m = {-1.2, -1.0, -1.0};
             cfg.custom_dom_max_m = {2.0, 1.0, 1.0};
@@ -2557,12 +2782,77 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             cfg.airspeed_m_s = V; cfg.alpha_deg = 0.0;
             cfg.air_density_kg_m3 = rho;
             cfg.dynamic_viscosity_override_pa_s = mu;
+            cfg.outlet_gauge_pressure_pa = gauge_p;
             cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
             return solve_viscous_3d_cfd(sv, si, cfg);
         };
-        jp_c = run_jp(28, 22, 22, 700);
-        jp_m = run_jp(36, 28, 28, 900);
-        jp_f = run_jp(46, 34, 34, 1100);
+        jp_c = run_jp(28, 22, 22, 1000, 0.0);
+        jp_m = run_jp(36, 28, 28, 1800, 0.0);
+        jp_f = run_jp(46, 34, 34, 1000, 0.0);
+
+        // Check Laminar metadata contract + 1000 Pa gauge pressure invariance + controlled domain + tessellation/offset sensitivity
+        const auto jp_c_gauge = run_jp(28, 22, 22, 1000, 1000.0);
+        d.sphere_gauge_invariance_dcd = std::abs(jp_c_gauge.cd_total - jp_c.cd_total);
+        double max_shift_err = 0.0;
+        if (jp_c_gauge.field_p_pa.size() == jp_c.field_p_pa.size()) {
+            for (std::size_t q = 0; q < jp_c.field_p_pa.size(); ++q) {
+                if (!jp_c.field_solid[q]) {
+                    max_shift_err = std::max(max_shift_err, std::abs(static_cast<double>(jp_c_gauge.field_p_pa[q] - jp_c.field_p_pa[q]) - 1000.0));
+                }
+            }
+        }
+        d.sphere_pressure_gauge_invariance_ok = (d.sphere_gauge_invariance_dcd < 1e-10) && (max_shift_err < 1e-2);
+        d.laminar_metadata_verified_ok =
+            (jp_f.closure_name == "Laminar_NS") &&
+            (jp_f.requested_closure == "Laminar") && (jp_f.executed_closure == "Laminar") &&
+            (jp_f.turbulence_model_label == "None_Laminar") &&
+            (jp_f.turbulence_equation_status == "NotSolved_Laminar") &&
+            !jp_f.eddy_viscosity_enabled && !jp_f.wall_function_active && !jp_f.y_plus_applicable &&
+            (jp_f.wall_treatment_label == "NoSlip_Viscous_Wall_Direct") &&
+            (std::abs(jp_f.molecular_viscosity_pa_s - mu) < 1e-12);
+
+        // Controlled domain sensitivity [-6,10]x[-5,5]^2 D vs [-8,16]x[-8,8]^2 D holding exact inner coordinates
+        {
+            std::vector<double> xl = {-1.6};
+            xl.insert(xl.end(), jp_m.x_coords_m.begin(), jp_m.x_coords_m.end());
+            xl.push_back(2.55); xl.push_back(3.2);
+            std::vector<double> yl = {-1.6, -1.3};
+            yl.insert(yl.end(), jp_m.y_coords_m.begin(), jp_m.y_coords_m.end());
+            yl.push_back(1.3); yl.push_back(1.6);
+            std::vector<double> zl = {-1.6, -1.3};
+            zl.insert(zl.end(), jp_m.z_coords_m.begin(), jp_m.z_coords_m.end());
+            zl.push_back(1.3); zl.push_back(1.6);
+            ViscousCfdConfig c_big;
+            c_big.closure = ViscousClosureMode::Laminar;
+            c_big.use_cut_cells = true; c_big.stretch_farfield_grid = true; c_big.use_custom_axis_coords = true;
+            c_big.custom_x_coords_m = xl; c_big.custom_y_coords_m = yl; c_big.custom_z_coords_m = zl;
+            c_big.max_outer_iters = 1800; c_big.small_cell_precond_floor_frac = 0.0;
+            c_big.airspeed_m_s = V; c_big.alpha_deg = 0.0;
+            c_big.air_density_kg_m3 = rho; c_big.dynamic_viscosity_override_pa_s = mu;
+            c_big.chord_ref_m = D; c_big.ref_area_m2 = S_ref;
+            const auto jp_big = solve_viscous_3d_cfd(sv, si, c_big);
+            d.sphere_domain_sensitivity_cd_diff_pct = 100.0 * std::abs(jp_big.cd_total - jp_m.cd_total) / std::max(1e-9, jp_m.cd_total);
+        }
+
+        // Fixed-grid tessellation (72x40 vs 36x20) + fixed-grid sphere shift (+0.0025m) sensitivity
+        {
+            std::vector<std::array<float, 3>> sv72, sv_sh; std::vector<std::uint32_t> si72, si_sh;
+            make_sphere_mesh({0.0, 0.0, 0.0}, R, 72, 40, sv72, si72);
+            make_sphere_mesh({0.0025, 0.0025, 0.0025}, R, 36, 20, sv_sh, si_sh);
+            ViscousCfdConfig c_fix;
+            c_fix.closure = ViscousClosureMode::Laminar;
+            c_fix.use_cut_cells = true; c_fix.stretch_farfield_grid = true; c_fix.use_custom_axis_coords = true;
+            c_fix.custom_x_coords_m = jp_m.x_coords_m; c_fix.custom_y_coords_m = jp_m.y_coords_m; c_fix.custom_z_coords_m = jp_m.z_coords_m;
+            c_fix.max_outer_iters = 1800; c_fix.small_cell_precond_floor_frac = 0.0;
+            c_fix.airspeed_m_s = V; c_fix.alpha_deg = 0.0;
+            c_fix.air_density_kg_m3 = rho; c_fix.dynamic_viscosity_override_pa_s = mu;
+            c_fix.chord_ref_m = D; c_fix.ref_area_m2 = S_ref;
+            const auto r_tess72 = solve_viscous_3d_cfd(sv72, si72, c_fix);
+            const auto r_sh = solve_viscous_3d_cfd(sv_sh, si_sh, c_fix);
+            d.sphere_tessellation_sensitivity_dcd = std::abs(r_tess72.cd_total - jp_m.cd_total);
+            d.sphere_grid_offset_sensitivity_dcd = std::abs(r_sh.cd_total - jp_m.cd_total);
+        }
+
         const double r21_jp = std::cbrt((46.0 * 34.0 * 34.0) / (36.0 * 28.0 * 28.0));
         const double r32_jp = std::cbrt((36.0 * 28.0 * 28.0) / (28.0 * 22.0 * 22.0));
         d.sphere_re100_laminar = make_gci_report(
@@ -2571,11 +2861,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             1.08, r21_jp, r32_jp,
             (jp_c.converged && jp_m.converged && jp_f.converged),
             jp_f.mass_imbalance_pct, jp_f.momentum_imbalance_vec_pct, 10.0);
-        d.sphere_re100_laminar.mesh_type_label = jp_f.mesh_type_label;
         d.sphere_re100_laminar.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_RE100";
-        d.sphere_re100_laminar.passed = jp_f.valid && jp_f.conservation_ok &&
-                                        d.sphere_re100_laminar.monotone_convergent &&
-                                        (d.sphere_re100_laminar.error_vs_reference_pct < 10.0);
+        apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+            d.sphere_re100_laminar, jp_c, jp_m, jp_f, 15.0, 10.0, true);
     }
 
     // NASA TMR NACA 0012 benchmark attempt (Re=6e6, M=0.15, T=300K, alpha=10 deg vs TMR CFL3D CL=1.0778)
@@ -2613,13 +2901,10 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nasa_tmr_naca0012_val.reference_compatibility = "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL";
     d.nasa_tmr_naca0012_val.reference_value = kNoRef;
     d.nasa_tmr_naca0012_val.error_vs_reference_pct = kNoRef;
-    d.nasa_tmr_naca0012_val.wall_y_plus_min = tmr_f.min_y_plus;
-    d.nasa_tmr_naca0012_val.wall_y_plus_mean = tmr_f.mean_y_plus;
-    d.nasa_tmr_naca0012_val.wall_y_plus_max = tmr_f.max_y_plus;
-    d.nasa_tmr_naca0012_val.wall_y_plus_p95 = tmr_f.p95_y_plus;
-    d.nasa_tmr_naca0012_val.passed = false;
     d.nasa_tmr_naca0012_val.blocker_reason =
         "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL: 3D finite AR=3 wing with coarse cut cells cannot validate against 2D infinite-span TMR CFL3D CL=1.0778";
+    apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
+        d.nasa_tmr_naca0012_val, tmr_c, tmr_m, tmr_f, 5.0, 100.0, false);
 
     // Transonic Swept Wing M=0.8395 routed ONLY through coupled unstructured compressible RANS on cut cells
     auto run_transonic_rans = [&](int nx, int ny, int nz) {
@@ -2657,11 +2942,17 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.onera_m6_wing.wall_y_plus_max = onera_f.wall_y_plus_max;
     d.onera_m6_wing.wall_y_plus_p95 = onera_f.wall_y_plus_p95;
     d.onera_m6_wing.momentum_imbalance_vec_pct = onera_f.momentum_imbalance_vec_pct;
-    d.onera_m6_wing.passed = d.onera_m6_wing.passed && onera_f.valid && (onera_f.max_local_mach > 0.85) &&
-                             (onera_f.global_mass_imbalance_pct < 2.0);
-    if (!d.onera_m6_wing.passed && d.onera_m6_wing.blocker_reason.empty()) {
-        d.onera_m6_wing.blocker_reason = "coupled_compressible_rans_unconverged_or_unqualified";
-    }
+    d.onera_m6_wing.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+    d.onera_m6_wing.geometry_ok = onera_c.valid && onera_m.valid && onera_f.valid;
+    d.onera_m6_wing.model_applicability_ok = onera_f.valid && (onera_f.max_local_mach > 0.85);
+    d.onera_m6_wing.numerical_admissibility_ok = onera_c.valid && onera_m.valid && onera_f.valid &&
+                                                 onera_f.interior_face_conservation_verified && onera_f.redistribution_conservation_verified;
+    d.onera_m6_wing.conservation_ok = onera_f.valid && onera_f.mass_conservation_available &&
+                                      onera_f.momentum_conservation_available && (onera_f.global_mass_imbalance_pct < 2.0);
+    d.onera_m6_wing.required_diagnostics_available = onera_f.valid && onera_f.mass_conservation_available && onera_f.momentum_conservation_available;
+    d.onera_m6_wing.reference_compatibility_ok = true;
+    d.onera_m6_wing.reference_comparison_ok = true;
+    evaluate_production_qualification(d.onera_m6_wing, QualificationThresholds{15.0, 100.0, 2.0, 5.0, true, false});
 
     // Structural Verification: Analytical CQUAD8 Mindlin-Reissner Shell vs Exact Navier Plate (single-grid analytical check, never GCI)
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
@@ -2685,9 +2976,20 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     d.nafems_le1_membrane.convergence_regime = "single_grid_analytical_comparison";
     d.nafems_le1_membrane.monotone_convergent = false;
     d.nafems_le1_membrane.solver_gci_valid = false;
-    d.nafems_le1_membrane.passed = q8_nav.valid && q8_nav.converged &&
-                                   (q8_nav.relative_error_pct < 5.0) &&
-                                   fs_f.valid && (fs_f.max_disp_mm > 0.0);
+    d.nafems_le1_membrane.reference_compatibility = "ANALYTICAL_NAVIER_MINDLIN_PLATE";
+    d.nafems_le1_membrane.mass_imbalance_available = true;
+    d.nafems_le1_membrane.momentum_imbalance_available = true;
+    d.nafems_le1_membrane.mass_imbalance_pct = 0.0;
+    d.nafems_le1_membrane.momentum_imbalance_vec_pct = 0.0;
+    d.nafems_le1_membrane.geometry_ok = fm_f.valid && fs_f.valid && (fs_f.max_disp_mm > 0.0);
+    d.nafems_le1_membrane.model_applicability_ok = q8_nav.valid;
+    d.nafems_le1_membrane.numerical_admissibility_ok = q8_nav.valid && fs_f.valid;
+    d.nafems_le1_membrane.conservation_ok = true;
+    d.nafems_le1_membrane.spatial_requirements_ok = true;
+    d.nafems_le1_membrane.reference_compatibility_ok = true;
+    d.nafems_le1_membrane.reference_comparison_ok = (q8_nav.relative_error_pct < 5.0);
+    d.nafems_le1_membrane.required_diagnostics_available = std::isfinite(q8_nav.max_deflection_mm) && std::isfinite(q8_nav.relative_error_pct);
+    evaluate_production_qualification(d.nafems_le1_membrane, QualificationThresholds{15.0, 5.0, 1.0, 5.0, false, true});
 
     d.core_math_and_conservation_passed =
         d.cfd_poisson_mms.passed && d.fea_elastic_mms.passed &&
@@ -2697,6 +2999,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         d.cutcell_operator_checks.all_passed &&
         d.nasa_tmr_flat_plate.passed && d.nafems_le1_membrane.passed &&
         d.restart_bit_exact_ok && d.rans_restart_bit_exact_ok && d.negative_ckpt_rejected_ok &&
+        d.sphere_pressure_gauge_invariance_ok && d.laminar_metadata_verified_ok &&
         d.conservation_ok;
     d.all_passed = d.core_math_and_conservation_passed &&
                    d.nasa_tm4074_naca0012.passed && d.onera_m6_wing.passed;
@@ -2804,10 +3107,23 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"study\": \"" << study_name << "\",\n"
              << "      \"solver_engine\": \"viscous_3d_cfd\",\n"
              << "      \"mesh_type_label\": \"" << r.mesh_type_label << "\",\n"
+             << "      \"closure_name\": \"" << r.closure_name << "\",\n"
+             << "      \"requested_closure\": \"" << r.requested_closure << "\",\n"
+             << "      \"executed_closure\": \"" << r.executed_closure << "\",\n"
              << "      \"stabilization_policy_label\": \"" << r.stabilization_policy_label << "\",\n"
              << "      \"volume_treatment_label\": \"" << r.volume_treatment_label << "\",\n"
              << "      \"turbulence_model_label\": \"" << r.turbulence_model_label << "\",\n"
+             << "      \"turbulence_equation_status\": \"" << r.turbulence_equation_status << "\",\n"
+             << "      \"eddy_viscosity_enabled\": " << (r.eddy_viscosity_enabled ? "true" : "false") << ",\n"
+             << "      \"molecular_viscosity_pa_s\": " << json_num_or_null(r.molecular_viscosity_pa_s) << ",\n"
+             << "      \"effective_viscosity_model\": \"" << r.effective_viscosity_model << "\",\n"
              << "      \"wall_treatment_label\": \"" << r.wall_treatment_label << "\",\n"
+             << "      \"wall_function_active\": " << (r.wall_function_active ? "true" : "false") << ",\n"
+             << "      \"y_plus_applicable\": " << (r.y_plus_applicable ? "true" : "false") << ",\n"
+             << "      \"compressibility_treatment_label\": \"" << r.compressibility_treatment_label << "\",\n"
+             << "      \"boundary_condition_label\": \"" << r.boundary_condition_label << "\",\n"
+             << "      \"fallback_occurred\": " << (r.fallback_occurred ? "true" : "false") << ",\n"
+             << "      \"fallback_reason\": \"" << r.fallback_reason << "\",\n"
              << "      \"redistribution_method_label\": \"" << r.redistribution_method_label << "\",\n"
              << "      \"redistribution_conservation_ok\": " << (r.redistribution_conservation_ok ? "true" : "false") << ",\n"
              << "      \"redistribution_max_abs_err\": " << json_num_or_null(r.redistribution_max_abs_err) << ",\n"
@@ -2863,6 +3179,12 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
              << "      \"cl\": " << json_num_or_null(r.cl) << ", \"cd_total\": " << json_num_or_null(r.cd_total) << ", \"cy\": " << json_num_or_null(r.cy) << ",\n"
              << "      \"cd_pressure\": " << json_num_or_null(r.cd_pressure) << ", \"cd_friction\": " << json_num_or_null(r.cd_friction) << ", \"cd_wave\": " << json_num_or_null(r.cd_wave) << ",\n"
              << "      \"lift_n\": " << json_num_or_null(r.lift_n) << ", \"drag_n\": " << json_num_or_null(r.drag_n) << ",\n"
+             << "      \"wake_recirculation_length_m\": " << json_num_or_null(r.wake_recirculation_length_m) << ",\n"
+             << "      \"wake_recirculation_length_d\": " << json_num_or_null(r.wake_recirculation_length_d) << ",\n"
+             << "      \"wake_recirculation_resolved\": " << (r.wake_recirculation_resolved ? "true" : "false") << ",\n"
+             << "      \"outer_cv_drag_n\": " << json_num_or_null(r.outer_cv_drag_n) << ",\n"
+             << "      \"outer_cv_cd\": " << json_num_or_null(r.outer_cv_cd) << ",\n"
+             << "      \"outer_cv_vs_surface_drag_diff_pct\": " << json_num_or_null(r.outer_cv_vs_surface_drag_diff_pct) << ",\n"
              << "      \"force_pressure_n\": [" << r.force_pressure_n[0] << ", " << r.force_pressure_n[1] << ", " << r.force_pressure_n[2] << "],\n"
              << "      \"force_viscous_n\": [" << r.force_viscous_n[0] << ", " << r.force_viscous_n[1] << ", " << r.force_viscous_n[2] << "],\n"
              << "      \"moment_nm\": [" << r.moment_nm[0] << ", " << r.moment_nm[1] << ", " << r.moment_nm[2] << "],\n"
@@ -2949,7 +3271,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
 
     std::ofstream fout(out_path);
     if (!fout.is_open()) return false;
-    fout << "{\n  \"schema_version\": \"3.0\",\n  \"cases\": [\n";
+    fout << "{\n  \"schema_version\": \"4.0\",\n  \"cases\": [\n";
 
     std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
     build_verification_wing_mesh(1.80, 0.36, 0.36, 0.0, 0.16, v, idx);
@@ -2963,6 +3285,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
         emit_viscous(fout, "Subsonic_Wing_FVM_3Grid_CutCell_Historical034", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "HISTORICAL_REF_034_060", true);
     }
+    ViscousCfdResult ctrl_r[3];
     for (int i = 0; i < 3; ++i) {
         const auto &sp = sub_specs[i];
         ViscousCfdConfig cfg;
@@ -2970,8 +3293,8 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         cfg.nx = sp.nx; cfg.ny = sp.ny; cfg.nz = sp.nz; cfg.max_outer_iters = sp.max_it;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
-        const auto r = solve_viscous_3d_cfd(v, idx, cfg);
-        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell_Steady", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "CONTROLLED_S0648_STEADY_NO_REDIST", true);
+        ctrl_r[i] = solve_viscous_3d_cfd(v, idx, cfg);
+        emit_viscous(fout, "Subsonic_Wing_Controlled_CutCell_Steady", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", ctrl_r[i], "CONTROLLED_S0648_STEADY_NO_REDIST", true);
     }
     for (int i = 0; i < 3; ++i) {
         const auto &sp = sub_specs[i];
@@ -3024,25 +3347,125 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         const auto r = solve_viscous_3d_cfd(v, idx, cfg);
         emit_viscous(fout, "Subsonic_Wing_CutCell_TrueRef_Stretched", sp.level, sp.nx, sp.ny, sp.nz, "wing(1.80,0.36,0.36,0,0.16)", r, "STRETCHED_FARFIELD_S0648", true);
     }
+    GciStudyReport rep_wing_cl, rep_wing_cd, rep_wing_cm, rep_sphere_cd;
+    double sp_dom_diff_pct = 0.0, sp_tess_dcd = 0.0, sp_off_dcd = 0.0, sp_gauge_dcd = 0.0, sp_gauge_max_dp_err = 0.0;
     {
         const double D = 0.20, R = 0.5 * D, rho = 1.0, V = 1.0, ReD = 100.0;
         const double mu = rho * V * D / ReD, S_ref = kPi * R * R;
         std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
         make_sphere_mesh({0.0, 0.0, 0.0}, R, 36, 20, sv, si);
-        const struct { const char *lvl; int nx, ny, nz, max_it; } jp_s[3] = {
-            {"coarse", 28, 22, 22, 700}, {"medium", 36, 28, 28, 900}, {"fine", 46, 34, 34, 1100},
+        const struct { const char *lvl; int nx, ny, nz, max_it; } jp_s[4] = {
+            {"coarse", 28, 22, 22, 1000}, {"medium", 36, 28, 28, 1800},
+            {"fine", 46, 34, 34, 1000}, {"extra_fine", 58, 44, 44, 1400},
         };
-        for (const auto &jp : jp_s) {
+        ViscousCfdResult jp_r[4];
+        for (int idx_s = 0; idx_s < 4; ++idx_s) {
+            const auto &jp = jp_s[idx_s];
             ViscousCfdConfig cfg;
             cfg.closure = ViscousClosureMode::Laminar;
             cfg.use_cut_cells = true; cfg.stretch_farfield_grid = true;
+            cfg.small_cell_precond_floor_frac = 0.0;
             cfg.custom_domain_bounds = true;
             cfg.custom_dom_min_m = {-1.2, -1.0, -1.0}; cfg.custom_dom_max_m = {2.0, 1.0, 1.0};
             cfg.nx = jp.nx; cfg.ny = jp.ny; cfg.nz = jp.nz; cfg.max_outer_iters = jp.max_it;
             cfg.airspeed_m_s = V; cfg.alpha_deg = 0.0;
             cfg.air_density_kg_m3 = rho; cfg.dynamic_viscosity_override_pa_s = mu;
             cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
-            emit_viscous(fout, "Sphere_Laminar_Re100_JohnsonPatel1999", jp.lvl, jp.nx, jp.ny, jp.nz, "sphere(R=0.10,D=0.20)", solve_viscous_3d_cfd(sv, si, cfg), "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_CD108", true);
+            jp_r[idx_s] = solve_viscous_3d_cfd(sv, si, cfg);
+            emit_viscous(fout, (idx_s < 3) ? "Sphere_Laminar_Re100_JohnsonPatel1999" : "Sphere_Laminar_Re100_4thGrid_Fine58",
+                         jp.lvl, jp.nx, jp.ny, jp.nz, "sphere(R=0.10,D=0.20,tess=36x20)", jp_r[idx_s],
+                         "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_CD108", true);
+        }
+        const ViscousCfdResult &jp_med_r = jp_r[1];
+        const double r32_c = std::cbrt((ctrl_r[0].dx_m * ctrl_r[0].dy_m * ctrl_r[0].dz_m) /
+                                       std::max(1e-18, ctrl_r[1].dx_m * ctrl_r[1].dy_m * ctrl_r[1].dz_m));
+        const double r21_c = std::cbrt((ctrl_r[1].dx_m * ctrl_r[1].dy_m * ctrl_r[1].dz_m) /
+                                       std::max(1e-18, ctrl_r[2].dx_m * ctrl_r[2].dy_m * ctrl_r[2].dz_m));
+        const bool ctrl_conv = ctrl_r[0].converged && ctrl_r[1].converged && ctrl_r[2].converged;
+        rep_wing_cl = make_gci_report("Subsonic_Wing_Controlled_CutCell_CL", ctrl_r[0].cl, ctrl_r[1].cl, ctrl_r[2].cl,
+                                      std::numeric_limits<double>::quiet_NaN(), r21_c, r32_c, ctrl_conv,
+                                      ctrl_r[2].mass_imbalance_pct, ctrl_r[2].momentum_imbalance_vec_pct, 15.0);
+        rep_wing_cl.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+        apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_wing_cl, ctrl_r[0], ctrl_r[1], ctrl_r[2], 15.0, 100.0, false);
+
+        rep_wing_cd = make_gci_report("Subsonic_Wing_Controlled_CutCell_CD", ctrl_r[0].cd_total, ctrl_r[1].cd_total, ctrl_r[2].cd_total,
+                                      std::numeric_limits<double>::quiet_NaN(), r21_c, r32_c, ctrl_conv,
+                                      ctrl_r[2].mass_imbalance_pct, ctrl_r[2].momentum_imbalance_vec_pct, 15.0);
+        rep_wing_cd.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+        apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_wing_cd, ctrl_r[0], ctrl_r[1], ctrl_r[2], 15.0, 100.0, false);
+
+        rep_wing_cm = make_gci_report("Subsonic_Wing_Controlled_CutCell_CMy", ctrl_r[0].cm[1], ctrl_r[1].cm[1], ctrl_r[2].cm[1],
+                                      std::numeric_limits<double>::quiet_NaN(), r21_c, r32_c, ctrl_conv,
+                                      ctrl_r[2].mass_imbalance_pct, ctrl_r[2].momentum_imbalance_vec_pct, 15.0);
+        rep_wing_cm.reference_compatibility = "DISCRETIZATION_GCI_NO_PHYSICAL_REF";
+        apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_wing_cm, ctrl_r[0], ctrl_r[1], ctrl_r[2], 15.0, 100.0, false);
+
+        const double r21_jp = std::cbrt((46.0 * 34.0 * 34.0) / (36.0 * 28.0 * 28.0));
+        const double r32_jp = std::cbrt((36.0 * 28.0 * 28.0) / (28.0 * 22.0 * 22.0));
+        rep_sphere_cd = make_gci_report("Sphere_Laminar_Re100_JohnsonPatel1999", jp_r[0].cd_total, jp_r[1].cd_total, jp_r[2].cd_total,
+                                        1.08, r21_jp, r32_jp, (jp_r[0].converged && jp_r[1].converged && jp_r[2].converged),
+                                        jp_r[2].mass_imbalance_pct, jp_r[2].momentum_imbalance_vec_pct, 10.0);
+        rep_sphere_cd.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_RE100";
+        apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_sphere_cd, jp_r[0], jp_r[1], jp_r[2], 15.0, 10.0, true);
+
+        // Controlled domain sensitivity [-6,10]x[-5,5]^2 D vs [-8,16]x[-8,8]^2 D holding exact inner coordinates
+        {
+            std::vector<double> xl = {-1.6};
+            xl.insert(xl.end(), jp_med_r.x_coords_m.begin(), jp_med_r.x_coords_m.end());
+            xl.push_back(2.55); xl.push_back(3.2);
+            std::vector<double> yl = {-1.6, -1.3};
+            yl.insert(yl.end(), jp_med_r.y_coords_m.begin(), jp_med_r.y_coords_m.end());
+            yl.push_back(1.3); yl.push_back(1.6);
+            std::vector<double> zl = {-1.6, -1.3};
+            zl.insert(zl.end(), jp_med_r.z_coords_m.begin(), jp_med_r.z_coords_m.end());
+            zl.push_back(1.3); zl.push_back(1.6);
+            ViscousCfdConfig c_big;
+            c_big.closure = ViscousClosureMode::Laminar;
+            c_big.use_cut_cells = true; c_big.stretch_farfield_grid = true; c_big.use_custom_axis_coords = true;
+            c_big.custom_x_coords_m = xl; c_big.custom_y_coords_m = yl; c_big.custom_z_coords_m = zl;
+            c_big.max_outer_iters = 1800; c_big.small_cell_precond_floor_frac = 0.0;
+            c_big.airspeed_m_s = V; c_big.alpha_deg = 0.0;
+            c_big.air_density_kg_m3 = rho; c_big.dynamic_viscosity_override_pa_s = mu;
+            c_big.chord_ref_m = D; c_big.ref_area_m2 = S_ref;
+            const auto r_big = solve_viscous_3d_cfd(sv, si, c_big);
+            sp_dom_diff_pct = 100.0 * std::abs(r_big.cd_total - jp_med_r.cd_total) / std::max(1e-9, jp_med_r.cd_total);
+            emit_viscous(fout, "Sphere_Laminar_Re100_DomainSensitivity_Big8x16", "medium_ext", c_big.custom_x_coords_m.size() - 1,
+                         c_big.custom_y_coords_m.size() - 1, c_big.custom_z_coords_m.size() - 1,
+                         "sphere(R=0.10,dom=[-8,16]x[-8,8]^2 D)", r_big,
+                         "CONTROLLED_NEAR_BODY_DOMAIN_SENSITIVITY_VS_JP1999", true);
+        }
+        // Tessellation sensitivity (72x40) & Fixed-grid sphere offset (+0.0025 m) & 1000 Pa Gauge pressure invariance
+        {
+            std::vector<std::array<float, 3>> sv72, sv_sh; std::vector<std::uint32_t> si72, si_sh;
+            make_sphere_mesh({0.0, 0.0, 0.0}, R, 72, 40, sv72, si72);
+            make_sphere_mesh({0.0025, 0.0025, 0.0025}, R, 36, 20, sv_sh, si_sh);
+            ViscousCfdConfig c_fix;
+            c_fix.closure = ViscousClosureMode::Laminar;
+            c_fix.use_cut_cells = true; c_fix.stretch_farfield_grid = true; c_fix.use_custom_axis_coords = true;
+            c_fix.custom_x_coords_m = jp_med_r.x_coords_m; c_fix.custom_y_coords_m = jp_med_r.y_coords_m; c_fix.custom_z_coords_m = jp_med_r.z_coords_m;
+            c_fix.max_outer_iters = 1800; c_fix.small_cell_precond_floor_frac = 0.0;
+            c_fix.airspeed_m_s = V; c_fix.alpha_deg = 0.0;
+            c_fix.air_density_kg_m3 = rho; c_fix.dynamic_viscosity_override_pa_s = mu;
+            c_fix.chord_ref_m = D; c_fix.ref_area_m2 = S_ref;
+            const auto r_tess72 = solve_viscous_3d_cfd(sv72, si72, c_fix);
+            const auto r_sh = solve_viscous_3d_cfd(sv_sh, si_sh, c_fix);
+            sp_tess_dcd = std::abs(r_tess72.cd_total - jp_med_r.cd_total);
+            sp_off_dcd = std::abs(r_sh.cd_total - jp_med_r.cd_total);
+            emit_viscous(fout, "Sphere_Laminar_Re100_Tessellation72x40", "medium", 36, 28, 28,
+                         "sphere(R=0.10,tess=72x40)", r_tess72,
+                         "TESSELLATION_CONVERGENCE_CHECK", true);
+            emit_viscous(fout, "Sphere_Laminar_Re100_GridOffsetShift", "medium", 36, 28, 28,
+                         "sphere(R=0.10,shift=+0.0025m)", r_sh,
+                         "FIXED_GRID_OFFSET_SENSITIVITY_CHECK", true);
+            c_fix.outlet_gauge_pressure_pa = 1000.0;
+            const auto r_gauge = solve_viscous_3d_cfd(sv, si, c_fix);
+            sp_gauge_dcd = std::abs(r_gauge.cd_total - jp_med_r.cd_total);
+            for (std::size_t q = 0; q < std::min(r_gauge.tri_cp.size(), jp_med_r.tri_cp.size()); ++q) {
+                sp_gauge_max_dp_err = std::max(sp_gauge_max_dp_err, std::abs(static_cast<double>(r_gauge.tri_cp[q] - jp_med_r.tri_cp[q])));
+            }
+            emit_viscous(fout, "Sphere_Laminar_Re100_GaugePressure1000Pa", "medium", 36, 28, 28,
+                         "sphere(R=0.10,p_gauge=1000Pa)", r_gauge,
+                         "GAUGE_PRESSURE_OFFSET_INVARIANCE_CHECK", true);
         }
     }
     {
@@ -3113,7 +3536,45 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         const auto r = solve_unstructured_compressible_rans(cmesh, tv, tidx, cfg);
         emit_rans(fout, "Swept_Transonic_Medium_OverlapWeighted", "medium", 32, 18, 16, cmesh, cfg, r, false);
     }
-    fout << "  ]\n}\n";
+    fout << "  ],\n  \"studies\": {\n";
+    auto emit_study = [&](const char *key, const GciStudyReport &rep, bool comma) {
+        fout << "    \"" << key << "\": {\n"
+             << "      \"benchmark_name\": \"" << rep.benchmark_name << "\",\n"
+             << "      \"passed\": " << (rep.passed ? "true" : "false") << ",\n"
+             << "      \"convergence_regime\": \"" << rep.convergence_regime << "\",\n"
+             << "      \"blocker_reason\": \"" << rep.blocker_reason << "\",\n"
+             << "      \"reference_compatibility\": \"" << rep.reference_compatibility << "\",\n"
+             << "      \"qoi\": [" << json_num_or_null(rep.qoi_coarse) << ", " << json_num_or_null(rep.qoi_medium) << ", " << json_num_or_null(rep.qoi_fine) << "],\n"
+             << "      \"extrapolated_value\": " << json_num_or_null(rep.extrapolated_value) << ",\n"
+             << "      \"observed_order_p\": " << json_num_or_null(rep.observed_order_p) << ",\n"
+             << "      \"gci_fine_pct\": " << json_num_or_null(rep.gci_fine_pct) << ",\n"
+             << "      \"error_vs_reference_pct\": " << json_num_or_null(rep.error_vs_reference_pct) << ",\n"
+             << "      \"predicates\": {\n"
+             << "        \"geometry_ok\": " << (rep.geometry_ok ? "true" : "false") << ",\n"
+             << "        \"model_applicability_ok\": " << (rep.model_applicability_ok ? "true" : "false") << ",\n"
+             << "        \"numerical_admissibility_ok\": " << (rep.numerical_admissibility_ok ? "true" : "false") << ",\n"
+             << "        \"iterative_converged\": " << (rep.iterative_converged ? "true" : "false") << ",\n"
+             << "        \"conservation_ok\": " << (rep.conservation_ok ? "true" : "false") << ",\n"
+             << "        \"spatial_requirements_ok\": " << (rep.spatial_requirements_ok ? "true" : "false") << ",\n"
+             << "        \"reference_compatibility_ok\": " << (rep.reference_compatibility_ok ? "true" : "false") << ",\n"
+             << "        \"reference_comparison_ok\": " << (rep.reference_comparison_ok ? "true" : "false") << ",\n"
+             << "        \"required_diagnostics_available\": " << (rep.required_diagnostics_available ? "true" : "false") << ",\n"
+             << "        \"partial_iterative_convergence_detected\": " << (rep.partial_iterative_convergence_detected ? "true" : "false") << "\n"
+             << "      }\n"
+             << "    }" << (comma ? "," : "") << "\n";
+    };
+    emit_study("subsonic_wing_controlled_cl", rep_wing_cl, true);
+    emit_study("subsonic_wing_controlled_cd", rep_wing_cd, true);
+    emit_study("subsonic_wing_controlled_cm", rep_wing_cm, true);
+    emit_study("sphere_re100_laminar", rep_sphere_cd, true);
+    fout << "    \"sphere_sensitivities\": {\n"
+         << "      \"domain_controlled_cd_diff_pct\": " << json_num_or_null(sp_dom_diff_pct) << ",\n"
+         << "      \"tessellation_72x40_vs_36x20_dcd\": " << json_num_or_null(sp_tess_dcd) << ",\n"
+         << "      \"fixed_grid_offset_00025m_dcd\": " << json_num_or_null(sp_off_dcd) << ",\n"
+         << "      \"gauge_1000pa_dcd\": " << json_num_or_null(sp_gauge_dcd) << ",\n"
+         << "      \"gauge_1000pa_max_tri_dcp_err\": " << json_num_or_null(sp_gauge_max_dp_err) << "\n"
+         << "    }\n"
+         << "  }\n}\n";
     return static_cast<bool>(fout);
 }
 

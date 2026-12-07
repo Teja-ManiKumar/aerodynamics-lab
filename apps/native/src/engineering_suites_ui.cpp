@@ -185,12 +185,22 @@ void draw_engineering_suites_window(
                             v.min_dx_m, v.max_dx_m, v.avg_dx_m,
                             (v.axis_bounds_valid && v.mesh_mapping_verified) ? "VERIFIED" : v.mesh_mapping_error.c_str(),
                             fmt_na(v.volume_partition_residual_rel, "%.2e").c_str());
-                ImGui::Text("Geom: VolErr=%s AreaErr=%s MaxClosure=%.2e | Model=%s | Wall=%s",
+                ImGui::Text("Geom: VolErr=%s AreaErr=%s MaxClosure=%.2e | Closure=%s (%s) | Visc=%s Eddy=%s",
                             fmt_na(v.volume_error_rel, "%.4f").c_str(),
                             fmt_na(v.area_error_rel, "%.4f").c_str(),
                             v.max_closure_error,
-                            v.turbulence_model_label.c_str(),
-                            v.wall_treatment_label.c_str());
+                            v.executed_closure.c_str(),
+                            v.turbulence_equation_status.c_str(),
+                            v.effective_viscosity_model.c_str(),
+                            v.eddy_viscosity_enabled ? "ON" : "OFF");
+                ImGui::Text("Wall=%s (WF=%s y+_app=%s) | Comp=%s | BC=%s | Fallback=%s%s",
+                            v.wall_treatment_label.c_str(),
+                            v.wall_function_active ? "YES" : "NO",
+                            v.y_plus_applicable ? "YES" : "NO",
+                            v.compressibility_treatment_label.c_str(),
+                            v.boundary_condition_label.c_str(),
+                            v.fallback_occurred ? "YES:" : "NO",
+                            v.fallback_occurred ? v.fallback_reason.c_str() : "");
                 ImGui::Text("Statuses: Admiss=%s IterConv=%s Cons=%s SpatialQual=%s ModelApp=%s PhysVal=%s",
                             v.numerical_admissibility_ok ? "OK" : "FAIL",
                             v.converged ? "YES" : "NO",
@@ -231,12 +241,16 @@ void draw_engineering_suites_window(
                 } else {
                     ImGui::TextDisabled("Coefficients: N/A (zero dynamic pressure or invalid reference area)");
                 }
-                if (v.wall_y_plus_available) {
+                if (v.wall_y_plus_available && v.y_plus_applicable) {
                     ImGui::Text("Wall d_w,min=%.2e m | y+: min=%.1f mean=%.1f p95=%.1f max=%.1f | Sep=%.1f%% Tw=%.1f K",
                                 v.min_wall_distance_m, v.min_y_plus, v.mean_y_plus, v.p95_y_plus, v.max_y_plus,
                                 v.separation_frac * 100.0, v.max_wall_temp_k);
+                } else if (std::isfinite(v.min_wall_distance_m)) {
+                    ImGui::TextDisabled("Wall d_w,min=%.2e m | y+: N/A (%s) | Sep=%.1f%% Tw=%.1f K",
+                                        v.min_wall_distance_m, v.y_plus_applicable ? "not sampled" : "laminar/no-WF",
+                                        v.separation_frac * 100.0, v.max_wall_temp_k);
                 } else {
-                    ImGui::TextDisabled("Wall d_w / y+: N/A (no wall faces sampled) | Sep=%.1f%% Tw=%.1f K",
+                    ImGui::TextDisabled("Wall d_w / y+: N/A | Sep=%.1f%% Tw=%.1f K",
                                         v.separation_frac * 100.0, v.max_wall_temp_k);
                 }
                 ImGui::Text("Conservation: RawMass=%.3f%% CorrMass=%.3f%% (m_scale=%.4f) | Mom3D=%.2f%% (%.2f,%.2f,%.2f%%) | Clamps=%d",
@@ -856,11 +870,24 @@ void draw_engineering_suites_window(
                             (vv_doc.direct_cfd_checks.viscous_uniform_flow.passed && vv_doc.direct_cfd_checks.rans_uniform_flow.passed) ? "PASS" : "FAIL",
                             (vv_doc.direct_cfd_checks.viscous_couette_flow.passed && vv_doc.direct_cfd_checks.viscous_poiseuille_flow.passed) ? "PASS" : "FAIL",
                             vv_doc.restart_bit_exact_ok ? 1 : 0, vv_doc.rans_restart_bit_exact_ok ? 1 : 0, vv_doc.negative_ckpt_rejected_ok ? 1 : 0);
-                ImGui::Text("Subsonic Wing 3-Grid: %s (%s) [%s] m_imb=%.3f%%",
+                ImGui::Text("Subsonic Wing Hist: %s (%s) [%s] m_imb=%.3f%%",
                             vv_doc.nasa_tm4074_naca0012.passed ? "PASS" : "UNQUALIFIED",
                             vv_doc.nasa_tm4074_naca0012.convergence_regime.c_str(),
                             vv_doc.nasa_tm4074_naca0012.blocker_reason.c_str(),
                             vv_doc.conservation_mass_error_pct);
+                ImGui::Text("Wing Controlled: CL=%s (GCI=%.2f%%) CD=%s (GCI=%.2f%%) CM=%s (%s) | PhysVal=UNVAL",
+                            vv_doc.subsonic_wing_controlled_cutcell.passed ? "QUAL" : "UNQUAL",
+                            vv_doc.subsonic_wing_controlled_cutcell.gci_fine_pct,
+                            vv_doc.subsonic_wing_controlled_cd.passed ? "QUAL" : "UNQUAL",
+                            vv_doc.subsonic_wing_controlled_cd.gci_fine_pct,
+                            vv_doc.subsonic_wing_controlled_cm.passed ? "QUAL" : "UNQUAL",
+                            vv_doc.subsonic_wing_controlled_cd.blocker_reason.c_str());
+                ImGui::Text("Sphere Re=100 Laminar: %s (%s, CD_fine=%.4f, GCI=%.2f%%) [%s]",
+                            vv_doc.sphere_re100_laminar.passed ? "PASS" : "UNQUALIFIED",
+                            vv_doc.sphere_re100_laminar.convergence_regime.c_str(),
+                            vv_doc.sphere_re100_laminar.qoi_fine,
+                            vv_doc.sphere_re100_laminar.gci_fine_pct,
+                            vv_doc.sphere_re100_laminar.blocker_reason.c_str());
                 ImGui::Text("Swept Transonic M=0.84 Comp-RANS: %s (%s) [%s] | CQUAD8 Navier=%.2f%% (%s)",
                             vv_doc.onera_m6_wing.passed ? "PASS" : "UNQUALIFIED",
                             vv_doc.onera_m6_wing.convergence_regime.c_str(),

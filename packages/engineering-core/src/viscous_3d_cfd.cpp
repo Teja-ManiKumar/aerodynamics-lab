@@ -148,7 +148,7 @@ CutCellMomentumAssembly assemble_cutcell_momentum_step(
     CutCellMomentumAssembly out;
     const double vf = std::max(1e-18, v_fluid);
     const double r = std::max(1e-12, rho);
-    const double c_vol = std::clamp(small_cell_floor_frac, 1e-4, 1.0);
+    const double c_vol = std::clamp(small_cell_floor_frac, 0.0, 1.0);
     const double v_stab = std::max(c_vol * std::max(1e-18, v_full), vf);
     const double dt_s = std::max(1e-12, dt_pseudo_s);
     if (use_consistent_volume_precond) {
@@ -289,9 +289,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
         return clamped;
     };
 
-    const int nx = static_cast<int>(count_clamp(static_cast<double>(cfg.nx), static_cast<double>(std::clamp(cfg.nx, 6, 192))));
-    const int ny = static_cast<int>(count_clamp(static_cast<double>(cfg.ny), static_cast<double>(std::clamp(cfg.ny, 6, 128))));
-    const int nz = static_cast<int>(count_clamp(static_cast<double>(cfg.nz), static_cast<double>(std::clamp(cfg.nz, 6, 128))));
+    const bool use_custom_axes = cfg.use_custom_axis_coords &&
+                                 cfg.custom_x_coords_m.size() >= 7 &&
+                                 cfg.custom_y_coords_m.size() >= 7 &&
+                                 cfg.custom_z_coords_m.size() >= 7;
+    const int raw_nx = use_custom_axes ? static_cast<int>(cfg.custom_x_coords_m.size()) - 1 : cfg.nx;
+    const int raw_ny = use_custom_axes ? static_cast<int>(cfg.custom_y_coords_m.size()) - 1 : cfg.ny;
+    const int raw_nz = use_custom_axes ? static_cast<int>(cfg.custom_z_coords_m.size()) - 1 : cfg.nz;
+    const int nx = static_cast<int>(count_clamp(static_cast<double>(raw_nx), static_cast<double>(std::clamp(raw_nx, 6, 192))));
+    const int ny = static_cast<int>(count_clamp(static_cast<double>(raw_ny), static_cast<double>(std::clamp(raw_ny, 6, 128))));
+    const int nz = static_cast<int>(count_clamp(static_cast<double>(raw_nz), static_cast<double>(std::clamp(raw_nz, 6, 128))));
     res.nx = nx;
     res.ny = ny;
     res.nz = nz;
@@ -299,10 +306,59 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.total_cells = n_cells;
 
     switch (cfg.closure) {
-    case ViscousClosureMode::Laminar: res.closure_name = "Laminar_NS"; break;
-    case ViscousClosureMode::RANS_KW_SST: res.closure_name = "RANS_kOmega_SST"; break;
-    case ViscousClosureMode::DDES_SST: res.closure_name = "DDES_Hybrid_RANS_LES"; break;
-    case ViscousClosureMode::LES_Smagorinsky: res.closure_name = "LES_Smagorinsky"; break;
+    case ViscousClosureMode::Laminar:
+        res.closure_name = "Laminar_NS";
+        res.requested_closure = "Laminar";
+        res.executed_closure = "Laminar";
+        res.turbulence_model_label = "None_Laminar";
+        res.turbulence_equation_status = "NotSolved_Laminar";
+        res.eddy_viscosity_enabled = false;
+        res.wall_treatment_label = (cfg.boundary_mode == ViscousBoundaryMode::HydrostaticClosedBox)
+                                       ? "NoSlip_Quiescent_ClosedBox_Walls"
+                                       : "NoSlip_Viscous_Wall_Direct";
+        res.wall_function_active = false;
+        res.y_plus_applicable = false;
+        break;
+    case ViscousClosureMode::RANS_KW_SST:
+        res.closure_name = "RANS_kOmega_SST";
+        res.requested_closure = "RANS_KW_SST";
+        res.executed_closure = "RANS_KW_SST";
+        res.turbulence_model_label = "Menter_SST_2003_WallFunc";
+        res.turbulence_equation_status = "Solved_Menter_SST_2003";
+        res.eddy_viscosity_enabled = true;
+        res.wall_treatment_label = "Spalding_Wall_Function";
+        res.wall_function_active = true;
+        res.y_plus_applicable = true;
+        break;
+    case ViscousClosureMode::DDES_SST:
+        res.closure_name = "DDES_Hybrid_RANS_LES";
+        res.requested_closure = "DDES_SST";
+        res.executed_closure = "DDES_SST";
+        res.turbulence_model_label = "Menter_SST_2003_DDES";
+        res.turbulence_equation_status = "Solved_DDES_SST_2003";
+        res.eddy_viscosity_enabled = true;
+        res.wall_treatment_label = "Spalding_Wall_Function_DDES";
+        res.wall_function_active = true;
+        res.y_plus_applicable = true;
+        break;
+    case ViscousClosureMode::LES_Smagorinsky:
+        res.closure_name = "LES_Smagorinsky";
+        res.requested_closure = "LES_Smagorinsky";
+        res.executed_closure = "LES_Smagorinsky";
+        res.turbulence_model_label = "Smagorinsky_SGS_VanDriest";
+        res.turbulence_equation_status = "Algebraic_Smagorinsky_SGS";
+        res.eddy_viscosity_enabled = true;
+        res.wall_treatment_label = "VanDriest_Damped_Direct";
+        res.wall_function_active = true;
+        res.y_plus_applicable = true;
+        break;
+    }
+    switch (cfg.boundary_mode) {
+    case ViscousBoundaryMode::ExternalAeroSlipFarfield: res.boundary_condition_label = "ExternalAeroSlipFarfield"; break;
+    case ViscousBoundaryMode::BoxDirichletFarfield: res.boundary_condition_label = "BoxDirichletFarfield"; break;
+    case ViscousBoundaryMode::ChannelCouette: res.boundary_condition_label = "ChannelCouette"; break;
+    case ViscousBoundaryMode::ChannelPoiseuille: res.boundary_condition_label = "ChannelPoiseuille"; break;
+    case ViscousBoundaryMode::HydrostaticClosedBox: res.boundary_condition_label = "HydrostaticClosedBox"; break;
     }
 
     auto cid = [ny, nz](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
@@ -348,9 +404,23 @@ ViscousCfdResult solve_viscous_3d_cfd(
         dom_max = {cfg.custom_dom_max_m[0], cfg.custom_dom_max_m[1], cfg.custom_dom_max_m[2]};
     }
 
-    const std::vector<double> xs = build_stretched_axis(dom_min.x, bmin.x, bmax.x, dom_max.x, nx, cfg.stretch_farfield_grid);
-    const std::vector<double> ys = build_stretched_axis(dom_min.y, bmin.y, bmax.y, dom_max.y, ny, cfg.stretch_farfield_grid);
-    const std::vector<double> zs = build_stretched_axis(dom_min.z, bmin.z, bmax.z, dom_max.z, nz, cfg.stretch_farfield_grid);
+    const bool have_exact_custom_axes = use_custom_axes &&
+                                        (static_cast<int>(cfg.custom_x_coords_m.size()) == nx + 1) &&
+                                        (static_cast<int>(cfg.custom_y_coords_m.size()) == ny + 1) &&
+                                        (static_cast<int>(cfg.custom_z_coords_m.size()) == nz + 1);
+    const std::vector<double> xs = have_exact_custom_axes
+                                       ? cfg.custom_x_coords_m
+                                       : build_stretched_axis(dom_min.x, bmin.x, bmax.x, dom_max.x, nx, cfg.stretch_farfield_grid);
+    const std::vector<double> ys = have_exact_custom_axes
+                                       ? cfg.custom_y_coords_m
+                                       : build_stretched_axis(dom_min.y, bmin.y, bmax.y, dom_max.y, ny, cfg.stretch_farfield_grid);
+    const std::vector<double> zs = have_exact_custom_axes
+                                       ? cfg.custom_z_coords_m
+                                       : build_stretched_axis(dom_min.z, bmin.z, bmax.z, dom_max.z, nz, cfg.stretch_farfield_grid);
+    if (have_exact_custom_axes) {
+        dom_min = {xs.front(), ys.front(), zs.front()};
+        dom_max = {xs.back(), ys.back(), zs.back()};
+    }
 
     std::vector<double> dxc(nx), dyc(ny), dzc(nz), xmid(nx), ymid(ny), zmid(nz);
     for (int i = 0; i < nx; ++i) { dxc[i] = xs[i + 1] - xs[i]; xmid[i] = 0.5 * (xs[i] + xs[i + 1]); }
@@ -467,6 +537,12 @@ ViscousCfdResult solve_viscous_3d_cfd(
         ccfg.use_custom_bounds = true;
         ccfg.dom_min_m = {dom_min.x, dom_min.y, dom_min.z};
         ccfg.dom_max_m = {dom_max.x, dom_max.y, dom_max.z};
+        if (have_exact_custom_axes) {
+            ccfg.use_custom_axis_coords = true;
+            ccfg.custom_x_coords_m = xs;
+            ccfg.custom_y_coords_m = ys;
+            ccfg.custom_z_coords_m = zs;
+        }
         ccfg.farfield_riemann_all_sides = (cfg.boundary_mode == ViscousBoundaryMode::BoxDirichletFarfield ||
                                            cfg.boundary_mode == ViscousBoundaryMode::HydrostaticClosedBox);
         ccfg.flow_from_pos_x = true;
@@ -778,6 +854,24 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const double s_ref = cfg.ref_area_m2;
     res.reynolds = (rho0 * V_inf * l_ref) / mu0;
     res.mach_inf = mach_inf;
+    res.molecular_viscosity_pa_s = mu0;
+    if (cfg.closure == ViscousClosureMode::Laminar) {
+        res.effective_viscosity_model = (cfg.dynamic_viscosity_override_pa_s > 0.0)
+                                            ? "MolecularOnly_Constant"
+                                            : (cfg.enable_cht_thermal ? "MolecularOnly_Sutherland" : "MolecularOnly_UniformTref");
+    } else if (cfg.closure == ViscousClosureMode::LES_Smagorinsky) {
+        res.effective_viscosity_model = "Molecular_Plus_Smagorinsky_SGS";
+    } else {
+        res.effective_viscosity_model = "Molecular_Plus_SST2003_EddyViscosity";
+    }
+    const bool apply_pg_meta = (mach_inf > 0.30) || cfg.apply_subsonic_prandtl_glauert;
+    if (apply_pg_meta) {
+        res.compressibility_treatment_label = "Incompressible_With_PrandtlGlauert_EmpiricalWaveDrag";
+    } else if (mach_inf > 0.25 && cfg.mms_source_cb == nullptr && cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) {
+        res.compressibility_treatment_label = "Incompressible_LowMach_DensityUpdate";
+    } else {
+        res.compressibility_treatment_label = "Incompressible_ConstantDensity";
+    }
 
     const double tu = std::clamp(cfg.turbulence_intensity, 0.001, 0.25);
     const double k_inf = 1.5 * (tu * V_inf) * (tu * V_inf);
@@ -792,10 +886,18 @@ ViscousCfdResult solve_viscous_3d_cfd(
         std::fill(v.begin(), v.end(), 0.0);
         std::fill(w.begin(), w.end(), 0.0);
     }
-    const double p_out_gauge = std::clamp(cfg.outlet_gauge_pressure_pa, -2.5 * q_dyn, 2.5 * q_dyn);
+    const double p_out_gauge = cfg.outlet_gauge_pressure_pa;
+    const bool enable_low_mach_density =
+        (mach_inf > 0.25 && cfg.mms_source_cb == nullptr &&
+         cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield);
+    const double p_solve_offset =
+        (cfg.boundary_mode != ViscousBoundaryMode::HydrostaticClosedBox && !enable_low_mach_density)
+            ? p_out_gauge
+            : 0.0;
+    const double p_bc_gauge = p_out_gauge - p_solve_offset;
     const double p_init_val = (cfg.boundary_mode == ViscousBoundaryMode::HydrostaticClosedBox)
                                   ? cfg.hydrostatic_ref_p_pa
-                                  : p_out_gauge;
+                                  : p_bc_gauge;
     std::vector<double> p(n_cells, p_init_val), pp(n_cells, 0.0), div_u(n_cells, 0.0);
     std::vector<double> rho_f(n_cells, rho0), temp_f(n_cells, t_inf);
     std::vector<double> k_t(n_cells, k_inf), om_t(n_cells, omega_inf), mut(n_cells, (cfg.closure == ViscousClosureMode::Laminar ? 0.0 : mut_inf));
@@ -929,6 +1031,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
         loaded_cont_init = hdr.cont_init;
         loaded_mom_init = hdr.mom_init;
         res.checkpoint_loaded = true;
+        if (p_solve_offset != 0.0) {
+            for (double &pv : p) pv -= p_solve_offset;
+        }
     }
 
 #ifdef _OPENMP
@@ -1399,7 +1504,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 ua[out0] = ua[out1]; va[out0] = va[out1]; wa[out0] = wa[out1];
                 if (apply_p_bc) {
                     pa[in0] = pa[cid(nx - 2, j, k)];
-                    pa[out0] = p_out_gauge;
+                    pa[out0] = p_bc_gauge;
                 }
             }
         }
@@ -1418,7 +1523,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         }
                     } else {
                         ua[idb] = u_inf; va[idb] = v_inf; wa[idb] = w_inf;
-                        if (apply_p_bc) pa[idb] = p_out_gauge;
+                        if (apply_p_bc) pa[idb] = p_bc_gauge;
                     }
                 }
             }
@@ -1430,12 +1535,12 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             ua[idb] = u_inf; va[idb] = v_inf; wa[idb] = w_inf;
                             if (apply_p_bc) pa[idb] = pa[idi];
                         } else {
-                            ua[idb] = ua[idi]; va[idb] = va[idi]; wa[idb] = wa[idi];
-                            if (apply_p_bc) pa[idb] = p_out_gauge;
+                            ua[idb] = ua[idi]; va[idb] = va[idi]; wa[idb] = (std::abs(w_inf) < 1e-6) ? 0.0 : wa[idi];
+                            if (apply_p_bc) pa[idb] = (std::abs(w_inf) < 1e-6) ? pa[idi] : p_bc_gauge;
                         }
                     } else {
                         ua[idb] = u_inf; va[idb] = v_inf; wa[idb] = w_inf;
-                        if (apply_p_bc) pa[idb] = p_out_gauge;
+                        if (apply_p_bc) pa[idb] = p_bc_gauge;
                     }
                 }
             }
@@ -1849,7 +1954,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         v[id] = v_star[id] - d_p[id] * dppy;
                         w[id] = w_star[id] - d_p[id] * dppz;
                         const double p_raw = p[id] + urf_p * pp[id];
-                        const double p_cl = std::clamp(p_raw, -p_lim, p_lim);
+                        const double p_cl = std::clamp(p_raw, p_bc_gauge - p_lim, p_bc_gauge + p_lim);
                         if (std::abs(p_raw - p_cl) > 1e-12) { ++res.clamp_activations; ++res.clamp_counts.pressure; res.corr_delta_p_sum_pa_m3 += cell_vfluid[id] * std::abs(p_cl - p_raw); }
                         p[id] = p_cl;
                         if (mach_inf > 0.25 && cfg.mms_source_cb == nullptr &&
@@ -2250,6 +2355,10 @@ ViscousCfdResult solve_viscous_3d_cfd(
             res.recomputed_final_momentum_residual = fin_raw * mom_norm_scale;
         }
     }
+    if (p_solve_offset != 0.0) {
+        for (double &pv : p) pv += p_solve_offset;
+        compute_pressure_gradients(p);
+    }
     res.continuity_reduction_ratio = (std::isfinite(res.continuity_residual_initial) && res.continuity_residual_initial > 1e-12)
                                          ? (last_cont_res / res.continuity_residual_initial) : 1.0;
     res.momentum_reduction_ratio = (std::isfinite(res.momentum_residual_initial) && res.momentum_residual_initial > 1e-12)
@@ -2287,9 +2396,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
     if (res.outlet_flux_correction_applied) {
         res.warnings.push_back("Outlet velocity scaling applied; inspect raw_mass_imbalance_pct for uncorrected interior continuity error.");
+        res.fallback_occurred = true;
+        res.fallback_reason = "OutletVelocityFluxScalingApplied";
     }
     if (mach_inf > 0.30) {
         res.warnings.push_back("Incompressible SIMPLE solver extrapolated above M=0.30 via Prandtl-Glauert/empirical wave drag.");
+        res.fallback_occurred = true;
+        if (!res.fallback_reason.empty()) res.fallback_reason += ";";
+        res.fallback_reason += "PrandtlGlauert_EmpiricalWaveDrag_AboveM030";
     }
 
     // 5. Wall Surface Pressure, Skin Friction Cf, Actual y+ Distribution & Integrated Forces/Moments
@@ -2422,6 +2536,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
 
     // Wind axes resolution (+u_inf is freestream direction; Lift normal in X-Z plane)
     res.wall_face_count = wall_face_cnt;
+    if (cfg.closure == ViscousClosureMode::Laminar) {
+        if (channel_mode) res.wall_treatment_label = "NoSlip_Channel_TopBottom_Direct";
+        else if (wall_face_cnt == 0 && !closed_box) res.wall_treatment_label = "NoSolidWalls_Farfield";
+    } else if (wall_face_cnt == 0 && !channel_mode) {
+        res.wall_treatment_label = "NoSolidWalls_Farfield";
+        res.wall_function_active = false;
+        res.y_plus_applicable = false;
+    }
     res.force_pressure_n = {fx_p, fy_p, fz_p};
     res.force_viscous_n = {fx_v, fy_v, fz_v};
     res.moment_nm = {mx_tot, my_tot, mz_tot};
@@ -2588,6 +2710,92 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const double mom_res_y = mom_y_net + (fy_p + fy_v) - body_fy;
     const double mom_res_z = mom_z_net + (fz_p + fz_v) - body_fz;
 
+    // Independent interior-control-volume (xs[1]..xs[nx-1], ys[1]..ys[ny-1], zs[1]..zs[nz-1]) momentum-flux drag audit
+    if (!closed_box && !channel_mode && nx >= 4 && ny >= 4 && nz >= 4 && !cfg.disable_immersed_solid) {
+        double cv_fx = 0.0, cv_fy = 0.0, cv_fz = 0.0;
+        const Vec3d dir_inflow = v_inf_hat;
+        auto accum_face_flux = [&](int id_in, int id_out, double nx_f, double ny_f, double nz_f, double area, bool slip_zero_vn) {
+            const double u_f = 0.5 * (u[id_in] + u[id_out]);
+            const double v_f = 0.5 * (v[id_in] + v[id_out]);
+            const double w_f = 0.5 * (w[id_in] + w[id_out]);
+            const double vn_f = slip_zero_vn ? 0.0 : (u_f * nx_f + v_f * ny_f + w_f * nz_f);
+            const double m_f = 0.5 * (rho_f[id_in] + rho_f[id_out]) * vn_f * area;
+            const double p_f = 0.5 * (p[id_in] + p[id_out]);
+            cv_fx += m_f * u_f + p_f * nx_f * area;
+            cv_fy += m_f * v_f + p_f * ny_f * area;
+            cv_fz += m_f * w_f + p_f * nz_f * area;
+        };
+        for (int j = 1; j < ny - 1; ++j) {
+            for (int k = 1; k < nz - 1; ++k) {
+                const double ayz = dyc[j] * dzc[k];
+                accum_face_flux(cid(nx - 2, j, k), cid(nx - 1, j, k), 1.0, 0.0, 0.0, ayz, false);
+                accum_face_flux(cid(1, j, k), cid(0, j, k), -1.0, 0.0, 0.0, ayz, false);
+            }
+        }
+        for (int i = 1; i < nx - 1; ++i) {
+            for (int k = 1; k < nz - 1; ++k) {
+                const double axz = dxc[i] * dzc[k];
+                const bool slip_y = (cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) && (std::abs(v_inf) < 1e-6);
+                accum_face_flux(cid(i, ny - 2, k), cid(i, ny - 1, k), 0.0, 1.0, 0.0, axz, slip_y);
+                accum_face_flux(cid(i, 1, k), cid(i, 0, k), 0.0, -1.0, 0.0, axz, slip_y);
+            }
+            for (int j = 1; j < ny - 1; ++j) {
+                const double axy = dxc[i] * dyc[j];
+                const bool slip_z = (cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) && (std::abs(w_inf) < 1e-6);
+                accum_face_flux(cid(i, j, nz - 2), cid(i, j, nz - 1), 0.0, 0.0, 1.0, axy, slip_z);
+                accum_face_flux(cid(i, j, 1), cid(i, j, 0), 0.0, 0.0, -1.0, axy, slip_z);
+            }
+        }
+        // cv_f = flux out = force of immersed solid on fluid = -F_fluid_on_solid
+        const Vec3d f_body_est = {-cv_fx + body_fx, -cv_fy + body_fy, -cv_fz + body_fz};
+        res.outer_cv_drag_n = dot3(f_body_est, dir_inflow);
+        if (q_dyn > 1e-12 && s_ref > 0.0) {
+            res.outer_cv_cd = res.outer_cv_drag_n / (q_dyn * s_ref);
+            res.outer_cv_vs_surface_drag_diff_pct =
+                100.0 * std::abs(res.outer_cv_drag_n - res.drag_n) / std::max(1e-9, std::abs(res.drag_n));
+        }
+    }
+
+    // Centerline wake recirculation length L_w (downstream of bmin.x along body centerline y_c, z_c when flow is -X)
+    if (!closed_box && !channel_mode && !cfg.disable_immersed_solid && nx >= 6 && ny >= 4 && nz >= 4 && u_inf < -1e-6) {
+        const double yc = 0.5 * (bmin.y + bmax.y);
+        const double zc = 0.5 * (bmin.z + bmax.z);
+        auto find_brace = [](const std::vector<double> &mids, double target) -> std::pair<int, double> {
+            int i0 = 0;
+            for (int q = 0; q + 1 < static_cast<int>(mids.size()); ++q) {
+                if (mids[q] <= target && target <= mids[q + 1]) { i0 = q; break; }
+                if (target > mids.back()) i0 = static_cast<int>(mids.size()) - 2;
+            }
+            i0 = std::clamp(i0, 0, static_cast<int>(mids.size()) - 2);
+            const double t = std::clamp((target - mids[i0]) / std::max(1e-12, mids[i0 + 1] - mids[i0]), 0.0, 1.0);
+            return {i0, t};
+        };
+        const auto [j0, ty] = find_brace(ymid, yc);
+        const auto [k0, tz] = find_brace(zmid, zc);
+        double prev_x = bmin.x, prev_u = 0.0;
+        bool saw_backflow = false;
+        for (int i = nx - 2; i >= 1; --i) {
+            if (xmid[i] > bmin.x + 1e-9) continue;
+            const int id00 = cid(i, j0, k0), id10 = cid(i, j0 + 1, k0);
+            const int id01 = cid(i, j0, k0 + 1), id11 = cid(i, j0 + 1, k0 + 1);
+            if (solid[id00] || solid[id10] || solid[id01] || solid[id11]) continue;
+            const double u_cl = (1.0 - ty) * ((1.0 - tz) * u[id00] + tz * u[id01]) +
+                                ty * ((1.0 - tz) * u[id10] + tz * u[id11]);
+            if (u_cl > 0.0) {
+                saw_backflow = true;
+            } else if (saw_backflow && prev_u > 0.0 && u_cl <= 0.0) {
+                const double frac = prev_u / std::max(1e-12, prev_u - u_cl);
+                const double x_zero = prev_x + frac * (xmid[i] - prev_x);
+                res.wake_recirculation_length_m = std::max(0.0, bmin.x - x_zero);
+                res.wake_recirculation_length_d = res.wake_recirculation_length_m / std::max(1e-9, l_ref);
+                res.wake_recirculation_resolved = true;
+                break;
+            }
+            prev_x = xmid[i];
+            prev_u = u_cl;
+        }
+    }
+
     if (m_in_abs > 1e-9) {
         res.mass_conservation_available = true;
         res.mass_imbalance_pct = 100.0 * std::abs(m_flux_net) / m_in_abs;
@@ -2748,12 +2956,13 @@ ViscousCfdResult solve_viscous_3d_cfd(
     for (std::size_t t = 0; t < n_tris; ++t) {
         const Vec3d probe = tri_ctrs[t] + (0.75 * h_min) * tri_nrms[t];
         const int id = sample_cell(probe);
-        const double cp_cell = std::clamp(p[id] / std::max(1e-6, q_dyn), -3.5, 1.5);
+        const double cp_cell = std::clamp((p[id] - p_out_gauge) / std::max(1e-6, q_dyn), -3.5, 1.5);
         res.tri_cp[t] = static_cast<float>(cp_cell);
         res.tri_temp_k[t] = static_cast<float>(temp_f[id]);
         const double vt = std::sqrt(u[id]*u[id] + v[id]*v[id] + w[id]*w[id]);
-        const double mu_w = sutherland_mu(temp_f[id]);
-        const double tau_loc = (mu_w + 0.15 * mut[id]) * vt / std::max(1e-5, wall_dist[id]);
+        const double mu_w = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
+        const double mut_tri = (cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : (0.15 * mut[id]);
+        const double tau_loc = (mu_w + mut_tri) * vt / std::max(1e-5, wall_dist[id]);
         res.tri_cf[t] = static_cast<float>(std::clamp(tau_loc / std::max(1e-6, q_dyn), 0.0, 0.08));
         const double u_t = std::sqrt(tau_loc / rho_f[id]);
         res.tri_y_plus[t] = static_cast<float>(rho_f[id] * u_t * wall_dist[id] / mu_w);
@@ -2791,13 +3000,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 const int id = cid(i, j, k);
                 const double vm = std::sqrt(u[id]*u[id] + v[id]*v[id] + w[id]*w[id]);
                 const double a_loc = std::sqrt(kGamma * kRair * temp_f[id]);
+                const double mu_sl = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
                 res.slice_cells.push_back({
                     {static_cast<float>(xmid[i]), static_cast<float>(ymid[j]), static_cast<float>(zmid[k])},
                     {static_cast<float>(u[id]), static_cast<float>(v[id]), static_cast<float>(w[id])},
-                    static_cast<float>(p[id] / std::max(1e-6, q_dyn)),
+                    static_cast<float>((p[id] - p_out_gauge) / std::max(1e-6, q_dyn)),
                     static_cast<float>(vm / std::max(50.0, a_loc)),
                     static_cast<float>(temp_f[id]),
-                    static_cast<float>(mut[id] / sutherland_mu(temp_f[id])),
+                    static_cast<float>(mut[id] / mu_sl),
                     0.0f,
                     solid[id] != 0,
                 });
@@ -2810,13 +3020,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 const int id = cid(i, j, k);
                 const double vm = std::sqrt(u[id]*u[id] + v[id]*v[id] + w[id]*w[id]);
                 const double a_loc = std::sqrt(kGamma * kRair * temp_f[id]);
+                const double mu_sl = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
                 res.slice_cells.push_back({
                     {static_cast<float>(xmid[i]), static_cast<float>(ymid[j]), static_cast<float>(zmid[k])},
                     {static_cast<float>(u[id]), static_cast<float>(v[id]), static_cast<float>(w[id])},
-                    static_cast<float>(p[id] / std::max(1e-6, q_dyn)),
+                    static_cast<float>((p[id] - p_out_gauge) / std::max(1e-6, q_dyn)),
                     static_cast<float>(vm / std::max(50.0, a_loc)),
                     static_cast<float>(temp_f[id]),
-                    static_cast<float>(mut[id] / sutherland_mu(temp_f[id])),
+                    static_cast<float>(mut[id] / mu_sl),
                     0.0f,
                     solid[id] != 0,
                 });
@@ -2829,13 +3040,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 const int id = cid(i, j, k);
                 const double vm = std::sqrt(u[id]*u[id] + v[id]*v[id] + w[id]*w[id]);
                 const double a_loc = std::sqrt(kGamma * kRair * temp_f[id]);
+                const double mu_sl = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
                 res.slice_cells.push_back({
                     {static_cast<float>(xmid[i]), static_cast<float>(ymid[j]), static_cast<float>(zmid[k])},
                     {static_cast<float>(u[id]), static_cast<float>(v[id]), static_cast<float>(w[id])},
-                    static_cast<float>(p[id] / std::max(1e-6, q_dyn)),
+                    static_cast<float>((p[id] - p_out_gauge) / std::max(1e-6, q_dyn)),
                     static_cast<float>(vm / std::max(50.0, a_loc)),
                     static_cast<float>(temp_f[id]),
-                    static_cast<float>(mut[id] / sutherland_mu(temp_f[id])),
+                    static_cast<float>(mut[id] / mu_sl),
                     0.0f,
                     solid[id] != 0,
                 });

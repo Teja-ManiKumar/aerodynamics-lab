@@ -1498,6 +1498,19 @@ int main() {
                   std::isfinite(vres.phys_mom_norm_l2) && std::isfinite(vres.cont_flux_projected.l2_norm));
         LAB_CHECK(vres.wall_y_plus_available && std::isfinite(vres.mean_y_plus) && std::isfinite(vres.min_wall_distance_m));
         LAB_CHECK(vres.mass_conservation_available && vres.momentum_conservation_available);
+        LAB_CHECK(vres.executed_closure == "RANS_KW_SST" && vres.eddy_viscosity_enabled &&
+                  vres.wall_function_active && vres.y_plus_applicable && !vres.fallback_occurred);
+
+        // Laminar metadata contract: never report RANS SST / wall-function labels
+        lab::ViscousCfdConfig vc_lam = vc;
+        vc_lam.closure = lab::ViscousClosureMode::Laminar;
+        vc_lam.airspeed_m_s = 1.0;
+        const auto vres_lam = lab::solve_viscous_3d_cfd(wv, wi, vc_lam);
+        LAB_CHECK(vres_lam.valid && vres_lam.executed_closure == "Laminar" &&
+                  vres_lam.turbulence_model_label == "None_Laminar" &&
+                  vres_lam.wall_treatment_label == "NoSlip_Viscous_Wall_Direct" &&
+                  !vres_lam.eddy_viscosity_enabled && !vres_lam.wall_function_active &&
+                  !vres_lam.y_plus_applicable && std::isfinite(vres_lam.molecular_viscosity_pa_s));
 
         // Explicit opt-in velocity redistribution remains supported with exact conservation verification
         lab::ViscousCfdConfig vc_red = vc;

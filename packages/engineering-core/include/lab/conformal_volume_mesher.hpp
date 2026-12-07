@@ -64,6 +64,10 @@ struct CutCellMeshConfig {
     bool allow_overlapping_multi_part = false;
     bool reject_split_cell_fragments = true;
     double tiny_cell_vol_frac_threshold = 0.25;
+    bool use_custom_axis_coords = false;
+    std::vector<double> custom_x_coords_m{};
+    std::vector<double> custom_y_coords_m{};
+    std::vector<double> custom_z_coords_m{};
 };
 
 struct ConformalFeaMesh {

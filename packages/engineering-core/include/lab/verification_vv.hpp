@@ -72,7 +72,33 @@ struct GciStudyReport {
     bool discretization_only = true;
     double reference_value = 0.0;
     double error_vs_reference_pct = -1.0;
+
+    // Authoritative 9-predicate qualification contract (never bypassed by callers)
+    bool geometry_ok = false;
+    bool model_applicability_ok = false;
+    bool numerical_admissibility_ok = false;
+    bool conservation_ok = false;
+    bool spatial_requirements_ok = false;
+    bool reference_compatibility_ok = false;
+    bool reference_comparison_ok = false;
+    bool required_diagnostics_available = false;
+    bool partial_iterative_convergence_detected = false;
 };
+
+struct QualificationThresholds {
+    double max_gci_pct = 15.0;
+    double max_ref_err_pct = 10.0;
+    double max_mass_imbalance_pct = 1.0;
+    double max_momentum_imbalance_pct = 5.0;
+    bool require_spatial_gci = true;
+    bool require_reference_comparison = false;
+};
+
+/// Evaluates the mandatory 9-predicate qualification contract on a production report.
+/// Any single failed predicate forces report.passed = false and populates report.blocker_reason.
+bool evaluate_production_qualification(
+    GciStudyReport &report,
+    const QualificationThresholds &thresh = QualificationThresholds{});
 
 struct GeometryMeshingVvSummary {
     bool all_passed = false;
@@ -158,7 +184,9 @@ struct CanonicalVvDossier {
     GciStudyReport nasa_tmr_flat_plate;
     GciStudyReport nasa_tm4074_naca0012;       // Historical Subsonic Wing FVM 3-Grid (Cut-Cell, chord=0.34, S=0.60)
     GciStudyReport subsonic_wing_staircase;    // Explicit Staircase comparison (chord=0.36, S=0.648)
-    GciStudyReport subsonic_wing_controlled_cutcell;   // Controlled single-factor Cut-Cell (steady consistent vol, chord=0.36, S=0.648)
+    GciStudyReport subsonic_wing_controlled_cutcell;   // Controlled single-factor Cut-Cell Lift C_L (steady consistent vol, chord=0.36, S=0.648)
+    GciStudyReport subsonic_wing_controlled_cd;        // Quantity-specific Drag C_D 3-grid assessment on controlled cut-cell wing
+    GciStudyReport subsonic_wing_controlled_cm;        // Quantity-specific Pitching Moment C_My 3-grid assessment on controlled cut-cell wing
     GciStudyReport subsonic_wing_postpp_cutcell;      // Controlled single-factor Cut-Cell with post-PP redistribution (comparison)
     GciStudyReport subsonic_wing_controlled_staircase; // Controlled single-factor Staircase (chord=0.36, S=0.648, same iters/bounds)
     GciStudyReport subsonic_wing_true_ref;     // Cut-Cell with true chord=0.36, S_ref=0.648, stretched farfield
@@ -168,6 +196,12 @@ struct CanonicalVvDossier {
     GciStudyReport nafems_le1_membrane;
     double domain_sensitivity_cl_spread = 0.0;
     double domain_sensitivity_cd_spread = 0.0;
+    double sphere_domain_sensitivity_cd_diff_pct = 0.0;
+    double sphere_gauge_invariance_dcd = 0.0;
+    double sphere_tessellation_sensitivity_dcd = 0.0;
+    double sphere_grid_offset_sensitivity_dcd = 0.0;
+    bool sphere_pressure_gauge_invariance_ok = false;
+    bool laminar_metadata_verified_ok = false;
     double ablation_cl_post_pp = 0.0;
     double ablation_cl_pre_pp = 0.0;
     double ablation_cl_no_redist = 0.0;

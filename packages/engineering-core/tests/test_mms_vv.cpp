@@ -51,6 +51,114 @@ int main(int argc, char **argv) {
         LAB_CHECK(celik.monotone_convergent && std::abs(celik.observed_order_p - 2.0) < 1e-4);
     }
 
+    // 1b. Production 9-Predicate Qualification Gate Tests (11 negative/single-failure rejections + 1 eligible pass)
+    {
+        auto make_eligible = []() {
+            lab::GciStudyReport r;
+            r.valid = true;
+            r.benchmark_name = "Unit_Qualification_Candidate";
+            r.qoi_coarse = 1.00; r.qoi_medium = 1.06; r.qoi_fine = 1.08;
+            r.extrapolated_value = 1.085; r.observed_order_p = 1.58;
+            r.gci_fine_pct = 2.5; r.asymptotic_ratio = 1.02;
+            r.monotone_convergent = true; r.solver_gci_valid = true;
+            r.has_independent_reference = true; r.discretization_only = false;
+            r.reference_compatibility = "COMPARABLE_3D_BENCHMARK";
+            r.reference_value = 1.08; r.error_vs_reference_pct = 0.0;
+            r.mass_imbalance_available = true; r.momentum_imbalance_available = true;
+            r.mass_imbalance_pct = 0.12; r.momentum_imbalance_vec_pct = 0.25;
+            r.geometry_ok = true;
+            r.model_applicability_ok = true;
+            r.numerical_admissibility_ok = true;
+            r.iterative_converged = true;
+            r.partial_iterative_convergence_detected = false;
+            r.conservation_ok = true;
+            r.spatial_requirements_ok = true;
+            r.reference_compatibility_ok = true;
+            r.reference_comparison_ok = true;
+            r.required_diagnostics_available = true;
+            return r;
+        };
+        const lab::QualificationThresholds qt{15.0, 10.0, 1.0, 5.0, true, true};
+
+        // 1. Eligible pass
+        {
+            auto cand = make_eligible();
+            LAB_CHECK(lab::evaluate_production_qualification(cand, qt) && cand.passed && cand.blocker_reason.empty());
+        }
+        // 2-10: 9 single-predicate failure rejections
+        for (int fail_idx = 0; fail_idx < 9; ++fail_idx) {
+            auto cand = make_eligible();
+            if (fail_idx == 0) cand.geometry_ok = false;
+            else if (fail_idx == 1) cand.model_applicability_ok = false;
+            else if (fail_idx == 2) cand.numerical_admissibility_ok = false;
+            else if (fail_idx == 3) cand.iterative_converged = false;
+            else if (fail_idx == 4) cand.conservation_ok = false;
+            else if (fail_idx == 5) cand.spatial_requirements_ok = false;
+            else if (fail_idx == 6) cand.reference_compatibility_ok = false;
+            else if (fail_idx == 7) cand.reference_comparison_ok = false;
+            else if (fail_idx == 8) cand.required_diagnostics_available = false;
+            LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed && !cand.blocker_reason.empty());
+        }
+        // 11. Partial iterative convergence (e.g. fine converged while coarse failed) MUST reject
+        {
+            auto cand = make_eligible();
+            cand.partial_iterative_convergence_detected = true;
+            LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed);
+        }
+        // 12. Incompatible reference string override MUST reject even if error == 0%
+        {
+            auto cand = make_eligible();
+            cand.reference_compatibility = "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL";
+            LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed);
+        }
+    }
+
+    // 1c. Physical-Model Metadata Contract (Uninitialized vs Laminar vs Hydrostatic vs SST)
+    {
+        lab::ViscousCfdResult uninit_res;
+        LAB_CHECK(uninit_res.closure_name == "Unspecified" &&
+                  uninit_res.turbulence_model_label == "Unspecified" &&
+                  uninit_res.wall_treatment_label == "Unspecified" &&
+                  !uninit_res.eddy_viscosity_enabled);
+
+        std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+        lab::build_verification_wing_mesh(1.2, 0.25, 0.25, 0.0, 0.12, v, idx);
+
+        lab::ViscousCfdConfig cfg_lam;
+        cfg_lam.closure = lab::ViscousClosureMode::Laminar;
+        cfg_lam.nx = 14; cfg_lam.ny = 10; cfg_lam.nz = 10; cfg_lam.max_outer_iters = 8;
+        const auto res_lam = lab::solve_viscous_3d_cfd(v, idx, cfg_lam);
+        LAB_CHECK(res_lam.valid && res_lam.closure_name == "Laminar_NS" &&
+                  res_lam.requested_closure == "Laminar" && res_lam.executed_closure == "Laminar" &&
+                  res_lam.turbulence_model_label == "None_Laminar" &&
+                  res_lam.turbulence_equation_status == "NotSolved_Laminar" &&
+                  !res_lam.eddy_viscosity_enabled && !res_lam.wall_function_active && !res_lam.y_plus_applicable &&
+                  res_lam.wall_treatment_label == "NoSlip_Viscous_Wall_Direct");
+
+        lab::ViscousCfdConfig cfg_sst = cfg_lam;
+        cfg_sst.closure = lab::ViscousClosureMode::RANS_KW_SST;
+        const auto res_sst = lab::solve_viscous_3d_cfd(v, idx, cfg_sst);
+        LAB_CHECK(res_sst.valid && res_sst.closure_name == "RANS_kOmega_SST" &&
+                  res_sst.requested_closure == "RANS_KW_SST" && res_sst.executed_closure == "RANS_KW_SST" &&
+                  res_sst.turbulence_model_label == "Menter_SST_2003_WallFunc" &&
+                  res_sst.eddy_viscosity_enabled && res_sst.wall_function_active && res_sst.y_plus_applicable &&
+                  res_sst.wall_treatment_label == "Spalding_Wall_Function");
+
+        lab::ViscousCfdConfig cfg_hyd;
+        cfg_hyd.closure = lab::ViscousClosureMode::Laminar;
+        cfg_hyd.boundary_mode = lab::ViscousBoundaryMode::HydrostaticClosedBox;
+        cfg_hyd.disable_immersed_solid = true;
+        cfg_hyd.custom_domain_bounds = true;
+        cfg_hyd.custom_dom_min_m = {0.0, 0.0, 0.0};
+        cfg_hyd.custom_dom_max_m = {1.0, 1.0, 1.0};
+        cfg_hyd.nx = 10; cfg_hyd.ny = 10; cfg_hyd.nz = 10; cfg_hyd.max_outer_iters = 16;
+        cfg_hyd.body_force_z_n_m3 = -1.225 * 9.81;
+        const auto res_hyd = lab::solve_viscous_3d_cfd({}, {}, cfg_hyd);
+        LAB_CHECK(res_hyd.valid && res_hyd.turbulence_model_label == "None_Laminar" &&
+                  !res_hyd.eddy_viscosity_enabled && !res_hyd.wall_function_active && !res_hyd.y_plus_applicable &&
+                  res_hyd.wall_treatment_label == "NoSlip_Quiescent_ClosedBox_Walls");
+    }
+
     const auto cfd_mms = lab::run_cfd_mms_order_verification();
     std::printf("SCALAR_LINEAR_MMS order=%.3f scalar_only=%d passed=%d\n",
                 cfd_mms.observed_order_l2, cfd_mms.scalar_linear_solver_only ? 1 : 0, cfd_mms.passed ? 1 : 0);
@@ -110,8 +218,12 @@ int main(int argc, char **argv) {
               dossier.subsonic_wing_controlled_cutcell.monotone_convergent &&
               dossier.subsonic_wing_controlled_cutcell.solver_gci_valid &&
               dossier.subsonic_wing_controlled_cutcell.passed);
+    LAB_CHECK(!dossier.subsonic_wing_controlled_cd.passed);
     LAB_CHECK(dossier.sphere_re100_laminar.valid &&
+              dossier.sphere_re100_laminar.iterative_converged &&
+              dossier.sphere_re100_laminar.conservation_ok &&
               dossier.sphere_re100_laminar.error_vs_reference_pct < 10.0);
+    LAB_CHECK(dossier.sphere_pressure_gauge_invariance_ok && dossier.laminar_metadata_verified_ok);
     LAB_CHECK(dossier.nasa_tmr_naca0012_val.reference_compatibility == "INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL");
     LAB_CHECK(!dossier.nasa_tmr_naca0012_val.has_independent_reference);
     LAB_CHECK(std::isnan(dossier.nasa_tmr_naca0012_val.reference_value));
