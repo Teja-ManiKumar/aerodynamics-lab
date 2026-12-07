@@ -122,6 +122,7 @@ private:
     void draw_rc_hud();
     void draw_modals();
     void sync_feature_tree();
+    bool reject_preview_custom_geometry_for_solver(const char *solver_name);
 
     gl33::Dispatch *gl_ = nullptr;
     std::filesystem::path repo_root_;

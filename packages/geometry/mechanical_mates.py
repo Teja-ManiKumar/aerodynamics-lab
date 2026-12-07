@@ -158,9 +158,10 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
                 pdeg = eff_drive.get(str(m.get("coupled_mate_id", "")), 0.0)
                 eff_drive[mid] = float(m.get("pitch_radius_m", 0.02)) * math.radians(pdeg) + float(m.get("drive_value", 0.0))
 
+    used_in_tree: set[int] = set()
     for _ in range(len(bodies) + 2):
         progressed = False
-        for m in mates:
+        for m_idx, m in enumerate(mates):
             if m.get("suppressed"):
                 continue
             p_id = str(m.get("parent_body", ""))
@@ -197,9 +198,49 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
             cp["quat_wxyz"] = [round(v, 6) for v in q_child]
             cp["world_pos_m"] = [round(wa[k] + sw[k] - ac[k], 6) for k in range(3)]
             cp["visited"] = True
+            used_in_tree.add(m_idx)
             progressed = True
         if not progressed:
             break
+
+    disconnected_bodies = [bid for bid, p in poses.items() if not p["visited"]]
+    max_loop_error_mm = 0.0
+    inconsistent_mate_ids: list[str] = []
+    for m_idx, m in enumerate(mates):
+        if m.get("suppressed") or m_idx in used_in_tree:
+            continue
+        p_id = str(m.get("parent_body", ""))
+        c_id = str(m.get("child_body", ""))
+        mid = str(m.get("id", f"mate_{m_idx}"))
+        if p_id not in poses or c_id not in poses:
+            inconsistent_mate_ids.append(mid)
+            continue
+        pp, cp = poses[p_id], poses[c_id]
+        if not pp["visited"] or not cp["visited"]:
+            continue
+        kind = _normalize_mate_kind(m.get("kind", "revolute"))
+        ap = _quat_rot(pp["quat_wxyz"], [float(x) for x in m.get("anchor_parent_m", [0.0, 0.0, 0.0])])
+        ac = _quat_rot(cp["quat_wxyz"], [float(x) for x in m.get("anchor_child_m", [0.0, 0.0, 0.0])])
+        delta = [(pp["world_pos_m"][k] + ap[k]) - (cp["world_pos_m"][k] + ac[k]) for k in range(3)]
+        if kind in {"prismatic", "cylindrical", "rack_pinion"}:
+            ax = _norm3(_quat_rot(pp["quat_wxyz"], _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])))
+            proj = sum(delta[k] * ax[k] for k in range(3))
+            perp = [delta[k] - proj * ax[k] for k in range(3)]
+            res_mm = math.sqrt(sum(v * v for v in perp)) * 1000.0
+        else:
+            res_mm = math.sqrt(sum(v * v for v in delta)) * 1000.0
+        max_loop_error_mm = max(max_loop_error_mm, res_mm)
+        rot_conflict = False
+        if kind == "rigid":
+            qdot = abs(sum(pp["quat_wxyz"][k] * cp["quat_wxyz"][k] for k in range(4)))
+            rot_conflict = qdot < 0.999
+        elif kind in {"revolute", "cylindrical"}:
+            ax_l = _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])
+            ap_w = _norm3(_quat_rot(pp["quat_wxyz"], ax_l))
+            ac_w = _norm3(_quat_rot(cp["quat_wxyz"], ax_l))
+            rot_conflict = abs(sum(ap_w[k] * ac_w[k] for k in range(3))) < 0.999
+        if res_mm > 0.5 or rot_conflict:
+            inconsistent_mate_ids.append(mid)
 
     adj = set()
     mate_states: list[dict[str, Any]] = []
@@ -266,8 +307,14 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema_version": "2.0",
         "collision_method": "SAT_15_AXIS_OBB",
+        "valid": (len(inconsistent_mate_ids) == 0 and (len(disconnected_bodies) == 0 or not mates)),
         "total_free_dof": free_dof,
         "active_mates": len(mate_states),
+        "max_loop_error_mm": round(max_loop_error_mm, 4),
+        "has_inconsistent_loop": len(inconsistent_mate_ids) > 0,
+        "inconsistent_mate_ids": inconsistent_mate_ids,
+        "disconnected_body_count": len(disconnected_bodies),
+        "disconnected_bodies": disconnected_bodies,
         "any_limit_violated": any(violated.values()),
         "any_interference": len(interference_pairs) > 0,
         "min_clearance_mm": round(min_clr, 3),

@@ -2406,6 +2406,14 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
             status_.summary_line = "Worker timed out (120s) on " + cmd;
         } else {
             status_.summary_line = "Worker exited (" + std::to_string(rc) + ") on " + cmd;
+            if (cmd == "freeform-cad") {
+                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+                if (!std::filesystem::exists(mesh_p)) {
+                    std::ofstream efs(mesh_p);
+                    efs << "{\"ok\": false, \"error\": \"Worker exited with code " << rc << "\"}";
+                }
+                pending_occt_mesh_.store(true);
+            }
         }
         status_.log_lines.push_back(status_.summary_line);
         busy_.store(false);

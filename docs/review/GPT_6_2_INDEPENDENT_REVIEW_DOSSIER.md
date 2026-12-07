@@ -459,4 +459,27 @@ Building on Section 12 (`7e5f5b1ee7d07f8614725b0db2654dc1d1a0736c`, CI [`4785509
    - Phase 2 & project suites (`-ra`): **`32 passed in 97.58s`**; worker lifecycle (`-ra`): **`19 passed, 2 skipped in 3.30s`**; governance checks (`export_contracts`, `reconcile_registry`, `check_master_plan`, `build_scientific_dossier`, `generate_capability_matrix`, `sync_issue_checklists`): **all 6 exited `0`**.
    - Phase 3+ and physical validation gates (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`, `P0D-022`) remain honestly open.
 
+---
+
+## 14. Original Phase 3: Professional CAD, Geometry and Assemblies (`5ec370c` -> HEAD)
+
+Building on Section 13 (`5ec370cd348d533b4c556be4b5d1155b5eda5c23`, CI [`47881787382`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47881787382)) while preserving frozen WP1–WP3 `1.0` contracts (`docs/contracts/wp1-wp3-1/`), historical `vv_after_phase*.json` files, existing CFD/FEA solver implementations, and Electrophysics Lab isolation, detailed in [`PHASE_3_CAD_GEOMETRY_REPORT.md`](PHASE_3_CAD_GEOMETRY_REPORT.md):
+
+1. **Narrow Phase 2 Entry Safeguard (`engineering_document.{hpp,cpp}`, `app_workbench.cpp`, `project_workflow.py`):**
+   - Added `ScopedProjectLock` (process mutex + OS file lock with `std::shared_ptr<std::mutex>` keepalive destroyed after `unique_lock`), `check_project_write_conflict_cpp`, and unique `.staging_<pid>_<seq|uuid8>` recovery snapshot promotion so stale/concurrent writers fail cleanly without corrupting primary files or `gen_*` recovery directories.
+2. **Preview vs Authoritative Geometry, Sketch Classification & Continuity (`cad_types.hpp`, `cad_mesh_builder.cpp`, `freeform_sketch_cad.cpp`, `freeform_cad.py`, `class_a_surfacing.py`, `part_designer.py`):**
+   - Isolated responsive bounding-box previews (`GeometryValidityStatus`, zeroed authoritative custom mass when `Pending`/`ApproximatePreview`/`Failed`, `last_valid_*` snapshot retention + restoration, `design_rev_hash` stale OCCT checks, and `reject_preview_custom_geometry_for_solver` refusal on CFD/FEA launchers).
+   - Fixed the `normalize_workplane({"preset": "XY"})` 90-degree X/Y axis rotation defect; added 5-way sketch constraint classification (`UnderConstrained`, `FullyConstrained`, `RedundantlyConstrained`, `Inconsistent`, `Singular`) via central-difference column-pivoted QR (C++) and normalized SVD rank (Python) while preserving last valid geometry on failure; disclosed `ShapeFix_Shape` deltas; enforced G2 curvature jump verification in Class-A surfacing; and computed per-vertex UV/triangle normals.
+3. **Topological History, SE(3) Assembly Orientation, Mates & Exchange (`freeform_cad.py`, `cad_mesh_builder.cpp`, `mechanical_mates.{hpp,cpp,py}`, `live_aero_vlm_cad.cpp`, `viewport_post_and_sharing.cpp`):**
+   - Routed OCCT Booleans through `BRepAlgoAPI_Fuse`/`BRepAlgoAPI_Cut` history tracking (`Modified`, `Generated`, `IsDeleted`, face splits `::splitK`, merges, and `AMBIGUOUS_*` / `DELETED_UNRESOLVED` flags).
+   - Applied full active Hamilton `wxyz` quaternion rotation to `inserted_parts` vertices and normals (`transform_scene_range_se3`), removed silent authoritative dimension clamps, added mate closing-loop residual & disconnected-body checks, and added explicit AP214 STEP length unit export/import scaling (`SI_UNIT(.MILLI.,.METRE.)` etc.) and Section 19 A–F / Section 20 Boolean / Section 14 SE(3) / Benchmark200 & 2000 tests.
+4. **Verified Local Receipts (`win32`, Release C++20, `CadQuery 2.8.0 / OCP 7.9.3.1`):**
+   - Native Release `apps/native/build`: **`17/17 passed` (`545.30 sec`; `native_cad_tests` `102.80 sec`; `Benchmark200` `build=1.049 ms / save=32.8739 ms / open=9.7762 ms`, `Benchmark2000` `build=2.8872 ms / save=37.221 ms / open=12.7616 ms`)**.
+   - Standalone `packages/engineering-core/build`: **`16/16 passed` (`554.89 sec`)**.
+   - `.local/cad-venv` CAD & assets (`tests/cad tests/integration/test_project_assets.py -ra`): **`55 passed in 137.05s` (`0 skipped`)**.
+   - Full host `python -m pytest -q`: **`1518 passed, 23 skipped`** (`0` failures).
+   - Four `AerodynamicsLab.exe --smoke-test --no-python` runs + all 5 local governance `--check` scripts: **all exited `0`**.
+   - Physical flight/bench gates (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`, `P0D-022`) and Phase 4+ remain honestly open.
+
+
 

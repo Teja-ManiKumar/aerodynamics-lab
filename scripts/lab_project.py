@@ -549,7 +549,21 @@ def main() -> int:
         elif args.command == "freeform-cad":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             exp_dir = Path(spec["export_dir"]) if spec.get("export_dir") else None
-            write_result(args.output, build_freeform_cad_model(spec, export_dir=exp_dir))
+            try:
+                write_result(args.output, build_freeform_cad_model(spec, export_dir=exp_dir))
+            except Exception as err:
+                if spec.get("mesh_out_path"):
+                    mp = Path(spec["mesh_out_path"])
+                    mp.parent.mkdir(parents=True, exist_ok=True)
+                    mp.write_text(
+                        json.dumps({
+                            "ok": False,
+                            "design_rev_hash": int(spec.get("design_rev_hash", 0)),
+                            "error": str(err),
+                        }),
+                        encoding="utf-8",
+                    )
+                raise
         elif args.command == "standard-library":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             cat = spec.get("category")

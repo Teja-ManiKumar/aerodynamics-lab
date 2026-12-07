@@ -6,12 +6,17 @@ and incompatible document versions fail closed without overwriting valid project
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 from uuid import uuid4
+import weakref
 
 from pydantic import ValidationError
 
@@ -314,6 +319,58 @@ def _write_jcs_file(destination: Path, payload_text: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
+
+
+def _get_process_lock(lock_path: Path) -> threading.Lock:
+    key = str(lock_path.resolve())
+    with _PROCESS_LOCKS_GUARD:
+        mu = _PROCESS_LOCKS.get(key)
+        if mu is None:
+            mu = threading.Lock()
+            _PROCESS_LOCKS[key] = mu
+        return mu
+
+
+@contextmanager
+def _project_write_lock(lock_path: Path):
+    """Cross-thread + OS-backed exclusive advisory lock for project and recovery commits."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    proc_mu = _get_process_lock(lock_path)
+    with proc_mu:
+        with open(lock_path, "a+b") as fh:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                deadline = time.monotonic() + 30.0
+                while True:
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
+                try:
+                    yield
+                finally:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def create_document_v2(
     name: str,
     *,
@@ -428,80 +485,94 @@ def write_recovery_snapshot_v2(
     pid = doc.metadata.project_id.lower()
     recovery_root = project_path.parent / RECOVERY_DIR / pid
     recovery_root.mkdir(parents=True, exist_ok=True)
-    cur_gen = 0
-    existing_committed = _read_committed_v2_pointer(recovery_root, pid) if (recovery_root / "committed.v2.json").is_file() else None
-    if existing_committed is not None:
-        cur_gen = int(existing_committed.get("generation", 0))
-        cur_sess = str(existing_committed.get("session_id", ""))
-        if expected_base_generation is not None and session_id is not None:
-            if cur_gen != expected_base_generation and cur_sess and cur_sess != session_id:
+    with _project_write_lock(recovery_root / "writer.lock"):
+        cur_gen = 0
+        existing_committed = _read_committed_v2_pointer(recovery_root, pid) if (recovery_root / "committed.v2.json").is_file() else None
+        if existing_committed is not None:
+            cur_gen = int(existing_committed.get("generation", 0))
+            if expected_base_generation is not None and cur_gen != expected_base_generation:
                 raise ProjectWorkflowError(
                     "recovery_conflict",
                     f"Concurrent session conflict on project {pid}: committed generation {cur_gen} != expected {expected_base_generation}",
                 )
 
-    next_gen = cur_gen + 1
-    gen_name = f"gen_{next_gen:06d}"
-    gen_dir = recovery_root / gen_name
-    if gen_dir.exists():
-        shutil.rmtree(gen_dir, ignore_errors=True)
-    gen_dir.mkdir(parents=True, exist_ok=True)
+        max_seen_gen = cur_gen
+        for entry in recovery_root.iterdir():
+            if entry.is_dir() and entry.name.startswith("gen_"):
+                try:
+                    max_seen_gen = max(max_seen_gen, int(entry.name.split("_", 1)[1]))
+                except ValueError:
+                    pass
 
-    snapshot_path = gen_dir / "snapshot.v2.json"
-    _copy_v2_assets(doc, source_root, snapshot_path)
-    if fault_stage == "before_snapshot":
-        raise ProjectWorkflowError("recovery_fault", "Simulated fault before snapshot publication")
-    _write_jcs_file(snapshot_path, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
-    if fault_stage == "after_snapshot_before_manifest":
-        raise ProjectWorkflowError("recovery_fault", "Simulated fault after snapshot before manifest publication")
+        next_gen = max_seen_gen + 1
+        gen_name = f"gen_{next_gen:06d}"
+        gen_dir = recovery_root / gen_name
+        stage_dir = recovery_root / f".staging_{os.getpid()}_{uuid4().hex[:8]}"
+        stage_dir.mkdir(parents=True, exist_ok=True)
 
-    doc_sha = doc.fingerprint()
-    eng_sha = doc.engineering_input_sha256()
-    manifest = {
-        "document_version": DOCUMENT_V2_VERSION,
-        "generation": next_gen,
-        "base_generation": cur_gen,
-        "session_id": session_id or "",
-        "project_id": pid,
-        "revision_id": doc.metadata.revision_id,
-        "document_revision": doc.metadata.document_revision,
-        "project_path": project_path.name,
-        "document_sha256": doc_sha,
-        "engineering_input_sha256": eng_sha,
-        "asset_count": len(doc.geometry.assets),
-        "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    _write_jcs_file(gen_dir / "manifest.v2.json", json.dumps(manifest, indent=2) + "\n")
-    if fault_stage == "after_manifest_before_commit":
-        raise ProjectWorkflowError("recovery_fault", "Simulated fault after manifest before generation commit")
+        snapshot_path = stage_dir / "snapshot.v2.json"
+        try:
+            _copy_v2_assets(doc, source_root, snapshot_path)
+            if fault_stage == "before_snapshot":
+                raise ProjectWorkflowError("recovery_fault", "Simulated fault before snapshot publication")
+            _write_jcs_file(snapshot_path, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+            if fault_stage == "after_snapshot_before_manifest":
+                raise ProjectWorkflowError("recovery_fault", "Simulated fault after snapshot before manifest publication")
 
-    committed_payload = {
-        "document_version": DOCUMENT_V2_VERSION,
-        "generation": next_gen,
-        "generation_dir": gen_name,
-        "session_id": session_id or "",
-        "project_id": pid,
-        "revision_id": doc.metadata.revision_id,
-        "document_revision": doc.metadata.document_revision,
-        "document_sha256": doc_sha,
-        "engineering_input_sha256": eng_sha,
-    }
-    if fault_stage == "at_commit":
-        raise ProjectWorkflowError("recovery_fault", "Simulated fault at committed generation pointer")
-    _write_jcs_file(recovery_root / "committed.v2.json", json.dumps(committed_payload, indent=2) + "\n")
+            doc_sha = doc.fingerprint()
+            eng_sha = doc.engineering_input_sha256()
+            manifest = {
+                "document_version": DOCUMENT_V2_VERSION,
+                "generation": next_gen,
+                "base_generation": cur_gen,
+                "session_id": session_id or "",
+                "project_id": pid,
+                "revision_id": doc.metadata.revision_id,
+                "document_revision": doc.metadata.document_revision,
+                "project_path": project_path.name,
+                "document_sha256": doc_sha,
+                "engineering_input_sha256": eng_sha,
+                "asset_count": len(doc.geometry.assets),
+                "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            _write_jcs_file(stage_dir / "manifest.v2.json", json.dumps(manifest, indent=2) + "\n")
+            if fault_stage == "after_manifest_before_commit":
+                raise ProjectWorkflowError("recovery_fault", "Simulated fault after manifest before generation commit")
 
-    # Keep the committed generation plus the previous generation cleanly, prune older ones
-    for entry in sorted(recovery_root.iterdir()):
-        if entry.is_dir() and entry.name.startswith("gen_"):
-            try:
-                gnum = int(entry.name.split("_", 1)[1])
-            except ValueError:
-                continue
-            if gnum < next_gen - 1:
-                shutil.rmtree(entry, ignore_errors=True)
+            if gen_dir.exists():
+                raise ProjectWorkflowError("recovery_conflict", f"Generation directory collision on {gen_name}")
+            if fault_stage == "at_commit":
+                raise ProjectWorkflowError("recovery_fault", "Simulated fault at committed generation pointer")
+            os.replace(stage_dir, gen_dir)
+        except Exception:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
 
-    _record_target_pointer(project_path.parent, project_path, pid)
-    return snapshot_path
+        committed_payload = {
+            "document_version": DOCUMENT_V2_VERSION,
+            "generation": next_gen,
+            "generation_dir": gen_name,
+            "session_id": session_id or "",
+            "project_id": pid,
+            "revision_id": doc.metadata.revision_id,
+            "document_revision": doc.metadata.document_revision,
+            "document_sha256": doc_sha,
+            "engineering_input_sha256": eng_sha,
+        }
+        _write_jcs_file(recovery_root / "committed.v2.json", json.dumps(committed_payload, indent=2) + "\n")
+
+        # Keep the committed generation plus the previous generation cleanly, prune older ones
+        for entry in sorted(recovery_root.iterdir()):
+            if entry.is_dir() and entry.name.startswith("gen_"):
+                try:
+                    gnum = int(entry.name.split("_", 1)[1])
+                except ValueError:
+                    continue
+                if gnum != cur_gen and gnum != next_gen and next_gen > 2 and gnum < next_gen - 1:
+                    shutil.rmtree(entry, ignore_errors=True)
+
+        _record_target_pointer(project_path.parent, project_path, pid)
+        return gen_dir / "snapshot.v2.json"
 
 
 def save_and_version_document_v2(
@@ -513,6 +584,8 @@ def save_and_version_document_v2(
     note: str = "",
     session_id: str | None = None,
     expected_base_generation: int | None = None,
+    expected_target_sha256: str | None = None,
+    recovery_fault_stage: str | None = None,
 ) -> dict[str, Any]:
     _verify_assets_classified(doc, source_root)
     doc.reconcile_evidence_staleness()
@@ -521,64 +594,82 @@ def save_and_version_document_v2(
     if f"/{VERSIONS_DIR}/{pid}/" in destination.resolve().as_posix().lower() or (destination.parent.parent.name == pid and destination.parent.parent.parent.name == VERSIONS_DIR):
         raise ProjectWorkflowError("immutable_version_target", "Cannot overwrite immutable historical version snapshot")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    _copy_v2_assets(doc, source_root, destination)
-    _write_jcs_file(destination, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
-    recovery_path = write_recovery_snapshot_v2(
-        doc,
-        destination,
-        source_root,
-        session_id=session_id,
-        expected_base_generation=expected_base_generation,
-    )
+    with _project_write_lock(destination.parent / f".aerolab-{pid}.lock"):
+        recovery_root = destination.parent / RECOVERY_DIR / pid
+        committed_ptr = _read_committed_v2_pointer(recovery_root, pid) if (recovery_root / "committed.v2.json").is_file() else None
+        if committed_ptr is not None and expected_base_generation is not None:
+            cur_gen = int(committed_ptr.get("generation", 0))
+            if cur_gen != expected_base_generation:
+                raise ProjectWorkflowError(
+                    "writer_conflict",
+                    f"Stale-session conflict on project {pid}: committed generation {cur_gen} != expected {expected_base_generation}",
+                )
+        if expected_target_sha256 is not None and destination.is_file():
+            disk_doc = inspect_and_validate_document_v2(destination.read_text(encoding="utf-8"), None)
+            if disk_doc.fingerprint() != expected_target_sha256:
+                raise ProjectWorkflowError(
+                    "writer_conflict",
+                    f"Stale-session primary file conflict on {destination.name}: on-disk document changed since loaded",
+                )
+        _copy_v2_assets(doc, source_root, destination)
+        _write_jcs_file(destination, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+        recovery_path = write_recovery_snapshot_v2(
+            doc,
+            destination,
+            source_root,
+            session_id=session_id,
+            expected_base_generation=expected_base_generation,
+            fault_stage=recovery_fault_stage,
+        )
 
-    version_entry = None
-    if create_version:
-        versions_root = destination.parent / VERSIONS_DIR / pid
-        versions_root.mkdir(parents=True, exist_ok=True)
-        index_path = versions_root / "index.v2.json"
-        existing: list[dict[str, Any]] = []
-        if index_path.is_file():
-            try:
-                loaded = strict_json_loads(index_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, ValueError) as exc:
-                raise ProjectWorkflowError("corrupt_version_index", f"Version index is corrupted: {exc}") from exc
-            if not isinstance(loaded, dict) or not isinstance(loaded.get("versions"), list):
-                raise ProjectWorkflowError("corrupt_version_index", "Version index has invalid structure")
-            existing = list(loaded["versions"])
-        next_num = max((int(item.get("version", 0)) for item in existing), default=0) + 1
-        fp = doc.fingerprint()
-        rel_dir = f"v{next_num:04d}_{fp[:12]}"
-        version_dir = versions_root / rel_dir
-        version_dir.mkdir(parents=True, exist_ok=True)
-        version_file = version_dir / "project.v2.json"
-        _copy_v2_assets(doc, source_root, version_file)
-        _write_jcs_file(version_file, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
-        version_entry = {
-            "version": next_num,
-            "id": rel_dir,
-            "project_id": pid,
-            "revision_id": doc.metadata.revision_id,
-            "document_revision": doc.metadata.document_revision,
-            "path": f"{VERSIONS_DIR}/{pid}/{rel_dir}/project.v2.json",
-            "document_sha256": fp,
+        version_entry = None
+        if create_version:
+            versions_root = destination.parent / VERSIONS_DIR / pid
+            versions_root.mkdir(parents=True, exist_ok=True)
+            index_path = versions_root / "index.v2.json"
+            existing: list[dict[str, Any]] = []
+            if index_path.is_file():
+                try:
+                    loaded = strict_json_loads(index_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, ValueError) as exc:
+                    raise ProjectWorkflowError("corrupt_version_index", f"Version index is corrupted: {exc}") from exc
+                if not isinstance(loaded, dict) or not isinstance(loaded.get("versions"), list):
+                    raise ProjectWorkflowError("corrupt_version_index", "Version index has invalid structure")
+                existing = list(loaded["versions"])
+            next_num = max((int(item.get("version", 0)) for item in existing), default=0) + 1
+            fp = doc.fingerprint()
+            rel_dir = f"v{next_num:04d}_{fp[:12]}"
+            version_dir = versions_root / rel_dir
+            version_dir.mkdir(parents=True, exist_ok=True)
+            version_file = version_dir / "project.v2.json"
+            _copy_v2_assets(doc, source_root, version_file)
+            _write_jcs_file(version_file, json.dumps(doc.model_dump(mode="json"), indent=2) + "\n")
+            version_entry = {
+                "version": next_num,
+                "id": rel_dir,
+                "project_id": pid,
+                "revision_id": doc.metadata.revision_id,
+                "document_revision": doc.metadata.document_revision,
+                "path": f"{VERSIONS_DIR}/{pid}/{rel_dir}/project.v2.json",
+                "document_sha256": fp,
+                "engineering_input_sha256": doc.engineering_input_sha256(),
+                "parent_sha256": existing[-1]["document_sha256"] if existing else None,
+                "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "note": note,
+            }
+            existing.append(version_entry)
+            write_result(index_path, {"project_id": pid, "project_name": doc.metadata.name, "versions": existing})
+
+        committed = _read_committed_v2_pointer(destination.parent / RECOVERY_DIR / pid, pid)
+        return {
+            "document": doc.model_dump(mode="json"),
+            "project_id": doc.metadata.project_id,
+            "document_sha256": doc.fingerprint(),
             "engineering_input_sha256": doc.engineering_input_sha256(),
-            "parent_sha256": existing[-1]["document_sha256"] if existing else None,
-            "saved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "note": note,
+            "recovery_path": str(recovery_path),
+            "recovery_generation": committed.get("generation") if committed else None,
+            "version": version_entry,
         }
-        existing.append(version_entry)
-        write_result(index_path, {"project_id": pid, "project_name": doc.metadata.name, "versions": existing})
-
-    committed = _read_committed_v2_pointer(destination.parent / RECOVERY_DIR / pid, pid)
-    return {
-        "document": doc.model_dump(mode="json"),
-        "project_id": doc.metadata.project_id,
-        "document_sha256": doc.fingerprint(),
-        "engineering_input_sha256": doc.engineering_input_sha256(),
-        "recovery_path": str(recovery_path),
-        "recovery_generation": committed.get("generation") if committed else None,
-        "version": version_entry,
-    }
 
 
 def list_document_versions_v2(project_path: Path) -> dict[str, Any]:

@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -192,6 +194,37 @@ int main() {
         std::string rec_concurrent;
         LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_concurrent, &err));
         LAB_CHECK(rec_concurrent == doc_a2);
+
+        // Overlapping multi-thread recovery writes do not clobber each other's staging/generations
+        {
+            const std::string race_u = lab::generate_uuid_v4();
+            const std::string rdoc = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + race_u + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"name\":\"RaceRec\"}}";
+            const auto rp = lab::json::parse(rdoc);
+            const std::string rjcs = lab::json::jcs_sha256_hex(*rp);
+            const std::string reng = lab::compute_v2_engineering_input_sha256(*rp);
+            std::uint64_t gens[4]{};
+            bool oks[4]{};
+            std::vector<std::thread> threads;
+            for (int ti = 0; ti < 4; ++ti) {
+                threads.emplace_back([&, ti]() {
+                    std::string terr;
+                    oks[ti] = lab::save_project_recovery_snapshot_cpp(
+                        tmp_dir, race_u, tmp_dir / "race.json", rdoc, rjcs, reng, &terr, {},
+                        "sess_" + std::to_string(ti), 0, false, &gens[ti]);
+                });
+            }
+            for (auto &t : threads) t.join();
+            std::set<std::uint64_t> seen_gens;
+            for (int ti = 0; ti < 4; ++ti) {
+                LAB_CHECK(oks[ti]);
+                seen_gens.insert(gens[ti]);
+            }
+            LAB_CHECK(seen_gens.size() == 4);
+            std::string r_out;
+            std::uint64_t r_final_gen = 0;
+            LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, race_u, r_out, &err, {}, &r_final_gen));
+            LAB_CHECK(r_final_gen == 4 && r_out == rdoc);
+        }
 
         // Tampering or missing manifest/digest/project_id on a recovery dir MUST fail closed (Test H)
         const auto bad_u = lab::generate_uuid_v4();

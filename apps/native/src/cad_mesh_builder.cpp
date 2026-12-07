@@ -60,6 +60,39 @@ Vec3 rotate_x(Vec3 v, float rad) {
     return {v.x, v.y * c - v.z * s, v.y * s + v.z * c};
 }
 
+Vec3 rotate_quat_wxyz(const std::array<double, 4> &q_in, Vec3 v) {
+    const double n = std::sqrt(q_in[0] * q_in[0] + q_in[1] * q_in[1] + q_in[2] * q_in[2] + q_in[3] * q_in[3]);
+    if (n < 1e-12) return v;
+    const double w = q_in[0] / n;
+    const double qx = q_in[1] / n;
+    const double qy = q_in[2] / n;
+    const double qz = q_in[3] / n;
+    const double tx = 2.0 * (qy * v.z - qz * v.y);
+    const double ty = 2.0 * (qz * v.x - qx * v.z);
+    const double tz = 2.0 * (qx * v.y - qy * v.x);
+    return {
+        static_cast<float>(v.x + w * tx + (qy * tz - qz * ty)),
+        static_cast<float>(v.y + w * ty + (qz * tx - qx * tz)),
+        static_cast<float>(v.z + w * tz + (qx * ty - qy * tx)),
+    };
+}
+
+void transform_scene_range_se3(GeneratedCADScene &out, std::size_t v_start, std::size_t e_start,
+                               const std::array<double, 4> &q_wxyz, Vec3 t_world) {
+    for (std::size_t i = v_start; i < out.vertices.size(); ++i) {
+        auto &vx = out.vertices[i];
+        const Vec3 pw = t_world + rotate_quat_wxyz(q_wxyz, {vx.px, vx.py, vx.pz});
+        const Vec3 nw = normalize_v(rotate_quat_wxyz(q_wxyz, {vx.nx, vx.ny, vx.nz}));
+        vx.px = pw.x; vx.py = pw.y; vx.pz = pw.z;
+        vx.nx = nw.x; vx.ny = nw.y; vx.nz = nw.z;
+    }
+    for (std::size_t i = e_start; i < out.cad_edges.size(); ++i) {
+        auto &ed = out.cad_edges[i];
+        const Vec3 pw = t_world + rotate_quat_wxyz(q_wxyz, {ed.px, ed.py, ed.pz});
+        ed.px = pw.x; ed.py = pw.y; ed.pz = pw.z;
+    }
+}
+
 void push_edge(GeneratedCADScene &out, Vec3 a, Vec3 b, float r = 0.12f, float g = 0.16f, float bl = 0.22f) {
     out.cad_edges.push_back({a.x, a.y, a.z, r, g, bl});
     out.cad_edges.push_back({b.x, b.y, b.z, r, g, bl});
@@ -348,7 +381,9 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
 
 void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
                                const FreeformBrepCache *brep = nullptr) {
-    if ((part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep) && brep && brep->has_occt_mesh) {
+    const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
+    if (is_freeform && brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+        brep->validity_status == GeometryValidityStatus::ValidAuthoritative) {
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
         for (const auto &v : brep->vertices) {
             MeshVertex mv = v;
@@ -376,10 +411,16 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         }
         out.custom_part_volume_m3 = brep->volume_m3;
         out.custom_part_mass_kg = (brep->mass_kg > 1e-7) ? brep->mass_kg : (brep->volume_m3 * part.density_kg_m3);
+        out.custom_part_validity = GeometryValidityStatus::ValidAuthoritative;
+        out.has_authoritative_custom_mass = (brep->volume_m3 > 0.0);
+        out.has_approximate_preview_geometry = false;
+        out.custom_part_validity_reason = brep->healing_applied
+                                              ? ("Valid OCCT B-Rep (healing disclosed: " + brep->healing_disclosure + ")")
+                                              : "Valid OCCT B-Rep";
         return;
     }
-    if ((part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep) && !part.freeform_sketch.entities.empty()) {
-        // Immediate local wireframe + preview prism until OCCT worker mesh returns
+    if (is_freeform && !part.freeform_sketch.entities.empty()) {
+        // Non-authoritative responsive viewport preview ONLY: never report preview prism as authoritative B-Rep mass/volume.
         float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
         for (const auto &e : part.freeform_sketch.entities) {
             if (e.construction) continue;
@@ -401,14 +442,27 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                 }
             }
         }
+        out.custom_part_volume_m3 = 0.0;
+        out.custom_part_mass_kg = 0.0;
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        if (brep && brep->validity_status == GeometryValidityStatus::Failed) {
+            out.custom_part_validity = GeometryValidityStatus::Failed;
+            out.custom_part_validity_reason = brep->failure_reason.empty() ? "OCCT B-Rep build failed" : brep->failure_reason;
+        } else if (brep && brep->validity_status == GeometryValidityStatus::Pending) {
+            out.custom_part_validity = GeometryValidityStatus::Pending;
+            out.custom_part_validity_reason = "OCCT B-Rep build pending; displaying non-authoritative sketch preview";
+        } else {
+            out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+            out.custom_part_validity_reason = "Non-authoritative bounding-box preview (not B-Rep mass/CFD-ready)";
+        }
         if (max_x > min_x && max_y > min_y) {
             const float depth = (!part.freeform_features.empty() ? std::max(0.004f, part.freeform_features[0].depth_m) : 0.030f);
             const Vec3 ctr{offset_m.x + 0.5f * (min_x + max_x), offset_m.y + 0.5f * (min_y + max_y), offset_m.z};
-            add_oriented_box(out, ctr, {max_x - min_x, max_y - min_y, depth}, 0.0f, 0.28f, 0.56f, 0.88f, -0.2f);
-            out.custom_part_volume_m3 = static_cast<double>(max_x - min_x) * (max_y - min_y) * depth;
-            out.custom_part_mass_kg = out.custom_part_volume_m3 * static_cast<double>(part.density_kg_m3);
-            return;
+            // Distinct amber tint for non-authoritative preview wireframe/prism.
+            add_oriented_box(out, ctr, {max_x - min_x, max_y - min_y, depth}, 0.0f, 0.85f, 0.52f, 0.16f, -0.2f);
         }
+        return;
     }
     const int n_pat = std::max(1, part.circular_pattern_count);
     const float w = std::max(0.01f, part.width_m);
@@ -536,8 +590,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
 
     if (params.family == VehicleFamily::CustomPart) {
         build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep);
-        out.assembly_parts.push_back({params.active_part.part_name, params.active_part.material_name,
-                                      out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true});
+        if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
+            out.assembly_parts.push_back({params.active_part.part_name, params.active_part.material_name,
+                                          out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true});
+        }
         out.reference_area_m2 = static_cast<double>(params.active_part.width_m * params.active_part.length_m);
         out.aspect_ratio = static_cast<double>(params.active_part.length_m / std::max(0.01f, params.active_part.width_m));
         return out;
@@ -1082,8 +1138,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                                           out.custom_part_mass_kg, {0.0, 0.0, 0.015}, true});
         } else {
             build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, -0.08f}, brep);
-            out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned)", params.active_part.material_name,
-                                          out.custom_part_mass_kg, {0.0, 0.0, -0.08}, true});
+            if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
+                out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned)", params.active_part.material_name,
+                                              out.custom_part_mass_kg, {0.0, 0.0, -0.08}, true});
+            }
         }
     }
 
@@ -1184,33 +1242,44 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     for (const auto &ip : params.inserted_parts) {
         const auto wt = resolve_inst_world(ip.instance_id);
         Vec3 wpos{static_cast<float>(wt.position_m[0]), static_cast<float>(wt.position_m[1]), static_cast<float>(wt.position_m[2])};
+        std::array<double, 4> wquat = wt.orientation_wxyz;
         for (const auto &bp : out.latest_mates_solution.body_poses) {
             if (bp.body_id == ip.instance_id && bp.visited) {
                 wpos = {static_cast<float>(bp.world_pos_m[0]), static_cast<float>(bp.world_pos_m[1]),
                         static_cast<float>(bp.world_pos_m[2])};
+                wquat = bp.quat_wxyz;
                 break;
             }
         }
-        const float od = std::max(0.008f, ip.od_mm * 0.001f);
-        const float len = std::max(0.006f, ip.length_mm * 0.001f);
-        const float wid = std::max(0.008f, ip.width_mm * 0.001f);
-        const float hgt = std::max(0.006f, ip.height_mm * 0.001f);
-        if (ip.shape == lab::StandardPartShape::FastenerBolt) {
-            add_cylinder_z(out, wpos, od * 0.55f, len * 0.35f, 10, 0.35f, 0.38f, 0.44f);
-            add_cylinder_z(out, {wpos.x, wpos.y, wpos.z - len * 0.45f}, od * 0.32f, len * 0.70f, 10, 0.48f, 0.52f, 0.58f);
-        } else if (ip.shape == lab::StandardPartShape::BallBearing) {
-            add_hollow_duct(out, wpos, std::max(0.002f, ip.id_mm * 0.0005f), od * 0.50f, len, 18, 0.72f, 0.78f, 0.85f, {0, kPi * 0.5f, 0});
-        } else if (ip.shape == lab::StandardPartShape::Propeller) {
-            add_twisted_propeller(out, wpos, std::max(0.07f, od), ip.pitch_deg, std::max(2, ip.blades), 0.0f, false, 0.0f, spin);
-        } else if (ip.shape == lab::StandardPartShape::MotorCan || ip.shape == lab::StandardPartShape::Turbine) {
-            add_cylinder_z(out, wpos, od * 0.50f, len, 16, 0.16f, 0.46f, 0.82f);
-            add_cylinder_z(out, {wpos.x, wpos.y, wpos.z + len * 0.65f}, std::max(0.002f, ip.id_mm * 0.0005f), len * 0.45f, 10, 0.82f, 0.85f, 0.90f);
-        } else if (ip.shape == lab::StandardPartShape::StructuralTube) {
-            add_cylinder_z(out, wpos, std::max(0.006f, od * 0.50f), std::min(0.45f, len), 14, 0.22f, 0.26f, 0.32f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
-        } else {
-            add_oriented_box(out, wpos, {std::min(0.28f, len), std::min(0.20f, wid), std::min(0.14f, hgt)}, 0.0f,
-                             0.20f, 0.64f, 0.48f);
+        // Preserve authoritative SI dimensions directly without visual clamping.
+        const float od = ip.od_mm * 0.001f;
+        const float len = ip.length_mm * 0.001f;
+        const float wid = ip.width_mm * 0.001f;
+        const float hgt = ip.height_mm * 0.001f;
+        if (od <= 1e-6f || len <= 1e-6f || wid <= 1e-6f || hgt <= 1e-6f) {
+            continue;
         }
+        const std::size_t v_start = out.vertices.size();
+        const std::size_t e_start = out.cad_edges.size();
+        const Vec3 local_zero{0.0f, 0.0f, 0.0f};
+        if (ip.shape == lab::StandardPartShape::FastenerBolt) {
+            add_cylinder_z(out, local_zero, od * 0.55f, len * 0.35f, 10, 0.35f, 0.38f, 0.44f);
+            add_cylinder_z(out, {0.0f, 0.0f, -len * 0.45f}, od * 0.32f, len * 0.70f, 10, 0.48f, 0.52f, 0.58f);
+        } else if (ip.shape == lab::StandardPartShape::BallBearing) {
+            const float id_r = (ip.id_mm > 1e-3f) ? (ip.id_mm * 0.0005f) : (od * 0.25f);
+            add_hollow_duct(out, local_zero, id_r, od * 0.50f, len, 18, 0.72f, 0.78f, 0.85f, {0, kPi * 0.5f, 0});
+        } else if (ip.shape == lab::StandardPartShape::Propeller) {
+            add_twisted_propeller(out, local_zero, od, ip.pitch_deg, std::max(2, ip.blades), 0.0f, false, 0.0f, spin);
+        } else if (ip.shape == lab::StandardPartShape::MotorCan || ip.shape == lab::StandardPartShape::Turbine) {
+            const float shaft_r = (ip.id_mm > 1e-3f) ? (ip.id_mm * 0.0005f) : (od * 0.12f);
+            add_cylinder_z(out, local_zero, od * 0.50f, len, 16, 0.16f, 0.46f, 0.82f);
+            add_cylinder_z(out, {0.0f, 0.0f, len * 0.65f}, shaft_r, len * 0.45f, 10, 0.82f, 0.85f, 0.90f);
+        } else if (ip.shape == lab::StandardPartShape::StructuralTube) {
+            add_cylinder_z(out, local_zero, od * 0.50f, len, 14, 0.22f, 0.26f, 0.32f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
+        } else {
+            add_oriented_box(out, local_zero, {len, wid, hgt}, 0.0f, 0.20f, 0.64f, 0.48f);
+        }
+        transform_scene_range_se3(out, v_start, e_start, wquat, wpos);
         out.assembly_parts.push_back({ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true});
     }
 

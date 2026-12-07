@@ -15,6 +15,7 @@
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/live_aero_vlm_cad.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -1995,13 +1996,15 @@ int main() {
             LAB_CHECK(wb_rt.save_project_file(roundtrip_path));
             LAB_CHECK(read_str(v1_hist_path) == v1_hist_bytes);
 
-            // Test H (native partial failure propagation & concurrent session conflict)
+            // Test H (native partial failure propagation & Phase 2 stale-writer safeguard before primary file publication)
             lab::RecoveryFaultHook rfail{lab::RecoveryFaultHook::Stage::AfterManifestBeforeCommitPointer};
             const auto partial = wb_rt.save_project_file_detailed(roundtrip_path, nullptr, &rfail);
             LAB_CHECK(partial.status == lab::SaveStatus::PartialRecoveryFailed);
             LAB_CHECK(partial.main_document_saved);
             LAB_CHECK(!partial.recovery_snapshot_saved);
+            LAB_CHECK(!partial.conflict_detected);
 
+            // Sequential stale-session safeguard: Session A saves RA; Session B from R0 MUST fail BEFORE modifying RA on disk
             aerolab::AppWorkbench wb_sess1, wb_sess2;
             wb_sess1.init_headless_for_tests(suite_root / "wb_shared_state");
             wb_sess1.set_no_python_mode(true);
@@ -2013,13 +2016,299 @@ int main() {
             wb_sess1.rebuild_geometry();
             const auto s1_res = wb_sess1.save_project_file_detailed(roundtrip_path);
             LAB_CHECK(s1_res.status == lab::SaveStatus::CompleteSuccess);
+            const std::string ra_bytes = read_str(roundtrip_path);
+            const std::string ra_sha = lab::sha256_hex_str(ra_bytes);
+
             wb_sess2.params.wingspan_m = 4.9f;
             wb_sess2.rebuild_geometry();
             const auto s2_res = wb_sess2.save_project_file_detailed(roundtrip_path);
-            LAB_CHECK(s2_res.status == lab::SaveStatus::PartialRecoveryFailed);
+            LAB_CHECK(s2_res.status == lab::SaveStatus::Failed);
+            LAB_CHECK(s2_res.conflict_detected);
+            LAB_CHECK(!s2_res.main_document_saved);
+            LAB_CHECK(!s2_res.recovery_snapshot_saved);
+            LAB_CHECK(read_str(roundtrip_path) == ra_bytes);
+            LAB_CHECK(lab::sha256_hex_str(read_str(roundtrip_path)) == ra_sha);
+
+            // Genuinely overlapping concurrent threads saving from same base revision:
+            // exactly one wins and writes disk cleanly; the loser is rejected without touching winner bytes.
+            aerolab::AppWorkbench wb_race1, wb_race2;
+            wb_race1.init_headless_for_tests(suite_root / "wb_shared_state");
+            wb_race1.set_no_python_mode(true);
+            wb_race2.init_headless_for_tests(suite_root / "wb_shared_state");
+            wb_race2.set_no_python_mode(true);
+            LAB_CHECK(wb_race1.open_project_file(roundtrip_path));
+            LAB_CHECK(wb_race2.open_project_file(roundtrip_path));
+            wb_race1.params.wingspan_m = 5.25f;
+            wb_race1.rebuild_geometry();
+            wb_race2.params.wingspan_m = 6.75f;
+            wb_race2.rebuild_geometry();
+            lab::SaveOperationResult r1_res{}, r2_res{};
+            std::thread t1([&]() { r1_res = wb_race1.save_project_file_detailed(roundtrip_path); });
+            std::thread t2([&]() { r2_res = wb_race2.save_project_file_detailed(roundtrip_path); });
+            t1.join();
+            t2.join();
+            const bool one_ok = (r1_res.status == lab::SaveStatus::CompleteSuccess) !=
+                                (r2_res.status == lab::SaveStatus::CompleteSuccess);
+            const bool one_conflict = (r1_res.status == lab::SaveStatus::Failed && r1_res.conflict_detected && !r1_res.main_document_saved) !=
+                                      (r2_res.status == lab::SaveStatus::Failed && r2_res.conflict_detected && !r2_res.main_document_saved);
+            LAB_CHECK(one_ok && one_conflict);
+            aerolab::AppWorkbench wb_race_chk;
+            wb_race_chk.init_headless_for_tests(suite_root / "wb_race_chk");
+            wb_race_chk.set_no_python_mode(true);
+            LAB_CHECK(wb_race_chk.open_project_file(roundtrip_path));
+            const float expected_span = (r1_res.status == lab::SaveStatus::CompleteSuccess) ? 5.25f : 6.75f;
+            LAB_CHECK(std::abs(wb_race_chk.params.wingspan_m - expected_span) < 1e-4f);
         }
 
         std::filesystem::remove_all(suite_root);
+    }
+
+    // 10. Original Phase 3: Professional CAD, Preview Classification, Sketch Solver, SE(3) Orientation, Mates & STEP Units
+    {
+        const auto p3_root = std::filesystem::temp_directory_path() / "aerolab_phase3_cad_suite";
+        std::filesystem::remove_all(p3_root);
+        std::filesystem::create_directories(p3_root);
+
+        // A. Preview vs Authoritative Geometry Classification & Scientific Solver Refusal + Last-Valid Retention
+        aerolab::AppWorkbench wb_p3;
+        wb_p3.init_headless_for_tests(p3_root / "wb");
+        wb_p3.set_no_python_mode(true);
+        wb_p3.params.family = aerolab::VehicleFamily::CustomPart;
+        wb_p3.params.active_part.sketch_kind = aerolab::SketchShapeKind::FreeformBrep;
+        wb_p3.params.active_part.freeform_mode = true;
+        aerolab::init_default_freeform_sketch(wb_p3.params.active_part);
+        wb_p3.brep_cache = aerolab::FreeformBrepCache{}; // Pending / no OCCT B-rep yet
+        wb_p3.rebuild_geometry();
+        LAB_CHECK(wb_p3.scene.has_approximate_preview_geometry);
+        LAB_CHECK(!wb_p3.scene.has_authoritative_custom_mass);
+        LAB_CHECK(wb_p3.scene.custom_part_mass_kg == 0.0);
+        LAB_CHECK(wb_p3.scene.assembly_parts.empty());
+        LAB_CHECK(wb_p3.scene.custom_part_validity == aerolab::GeometryValidityStatus::Pending);
+        wb_p3.run_conformal_3d_arbitrary_solve_cpp();
+        wb_p3.wait_for_native_solver();
+        LAB_CHECK(!wb_p3.cfd_fea_cache.has_field);
+        LAB_CHECK(wb_p3.export_banner.find("Refused") != std::string::npos);
+
+        // Load a valid OCCT mesh payload, then simulate a subsequent failing OCCT rebuild and verify retention + recovery
+        const std::filesystem::path valid_mesh_p = p3_root / "valid_occt.json";
+        {
+            std::ofstream ofs(valid_mesh_p);
+            ofs << "{\"ok\": true, \"is_valid\": true, \"brep_check_valid\": true, \"volume_m3\": 0.0005, \"mass_kg\": 1.35, "
+                << "\"center_of_mass_m\": [0, 0, 0.02], \"vertices\": ["
+                << "0,0,0,0,0,1,0, 0.1,0,0,0,0,1,0, 0.1,0.1,0,0,0,1,0, 0,0.1,0,0,0,1,0"
+                << "], \"indices\": [0,1,2, 0,2,3], \"edges\": [0,0,0,0.1,0,0,0], "
+                << "\"faces\": [{\"face_id\": 0, \"topo_id\": \"f0:top:#0\", \"center_m\": [0.05,0.05,0], \"normal\": [0,0,1], \"u_axis\": [1,0,0], \"v_axis\": [0,1,0]}]}";
+        }
+        LAB_CHECK(aerolab::load_occt_mesh_json(valid_mesh_p, wb_p3.brep_cache));
+        LAB_CHECK(wb_p3.brep_cache.validity_status == aerolab::GeometryValidityStatus::ValidAuthoritative);
+        LAB_CHECK(wb_p3.brep_cache.last_valid_available);
+        wb_p3.rebuild_geometry();
+        LAB_CHECK(!wb_p3.scene.has_approximate_preview_geometry);
+        LAB_CHECK(wb_p3.scene.has_authoritative_custom_mass);
+        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 1.35) < 1e-6);
+
+        const std::filesystem::path fail_mesh_p = p3_root / "fail_occt.json";
+        {
+            std::ofstream ofs(fail_mesh_p);
+            ofs << "{\"ok\": false, \"error\": \"Self-intersecting fillet radius\"}";
+        }
+        LAB_CHECK(!aerolab::load_occt_mesh_json(fail_mesh_p, wb_p3.brep_cache));
+        LAB_CHECK(wb_p3.brep_cache.validity_status == aerolab::GeometryValidityStatus::Failed);
+        LAB_CHECK(!wb_p3.brep_cache.has_occt_mesh);
+        LAB_CHECK(wb_p3.brep_cache.last_valid_available);
+        wb_p3.rebuild_geometry();
+        LAB_CHECK(wb_p3.scene.custom_part_validity == aerolab::GeometryValidityStatus::Failed);
+        LAB_CHECK(wb_p3.scene.custom_part_mass_kg == 0.0);
+        LAB_CHECK(aerolab::restore_last_valid_brep_cache(wb_p3.brep_cache));
+        wb_p3.rebuild_geometry();
+        LAB_CHECK(wb_p3.scene.has_authoritative_custom_mass);
+        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 1.35) < 1e-6);
+
+        // B. 2D Sketch Solver 5-Way Classification + Preserve Last Valid on Contradiction
+        {
+            aerolab::FreeformSketchState sk;
+            sk.entities = {{"l0", aerolab::FreeformEntityKind::Line, false, true, 0.0f, 0.0f, 0.08f, 0.0f}};
+            sk.constraints = {{aerolab::FreeformConstraintKind::Horizontal, "l0"}};
+            LAB_CHECK(aerolab::solve_sketch_constraints_cpp(sk));
+            LAB_CHECK(sk.constraint_status == aerolab::SketchConstraintStatus::UnderConstrained);
+            LAB_CHECK(sk.dof == 3);
+
+            sk.constraints = {
+                {aerolab::FreeformConstraintKind::Fixed, "l0", "", 0, 0, 0.0f, 0.0f, 0.0f},
+                {aerolab::FreeformConstraintKind::Horizontal, "l0"},
+                {aerolab::FreeformConstraintKind::Length, "l0", "", 0, 0, 0.12f},
+            };
+            LAB_CHECK(aerolab::solve_sketch_constraints_cpp(sk));
+            LAB_CHECK(sk.constraint_status == aerolab::SketchConstraintStatus::FullyConstrained);
+            LAB_CHECK(sk.dof == 0);
+            LAB_CHECK(std::abs(sk.entities[0].x1 - 0.12f) < 1e-4f);
+
+            // Compatibly redundant constraint (duplicate horizontal) -> converges & classified RedundantlyConstrained
+            sk.constraints.push_back({aerolab::FreeformConstraintKind::Horizontal, "l0"});
+            LAB_CHECK(aerolab::solve_sketch_constraints_cpp(sk));
+            LAB_CHECK(sk.constraint_status == aerolab::SketchConstraintStatus::RedundantlyConstrained);
+            LAB_CHECK(sk.redundant_constraints >= 1);
+
+            // Contradictory length -> MUST reject without modifying valid l0 length (0.12 m)
+            sk.constraints.push_back({aerolab::FreeformConstraintKind::Length, "l0", "", 0, 0, 0.25f});
+            LAB_CHECK(!aerolab::solve_sketch_constraints_cpp(sk));
+            LAB_CHECK(sk.constraint_status == aerolab::SketchConstraintStatus::Inconsistent);
+            LAB_CHECK(sk.preserved_last_valid_on_fail);
+            LAB_CHECK(std::abs(sk.entities[0].x1 - 0.12f) < 1e-4f);
+
+            // Singular degenerate zero-rank geometry
+            aerolab::FreeformSketchState sk_sing;
+            sk_sing.entities = {{"l0", aerolab::FreeformEntityKind::Line, false, true, 0.0f, 0.0f, 0.0f, 0.0f}};
+            sk_sing.constraints = {{aerolab::FreeformConstraintKind::Perpendicular, "l0", "l0"}};
+            LAB_CHECK(!aerolab::solve_sketch_constraints_cpp(sk_sing) || sk_sing.constraint_status == aerolab::SketchConstraintStatus::Singular);
+        }
+
+        // C. Section 14 Exact Deterministic SE(3) Assembly Transform & Authoritative Dimension Preservation
+        {
+            aerolab::AircraftDesignParams ap;
+            ap.family = aerolab::VehicleFamily::FixedWing;
+            aerolab::InsertedLibraryPart parent_b;
+            parent_b.instance_id = "parent_box";
+            parent_b.name = "ParentMount";
+            parent_b.shape = lab::StandardPartShape::PcbModule;
+            parent_b.pos_m = {1.0f, 2.0f, 0.0f};
+            parent_b.has_orientation_quat = true;
+            const double c45 = std::cos(3.14159265358979323846 * 0.25);
+            parent_b.orientation_wxyz = {c45, 0.0, 0.0, c45}; // Rz(90 deg)
+            parent_b.length_mm = 100.0f;
+            parent_b.width_mm = 100.0f;
+            parent_b.height_mm = 100.0f;
+
+            aerolab::InsertedLibraryPart child_b;
+            child_b.instance_id = "child_box";
+            child_b.parent_instance_id = "parent_box";
+            child_b.name = "ChildSensor";
+            child_b.shape = lab::StandardPartShape::PcbModule;
+            child_b.pos_m = {1.0f, 0.0f, 0.0f}; // t_C = (1, 0, 0) -> world origin (1, 3, 0)
+            child_b.has_orientation_quat = true;
+            child_b.orientation_wxyz = {1.0, 0.0, 0.0, 0.0};
+            child_b.length_mm = 400.0f; // local p_C = (+0.2, 0, 0) -> p_W = (1, 3.2, 0), v_W = (0, 1, 0)
+            child_b.width_mm = 200.0f;
+            child_b.height_mm = 100.0f;
+
+            // Unclamped long boom (800 mm, previously truncated at 450 mm) and small M3 bolt (od=3mm, previously inflated to 8mm)
+            aerolab::InsertedLibraryPart long_tube;
+            long_tube.instance_id = "long_tube";
+            long_tube.name = "LongTube";
+            long_tube.shape = lab::StandardPartShape::StructuralTube;
+            long_tube.pos_m = {10.0f, 0.0f, 0.0f};
+            long_tube.od_mm = 16.0f;
+            long_tube.length_mm = 800.0f;
+
+            aerolab::InsertedLibraryPart m3_bolt;
+            m3_bolt.instance_id = "m3_bolt";
+            m3_bolt.name = "M3Bolt";
+            m3_bolt.shape = lab::StandardPartShape::FastenerBolt;
+            m3_bolt.pos_m = {-10.0f, 0.0f, 0.0f};
+            m3_bolt.od_mm = 3.0f;
+            m3_bolt.length_mm = 10.0f;
+
+            const auto base_scene = aerolab::build_cad_scene(ap);
+            const std::size_t base_v_count = base_scene.vertices.size();
+            ap.inserted_parts = {parent_b, child_b, long_tube, m3_bolt};
+            const auto asm_scene = aerolab::build_cad_scene(ap);
+
+            bool found_pw = false;
+            float max_tube_x = -1e9f, min_tube_x = 1e9f;
+            float max_bolt_rad = 0.0f;
+            for (std::size_t vi = base_v_count; vi < asm_scene.vertices.size(); ++vi) {
+                const auto &v = asm_scene.vertices[vi];
+                if (std::abs(v.py - 3.2f) < 1e-4f && std::abs(v.px - 1.0f) < 0.15f && std::abs(v.ny - 1.0f) < 1e-4f &&
+                    std::abs(v.nx) < 1e-4f && std::abs(v.nz) < 1e-4f) {
+                    found_pw = true;
+                }
+                if (v.px > 5.0f) {
+                    max_tube_x = std::max(max_tube_x, v.px);
+                    min_tube_x = std::min(min_tube_x, v.px);
+                }
+                if (v.px < -5.0f) {
+                    max_bolt_rad = std::max(max_bolt_rad, std::hypot(v.px + 10.0f, v.py));
+                }
+            }
+            LAB_CHECK(found_pw);
+            LAB_CHECK((max_tube_x - min_tube_x) > 0.795f); // exact 0.800 m preserved (not clamped to 0.45 m!)
+            LAB_CHECK(max_bolt_rad < 0.0025f);              // M3 bolt head (0.55*0.003=0.00165 m), not inflated to 0.0044 m!
+        }
+
+        // D. Mechanical Mates: Inconsistent Loop & Disconnected Subassembly Detection
+        {
+            std::vector<lab::RigidBodyNode> bodies{
+                {"b0", "Base", 1.0, {0.05, 0.05, 0.02}, true},
+                {"b1", "Link1", 0.3, {0.05, 0.02, 0.02}, false},
+                {"iso", "FloatingPart", 0.2, {0.02, 0.02, 0.02}, false},
+            };
+            std::vector<lab::MechanicalMateSpec> bad_loop{
+                {"m01", lab::MateKind::Rigid, "b0", "b1", {0.2, 0, 0}, {0, 0, 0}},
+                {"m_bad", lab::MateKind::Rigid, "b0", "b1", {0.5, 0, 0}, {0, 0, 0}}, // 300 mm closing conflict
+            };
+            const auto sol_bad = lab::solve_mechanical_mates(bodies, bad_loop);
+            LAB_CHECK(!sol_bad.valid);
+            LAB_CHECK(sol_bad.has_inconsistent_loop);
+            LAB_CHECK(sol_bad.max_loop_error_mm > 290.0);
+            LAB_CHECK(sol_bad.disconnected_body_count == 1);
+            LAB_CHECK(sol_bad.disconnected_bodies.size() == 1 && sol_bad.disconnected_bodies[0] == "iso");
+        }
+
+        // E. STEP AP214 Explicit Units (mm->m) & Benchmarks 200 / 2000 Rebuild + Save/Open Timing
+        {
+            const std::string step_mm =
+                "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+                "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n"
+                "#10=CARTESIAN_POINT('',(0,0,0));#11=VERTEX_POINT('',#10);\n"
+                "#12=CARTESIAN_POINT('',(200,0,0));#13=VERTEX_POINT('',#12);\n"
+                "#14=CARTESIAN_POINT('',(200,100,0));#15=VERTEX_POINT('',#14);\n"
+                "#16=CARTESIAN_POINT('',(0,100,0));#17=VERTEX_POINT('',#16);\n"
+                "#18=EDGE_CURVE('',#11,#13,$,.T.);#19=EDGE_CURVE('',#13,#15,$,.T.);"
+                "#20=EDGE_CURVE('',#15,#17,$,.T.);#21=EDGE_CURVE('',#17,#11,$,.T.);\n"
+                "#22=ORIENTED_EDGE('',*,*,#18,.T.);#23=ORIENTED_EDGE('',*,*,#19,.T.);"
+                "#24=ORIENTED_EDGE('',*,*,#20,.T.);#25=ORIENTED_EDGE('',*,*,#21,.T.);\n"
+                "#26=EDGE_LOOP('',(#22,#23,#24,#25));#27=FACE_OUTER_BOUND('',#26,.T.);\n"
+                "ENDSEC;\nEND-ISO-10303-21;\n";
+            const auto mm_body = lab::import_step_ap214_to_mesh(step_mm);
+            LAB_CHECK(mm_body.valid && !mm_body.verts.empty());
+            double max_x = 0.0;
+            for (const auto &v : mm_body.verts) max_x = std::max<double>(max_x, v[0]);
+            LAB_CHECK(std::abs(max_x - 0.200) < 1e-5); // 200 mm scaled cleanly to 0.200 m
+
+            const auto measure_bench = [&](aerolab::VehicleFamily fam, const char *label) {
+                aerolab::AircraftDesignParams bp;
+                bp.family = fam;
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto bsc = aerolab::build_cad_scene(bp);
+                const auto t1 = std::chrono::steady_clock::now();
+                aerolab::AppWorkbench bwb;
+                bwb.init_headless_for_tests(p3_root / label);
+                bwb.set_no_python_mode(true);
+                bwb.params.family = fam;
+                bwb.rebuild_geometry();
+                const auto fp = p3_root / (std::string(label) + ".aerolab.json");
+                const auto t2 = std::chrono::steady_clock::now();
+                LAB_CHECK(bwb.save_project_file(fp));
+                const auto t3 = std::chrono::steady_clock::now();
+                LAB_CHECK(bwb.open_project_file(fp));
+                const auto t4 = std::chrono::steady_clock::now();
+                const double build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                const double save_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+                const double open_ms = std::chrono::duration<double, std::milli>(t4 - t3).count();
+                std::cout << "[BENCH] " << label << " | verts=" << bsc.vertices.size()
+                          << " tris=" << bsc.indices.size() / 3
+                          << " instances=" << bsc.instances.size()
+                          << " build_ms=" << build_ms
+                          << " save_ms=" << save_ms
+                          << " open_ms=" << open_ms << "\n";
+                LAB_CHECK(!bsc.vertices.empty());
+                LAB_CHECK(build_ms < 5000.0);
+            };
+            measure_bench(aerolab::VehicleFamily::Benchmark200, "Benchmark200");
+            measure_bench(aerolab::VehicleFamily::Benchmark2000, "Benchmark2000");
+        }
+
+        std::filesystem::remove_all(p3_root);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

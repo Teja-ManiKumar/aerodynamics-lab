@@ -379,9 +379,67 @@ def test_python_recovery_failures_interruption_and_concurrent_sessions(tmp_path:
     with pytest.raises(ProjectWorkflowError, match="Concurrent session conflict"):
         write_recovery_snapshot_v2(doc, proj_file, work_dir, session_id="sess_b", expected_base_generation=gen1)
 
+    # Sequential stale-session primary-file safeguard: Session A saves RA; Session B from outdated base
+    # MUST fail BEFORE modifying RA on disk (file bytes + SHA-256 remain identical).
+    ra_doc = EngineeringDocumentV2.model_validate(doc2.model_dump(mode="json"))
+    ra_doc.vehicle_params.wingspan_m = 3.7
+    ra_doc.bump_revision("Session A RA")
+    ra_res = save_and_version_document_v2(
+        ra_doc, work_dir, proj_file, create_version=False, session_id="sess_a",
+        expected_base_generation=2, expected_target_sha256=doc.fingerprint(),
+    )
+    ra_bytes = proj_file.read_bytes()
+    ra_file_sha = sha256(ra_bytes).hexdigest()
+
+    sb_doc = EngineeringDocumentV2.model_validate(doc.model_dump(mode="json"))
+    sb_doc.vehicle_params.wingspan_m = 9.9
+    sb_doc.bump_revision("Stale Session B")
+    with pytest.raises(ProjectWorkflowError, match="Stale-session"):
+        save_and_version_document_v2(
+            sb_doc, work_dir, proj_file, create_version=False, session_id="sess_b",
+            expected_base_generation=gen1, expected_target_sha256=doc.fingerprint(),
+        )
+    assert proj_file.read_bytes() == ra_bytes
+    assert sha256(proj_file.read_bytes()).hexdigest() == ra_file_sha
+
+    # Genuinely overlapping concurrent save_and_version_document_v2 threads from same base generation
+    from concurrent.futures import ThreadPoolExecutor
+
+    c1_doc = EngineeringDocumentV2.model_validate(ra_doc.model_dump(mode="json"))
+    c1_doc.vehicle_params.wingspan_m = 4.2
+    c1_doc.bump_revision("Concurrent 1")
+    c2_doc = EngineeringDocumentV2.model_validate(ra_doc.model_dump(mode="json"))
+    c2_doc.vehicle_params.wingspan_m = 5.5
+    c2_doc.bump_revision("Concurrent 2")
+
+    def _try_save(d: EngineeringDocumentV2, sid: str) -> str:
+        try:
+            save_and_version_document_v2(
+                d, work_dir, proj_file, create_version=False, session_id=sid,
+                expected_base_generation=3, expected_target_sha256=ra_res["document_sha256"],
+            )
+            return "ok:" + sid
+        except ProjectWorkflowError as exc:
+            return "err:" + exc.category
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_try_save, c1_doc, "sess_c1")
+        f2 = pool.submit(_try_save, c2_doc, "sess_c2")
+        outcomes = [f1.result(), f2.result()]
+    assert sorted(o.split(":")[0] for o in outcomes) == ["err", "ok"]
+    winner_doc = c1_doc if "ok:sess_c1" in outcomes else c2_doc
+    loaded_winner = inspect_and_validate_document_v2(proj_file.read_text(encoding="utf-8"), work_dir)
+    assert loaded_winner.fingerprint() == winner_doc.fingerprint()
+    assert sha256(proj_file.read_bytes()).hexdigest() == sha256(
+        (json.dumps(winner_doc.model_dump(mode="json"), indent=2) + "\n").encode("utf-8")
+    ).hexdigest()
+
+    # Reload gen3 pointer so corrupt-manifest checks operate on latest committed generation (gen_000004)
+    committed_gen_dir = sorted(p.name for p in (work_dir / ".aerolab-recovery" / doc.metadata.project_id).iterdir() if p.is_dir() and p.name.startswith("gen_"))[-1]
+
     # Corrupt/missing manifest, digest, project_id, missing asset on committed generation MUST fail closed
     rec_root = work_dir / ".aerolab-recovery" / doc.metadata.project_id
-    man_file = rec_root / "gen_000002" / "manifest.v2.json"
+    man_file = rec_root / committed_gen_dir / "manifest.v2.json"
     orig_man = man_file.read_text(encoding="utf-8")
 
     man_file.write_text('{"document_version":"2.0","project_id":"' + doc.metadata.project_id + '"}', encoding="utf-8")
@@ -398,7 +456,7 @@ def test_python_recovery_failures_interruption_and_concurrent_sessions(tmp_path:
 
     # Missing asset inside generation dir fails recovery
     man_file.write_text(orig_man, encoding="utf-8")
-    (rec_root / "gen_000002" / asset_rel).unlink()
+    (rec_root / committed_gen_dir / asset_rel).unlink()
     with pytest.raises(ProjectWorkflowError):
         recover_last_valid_document_v2(proj_file)
 

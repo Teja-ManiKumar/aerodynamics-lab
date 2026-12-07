@@ -205,6 +205,7 @@ MechanicalMatesSolution run_fk_pass(
     }
 
     // Topological SE(3) propagation across kinematic tree
+    std::vector<bool> used_in_tree(mates.size(), false);
     for (std::size_t pass = 0; pass < bodies.size() + 2; ++pass) {
         bool progressed = false;
         for (std::size_t mi = 0; mi < mates.size(); ++mi) {
@@ -252,9 +253,60 @@ MechanicalMatesSolution run_fk_pass(
                 world_anchor_p[2] + slide_world[2] - child_anchor_world[2],
             };
             child_pose.visited = true;
+            used_in_tree[mi] = true;
             progressed = true;
         }
         if (!progressed) break;
+    }
+
+    // Check disconnected bodies and closing-loop mate residuals
+    for (const auto &bp : sol.body_poses) {
+        if (!bp.visited) {
+            ++sol.disconnected_body_count;
+            sol.disconnected_bodies.push_back(bp.body_id);
+        }
+    }
+    for (std::size_t mi = 0; mi < mates.size(); ++mi) {
+        const auto &m = mates[mi];
+        if (m.suppressed || used_in_tree[mi]) continue;
+        const auto itp = body_idx.find(m.parent_body);
+        const auto itc = body_idx.find(m.child_body);
+        if (itp == body_idx.end() || itc == body_idx.end()) {
+            sol.has_inconsistent_loop = true;
+            sol.inconsistent_mate_ids.push_back(m.id);
+            continue;
+        }
+        const auto &pp = sol.body_poses[itp->second];
+        const auto &cp = sol.body_poses[itc->second];
+        if (!pp.visited || !cp.visited) continue;
+        const auto ap = quat_rot(pp.quat_wxyz, m.anchor_parent_m);
+        const auto ac = quat_rot(cp.quat_wxyz, m.anchor_child_m);
+        const double ex = (pp.world_pos_m[0] + ap[0]) - (cp.world_pos_m[0] + ac[0]);
+        const double ey = (pp.world_pos_m[1] + ap[1]) - (cp.world_pos_m[1] + ac[1]);
+        const double ez = (pp.world_pos_m[2] + ap[2]) - (cp.world_pos_m[2] + ac[2]);
+        double residual_mm = std::sqrt(ex * ex + ey * ey + ez * ez) * 1000.0;
+        if (m.kind == MateKind::Prismatic || m.kind == MateKind::Cylindrical || m.kind == MateKind::RackPinion) {
+            const auto ax = norm3(quat_rot(pp.quat_wxyz, norm3(m.axis_local)));
+            const double proj = ex * ax[0] + ey * ax[1] + ez * ax[2];
+            const double px = ex - proj * ax[0], py = ey - proj * ax[1], pz = ez - proj * ax[2];
+            residual_mm = std::sqrt(px * px + py * py + pz * pz) * 1000.0;
+        }
+        sol.max_loop_error_mm = std::max(sol.max_loop_error_mm, residual_mm);
+        bool rot_conflict = false;
+        if (m.kind == MateKind::Rigid) {
+            const double qdot = std::abs(pp.quat_wxyz[0] * cp.quat_wxyz[0] + pp.quat_wxyz[1] * cp.quat_wxyz[1] +
+                                         pp.quat_wxyz[2] * cp.quat_wxyz[2] + pp.quat_wxyz[3] * cp.quat_wxyz[3]);
+            rot_conflict = (qdot < 0.999);
+        } else if (m.kind == MateKind::Revolute || m.kind == MateKind::Cylindrical) {
+            const auto ap_w = norm3(quat_rot(pp.quat_wxyz, norm3(m.axis_local)));
+            const auto ac_w = norm3(quat_rot(cp.quat_wxyz, norm3(m.axis_local)));
+            const double adot = std::abs(ap_w[0] * ac_w[0] + ap_w[1] * ac_w[1] + ap_w[2] * ac_w[2]);
+            rot_conflict = (adot < 0.999);
+        }
+        if (residual_mm > 0.5 || rot_conflict) {
+            sol.has_inconsistent_loop = true;
+            sol.inconsistent_mate_ids.push_back(m.id);
+        }
     }
 
     // Build mate states, DOF count, reaction forces & bearing/fastener safety
@@ -321,10 +373,12 @@ MechanicalMatesSolution run_fk_pass(
 
     sol.swept_min_clearance_mm = sol.min_clearance_mm;
     sol.swept_interference = sol.any_interference;
-    sol.valid = true;
+    sol.valid = !sol.has_inconsistent_loop && (sol.disconnected_body_count == 0 || mates.empty());
     sol.summary = "Mates: " + std::to_string(sol.active_mates) + " | Free DoF: " + std::to_string(sol.total_free_dof) +
                   (sol.any_limit_violated ? " | LIMIT BREACH" : " | Limits OK") +
-                  (sol.any_interference ? " | INTERFERENCE" : "");
+                  (sol.any_interference ? " | INTERFERENCE" : "") +
+                  (sol.has_inconsistent_loop ? " | INCONSISTENT LOOP" : "") +
+                  (sol.disconnected_body_count > 0 ? " | DISCONNECTED SUBASSEMBLY" : "");
     return sol;
 }
 
@@ -408,7 +462,7 @@ MechanicalMatesSolution solve_mechanical_mates(
 
     auto out = run_fk_pass(bodies, mates, animate && override_id.empty(), anim_time_s,
                            external_load_scale, override_id, override_val);
-    out.max_loop_error_mm = loop_err_mm;
+    out.max_loop_error_mm = std::max(out.max_loop_error_mm, loop_err_mm);
     // Dynamic travel-sweep clearance envelope across animated joint limits
     double swept_min_mm = out.min_clearance_mm;
     bool swept_hit = out.any_interference;

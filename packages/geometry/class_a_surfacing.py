@@ -94,6 +94,9 @@ def evaluate_gordon_class_a_network(spec: dict[str, Any], *, export_dir: Path | 
         except Exception:
             occt_used = False
 
+    g0_pass = bool(g0_gap_mm < 0.05)
+    g1_pass = bool(g0_pass and g1_kink_deg < 1.0)
+    g2_pass = bool(g1_pass and max_dk < 2.0)
     return {
         "schema_version": "1.0",
         "surface_method": "OCCT_BSpline_Gordon_Network" if occt_used else "Analytic_CInfinity_Gordon_Patch",
@@ -104,5 +107,8 @@ def evaluate_gordon_class_a_network(spec: dict[str, Any], *, export_dir: Path | 
         "max_g0_gap_mm": round(g0_gap_mm, 5),
         "max_g1_kink_deg": round(g1_kink_deg, 5),
         "max_g2_curvature_jump_1_m": round(max_dk, 4),
-        "class_a_g2_pass": bool(g0_gap_mm < 0.05 and g1_kink_deg < 1.0),
+        "g0_pass": g0_pass,
+        "g1_pass": g1_pass,
+        "g2_pass": g2_pass,
+        "class_a_g2_pass": g2_pass,
     }

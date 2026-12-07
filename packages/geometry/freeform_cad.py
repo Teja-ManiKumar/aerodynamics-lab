@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from hashlib import sha256
 import json
 import math
@@ -30,6 +31,8 @@ def normalize_workplane(wp: dict[str, Any] | None) -> tuple[np.ndarray, np.ndarr
         )
     preset = str(wp.get("preset", "")).upper()
     origin = np.array(wp.get("origin_m", [0.0, 0.0, 0.0]), dtype=float)
+    if preset == "XY" and "normal" not in wp and "u_axis" not in wp:
+        return origin, np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
     if preset == "XZ":
         return origin, np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]), np.array([0.0, -1.0, 0.0])
     if preset == "YZ":
@@ -202,8 +205,9 @@ def expand_entities_with_primitives(raw_entities: list[dict[str, Any]]) -> list[
 
 
 def solve_freeform_sketch(sketch: dict[str, Any]) -> dict[str, Any]:
-    """Solve 2D geometric & dimensional constraints via analytical-Jacobian Levenberg-Marquardt & SVD DOF rank."""
+    """Solve 2D geometric & dimensional constraints via analytical-Jacobian LM & normalized SVD DOF rank."""
     entities = expand_entities_with_primitives(list(sketch.get("entities", [])))
+    backup_entities = copy.deepcopy(entities)
     constraints = list(sketch.get("constraints", []))
     by_id = {e["id"]: e for e in entities}
 
@@ -525,45 +529,80 @@ def solve_freeform_sketch(sketch: dict[str, Any]) -> dict[str, Any]:
                 lam = min(1e3, lam * 4.0)
         r_final, J_final, c_meta_final = _eval_res_and_jac(q)
         max_res = float(np.max(np.abs(r_final))) if len(r_final) else 0.0
+        has_zero_row = False
         if len(r_final) > 0:
-            rank = int(np.linalg.matrix_rank(J_final, tol=1e-6))
+            row_norms = np.linalg.norm(J_final, axis=1)
+            has_zero_row = bool(np.any(row_norms <= 1e-9))
+            nz = row_norms > 1e-12
+            if np.any(nz):
+                J_norm = J_final[nz] / row_norms[nz, None]
+                rank = int(np.linalg.matrix_rank(J_norm, tol=1e-6))
+            else:
+                rank = 0
 
     dof = max(0, n_vars - rank)
-    converged = max_res < 1e-4
-    redundant_count = max(0, len(c_meta_final) - rank)
-    if not converged:
-        status = "over_constrained" if len(c_meta_final) > rank else "failed"
-    elif dof == 0:
-        status = "fully_constrained"
-    else:
-        status = "under_constrained"
+    n_eq = len(c_meta_final)
+    redundant_count = max(0, n_eq - rank)
+    raw_ok = (n_eq == 0) or (max_res < 1e-4)
+    is_singular_degenerate = (n_eq > 0) and (rank == 0 or has_zero_row)
+    converged = bool(raw_ok and not (n_eq > 0 and rank == 0))
 
-    solved_entities: list[dict[str, Any]] = []
-    for e in entities:
-        s, _ = var_slices[e["id"]]
-        k = e["kind"]
-        ecopy = dict(e)
-        if k == "line":
-            ecopy["p0"] = [float(q[s]), float(q[s + 1])]
-            ecopy["p1"] = [float(q[s + 2]), float(q[s + 3])]
-        elif k == "circle":
-            ecopy["center"] = [float(q[s]), float(q[s + 1])]
-            ecopy["radius"] = float(q[s + 2])
-        elif k == "arc":
-            ecopy["center"] = [float(q[s]), float(q[s + 1])]
-            ecopy["radius"] = float(q[s + 2])
-            ecopy["start_deg"] = float(q[s + 3])
-            ecopy["end_deg"] = float(q[s + 4])
-        elif k == "spline":
-            npts = len(e["points"])
-            ecopy["points"] = [[float(q[s + 2 * i]), float(q[s + 2 * i + 1])] for i in range(npts)]
-        solved_entities.append(ecopy)
+    if not converged:
+        is_sing = is_singular_degenerate
+        constraint_classification = "singular" if is_sing else "inconsistent"
+        status = "singular" if (is_sing and redundant_count == 0) else ("over_constrained" if redundant_count > 0 else "inconsistent")
+        # Preserve prior valid sketch geometry instead of writing distorted/contradictory coordinates
+        solved_entities = backup_entities
+        preserved_last_valid = True
+        diagnostic = (
+            "Singular / zero-rank Jacobian; preserved last valid sketch"
+            if is_sing
+            else f"Inconsistent / conflicting constraints (max_res={max_res:.3e}); preserved last valid sketch"
+        )
+    else:
+        preserved_last_valid = False
+        if dof == 0 and redundant_count > 0:
+            status = "redundantly_constrained"
+            constraint_classification = "redundantly_constrained"
+            diagnostic = f"Compatibly over-constrained (0 DOF, {redundant_count} redundant equations)"
+        elif dof == 0:
+            status = "fully_constrained"
+            constraint_classification = "fully_constrained"
+            diagnostic = "Fully constrained (0 DOF)"
+        else:
+            status = "under_constrained"
+            constraint_classification = "under_constrained"
+            diagnostic = f"Under-constrained ({dof} DOF)"
+
+        solved_entities = []
+        for e in entities:
+            s, _ = var_slices[e["id"]]
+            k = e["kind"]
+            ecopy = dict(e)
+            if k == "line":
+                ecopy["p0"] = [float(q[s]), float(q[s + 1])]
+                ecopy["p1"] = [float(q[s + 2]), float(q[s + 3])]
+            elif k == "circle":
+                ecopy["center"] = [float(q[s]), float(q[s + 1])]
+                ecopy["radius"] = float(q[s + 2])
+            elif k == "arc":
+                ecopy["center"] = [float(q[s]), float(q[s + 1])]
+                ecopy["radius"] = float(q[s + 2])
+                ecopy["start_deg"] = float(q[s + 3])
+                ecopy["end_deg"] = float(q[s + 4])
+            elif k == "spline":
+                npts = len(e["points"])
+                ecopy["points"] = [[float(q[s + 2 * i]), float(q[s + 2 * i + 1])] for i in range(npts)]
+            solved_entities.append(ecopy)
 
     return {
         "schema_version": "2.0",
         "solver_mode": "analytical_jacobian_lm",
         "converged": converged,
         "status": status,
+        "constraint_classification": constraint_classification,
+        "preserved_last_valid": preserved_last_valid,
+        "solver_diagnostic": diagnostic,
         "max_residual": max_res,
         "degrees_of_freedom": dof,
         "constraint_count": len(constraints),
@@ -656,6 +695,7 @@ def _tessellate_occt_shape(
     prev_faces_with_shapes: list[tuple[Any, str]] | None = None,
     history_builder: Any | None = None,
     feat_prefix: str = "f0",
+    topo_history: dict[str, set[str]] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[Any, str]]]:
     """Extract per-face triangles, persistent topological IDs, outward normals, and B-Rep edges in SI meters."""
     from OCP.Bnd import Bnd_Box
@@ -674,19 +714,48 @@ def _tessellate_occt_shape(
 
     BRepMesh_IncrementalMesh(shape.wrapped, deflection_mm, False, 0.35, True)
 
+    if topo_history is None:
+        topo_history = {"split": set(), "deleted": set(), "merged": set(), "generated": set()}
+
     # Propagate existing persistent topological IDs through OCCT builder history when available
     propagated_shapes: list[tuple[Any, str]] = []
     if prev_faces_with_shapes and history_builder is not None:
         for old_face, old_tag in prev_faces_with_shapes:
             try:
                 if hasattr(history_builder, "IsDeleted") and history_builder.IsDeleted(old_face):
+                    topo_history.setdefault("deleted", set()).add(old_tag)
                     continue
                 mod = history_builder.Modified(old_face) if hasattr(history_builder, "Modified") else None
                 if mod is not None and not mod.IsEmpty():
+                    ext = mod.Extent() if hasattr(mod, "Extent") else 1
                     it = mod.First()
-                    propagated_shapes.append((TopoDS.Face_s(it), old_tag))
+                    if ext <= 1:
+                        propagated_shapes.append((TopoDS.Face_s(it), old_tag))
+                    else:
+                        topo_history.setdefault("split", set()).add(old_tag)
+                        # Enumerate all split children so no sibling face silently steals bare old_tag.
+                        from OCP.TopTools import TopTools_ListIteratorOfListOfShape
+                        lit = TopTools_ListIteratorOfListOfShape(mod)
+                        split_idx = 0
+                        while lit.More():
+                            propagated_shapes.append((TopoDS.Face_s(lit.Value()), f"{old_tag}::split{split_idx}"))
+                            split_idx += 1
+                            lit.Next()
                 else:
                     propagated_shapes.append((old_face, old_tag))
+                if hasattr(history_builder, "Generated"):
+                    gen = history_builder.Generated(old_face)
+                    if gen is not None and not gen.IsEmpty():
+                        topo_history.setdefault("generated", set()).add(old_tag)
+                        from OCP.TopTools import TopTools_ListIteratorOfListOfShape
+                        git = TopTools_ListIteratorOfListOfShape(gen)
+                        gen_idx = 0
+                        while git.More():
+                            gsh = git.Value()
+                            if gsh.ShapeType() == TopAbs_FACE:
+                                propagated_shapes.append((TopoDS.Face_s(gsh), f"{old_tag}::gen{gen_idx}"))
+                                gen_idx += 1
+                            git.Next()
             except Exception:
                 propagated_shapes.append((old_face, old_tag))
     elif prev_faces_with_shapes:
@@ -731,15 +800,22 @@ def _tessellate_occt_shape(
         stype = surf_adapt.GetType()
         kind = "plane" if stype == GeomAbs_Plane else ("cylinder" if stype == GeomAbs_Cylinder else "bspline")
 
-        # Resolve persistent topological name from propagated history IsSame / geometric fallback
-        matched_tag = None
+        # Resolve persistent topological name from propagated history IsSame / detect merges
+        matching_tags: list[str] = []
         for cand_face, cand_tag in propagated_shapes:
             try:
-                if face.IsSame(cand_face) and cand_tag not in used_tags:
-                    matched_tag = cand_tag
-                    break
+                if face.IsSame(cand_face):
+                    matching_tags.append(cand_tag)
             except Exception:
                 pass
+        matched_tag = None
+        if len(matching_tags) > 1:
+            # Multiple ancestor faces merged onto one output face -> flag ambiguity cleanly
+            for mt in matching_tags:
+                topo_history.setdefault("merged", set()).add(mt.split("::")[0])
+            matched_tag = f"{feat_prefix}:{kind}:merged_#f{face_idx}"
+        elif len(matching_tags) == 1 and matching_tags[0] not in used_tags:
+            matched_tag = matching_tags[0]
         if matched_tag is None:
             matched_tag = _face_signature_tag(face_idx, kind, n_arr, center_m, feat_prefix=feat_prefix)
             while matched_tag in used_tags:
@@ -761,17 +837,30 @@ def _tessellate_occt_shape(
         if tri is not None and tri.NbTriangles() > 0:
             trsf = loc.Transformation()
             nb_nodes = tri.NbNodes()
+            has_uv = hasattr(tri, "HasUVNodes") and bool(tri.HasUVNodes()) and (kind != "plane")
             base = len(vertices)
             rev = face.Orientation() == TopAbs_REVERSED
             for ni in range(1, nb_nodes + 1):
                 p = tri.Node(ni).Transformed(trsf)
+                vn = n_arr
+                if has_uv:
+                    try:
+                        uv = tri.UVNode(ni)
+                        gp_v = gp_Pnt()
+                        gn_v = gp_Vec()
+                        gface.Normal(uv.X(), uv.Y(), gp_v, gn_v)
+                        if gn_v.Magnitude() > 1e-9:
+                            gn_v.Normalize()
+                            vn = np.array([gn_v.X(), gn_v.Y(), gn_v.Z()], dtype=float)
+                    except Exception:
+                        vn = n_arr
                 vertices.append([
                     float(p.X()) * 1e-3,
                     float(p.Y()) * 1e-3,
                     float(p.Z()) * 1e-3,
-                    float(n_arr[0]),
-                    float(n_arr[1]),
-                    float(n_arr[2]),
+                    float(vn[0]),
+                    float(vn[1]),
+                    float(vn[2]),
                     face_idx,
                 ])
             for ti in range(1, tri.NbTriangles() + 1):
@@ -847,11 +936,14 @@ def _export_2d_dxf(solved_entities: list[dict[str, Any]], dxf_path: Path) -> Non
 
 
 def _resolve_face_plane(
-    spec_wp: dict[str, Any] | None, current_faces: list[dict[str, Any]]
+    spec_wp: dict[str, Any] | None,
+    current_faces: list[dict[str, Any]],
+    topo_history: dict[str, set[str]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Resolve workplane against persistent topological ID first, then exact face_id / geometric match."""
+    """Resolve workplane against persistent topological ID first, detecting split/merged/deleted ambiguity safely."""
     if not spec_wp:
         return None, "NONE"
+    topo_history = topo_history or {}
     req_topo = str(spec_wp.get("face_topo_id", "")).strip()
     if req_topo and current_faces:
         for f in current_faces:
@@ -860,6 +952,18 @@ def _resolve_face_plane(
                     "origin_m": f["center_m"], "normal": f["normal"], "u_axis": f["u_axis"], "v_axis": f["v_axis"],
                     "resolved_face_id": f["face_id"], "face_topo_id": req_topo,
                 }, "EXACT_TOPO_MATCH"
+        if req_topo in topo_history.get("split", set()):
+            if bool(spec_wp.get("strict_topo", False)):
+                raise ValueError(f"Persistent topological reference {req_topo!r} became AMBIGUOUS after face split")
+            return spec_wp, "AMBIGUOUS_SPLIT"
+        if req_topo in topo_history.get("merged", set()):
+            if bool(spec_wp.get("strict_topo", False)):
+                raise ValueError(f"Persistent topological reference {req_topo!r} became AMBIGUOUS after face merge")
+            return spec_wp, "AMBIGUOUS_MERGE"
+        if req_topo in topo_history.get("deleted", set()) and not bool(spec_wp.get("allow_geometric_reattach", False)):
+            if bool(spec_wp.get("strict_topo", False)):
+                raise ValueError(f"Persistent topological reference {req_topo!r} was DELETED after upstream edit")
+            return spec_wp, "DELETED_UNRESOLVED"
         # Geometric reattachment fallback by semantic prefix + surface kind + normal alignment
         parts = req_topo.split(":")
         req_kind = parts[1] if len(parts) >= 2 else ""
@@ -867,6 +971,7 @@ def _resolve_face_plane(
         req_norm = np.array(spec_wp.get("normal", [0.0, 0.0, 1.0]), dtype=float)
         best_f = None
         best_score = -1e9
+        second_best = -1e9
         for f in current_faces:
             if req_kind and f.get("kind") != req_kind:
                 continue
@@ -878,13 +983,19 @@ def _resolve_face_plane(
             area_score = min(1.0, float(f.get("area_m2", 0.0)) * 100.0)
             score = 5.0 * dot_n + ax_bonus + 0.1 * area_score
             if score > best_score:
+                second_best = best_score
                 best_score = score
                 best_f = f
+            elif score > second_best:
+                second_best = score
         if best_f is not None:
+            if (best_score - second_best) < 1e-4 and bool(spec_wp.get("strict_topo", False)):
+                raise ValueError(f"Persistent topological reference {req_topo!r} has ambiguous geometric candidates")
+            status_tag = "AMBIGUOUS_GEOMETRIC" if (best_score - second_best) < 1e-4 else "REATTACHED_GEOMETRIC"
             return {
                 "origin_m": best_f["center_m"], "normal": best_f["normal"], "u_axis": best_f["u_axis"], "v_axis": best_f["v_axis"],
                 "resolved_face_id": best_f["face_id"], "face_topo_id": best_f["topo_id"],
-            }, "REATTACHED_GEOMETRIC"
+            }, status_tag
         if bool(spec_wp.get("strict_topo", False)):
             raise ValueError(f"Persistent topological reference {req_topo!r} lost after upstream edit")
         return spec_wp, "LOST_FACE"
@@ -1078,6 +1189,9 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     prev_faces_shapes: list[tuple[Any, str]] = []
     subdiv_mesh_stats: dict[str, Any] | None = None
     rollback_checkpoints: list[dict[str, Any]] = []
+    healing_events: list[dict[str, Any]] = []
+    topo_history: dict[str, set[str]] = {"split": set(), "deleted": set(), "merged": set(), "generated": set()}
+    allow_open_shell = bool(spec.get("allow_open_shell", False))
 
     for f_idx, feat in enumerate(features):
         op = str(feat.get("op", "extrude_boss")).lower()
@@ -1091,13 +1205,18 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             if not solved["converged"]:
                 raise ValueError(f"Sketch constraints failed to converge in feature #{f_idx} (max residual={solved['max_residual']:.3e})")
             last_sketch_solved = solved
-            wp, topo_status = _resolve_face_plane(feat.get("workplane") or sk_spec.get("workplane"), cached_faces)
+            wp, topo_status = _resolve_face_plane(
+                feat.get("workplane") or sk_spec.get("workplane"),
+                cached_faces,
+                topo_history=topo_history,
+            )
             if feat.get("workplane") or sk_spec.get("workplane"):
                 toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
             wire, origin_m, u_ax, v_ax, n_ax = _sketch_wire_cq(cq, solved["entities"], wp)
             face = cq.Face.makeFromWires(wire)
 
             if op in {"extrude_boss", "extrude_cut"}:
+                from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
                 depth_m = float(feat.get("depth_m", 0.02))
                 if depth_m <= 1e-5:
                     raise ValueError(f"{op} depth_m must be > 0.01 mm")
@@ -1115,11 +1234,24 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                     prism = cq.Shape.cast(maker.Shape())
                     history_builder = maker
                 if op == "extrude_boss":
-                    solid = prism if solid is None else solid.fuse(prism)
+                    if solid is None:
+                        solid = prism
+                    else:
+                        fuser = BRepAlgoAPI_Fuse(solid.wrapped, prism.wrapped)
+                        fuser.Build()
+                        if not fuser.IsDone():
+                            raise ValueError(f"Open CASCADE Boolean fuse failed in feature #{f_idx}")
+                        solid = cq.Shape.cast(fuser.Shape())
+                        history_builder = fuser
                 else:
                     if solid is None:
                         raise ValueError("extrude_cut requires an existing base solid body")
-                    solid = solid.cut(prism)
+                    cutter = BRepAlgoAPI_Cut(solid.wrapped, prism.wrapped)
+                    cutter.Build()
+                    if not cutter.IsDone():
+                        raise ValueError(f"Open CASCADE Boolean cut failed in feature #{f_idx}")
+                    solid = cq.Shape.cast(cutter.Shape())
+                    history_builder = cutter
                 feature_log.append(f"{op}:{depth_m*1000:.1f}mm")
 
             elif op == "revolve":
@@ -1651,12 +1783,30 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         else:
             raise ValueError(f"Unsupported CAD operation: {op!r}")
 
-        if solid is None or len(solid.Solids()) == 0 or solid.Volume() <= 0.0:
-            raise ValueError(f"Feature #{f_idx} ({op}) produced invalid or zero-volume B-rep solid")
-        if not BRepCheck_Analyzer(solid.wrapped).IsValid():
+        n_solids_step = len(solid.Solids()) if solid is not None else 0
+        if solid is None or (n_solids_step == 0 and not allow_open_shell) or (n_solids_step > 0 and solid.Volume() <= 0.0):
+            raise ValueError(f"Feature #{f_idx} ({op}) produced invalid or non-manifold B-rep geometry (solids={n_solids_step})")
+        pre_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
+        if not pre_valid:
+            pre_vol_m3 = float(solid.Volume()) * 1e-9 if n_solids_step > 0 else 0.0
+            heal_tol_mm = float(feat.get("healing_tolerance_mm", 1e-2))
             fixer = ShapeFix_Shape(solid.wrapped)
+            fixer.SetPrecision(heal_tol_mm)
             fixer.Perform()
             solid = cq.Shape.cast(fixer.Shape())
+            post_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
+            post_vol_m3 = float(solid.Volume()) * 1e-9 if len(solid.Solids()) > 0 else 0.0
+            healing_events.append({
+                "feature_idx": f_idx,
+                "op": op,
+                "pre_check_valid": False,
+                "post_check_valid": post_valid,
+                "tolerance_mm": heal_tol_mm,
+                "pre_volume_m3": pre_vol_m3,
+                "post_volume_m3": post_vol_m3,
+                "volume_delta_m3": post_vol_m3 - pre_vol_m3,
+                "warning": "ShapeFix_Shape modified underlying B-Rep geometry/topology",
+            })
         # Refresh per-face metadata & persistent topological lineage after every feature
         tess_step, prev_faces_shapes = _tessellate_occt_shape(
             solid,
@@ -1664,6 +1814,7 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             prev_faces_with_shapes=prev_faces_shapes,
             history_builder=history_builder,
             feat_prefix=f"f{f_idx}_{op[:4]}",
+            topo_history=topo_history,
         )
         cached_faces = tess_step["faces"]
         rollback_checkpoints.append({
@@ -1677,15 +1828,24 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
     brep_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
     tess, _ = _tessellate_occt_shape(
         solid,
-        deflection_mm=0.25,
+        deflection_mm=float(spec.get("deflection_mm", 0.25)),
         prev_faces_with_shapes=prev_faces_shapes,
         feat_prefix="final",
+        topo_history=topo_history,
     )
-    vol_m3 = float(solid.Volume()) * 1e-9
+    n_final_solids = len(solid.Solids())
+    n_final_shells = len(solid.Shells())
+    shape_topology_kind = "SOLID" if n_final_solids >= 1 else ("OPEN_SHELL" if n_final_shells >= 1 else "COMPOUND")
+    vol_m3 = float(solid.Volume()) * 1e-9 if n_final_solids >= 1 else 0.0
     mass_kg = vol_m3 * density
     cm = solid.Center()
     cog_m = [float(cm.x) * 1e-3, float(cm.y) * 1e-3, float(cm.z) * 1e-3]
-    inertia_mat = (np.asarray(cq.Shape.matrixOfInertia(solid), dtype=float) * density * 1e-15).tolist()
+    inertia_mat = (np.asarray(cq.Shape.matrixOfInertia(solid), dtype=float) * density * 1e-15).tolist() if n_final_solids >= 1 else [[0.0]*3]*3
+    healing_summary = (
+        f"ShapeFix_Shape ran on {len(healing_events)} feature(s) (max |dV|={max(abs(ev['volume_delta_m3']) for ev in healing_events):.3e} m^3)"
+        if healing_events
+        else "No geometric healing required"
+    )
 
     bmin_m, bmax_m = tess["bbox_min_m"], tess["bbox_max_m"]
     pmi_fai_table = [
@@ -1771,14 +1931,28 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
 
     payload = {
         "schema_version": "2.0",
+        "ok": True,
+        "design_rev_hash": int(spec.get("design_rev_hash", 0)),
         "part_name": part_name,
         "geometry_backend": "cadquery_occt_xcaf",
         "occt_exact_brep": True,
         "is_valid": bool(solid.isValid()),
         "brep_check_valid": brep_valid,
-        "solid_count": len(solid.Solids()),
+        "shape_topology_kind": shape_topology_kind,
+        "solid_count": n_final_solids,
+        "shell_count": n_final_shells,
+        "healing_applied": bool(healing_events),
+        "healing_summary": healing_summary,
+        "healing_events": healing_events,
         "feature_history": feature_log,
         "toponaming_report": toponaming_report,
+        "topo_history": {k: sorted(v) for k, v in topo_history.items()},
+        "ambiguous_topo_refs": [
+            r for r in toponaming_report if str(r.get("resolution", "")).startswith("AMBIGUOUS_")
+        ],
+        "unresolved_topo_refs": [
+            r for r in toponaming_report if r.get("resolution") in {"DELETED_UNRESOLVED", "LOST_FACE"}
+        ],
         "cut_list": cut_list,
         "subdiv_mesh_stats": subdiv_mesh_stats,
         "sketch_status": last_sketch_solved["status"] if last_sketch_solved else "none",
@@ -1806,6 +1980,13 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         mp.parent.mkdir(parents=True, exist_ok=True)
         mp.write_text(
             json.dumps({
+                "ok": True,
+                "is_valid": bool(solid.isValid()),
+                "brep_check_valid": brep_valid,
+                "design_rev_hash": int(spec.get("design_rev_hash", 0)),
+                "shape_topology_kind": shape_topology_kind,
+                "healing_applied": bool(healing_events),
+                "healing_summary": healing_summary,
                 "tessellation": tess,
                 "volume_m3": vol_m3,
                 "mass_kg": mass_kg,

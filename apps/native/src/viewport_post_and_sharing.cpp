@@ -16,6 +16,43 @@
 #include <sstream>
 
 namespace aerolab {
+
+static void populate_scene_from_brep(const lab::BrepBody &b, GeneratedCADScene &dst_scene, ViewportGL *vp) {
+    dst_scene.vertices.clear();
+    dst_scene.vertices.reserve(b.verts.size());
+    for (const auto &v : b.verts) {
+        dst_scene.vertices.push_back({v[0], v[1], v[2], 0.0f, 0.0f, 0.0f, 0.72f, 0.78f, 0.86f, 0.0f});
+    }
+    dst_scene.indices = b.indices;
+    dst_scene.tri_face_ids = b.tri_face_ids;
+    for (std::size_t t = 0; t + 2 < dst_scene.indices.size(); t += 3) {
+        const std::uint32_t i0 = dst_scene.indices[t + 0];
+        const std::uint32_t i1 = dst_scene.indices[t + 1];
+        const std::uint32_t i2 = dst_scene.indices[t + 2];
+        if (i0 >= dst_scene.vertices.size() || i1 >= dst_scene.vertices.size() || i2 >= dst_scene.vertices.size()) continue;
+        const auto &a = dst_scene.vertices[i0], &vb = dst_scene.vertices[i1], &c = dst_scene.vertices[i2];
+        const float ux = vb.px - a.px, uy = vb.py - a.py, uz = vb.pz - a.pz;
+        const float wx = c.px - a.px, wy = c.py - a.py, wz = c.pz - a.pz;
+        const float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+        for (std::uint32_t idx : {i0, i1, i2}) {
+            dst_scene.vertices[idx].nx += nx;
+            dst_scene.vertices[idx].ny += ny;
+            dst_scene.vertices[idx].nz += nz;
+        }
+    }
+    for (auto &vx : dst_scene.vertices) {
+        const float nlen = std::sqrt(vx.nx * vx.nx + vx.ny * vx.ny + vx.nz * vx.nz);
+        if (nlen > 1e-8f) {
+            vx.nx /= nlen;
+            vx.ny /= nlen;
+            vx.nz /= nlen;
+        } else {
+            vx.nz = 1.0f;
+        }
+    }
+    if (vp) vp->upload_scene(dst_scene);
+}
+
 namespace {
 constexpr float kPi = 3.14159265f;
 
@@ -483,10 +520,7 @@ bool apply_aerobundle_archive(
     if (!applied_full && arch.files.count("cad/active_scene.step")) {
         const auto b = lab::import_step_ap214_to_mesh(arch.files.at("cad/active_scene.step"));
         if (b.valid && scene.vertices.empty()) {
-            for (const auto &v : b.verts) scene.vertices.push_back({v[0], v[1], v[2], 0, 0, 1, 0.72f, 0.78f, 0.86f, 0.0f});
-            scene.indices = b.indices;
-            scene.tri_face_ids = b.tri_face_ids;
-            if (viewport) viewport->upload_scene(scene);
+            populate_scene_from_brep(b, scene, viewport);
         }
     }
     rebuild_cb();
@@ -731,13 +765,7 @@ bool import_external_file_cpp(
     } else if (ext_l == ".step" || ext_l == ".stp") {
         const auto b = lab::import_step_ap214_to_mesh(txt);
         if (b.valid) {
-            scene.vertices.clear();
-            scene.indices = b.indices;
-            scene.tri_face_ids = b.tri_face_ids;
-            for (const auto &v : b.verts) {
-                scene.vertices.push_back({v[0], v[1], v[2], 0, 0, 1, 0.72f, 0.78f, 0.86f, 0.0f});
-            }
-            if (viewport) viewport->upload_scene(scene);
+            populate_scene_from_brep(b, scene, viewport);
             export_banner = "C++20 Imported STEP B-Rep: vol=" + std::to_string(b.volume_m3) + " m^3, faces=" + std::to_string(b.n_faces);
             return true;
         }

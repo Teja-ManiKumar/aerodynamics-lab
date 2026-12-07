@@ -300,6 +300,10 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     }
     push_undo_snapshot();
     loaded_meta.active_file_path = path.string();
+    loaded_meta.loaded_target_file_path = path.string();
+    if (const auto raw_disk = lab::json::parse(text); raw_disk.has_value()) {
+        loaded_meta.loaded_target_jcs_sha256 = lab::json::jcs_sha256_hex(*raw_disk);
+    }
     loaded_meta.source_asset_root = path.parent_path().string();
     loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                           ? doc_meta.recovery_session_id
@@ -350,6 +354,31 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     const std::string eng_sha = lab::compute_v2_engineering_input_sha256(*parsed);
     doc_meta.engineering_input_sha256 = eng_sha;
 
+    const auto target_parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
+    std::string lock_err;
+    lab::ScopedProjectLock target_lock(target_parent / (".aerolab-" + doc_meta.project_id + ".lock"), &lock_err);
+    if (!target_lock.locked()) {
+        out.status = lab::SaveStatus::Failed;
+        out.detail = "Could not acquire exclusive save lock: " + lock_err;
+        doc_meta.last_save_result = out;
+        export_banner = "Save FAILED (" + out.detail + ")";
+        return out;
+    }
+
+    std::string conflict_err;
+    if (!lab::check_project_write_conflict_cpp(
+            state_dir, doc_meta.project_id, doc_meta.recovery_session_id, doc_meta.recovery_generation, true,
+            path, doc_meta.loaded_target_file_path, doc_meta.loaded_target_jcs_sha256, &conflict_err)) {
+        out.status = lab::SaveStatus::Failed;
+        out.conflict_detected = true;
+        out.main_document_saved = false;
+        out.recovery_snapshot_saved = false;
+        out.detail = conflict_err;
+        doc_meta.last_save_result = out;
+        export_banner = "Save CONFLICT REFUSED: " + conflict_err;
+        return out;
+    }
+
     const std::filesystem::path eff_asset_src =
         !doc_meta.source_asset_root.empty() ? std::filesystem::path(doc_meta.source_asset_root) : path.parent_path();
     const auto stage_res = lab::stage_document_assets_cpp(*parsed, eff_asset_src, path.parent_path(), false);
@@ -372,6 +401,8 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
 
     out.main_document_saved = true;
     doc_meta.active_file_path = path.string();
+    doc_meta.loaded_target_file_path = path.string();
+    doc_meta.loaded_target_jcs_sha256 = doc_sha;
     doc_meta.source_asset_root = path.parent_path().string();
     doc_meta.has_authoritative_doc = true;
     doc_meta.authoritative_doc = *parsed;
@@ -522,6 +553,8 @@ bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &ent
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     const auto full_path = state_dir / std::filesystem::path(entry.path);
     const std::string prev_active = doc_meta.active_file_path;
+    const std::string prev_loaded_target = doc_meta.loaded_target_file_path;
+    const std::string prev_loaded_sha = doc_meta.loaded_target_jcs_sha256;
     const std::string prev_pid = doc_meta.project_id;
     if (!open_project_file(full_path)) {
         return false;
@@ -531,8 +564,12 @@ bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &ent
     if (prev_pid == doc_meta.project_id && !prev_active.empty() &&
         !is_inside_immutable_versions_dir(state_dir, std::filesystem::path(prev_active))) {
         doc_meta.active_file_path = prev_active;
+        doc_meta.loaded_target_file_path = prev_loaded_target;
+        doc_meta.loaded_target_jcs_sha256 = prev_loaded_sha;
     } else {
         doc_meta.active_file_path.clear();
+        doc_meta.loaded_target_file_path.clear();
+        doc_meta.loaded_target_jcs_sha256.clear();
     }
     doc_meta.source_asset_root = full_path.parent_path().string();
     export_banner = "Restored historical version v" + std::to_string(entry.version) +
@@ -1010,13 +1047,30 @@ void AppWorkbench::trigger_freeform_occt_build() {
     if (!ipc_) return;
     cfd_fea_cache = EmbeddedCfdFeaCache{};
     init_default_freeform_sketch(params.active_part);
+    const std::uint64_t rev_hash = compute_design_revision_hash(params);
+    brep_cache.validity_status = GeometryValidityStatus::Pending;
+    brep_cache.status_summary = "OCCT B-Rep rebuild pending...";
     const std::string payload = build_freeform_cad_payload_json(
-        params.active_part, ipc_->tmp_dir() / "occt_mesh.json", repo_root_ / ".local" / "tmp" / "native_exports");
+        params.active_part, ipc_->tmp_dir() / "occt_mesh.json", repo_root_ / ".local" / "tmp" / "native_exports",
+        rev_hash);
     ipc_->launch_python_command("freeform-cad", payload);
+}
+
+bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {
+    if (scene.has_approximate_preview_geometry &&
+        (params.family == VehicleFamily::CustomPart || params.attach_custom_part)) {
+        export_banner = std::string("Refused ") + solver_name + ": geometry is a non-authoritative preview (" +
+                        scene.custom_part_validity_reason + ")";
+        cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
+        cfd_fea_cache.status_summary = export_banner;
+        return true;
+    }
+    return false;
 }
 
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
+    if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
     const std::string payload = build_embedded_cfd_fea_payload_json(
         params, scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json",
         repo_root_ / ".local" / "tmp" / "native_exports" / "embedded_3d_run");
@@ -1109,7 +1163,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         return;
     }
     if (native_solver_thread_.joinable()) native_solver_thread_.join();
-
+    if (reject_preview_custom_geometry_for_solver("Viscous 3D CFD")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(scene.vertices.size());
     for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -1278,7 +1332,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         return;
     }
     if (native_solver_thread_.joinable()) native_solver_thread_.join();
-
+    if (reject_preview_custom_geometry_for_solver("Nonlinear FEA")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(scene.vertices.size());
     for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -1390,7 +1444,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         return;
     }
     if (native_solver_thread_.joinable()) native_solver_thread_.join();
-
+    if (reject_preview_custom_geometry_for_solver("Arbitrary-3D Conformal Solve")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(scene.vertices.size());
     for (const auto &v : scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -1656,7 +1710,16 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         autosave_session();
     }
     if (ipc_ && ipc_->consume_pending_occt_mesh(brep_cache)) {
-        export_banner = brep_cache.status_summary;
+        const std::uint64_t cur_rev = compute_design_revision_hash(params);
+        if (brep_cache.design_rev_hash != 0 && brep_cache.design_rev_hash != cur_rev) {
+            brep_cache.has_occt_mesh = false;
+            brep_cache.occt_exact_brep = false;
+            brep_cache.validity_status = GeometryValidityStatus::Pending;
+            brep_cache.status_summary = "Discarded stale OCCT build (design edited before build finished)";
+            export_banner = brep_cache.status_summary;
+        } else {
+            export_banner = brep_cache.status_summary;
+        }
         rebuild_geometry();
     }
     if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {

@@ -63,9 +63,11 @@ PickedFaceResult pick_face_under_cursor(const GeneratedCADScene &scene, const Fr
                                         float local_mx, float local_my);
 
 std::string build_freeform_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
-                                            const std::filesystem::path &export_dir);
+                                            const std::filesystem::path &export_dir,
+                                            std::uint64_t design_rev_hash = 0);
 
 bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache);
+bool restore_last_valid_brep_cache(FreeformBrepCache &cache);
 
 std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                                 const LiveEvidenceSummary &summary,

@@ -13,6 +13,8 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include <sstream>
@@ -30,6 +32,7 @@
 #endif
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -2580,6 +2583,222 @@ DocumentValidationResult normalize_to_v2_document(const json::Value &parsed_root
     return res;
 }
 
+struct ScopedProjectLock::Impl {
+    std::shared_ptr<std::mutex> proc_mu;
+    std::unique_lock<std::mutex> thread_guard;
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+    int fd = -1;
+#endif
+};
+
+namespace {
+std::shared_ptr<std::mutex> get_process_lock_mutex(const std::filesystem::path &lock_file_path) {
+    static std::mutex reg_mu;
+    static std::map<std::string, std::weak_ptr<std::mutex>> reg;
+    std::error_code ec;
+    const auto abs_p = std::filesystem::weakly_canonical(lock_file_path, ec);
+    const std::string key = ec ? lock_file_path.generic_string() : abs_p.generic_string();
+    std::lock_guard<std::mutex> lg(reg_mu);
+    auto sp = reg[key].lock();
+    if (!sp) {
+        sp = std::make_shared<std::mutex>();
+        reg[key] = sp;
+    }
+    return sp;
+}
+} // namespace
+
+ScopedProjectLock::ScopedProjectLock(const std::filesystem::path &lock_file_path, std::string *error_out)
+    : impl_(new Impl()) {
+    std::error_code ec;
+    const auto parent = lock_file_path.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            error_ = "Failed to create lock directory: " + ec.message();
+            if (error_out) *error_out = error_;
+            return;
+        }
+    }
+    impl_->proc_mu = get_process_lock_mutex(lock_file_path);
+    impl_->thread_guard = std::unique_lock<std::mutex>(*impl_->proc_mu);
+#ifdef _WIN32
+    HANDLE h = CreateFileW(
+        lock_file_path.wstring().c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        error_ = "Failed to open project writer lock file";
+        if (error_out) *error_out = error_;
+        impl_->thread_guard.unlock();
+        return;
+    }
+    OVERLAPPED ov{};
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
+        CloseHandle(h);
+        error_ = "LockFileEx failed on project writer lock";
+        if (error_out) *error_out = error_;
+        impl_->thread_guard.unlock();
+        return;
+    }
+    impl_->handle = h;
+#else
+    const int fd = ::open(lock_file_path.c_str(), O_CREAT | O_RDWR, 0644);
+    if (fd < 0) {
+        error_ = "Failed to open project writer lock file";
+        if (error_out) *error_out = error_;
+        impl_->thread_guard.unlock();
+        return;
+    }
+    if (::flock(fd, LOCK_EX) != 0) {
+        ::close(fd);
+        error_ = "flock LOCK_EX failed on project writer lock";
+        if (error_out) *error_out = error_;
+        impl_->thread_guard.unlock();
+        return;
+    }
+    impl_->fd = fd;
+#endif
+    locked_ = true;
+}
+
+ScopedProjectLock::~ScopedProjectLock() {
+    if (!impl_) return;
+#ifdef _WIN32
+    if (impl_->handle != INVALID_HANDLE_VALUE) {
+        OVERLAPPED ov{};
+        UnlockFileEx(impl_->handle, 0, 1, 0, &ov);
+        CloseHandle(impl_->handle);
+        impl_->handle = INVALID_HANDLE_VALUE;
+    }
+#else
+    if (impl_->fd >= 0) {
+        ::flock(impl_->fd, LOCK_UN);
+        ::close(impl_->fd);
+        impl_->fd = -1;
+    }
+#endif
+    if (impl_->thread_guard.owns_lock()) {
+        impl_->thread_guard.unlock();
+    }
+    delete impl_;
+    impl_ = nullptr;
+}
+
+namespace {
+bool read_committed_pointer_info(
+    const std::filesystem::path &rec_dir,
+    const std::string &project_id,
+    bool &out_exists,
+    std::uint64_t &out_cur_gen,
+    std::string &out_cur_session,
+    std::string *error_out) {
+    out_exists = false;
+    out_cur_gen = 0;
+    out_cur_session.clear();
+    std::error_code ec;
+    const auto committed_path = rec_dir / "committed.v2.json";
+    if (!std::filesystem::exists(committed_path, ec)) {
+        return true;
+    }
+    out_exists = true;
+    std::ifstream cfs(committed_path, std::ios::binary);
+    if (!cfs.is_open()) {
+        if (error_out) *error_out = "Cannot open committed recovery pointer";
+        return false;
+    }
+    std::string ctxt((std::istreambuf_iterator<char>(cfs)), std::istreambuf_iterator<char>());
+    std::string perr;
+    const auto cp = json::parse(ctxt, &perr);
+    if (!cp.has_value() || !cp->is_object()) {
+        if (error_out) *error_out = "Corrupt committed recovery pointer JSON: " + perr;
+        return false;
+    }
+    if (const auto *pid_v = cp->find("project_id"); !pid_v || !pid_v->is_string() || pid_v->get_string() != project_id) {
+        if (error_out) *error_out = "Committed recovery pointer project_id mismatch";
+        return false;
+    }
+    std::int64_t g = -1;
+    if (!cp->find("generation") || !cp->find("generation")->try_i64(g) || g < 0) {
+        if (error_out) *error_out = "Committed recovery pointer missing valid generation";
+        return false;
+    }
+    out_cur_gen = static_cast<std::uint64_t>(g);
+    if (cp->find("session_id") && cp->find("session_id")->is_string()) {
+        out_cur_session = cp->find("session_id")->get_string();
+    }
+    return true;
+}
+} // namespace
+
+bool check_project_write_conflict_cpp(
+    const std::filesystem::path &workspace_state_dir,
+    const std::string &project_id,
+    const std::string &session_id,
+    std::uint64_t expected_base_generation,
+    bool enforce_conflict_check,
+    const std::filesystem::path &target_file_path,
+    const std::string &expected_target_file_path,
+    const std::string &expected_target_jcs_sha256,
+    std::string *error_out) {
+    if (!enforce_conflict_check) return true;
+    if (is_valid_uuid(project_id) && !workspace_state_dir.empty()) {
+        const auto rec_dir = workspace_state_dir / "recovery" / project_id;
+        std::error_code ec;
+        if (std::filesystem::exists(rec_dir, ec)) {
+            bool has_ptr = false;
+            std::uint64_t cur_gen = 0;
+            std::string cur_session;
+            std::string ptr_err;
+            if (!read_committed_pointer_info(rec_dir, project_id, has_ptr, cur_gen, cur_session, &ptr_err)) {
+                if (error_out) *error_out = ptr_err;
+                return false;
+            }
+            if (has_ptr && cur_gen != expected_base_generation) {
+                if (error_out) {
+                    *error_out = "Stale-session conflict on project " + project_id +
+                                 ": committed generation " + std::to_string(cur_gen) +
+                                 " (session " + (cur_session.empty() ? "<none>" : cur_session.substr(0, 8)) +
+                                 ") != session base generation " + std::to_string(expected_base_generation);
+                }
+                return false;
+            }
+        }
+    }
+
+    std::error_code ec;
+    if (!target_file_path.empty() && !expected_target_file_path.empty() &&
+        !expected_target_jcs_sha256.empty() && std::filesystem::exists(target_file_path, ec)) {
+        const auto p_tgt = std::filesystem::weakly_canonical(target_file_path, ec);
+        const auto p_exp = std::filesystem::weakly_canonical(std::filesystem::path(expected_target_file_path), ec);
+        if (!ec && p_tgt == p_exp) {
+            std::ifstream tfs(target_file_path, std::ios::binary);
+            if (!tfs.is_open()) {
+                if (error_out) *error_out = "Cannot inspect existing project file for conflict check";
+                return false;
+            }
+            std::string disk_text((std::istreambuf_iterator<char>(tfs)), std::istreambuf_iterator<char>());
+            if (const auto dp = json::parse(disk_text); dp.has_value()) {
+                const std::string disk_sha = json::jcs_sha256_hex(*dp);
+                if (disk_sha != expected_target_jcs_sha256) {
+                    if (error_out) {
+                        *error_out = "Stale-session primary file conflict on " + target_file_path.filename().string() +
+                                     ": on-disk document changed since loaded/last saved by this session";
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool save_project_recovery_snapshot_cpp(
     const std::filesystem::path &workspace_state_dir,
     const std::string &project_id,
@@ -2613,26 +2832,20 @@ bool save_project_recovery_snapshot_cpp(
         return false;
     }
 
+    std::string lock_err;
+    ScopedProjectLock rec_lock(rec_dir / "writer.lock", &lock_err);
+    if (!rec_lock.locked()) {
+        if (error_out) *error_out = lock_err;
+        return false;
+    }
+
+    bool has_ptr = false;
     std::uint64_t cur_gen = 0;
     std::string cur_session;
-    const auto committed_path = rec_dir / "committed.v2.json";
-    if (std::filesystem::exists(committed_path, ec)) {
-        std::ifstream cfs(committed_path, std::ios::binary);
-        if (cfs.is_open()) {
-            std::string ctxt((std::istreambuf_iterator<char>(cfs)), std::istreambuf_iterator<char>());
-            if (const auto cp = json::parse(ctxt); cp.has_value() && cp->is_object()) {
-                std::int64_t g = 0;
-                if (cp->find("generation") && cp->find("generation")->try_i64(g) && g >= 0) {
-                    cur_gen = static_cast<std::uint64_t>(g);
-                }
-                if (cp->find("session_id") && cp->find("session_id")->is_string()) {
-                    cur_session = cp->find("session_id")->get_string();
-                }
-            }
-        }
+    if (!read_committed_pointer_info(rec_dir, project_id, has_ptr, cur_gen, cur_session, error_out)) {
+        return false;
     }
-    if (enforce_conflict_check && !session_id.empty() && !cur_session.empty() &&
-        cur_session != session_id && cur_gen != expected_base_generation) {
+    if (enforce_conflict_check && has_ptr && cur_gen != expected_base_generation) {
         if (error_out) {
             *error_out = "Concurrent session conflict on project " + project_id +
                          ": committed generation " + std::to_string(cur_gen) +
@@ -2654,42 +2867,56 @@ bool save_project_recovery_snapshot_cpp(
         }
     }
 
+    static std::atomic<std::uint64_t> stage_seq{1};
+#ifdef _WIN32
+    const unsigned long self_pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long self_pid = static_cast<unsigned long>(getpid());
+#endif
+    const std::string stage_name =
+        ".staging_" + std::to_string(self_pid) + "_" + std::to_string(stage_seq.fetch_add(1));
+    const auto stage_dir = rec_dir / stage_name;
+    std::filesystem::create_directories(stage_dir, ec);
+    if (ec) {
+        if (error_out) *error_out = "Failed to create private recovery staging directory: " + ec.message();
+        return false;
+    }
+    auto cleanup_stage = [&]() {
+        std::error_code rm_ec;
+        std::filesystem::remove_all(stage_dir, rm_ec);
+    };
+
     const std::uint64_t next_gen = max_seen_gen + 1;
     char gbuf[32]{};
     std::snprintf(gbuf, sizeof(gbuf), "gen_%06llu", static_cast<unsigned long long>(next_gen));
     const std::string gen_dir_name(gbuf);
     const auto gen_dir = rec_dir / gen_dir_name;
-    std::filesystem::remove_all(gen_dir, ec);
-    std::filesystem::create_directories(gen_dir, ec);
-    if (ec) {
-        if (error_out) *error_out = "Failed to create recovery generation directory: " + ec.message();
-        return false;
-    }
 
     const std::filesystem::path eff_asset_src =
         !asset_source_root.empty() ? asset_source_root : target_file_hint.parent_path();
-    const auto asset_stage = stage_document_assets_cpp(*parsed, eff_asset_src, gen_dir, false);
+    const auto asset_stage = stage_document_assets_cpp(*parsed, eff_asset_src, stage_dir, false);
     if (!asset_stage.ok) {
-        std::filesystem::remove_all(gen_dir, ec);
+        cleanup_stage();
         if (error_out) *error_out = asset_stage.error_message;
         return false;
     }
 
     if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::BeforeSnapshotWrite) {
-        std::filesystem::remove_all(gen_dir, ec);
+        cleanup_stage();
         if (error_out) *error_out = "Simulated fault before recovery snapshot write";
         return false;
     }
 
-    const auto snap_path = gen_dir / "snapshot.v2.json";
+    const auto snap_path = stage_dir / "snapshot.v2.json";
     auto w1 = atomic_write_file(snap_path, v2_json_text);
     if (!w1.ok) {
-        std::filesystem::remove_all(gen_dir, ec);
+        cleanup_stage();
         if (error_out) *error_out = w1.error_message;
         return false;
     }
 
     if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::AfterSnapshotBeforeManifest) {
+        cleanup_stage();
         if (error_out) *error_out = "Simulated fault after snapshot write before manifest write";
         return false;
     }
@@ -2714,14 +2941,28 @@ bool save_project_recovery_snapshot_cpp(
     man.set("project_path", target_file_hint.filename().string());
     man.set("document_sha256", actual_doc_sha);
     man.set("engineering_input_sha256", actual_eng_sha);
-    auto w2 = atomic_write_file(gen_dir / "manifest.v2.json", json::serialize_pretty(man));
+    auto w2 = atomic_write_file(stage_dir / "manifest.v2.json", json::serialize_pretty(man));
     if (!w2.ok) {
+        cleanup_stage();
         if (error_out) *error_out = w2.error_message;
         return false;
     }
 
     if (fault_hook && fault_hook->fail_at == RecoveryFaultHook::Stage::AfterManifestBeforeCommitPointer) {
+        cleanup_stage();
         if (error_out) *error_out = "Simulated fault after manifest write before committed generation pointer";
+        return false;
+    }
+
+    if (std::filesystem::exists(gen_dir, ec)) {
+        cleanup_stage();
+        if (error_out) *error_out = "Generation directory collision on " + gen_dir_name;
+        return false;
+    }
+    std::filesystem::rename(stage_dir, gen_dir, ec);
+    if (ec) {
+        cleanup_stage();
+        if (error_out) *error_out = "Failed to promote staged recovery generation: " + ec.message();
         return false;
     }
 
@@ -2742,8 +2983,9 @@ bool save_project_recovery_snapshot_cpp(
         commit_hook.fail_at = TransactionalFaultHook::Stage::BeforeAtomicReplace;
         tx_hook = &commit_hook;
     }
-    auto w3 = atomic_write_file(committed_path, json::serialize_pretty(committed), tx_hook);
+    auto w3 = atomic_write_file(rec_dir / "committed.v2.json", json::serialize_pretty(committed), tx_hook);
     if (!w3.ok) {
+        std::filesystem::remove_all(gen_dir, ec);
         if (error_out) *error_out = w3.error_message;
         return false;
     }

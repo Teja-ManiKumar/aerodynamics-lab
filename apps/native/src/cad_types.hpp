@@ -172,13 +172,55 @@ struct WorkplaneSpec {
     std::string face_topo_id;
 };
 
+enum class SketchConstraintStatus {
+    UnderConstrained = 0,
+    FullyConstrained = 1,
+    RedundantlyConstrained = 2,
+    Inconsistent = 3,
+    Singular = 4,
+};
+
+inline const char *sketch_constraint_status_name(SketchConstraintStatus s) {
+    switch (s) {
+    case SketchConstraintStatus::UnderConstrained: return "UnderConstrained";
+    case SketchConstraintStatus::FullyConstrained: return "FullyConstrained";
+    case SketchConstraintStatus::RedundantlyConstrained: return "RedundantlyConstrained";
+    case SketchConstraintStatus::Inconsistent: return "Inconsistent";
+    case SketchConstraintStatus::Singular: return "Singular";
+    }
+    return "UnderConstrained";
+}
+
+enum class GeometryValidityStatus {
+    ValidAuthoritative = 0,
+    ApproximatePreview = 1,
+    Pending = 2,
+    Failed = 3,
+    Unsupported = 4,
+};
+
+inline const char *geometry_validity_status_name(GeometryValidityStatus s) {
+    switch (s) {
+    case GeometryValidityStatus::ValidAuthoritative: return "ValidAuthoritative";
+    case GeometryValidityStatus::ApproximatePreview: return "ApproximatePreview";
+    case GeometryValidityStatus::Pending: return "Pending";
+    case GeometryValidityStatus::Failed: return "Failed";
+    case GeometryValidityStatus::Unsupported: return "Unsupported";
+    }
+    return "Pending";
+}
+
 struct FreeformSketchState {
     std::vector<FreeformSketchEntity> entities;
     std::vector<FreeformSketchConstraint> constraints;
     WorkplaneSpec workplane{};
     int dof = 0;
+    int redundant_constraints = 0;
     bool converged = true;
+    bool preserved_last_valid_on_fail = false;
     double max_residual = 0.0;
+    SketchConstraintStatus constraint_status = SketchConstraintStatus::UnderConstrained;
+    std::string solver_diagnostic;
 };
 
 struct FreeformCadFeature {
@@ -528,6 +570,8 @@ struct BrepFaceMeta {
 struct FreeformBrepCache {
     bool has_occt_mesh = false;
     bool occt_exact_brep = false;
+    GeometryValidityStatus validity_status = GeometryValidityStatus::Pending;
+    std::uint64_t design_rev_hash = 0;
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<int> tri_face_ids;
@@ -537,6 +581,20 @@ struct FreeformBrepCache {
     double mass_kg = 0.0;
     std::array<double, 3> cog_m{0.0, 0.0, 0.0};
     std::string status_summary = "No OCCT B-rep build yet";
+    std::string failure_reason;
+    bool healing_applied = false;
+    std::string healing_disclosure;
+    std::vector<std::string> ambiguous_topo_refs;
+    std::vector<std::string> unresolved_topo_refs;
+    bool last_valid_available = false;
+    std::vector<MeshVertex> last_valid_vertices;
+    std::vector<std::uint32_t> last_valid_indices;
+    std::vector<int> last_valid_tri_face_ids;
+    std::vector<EdgeVertex> last_valid_edges;
+    std::vector<BrepFaceMeta> last_valid_faces;
+    double last_valid_volume_m3 = 0.0;
+    double last_valid_mass_kg = 0.0;
+    std::array<double, 3> last_valid_cog_m{0.0, 0.0, 0.0};
 };
 
 struct EmbeddedCfdFeaCache {
@@ -601,6 +659,10 @@ struct GeneratedCADScene {
     std::vector<AssemblyPartSummary> assembly_parts;
     double custom_part_volume_m3 = 0.0;
     double custom_part_mass_kg = 0.0;
+    GeometryValidityStatus custom_part_validity = GeometryValidityStatus::ValidAuthoritative;
+    std::string custom_part_validity_reason;
+    bool has_authoritative_custom_mass = true;
+    bool has_approximate_preview_geometry = false;
     double reference_area_m2 = 0.0;
     double aspect_ratio = 0.0;
     lab::MechanicalMatesSolution latest_mates_solution{};
@@ -810,6 +872,8 @@ struct DocumentIdentityMeta {
     lab::SaveOperationResult last_save_result{};
     std::string recovery_session_id;
     std::uint64_t recovery_generation = 0;
+    std::string loaded_target_file_path;
+    std::string loaded_target_jcs_sha256;
 
     // Validated authoritative persistent V2 document + runtime baseline snapshot for lossless roundtrip.
     bool has_authoritative_doc = false;

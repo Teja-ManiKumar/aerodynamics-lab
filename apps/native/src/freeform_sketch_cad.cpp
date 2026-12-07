@@ -81,28 +81,60 @@ bool solve_linear_system(std::vector<double> A, std::vector<double> b, std::vect
 }
 
 int matrix_rank(std::vector<double> J, int m, int n) {
+    if (m <= 0 || n <= 0) return 0;
+    // Row-equilibrated column-pivoted Householder QR for scale-free CAD Jacobian rank.
+    std::vector<std::vector<double>> rows;
+    rows.reserve(m);
+    for (int i = 0; i < m; ++i) {
+        double rn2 = 0.0;
+        for (int j = 0; j < n; ++j) {
+            const double v = J[static_cast<std::size_t>(i) * n + j];
+            rn2 += v * v;
+        }
+        if (rn2 > 1e-24) {
+            const double inv = 1.0 / std::sqrt(rn2);
+            std::vector<double> r(n);
+            for (int j = 0; j < n; ++j) r[j] = J[static_cast<std::size_t>(i) * n + j] * inv;
+            rows.push_back(std::move(r));
+        }
+    }
+    const int mr = static_cast<int>(rows.size());
+    if (mr == 0) return 0;
+    // Work on columns for Householder QR: matrix M of shape (mr x n) stored as n columns of length mr.
+    std::vector<std::vector<double>> cols(n, std::vector<double>(mr, 0.0));
+    for (int i = 0; i < mr; ++i) {
+        for (int j = 0; j < n; ++j) cols[j][i] = rows[i][j];
+    }
     int rank = 0;
-    int col = 0;
-    for (int row = 0; row < m && col < n; ++col) {
-        int piv = row;
-        double best = std::abs(J[row * n + col]);
-        for (int r = row + 1; r < m; ++r) {
-            if (std::abs(J[r * n + col]) > best) {
-                best = std::abs(J[r * n + col]);
-                piv = r;
+    const int k_max = std::min(mr, n);
+    for (int k = 0; k < k_max; ++k) {
+        int piv = k;
+        double best_n2 = 0.0;
+        for (int j = k; j < n; ++j) {
+            double c2 = 0.0;
+            for (int i = k; i < mr; ++i) c2 += cols[j][i] * cols[j][i];
+            if (c2 > best_n2) {
+                best_n2 = c2;
+                piv = j;
             }
         }
-        if (best < 1e-5) continue;
-        if (piv != row) {
-            for (int j = col; j < n; ++j) std::swap(J[row * n + j], J[piv * n + j]);
-        }
-        const double inv = 1.0 / J[row * n + col];
-        for (int r = row + 1; r < m; ++r) {
-            const double f = J[r * n + col] * inv;
-            for (int j = col; j < n; ++j) J[r * n + j] -= f * J[row * n + j];
+        if (best_n2 < 1e-12) break;
+        if (piv != k) std::swap(cols[k], cols[piv]);
+        double norm_x = std::sqrt(best_n2);
+        std::vector<double> u(mr - k, 0.0);
+        for (int i = k; i < mr; ++i) u[i - k] = cols[k][i];
+        u[0] += (u[0] >= 0.0) ? norm_x : -norm_x;
+        double u2 = 0.0;
+        for (double v : u) u2 += v * v;
+        if (u2 > 1e-24) {
+            const double scale = 2.0 / u2;
+            for (int j = k; j < n; ++j) {
+                double dot = 0.0;
+                for (int i = k; i < mr; ++i) dot += u[i - k] * cols[j][i];
+                for (int i = k; i < mr; ++i) cols[j][i] -= scale * dot * u[i - k];
+            }
         }
         ++rank;
-        ++row;
     }
     return rank;
 }
@@ -276,6 +308,7 @@ void init_default_freeform_sketch(CustomPartParams &part) {
 }
 
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
+    const auto backup_entities = sketch.entities;
     std::unordered_map<std::string, std::size_t> by_id;
     std::vector<int> var_start(sketch.entities.size());
     std::vector<double> q;
@@ -493,6 +526,22 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
 
     double max_r = 0.0;
     int rank = 0;
+    int n_eq = 0;
+    bool has_zero_row = false;
+    auto compute_jacobian = [&](const std::vector<double> &qv, int m) -> std::vector<double> {
+        std::vector<double> J(static_cast<std::size_t>(m) * n_vars, 0.0);
+        constexpr double h = 1e-7;
+        for (int j = 0; j < n_vars; ++j) {
+            auto qp = qv;
+            auto qm = qv;
+            qp[j] += h;
+            qm[j] -= h;
+            const auto rp = eval_res(qp);
+            const auto rm = eval_res(qm);
+            for (int i = 0; i < m; ++i) J[i * n_vars + j] = (rp[i] - rm[i]) / (2.0 * h);
+        }
+        return J;
+    };
     if (n_vars > 0 && !sketch.constraints.empty()) {
         double lam = 1e-5;
         for (int it = 0; it < 40; ++it) {
@@ -504,13 +553,7 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
             for (double v : r) { norm2 += v * v; max_r = std::max(max_r, std::abs(v)); }
             if (max_r < 1e-9) break;
 
-            std::vector<double> J(static_cast<std::size_t>(m) * n_vars, 0.0);
-            for (int j = 0; j < n_vars; ++j) {
-                auto qp = q;
-                qp[j] += 1e-7;
-                const auto rp = eval_res(qp);
-                for (int i = 0; i < m; ++i) J[i * n_vars + j] = (rp[i] - r[i]) * 1e7;
-            }
+            const auto J = compute_jacobian(q, m);
             std::vector<double> A(static_cast<std::size_t>(n_vars) * n_vars, 0.0), b(n_vars, 0.0), dq;
             for (int row = 0; row < n_vars; ++row) {
                 A[row * n_vars + row] = lam;
@@ -540,50 +583,79 @@ bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
             }
         }
         const auto rf = eval_res(q);
+        n_eq = static_cast<int>(rf.size());
         max_r = 0.0;
         for (double v : rf) max_r = std::max(max_r, std::abs(v));
         if (!rf.empty()) {
             const int m = static_cast<int>(rf.size());
-            std::vector<double> Jf(static_cast<std::size_t>(m) * n_vars, 0.0);
-            for (int j = 0; j < n_vars; ++j) {
-                auto qp = q;
-                qp[j] += 1e-7;
-                const auto rp = eval_res(qp);
-                for (int i = 0; i < m; ++i) Jf[i * n_vars + j] = (rp[i] - rf[i]) * 1e7;
+            auto Jf = compute_jacobian(q, m);
+            for (int i = 0; i < m; ++i) {
+                double rn2 = 0.0;
+                for (int j = 0; j < n_vars; ++j) rn2 += Jf[i * n_vars + j] * Jf[i * n_vars + j];
+                if (rn2 <= 1e-18) has_zero_row = true;
             }
             rank = matrix_rank(std::move(Jf), m, n_vars);
         }
     }
 
-    for (std::size_t i = 0; i < sketch.entities.size(); ++i) {
-        const int s = var_start[i];
-        auto &e = sketch.entities[i];
-        if (e.kind == FreeformEntityKind::Line) {
-            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
-            e.x1 = static_cast<float>(q[s + 2]); e.y1 = static_cast<float>(q[s + 3]);
-        } else if (e.kind == FreeformEntityKind::Circle) {
-            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
-            e.radius = static_cast<float>(q[s + 2]);
-        } else if (e.kind == FreeformEntityKind::Arc) {
-            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
-            e.radius = static_cast<float>(q[s + 2]);
-            e.start_deg = static_cast<float>(q[s + 3]); e.end_deg = static_cast<float>(q[s + 4]);
-        } else if (e.kind == FreeformEntityKind::Slot) {
-            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
-            e.x1 = static_cast<float>(q[s + 2]); e.width_m = static_cast<float>(q[s + 3]);
-        } else if (e.kind == FreeformEntityKind::Polygon) {
-            e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
-            e.radius = static_cast<float>(q[s + 2]);
-        } else {
-            for (std::size_t k = 0; k < e.spline_pts.size(); ++k) {
-                e.spline_pts[k][0] = static_cast<float>(q[s + 2 * k]);
-                e.spline_pts[k][1] = static_cast<float>(q[s + 2 * k + 1]);
+    const bool ok = (n_eq == 0) || (max_r < 2e-4);
+    const int redundant = std::max(0, n_eq - rank);
+    const int dof = std::max(0, n_vars - rank);
+    sketch.max_residual = max_r;
+    sketch.redundant_constraints = redundant;
+    sketch.dof = dof;
+    if (ok && !(n_eq > 0 && (rank == 0 || has_zero_row))) {
+        for (std::size_t i = 0; i < sketch.entities.size(); ++i) {
+            const int s = var_start[i];
+            auto &e = sketch.entities[i];
+            if (e.kind == FreeformEntityKind::Line) {
+                e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+                e.x1 = static_cast<float>(q[s + 2]); e.y1 = static_cast<float>(q[s + 3]);
+            } else if (e.kind == FreeformEntityKind::Circle) {
+                e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+                e.radius = static_cast<float>(q[s + 2]);
+            } else if (e.kind == FreeformEntityKind::Arc) {
+                e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+                e.radius = static_cast<float>(q[s + 2]);
+                e.start_deg = static_cast<float>(q[s + 3]); e.end_deg = static_cast<float>(q[s + 4]);
+            } else if (e.kind == FreeformEntityKind::Slot) {
+                e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+                e.x1 = static_cast<float>(q[s + 2]); e.width_m = static_cast<float>(q[s + 3]);
+            } else if (e.kind == FreeformEntityKind::Polygon) {
+                e.x0 = static_cast<float>(q[s]); e.y0 = static_cast<float>(q[s + 1]);
+                e.radius = static_cast<float>(q[s + 2]);
+            } else {
+                for (std::size_t k = 0; k < e.spline_pts.size(); ++k) {
+                    e.spline_pts[k][0] = static_cast<float>(q[s + 2 * k]);
+                    e.spline_pts[k][1] = static_cast<float>(q[s + 2 * k + 1]);
+                }
             }
         }
+        sketch.converged = true;
+        sketch.preserved_last_valid_on_fail = false;
+        if (n_eq > 0 && dof == 0 && redundant > 0) {
+            sketch.constraint_status = SketchConstraintStatus::RedundantlyConstrained;
+            sketch.solver_diagnostic = "Compatibly over-constrained (0 DOF, " + std::to_string(redundant) + " redundant)";
+        } else if (n_eq > 0 && dof == 0) {
+            sketch.constraint_status = SketchConstraintStatus::FullyConstrained;
+            sketch.solver_diagnostic = "Fully constrained (0 DOF)";
+        } else {
+            sketch.constraint_status = SketchConstraintStatus::UnderConstrained;
+            sketch.solver_diagnostic = "Under-constrained (" + std::to_string(dof) + " DOF)";
+        }
+    } else {
+        // Preserve last valid sketch geometry when constraints conflict or are singular.
+        sketch.entities = backup_entities;
+        sketch.converged = false;
+        sketch.preserved_last_valid_on_fail = true;
+        if (rank == 0 || has_zero_row) {
+            sketch.constraint_status = SketchConstraintStatus::Singular;
+            sketch.solver_diagnostic = "Singular constraint Jacobian (degenerate geometry or rank 0); last valid sketch preserved";
+        } else {
+            sketch.constraint_status = SketchConstraintStatus::Inconsistent;
+            sketch.solver_diagnostic = "Inconsistent / conflicting constraints (residual=" + std::to_string(max_r) + "); last valid sketch preserved";
+        }
     }
-    sketch.max_residual = max_r;
-    sketch.converged = (max_r < 2e-4);
-    sketch.dof = std::max(0, n_vars - rank);
     return sketch.converged;
 }
 
@@ -664,10 +736,12 @@ PickedFaceResult pick_face_under_cursor(const GeneratedCADScene &scene, const Fr
 }
 
 std::string build_freeform_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
-                                            const std::filesystem::path &export_dir) {
+                                            const std::filesystem::path &export_dir,
+                                            std::uint64_t design_rev_hash) {
     std::ostringstream oss;
     oss << "{\n"
         << "  \"part_name\": \"" << part.part_name << "\",\n"
+        << "  \"design_rev_hash\": " << design_rev_hash << ",\n"
         << "  \"density_kg_m3\": " << part.density_kg_m3 << ",\n"
         << "  \"density_source\": \"builtin_material_library\",\n"
         << "  \"mesh_out_path\": \"" << mesh_out_path.generic_string() << "\",\n"
@@ -768,17 +842,100 @@ std::string read_str_field(const std::string &obj, const char *key, const char *
 }
 } // namespace
 
+bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
+    if (!cache.last_valid_available || cache.last_valid_indices.empty()) return false;
+    cache.vertices = cache.last_valid_vertices;
+    cache.indices = cache.last_valid_indices;
+    cache.tri_face_ids = cache.last_valid_tri_face_ids;
+    cache.edges = cache.last_valid_edges;
+    cache.faces = cache.last_valid_faces;
+    cache.volume_m3 = cache.last_valid_volume_m3;
+    cache.mass_kg = cache.last_valid_mass_kg;
+    cache.cog_m = cache.last_valid_cog_m;
+    cache.has_occt_mesh = true;
+    cache.occt_exact_brep = true;
+    cache.validity_status = GeometryValidityStatus::ValidAuthoritative;
+    cache.status_summary = "Restored last valid OCCT B-Rep (" + std::to_string(cache.faces.size()) + " faces, " +
+                           std::to_string(cache.indices.size() / 3) + " tris)";
+    return true;
+}
+
 bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache) {
+    // Preserve last valid authoritative B-Rep snapshot before overwriting with a new or failed rebuild.
+    if (cache.has_occt_mesh && cache.occt_exact_brep &&
+        cache.validity_status == GeometryValidityStatus::ValidAuthoritative && !cache.indices.empty()) {
+        cache.last_valid_available = true;
+        cache.last_valid_vertices = cache.vertices;
+        cache.last_valid_indices = cache.indices;
+        cache.last_valid_tri_face_ids = cache.tri_face_ids;
+        cache.last_valid_edges = cache.edges;
+        cache.last_valid_faces = cache.faces;
+        cache.last_valid_volume_m3 = cache.volume_m3;
+        cache.last_valid_mass_kg = cache.mass_kg;
+        cache.last_valid_cog_m = cache.cog_m;
+    }
+
+    auto mark_failed = [&](const std::string &reason) -> bool {
+        cache.has_occt_mesh = false;
+        cache.occt_exact_brep = false;
+        cache.validity_status = GeometryValidityStatus::Failed;
+        cache.failure_reason = reason;
+        cache.vertices.clear();
+        cache.indices.clear();
+        cache.tri_face_ids.clear();
+        cache.edges.clear();
+        cache.faces.clear();
+        cache.volume_m3 = 0.0;
+        cache.mass_kg = 0.0;
+        cache.status_summary = std::string("OCCT B-Rep Failed: ") + reason +
+                               (cache.last_valid_available ? " (last valid snapshot retained)" : "");
+        return false;
+    };
+
     std::ifstream ifs(mesh_json_path);
-    if (!ifs) return false;
+    if (!ifs) return mark_failed("Missing OCCT mesh payload");
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (text.empty()) return false;
+    if (text.empty()) return mark_failed("Empty OCCT mesh payload");
+
+    auto read_bool_opt = [&](const char *key, bool def_v) -> bool {
+        const std::string pat = std::string("\"") + key + "\"";
+        const auto kp = text.find(pat);
+        if (kp == std::string::npos) return def_v;
+        const auto col = text.find(':', kp + pat.size());
+        if (col == std::string::npos) return def_v;
+        const auto tpos = text.find("true", col + 1);
+        const auto fpos_b = text.find("false", col + 1);
+        const auto stop = text.find_first_of(",}\n", col + 1);
+        if (tpos != std::string::npos && (stop == std::string::npos || tpos < stop)) return true;
+        if (fpos_b != std::string::npos && (stop == std::string::npos || fpos_b < stop)) return false;
+        return def_v;
+    };
+    {
+        const auto kp = text.find("\"design_rev_hash\"");
+        if (kp != std::string::npos) {
+            const auto colon = text.find(':', kp + 17);
+            if (colon != std::string::npos) {
+                const char *start = text.c_str() + colon + 1;
+                char *endp = nullptr;
+                const unsigned long long v = std::strtoull(start, &endp, 10);
+                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
+            }
+        }
+    }
+    const std::string err_msg = read_str_field(text, "error", "");
+    const bool ok_flag = read_bool_opt("ok", true) && (read_str_field(text, "status", "") != "failed");
+    const bool brep_ok = read_bool_opt("brep_check_valid", true) && read_bool_opt("is_valid", true);
+    if (!ok_flag) {
+        return mark_failed(err_msg.empty() ? "Worker build failed" : err_msg);
+    }
 
     const auto v_nums = parse_number_array_section(text, "vertices");
     const auto i_nums = parse_number_array_section(text, "indices");
     const auto e_nums = parse_number_array_section(text, "edges");
     const auto vol_nums = parse_number_array_section(text, "volume_m3");
-    if (v_nums.size() < 21 || i_nums.size() < 3) return false;
+    if (v_nums.size() < 21 || i_nums.size() < 3) {
+        return mark_failed(err_msg.empty() ? "Empty tessellation in OCCT payload" : err_msg);
+    }
 
     cache.vertices.clear();
     cache.indices.clear();
@@ -824,6 +981,8 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
     cache.mass_kg = read_scalar("mass_kg", 0.0);
     const auto cog = parse_number_array_section(text, "center_of_mass_m");
     if (cog.size() == 3) cache.cog_m = {cog[0], cog[1], cog[2]};
+    cache.healing_applied = read_bool_opt("healing_applied", false);
+    cache.healing_disclosure = read_str_field(text, "healing_summary", "");
 
     // Parse faces list metadata
     const auto fpos = text.find("\"faces\"");
@@ -850,10 +1009,29 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
             scan = brace_end + 1;
         }
     }
-    cache.has_occt_mesh = !cache.indices.empty();
-    cache.occt_exact_brep = cache.has_occt_mesh;
-    cache.status_summary = "OCCT B-Rep Ready (" + std::to_string(cache.faces.size()) + " faces, " +
-                           std::to_string(cache.indices.size() / 3) + " tris)";
+    cache.ambiguous_topo_refs.clear();
+    cache.unresolved_topo_refs.clear();
+    const bool valid_brep = !cache.indices.empty() && brep_ok && cache.volume_m3 > 0.0;
+    cache.has_occt_mesh = valid_brep;
+    cache.occt_exact_brep = valid_brep;
+    cache.validity_status = valid_brep ? GeometryValidityStatus::ValidAuthoritative : GeometryValidityStatus::Failed;
+    cache.failure_reason = valid_brep ? "" : "BRepCheck invalid or non-positive volume";
+    if (valid_brep) {
+        cache.last_valid_available = true;
+        cache.last_valid_vertices = cache.vertices;
+        cache.last_valid_indices = cache.indices;
+        cache.last_valid_tri_face_ids = cache.tri_face_ids;
+        cache.last_valid_edges = cache.edges;
+        cache.last_valid_faces = cache.faces;
+        cache.last_valid_volume_m3 = cache.volume_m3;
+        cache.last_valid_mass_kg = cache.mass_kg;
+        cache.last_valid_cog_m = cache.cog_m;
+    }
+    cache.status_summary = valid_brep
+                               ? ("OCCT B-Rep Ready (" + std::to_string(cache.faces.size()) + " faces, " +
+                                  std::to_string(cache.indices.size() / 3) + " tris)" +
+                                  (cache.healing_applied ? " [HEALED]" : ""))
+                               : ("OCCT B-Rep Failed: " + cache.failure_reason);
     (void)vol_nums;
     return cache.has_occt_mesh;
 }

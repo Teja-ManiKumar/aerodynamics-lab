@@ -132,8 +132,38 @@ struct SaveOperationResult {
     SaveStatus status = SaveStatus::Failed;
     bool main_document_saved = false;
     bool recovery_snapshot_saved = false;
+    bool conflict_detected = false;
     std::string detail;
 };
+
+// Cross-thread + OS-backed exclusive advisory file lock for project/recovery publication.
+class ScopedProjectLock {
+public:
+    explicit ScopedProjectLock(const std::filesystem::path &lock_file_path, std::string *error_out = nullptr);
+    ~ScopedProjectLock();
+    ScopedProjectLock(const ScopedProjectLock &) = delete;
+    ScopedProjectLock &operator=(const ScopedProjectLock &) = delete;
+    bool locked() const { return locked_; }
+    const std::string &error() const { return error_; }
+
+private:
+    struct Impl;
+    Impl *impl_ = nullptr;
+    bool locked_ = false;
+    std::string error_;
+};
+
+// Checks for stale-session recovery generation or on-disk primary file divergence before saving.
+bool check_project_write_conflict_cpp(
+    const std::filesystem::path &workspace_state_dir,
+    const std::string &project_id,
+    const std::string &session_id,
+    std::uint64_t expected_base_generation,
+    bool enforce_conflict_check,
+    const std::filesystem::path &target_file_path,
+    const std::string &expected_target_file_path,
+    const std::string &expected_target_jcs_sha256,
+    std::string *error_out = nullptr);
 
 struct FileWriteResult {
     bool ok = false;

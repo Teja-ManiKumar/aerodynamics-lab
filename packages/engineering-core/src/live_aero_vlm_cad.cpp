@@ -1413,7 +1413,9 @@ std::string export_brep_to_step_ap214(const BrepBody &body, const std::string &p
         os << "#" << face_ids[i];
     }
     os << "));\n";
-    os << "#" << id << "=MANIFOLD_SOLID_BREP('" << part_name << "',#" << sh << ");\nENDSEC;\nEND-ISO-10303-21;\n";
+    os << "#" << id++ << "=MANIFOLD_SOLID_BREP('" << part_name << "',#" << sh << ");\n";
+    os << "#" << id << "=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n";
+    os << "ENDSEC;\nEND-ISO-10303-21;\n";
     return os.str();
 }
 
@@ -1671,6 +1673,27 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
         }
     }
 
+    // First pass: detect explicit STEP length unit factor -> SI meters (preserve 1.0 when undeclared)
+    double length_scale_to_m = 1.0;
+    {
+        std::string upper_step;
+        upper_step.reserve(cleaned.size());
+        for (unsigned char ch : cleaned) upper_step.push_back(static_cast<char>(std::toupper(ch)));
+        if (upper_step.find("SI_UNIT") != std::string::npos) {
+            if (upper_step.find("MILLI") != std::string::npos && upper_step.find("METRE") != std::string::npos) {
+                length_scale_to_m = 1e-3;
+            } else if (upper_step.find("CENTI") != std::string::npos && upper_step.find("METRE") != std::string::npos) {
+                length_scale_to_m = 1e-2;
+            } else if (upper_step.find("MICRO") != std::string::npos && upper_step.find("METRE") != std::string::npos) {
+                length_scale_to_m = 1e-6;
+            } else if (upper_step.find("CONVERSION_BASED_UNIT('INCH'") != std::string::npos) {
+                length_scale_to_m = 0.0254;
+            } else if (upper_step.find("CONVERSION_BASED_UNIT('FOOT'") != std::string::npos) {
+                length_scale_to_m = 0.3048;
+            }
+        }
+    }
+
     std::istringstream iss(cleaned);
     std::string rec;
     while (std::getline(iss, rec, ';')) {
@@ -1689,7 +1712,9 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
             const auto p0 = rhs.rfind('('), p1 = rhs.find(')', p0);
             if (p0 != std::string::npos && p1 != std::string::npos) {
                 const auto v = parse_doubles(rhs.substr(p0 + 1, p1 - p0 - 1));
-                if (v.size() >= 3) cart_pts[eid] = {v[0], v[1], v[2]};
+                if (v.size() >= 3) {
+                    cart_pts[eid] = {v[0] * length_scale_to_m, v[1] * length_scale_to_m, v[2] * length_scale_to_m};
+                }
             }
         } else if (rhs.find("DIRECTION") == 0) {
             const auto p0 = rhs.rfind('('), p1 = rhs.find(')', p0);
@@ -1718,7 +1743,7 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
             const auto refs = parse_refs(rhs);
             const auto vals = parse_doubles(rhs);
             if (!refs.empty()) cg.axis_id = refs[0];
-            if (!vals.empty()) cg.radius = vals.back();
+            if (!vals.empty()) cg.radius = vals.back() * length_scale_to_m;
             curve_geoms[eid] = cg;
         } else if (rhs.find("B_SPLINE_CURVE") != std::string::npos) {
             StepCurveGeom cg;
@@ -1752,22 +1777,31 @@ BrepBody import_step_ap214_to_mesh(const std::string &step_text) {
         } else if (rhs.find("CYLINDRICAL_SURFACE") == 0) {
             const auto refs = parse_refs(rhs);
             const auto vals = parse_doubles(rhs);
-            analytic_surfs[eid] = {StepAnalyticKind::Cylinder, refs.empty() ? -1 : refs[0], vals.empty() ? 0.1 : vals.back(), 0.0, 0.0};
+            analytic_surfs[eid] = {StepAnalyticKind::Cylinder, refs.empty() ? -1 : refs[0],
+                                   vals.empty() ? (0.1 * length_scale_to_m) : (vals.back() * length_scale_to_m), 0.0, 0.0};
         } else if (rhs.find("CONICAL_SURFACE") == 0) {
             const auto refs = parse_refs(rhs);
             const auto vals = parse_doubles(rhs);
-            StepAnalyticSurf s{StepAnalyticKind::Cone, refs.empty() ? -1 : refs[0], 0.1, 0.0, 0.25};
-            if (vals.size() >= 2) { s.r1 = vals[vals.size() - 2]; s.semi_angle_rad = vals[vals.size() - 1]; }
+            StepAnalyticSurf s{StepAnalyticKind::Cone, refs.empty() ? -1 : refs[0], 0.1 * length_scale_to_m, 0.0, 0.25};
+            if (vals.size() >= 2) {
+                s.r1 = vals[vals.size() - 2] * length_scale_to_m;
+                s.semi_angle_rad = vals[vals.size() - 1];
+            }
             analytic_surfs[eid] = s;
         } else if (rhs.find("SPHERICAL_SURFACE") == 0) {
             const auto refs = parse_refs(rhs);
             const auto vals = parse_doubles(rhs);
-            analytic_surfs[eid] = {StepAnalyticKind::Sphere, refs.empty() ? -1 : refs[0], vals.empty() ? 0.1 : vals.back(), 0.0, 0.0};
+            analytic_surfs[eid] = {StepAnalyticKind::Sphere, refs.empty() ? -1 : refs[0],
+                                   vals.empty() ? (0.1 * length_scale_to_m) : (vals.back() * length_scale_to_m), 0.0, 0.0};
         } else if (rhs.find("TOROIDAL_SURFACE") == 0) {
             const auto refs = parse_refs(rhs);
             const auto vals = parse_doubles(rhs);
-            StepAnalyticSurf s{StepAnalyticKind::Torus, refs.empty() ? -1 : refs[0], 0.1, 0.02, 0.0};
-            if (vals.size() >= 2) { s.r1 = vals[vals.size() - 2]; s.r2 = vals[vals.size() - 1]; }
+            StepAnalyticSurf s{StepAnalyticKind::Torus, refs.empty() ? -1 : refs[0], 0.1 * length_scale_to_m,
+                               0.02 * length_scale_to_m, 0.0};
+            if (vals.size() >= 2) {
+                s.r1 = vals[vals.size() - 2] * length_scale_to_m;
+                s.r2 = vals[vals.size() - 1] * length_scale_to_m;
+            }
             analytic_surfs[eid] = s;
         } else if (rhs.find("B_SPLINE_SURFACE") != std::string::npos || rhs.find("RATIONAL_B_SPLINE_SURFACE") != std::string::npos) {
             // Parse compound/entity B_SPLINE_SURFACE_WITH_KNOTS(..., u_deg, v_deg, ((#..),(#..)), ...)

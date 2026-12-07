@@ -84,6 +84,10 @@ struct MechanicalMatesSolution {
     int total_free_dof = 0;
     int active_mates = 0;
     double max_loop_error_mm = 0.0;
+    bool has_inconsistent_loop = false;
+    int disconnected_body_count = 0;
+    std::vector<std::string> disconnected_bodies;
+    std::vector<std::string> inconsistent_mate_ids;
     double min_clearance_mm = 999.0;
     bool any_limit_violated = false;
     bool any_interference = false;
