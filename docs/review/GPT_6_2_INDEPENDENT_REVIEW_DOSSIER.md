@@ -409,3 +409,12 @@ Building on Sections 1–9 (`745cd403b374b492e3f4a72ccc12b532dd9c8f60`, previous
 - Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **all 5 exited `0`**.
 - Historical CFD JSONs (`vv_after_phase_geo/operator/steady/external_flow/force_balance.json`): **unmodified**.
 - Physical wind-tunnel/flight validation & multi-PC hardware gates remain `DEVELOPMENT` / open (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`–`P0D-032`).
+
+---
+
+## 11. Original Phase 1: Baseline Recovery & Audit Close-Out (`4b28942` -> HEAD)
+
+Building on Section 10 (`4b2894285955713823f883f4a13d2481ae0450b2`, CI [`47786697361`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/47786697361)) without modifying solver source code, frozen review JSONs, or Electrophysics Lab, the complete Phase 1 baseline recovery, planning reconciliation, twelve-phase crosswalk, defect classification (A–E), and confirmed Phase 2 entry state are recorded in [`PHASE_1_BASELINE_CLOSEOUT.md`](PHASE_1_BASELINE_CLOSEOUT.md):
+- **Canonical registry reconciled (`tasks.json`):** `150` tasks (`81` done, `69` todo, `next_build_task = P0D-018`; `70` sources, `20` `DEVELOPMENT` campaigns), with explicit disclosure of stale pointers (`AGENTS.md:86`, `WORKSPACE.md:10`), early deliverables (`P1-002..P4-006`, CFD, Phase 6A) vs pending gates behind `P0D-032`, and future stage ordering differences (`1->3->4->2` vs `1..12`).
+- **CFD & Phase 6A credited & scoped:** All 5 CFD JSONs and `vv_after_phase_6a_structural.json` preserved verbatim; cantilever Timoshenko errors (`52.9035% -> 23.0062% -> 11.2245%`) strictly classified as refinement regression evidence rather than universal structural accuracy.
+- **Phase 2 entry findings confirmed from code (`project.py`, `project_workflow.py`, `project.schema.json`, `worker_ipc.cpp`, `menus_and_panels.cpp`, `app_workbench.cpp`, `lab_project.py`):** Deterministic `uuid5` project IDs, `.aerolab-recovery`/`.local/recovery` shared-directory snapshot overwrite collisions, 4-vs-15 vehicle-family schema restrictions, 2-literal `Experiment.backend_id` restriction, and native flat JSON vs structured `EngineeringProject` `1.0` schema divergence.
