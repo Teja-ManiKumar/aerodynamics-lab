@@ -319,4 +319,6 @@ bool recover_project_snapshot_cpp(
     std::uint64_t *out_generation = nullptr,
     std::string *out_error_category = nullptr);
 
+bool remove_all_long_safe(const std::filesystem::path &target);
+
 } // namespace lab

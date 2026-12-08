@@ -882,6 +882,160 @@ bool compute_assembly_world_transforms(
     return true;
 }
 
+#ifdef _WIN32
+namespace {
+std::wstring to_win32_long_path(const std::filesystem::path &p) {
+    std::error_code ec;
+    std::filesystem::path abs_p = p.is_absolute() ? p : std::filesystem::absolute(p, ec);
+    if (ec || abs_p.empty()) abs_p = p;
+    abs_p = abs_p.lexically_normal();
+    abs_p.make_preferred();
+    std::wstring w = abs_p.wstring();
+    if (w.rfind(L"\\\\?\\", 0) == 0) return w;
+    if (w.rfind(L"\\\\", 0) == 0) {
+        return L"\\\\?\\UNC\\" + w.substr(2);
+    }
+    if (w.size() >= 2 && w[1] == L':') {
+        return L"\\\\?\\" + w;
+    }
+    return w;
+}
+} // namespace
+#endif
+
+static std::filesystem::path to_fs_path(const std::filesystem::path &p) {
+#ifdef _WIN32
+    const std::wstring lp = to_win32_long_path(p);
+    if (lp.size() >= 240) {
+        return std::filesystem::path(lp);
+    }
+    return p;
+#else
+    return p;
+#endif
+}
+
+static bool create_directories_long_safe(const std::filesystem::path &dir, std::error_code &ec) {
+    ec.clear();
+    if (dir.empty()) return true;
+    std::filesystem::create_directories(to_fs_path(dir), ec);
+    if (!ec) return true;
+#ifdef _WIN32
+    std::filesystem::path cur;
+    for (const auto &part : dir) {
+        cur /= part;
+        const std::wstring w = to_win32_long_path(cur);
+        if (cur.empty() || cur == cur.root_name() || cur == cur.root_path()) continue;
+        if (!CreateDirectoryW(w.c_str(), nullptr)) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_ALREADY_EXISTS) {
+                ec = std::error_code(static_cast<int>(err), std::system_category());
+                return false;
+            }
+        }
+    }
+    ec.clear();
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool path_exists_long_safe(const std::filesystem::path &p, std::error_code &ec) {
+    ec.clear();
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(to_win32_long_path(p).c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES;
+#else
+    return std::filesystem::exists(p, ec);
+#endif
+}
+
+static bool path_is_regular_file_long_safe(const std::filesystem::path &p, std::error_code &ec) {
+    ec.clear();
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(to_win32_long_path(p).c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+#else
+    return std::filesystem::is_regular_file(p, ec);
+#endif
+}
+
+#ifdef _WIN32
+static bool win32_remove_recursive_w(const std::wstring &wpath) {
+    const DWORD attrs = GetFileAttributesW(wpath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    }
+    if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(wpath.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return DeleteFileW(wpath.c_str()) != 0;
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return RemoveDirectoryW(wpath.c_str()) != 0;
+    }
+    WIN32_FIND_DATAW fd{};
+    const std::wstring pattern = (!wpath.empty() && wpath.back() == L'\\') ? (wpath + L"*") : (wpath + L"\\*");
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    bool ok = true;
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name(fd.cFileName);
+            if (name == L"." || name == L"..") continue;
+            const std::wstring child = (!wpath.empty() && wpath.back() == L'\\') ? (wpath + name) : (wpath + L"\\" + name);
+            if (!win32_remove_recursive_w(child)) {
+                ok = false;
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    if (!RemoveDirectoryW(wpath.c_str())) {
+        ok = false;
+    }
+    return ok;
+}
+
+static std::vector<std::string> list_subdir_names_long_safe(const std::filesystem::path &dir) {
+    std::vector<std::string> names;
+    const std::wstring dir_w = to_win32_long_path(dir);
+    const std::wstring pattern = (!dir_w.empty() && dir_w.back() == L'\\') ? (dir_w + L"*") : (dir_w + L"\\*");
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return names;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+        const std::wstring wname(fd.cFileName);
+        if (wname == L"." || wname == L"..") continue;
+        names.push_back(std::filesystem::path(wname).string());
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    return names;
+}
+#else
+static std::vector<std::string> list_subdir_names_long_safe(const std::filesystem::path &dir) {
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto &ent : std::filesystem::directory_iterator(dir, ec)) {
+        if (!ent.is_directory()) continue;
+        names.push_back(ent.path().filename().string());
+    }
+    return names;
+}
+#endif
+
+bool remove_all_long_safe(const std::filesystem::path &target) {
+#ifdef _WIN32
+    return win32_remove_recursive_w(to_win32_long_path(target));
+#else
+    std::error_code ec;
+    std::filesystem::remove_all(target, ec);
+    return !ec;
+#endif
+}
+
 FileWriteResult atomic_write_file(
     const std::filesystem::path &destination,
     const std::string &content,
@@ -890,7 +1044,7 @@ FileWriteResult atomic_write_file(
     std::error_code ec;
     const auto parent = destination.parent_path();
     if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
+        create_directories_long_safe(parent, ec);
         if (ec) {
             return {false, "Failed to create target directory: " + ec.message()};
         }
@@ -901,20 +1055,26 @@ FileWriteResult atomic_write_file(
 #else
     const unsigned long pid = static_cast<unsigned long>(getpid());
 #endif
-    const auto tmp_name = "." + destination.filename().string() + ".tmp." + std::to_string(pid) + "." + std::to_string(seq);
+    const auto tmp_name = ".tmp." + std::to_string(pid) + "." + std::to_string(seq);
     const auto tmp_path = (parent.empty() ? std::filesystem::path(".") : parent) / tmp_name;
 
+#ifdef _WIN32
+    const std::wstring tmp_w = to_win32_long_path(tmp_path);
+    const std::wstring dst_w = to_win32_long_path(destination);
+    auto cleanup_tmp = [&]() {
+        DeleteFileW(tmp_w.c_str());
+    };
+#else
     auto cleanup_tmp = [&]() {
         std::error_code rm_ec;
         std::filesystem::remove(tmp_path, rm_ec);
     };
+#endif
 
 #ifdef _WIN32
-    const std::wstring tmp_w = tmp_path.wstring();
-    const std::wstring dst_w = destination.wstring();
     HANDLE h = CreateFileW(tmp_w.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return {false, "CreateFileW temp file failed"};
+        return {false, "CreateFileW temp file failed (Win32 error " + std::to_string(GetLastError()) + ")"};
     }
     std::size_t written_total = 0;
     while (written_total < content.size()) {
@@ -942,11 +1102,12 @@ FileWriteResult atomic_write_file(
         cleanup_tmp();
         return {false, "Simulated fault before atomic replace"};
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
     bool replaced = false;
     DWORD last_err = 0;
     while (true) {
-        const bool dst_exists = std::filesystem::exists(destination, ec);
+        const DWORD dst_attr = GetFileAttributesW(dst_w.c_str());
+        const bool dst_exists = (dst_attr != INVALID_FILE_ATTRIBUTES);
         if (dst_exists) {
             if (ReplaceFileW(dst_w.c_str(), tmp_w.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
                 replaced = true;
@@ -1049,14 +1210,21 @@ bool verify_safe_relative_asset_path(
         }
         cur /= seg;
         std::error_code ec;
-        if (std::filesystem::is_symlink(cur, ec)) {
+#ifdef _WIN32
+        const std::wstring cur_w = to_win32_long_path(cur);
+        const std::filesystem::path cur_fs(cur_w);
+        if (std::filesystem::is_symlink(cur_fs, ec)) {
             if (error_out) *error_out = "Symlink rejected along asset path: " + cur.string();
             return false;
         }
-#ifdef _WIN32
-        const DWORD attrs = GetFileAttributesW(cur.wstring().c_str());
+        const DWORD attrs = GetFileAttributesW(cur_w.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
             if (error_out) *error_out = "Win32 reparse point / junction rejected along asset path: " + cur.string();
+            return false;
+        }
+#else
+        if (std::filesystem::is_symlink(cur, ec)) {
+            if (error_out) *error_out = "Symlink rejected along asset path: " + cur.string();
             return false;
         }
 #endif
@@ -1096,18 +1264,23 @@ bool verify_document_assets_safe(
             return false;
         }
         const auto full = asset_root / std::filesystem::path(rel);
+#ifdef _WIN32
+        const std::filesystem::path full_fs(to_win32_long_path(full));
+#else
+        const auto &full_fs = full;
+#endif
         std::error_code ec;
-        if (!std::filesystem::exists(full, ec)) {
+        if (!path_exists_long_safe(full, ec)) {
             if (error_category_out) *error_category_out = "missing_asset";
             if (error_detail_out) *error_detail_out = "Missing asset: " + rel;
             return false;
         }
-        if (!std::filesystem::is_regular_file(full, ec)) {
+        if (!path_is_regular_file_long_safe(full, ec)) {
             if (error_category_out) *error_category_out = "corrupt_asset";
             if (error_detail_out) *error_detail_out = "Asset is not a regular file: " + rel;
             return false;
         }
-        std::ifstream ifs(full, std::ios::binary);
+        std::ifstream ifs(full_fs, std::ios::binary);
         if (!ifs.is_open()) {
             if (error_category_out) *error_category_out = "missing_asset";
             if (error_detail_out) *error_detail_out = "Cannot open asset: " + rel;
@@ -1163,7 +1336,14 @@ FileWriteResult stage_document_assets_cpp(
         }
         const auto src_file = source_root / std::filesystem::path(rel);
         const auto dst_file = destination_root / std::filesystem::path(rel);
-        std::ifstream ifs(src_file, std::ios::binary);
+#ifdef _WIN32
+        const auto src_file_fs = std::filesystem::path(to_win32_long_path(src_file));
+        const auto dst_file_fs = std::filesystem::path(to_win32_long_path(dst_file));
+#else
+        const auto &src_file_fs = src_file;
+        const auto &dst_file_fs = dst_file;
+#endif
+        std::ifstream ifs(src_file_fs, std::ios::binary);
         if (!ifs.is_open()) {
             return {false, "Cannot open source asset for staging: " + rel};
         }
@@ -1171,11 +1351,11 @@ FileWriteResult stage_document_assets_cpp(
         if (sha256_hex_str(bytes) != expected_sha) {
             return {false, "Source asset SHA-256 mismatch during staging: " + rel};
         }
-        if (std::filesystem::exists(dst_file, ec)) {
-            if (!std::filesystem::is_regular_file(dst_file, ec)) {
+        if (path_exists_long_safe(dst_file, ec)) {
+            if (!path_is_regular_file_long_safe(dst_file, ec)) {
                 return {false, "Destination asset path exists and is not a regular file: " + rel};
             }
-            std::ifstream difs(dst_file, std::ios::binary);
+            std::ifstream difs(dst_file_fs, std::ios::binary);
             if (difs.is_open()) {
                 std::string dbytes((std::istreambuf_iterator<char>(difs)), std::istreambuf_iterator<char>());
                 if (sha256_hex_str(dbytes) == expected_sha) {
@@ -1196,9 +1376,9 @@ std::filesystem::path resolve_writable_state_dir(
     const std::string &subdir) {
     auto try_writable = [](const std::filesystem::path &dir) -> bool {
         std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
+        create_directories_long_safe(dir, ec);
         if (ec) return false;
-        const auto probe = dir / ".write_probe.tmp";
+        const auto probe = to_fs_path(dir / ".write_probe.tmp");
         std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) return false;
         ofs << "ok";
@@ -2615,7 +2795,7 @@ ScopedProjectLock::ScopedProjectLock(const std::filesystem::path &lock_file_path
     std::error_code ec;
     const auto parent = lock_file_path.parent_path();
     if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
+        create_directories_long_safe(parent, ec);
         if (ec) {
             error_ = "Failed to create lock directory: " + ec.message();
             if (error_out) *error_out = error_;
@@ -2626,7 +2806,7 @@ ScopedProjectLock::ScopedProjectLock(const std::filesystem::path &lock_file_path
     impl_->thread_guard = std::unique_lock<std::mutex>(*impl_->proc_mu);
 #ifdef _WIN32
     HANDLE h = CreateFileW(
-        lock_file_path.wstring().c_str(),
+        to_win32_long_path(lock_file_path).c_str(),
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
@@ -2703,8 +2883,9 @@ bool read_committed_pointer_info(
     out_cur_gen = 0;
     out_cur_session.clear();
     std::error_code ec;
-    const auto committed_path = rec_dir / "committed.v2.json";
-    if (!std::filesystem::exists(committed_path, ec)) {
+    const auto committed_raw = rec_dir / "committed.v2.json";
+    const auto committed_path = to_fs_path(committed_raw);
+    if (!path_exists_long_safe(committed_raw, ec)) {
         return true;
     }
     out_exists = true;
@@ -2749,14 +2930,14 @@ bool check_project_write_conflict_cpp(
     std::string *error_out) {
     if (!enforce_conflict_check) return true;
     if (is_valid_uuid(project_id) && !workspace_state_dir.empty()) {
-        const auto rec_dir = workspace_state_dir / "recovery" / project_id;
+        const auto rec_dir_raw = workspace_state_dir / "recovery" / project_id;
         std::error_code ec;
-        if (std::filesystem::exists(rec_dir, ec)) {
+        if (path_exists_long_safe(rec_dir_raw, ec)) {
             bool has_ptr = false;
             std::uint64_t cur_gen = 0;
             std::string cur_session;
             std::string ptr_err;
-            if (!read_committed_pointer_info(rec_dir, project_id, has_ptr, cur_gen, cur_session, &ptr_err)) {
+            if (!read_committed_pointer_info(rec_dir_raw, project_id, has_ptr, cur_gen, cur_session, &ptr_err)) {
                 if (error_out) *error_out = ptr_err;
                 return false;
             }
@@ -2774,11 +2955,11 @@ bool check_project_write_conflict_cpp(
 
     std::error_code ec;
     if (!target_file_path.empty() && !expected_target_file_path.empty() &&
-        !expected_target_jcs_sha256.empty() && std::filesystem::exists(target_file_path, ec)) {
+        !expected_target_jcs_sha256.empty() && path_exists_long_safe(target_file_path, ec)) {
         const auto p_tgt = std::filesystem::weakly_canonical(target_file_path, ec);
         const auto p_exp = std::filesystem::weakly_canonical(std::filesystem::path(expected_target_file_path), ec);
         if (!ec && p_tgt == p_exp) {
-            std::ifstream tfs(target_file_path, std::ios::binary);
+            std::ifstream tfs(to_fs_path(target_file_path), std::ios::binary);
             if (!tfs.is_open()) {
                 if (error_out) *error_out = "Cannot inspect existing project file for conflict check";
                 return false;
@@ -2826,7 +3007,7 @@ bool save_project_recovery_snapshot_cpp(
 
     const auto rec_dir = workspace_state_dir / "recovery" / project_id;
     std::error_code ec;
-    std::filesystem::create_directories(rec_dir, ec);
+    create_directories_long_safe(rec_dir, ec);
     if (ec) {
         if (error_out) *error_out = "Failed to create recovery directory: " + ec.message();
         return false;
@@ -2855,9 +3036,7 @@ bool save_project_recovery_snapshot_cpp(
     }
 
     std::uint64_t max_seen_gen = cur_gen;
-    for (const auto &ent : std::filesystem::directory_iterator(rec_dir, ec)) {
-        if (!ent.is_directory()) continue;
-        const std::string fn = ent.path().filename().string();
+    for (const auto &fn : list_subdir_names_long_safe(rec_dir)) {
         if (fn.rfind("gen_", 0) == 0 && fn.size() > 4) {
             try {
                 const auto gnum = static_cast<std::uint64_t>(std::stoull(fn.substr(4)));
@@ -2874,16 +3053,15 @@ bool save_project_recovery_snapshot_cpp(
     const unsigned long self_pid = static_cast<unsigned long>(getpid());
 #endif
     const std::string stage_name =
-        ".staging_" + std::to_string(self_pid) + "_" + std::to_string(stage_seq.fetch_add(1));
+        ".s" + std::to_string(self_pid) + "_" + std::to_string(stage_seq.fetch_add(1));
     const auto stage_dir = rec_dir / stage_name;
-    std::filesystem::create_directories(stage_dir, ec);
+    create_directories_long_safe(stage_dir, ec);
     if (ec) {
         if (error_out) *error_out = "Failed to create private recovery staging directory: " + ec.message();
         return false;
     }
     auto cleanup_stage = [&]() {
-        std::error_code rm_ec;
-        std::filesystem::remove_all(stage_dir, rm_ec);
+        remove_all_long_safe(stage_dir);
     };
 
     const std::uint64_t next_gen = max_seen_gen + 1;
@@ -2954,17 +3132,48 @@ bool save_project_recovery_snapshot_cpp(
         return false;
     }
 
-    if (std::filesystem::exists(gen_dir, ec)) {
+    if (path_exists_long_safe(gen_dir, ec)) {
         cleanup_stage();
         if (error_out) *error_out = "Generation directory collision on " + gen_dir_name;
         return false;
     }
+#ifdef _WIN32
+    {
+        const std::wstring src_w = to_win32_long_path(stage_dir);
+        const std::wstring dst_w = to_win32_long_path(gen_dir);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        bool renamed = false;
+        DWORD last_err = 0;
+        while (true) {
+            if (MoveFileExW(src_w.c_str(), dst_w.c_str(), 0)) {
+                renamed = true;
+                break;
+            }
+            last_err = GetLastError();
+            if ((last_err == ERROR_SHARING_VIOLATION || last_err == ERROR_ACCESS_DENIED) &&
+                std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                continue;
+            }
+            break;
+        }
+        if (!renamed) {
+            cleanup_stage();
+            if (error_out) {
+                *error_out = "Failed to promote staged recovery generation (Win32 error " +
+                             std::to_string(last_err) + ")";
+            }
+            return false;
+        }
+    }
+#else
     std::filesystem::rename(stage_dir, gen_dir, ec);
     if (ec) {
         cleanup_stage();
         if (error_out) *error_out = "Failed to promote staged recovery generation: " + ec.message();
         return false;
     }
+#endif
 
     json::Value committed{json::Object{}};
     committed.set("document_version", "2.0");
@@ -2985,20 +3194,18 @@ bool save_project_recovery_snapshot_cpp(
     }
     auto w3 = atomic_write_file(rec_dir / "committed.v2.json", json::serialize_pretty(committed), tx_hook);
     if (!w3.ok) {
-        std::filesystem::remove_all(gen_dir, ec);
+        remove_all_long_safe(gen_dir);
         if (error_out) *error_out = w3.error_message;
         return false;
     }
 
     // Retain committed generation + previous valid generation; clean older ones only after commit succeeds.
-    for (const auto &ent : std::filesystem::directory_iterator(rec_dir, ec)) {
-        if (!ent.is_directory()) continue;
-        const std::string fn = ent.path().filename().string();
+    for (const auto &fn : list_subdir_names_long_safe(rec_dir)) {
         if (fn.rfind("gen_", 0) == 0 && fn.size() > 4) {
             try {
                 const auto gnum = static_cast<std::uint64_t>(std::stoull(fn.substr(4)));
                 if (gnum != cur_gen && gnum != next_gen && next_gen > 2 && gnum < next_gen - 1) {
-                    std::filesystem::remove_all(ent.path(), ec);
+                    remove_all_long_safe(rec_dir / fn);
                 }
             } catch (...) {
             }

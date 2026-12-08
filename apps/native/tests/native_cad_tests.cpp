@@ -1730,7 +1730,12 @@ int main() {
 
             const auto reloc_dir = suite_root / "reloc_bench200";
             const auto reloc_proj = reloc_dir / "bench200.v2.json";
-            LAB_CHECK(wb_a.save_project_file(reloc_proj));
+            const auto reloc_save_res = wb_a.save_project_file_detailed(reloc_proj);
+            if (reloc_save_res.status != lab::SaveStatus::CompleteSuccess) {
+                std::cerr << "Test A reloc save failed: " << reloc_save_res.detail
+                          << " | banner=" << wb_a.export_banner << "\n";
+            }
+            LAB_CHECK(reloc_save_res.status == lab::SaveStatus::CompleteSuccess);
             for (const auto &ga : assets_before) {
                 LAB_CHECK(std::filesystem::exists(reloc_dir / std::filesystem::path(ga.path)));
             }
@@ -2060,13 +2065,13 @@ int main() {
             LAB_CHECK(std::abs(wb_race_chk.params.wingspan_m - expected_span) < 1e-4f);
         }
 
-        std::filesystem::remove_all(suite_root);
+        lab::remove_all_long_safe(suite_root);
     }
 
     // 10. Original Phase 3: Professional CAD, Preview Classification, Sketch Solver, SE(3) Orientation, Mates & STEP Units
     {
         const auto p3_root = std::filesystem::temp_directory_path() / "aerolab_phase3_cad_suite";
-        std::filesystem::remove_all(p3_root);
+        lab::remove_all_long_safe(p3_root);
         std::filesystem::create_directories(p3_root);
 
         // A. Preview vs Authoritative Geometry Classification & Scientific Solver Refusal + Last-Valid Retention
@@ -2306,9 +2311,30 @@ int main() {
             };
             measure_bench(aerolab::VehicleFamily::Benchmark200, "Benchmark200");
             measure_bench(aerolab::VehicleFamily::Benchmark2000, "Benchmark2000");
+
+            // Regression: deep (>270 char) recovery staging path across Win32 MAX_PATH boundary
+            const std::filesystem::path deep_root = p3_root /
+                "win32_max_path_regression_0123456789abcdef_0123456789abcdef" /
+                "nested_segment_0123456789abcdef_0123456789abcdef_tier3_longpath";
+            const std::filesystem::path deep_file = deep_root / "deep_part_roundtrip.v2.json";
+            const auto deep_snap_probe = deep_root / "wb_state_long_root_0123456789" / ".local" / "state" / "recovery" /
+                "00000000-0000-4000-8000-000000000000" / ".s12345_1" / "snapshot.v2.json";
+            LAB_CHECK(deep_snap_probe.wstring().size() > 270);
+            aerolab::AppWorkbench wb_deep;
+            wb_deep.init_headless_for_tests(deep_root / "wb_state_long_root_0123456789");
+            wb_deep.set_no_python_mode(true);
+            wb_deep.params.family = aerolab::VehicleFamily::Benchmark200;
+            wb_deep.rebuild_geometry();
+            const auto deep_res = wb_deep.save_project_file_detailed(deep_file);
+            if (deep_res.status != lab::SaveStatus::CompleteSuccess) {
+                std::cerr << "Deep path save failed: " << deep_res.detail << "\n";
+            }
+            LAB_CHECK(deep_res.status == lab::SaveStatus::CompleteSuccess);
+            LAB_CHECK(wb_deep.open_project_file(deep_file));
+            lab::remove_all_long_safe(p3_root / "win32_max_path_regression_0123456789abcdef_0123456789abcdef");
         }
 
-        std::filesystem::remove_all(p3_root);
+        lab::remove_all_long_safe(p3_root);
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";
