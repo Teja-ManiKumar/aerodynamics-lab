@@ -2317,11 +2317,11 @@ int main() {
                 "win32_max_path_regression_0123456789abcdef_0123456789abcdef" /
                 "nested_segment_0123456789abcdef_0123456789abcdef_tier3_longpath";
             const std::filesystem::path deep_file = deep_root / "deep_part_roundtrip.v2.json";
-            const auto deep_snap_probe = deep_root / "wb_state_long_root_0123456789" / ".local" / "state" / "recovery" /
+            const auto deep_snap_probe = deep_root / "wb_state_long_root_0123456789_0123456789abcdef" / ".local" / "state" / "recovery" /
                 "00000000-0000-4000-8000-000000000000" / ".s12345_1" / "snapshot.v2.json";
             LAB_CHECK(deep_snap_probe.wstring().size() > 270);
             aerolab::AppWorkbench wb_deep;
-            wb_deep.init_headless_for_tests(deep_root / "wb_state_long_root_0123456789");
+            wb_deep.init_headless_for_tests(deep_root / "wb_state_long_root_0123456789_0123456789abcdef");
             wb_deep.set_no_python_mode(true);
             wb_deep.params.family = aerolab::VehicleFamily::Benchmark200;
             wb_deep.rebuild_geometry();
