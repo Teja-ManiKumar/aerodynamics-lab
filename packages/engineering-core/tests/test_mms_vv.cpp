@@ -6,6 +6,59 @@
 #include <cstdio>
 #include <string>
 
+static bool verify_phase5_conservative_telescoping_and_gauge() {
+    std::vector<std::array<float, 3>> sv;
+    std::vector<std::uint32_t> si;
+    const double R = 0.10, pi = 3.14159265358979323846;
+    const int n_lon = 24, n_lat = 12;
+    sv.push_back({0.0f, 0.0f, static_cast<float>(R)});
+    for (int ii = 1; ii < n_lat; ++ii) {
+        const double phi = pi * ii / n_lat, z = R * std::cos(phi), rp = R * std::sin(phi);
+        for (int jj = 0; jj < n_lon; ++jj) {
+            const double th = 2.0 * pi * jj / n_lon;
+            sv.push_back({static_cast<float>(rp * std::cos(th)), static_cast<float>(rp * std::sin(th)), static_cast<float>(z)});
+        }
+    }
+    sv.push_back({0.0f, 0.0f, static_cast<float>(-R)});
+    const int bot = static_cast<int>(sv.size()) - 1;
+    for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {0u, static_cast<uint32_t>(1 + jj), static_cast<uint32_t>(1 + (jj + 1) % n_lon)});
+    for (int ii = 0; ii < n_lat - 2; ++ii) {
+        const int r0 = 1 + ii * n_lon, r1 = 1 + (ii + 1) * n_lon;
+        for (int jj = 0; jj < n_lon; ++jj) {
+            const int jn = (jj + 1) % n_lon;
+            si.insert(si.end(), {uint32_t(r0 + jj), uint32_t(r1 + jj), uint32_t(r1 + jn), uint32_t(r0 + jj), uint32_t(r1 + jn), uint32_t(r0 + jn)});
+        }
+    }
+    const int rl = 1 + (n_lat - 2) * n_lon;
+    for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {uint32_t(rl + jj), static_cast<uint32_t>(bot), uint32_t(rl + (jj + 1) % n_lon)});
+
+    lab::ViscousCfdConfig c0;
+    c0.closure = lab::ViscousClosureMode::Laminar;
+    c0.use_cut_cells = true; c0.stretch_farfield_grid = true;
+    c0.custom_domain_bounds = true;
+    c0.custom_dom_min_m = {-1.2, -1.0, -1.0}; c0.custom_dom_max_m = {2.0, 1.0, 1.0};
+    c0.nx = 24; c0.ny = 18; c0.nz = 18; c0.max_outer_iters = 320;
+    c0.airspeed_m_s = 1.0; c0.alpha_deg = 0.0;
+    c0.air_density_kg_m3 = 1.0; c0.dynamic_viscosity_override_pa_s = 0.002;
+    c0.chord_ref_m = 2.0 * R; c0.ref_area_m2 = pi * R * R;
+    const auto r0 = lab::solve_viscous_3d_cfd(sv, si, c0);
+    auto c1 = c0; c1.outlet_gauge_pressure_pa = 1000.0;
+    const auto r1 = lab::solve_viscous_3d_cfd(sv, si, c1);
+    bool ok = r0.valid && r1.valid && (r0.cut_cells > 0) &&
+              std::isfinite(r0.interior_cell_mom_residual_sum_n[0]) &&
+              (std::abs(r0.interior_noncons_mom_defect_n[0]) < 1e-11) &&
+              (std::abs(r0.interior_noncons_mom_defect_n[1]) < 1e-11) &&
+              (std::abs(r0.interior_noncons_mom_defect_n[2]) < 1e-11) &&
+              (std::abs(r1.interior_noncons_mom_defect_n[0]) < 1e-11) &&
+              (std::abs(r0.cd_total - r1.cd_total) < 1e-9) &&
+              (std::abs(r0.outer_cv_report.disc_cv_cd - r1.outer_cv_report.disc_cv_cd) < 1e-9);
+    // Open/non-watertight surface mesh MUST fail closed in cut-cell CFD
+    auto si_open = si;
+    si_open.resize(si_open.size() / 2);
+    const auto r_open = lab::solve_viscous_3d_cfd(sv, si_open, c0);
+    return ok && !r_open.valid && (r_open.mesh_status != lab::MeshStatus::OK);
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
         return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
@@ -37,7 +90,10 @@ int main(int argc, char **argv) {
                     dc.prod_cutcell_momentum_fixture_ok ? 1 : 0,
                     dc.prod_pressure_correction_pair_ok ? 1 : 0,
                     dc.cutcell_srd_freestream_preservation.equation_family.c_str());
-        return (fc.all_passed && cc.all_passed && dc.all_passed) ? 0 : 1;
+
+        const bool p5_cons_ok = verify_phase5_conservative_telescoping_and_gauge();
+        std::printf("PHASE5_CONSERVATION_FAST passed=%d\n", p5_cons_ok ? 1 : 0);
+        return (fc.all_passed && cc.all_passed && dc.all_passed && p5_cons_ok) ? 0 : 1;
     }
     // 1. Unit tests for unclamped signed Richardson order assessment
     {
@@ -200,6 +256,13 @@ int main(int argc, char **argv) {
                 lab::qualify_3grid_viscous_study(rep, grc, grm, grf, 15.0, 100.0, false);
                 LAB_CHECK(!rep.force_balance_consistent && !rep.passed);
             }
+            // 12b. Provisional reference tag MUST fail physical validation when require_reference_comparison=true
+            {
+                auto cand = make_eligible();
+                cand.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL";
+                LAB_CHECK(!lab::evaluate_production_qualification(cand, qt) && !cand.passed &&
+                          cand.blocker_reason.find("provisional_reference_unverified") != std::string::npos);
+            }
             // Apparent super-theoretical observed order (p=9.74) preserved raw & marks asymptotic_range_verified=false
             {
                 auto grc = make_good_grid(), grm = make_good_grid(), grf = make_good_grid();
@@ -301,6 +364,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(dossier.direct_cfd_checks.hydrostatic_closed_box_cutcell_ok);
     LAB_CHECK(dossier.direct_cfd_checks.hydrostatic_multi_direction_ok);
     LAB_CHECK(std::isnan(dossier.direct_cfd_checks.cutcell_srd_freestream_preservation.observed_order_l2));
+    LAB_CHECK(verify_phase5_conservative_telescoping_and_gauge());
     LAB_CHECK(dossier.cutcell_operator_checks.all_passed);
     LAB_CHECK(dossier.cutcell_operator_checks.test_a_overlap_fixture_and_matrix_ok);
     LAB_CHECK(dossier.cutcell_operator_checks.test_b_constant_preservation_ok);
@@ -317,15 +381,20 @@ int main(int argc, char **argv) {
               dossier.subsonic_wing_controlled_cutcell.solver_gci_valid &&
               (dossier.subsonic_wing_controlled_cutcell.passed ==
                dossier.subsonic_wing_controlled_cutcell.force_balance_consistent));
-    LAB_CHECK(!dossier.subsonic_wing_controlled_cm.asymptotic_range_verified &&
-              dossier.subsonic_wing_controlled_cm.observed_order_p > 9.0 &&
+    LAB_CHECK(dossier.subsonic_wing_controlled_cm.iterative_converged &&
+              dossier.subsonic_wing_controlled_cm.force_balance_consistent &&
               !dossier.subsonic_wing_controlled_cm.passed);
     LAB_CHECK(!dossier.subsonic_wing_controlled_cd.passed);
     LAB_CHECK(dossier.sphere_re100_laminar.valid &&
               dossier.sphere_re100_laminar.iterative_converged &&
               dossier.sphere_re100_laminar.conservation_ok &&
               !dossier.sphere_re100_laminar.passed &&
-              dossier.sphere_re100_laminar.error_vs_reference_pct < 10.0);
+              dossier.sphere_re100_laminar.monotone_convergent &&
+              !dossier.sphere_re100_laminar.reference_compatibility_ok &&
+              (dossier.sphere_re100_laminar.fine_cv_vs_surface_eps_star_disc < 0.05) &&
+              (dossier.sphere_re100_laminar.fine_cv_vs_surface_eps_star_phys < 0.05) &&
+              dossier.sphere_re100_laminar.reference_compatibility == "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL" &&
+              std::isfinite(dossier.sphere_re100_laminar.error_vs_reference_pct));
     LAB_CHECK(dossier.sphere_pressure_gauge_invariance_ok && dossier.laminar_metadata_verified_ok);
     LAB_CHECK(dossier.force_integration_checks.cv_uniform_flow_zero_ok &&
               dossier.force_integration_checks.cv_gauge_offset_invariant_ok &&

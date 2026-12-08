@@ -478,6 +478,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
                        wall_mz(n_cells, Vec3d{0.0, 0.0, 0.0});
     std::vector<Vec3d> wall_normal(n_cells, Vec3d{0.0, 0.0, 1.0});
     std::vector<double> wall_dist(n_cells, 10.0 * lx_b);
+    struct CellWallPatch {
+        Vec3d fc{};
+        Vec3d n_fl{};
+        double area_m2 = 0.0;
+        double y_norm_m = 1e-6;
+        bool use_gp_extrap = true;
+    };
+    std::vector<std::vector<CellWallPatch>> cell_walls(n_cells);
 
     for (int i = 0; i < nx; ++i) {
         for (int j = 0; j < ny; ++j) {
@@ -684,6 +692,17 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 wall_mx[g0] = wall_mx[g0] + f.normal_area_m2[0] * fc_rel;
                 wall_my[g0] = wall_my[g0] + f.normal_area_m2[1] * fc_rel;
                 wall_mz[g0] = wall_mz[g0] + f.normal_area_m2[2] * fc_rel;
+                if (f.area_m2 > 1e-16) {
+                    const auto &oc_w = cut_cmesh.cells[f.owner];
+                    const Vec3d n_fl{-f.normal_area_m2[0] / f.area_m2,
+                                     -f.normal_area_m2[1] / f.area_m2,
+                                     -f.normal_area_m2[2] / f.area_m2};
+                    const Vec3d fc_w{f.centroid_m[0], f.centroid_m[1], f.centroid_m[2]};
+                    const double y_norm = std::max(
+                        1e-6, std::max(dot3(Vec3d{oc_w.centroid_m[0], oc_w.centroid_m[1], oc_w.centroid_m[2]} - fc_w, n_fl),
+                                       wall_dist[g0]));
+                    cell_walls[g0].push_back({fc_w, n_fl, f.area_m2, y_norm, true});
+                }
             } else {
                 const double ax = std::abs(f.normal_area_m2[0]);
                 const double ay = std::abs(f.normal_area_m2[1]);
@@ -816,6 +835,24 @@ ViscousCfdResult solve_viscous_3d_cfd(
             }
         }
         for (double &wd : wall_dist) wd = std::max(0.5 * h_min, wd);
+        for (int i = 1; i < nx - 1; ++i) {
+            for (int j = 1; j < ny - 1; ++j) {
+                for (int k = 1; k < nz - 1; ++k) {
+                    const int id = cid(i, j, k);
+                    if (solid[id]) continue;
+                    const int nbrs[6] = {cid(i+1,j,k), cid(i-1,j,k), cid(i,j+1,k), cid(i,j-1,k), cid(i,j,k+1), cid(i,j,k-1)};
+                    const Vec3d out_nrms[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
+                    const double face_a[6] = {dyc[j]*dzc[k], dyc[j]*dzc[k], dxc[i]*dzc[k], dxc[i]*dzc[k], dxc[i]*dyc[j], dxc[i]*dyc[j]};
+                    const Vec3d fc_offs[6] = {{0.5*dxc[i],0,0},{-0.5*dxc[i],0,0},{0,0.5*dyc[j],0},{0,-0.5*dyc[j],0},{0,0,0.5*dzc[k]},{0,0,-0.5*dzc[k]}};
+                    const double y_dist[6] = {0.5*dxc[i], 0.5*dxc[i], 0.5*dyc[j], 0.5*dyc[j], 0.5*dzc[k], 0.5*dzc[k]};
+                    const Vec3d cc{xmid[i], ymid[j], zmid[k]};
+                    for (int m = 0; m < 6; ++m) {
+                        if (!solid[nbrs[m]]) continue;
+                        cell_walls[id].push_back({cc + fc_offs[m], out_nrms[m], face_a[m], y_dist[m], false});
+                    }
+                }
+            }
+        }
         res.mesh_status = MeshStatus::OK;
         double s_vol = 0.0, f_vol = 0.0;
         for (int id = 0; id < n_cells; ++id) {
@@ -1058,8 +1095,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
                                      ? "ConsistentFluidVol_PrecondOnly"
                                      : "LegacyMixedFloor_020_025_Diagnostic";
     res.advection_form_label = cfg.use_central_advection
-                                   ? "CentralFluxDiff_Consistent"
-                                   : "UpwindAdvectiveIncrement";
+                                   ? "Conservative_CentralFluxDiv"
+                                   : "Conservative_UpwindFluxDiv";
 
     // Build explicit neighborhoods M_k and call production apply_overlap_weighted_redistribution on velocity increments
     std::vector<std::vector<int>> redist_nhoods;
@@ -1294,7 +1331,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
                     const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
                     const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
                     const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                    if (active_cut_cells && (alpha_cell[id] < 0.9999 || (cfg.use_consistent_volume_preconditioning && needs_lsq_gp[id]))) {
+                    if (active_cut_cells && (alpha_cell[id] < 0.999999 || wall_farea[id] > 1e-16 || (cfg.use_consistent_volume_preconditioning && needs_lsq_gp[id]))) {
                         const double ax_f = dyc[j] * dzc[k], ay_f = dxc[i] * dzc[k], az_f = dxc[i] * dyc[j];
                         auto face_p_diff = [&](int nb, double b_f, const Vec3d &fc) -> double {
                             if (solid[nb] || b_f <= 0.0) return 0.0;
@@ -1331,12 +1368,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             fp_ext_z[id] = -dpdz_c[id] * v_p;
                         }
                     } else {
-                        const double pip = solid[ip] ? pa[id] : pa[ip], pim = solid[im] ? pa[id] : pa[im];
-                        const double pjp = solid[jp] ? pa[id] : pa[jp], pjm = solid[jm] ? pa[id] : pa[jm];
-                        const double pkp = solid[kp] ? pa[id] : pa[kp], pkm = solid[km] ? pa[id] : pa[km];
-                        dpdx_c[id] = (pip - pim) / (dx_p + dx_m);
-                        dpdy_c[id] = (pjp - pjm) / (dy_p + dy_m);
-                        dpdz_c[id] = (pkp - pkm) / (dz_p + dz_m);
+                        auto face_p_reg = [&](int nb, double b_f, double h_id, double h_nb) -> double {
+                            if (solid[nb] || b_f <= 0.0) return pa[id];
+                            return (h_nb * pa[id] + h_id * pa[nb]) / std::max(1e-18, h_id + h_nb);
+                        };
+                        dpdx_c[id] = (face_p_reg(ip, beta_xp[id], dxc[i], dxc[i + 1]) -
+                                      face_p_reg(im, beta_xm[id], dxc[i], dxc[i - 1])) / dxc[i];
+                        dpdy_c[id] = (face_p_reg(jp, beta_yp[id], dyc[j], dyc[j + 1]) -
+                                      face_p_reg(jm, beta_ym[id], dyc[j], dyc[j - 1])) / dyc[j];
+                        dpdz_c[id] = (face_p_reg(kp, beta_zp[id], dzc[k], dzc[k + 1]) -
+                                      face_p_reg(km, beta_zm[id], dzc[k], dzc[k - 1])) / dzc[k];
                         fp_ext_x[id] = -dpdx_c[id] * cell_vfluid[id];
                         fp_ext_y[id] = -dpdy_c[id] * cell_vfluid[id];
                         fp_ext_z[id] = -dpdz_c[id] * cell_vfluid[id];
@@ -1377,12 +1418,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
                     const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
                     const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
                     const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                    double u_fp = (solid[ip] || beta_xp[id] <= 0.0 || is_closed_outer(i, j, k, 0)) ? 0.0 : 0.5 * (ua[id] + ua[ip]);
-                    double u_fm = (solid[im] || beta_xm[id] <= 0.0 || is_closed_outer(i, j, k, 1)) ? 0.0 : 0.5 * (ua[id] + ua[im]);
-                    double v_fp = (solid[jp] || beta_yp[id] <= 0.0 || is_closed_outer(i, j, k, 2)) ? 0.0 : 0.5 * (va[id] + va[jp]);
-                    double v_fm = (solid[jm] || beta_ym[id] <= 0.0 || is_closed_outer(i, j, k, 3)) ? 0.0 : 0.5 * (va[id] + va[jm]);
-                    double w_fp = (solid[kp] || beta_zp[id] <= 0.0 || is_closed_outer(i, j, k, 4)) ? 0.0 : 0.5 * (wa[id] + wa[kp]);
-                    double w_fm = (solid[km] || beta_zm[id] <= 0.0 || is_closed_outer(i, j, k, 5)) ? 0.0 : 0.5 * (wa[id] + wa[km]);
+                    auto face_vel_interp = [&](const std::vector<double> &fld, int nb, double b_f, bool closed_f, double h_id, double h_nb) -> double {
+                        if (solid[nb] || b_f <= 0.0 || closed_f) return 0.0;
+                        return (h_nb * fld[id] + h_id * fld[nb]) / std::max(1e-18, h_id + h_nb);
+                    };
+                    double u_fp = face_vel_interp(ua, ip, beta_xp[id], is_closed_outer(i, j, k, 0), dx_i, dxc[i + 1]);
+                    double u_fm = face_vel_interp(ua, im, beta_xm[id], is_closed_outer(i, j, k, 1), dx_i, dxc[i - 1]);
+                    double v_fp = face_vel_interp(va, jp, beta_yp[id], is_closed_outer(i, j, k, 2), dy_j, dyc[j + 1]);
+                    double v_fm = face_vel_interp(va, jm, beta_ym[id], is_closed_outer(i, j, k, 3), dy_j, dyc[j - 1]);
+                    double w_fp = face_vel_interp(wa, kp, beta_zp[id], is_closed_outer(i, j, k, 4), dz_k, dzc[k + 1]);
+                    double w_fm = face_vel_interp(wa, km, beta_zm[id], is_closed_outer(i, j, k, 5), dz_k, dzc[k - 1]);
                     if (include_rc && cfg.use_rhie_chow) {
                         if (!solid[ip] && beta_xp[id] > 0.0 && !is_closed_outer(i, j, k, 0)) u_fp -= 0.5 * (d_p[id] + d_p[ip]) * (face_grad_p_n(id, ip, 0, dx_p) - 0.5 * (dpdx_c[id] + dpdx_c[ip]));
                         if (!solid[im] && beta_xm[id] > 0.0 && !is_closed_outer(i, j, k, 1)) u_fm -= 0.5 * (d_p[id] + d_p[im]) * (face_grad_p_n(im, id, 0, dx_m) - 0.5 * (dpdx_c[im] + dpdx_c[id]));
@@ -1550,9 +1595,81 @@ ViscousCfdResult solve_viscous_3d_cfd(
         apply_box_bcs(u, v, w, p, true);
     }
 
-    // Shared cell momentum evaluator used BOTH by predictor step (a) and independent final residual evaluation
-    auto eval_cell_mom = [&](int i, int j, int k, double dt_loc,
-                             double &r_it_u, double &r_it_v, double &r_it_w,
+    // Shared per-cell wall traction helper (fluid force ON wall = f_pres + f_visc; fluid reaction = -(f_pres + f_visc))
+    auto eval_cell_wall_force = [&](int gid,
+                                    double uc, double vc, double wc, double pc,
+                                    const Vec3d &gpc, double mut_c, double temp_c, double rho_c,
+                                    Vec3d &f_pres_wall_out, Vec3d &f_visc_wall_out,
+                                    double &diag_wall_ext_out) {
+        f_pres_wall_out = {0.0, 0.0, 0.0};
+        f_visc_wall_out = {0.0, 0.0, 0.0};
+        diag_wall_ext_out = 0.0;
+        const auto &wlist = cell_walls[gid];
+        if (wlist.empty()) return;
+        const double mu_w = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_c);
+        const Vec3d vel{uc, vc, wc};
+        const double ks_m = std::max(0.0, cfg.wall_roughness_m);
+        for (const auto &wp : wlist) {
+            const double p_w = (wp.use_gp_extrap || closed_box)
+                                   ? (pc + dot3(gpc, wp.fc - cell_ctr[gid]))
+                                   : pc;
+            f_pres_wall_out = f_pres_wall_out + (-p_w * wp.area_m2) * wp.n_fl;
+            const Vec3d v_tan = vel - dot3(vel, wp.n_fl) * wp.n_fl;
+            const double vt_mag = norm3(v_tan);
+            const double y1 = std::max(1e-7, wp.y_norm_m);
+            double u_tau = 0.0;
+            if (vt_mag > 1e-12) {
+                if (cfg.closure == ViscousClosureMode::Laminar) {
+                    const double tau_w_lam = (mu_w / rho_c) * rho_c * vt_mag / y1;
+                    const Vec3d t_hat = (1.0 / vt_mag) * v_tan;
+                    f_visc_wall_out = f_visc_wall_out + (tau_w_lam * wp.area_m2) * t_hat;
+                    diag_wall_ext_out += (mu_w / rho_c) * wp.area_m2 / y1;
+                    (void)mut_c;
+                    continue;
+                }
+                u_tau = std::sqrt((mu_w / rho_c) * vt_mag / y1);
+                for (int wi = 0; wi < 4; ++wi) {
+                    const double yp = rho_c * u_tau * y1 / mu_w;
+                    const double ks_plus = rho_c * u_tau * ks_m / mu_w;
+                    const double delta_b = (ks_plus > 2.25) ? ((1.0 / kSstKappa) * std::log(1.0 + 0.3 * ks_plus)) : 0.0;
+                    if (yp > 11.25) {
+                        const double u_plus = std::max(1.2, (1.0 / kSstKappa) * std::log(9.793 * yp) - delta_b);
+                        u_tau = vt_mag / u_plus;
+                    }
+                }
+                const double tau_w = rho_c * u_tau * u_tau;
+                if (tau_w > 0.0) {
+                    const Vec3d t_hat = (1.0 / vt_mag) * v_tan;
+                    f_visc_wall_out = f_visc_wall_out + (tau_w * wp.area_m2) * t_hat;
+                    diag_wall_ext_out += (tau_w * wp.area_m2) / (rho_c * vt_mag);
+                }
+            } else {
+                const double mu_eff_loc = mu_w + ((cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : mut_c);
+                diag_wall_ext_out += (mu_eff_loc / rho_c) * wp.area_m2 / y1;
+            }
+        }
+    };
+
+    auto grad_axis_fluid = [&](const std::vector<double> &fld, int ci, int cj, int ck, int axis) -> double {
+        if (axis == 0) {
+            const int il = (ci > 0 && !solid[cid(ci - 1, cj, ck)]) ? (ci - 1) : ci;
+            const int ir = (ci + 1 < nx && !solid[cid(ci + 1, cj, ck)]) ? (ci + 1) : ci;
+            return (ir > il) ? ((fld[cid(ir, cj, ck)] - fld[cid(il, cj, ck)]) / (xmid[ir] - xmid[il])) : 0.0;
+        }
+        if (axis == 1) {
+            const int jl = (cj > 0 && !solid[cid(ci, cj - 1, ck)]) ? (cj - 1) : cj;
+            const int jr = (cj + 1 < ny && !solid[cid(ci, cj + 1, ck)]) ? (cj + 1) : cj;
+            return (jr > jl) ? ((fld[cid(ci, jr, ck)] - fld[cid(ci, jl, ck)]) / (ymid[jr] - ymid[jl])) : 0.0;
+        }
+        const int kl = (ck > 0 && !solid[cid(ci, cj, ck - 1)]) ? (ck - 1) : ck;
+        const int kr = (ck + 1 < nz && !solid[cid(ci, cj, ck + 1)]) ? (ck + 1) : ck;
+        return (kr > kl) ? ((fld[cid(ci, cj, kr)] - fld[cid(ci, cj, kl)]) / (zmid[kr] - zmid[kl])) : 0.0;
+    };
+
+    // Unified conservative momentum evaluator used across predictor step (a), final residual, and CV balance check
+    auto eval_cell_mom = [&](int i, int j, int k, double dt_loc, bool use_projected_phi,
+                             const std::vector<double> *dp_rc_ptr, bool dp_only,
+                             double &r_cons_u, double &r_cons_v, double &r_cons_w,
                              double &ext_x, double &ext_y, double &ext_z,
                              double &cons_ext_x, double &cons_ext_y, double &cons_ext_z,
                              double &du_out, double &dv_out, double &dw_out, double &dp_out) {
@@ -1564,112 +1681,152 @@ ViscousCfdResult solve_viscous_3d_cfd(
         const double dy_j = dyc[j], dy_p = ymid[j + 1] - ymid[j], dy_m = ymid[j] - ymid[j - 1];
         const double dz_k = dzc[k], dz_p = zmid[k + 1] - zmid[k], dz_m = zmid[k] - zmid[k - 1];
         const double mu_mol_c = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
-        const double mu_eff = mu_mol_c + ((cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : mut[id]);
-        const double nu_eff = mu_eff / rho_f[id];
+        const double mu_eff_c = mu_mol_c + ((cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : mut[id]);
+        const double rho_c = rho_f[id];
         const double uc = u[id], vc = v[id], wc = w[id];
+        const double vf = cell_vfluid[id];
+        const bool is_cut_id = active_cut_cells && (alpha_cell[id] < 0.999999 || wall_farea[id] > 1e-16);
 
-        if (active_cut_cells && alpha_cell[id] < 0.9999) {
-            const double ax_f = dy_j * dz_k, ay_f = dx_i * dz_k, az_f = dx_i * dy_j;
-            double fu_oth = 0.0, fv_oth = 0.0, fw_oth = 0.0;
-            double div_mdot_u = 0.0;
-            double diag_ext = 0.0;
-            auto accum_face = [&](int nb, double b_f, double area_full, double d_pn, double sgn_x, double sgn_y, double sgn_z, bool is_closed) {
-                if (b_f <= 0.0 || solid[nb]) return;
-                const double a_open = b_f * area_full;
-                const double un_f = is_closed ? 0.0 : 0.5 * ((u[id] + u[nb]) * sgn_x + (v[id] + v[nb]) * sgn_y + (w[id] + w[nb]) * sgn_z);
-                const double uf = is_closed ? 0.0 : (cfg.use_central_advection ? 0.5 * (u[id] + u[nb]) : ((un_f >= 0.0) ? u[id] : u[nb]));
-                const double vf = is_closed ? 0.0 : (cfg.use_central_advection ? 0.5 * (v[id] + v[nb]) : ((un_f >= 0.0) ? v[id] : v[nb]));
-                const double wf = is_closed ? 0.0 : (cfg.use_central_advection ? 0.5 * (w[id] + w[nb]) : ((un_f >= 0.0) ? w[id] : w[nb]));
-                const double visc_c = nu_eff * a_open / d_pn;
-                fu_oth += (-un_f * a_open * (uf - uc) + visc_c * (u[nb] - uc));
-                fv_oth += (-un_f * a_open * (vf - vc) + visc_c * (v[nb] - vc));
-                fw_oth += (-un_f * a_open * (wf - wc) + visc_c * (w[nb] - wc));
-                div_mdot_u += rho_f[id] * un_f * a_open;
-                diag_ext += visc_c + (cfg.use_central_advection ? 0.5 : 1.0) * std::abs(un_f) * a_open;
-            };
-            accum_face(ip, beta_xp[id], ax_f, dx_p,  1, 0, 0, is_closed_outer(i, j, k, 0));
-            accum_face(im, beta_xm[id], ax_f, dx_m, -1, 0, 0, is_closed_outer(i, j, k, 1));
-            accum_face(jp, beta_yp[id], ay_f, dy_p, 0,  1, 0, is_closed_outer(i, j, k, 2));
-            accum_face(jm, beta_ym[id], ay_f, dy_m, 0, -1, 0, is_closed_outer(i, j, k, 3));
-            accum_face(kp, beta_zp[id], az_f, dz_p, 0, 0,  1, is_closed_outer(i, j, k, 4));
-            accum_face(km, beta_zm[id], az_f, dz_m, 0, 0, -1, is_closed_outer(i, j, k, 5));
+        const double ax_f = dy_j * dz_k, ay_f = dx_i * dz_k, az_f = dx_i * dy_j;
+        double f_conv_x = 0.0, f_conv_y = 0.0, f_conv_z = 0.0;
+        double f_press_x = 0.0, f_press_y = 0.0, f_press_z = 0.0;
+        double f_visc_x = 0.0, f_visc_y = 0.0, f_visc_z = 0.0;
+        double div_mdot = 0.0;
+        double diag_ext = 0.0;
 
-            if (wall_farea[id] > 1e-16) {
-                const double ws_mag = std::max(1e-16, norm3(wall_svec[id]));
-                const Vec3d n_fl = (-1.0 / ws_mag) * wall_svec[id];
-                const Vec3d vel_c{uc, vc, wc};
-                const Vec3d v_t = vel_c - dot3(vel_c, n_fl) * n_fl;
-                const double y_w = std::max(1e-6, wall_dist[id]);
-                const double wall_c = nu_eff * wall_farea[id] / y_w;
-                fu_oth -= wall_c * v_t.x;
-                fv_oth -= wall_c * v_t.y;
-                fw_oth -= wall_c * v_t.z;
-                diag_ext += wall_c;
-            }
-            const double rho_c = rho_f[id];
-            const double vf = cell_vfluid[id];
-            // Extensive Divergence-Theorem pressure force -int_{V_fluid} grad(p) dV directly from surface integral (no V_fluid divide/multiply!)
-            const double fpx_ext = fp_ext_x[id];
-            const double fpy_ext = fp_ext_y[id];
-            const double fpz_ext = fp_ext_z[id];
-            const auto evx = assemble_cutcell_momentum_step(
-                cell_vfull[id], vf, rho_c, rho_c * fu_oth, fpx_ext, fx_disk[id] / rho_c,
-                diag_ext, dt_loc, urf_u, cfg.small_cell_precond_floor_frac, cfg.use_consistent_volume_preconditioning);
-            const auto evy = assemble_cutcell_momentum_step(
-                cell_vfull[id], vf, rho_c, rho_c * fv_oth, fpy_ext, fy_disk[id] / rho_c,
-                diag_ext, dt_loc, urf_u, cfg.small_cell_precond_floor_frac, cfg.use_consistent_volume_preconditioning);
-            const auto evz = assemble_cutcell_momentum_step(
-                cell_vfull[id], vf, rho_c, rho_c * fw_oth, fpz_ext, fz_disk[id] / rho_c,
-                diag_ext, dt_loc, urf_u, cfg.small_cell_precond_floor_frac, cfg.use_consistent_volume_preconditioning);
-            r_it_u = evx.accel_residual_m_s2;
-            r_it_v = evy.accel_residual_m_s2;
-            r_it_w = evz.accel_residual_m_s2;
-            ext_x = evx.ext_residual_n; ext_y = evy.ext_residual_n; ext_z = evz.ext_residual_n;
-            cons_ext_x = ext_x - uc * div_mdot_u;
-            cons_ext_y = ext_y - vc * div_mdot_u;
-            cons_ext_z = ext_z - wc * div_mdot_u;
-            du_out = evx.precond_update_m_s; dv_out = evy.precond_update_m_s; dw_out = evz.precond_update_m_s;
-            dp_out = evx.d_p_coeff;
-        } else {
-            auto adv = [&](const std::vector<double> &f) -> double {
-                if (cfg.use_central_advection) {
-                    return uc * (f[ip] - f[im]) / (dx_p + dx_m) +
-                           vc * (f[jp] - f[jm]) / (dy_p + dy_m) +
-                           wc * (f[kp] - f[km]) / (dz_p + dz_m);
+        auto accum_face = [&](int nb, int nbi, int nbj, int nbk,
+                              int axis, double sgn,
+                              double b_f, double area_full,
+                              double h_id, double h_nb, double d_coord,
+                              double phi_saved, const Vec3d &fctr_f, bool is_closed) {
+            if (b_f <= 0.0 || solid[nb]) return;
+            const double a_open = b_f * area_full;
+            const double w_id = h_nb / std::max(1e-18, h_id + h_nb);
+            const double w_nb = 1.0 - w_id;
+            const double rho_face = w_id * rho_c + w_nb * rho_f[nb];
+            const double mu_mol_nb = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[nb]);
+            const double mu_eff_nb = mu_mol_nb + ((cfg.closure == ViscousClosureMode::Laminar) ? 0.0 : mut[nb]);
+            const double mu_face = w_id * mu_eff_c + w_nb * mu_eff_nb;
+
+            double phi_out = 0.0;
+            if (!is_closed) {
+                if (use_projected_phi) {
+                    phi_out = sgn * phi_saved;
+                } else {
+                    double un_avg = (axis == 0) ? (w_id * uc + w_nb * u[nb])
+                                                : ((axis == 1) ? (w_id * vc + w_nb * v[nb]) : (w_id * wc + w_nb * w[nb]));
+                    if (cfg.use_rhie_chow && dp_rc_ptr != nullptr) {
+                        const double df_rc = 0.5 * ((*dp_rc_ptr)[id] + (*dp_rc_ptr)[nb]);
+                        const int lo_id = (sgn > 0.0) ? id : nb;
+                        const int hi_id = (sgn > 0.0) ? nb : id;
+                        const double gc_avg =
+                            (axis == 0) ? (0.5 * (dpdx_c[id] + dpdx_c[nb]))
+                                        : ((axis == 1) ? (0.5 * (dpdy_c[id] + dpdy_c[nb]))
+                                                       : (0.5 * (dpdz_c[id] + dpdz_c[nb])));
+                        un_avg -= df_rc * (face_grad_p_n(lo_id, hi_id, axis, d_coord) - gc_avg);
+                    }
+                    phi_out = sgn * un_avg * a_open;
                 }
-                const double dfdx = (uc >= 0.0) ? (f[id] - f[im]) / dx_m : (f[ip] - f[id]) / dx_p;
-                const double dfdy = (vc >= 0.0) ? (f[id] - f[jm]) / dy_m : (f[jp] - f[id]) / dy_p;
-                const double dfdz = (wc >= 0.0) ? (f[id] - f[km]) / dz_m : (f[kp] - f[id]) / dz_p;
-                return uc * dfdx + vc * dfdy + wc * dfdz;
-            };
-            auto lap = [&](const std::vector<double> &f) -> double {
-                return ((f[ip] - f[id]) / dx_p - (f[id] - f[im]) / dx_m) / dx_i +
-                       ((f[jp] - f[id]) / dy_p - (f[id] - f[jm]) / dy_m) / dy_j +
-                       ((f[kp] - f[id]) / dz_p - (f[id] - f[km]) / dz_m) / dz_k;
-            };
-            r_it_u = -adv(u) - dpdx_c[id] / rho_f[id] + nu_eff * lap(u) + fx_disk[id] / rho_f[id];
-            r_it_v = -adv(v) - dpdy_c[id] / rho_f[id] + nu_eff * lap(v) + fy_disk[id] / rho_f[id];
-            r_it_w = -adv(w) - dpdz_c[id] / rho_f[id] + nu_eff * lap(w) + fz_disk[id] / rho_f[id];
-            const double mass_c = rho_f[id] * cell_vfluid[id];
-            ext_x = mass_c * r_it_u; ext_y = mass_c * r_it_v; ext_z = mass_c * r_it_w;
-            const double div_u_reg =
-                ((is_closed_outer(i,j,k,0) ? 0.0 : 0.5*(u[id]+u[ip])) - (is_closed_outer(i,j,k,1) ? 0.0 : 0.5*(u[id]+u[im]))) / dx_i +
-                ((is_closed_outer(i,j,k,2) ? 0.0 : 0.5*(v[id]+v[jp])) - (is_closed_outer(i,j,k,3) ? 0.0 : 0.5*(v[id]+v[jm]))) / dy_j +
-                ((is_closed_outer(i,j,k,4) ? 0.0 : 0.5*(w[id]+w[kp])) - (is_closed_outer(i,j,k,5) ? 0.0 : 0.5*(w[id]+w[km]))) / dz_k;
-            const double div_mdot = mass_c * div_u_reg;
-            cons_ext_x = ext_x - uc * div_mdot;
-            cons_ext_y = ext_y - vc * div_mdot;
-            cons_ext_z = ext_z - wc * div_mdot;
-            const double diag_visc_acc = nu_eff * ((1.0 / dx_p + 1.0 / dx_m) / dx_i +
-                                                   (1.0 / dy_p + 1.0 / dy_m) / dy_j +
-                                                   (1.0 / dz_p + 1.0 / dz_m) / dz_k);
-            const double diag_adv_acc = std::abs(uc) / dx_i + std::abs(vc) / dy_j + std::abs(wc) / dz_k;
-            const double denom_visc = 1.0 + (diag_visc_acc + diag_adv_acc) * dt_loc;
-            du_out = dt_loc * r_it_u / denom_visc;
-            dv_out = dt_loc * r_it_v / denom_visc;
-            dw_out = dt_loc * r_it_w / denom_visc;
-            dp_out = urf_u * dt_loc / (rho_f[id] * denom_visc);
+            }
+            const double visc_diag = (mu_face / rho_c) * a_open / std::max(1e-18, d_coord);
+            diag_ext += visc_diag + (cfg.use_central_advection ? 0.5 * std::abs(phi_out) : std::max(0.0, phi_out));
+            if (dp_only) return;
+            const double mf_out = rho_face * phi_out;
+            const double uf = is_closed ? 0.0 : (cfg.use_central_advection ? (w_id * uc + w_nb * u[nb]) : ((mf_out >= 0.0) ? uc : u[nb]));
+            const double vf_tr = is_closed ? 0.0 : (cfg.use_central_advection ? (w_id * vc + w_nb * v[nb]) : ((mf_out >= 0.0) ? vc : v[nb]));
+            const double wf = is_closed ? 0.0 : (cfg.use_central_advection ? (w_id * wc + w_nb * w[nb]) : ((mf_out >= 0.0) ? wc : w[nb]));
+            f_conv_x -= mf_out * uf;
+            f_conv_y -= mf_out * vf_tr;
+            f_conv_z -= mf_out * wf;
+            div_mdot += mf_out;
+
+            const bool cut_adj = is_cut_id || (active_cut_cells && (alpha_cell[nb] < 0.999999 || wall_farea[nb] > 1e-16));
+            const double pf = cut_adj
+                                  ? 0.5 * ((p[id] + dot3(gp_c[id], fctr_f - cell_ctr[id])) +
+                                           (p[nb] + dot3(gp_c[nb], fctr_f - cell_ctr[nb])))
+                                  : (w_id * p[id] + w_nb * p[nb]);
+            const double s_x = (axis == 0) ? (sgn * a_open) : 0.0;
+            const double s_y = (axis == 1) ? (sgn * a_open) : 0.0;
+            const double s_z = (axis == 2) ? (sgn * a_open) : 0.0;
+            f_press_x -= pf * s_x;
+            f_press_y -= pf * s_y;
+            f_press_z -= pf * s_z;
+
+            double gu[3][3]{};
+            for (int a = 0; a < 3; ++a) {
+                if (a == axis) {
+                    const double inv_d = sgn / std::max(1e-18, d_coord);
+                    gu[0][a] = (u[nb] - uc) * inv_d;
+                    gu[1][a] = (v[nb] - vc) * inv_d;
+                    gu[2][a] = (w[nb] - wc) * inv_d;
+                } else {
+                    gu[0][a] = w_id * grad_axis_fluid(u, i, j, k, a) + w_nb * grad_axis_fluid(u, nbi, nbj, nbk, a);
+                    gu[1][a] = w_id * grad_axis_fluid(v, i, j, k, a) + w_nb * grad_axis_fluid(v, nbi, nbj, nbk, a);
+                    gu[2][a] = w_id * grad_axis_fluid(w, i, j, k, a) + w_nb * grad_axis_fluid(w, nbi, nbj, nbk, a);
+                }
+            }
+            f_visc_x += mu_face * ((gu[0][0] + gu[0][0]) * s_x + (gu[0][1] + gu[1][0]) * s_y + (gu[0][2] + gu[2][0]) * s_z);
+            f_visc_y += mu_face * ((gu[1][0] + gu[0][1]) * s_x + (gu[1][1] + gu[1][1]) * s_y + (gu[1][2] + gu[2][1]) * s_z);
+            f_visc_z += mu_face * ((gu[2][0] + gu[0][2]) * s_x + (gu[2][1] + gu[1][2]) * s_y + (gu[2][2] + gu[2][2]) * s_z);
+        };
+
+        accum_face(ip, i + 1, j, k, 0, +1.0, beta_xp[id], ax_f, 0.5 * dx_i, 0.5 * dxc[i + 1], dx_p, phi_xp[id], fctr_xp[id], is_closed_outer(i, j, k, 0));
+        accum_face(im, i - 1, j, k, 0, -1.0, beta_xm[id], ax_f, 0.5 * dx_i, 0.5 * dxc[i - 1], dx_m, phi_xm[id], fctr_xm[id], is_closed_outer(i, j, k, 1));
+        accum_face(jp, i, j + 1, k, 1, +1.0, beta_yp[id], ay_f, 0.5 * dy_j, 0.5 * dyc[j + 1], dy_p, phi_yp[id], fctr_yp[id], is_closed_outer(i, j, k, 2));
+        accum_face(jm, i, j - 1, k, 1, -1.0, beta_ym[id], ay_f, 0.5 * dy_j, 0.5 * dyc[j - 1], dy_m, phi_ym[id], fctr_ym[id], is_closed_outer(i, j, k, 3));
+        accum_face(kp, i, j, k + 1, 2, +1.0, beta_zp[id], az_f, 0.5 * dz_k, 0.5 * dzc[k + 1], dz_p, phi_zp[id], fctr_zp[id], is_closed_outer(i, j, k, 4));
+        accum_face(km, i, j, k - 1, 2, -1.0, beta_zm[id], az_f, 0.5 * dz_k, 0.5 * dzc[k - 1], dz_m, phi_zm[id], fctr_zm[id], is_closed_outer(i, j, k, 5));
+
+        Vec3d f_pres_wall{}, f_visc_wall{};
+        double diag_wall_ext = 0.0;
+        eval_cell_wall_force(id, uc, vc, wc, p[id], gp_c[id], mut[id], temp_f[id], rho_c,
+                             f_pres_wall, f_visc_wall, diag_wall_ext);
+        f_press_x -= f_pres_wall.x;
+        f_press_y -= f_pres_wall.y;
+        f_press_z -= f_pres_wall.z;
+        f_visc_x -= f_visc_wall.x;
+        f_visc_y -= f_visc_wall.y;
+        f_visc_z -= f_visc_wall.z;
+        diag_ext += diag_wall_ext;
+        const double v_stab_frac = is_cut_id ? cfg.small_cell_precond_floor_frac : 0.0;
+        if (dp_only) {
+            dp_out = assemble_cutcell_momentum_step(
+                         cell_vfull[id], vf, rho_c, 0.0, 0.0, 0.0,
+                         diag_ext, dt_loc, urf_u, v_stab_frac, cfg.use_consistent_volume_preconditioning)
+                         .d_p_coeff;
+            return;
         }
+
+        cons_ext_x = f_conv_x + f_press_x + f_visc_x + vf * fx_disk[id];
+        cons_ext_y = f_conv_y + f_press_y + f_visc_y + vf * fy_disk[id];
+        cons_ext_z = f_conv_z + f_press_z + f_visc_z + vf * fz_disk[id];
+
+        const double net_mdot = div_mdot - rho_c * mms_mass_src[id] * vf;
+        const double pred_other_x = f_conv_x + f_visc_x + uc * net_mdot;
+        const double pred_other_y = f_conv_y + f_visc_y + vc * net_mdot;
+        const double pred_other_z = f_conv_z + f_visc_z + wc * net_mdot;
+
+        const auto evx = assemble_cutcell_momentum_step(
+            cell_vfull[id], vf, rho_c, pred_other_x, f_press_x, fx_disk[id] / rho_c,
+            diag_ext, dt_loc, urf_u, v_stab_frac, cfg.use_consistent_volume_preconditioning);
+        const auto evy = assemble_cutcell_momentum_step(
+            cell_vfull[id], vf, rho_c, pred_other_y, f_press_y, fy_disk[id] / rho_c,
+            diag_ext, dt_loc, urf_u, v_stab_frac, cfg.use_consistent_volume_preconditioning);
+        const auto evz = assemble_cutcell_momentum_step(
+            cell_vfull[id], vf, rho_c, pred_other_z, f_press_z, fz_disk[id] / rho_c,
+            diag_ext, dt_loc, urf_u, v_stab_frac, cfg.use_consistent_volume_preconditioning);
+
+        ext_x = evx.ext_residual_n;
+        ext_y = evy.ext_residual_n;
+        ext_z = evz.ext_residual_n;
+        const double mass_c = std::max(1e-18, rho_c * vf);
+        r_cons_u = cons_ext_x / mass_c;
+        r_cons_v = cons_ext_y / mass_c;
+        r_cons_w = cons_ext_z / mass_c;
+        du_out = evx.precond_update_m_s;
+        dv_out = evy.precond_update_m_s;
+        dw_out = evz.precond_update_m_s;
+        dp_out = evx.d_p_coeff;
     };
 
     for (int step = 0; step < n_steps; ++step) {
@@ -1685,6 +1842,33 @@ ViscousCfdResult solve_viscous_3d_cfd(
 
             // Cell-centered pressure gradients & cut-cell surface integrals
             compute_pressure_gradients(p);
+            std::vector<double> d_p_rc(n_cells, 0.0);
+            if (cfg.use_rhie_chow) {
+                for (int dp_pass = 0; dp_pass < 2; ++dp_pass) {
+                    const std::vector<double> *prev_rc = (dp_pass == 0) ? nullptr : &d_p_rc;
+                    std::fill(d_p.begin(), d_p.end(), 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                    for (int i = 1; i < nx - 1; ++i) {
+                        for (int j = 1; j < ny - 1; ++j) {
+                            for (int k = 1; k < nz - 1; ++k) {
+                                const int id = cid(i, j, k);
+                                if (solid[id]) continue;
+                                const double dt_loc = (n_steps > 1 || !cfg.stretch_farfield_grid)
+                                                          ? dt_pseudo
+                                                          : (0.55 * std::cbrt(cell_vfull[id]) / std::max(0.1, V_ref_diag));
+                                double ru = 0.0, rv = 0.0, rw = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
+                                double cx = 0.0, cy = 0.0, cz = 0.0, du = 0.0, dv = 0.0, dw = 0.0, dpc = 0.0;
+                                eval_cell_mom(i, j, k, dt_loc, false, prev_rc, true,
+                                              ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
+                                d_p[id] = dpc;
+                            }
+                        }
+                    }
+                    d_p_rc = d_p;
+                }
+            }
 
             // (a) Momentum Predictor (consistent extensive balance + preconditioned update)
 #ifdef _OPENMP
@@ -1704,7 +1888,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
                                                   : (0.55 * std::cbrt(cell_vfull[id]) / std::max(0.1, V_ref_diag));
                         double ru = 0.0, rv = 0.0, rw = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
                         double cx = 0.0, cy = 0.0, cz = 0.0, du = 0.0, dv = 0.0, dw = 0.0, dpc = 0.0;
-                        eval_cell_mom(i, j, k, dt_loc, ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
+                        eval_cell_mom(i, j, k, dt_loc, false, &d_p_rc, false,
+                                      ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
                         d_p[id] = dpc;
 
                         const double raw_ustar = u[id] + urf_u * du;
@@ -1721,8 +1906,10 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         v_star[id] = cv;
                         w_star[id] = cw;
                         const double vf_m = std::max(1e-18, cell_vfluid[id]);
+                        const double mass_m = std::max(1e-18, rho_f[id] * vf_m);
+                        const double ax_m = ex / mass_m, ay_m = ey / mass_m, az_m = ez / mass_m;
                         mom_vsum += vf_m;
-                        mom_l2 += vf_m * (ru * ru + rv * rv + rw * rw);
+                        mom_l2 += vf_m * (ax_m * ax_m + ay_m * ay_m + az_m * az_m);
                     }
                 }
             }
@@ -1757,12 +1944,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         const double by_p = beta_yp[id], by_m = beta_ym[id];
                         const double bz_p = beta_zp[id], bz_m = beta_zm[id];
 
-                        double u_fp = (solid[ip] || bx_p <= 0.0 || is_closed_outer(i, j, k, 0)) ? 0.0 : 0.5 * (u_star[id] + u_star[ip]);
-                        double u_fm = (solid[im] || bx_m <= 0.0 || is_closed_outer(i, j, k, 1)) ? 0.0 : 0.5 * (u_star[id] + u_star[im]);
-                        double v_fp = (solid[jp] || by_p <= 0.0 || is_closed_outer(i, j, k, 2)) ? 0.0 : 0.5 * (v_star[id] + v_star[jp]);
-                        double v_fm = (solid[jm] || by_m <= 0.0 || is_closed_outer(i, j, k, 3)) ? 0.0 : 0.5 * (v_star[id] + v_star[jm]);
-                        double w_fp = (solid[kp] || bz_p <= 0.0 || is_closed_outer(i, j, k, 4)) ? 0.0 : 0.5 * (w_star[id] + w_star[kp]);
-                        double w_fm = (solid[km] || bz_m <= 0.0 || is_closed_outer(i, j, k, 5)) ? 0.0 : 0.5 * (w_star[id] + w_star[km]);
+                        auto face_ustar = [&](const std::vector<double> &fld, int nb, double b_f, bool closed_f, double h_id, double h_nb) -> double {
+                            if (solid[nb] || b_f <= 0.0 || closed_f) return 0.0;
+                            return (h_nb * fld[id] + h_id * fld[nb]) / std::max(1e-18, h_id + h_nb);
+                        };
+                        double u_fp = face_ustar(u_star, ip, bx_p, is_closed_outer(i, j, k, 0), dx_i, dxc[i + 1]);
+                        double u_fm = face_ustar(u_star, im, bx_m, is_closed_outer(i, j, k, 1), dx_i, dxc[i - 1]);
+                        double v_fp = face_ustar(v_star, jp, by_p, is_closed_outer(i, j, k, 2), dy_j, dyc[j + 1]);
+                        double v_fm = face_ustar(v_star, jm, by_m, is_closed_outer(i, j, k, 3), dy_j, dyc[j - 1]);
+                        double w_fp = face_ustar(w_star, kp, bz_p, is_closed_outer(i, j, k, 4), dz_k, dzc[k + 1]);
+                        double w_fm = face_ustar(w_star, km, bz_m, is_closed_outer(i, j, k, 5), dz_k, dzc[k - 1]);
                         if (cfg.use_rhie_chow) {
                             if (!solid[ip] && bx_p > 0.0 && !is_closed_outer(i, j, k, 0)) u_fp -= 0.5 * (d_p[id] + d_p[ip]) * (face_grad_p_n(id, ip, 0, dx_p) - 0.5 * (dpdx_c[id] + dpdx_c[ip]));
                             if (!solid[im] && bx_m > 0.0 && !is_closed_outer(i, j, k, 1)) u_fm -= 0.5 * (d_p[id] + d_p[im]) * (face_grad_p_n(im, id, 0, dx_m) - 0.5 * (dpdx_c[im] + dpdx_c[id]));
@@ -1938,15 +2129,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
                         const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
                         const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                        const double pp_xp = (solid[ip] || beta_xp[id] <= 0.0 || is_closed_outer(i, j, k, 0)) ? pp[id] : pp[ip];
-                        const double pp_xm = (solid[im] || beta_xm[id] <= 0.0 || is_closed_outer(i, j, k, 1)) ? pp[id] : pp[im];
-                        const double pp_yp = (solid[jp] || beta_yp[id] <= 0.0 || is_closed_outer(i, j, k, 2)) ? pp[id] : pp[jp];
-                        const double pp_ym = (solid[jm] || beta_ym[id] <= 0.0 || is_closed_outer(i, j, k, 3)) ? pp[id] : pp[jm];
-                        const double pp_zp = (solid[kp] || beta_zp[id] <= 0.0 || is_closed_outer(i, j, k, 4)) ? pp[id] : pp[kp];
-                        const double pp_zm = (solid[km] || beta_zm[id] <= 0.0 || is_closed_outer(i, j, k, 5)) ? pp[id] : pp[km];
-                        double dppx = (pp_xp - pp_xm) / (dx_p + dx_m);
-                        double dppy = (pp_yp - pp_ym) / (dy_p + dy_m);
-                        double dppz = (pp_zp - pp_zm) / (dz_p + dz_m);
+                        auto face_pp_reg = [&](int nb, double b_f, bool closed_f, double h_id, double h_nb) -> double {
+                            if (solid[nb] || b_f <= 0.0 || closed_f) return pp[id];
+                            return (h_nb * pp[id] + h_id * pp[nb]) / std::max(1e-18, h_id + h_nb);
+                        };
+                        double dppx = (face_pp_reg(ip, beta_xp[id], is_closed_outer(i, j, k, 0), dxc[i], dxc[i + 1]) -
+                                       face_pp_reg(im, beta_xm[id], is_closed_outer(i, j, k, 1), dxc[i], dxc[i - 1])) / dxc[i];
+                        double dppy = (face_pp_reg(jp, beta_yp[id], is_closed_outer(i, j, k, 2), dyc[j], dyc[j + 1]) -
+                                       face_pp_reg(jm, beta_ym[id], is_closed_outer(i, j, k, 3), dyc[j], dyc[j - 1])) / dyc[j];
+                        double dppz = (face_pp_reg(kp, beta_zp[id], is_closed_outer(i, j, k, 4), dzc[k], dzc[k + 1]) -
+                                       face_pp_reg(km, beta_zm[id], is_closed_outer(i, j, k, 5), dzc[k], dzc[k - 1])) / dzc[k];
                         if (active_cut_cells && cfg.use_consistent_volume_preconditioning && needs_lsq_gp[id]) {
                             std::vector<std::pair<Vec3d, double>> pps;
                             pps.reserve(26);
@@ -2027,12 +2219,16 @@ ViscousCfdResult solve_viscous_3d_cfd(
                         const int ip = cid(i + 1, j, k), im = cid(i - 1, j, k);
                         const int jp = cid(i, j + 1, k), jm = cid(i, j - 1, k);
                         const int kp = cid(i, j, k + 1), km = cid(i, j, k - 1);
-                        const double u_fp = (solid[ip] || beta_xp[id] <= 0.0 || is_closed_outer(i,j,k,0)) ? 0.0 : 0.5 * (u[id] + u[ip]);
-                        const double u_fm = (solid[im] || beta_xm[id] <= 0.0 || is_closed_outer(i,j,k,1)) ? 0.0 : 0.5 * (u[id] + u[im]);
-                        const double v_fp = (solid[jp] || beta_yp[id] <= 0.0 || is_closed_outer(i,j,k,2)) ? 0.0 : 0.5 * (v[id] + v[jp]);
-                        const double v_fm = (solid[jm] || beta_ym[id] <= 0.0 || is_closed_outer(i,j,k,3)) ? 0.0 : 0.5 * (v[id] + v[jm]);
-                        const double w_fp = (solid[kp] || beta_zp[id] <= 0.0 || is_closed_outer(i,j,k,4)) ? 0.0 : 0.5 * (w[id] + w[kp]);
-                        const double w_fm = (solid[km] || beta_zm[id] <= 0.0 || is_closed_outer(i,j,k,5)) ? 0.0 : 0.5 * (w[id] + w[km]);
+                        auto face_u_dom = [&](const std::vector<double> &fld, int nb, double b_f, bool closed_f, double h_id, double h_nb) -> double {
+                            if (solid[nb] || b_f <= 0.0 || closed_f) return 0.0;
+                            return (h_nb * fld[id] + h_id * fld[nb]) / std::max(1e-18, h_id + h_nb);
+                        };
+                        const double u_fp = face_u_dom(u, ip, beta_xp[id], is_closed_outer(i,j,k,0), dx_i, dxc[i + 1]);
+                        const double u_fm = face_u_dom(u, im, beta_xm[id], is_closed_outer(i,j,k,1), dx_i, dxc[i - 1]);
+                        const double v_fp = face_u_dom(v, jp, beta_yp[id], is_closed_outer(i,j,k,2), dy_j, dyc[j + 1]);
+                        const double v_fm = face_u_dom(v, jm, beta_ym[id], is_closed_outer(i,j,k,3), dy_j, dyc[j - 1]);
+                        const double w_fp = face_u_dom(w, kp, beta_zp[id], is_closed_outer(i,j,k,4), dz_k, dzc[k + 1]);
+                        const double w_fm = face_u_dom(w, km, beta_zm[id], is_closed_outer(i,j,k,5), dz_k, dzc[k - 1]);
                         const double nv = (u_fp * beta_xp[id] - u_fm * beta_xm[id]) * (dy_j * dz_k) +
                                           (v_fp * beta_yp[id] - v_fm * beta_ym[id]) * (dx_i * dz_k) +
                                           (w_fp * beta_zp[id] - w_fm * beta_zm[id]) * (dx_i * dy_j) -
@@ -2248,8 +2444,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
                 if (n_steps == 1 && total_iters >= 64 &&
                     last_cont_res <= cfg.convergence_cont_tol &&
                     last_mom_res <= cfg.convergence_mom_tol) {
-                    if (!mon_coeffs) break;
-                    if (res.residual_history.size() >= 6) {
+                    bool qoi_ready = !mon_coeffs;
+                    if (!qoi_ready && res.residual_history.size() >= 6) {
                         const std::size_t nh = res.residual_history.size();
                         double mn_cl = res.residual_history[nh - 6].cl_est, mx_cl = mn_cl;
                         double mn_cd = res.residual_history[nh - 6].cd_est, mx_cd = mn_cd;
@@ -2261,7 +2457,35 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             mn_cl = std::min(mn_cl, vc_l); mx_cl = std::max(mx_cl, vc_l);
                             mn_cd = std::min(mn_cd, vc_d); mx_cd = std::max(mx_cd, vc_d);
                         }
-                        if (all_fin && (mx_cl - mn_cl) <= cfg.convergence_qoi_tol && (mx_cd - mn_cd) <= cfg.convergence_qoi_tol) break;
+                        qoi_ready = all_fin && (mx_cl - mn_cl) <= cfg.convergence_qoi_tol && (mx_cd - mn_cd) <= cfg.convergence_qoi_tol;
+                    }
+                    if (qoi_ready) {
+                        compute_pressure_gradients(p);
+                        const auto cont_check = measure_cont_stage(u, v, w, true);
+                        double chk_vol = 0.0, chk_acc2 = 0.0;
+                        for (int ci = 1; ci < nx - 1; ++ci) {
+                            for (int cj = 1; cj < ny - 1; ++cj) {
+                                for (int ck = 1; ck < nz - 1; ++ck) {
+                                    const int cid_chk = cid(ci, cj, ck);
+                                    if (solid[cid_chk]) continue;
+                                    const double dt_loc = !cfg.stretch_farfield_grid
+                                                              ? dt_pseudo
+                                                              : (0.55 * std::cbrt(cell_vfull[cid_chk]) / std::max(0.1, V_ref_diag));
+                                    double ru_c = 0.0, rv_c = 0.0, rw_c = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
+                                    double cx = 0.0, cy = 0.0, cz = 0.0, du_d = 0.0, dv_d = 0.0, dw_d = 0.0, dp_d = 0.0;
+                                    eval_cell_mom(ci, cj, ck, dt_loc, true, nullptr, false, ru_c, rv_c, rw_c, ex, ey, ez, cx, cy, cz, du_d, dv_d, dw_d, dp_d);
+                                    const double vf = std::max(1e-18, cell_vfluid[cid_chk]);
+                                    chk_vol += vf;
+                                    chk_acc2 += vf * (ru_c * ru_c + rv_c * rv_c + rw_c * rw_c);
+                                }
+                            }
+                        }
+                        const double chk_mom_norm = (chk_vol > 0.0)
+                                                        ? (std::sqrt(chk_acc2 / chk_vol) * (l_ref / (V_ref_diag * V_ref_diag)))
+                                                        : 1e9;
+                        if (cont_check.l2_norm <= cfg.convergence_cont_tol && chk_mom_norm <= cfg.convergence_mom_tol) {
+                            break;
+                        }
                     }
                 }
             }
@@ -2313,7 +2537,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
                     double ex = 0.0, ey = 0.0, ez = 0.0;
                     double cx = 0.0, cy = 0.0, cz = 0.0;
                     double du_d = 0.0, dv_d = 0.0, dw_d = 0.0, dp_d = 0.0;
-                    eval_cell_mom(i, j, k, dt_loc, ru_f, rv_f, rw_f, ex, ey, ez, cx, cy, cz, du_d, dv_d, dw_d, dp_d);
+                    eval_cell_mom(i, j, k, dt_loc, true, nullptr, false, ru_f, rv_f, rw_f, ex, ey, ez, cx, cy, cz, du_d, dv_d, dw_d, dp_d);
                     const double r2 = ru_f * ru_f + rv_f * rv_f + rw_f * rw_f;
                     const double e2 = ex * ex + ey * ey + ez * ez;
                     const double c2 = cx * cx + cy * cy + cz * cz;
@@ -2428,93 +2652,69 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const Vec3d v_inf_hat = (V_inf > 1e-12) ? Vec3d{u_inf / V_inf, v_inf / V_inf, w_inf / V_inf} : Vec3d{-1.0, 0.0, 0.0};
     const Vec3d r_ref{cfg.moment_ref_m[0], cfg.moment_ref_m[1], cfg.moment_ref_m[2]};
 
-    auto accumulate_wall_face = [&](int id, const Vec3d &fc, const Vec3d &n_fl, double area_f, double y_norm) {
-        const Vec3d vel{u[id], v[id], w[id]};
-        const double mu_w = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[id]);
-        const double p_w = (active_cut_cells && alpha_cell[id] < 0.9999)
-                               ? (p[id] + dot3(gp_c[id], fc - cell_ctr[id]))
-                               : (closed_box ? (p[id] + dot3(gp_c[id], fc - cell_ctr[id])) : p[id]);
-        const Vec3d f_pres = (-p_w * area_f) * n_fl;
-        fx_p += f_pres.x; fy_p += f_pres.y; fz_p += f_pres.z;
-
-        const Vec3d v_tan = vel - dot3(vel, n_fl) * n_fl;
-        const double vt_mag = norm3(v_tan);
-        const double y1 = std::max(1e-7, y_norm);
+    auto accumulate_cell_walls_surface = [&](int gid) {
+        const auto &wlist = cell_walls[gid];
+        if (wlist.empty() || solid[gid]) return;
+        Vec3d f_pres_tot{}, f_visc_tot{};
+        double diag_dummy = 0.0;
+        eval_cell_wall_force(gid, u[gid], v[gid], w[gid], p[gid], gp_c[gid], mut[gid], temp_f[gid], rho_f[gid],
+                             f_pres_tot, f_visc_tot, diag_dummy);
+        const double mu_w = (cfg.dynamic_viscosity_override_pa_s > 0.0) ? cfg.dynamic_viscosity_override_pa_s : sutherland_mu(temp_f[gid]);
+        const Vec3d vel{u[gid], v[gid], w[gid]};
         const double ks_m = std::max(0.0, cfg.wall_roughness_m);
-        double u_tau = 0.0;
-        if (vt_mag > 1e-12) {
-            u_tau = std::sqrt((mu_w / rho_f[id]) * vt_mag / y1);
-            if (cfg.closure != ViscousClosureMode::Laminar) {
-                for (int wi = 0; wi < 4; ++wi) {
-                    const double yp = rho_f[id] * u_tau * y1 / mu_w;
-                    const double ks_plus = rho_f[id] * u_tau * ks_m / mu_w;
-                    const double delta_b = (ks_plus > 2.25) ? ((1.0 / kSstKappa) * std::log(1.0 + 0.3 * ks_plus)) : 0.0;
-                    if (yp > 11.25) {
-                        const double u_plus = std::max(1.2, (1.0 / kSstKappa) * std::log(9.793 * yp) - delta_b);
-                        u_tau = vt_mag / u_plus;
+        for (const auto &wp : wlist) {
+            const double p_w = (wp.use_gp_extrap || closed_box)
+                                   ? (p[gid] + dot3(gp_c[gid], wp.fc - cell_ctr[gid]))
+                                   : p[gid];
+            const Vec3d f_pres = (-p_w * wp.area_m2) * wp.n_fl;
+            fx_p += f_pres.x; fy_p += f_pres.y; fz_p += f_pres.z;
+            const Vec3d v_tan = vel - dot3(vel, wp.n_fl) * wp.n_fl;
+            const double vt_mag = norm3(v_tan);
+            const double y1 = std::max(1e-7, wp.y_norm_m);
+            double u_tau = 0.0;
+            if (vt_mag > 1e-12) {
+                u_tau = std::sqrt((mu_w / rho_f[gid]) * vt_mag / y1);
+                if (cfg.closure != ViscousClosureMode::Laminar) {
+                    for (int wi = 0; wi < 4; ++wi) {
+                        const double yp = rho_f[gid] * u_tau * y1 / mu_w;
+                        const double ks_plus = rho_f[gid] * u_tau * ks_m / mu_w;
+                        const double delta_b = (ks_plus > 2.25) ? ((1.0 / kSstKappa) * std::log(1.0 + 0.3 * ks_plus)) : 0.0;
+                        if (yp > 11.25) {
+                            const double u_plus = std::max(1.2, (1.0 / kSstKappa) * std::log(9.793 * yp) - delta_b);
+                            u_tau = vt_mag / u_plus;
+                        }
                     }
                 }
             }
+            const double yp_fin = rho_f[gid] * u_tau * y1 / mu_w;
+            const double tau_w = rho_f[gid] * u_tau * u_tau;
+            Vec3d f_visc{0.0, 0.0, 0.0};
+            if (vt_mag > 1e-12 && tau_w > 0.0) {
+                const Vec3d t_hat = (1.0 / vt_mag) * v_tan;
+                f_visc = (tau_w * wp.area_m2) * t_hat;
+                fx_v += f_visc.x; fy_v += f_visc.y; fz_v += f_visc.z;
+                if (dot3(v_tan, v_inf_hat) < 0.0) ++sep_face_cnt;
+            }
+            const Vec3d m_f = cross3(wp.fc - r_ref, f_pres + f_visc);
+            mx_tot += m_f.x; my_tot += m_f.y; mz_tot += m_f.z;
+            if (q_dyn > 1e-12) sum_cf_a += (tau_w / q_dyn) * wp.area_m2;
+            sum_yp_a += yp_fin * wp.area_m2;
+            area_wall_tot += wp.area_m2;
+            min_dw = std::min(min_dw, y1);
+            min_yp = std::min(min_yp, yp_fin);
+            max_yp = std::max(max_yp, yp_fin);
+            wall_yp_vals.push_back(yp_fin);
+            max_tw = std::max(max_tw, temp_f[gid]);
+            ++wall_face_cnt;
         }
-        const double yp_fin = rho_f[id] * u_tau * y1 / mu_w;
-        const double tau_w = rho_f[id] * u_tau * u_tau;
-        Vec3d f_visc{0.0, 0.0, 0.0};
-        if (vt_mag > 1e-12 && tau_w > 0.0) {
-            const Vec3d t_hat = (1.0 / vt_mag) * v_tan;
-            f_visc = (tau_w * area_f) * t_hat;
-            fx_v += f_visc.x; fy_v += f_visc.y; fz_v += f_visc.z;
-            if (dot3(v_tan, v_inf_hat) < 0.0) ++sep_face_cnt;
-        }
-        const Vec3d m_f = cross3(fc - r_ref, f_pres + f_visc);
-        mx_tot += m_f.x; my_tot += m_f.y; mz_tot += m_f.z;
-
-        if (q_dyn > 1e-12) sum_cf_a += (tau_w / q_dyn) * area_f;
-        sum_yp_a += yp_fin * area_f;
-        area_wall_tot += area_f;
-        min_dw = std::min(min_dw, y1);
-        min_yp = std::min(min_yp, yp_fin);
-        max_yp = std::max(max_yp, yp_fin);
-        wall_yp_vals.push_back(yp_fin);
-        max_tw = std::max(max_tw, temp_f[id]);
-        ++wall_face_cnt;
     };
 
-    if (active_cut_cells && !cut_cmesh.faces.empty()) {
-        auto find_idx = [](const std::vector<double> &ax, double val) {
-            auto it = std::upper_bound(ax.begin(), ax.end(), val);
-            int idx = static_cast<int>(it - ax.begin()) - 1;
-            return std::clamp(idx, 0, static_cast<int>(ax.size()) - 2);
-        };
-        for (const auto &wf : cut_cmesh.faces) {
-            if (wf.patch != PolyPatchType::Wall || wf.area_m2 <= 1e-16) continue;
-            const auto &oc = cut_cmesh.cells[wf.owner];
-            const int i = find_idx(xs, oc.centroid_m[0]);
-            const int j = find_idx(ys, oc.centroid_m[1]);
-            const int k = find_idx(zs, oc.centroid_m[2]);
-            const int gid = cid(i, j, k);
-            if (solid[gid]) continue;
-            const Vec3d n_fl{-wf.normal_area_m2[0] / wf.area_m2, -wf.normal_area_m2[1] / wf.area_m2, -wf.normal_area_m2[2] / wf.area_m2};
-            const Vec3d fc{wf.centroid_m[0], wf.centroid_m[1], wf.centroid_m[2]};
-            const double y_norm = std::max(1e-6, std::max(dot3(Vec3d{oc.centroid_m[0], oc.centroid_m[1], oc.centroid_m[2]} - fc, n_fl),
-                                                         wall_dist[gid]));
-            accumulate_wall_face(gid, fc, n_fl, wf.area_m2, y_norm);
-        }
-    } else if (!cfg.disable_immersed_solid) {
+    if (!cfg.disable_immersed_solid && n_tris > 0) {
         for (int i = 1; i < nx - 1; ++i) {
             for (int j = 1; j < ny - 1; ++j) {
                 for (int k = 1; k < nz - 1; ++k) {
-                    const int id = cid(i, j, k);
-                    if (solid[id]) continue;
-                    const int nbrs[6] = {cid(i+1,j,k), cid(i-1,j,k), cid(i,j+1,k), cid(i,j-1,k), cid(i,j,k+1), cid(i,j,k-1)};
-                    const Vec3d out_nrms[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
-                    const double face_a[6] = {dyc[j]*dzc[k], dyc[j]*dzc[k], dxc[i]*dzc[k], dxc[i]*dzc[k], dxc[i]*dyc[j], dxc[i]*dyc[j]};
-                    const Vec3d fc_offs[6] = {{0.5*dxc[i],0,0},{-0.5*dxc[i],0,0},{0,0.5*dyc[j],0},{0,-0.5*dyc[j],0},{0,0,0.5*dzc[k]},{0,0,-0.5*dzc[k]}};
-                    const double y_dist[6] = {0.5*dxc[i], 0.5*dxc[i], 0.5*dyc[j], 0.5*dyc[j], 0.5*dzc[k], 0.5*dzc[k]};
-                    const Vec3d cc{xmid[i], ymid[j], zmid[k]};
-                    for (int m = 0; m < 6; ++m) {
-                        if (!solid[nbrs[m]]) continue;
-                        accumulate_wall_face(id, cc + fc_offs[m], out_nrms[m], face_a[m], y_dist[m]);
-                    }
+                    const int gid = cid(i, j, k);
+                    if (!cell_walls[gid].empty()) accumulate_cell_walls_surface(gid);
                 }
             }
         }
@@ -2792,8 +2992,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
             }
         }
 
-        // Accumulate interior-domain discrete momentum PDE residual sum & algebraic non-conservative defect
-        double rsum_x = 0.0, rsum_y = 0.0, rsum_z = 0.0;
+        // Accumulate interior-domain conservative momentum PDE residual sums (both projected-flux discrete and physical)
+        double rsum_disc_x = 0.0, rsum_disc_y = 0.0, rsum_disc_z = 0.0;
+        double rsum_phys_x = 0.0, rsum_phys_y = 0.0, rsum_phys_z = 0.0;
         for (int i = 1; i < nx - 1; ++i) {
             for (int j = 1; j < ny - 1; ++j) {
                 for (int k = 1; k < nz - 1; ++k) {
@@ -2804,23 +3005,34 @@ ViscousCfdResult solve_viscous_3d_cfd(
                                               : (0.55 * std::cbrt(cell_vfull[id]) / std::max(0.1, V_ref_diag));
                     double ru = 0.0, rv = 0.0, rw = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
                     double cx = 0.0, cy = 0.0, cz = 0.0, du = 0.0, dv = 0.0, dw = 0.0, dpc = 0.0;
-                    eval_cell_mom(i, j, k, dt_loc, ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
-                    rsum_x += ex;
-                    rsum_y += ey;
-                    rsum_z += ez;
+                    eval_cell_mom(i, j, k, dt_loc, true, nullptr, false, ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
+                    rsum_disc_x += cx; rsum_disc_y += cy; rsum_disc_z += cz;
+                    eval_cell_mom(i, j, k, dt_loc, false, nullptr, false, ru, rv, rw, ex, ey, ez, cx, cy, cz, du, dv, dw, dpc);
+                    rsum_phys_x += cx; rsum_phys_y += cy; rsum_phys_z += cz;
                 }
             }
         }
-        res.interior_cell_mom_residual_sum_n = {rsum_x, rsum_y, rsum_z};
+        res.interior_cons_phys_mom_residual_sum_n = {rsum_phys_x, rsum_phys_y, rsum_phys_z};
+        const bool use_disc_sum = res.outer_cv_report.status == DiagnosticState::Available &&
+                                  res.outer_cv_report.has_discrete_fluxes;
+        res.interior_cell_mom_residual_sum_n = use_disc_sum
+                                                   ? std::array<double, 3>{rsum_disc_x, rsum_disc_y, rsum_disc_z}
+                                                   : res.interior_cons_phys_mom_residual_sum_n;
         if (res.outer_cv_report.status == DiagnosticState::Available) {
             const auto &fcv = res.outer_cv_report.has_discrete_fluxes
                                   ? res.outer_cv_report.disc_cv_force_n
                                   : res.outer_cv_report.phys_cv_force_n;
-            // Discrete Divergence Theorem balance: (F_CV - F_surf) - sum(R_ext) = scheme/telescoping defect
+            const auto &rsum = res.interior_cell_mom_residual_sum_n;
+            // Discrete Divergence Theorem balance: (F_CV - F_surf) - sum(R_cons) == 0 to machine precision
             res.interior_noncons_mom_defect_n = {
-                (fcv[0] - f_surf_vec[0]) - rsum_x,
-                (fcv[1] - f_surf_vec[1]) - rsum_y,
-                (fcv[2] - f_surf_vec[2]) - rsum_z,
+                (fcv[0] - f_surf_vec[0]) - rsum[0],
+                (fcv[1] - f_surf_vec[1]) - rsum[1],
+                (fcv[2] - f_surf_vec[2]) - rsum[2],
+            };
+            res.interior_cons_phys_defect_n = {
+                (res.outer_cv_report.phys_cv_force_n[0] - f_surf_vec[0]) - rsum_phys_x,
+                (res.outer_cv_report.phys_cv_force_n[1] - f_surf_vec[1]) - rsum_phys_y,
+                (res.outer_cv_report.phys_cv_force_n[2] - f_surf_vec[2]) - rsum_phys_z,
             };
         }
     } else {

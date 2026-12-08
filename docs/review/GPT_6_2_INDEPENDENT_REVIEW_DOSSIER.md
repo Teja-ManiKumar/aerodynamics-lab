@@ -502,6 +502,26 @@ Building on Section 14 (`2db60d79b041f1665d1e19e5d75d5d5cb068271c`, CI [`4800836
    - `tests/unit/test_phase4_numerical_computing.py`: **`4 passed in 0.63s`**; full host `python -m pytest -q --tb=short`: exited **`0`**; `.local/cad-venv` core CAD & project assets (`--ignore=tests/cad/test_reusable_worker.py --ignore=tests/cad/test_worker_resources.py`): **`41 passed in 56.05s`** (unfiltered `13` worker tests refused admission with `insufficient_memory_headroom` while host free RAM was `2042 MiB`).
    - Four `AerodynamicsLab.exe --smoke-test --no-python` runs + all 5 governance `--check` scripts: **all exited `0`**.
 
+---
+
+## 16. Original Phase 5: Native CFD and Aerodynamics (`37dae6c` -> HEAD)
+
+Building on Section 15 (`37dae6c8d5f0dfb96ff915044a7552f3b8b033f8`, CI [`48036777807`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/48036777807)) while preserving frozen WP1–WP3 `1.0` contracts, all historical `vv_after_phase_*.json` files, Phases 1–4 implementations, `unstructured_compressible_rans.cpp` baseline logic, and Electrophysics Lab isolation, detailed in [`PHASE_5_NATIVE_CFD_AERODYNAMICS_REPORT.md`](PHASE_5_NATIVE_CFD_AERODYNAMICS_REPORT.md) and [`vv_phase5_force_balance.json`](vv_phase5_force_balance.json):
+
+1. **Unified Conservative Momentum & Wall Force Assembly (`viscous_3d_cfd.{hpp,cpp}`):**
+   - Replaced non-conservative advective/pressure forms in `eval_cell_mom` with unified internal-face conservative assembly ($-\dot{m}_f \mathbf{u}_f - p_f \mathbf{S}_f + \boldsymbol{\tau}_f \cdot \mathbf{S}_f - \mathbf{F}_{\text{wall}} + \rho V \mathbf{b}$) using symmetric face areas $\beta_f A_f$, symmetric $\rho_f$ and $\mu_f$, symmetric $\mu_f (\nabla \mathbf{u}_f + \nabla \mathbf{u}_f^T) \cdot \mathbf{S}_f$, and shared `eval_cell_wall_force` matching Section 5 surface integration (`CellWallPatch`).
+   - Unified stretched-grid face-interpolated pressure gradients (`compute_pressure_gradients` + `step (c)` `grad pp`), aligned face velocity weighting across `step (b)`/`measure_cont_stage`/`dom_div`, added two-pass stateless Rhie–Chow `d_p_rc` predictor flux consistency (preserving `2N vs N+N` checkpoint bit-identity), and added a post-correction early-exit residual check on `phys_mom_norm_l2`.
+   - Eliminated the baseline Sphere $Re_D=100$ non-conservative outer-CV defect (`defect_x`: `-8.32e-3 N` -> `2.13e-17 N` on `28^3`, `-5.37e-3 N` -> `-6.08e-17 N` on `36^3`, `1.19e-16 N` on `46^3`, `-7.72e-17 N` on `58^3`).
+2. **Benchmark Re-Evaluation & Provisional Reference Governance (`verification_vv.cpp`, `test_mms_vv.cpp`):**
+   - Enforced rejection of any `"PROVISIONAL"` reference tag when `require_reference_comparison=true` (`provisional_reference_unverified`) across `evaluate_production_qualification`, updating all 3 Johnson–Patel entries (`1.08`) to `COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL`.
+   - Sphere $Re_D=100$ `CD` changed from non-conservative `p = -0.58` divergence to strictly `monotone_convergent` `1.34575 -> 1.28184 -> 1.26268` (`58^3 = 1.23149`, `GCI = 1.16%`, fine `46^3` `eps_f_star_disc = 0.0310`, `eps_f_star_phys = 0.0435`) while remaining honestly `passed = false` (`p_obs = 4.583`, coarse `28^3` CV diff `0.174`, `err = 16.91%` vs provisional `1.08`, zero parameter tuning).
+   - Controlled Subsonic Wing `C_L` improved from `GCI = 4.075%` to **`1.762%`** (`0.35119 -> 0.35473 -> 0.35713`, `p_obs = 1.535`, `passed = true`, `eps_f_star_disc = 0.00425`, `eps_f_star_phys = 0.01057`); `C_D` (`monotone_divergent`), `C_{My}` (`oscillatory`), `TrueRef_Stretched`, NASA TMR `AR=3` (`INCOMPATIBLE_REFERENCE`), and Swept Transonic $M=0.84$ (`FAIL`) remain honestly flagged.
+   - `CUTCELL_OP`: `CutMMS_p = 1.27897`, `SteadyNoRed_p = 1.49442`; `HYDRO` (`Reg/Stretch/Cut/Rot`): `4/4` converged in `64` iterations (`umax <= 1.015e-5`).
+3. **Verified Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - Standalone `packages/engineering-core/build`: **`16/16 passed` (`466.92 sec`)**; Native Release `apps/native/build`: **`17/17 passed` (`698.94 sec`)**; `4/4` `AerodynamicsLab.exe --smoke-test --no-python` modes exited `0`.
+   - Host `python -m pytest -v --tb=short`: **`1522 passed, 27 skipped`** (`exit 0`, `2085.71s`); `.local/cad-venv` core CAD (`41 passed`) + worker lifecycle (`21 passed`, `12 failed` with `resource_admission_refused: insufficient_memory_headroom` at `2028.1 / 15865.6 MiB` free host RAM); `5/5` governance `--check` scripts exited `0`.
+
+
 
 
 

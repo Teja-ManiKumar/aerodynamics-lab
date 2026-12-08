@@ -259,9 +259,9 @@ struct ViscousCfdResult {
     std::string redistribution_method_label = "None";
     std::string stabilization_policy_label = "SteadyImplicitVolumePrecond";
     std::string volume_treatment_label = "ConsistentFluidVol_PrecondOnly";
-    std::string advection_form_label = "UpwindAdvectiveIncrement";
+    std::string advection_form_label = "Conservative_UpwindFluxDiv";
     std::string residual_equation_spec =
-        "R_m = (u.grad)u + (1/rho)grad(p) - nu_eff*lap(u) - b [m/s^2], normalized by L_ref / U_ref^2";
+        "R_cons = -sum_f(mdot_f u_f) - sum_f(p_f S_f) + sum_f(tau_f.S_f) - F_wall + rho*V_fluid*b [N], normalized by L_ref / (rho*V_fluid*U_ref^2)";
     MeshStatus mesh_status = MeshStatus::OK;
     SurfaceIntegrityReport surface_diag{};
     int nx = 0;
@@ -379,6 +379,12 @@ struct ViscousCfdResult {
     std::array<double, 3> interior_noncons_mom_defect_n{std::numeric_limits<double>::quiet_NaN(),
                                                         std::numeric_limits<double>::quiet_NaN(),
                                                         std::numeric_limits<double>::quiet_NaN()};
+    std::array<double, 3> interior_cons_phys_mom_residual_sum_n{std::numeric_limits<double>::quiet_NaN(),
+                                                                std::numeric_limits<double>::quiet_NaN(),
+                                                                std::numeric_limits<double>::quiet_NaN()};
+    std::array<double, 3> interior_cons_phys_defect_n{std::numeric_limits<double>::quiet_NaN(),
+                                                      std::numeric_limits<double>::quiet_NaN(),
+                                                      std::numeric_limits<double>::quiet_NaN()};
     DiagnosticState geometry_diag_status = DiagnosticState::Unavailable;
     DiagnosticState mass_cons_diag_status = DiagnosticState::Unavailable;
     DiagnosticState momentum_cons_diag_status = DiagnosticState::Unavailable;

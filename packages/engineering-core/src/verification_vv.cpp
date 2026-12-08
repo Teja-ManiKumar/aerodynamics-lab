@@ -77,11 +77,19 @@ bool evaluate_production_qualification(
                               : "asymptotic_order_out_of_theoretical_range");
     }
     const bool incompat_str = (report.reference_compatibility.rfind("INCOMPATIBLE", 0) == 0);
+    const bool provisional_str = (report.reference_compatibility.find("PROVISIONAL") != std::string::npos);
     const bool compat_ok = report.reference_compatibility_ok && !incompat_str &&
                            (!thresh.require_reference_comparison ||
-                            (!report.reference_compatibility.empty() && report.reference_compatibility != "NONE"));
+                            (!report.reference_compatibility.empty() &&
+                             report.reference_compatibility != "NONE" &&
+                             !provisional_str));
     if (!compat_ok) {
-        reasons.push_back("reference_compatibility_failed");
+        if (incompat_str || provisional_str) {
+            report.reference_compatibility_ok = false;
+        }
+        reasons.push_back((provisional_str && thresh.require_reference_comparison)
+                              ? "provisional_reference_unverified"
+                              : "reference_compatibility_failed");
     }
     const bool cmp_needed = report.has_independent_reference || thresh.require_reference_comparison;
     const bool cmp_ok = report.reference_comparison_ok &&
@@ -2646,8 +2654,16 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         rc.enable_srd_cut_cells = true;
         const auto rr = solve_unstructured_compressible_rans(cm, vs, is, rc);
 
+        const bool vis_telescoping_ok =
+            std::isfinite(vr.interior_cell_mom_residual_sum_n[0]) &&
+            std::isfinite(vr.interior_noncons_mom_defect_n[0]) &&
+            std::isfinite(vr.interior_noncons_mom_defect_n[1]) &&
+            std::isfinite(vr.interior_noncons_mom_defect_n[2]) &&
+            (std::abs(vr.interior_noncons_mom_defect_n[0]) < 1e-9) &&
+            (std::abs(vr.interior_noncons_mom_defect_n[1]) < 1e-9) &&
+            (std::abs(vr.interior_noncons_mom_defect_n[2]) < 1e-9);
         const bool vis_ok = vr.valid && vr.axis_bounds_valid && vr.mesh_mapping_verified &&
-                            vr.redistribution_conservation_ok &&
+                            vr.redistribution_conservation_ok && vis_telescoping_ok &&
                             (vr.cut_cells > 0) && (vr.actual_bl_prism_cells == 0) &&
                             vr.mass_conservation_available && (vr.mass_imbalance_pct < 0.5) &&
                             (vr.cd_total > 0.05) && (std::abs(vr.cl) < 0.05);
@@ -2953,6 +2969,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         "Analytical_Schultz_Grunow_Flat_Plate_Quadrature",
         cf_c, cf_m, cf_f, cf_ref, 2.0, 2.0, true, 0.0, 0.0, 6.0);
     d.nasa_tmr_flat_plate.reference_compatibility = "ANALYTICAL_CORRELATION_1D_QUADRATURE";
+    d.nasa_tmr_flat_plate.reference_compatibility_ok = true;
     evaluate_production_qualification(d.nasa_tmr_flat_plate, QualificationThresholds{15.0, 6.0, 1.0, 5.0, true, true, false});
 
     // 3-grid Viscous FVM Subsonic Wing Discretization GCI Study (Cut-Cell, Staircase Comparison, True-Ref Stretched + Domain Sensitivity)
@@ -3171,7 +3188,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             1.08, r21_jp, r32_jp,
             (jp_c.converged && jp_m.converged && jp_f.converged),
             jp_f.mass_imbalance_pct, jp_f.momentum_imbalance_vec_pct, 10.0);
-        d.sphere_re100_laminar.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_RE100";
+        d.sphere_re100_laminar.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL";
         apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(
             d.sphere_re100_laminar, jp_c, jp_m, jp_f, 15.0, 10.0, true);
     }
@@ -3758,7 +3775,7 @@ bool export_vv_wing_studies_json(const std::string &out_path) {
         rep_sphere_cd = make_gci_report("Sphere_Laminar_Re100_JohnsonPatel1999", jp_r[0].cd_total, jp_r[1].cd_total, jp_r[2].cd_total,
                                         1.08, r21_jp, r32_jp, (jp_r[0].converged && jp_r[1].converged && jp_r[2].converged),
                                         jp_r[2].mass_imbalance_pct, jp_r[2].momentum_imbalance_vec_pct, 10.0);
-        rep_sphere_cd.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_RE100";
+        rep_sphere_cd.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL";
         apply_3grid_viscous_gates_and_qualify<ViscousCfdResult>(rep_sphere_cd, jp_r[0], jp_r[1], jp_r[2], 15.0, 10.0, true);
 
         // Controlled domain sensitivity [-6,10]x[-5,5]^2 D vs [-8,16]x[-8,8]^2 D holding exact inner coordinates
