@@ -444,11 +444,14 @@ std::vector<double> solve_dense_gen_eig_hz(const std::vector<double> &K, const s
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) A[i * n + j] = inv_sqrt_m[i] * K[i * n + j] * inv_sqrt_m[j];
 
+    double max_off_scale = 0.0;
+    for (double v : A) max_off_scale = std::max(max_off_scale, std::abs(v));
+    const double jacobi_off_tol = std::max(1e-15, 1e-12 * max_off_scale);
     for (int sweep = 0; sweep < 35; ++sweep) {
         for (int p = 0; p < n; ++p) {
             for (int q = p + 1; q < n; ++q) {
                 const double apq = A[p * n + q];
-                if (std::abs(apq) < 1e-12) continue;
+                if (std::abs(apq) < jacobi_off_tol) continue;
                 const double tau = (A[q * n + q] - A[p * n + p]) / (2.0 * apq);
                 const double t = (tau >= 0.0 ? 1.0 : -1.0) / (std::abs(tau) + std::sqrt(1.0 + tau * tau));
                 const double c = 1.0 / std::sqrt(1.0 + t * t), s = t * c;
@@ -541,7 +544,8 @@ bool solve_spd_jacobi_cg_checked(
     std::string &out_reason) {
     const int n = K.n;
     out_rel_res = std::numeric_limits<double>::quiet_NaN();
-    if (n <= 0 || static_cast<int>(rhs.size()) != n) {
+    if (!K.validate() || n <= 0 || static_cast<int>(rhs.size()) != n ||
+        !std::isfinite(rel_tol) || rel_tol <= 0.0 || max_iters <= 0) {
         out_reason = "INVALID_LINEAR_SYSTEM";
         return false;
     }
@@ -556,26 +560,30 @@ bool solve_spd_jacobi_cg_checked(
     std::vector<double> inv_d(n, 1.0);
     double max_diag = 0.0;
     for (int i = 0; i < n; ++i) {
-        if (!std::isfinite(diag[i]) || diag[i] <= 1e-18) {
+        if (!std::isfinite(diag[i]) || diag[i] <= 0.0) {
             out_reason = "SINGULAR_OR_NONPOSITIVE_DIAGONAL";
             return false;
         }
         max_diag = std::max(max_diag, diag[i]);
         inv_d[i] = 1.0 / diag[i];
+        if (!std::isfinite(inv_d[i])) {
+            out_reason = "SINGULAR_OR_NONPOSITIVE_DIAGONAL";
+            return false;
+        }
     }
     auto dot = [&](const std::vector<double> &a, const std::vector<double> &b) {
         double s = 0.0;
         for (int i = 0; i < n; ++i) s += a[i] * b[i];
         return s;
     };
-    const double b2 = dot(rhs, rhs);
-    if (b2 == 0.0) {
+    const double b_norm = lab::vector_norm2(rhs);
+    if (!std::isfinite(b_norm)) { out_reason = "NONFINITE_RHS"; return false; }
+    if (b_norm == 0.0) {
         out_rel_res = 0.0;
         out_reason = "CONVERGED_ZERO_RHS";
         return true;
     }
-    const double b_norm = std::sqrt(b2);
-    const double tol2 = rel_tol * rel_tol * b2;
+    const double stop_thresh = rel_tol * b_norm;
 
     std::vector<double> r = rhs, z(n, 0.0), p(n, 0.0), kp(n, 0.0);
     for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
@@ -595,25 +603,24 @@ bool solve_spd_jacobi_cg_checked(
             u[i] += alpha * p[i];
             r[i] -= alpha * kp[i];
         }
-        const double r2 = dot(r, r);
-        if (!std::isfinite(r2)) { out_reason = "NONFINITE_ABORT"; return false; }
-        if (r2 <= tol2) break;
+        const double r_norm = lab::vector_norm2(r);
+        if (!std::isfinite(r_norm)) { out_reason = "NONFINITE_ABORT"; return false; }
+        if (r_norm <= stop_thresh) break;
         for (int i = 0; i < n; ++i) z[i] = inv_d[i] * r[i];
         const double rz_next = dot(r, z);
-        if (!std::isfinite(rz_next) || rz <= 1e-36) { out_reason = "STAGNATED_BREAKDOWN"; return false; }
+        if (!std::isfinite(rz_next) || rz == 0.0) { out_reason = "STAGNATED_BREAKDOWN"; return false; }
         const double beta = rz_next / rz;
         for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
         rz = rz_next;
     }
     // Recompute exact residual r = rhs - K*u after final update
-    K.matvec(u, kp);
-    double true_r2 = 0.0;
-    for (int i = 0; i < n; ++i) {
-        const double diff = rhs[i] - kp[i];
-        true_r2 += diff * diff;
+    if (!compute_linear_residual(K, u, rhs, kp)) {
+        out_reason = "NONFINITE_ABORT";
+        return false;
     }
-    if (!std::isfinite(true_r2)) { out_reason = "NONFINITE_ABORT"; return false; }
-    out_rel_res = std::sqrt(true_r2) / b_norm;
+    const double true_r = lab::vector_norm2(kp);
+    if (!std::isfinite(true_r)) { out_reason = "NONFINITE_ABORT"; return false; }
+    out_rel_res = true_r / b_norm;
     if (out_rel_res <= rel_tol * 1.05) {
         out_reason = "CONVERGED";
         return true;
@@ -1991,7 +1998,7 @@ BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double ext
     std::vector<int> bolt_top_nodes{nid_blk(b_up, 1, 1, 1), nid_blk(b_up, 2, 1, 1)};
     std::vector<int> bolt_bot_nodes{nid_blk(b_low, 1, 1, 0), nid_blk(b_low, 2, 1, 0)};
 
-    auto run_stage = [&](double ext_pull_n, std::vector<double> &u, double &clamp_n, double &sep_mm) {
+    auto run_stage = [&](double ext_pull_n, std::vector<double> &u, double &clamp_n, double &sep_mm) -> bool {
         std::vector<uint8_t> pair_closed(contact_pairs.size(), 1);
         for (int act = 0; act < 4; ++act) {
             std::vector<int> rows, cols;
@@ -2062,7 +2069,9 @@ BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double ext
             CsrMatrix K;
             K.build_from_triplets(ndof, rows, cols, vals);
             std::fill(u.begin(), u.end(), 0.0);
-            solve_cg_amg(K, rhs, u, 600, 1e-8);
+            if (const auto cg = solve_cg_amg(K, rhs, u, 600, 1e-8); !cg.converged || cg.nonfinite_detected) {
+                return false;
+            }
 
             bool changed = false;
             for (std::size_t pi = 0; pi < contact_pairs.size(); ++pi) {
@@ -2084,12 +2093,14 @@ BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double ext
             if (gap < 0.0) clamp_n += (-gap) * kc;
             else sep_mm = std::max(sep_mm, gap * 1000.0);
         }
+        return true;
     };
 
     std::vector<double> u_s1(ndof, 0.0), u_s2(ndof, 0.0);
     double clamp1 = 0.0, sep1 = 0.0, clamp2 = 0.0, sep2 = 0.0;
-    run_stage(0.0, u_s1, clamp1, sep1);
-    run_stage(external_pull_n, u_s2, clamp2, sep2);
+    if (!run_stage(0.0, u_s1, clamp1, sep1) || !run_stage(external_pull_n, u_s2, clamp2, sep2)) {
+        return res;
+    }
 
     res.step1_clamp_force_n = clamp1;
     res.step2_residual_clamp_n = clamp2;
@@ -2223,7 +2234,9 @@ CzmDcbResult solve_czm_dcb_delamination_3d(double g_ic_j_m2, double init_crack_m
             CsrMatrix K;
             K.build_from_triplets(ndof, rows, cols, vals);
             std::vector<double> u_next = u;
-            solve_cg_amg(K, rhs, u_next, 700, 1e-8);
+            if (const auto cg = solve_cg_amg(K, rhs, u_next, 700, 1e-8); !cg.converged || cg.nonfinite_detected) {
+                return res;
+            }
             double diff = 0.0;
             for (int i = 0; i < ndof; ++i) diff = std::max(diff, std::abs(u_next[i] - u[i]));
             u = std::move(u_next);
@@ -2447,7 +2460,9 @@ MullinsViscoResult solve_mullins_viscoelastic_3d(double max_stretch, double hold
         }
     CsrMatrix K;
     K.build_from_triplets(ndof, rows, cols, vals);
-    solve_cg_amg(K, rhs, u, 500, 1e-8);
+    if (const auto cg = solve_cg_amg(K, rhs, u, 500, 1e-8); !cg.converged || cg.nonfinite_detected) {
+        return res;
+    }
 
     // Evaluate element-averaged 3D Neo-Hookean PK1 stress and Gauss-point Mullins damage state across cycle 1 & cycle 2
     double w_max_el = 0.0, sig1_avg = 0.0;
@@ -2670,7 +2685,9 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
             std::vector<double> rhs(sz);
             for (int k = 0; k < sz; ++k) rhs[k] = Md[k] * phi[k];
             std::fill(y.begin(), y.end(), 0.0);
-            solve_cg_amg(Kcsr, rhs, y, 1200, 1e-11);
+            if (const auto cg = solve_cg_amg(Kcsr, rhs, y, 2500, 1e-9); !cg.converged || cg.nonfinite_detected) {
+                return 0.0;
+            }
             double mnorm = 0.0;
             for (int k = 0; k < sz; ++k) mnorm += Md[k] * y[k] * y[k];
             mnorm = std::sqrt(std::max(1e-18, mnorm));
@@ -2688,6 +2705,7 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
     };
 
     res.full_f1_hz = power_inv_lowest_hz(K_free_csr, M_free);
+    if (res.full_f1_hz <= 0.0 || !std::isfinite(res.full_f1_hz)) return res;
 
     // 2. Build CSR K_ii & solve Guyan constraint modes Phi_c = -K_ii^{-1} K_ib
     std::vector<int> ii_rows, ii_cols;
@@ -2719,7 +2737,9 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
         basis_cols[j][free_map[b_dofs[j]]] = 1.0;
         std::vector<double> rhs_c(n_i, 0.0), sol_c(n_i, 0.0);
         for (int r = 0; r < n_i; ++r) rhs_c[r] = -K_full[i_dofs[r] * ndof + b_dofs[j]];
-        solve_cg_amg(K_ii_csr, rhs_c, sol_c, 600, 1e-9);
+        if (const auto cg = solve_cg_amg(K_ii_csr, rhs_c, sol_c, 1500, 1e-9); !cg.converged || cg.nonfinite_detected) {
+            return res;
+        }
         for (int r = 0; r < n_i; ++r) basis_cols[j][free_map[i_dofs[r]]] = sol_c[r];
     }
 
@@ -2737,7 +2757,9 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
             std::vector<double> rhs(n_i);
             for (int r = 0; r < n_i; ++r) rhs[r] = M_ii[r] * phi[r];
             std::fill(y.begin(), y.end(), 0.0);
-            solve_cg_amg(K_ii_csr, rhs, y, 500, 1e-9);
+            if (const auto cg = solve_cg_amg(K_ii_csr, rhs, y, 1500, 1e-9); !cg.converged || cg.nonfinite_detected) {
+                return res;
+            }
             for (const auto &pv : prev_phi) {
                 double proj = 0.0;
                 for (int r = 0; r < n_i; ++r) proj += M_ii[r] * y[r] * pv[r];
@@ -2777,7 +2799,8 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
         aug[i * 2 * n_cms + (n_cms + i)] = 1.0;
     }
     for (int p = 0; p < n_cms; ++p) {
-        const double piv = std::max(1e-18, aug[p * 2 * n_cms + p]);
+        const double piv = aug[p * 2 * n_cms + p];
+        if (!std::isfinite(piv) || piv <= 0.0) return res;
         for (int c = 0; c < 2 * n_cms; ++c) aug[p * 2 * n_cms + c] /= piv;
         for (int r = 0; r < n_cms; ++r) {
             if (r == p) continue;
@@ -2795,7 +2818,8 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
         augK[i * 2 * n_cms + (n_cms + i)] = 1.0;
     }
     for (int p = 0; p < n_cms; ++p) {
-        const double piv = std::abs(augK[p * 2 * n_cms + p]) > 1e-18 ? augK[p * 2 * n_cms + p] : 1e-18;
+        const double piv = augK[p * 2 * n_cms + p];
+        if (!std::isfinite(piv) || std::abs(piv) <= 1e-18) return res;
         for (int c = 0; c < 2 * n_cms; ++c) augK[p * 2 * n_cms + c] /= piv;
         for (int r = 0; r < n_cms; ++r) {
             if (r == p) continue;
@@ -3136,7 +3160,7 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     }
     for (int it = 0; it < 5; ++it) {
         G_buck.matvec(phi, gp);
-        solve_spd_jacobi_cg(K_buck, gp, kp, 1500, 1e-9);
+        if (!solve_spd_jacobi_cg(K_buck, gp, kp, 1500, 1e-9)) return res;
         double nrm = 0.0;
         for (double v : kp) nrm += v * v;
         nrm = std::sqrt(std::max(1e-24, nrm));

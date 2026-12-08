@@ -340,10 +340,30 @@ EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2,
     for (int i = 0; i <= ne; ++i) x[2 * i] = std::sin(kPi * i / ne);
     x[0] = x[2 * ne] = 0.0;
 
-    auto solve_dense = [&](const std::vector<double> &A, std::vector<double> rhs) {
+    auto solve_dense = [&](const std::vector<double> &A, std::vector<double> rhs, bool &ok_out) {
         std::vector<double> M = A;
+        ok_out = true;
+        double a_max = 0.0;
+        for (double v : M) a_max = std::max(a_max, std::abs(v));
         for (int p = 0; p < dof; ++p) {
-            const double piv = std::abs(M[p * dof + p]) > 1e-18 ? M[p * dof + p] : 1e-18;
+            int best_r = p;
+            double best_v = std::abs(M[p * dof + p]);
+            for (int r = p + 1; r < dof; ++r) {
+                const double av = std::abs(M[r * dof + p]);
+                if (av > best_v) {
+                    best_v = av;
+                    best_r = r;
+                }
+            }
+            if (!std::isfinite(best_v) || best_v <= 1e-15 * std::max(1.0, a_max)) {
+                ok_out = false;
+                return rhs;
+            }
+            if (best_r != p) {
+                for (int j = p; j < dof; ++j) std::swap(M[p * dof + j], M[best_r * dof + j]);
+                std::swap(rhs[p], rhs[best_r]);
+            }
+            const double piv = M[p * dof + p];
             for (int j = p; j < dof; ++j) M[p * dof + j] /= piv;
             rhs[p] /= piv;
             for (int r = 0; r < dof; ++r) {
@@ -362,7 +382,9 @@ EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2,
         for (int r = 0; r < dof; ++r) {
             for (int c = 0; c < dof; ++c) rhs[r] += Kg[r * dof + c] * x[c];
         }
-        x = solve_dense(K, rhs);
+        bool solve_ok = false;
+        x = solve_dense(K, rhs, solve_ok);
+        if (!solve_ok) return res;
         double num = 0.0, den = 0.0;
         for (int r = 0; r < dof; ++r) {
             double kx = 0.0, kgx = 0.0;
@@ -370,10 +392,12 @@ EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2,
             num += x[r] * kx;
             den += x[r] * kgx;
         }
-        lambda_min = num / std::max(1e-18, den);
+        if (!std::isfinite(num) || !std::isfinite(den) || den <= 0.0) return res;
+        lambda_min = num / den;
         double nrm = 0.0;
         for (double v : x) nrm += v * v;
-        nrm = std::sqrt(std::max(1e-18, nrm));
+        nrm = std::sqrt(nrm);
+        if (!std::isfinite(nrm) || nrm == 0.0) return res;
         for (double &v : x) v /= nrm;
     }
 

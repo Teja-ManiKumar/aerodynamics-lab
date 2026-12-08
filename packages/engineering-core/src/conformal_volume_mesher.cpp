@@ -2590,7 +2590,7 @@ bool solve_spd_skyline_ldlt_csr(
     std::string &out_reason) {
     const int n = K.n;
     out_rel_res = std::numeric_limits<double>::quiet_NaN();
-    if (n <= 0 || static_cast<int>(rhs.size()) != n || static_cast<int>(K.row_ptr.size()) != n + 1) {
+    if (!K.validate() || n <= 0 || static_cast<int>(rhs.size()) != n || !std::isfinite(rel_tol) || rel_tol <= 0.0) {
         out_reason = "INVALID_LINEAR_SYSTEM";
         return false;
     }
@@ -2598,14 +2598,13 @@ bool solve_spd_skyline_ldlt_csr(
         if (!std::isfinite(bi)) { out_reason = "NONFINITE_RHS"; return false; }
     }
     x.assign(n, 0.0);
-    double b2 = 0.0;
-    for (double bi : rhs) b2 += bi * bi;
-    if (b2 == 0.0) {
+    const double b_norm = lab::vector_norm2(rhs);
+    if (!std::isfinite(b_norm)) { out_reason = "NONFINITE_RHS"; return false; }
+    if (b_norm == 0.0) {
         out_rel_res = 0.0;
         out_reason = "CONVERGED_ZERO_RHS";
         return true;
     }
-    const double b_norm = std::sqrt(b2);
 
     // Compute symmetric skyline lower-triangle first column index per row
     std::vector<int> first_col(n);
@@ -2630,13 +2629,13 @@ bool solve_spd_skyline_ldlt_csr(
     if (row_off[n] > 8000000ULL) {
         // Too wide a skyline band; solve via pair-AMG CG
         const auto rep = solve_cg_amg(K, rhs, x, 6000, rel_tol);
-        std::vector<double> ku(n, 0.0);
-        K.matvec(x, ku);
-        double r2 = 0.0;
-        for (int i = 0; i < n; ++i) { const double d = rhs[i] - ku[i]; r2 += d * d; }
-        out_rel_res = std::isfinite(r2) ? (std::sqrt(r2) / b_norm) : std::numeric_limits<double>::quiet_NaN();
-        out_reason = rep.nonfinite_detected ? "NONFINITE_ABORT" : (out_rel_res <= rel_tol * 1.1 ? "CONVERGED" : "ITERATION_LIMIT");
-        return !rep.nonfinite_detected && out_rel_res <= rel_tol * 1.1;
+        out_rel_res = rep.relative_residual;
+        if (!rep.converged || rep.nonfinite_detected) {
+            out_reason = rep.nonfinite_detected ? "NONFINITE_ABORT" : rep.termination_reason;
+            return false;
+        }
+        out_reason = (out_rel_res <= rel_tol * 1.1) ? "CONVERGED" : "ITERATION_LIMIT";
+        return out_rel_res <= rel_tol * 1.1;
     }
 
     std::vector<double> L(row_off[n], 0.0), D(n, 0.0);

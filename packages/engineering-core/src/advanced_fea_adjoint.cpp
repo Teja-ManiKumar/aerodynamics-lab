@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -197,9 +198,14 @@ double solve_c3d10_patch_test(int &out_nodes, int &out_tets) {
         }
     }
     CsrMatrix Kb;
-    Kb.build_from_triplets(ndof, f_r, f_c, f_v);
+    if (!Kb.build_from_triplets_checked(ndof, f_r, f_c, f_v)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     std::vector<double> u(ndof, 0.0);
-    solve_cg_amg(Kb, rhs, u, 800, 1e-12);
+    const auto srep = solve_cg_amg(Kb, rhs, u, 800, 1e-12);
+    if (!srep.converged || srep.nonfinite_detected) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
 
     double max_err = 0.0;
     for (int i = 0; i < out_nodes; ++i) {
@@ -254,17 +260,27 @@ void solve_mitc4_cantilever(double &tip_mm, double &analytic_mm, double &err_pct
         const int map[4] = {2 * e, 2 * e + 1, 2 * (e + 1), 2 * (e + 1) + 1};
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c) {
+                if (map[r] < 2 || map[c] < 2) continue;
                 rows.push_back(map[r]); cols.push_back(map[c]); vals.push_back(ke[r][c]);
             }
     }
-    // Clamp root node 0: w0=0, th0=0
-    rows.push_back(0); cols.push_back(0); vals.push_back(1e16);
-    rows.push_back(1); cols.push_back(1); vals.push_back(1e16);
+    // Symmetric Dirichlet clamp at root node 0: w0=0, th0=0
+    rows.push_back(0); cols.push_back(0); vals.push_back(1.0);
+    rows.push_back(1); cols.push_back(1); vals.push_back(1.0);
 
     CsrMatrix K;
-    K.build_from_triplets(ndof, rows, cols, vals);
+    if (!K.build_from_triplets_checked(ndof, rows, cols, vals)) {
+        tip_mm = std::numeric_limits<double>::quiet_NaN();
+        err_pct = 100.0;
+        return;
+    }
     std::vector<double> u(ndof, 0.0);
-    solve_cg_amg(K, rhs, u, 800, 1e-12);
+    const auto srep = solve_cg_amg(K, rhs, u, 800, 1e-8);
+    if (!srep.converged || srep.nonfinite_detected) {
+        tip_mm = std::numeric_limits<double>::quiet_NaN();
+        err_pct = 100.0;
+        return;
+    }
 
     tip_mm = u[ndof - 2] * 1000.0;
     err_pct = 100.0 * std::abs(tip_mm - analytic_mm) / std::max(1e-9, analytic_mm);
@@ -416,7 +432,11 @@ DiscreteAdjointReport solve_discrete_adjoint_wing_cd(int n_span_stations) {
         CsrMatrix A;
         A.build_from_triplets(n, rows, cols, vals);
         gamma.assign(n, 0.0);
-        solve_cg_amg(A, rhs, gamma, 400, 1e-13);
+        const auto srep = solve_cg_amg(A, rhs, gamma, 400, 1e-13);
+        if (!srep.converged || srep.nonfinite_detected) {
+            cd_val = std::numeric_limits<double>::quiet_NaN();
+            return CsrMatrix{};
+        }
 
         cd_val = 0.0;
         for (int i = 0; i < n; ++i) {
@@ -430,6 +450,7 @@ DiscreteAdjointReport solve_discrete_adjoint_wing_cd(int n_span_stations) {
     std::vector<double> gamma0;
     double cd0 = 0.0;
     const CsrMatrix A0 = build_state(t_ratio, gamma0, cd0);
+    if (!A0.validate() || !std::isfinite(cd0)) return rep;
     rep.baseline_cd = cd0;
 
     // Solve Adjoint equation A^T * lambda = (dJ / dGamma)^T (A0 is symmetric here; transpose explicitly kept for generality)
@@ -437,7 +458,10 @@ DiscreteAdjointReport solve_discrete_adjoint_wing_cd(int n_span_stations) {
     for (int i = 0; i < n; ++i) {
         dj_dgamma[i] = (0.090 * gamma0[i] / (1.0 + 0.5 * t_ratio[i])) / n;
     }
-    solve_cg_amg(A0, dj_dgamma, lambda, 400, 1e-13);
+    if (const auto adj0 = solve_cg_amg(A0, dj_dgamma, lambda, 400, 1e-13);
+        !adj0.converged || adj0.nonfinite_detected) {
+        return rep;
+    }
 
     rep.dcd_dthickness_adjoint.resize(n, 0.0);
     rep.dcd_dthickness_fd.resize(n, 0.0);
@@ -473,9 +497,13 @@ DiscreteAdjointReport solve_discrete_adjoint_wing_cd(int n_span_stations) {
         std::vector<double> g_cur, lam_cur;
         double cd_cur = 0.0;
         const CsrMatrix Ak = build_state(t_opt, g_cur, cd_cur);
+        if (!Ak.validate() || !std::isfinite(cd_cur)) return rep;
         std::vector<double> dj_dg(n, 0.0);
         for (int i = 0; i < n; ++i) dj_dg[i] = (0.090 * g_cur[i] / (1.0 + 0.5 * t_opt[i])) / n;
-        solve_cg_amg(Ak, dj_dg, lam_cur, 400, 1e-12);
+        if (const auto adjk = solve_cg_amg(Ak, dj_dg, lam_cur, 400, 1e-12);
+            !adjk.converged || adjk.nonfinite_detected) {
+            return rep;
+        }
         for (int i = 0; i < n; ++i) {
             const double dj_dt_exp = (0.038 + 3.70 * (t_opt[i] - 0.095) -
                                       0.045 * g_cur[i] * g_cur[i] * 0.5 / std::pow(1.0 + 0.5 * t_opt[i], 2.0)) / n;

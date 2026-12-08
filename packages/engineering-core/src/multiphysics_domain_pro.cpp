@@ -466,6 +466,9 @@ MotorEmLossResult solve_3d_motor_em_losses(double stator_od_mm, double current_r
     CsrMatrix M;
     M.build_from_triplets(n, rows, cols, vals);
     const auto rep = solve_bicgstab(M, rhs, az, 600, 1e-8);
+    if (!rep.converged || rep.nonfinite_detected) {
+        return res;
+    }
 
     double max_b = 0.0;
     for (int i = 1; i < nx - 1; ++i) {

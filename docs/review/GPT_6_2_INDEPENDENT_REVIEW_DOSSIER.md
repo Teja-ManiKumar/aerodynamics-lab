@@ -479,7 +479,29 @@ Building on Section 13 (`5ec370cd348d533b4c556be4b5d1155b5eda5c23`, CI [`4788178
    - `.local/cad-venv` CAD & assets (`tests/cad tests/integration/test_project_assets.py -ra`): **`55 passed in 127.54s` (`0 skipped`)**.
    - Full host `python -m pytest -q`: exited `0` (optional `cadquery` tests verified in `.local/cad-venv`).
    - Four `AerodynamicsLab.exe --smoke-test --no-python` runs + all 5 local governance `--check` scripts: **all exited `0`**.
-   - Physical flight/bench gates (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`, `P0D-022`) and Phase 4+ remain honestly open.
+   - Physical flight/bench gates (`P0A-027`–`P0A-033`, `P0A-040`, `P0D-018`, `P0D-022`) and Phase 5+ remain honestly open.
+
+---
+
+## 15. Original Phase 4: Mathematics and Numerical Computing (`2db60d7` -> HEAD)
+
+Building on Section 14 (`2db60d79b041f1665d1e19e5d75d5d5cb068271c`, CI [`48008360626`](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/48008360626)) while preserving frozen WP1–WP3 `1.0` contracts, historical `vv_after_phase*.json` dossiers, Phases 1–3 implementations, existing CFD/FEA discretizations, and Electrophysics Lab isolation, detailed in [`PHASE_4_MATHEMATICS_NUMERICAL_COMPUTING_REPORT.md`](PHASE_4_MATHEMATICS_NUMERICAL_COMPUTING_REPORT.md):
+
+1. **SI Dimensional Safety & Overflow-Free IEEE-754 Hygiene (`units_and_sparse.{hpp,cpp}`):**
+   - Removed the silent `std::max(1e-18, mu.si())` clamp in `reynolds_number` (throwing `std::invalid_argument` on non-positive viscosity/density/length and preserving `v=0 -> Re=0`), added `KinematicViscosity`, `Energy`, `joules`, `m2_per_s`, `kinematic_viscosity`, and non-throwing `try_*` helpers.
+   - Replaced naive norms/dots with LAPACK `DLASSQ`-style two-pass `vector_norm2` (preserving `NaN`/`Inf`), `vector_norm_inf`, `matrix_norm_inf`, `compute_linear_residual`, `normwise_backward_error_inf`, and exponent-separated `frexp`/`ldexp` `ScaledDot`/`scaled_cosine_magnitude`.
+2. **CSR Safety, Linear SPD Pair-AMG V-Cycle & BiCGSTAB (`units_and_sparse.{hpp,cpp}`):**
+   - Added `CsrMatrix::valid_assembly` / `assembly_error`, `build_from_triplets_checked`, `validate`, throwing aliasing-safe `matvec` / `matvec_checked`, and accurate `omp_threads_used` reporting (`1` when `n < 8192`).
+   - Replaced nonlinear inner-CG coarse solving in `solve_cg_amg` (and exposed `apply_cg_amg_preconditioner`) with a provably linear SPD recursive pair-aggregation Galerkin V-cycle ($P^T A P$, symmetric Gershgorin-safe damped Jacobi smoothing $\omega \le \min(0.67, 1.85 / \rho_{\text{G}})$, coarsest congruence-scaled $LDL^T$ with per-row pivot check $d_i > 10^{-14} A_{ii}$, global $LDL^T$ SPD certification for `n <= 16`), operator symmetry check, mixed `(abs_tol, rel_tol)` and zero-RHS support, and independent true residual verification.
+   - Hardened `solve_bicgstab` with scale-invariant cosine breakdown checks (`<= 1e-30`) and true-residual checks, and added `solve_dense_linear_checked` + `solve_dense_sym_jacobi_checked` with eigenpair residual verification.
+3. **Production Caller Failure Propagation (`hpc_compute_backend.cpp`, `conformal_volume_mesher.cpp`, `fea_enterprise_pro.cpp`, `advanced_fea_adjoint.cpp`, `industrial_extensions.cpp`, `multiphysics_domain_pro.cpp`, `verification_vv.cpp`, `live_aero_vlm_cad.cpp`, `solver_upgrades_g04_g30.cpp`):**
+   - Propagated `!converged || nonfinite_detected` across all sparse/dense/eigen callers, eliminated `1e-30`/`1e-18` floors in OpenCL/Schwarz CG, switched `solve_mitc4_cantilever` from `1e16` penalty (`9.3e-8` float64 residual floor) to symmetric Dirichlet BC zeroing + `rel_tol = 1e-8`, and aligned `solve_craig_bampton_cms_3d` (`rel_tol = 1e-9`).
+4. **Verified Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - Native Release `apps/native/build`: **`17/17 passed` (`383.61 sec`)**; standalone `packages/engineering-core/build`: **`16/16 passed` (`304.87 sec`)**.
+   - `ctest_amr_sparse` `12x12x12` 3D Laplacian (`n=1728, nnz=11232`): `conv=1 iters=13 rel=3.552e-11 eta=1.060e-12 ms=5.883 threads=1`; Fixture G `n=256`: `iters=33 true_rel=4.36e-12 eta=4.13e-16 max_x_rel=3.53e-15`.
+   - `tests/unit/test_phase4_numerical_computing.py`: **`4 passed in 0.63s`**; full host `python -m pytest -q --tb=short`: exited **`0`**; `.local/cad-venv` core CAD & project assets (`--ignore=tests/cad/test_reusable_worker.py --ignore=tests/cad/test_worker_resources.py`): **`41 passed in 56.05s`** (unfiltered `13` worker tests refused admission with `insufficient_memory_headroom` while host free RAM was `2042 MiB`).
+   - Four `AerodynamicsLab.exe --smoke-test --no-python` runs + all 5 governance `--check` scripts: **all exited `0`**.
+
 
 
 

@@ -217,7 +217,7 @@ LivePolarResult solve_vlm_live_polar(const LiveVlmWingSpec &spec) {
     }
 
     auto eval_alpha = [&](double alpha_deg, double &out_cl, double &out_cdi, double &out_cd, double &out_cm,
-                          double &out_e, std::vector<double> *out_cl_y) {
+                          double &out_e, std::vector<double> *out_cl_y) -> bool {
         const double alp = alpha_deg * kPi / 180.0;
         std::vector<double> A = A_base;
         std::vector<double> rhs(n_panels, 0.0);
@@ -226,7 +226,10 @@ LivePolarResult solve_vlm_live_polar(const LiveVlmWingSpec &spec) {
             const std::array<double, 3> u_inf_dir{std::cos(a_eff), 0.0, std::sin(a_eff)};
             rhs[i] = -dot3(u_inf_dir, panels[i].nhat);
         }
-        solve_dense_linear(A, rhs, n_panels);
+        if (!solve_dense_linear(A, rhs, n_panels)) {
+            out_cl = out_cdi = out_cd = out_cm = out_e = std::numeric_limits<double>::quiet_NaN();
+            return false;
+        }
 
         const double x_cg = spec.cg_x_frac * mac + 0.25 * cr;
         double cl_sum = 0.0, cm_sum = 0.0, cdi_sum = 0.0;
@@ -265,21 +268,26 @@ LivePolarResult solve_vlm_live_polar(const LiveVlmWingSpec &spec) {
         const double cd0 = 0.014 + 0.008 * std::pow(1.0 - stall_drop, 1.5);
         out_cd = cd0 + out_cdi + (1.0 - stall_drop) * 0.25;
         out_cm = cm_sum;
+        return std::isfinite(out_cl) && std::isfinite(out_cd) && std::isfinite(out_cm);
     };
 
     res.span_y_m.resize(n_panels);
     for (int i = 0; i < n_panels; ++i) res.span_y_m[i] = panels[i].y_mid;
 
     double cl_p = 0.0, cdi_p = 0.0, cd_p = 0.0, cm_p = 0.0, e_p = 0.85;
-    eval_alpha(spec.alpha_deg + 1.0, cl_p, cdi_p, cd_p, cm_p, e_p, nullptr);
-    eval_alpha(spec.alpha_deg, res.cl, res.cd_induced, res.cd_total, res.cm_cg, res.oswald_e, &res.span_cl);
+    if (!eval_alpha(spec.alpha_deg + 1.0, cl_p, cdi_p, cd_p, cm_p, e_p, nullptr) ||
+        !eval_alpha(spec.alpha_deg, res.cl, res.cd_induced, res.cd_total, res.cm_cg, res.oswald_e, &res.span_cl)) {
+        return res;
+    }
     const double dcl = cl_p - res.cl;
     const double dcm = cm_p - res.cm_cg;
     res.static_margin_pct = (std::abs(dcl) > 1e-6) ? (-100.0 * (dcm / dcl)) : 0.0;
 
     for (int a = -6; a <= 16; a += 2) {
         double cl_s = 0.0, cdi_s = 0.0, cd_s = 0.0, cm_s = 0.0, e_s = 0.85;
-        eval_alpha(static_cast<double>(a), cl_s, cdi_s, cd_s, cm_s, e_s, nullptr);
+        if (!eval_alpha(static_cast<double>(a), cl_s, cdi_s, cd_s, cm_s, e_s, nullptr)) {
+            return res;
+        }
         res.alpha_sweep_deg.push_back(static_cast<float>(a));
         res.cl_sweep.push_back(static_cast<float>(cl_s));
         res.cd_sweep.push_back(static_cast<float>(cd_s));

@@ -463,30 +463,39 @@ OpenClCsrSolveResult solve_csr_opencl_gpu(
     int max_iters,
     double rel_tol) {
     OpenClCsrSolveResult res;
+    if (!a.validate()) return res;
     const int n = a.n;
-    if (n <= 0 || static_cast<int>(b.size()) != n || static_cast<int>(a.row_ptr.size()) != n + 1) {
+    if (n <= 0 || static_cast<int>(b.size()) != n || max_iters <= 0 || !std::isfinite(rel_tol) || rel_tol <= 0.0) {
         return res;
     }
-    if (static_cast<int>(x.size()) != n) x.assign(n, 0.0);
+    if (!x.empty() && static_cast<int>(x.size()) != n) {
+        return res;
+    }
+    if (x.empty()) {
+        x.assign(n, 0.0);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(b[i]) || !std::isfinite(x[i])) return res;
+    }
     res.n_dofs = n;
     res.nnz = a.nnz();
 
     const auto t0 = std::chrono::steady_clock::now();
-    auto l2_norm = [](const std::vector<double> &v) -> double {
-        double s = 0.0;
-        for (double val : v) s += val * val;
-        return std::sqrt(s);
-    };
-    const double b_norm = std::max(1e-30, l2_norm(b));
+    const double b_norm = lab::vector_norm2(b);
     std::vector<double> ax(n, 0.0), r(n, 0.0);
-    a.matvec(x, ax);
-    for (int i = 0; i < n; ++i) r[i] = b[i] - ax[i];
-    res.initial_residual = l2_norm(r);
-    if (res.initial_residual / b_norm <= rel_tol) {
+    if (!compute_linear_residual(a, x, b, r)) {
+        return res;
+    }
+    res.initial_residual = lab::vector_norm2(r);
+    if (!std::isfinite(b_norm) || !std::isfinite(res.initial_residual)) {
+        return res;
+    }
+    const double stop_thresh = (b_norm > 0.0) ? (rel_tol * b_norm) : (rel_tol * res.initial_residual);
+    if (res.initial_residual <= stop_thresh) {
         res.converged = true;
         res.valid = true;
         res.final_residual = res.initial_residual;
-        res.relative_residual = res.initial_residual / b_norm;
+        res.relative_residual = (b_norm > 0.0) ? (res.initial_residual / b_norm) : 0.0;
         return res;
     }
 
@@ -557,10 +566,10 @@ OpenClCsrSolveResult solve_csr_opencl_gpu(
                         for (int out = 0; out < outer_max; ++out) {
                             a.matvec(x, ax);
                             for (int i = 0; i < n; ++i) r[i] = b[i] - ax[i];
-                            const double rn = l2_norm(r);
+                            const double rn = lab::vector_norm2(r);
                             res.final_residual = rn;
-                            res.relative_residual = rn / b_norm;
-                            if (res.relative_residual <= rel_tol) {
+                            res.relative_residual = (b_norm > 0.0) ? (rn / b_norm) : ((res.initial_residual > 0.0) ? (rn / res.initial_residual) : 0.0);
+                            if (std::isfinite(rn) && rn <= stop_thresh) {
                                 res.converged = true;
                                 break;
                             }
@@ -624,13 +633,13 @@ OpenClCsrSolveResult solve_csr_opencl_gpu(
         res.iterations += krylov.iterations;
         res.final_residual = krylov.final_residual;
         res.relative_residual = krylov.relative_residual;
-        res.converged = krylov.converged;
+        res.converged = krylov.converged && !krylov.nonfinite_detected;
         if (!res.gpu_executed) res.compute_units = krylov.omp_threads_used;
     }
 
     const auto t1 = std::chrono::steady_clock::now();
     res.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    res.valid = res.converged && std::isfinite(res.relative_residual);
+    res.valid = res.converged && std::isfinite(res.final_residual) && std::isfinite(res.relative_residual);
     return res;
 }
 
@@ -642,11 +651,20 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
     int max_outer,
     double rel_tol) {
     LargeScaleDecompResult res;
+    if (!a.validate()) return res;
     const int n = a.n;
-    if (n <= 0 || static_cast<int>(b.size()) != n || static_cast<int>(a.row_ptr.size()) != n + 1) {
+    if (n <= 0 || static_cast<int>(b.size()) != n || !std::isfinite(rel_tol) || rel_tol <= 0.0) {
         return res;
     }
-    if (static_cast<int>(x.size()) != n) x.assign(n, 0.0);
+    if (!x.empty() && static_cast<int>(x.size()) != n) {
+        return res;
+    }
+    if (x.empty()) {
+        x.assign(n, 0.0);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(b[i]) || !std::isfinite(x[i])) return res;
+    }
     const int nsub = std::clamp(n_subdomains, 1, std::max(1, n));
     res.n_subdomains = nsub;
     res.n_dofs = n;
@@ -658,13 +676,18 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
     const std::vector<double> diag = a.diagonal();
     std::vector<double> x_next = x;
 
-    auto norm2 = [](const std::vector<double> &v) -> double {
-        double s = 0.0;
-        for (double val : v) s += val * val;
-        return std::sqrt(s);
-    };
-    const double b_norm = std::max(1e-30, norm2(b));
+    const double b_norm = lab::vector_norm2(b);
     std::vector<double> ax(n, 0.0), r(n, 0.0);
+    if (!compute_linear_residual(a, x, b, r)) return res;
+    const double r0_norm = lab::vector_norm2(r);
+    if (!std::isfinite(b_norm) || !std::isfinite(r0_norm)) return res;
+    const double stop_thresh = (b_norm > 0.0) ? (rel_tol * b_norm) : (rel_tol * r0_norm);
+    if (r0_norm <= stop_thresh) {
+        res.converged = true;
+        res.relative_residual = (b_norm > 0.0) ? (r0_norm / b_norm) : 0.0;
+        res.valid = true;
+        return res;
+    }
 
     for (int outer = 0; outer < std::clamp(max_outer, 2, 128); ++outer) {
         res.outer_sweeps = outer + 1;
@@ -681,7 +704,7 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
                     if (col != row) off += a.values[k] * x[col];
                 }
                 const double d = diag[row];
-                if (std::abs(d) > 1e-18) {
+                if (d != 0.0 && std::isfinite(1.0 / d)) {
                     x_next[row] = 0.25 * x[row] + 0.75 * ((b[row] - off) / d);
                 }
             }
@@ -689,7 +712,14 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
         x.swap(x_next);
         a.matvec(x, ax);
         for (int i = 0; i < n; ++i) r[i] = b[i] - ax[i];
-        const double rel = norm2(r) / b_norm;
+        const double rn = lab::vector_norm2(r);
+        if (!std::isfinite(rn)) {
+            res.converged = false;
+            res.relative_residual = std::numeric_limits<double>::quiet_NaN();
+            res.valid = false;
+            return res;
+        }
+        const double rel = (b_norm > 0.0) ? (rn / b_norm) : ((r0_norm > 0.0) ? (rn / r0_norm) : 0.0);
 #ifdef LAB_HAS_MPI
         double global_rel = rel;
         MPI_Allreduce(&rel, &global_rel, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
@@ -697,7 +727,7 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
 #else
         res.relative_residual = rel;
 #endif
-        if (res.relative_residual <= rel_tol) {
+        if (rn <= stop_thresh) {
             res.converged = true;
             break;
         }
@@ -705,7 +735,7 @@ LargeScaleDecompResult solve_mpi_or_schwarz_large_scale(
 
     if (!res.converged) {
         const auto krylov = solve_bicgstab(a, b, x, 500, rel_tol);
-        res.converged = krylov.converged;
+        res.converged = krylov.converged && !krylov.nonfinite_detected;
         res.relative_residual = krylov.relative_residual;
     }
 

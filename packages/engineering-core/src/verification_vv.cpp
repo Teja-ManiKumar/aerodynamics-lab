@@ -1337,7 +1337,12 @@ MmsOrderReport run_cfd_mms_order_verification() {
         CsrMatrix a;
         a.build_from_triplets(total, rows, cols, vals);
         std::vector<double> sol(total, 0.0);
-        solve_bicgstab(a, rhs, sol, 1200, 1e-11);
+        const auto srep = solve_bicgstab(a, rhs, sol, 1200, 1e-11);
+        if (!srep.converged || srep.nonfinite_detected) {
+            rep.valid = false;
+            rep.passed = false;
+            return rep;
+        }
 
         double err2 = 0.0, err_inf = 0.0;
         for (int i = 0; i < n; ++i) {
@@ -1393,7 +1398,12 @@ MmsOrderReport run_fea_mms_order_verification() {
         CsrMatrix kmat;
         kmat.build_from_triplets(n, rows, cols, vals);
         std::vector<double> u_sol(n, 0.0);
-        solve_cg_amg(kmat, rhs, u_sol, 800, 1e-12);
+        const auto srep = solve_cg_amg(kmat, rhs, u_sol, 800, 1e-12);
+        if (!srep.converged || srep.nonfinite_detected) {
+            rep.valid = false;
+            rep.passed = false;
+            return rep;
+        }
 
         double err2 = 0.0, err_inf = 0.0;
         for (int i = 0; i < n; ++i) {

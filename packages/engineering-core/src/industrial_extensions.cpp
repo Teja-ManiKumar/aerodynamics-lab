@@ -147,7 +147,12 @@ TopologyOptReport solve_simp_topology_opt(
         }
         CsrMatrix K;
         K.build_from_triplets(ndof, rows, cols, vals);
-        solve_cg_amg(K, rhs, u, 400, 1e-7);
+        const auto srep = solve_cg_amg(K, rhs, u, 400, 1e-7);
+        if (!srep.converged || srep.nonfinite_detected) {
+            comp_out = std::numeric_limits<double>::quiet_NaN();
+            sens_out.assign(n_el, std::numeric_limits<double>::quiet_NaN());
+            return;
+        }
 
         comp_out = 0.0;
         sens_out.assign(n_el, 0.0);
@@ -173,6 +178,7 @@ TopologyOptReport solve_simp_topology_opt(
     for (int it = 0; it < 12; ++it) {
         double comp = 0.0;
         solve_and_compliance(comp, dc);
+        if (!std::isfinite(comp)) return rep;
         if (it == 0) rep.initial_compliance_j = comp;
         rep.final_compliance_j = comp;
         rep.iterations = it + 1;
@@ -609,7 +615,10 @@ DomainDecompReport run_rcb_domain_decomposition_check(int n_partitions) {
     CsrMatrix A_mono;
     A_mono.build_from_triplets(n, rows, cols, vals);
     std::vector<double> x_mono(n, 0.0);
-    solve_cg_amg(A_mono, rhs, x_mono, 500, 1e-12);
+    if (const auto rmono = solve_cg_amg(A_mono, rhs, x_mono, 500, 1e-12);
+        !rmono.converged || rmono.nonfinite_detected) {
+        return rep;
+    }
 
     // Partition via Recursive Coordinate Bisection along X with 1-cell overlapping Schwarz halo regions
     std::vector<double> x_part(n, 0.0), halo_buf(n, 0.0);
@@ -651,7 +660,10 @@ DomainDecompReport run_rcb_domain_decomposition_check(int n_partitions) {
             CsrMatrix Aloc;
             Aloc.build_from_triplets(nl, lr, lc, lv);
             std::vector<double> xl(nl, 0.0);
-            solve_cg_amg(Aloc, lb, xl, 200, 1e-11);
+            if (const auto rloc = solve_cg_amg(Aloc, lb, xl, 200, 1e-11);
+                !rloc.converged || rloc.nonfinite_detected) {
+                return rep;
+            }
             for (int li = 0; li < nl; ++li) {
                 const int gi = local_ids[li];
                 const int gi_x = gi / ny;
