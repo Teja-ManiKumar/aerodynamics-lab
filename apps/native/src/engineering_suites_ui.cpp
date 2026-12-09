@@ -619,8 +619,14 @@ void draw_engineering_suites_window(
                 g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, std::max(1.25, mach_live), wedge_deg);
                 g26_res = lab::verify_mortar_load_conservation(48, 30);
                 const double spar_t_mm = std::max(2.0, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 100.0));
+                const double spar_h_m = std::max(0.008, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 0.85));
+                const double spar_w_m = std::max(0.02, static_cast<double>(params.root_chord_m * 0.35));
+                const double spar_wall_m = spar_t_mm * 1e-3;
+                const double spar_i_m4 = (spar_w_m * std::pow(spar_wall_m, 3.0)) / 6.0 +
+                                         2.0 * (spar_w_m * spar_wall_m) * std::pow(0.5 * spar_h_m, 2.0);
+                const double spar_ei_nm2 = std::max(25.0, 68.9e9 * spar_i_m4);
                 const double load_peak_n = std::max(80.0, std::abs(evidence.lift_n) * params.fea_load_factor_g);
-                g29_res = lab::solve_fe_eigenvalue_buckling(std::max(0.3, static_cast<double>(params.wingspan_m) * 0.5), load_peak_n, 16);
+                g29_res = lab::solve_fe_eigenvalue_buckling(std::max(0.3, static_cast<double>(params.wingspan_m) * 0.5), spar_ei_nm2, 16);
                 const double sigma_1g_mpa = std::clamp(load_peak_n / (spar_t_mm * 0.8), 15.0, 380.0);
                 g30_res = lab::evaluate_rainflow_fatigue_spectrum(
                     {0.15 * sigma_1g_mpa, sigma_1g_mpa, 0.30 * sigma_1g_mpa, 0.85 * sigma_1g_mpa,

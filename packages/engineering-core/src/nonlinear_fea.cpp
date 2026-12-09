@@ -1,4 +1,5 @@
 #include "lab/nonlinear_fea.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 
 #include <algorithm>
@@ -179,12 +180,32 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     }
     if (!std::isfinite(cfg.load_factor_g) || !std::isfinite(cfg.aero_lift_n) ||
         !std::isfinite(cfg.impact_velocity_m_s) || !std::isfinite(cfg.impactor_mass_kg) ||
-        !std::isfinite(cfg.thermal_delta_c) || !std::isfinite(cfg.newton_tol) ||
+        !std::isfinite(cfg.reference_temp_c) || !std::isfinite(cfg.thermal_delta_c) ||
+        (!std::isnan(cfg.thermal_expansion_per_k) && !std::isfinite(cfg.thermal_expansion_per_k)) ||
+        !std::isfinite(cfg.newton_tol) ||
         !std::isfinite(cfg.body_accel_m_s2[0]) || !std::isfinite(cfg.body_accel_m_s2[1]) || !std::isfinite(cfg.body_accel_m_s2[2]) ||
         !std::isfinite(cfg.moment_ref_m[0]) || !std::isfinite(cfg.moment_ref_m[1]) || !std::isfinite(cfg.moment_ref_m[2])) {
         res.nonfinite_detected = true;
         res.termination_reason = "NONFINITE_INPUT";
         return res;
+    }
+
+    StructuralMaterialSpec resolved_mat{};
+    bool has_resolved_mat = false;
+    if (!cfg.material_id.empty()) {
+        if (!lookup_structural_material(cfg.material_id, resolved_mat)) {
+            res.termination_reason = "UNKNOWN_MATERIAL_ID";
+            return res;
+        }
+        has_resolved_mat = true;
+        if (cfg.enforce_material_temp_limits) {
+            const double op_t_c = cfg.reference_temp_c + cfg.thermal_delta_c;
+            std::string t_err;
+            if (!validate_structural_material(resolved_mat, op_t_c, true, t_err)) {
+                res.termination_reason = t_err;
+                return res;
+            }
+        }
     }
 
     // 1. Discretize geometry AABB & select active hex elements from closed surface / proximity
@@ -246,13 +267,45 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         std::array<double, 3> center;
         double vol_m3 = 0.0;
         double mass_kg = 0.0;
+        double e_pa = 70.0e9;
+        double alpha_per_k = 0.0;
+        double delta_t_c = 0.0;
         double d_scale = 1.0;
         double eq_p = 0.0;
         double vm_gauss_mpa = 0.0;
         double vm_elem_avg_mpa = 0.0;
+        std::array<double, 6> avg_stress_pa{};
+        std::array<double, 6> avg_strain{};
         double hashin_fi = 0.0;
     };
     std::vector<HexElem> elems;
+
+    for (int ix = 0; ix < n_nx; ++ix) {
+        for (int iy = 0; iy < n_ny; ++iy) {
+            for (int iz = 0; iz < n_nz; ++iz) {
+                bool touches_active = false;
+                for (int dx_i = -1; dx_i <= 0 && !touches_active; ++dx_i) {
+                    const int ex = ix + dx_i;
+                    if (ex < 0 || ex >= nx) continue;
+                    for (int dy_i = -1; dy_i <= 0 && !touches_active; ++dy_i) {
+                        const int ey = iy + dy_i;
+                        if (ey < 0 || ey >= ny) continue;
+                        for (int dz_i = -1; dz_i <= 0; ++dz_i) {
+                            const int ez = iz + dz_i;
+                            if (ez >= 0 && ez < nz && elem_active[(ex * ny + ey) * nz + ez]) {
+                                touches_active = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (touches_active) {
+                    used_map[raw_nid(ix, iy, iz)] = static_cast<int>(nodes_xyz.size());
+                    nodes_xyz.push_back({bmin[0] + ix * dx, bmin[1] + iy * dy, bmin[2] + iz * dz});
+                }
+            }
+        }
+    }
 
     for (int ix = 0; ix < nx; ++ix) {
         for (int iy = 0; iy < ny; ++iy) {
@@ -266,10 +319,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 std::array<double, 3> ctr{0, 0, 0};
                 for (int a = 0; a < 8; ++a) {
                     const int rid = raw_nid(corners[a][0], corners[a][1], corners[a][2]);
-                    if (used_map[rid] < 0) {
-                        used_map[rid] = static_cast<int>(nodes_xyz.size());
-                        nodes_xyz.push_back({bmin[0] + corners[a][0] * dx, bmin[1] + corners[a][1] * dy, bmin[2] + corners[a][2] * dz});
-                    }
                     he.n[a] = used_map[rid];
                     for (int c = 0; c < 3; ++c) ctr[c] += nodes_xyz[he.n[a]][c] * 0.125;
                 }
@@ -350,11 +399,44 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     };
     double ex0 = cfg.youngs_modulus_pa, ey0 = cfg.youngs_modulus_pa;
     double gxy0 = 0.5 * cfg.youngs_modulus_pa / (1.0 + cfg.poisson_ratio);
+    std::array<double, 3> comp_alpha_xy{0.0, 0.0, 0.0};
+    auto compute_comp_alpha_eff = [&]() -> std::array<double, 3> {
+        double A[3][3]{}, Nth[3]{};
+        for (int p = 0; p < n_plies; ++p) {
+            const double th_m = std::max(1e-5, plies[p].thickness_mm * 1e-3);
+            const PlyMat pm = lookup_ply(plies[p].material);
+            double qb[3][3]{};
+            eval_qbar(pm, plies[p].angle_deg, ply_df[p], ply_dm[p], qb);
+            const double rad = plies[p].angle_deg * kPi / 180.0;
+            const double c = std::cos(rad), s = std::sin(rad);
+            const double axy[3]{
+                pm.alpha1 * c * c + pm.alpha2 * s * s,
+                pm.alpha1 * s * s + pm.alpha2 * c * c,
+                2.0 * (pm.alpha1 - pm.alpha2) * c * s,
+            };
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    A[i][j] += qb[i][j] * th_m;
+                    Nth[i] += qb[i][j] * axy[j] * th_m;
+                }
+            }
+        }
+        std::vector<double> a_flat(9), b_vec(3), x_vec;
+        for (int i = 0; i < 3; ++i) {
+            b_vec[i] = Nth[i];
+            for (int j = 0; j < 3; ++j) a_flat[i * 3 + j] = A[i][j];
+        }
+        if (solve_dense_linear_checked(3, std::move(a_flat), std::move(b_vec), x_vec) && x_vec.size() == 3) {
+            return {x_vec[0], x_vec[1], x_vec[2]};
+        }
+        return {0.0, 0.0, 0.0};
+    };
     if (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) {
         compute_eff_moduli(ex0, ey0, gxy0);
+        comp_alpha_xy = compute_comp_alpha_eff();
         res.material_model_label = "CLT_Effective_Modulus_Composite_Harmonic";
     } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
-        res.material_model_label = "J2_RadialReturn_ElastoPlastic_UnqualifiedPhase6A";
+        res.material_model_label = "SmallStrain_J2_IsotropicHardening_RadialReturn";
     } else if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
         res.material_model_label = "Homogeneous_Isotropic_SaintVenantKirchhoff_TL";
     } else {
@@ -364,6 +446,61 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.eff_ey_gpa = ey0 * 1e-9;
     res.eff_gxy_gpa = gxy0 * 1e-9;
     const double base_e_pa = (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) ? std::max(ex0, ey0) : cfg.youngs_modulus_pa;
+
+    // Validate optional per-element moduli, CTE, and thermal deltas + resolve global CTE fail-closed
+    const std::size_t n_el = elems.size();
+    if (!cfg.elem_youngs_modulus_pa.empty() && cfg.elem_youngs_modulus_pa.size() != n_el) {
+        res.termination_reason = "ELEMENT_MODULUS_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_thermal_expansion_per_k.empty() && cfg.elem_thermal_expansion_per_k.size() != n_el) {
+        res.termination_reason = "ELEMENT_CTE_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_thermal_delta_c.empty() && cfg.elem_thermal_delta_c.size() != n_el) {
+        res.termination_reason = "ELEMENT_TEMP_DELTA_SIZE_MISMATCH";
+        return res;
+    }
+
+    const bool any_nonzero_elem_dt = std::any_of(cfg.elem_thermal_delta_c.begin(), cfg.elem_thermal_delta_c.end(),
+                                                 [](double v) { return !std::isfinite(v) || v != 0.0; });
+    const bool any_thermal = (cfg.thermal_delta_c != 0.0) || any_nonzero_elem_dt;
+
+    double default_alpha = 0.0;
+    if (!std::isnan(cfg.thermal_expansion_per_k)) {
+        default_alpha = cfg.thermal_expansion_per_k;
+    } else if (has_resolved_mat && std::isfinite(resolved_mat.thermal_expansion_per_k)) {
+        default_alpha = resolved_mat.thermal_expansion_per_k;
+    } else if (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) {
+        default_alpha = 0.5 * (comp_alpha_xy[0] + comp_alpha_xy[1]);
+    } else if (any_thermal && cfg.elem_thermal_expansion_per_k.empty()) {
+        res.termination_reason = "MISSING_THERMAL_EXPANSION_COEFFICIENT";
+        return res;
+    }
+
+    for (std::size_t ei = 0; ei < n_el; ++ei) {
+        double e_el = cfg.elem_youngs_modulus_pa.empty() ? base_e_pa : cfg.elem_youngs_modulus_pa[ei];
+        double a_el = cfg.elem_thermal_expansion_per_k.empty() ? default_alpha : cfg.elem_thermal_expansion_per_k[ei];
+        double dt_el = cfg.elem_thermal_delta_c.empty() ? cfg.thermal_delta_c : cfg.elem_thermal_delta_c[ei];
+        if (!std::isfinite(e_el) || e_el <= 0.0) {
+            res.nonfinite_detected = !std::isfinite(e_el);
+            res.termination_reason = "INVALID_ELEMENT_MODULUS";
+            return res;
+        }
+        if (!std::isfinite(a_el) || !std::isfinite(dt_el)) {
+            res.nonfinite_detected = true;
+            res.termination_reason = "NONFINITE_THERMAL_INPUT";
+            return res;
+        }
+        elems[ei].e_pa = e_el;
+        elems[ei].alpha_per_k = a_el;
+        elems[ei].delta_t_c = dt_el;
+    }
+    if (!cfg.elem_youngs_modulus_pa.empty() || !cfg.elem_thermal_expansion_per_k.empty()) {
+        if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
+            res.material_model_label = "Piecewise_Isotropic_ThermoElastic_TL";
+        }
+    }
 
     // 3. Explicit Boundary Conditions & 6-DOF Rigid-Body Rank Verification
     const double y_mid = 0.5 * (bmin[1] + bmax[1]);
@@ -604,18 +741,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         }
     }
 
-    // Add thermo-elastic axial expansion load when thermal_delta_c != 0
-    if (std::abs(cfg.thermal_delta_c) > 1.0) {
-        const double alpha_th = (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) ? 4.0e-6 : 2.3e-5;
-        const double sig_th = base_e_pa * alpha_th * cfg.thermal_delta_c;
-        for (const auto &he : elems) {
-            const double th_f = sig_th * dy * dz * 0.25;
-            for (int a = 0; a < 8; ++a) {
-                const double sgn = (nodes_xyz[he.n[a]][0] >= he.center[0]) ? 1.0 : -1.0;
-                f_ref[3 * he.n[a] + 0] += sgn * th_f;
-            }
-        }
-    }
+    // Thermoelastic loads are evaluated consistently at Gauss points via E_el = E - E_th inside the constitutive law.
 
     {
         std::array<double, 3> app_F{0.0, 0.0, 0.0}, app_M{0.0, 0.0, 0.0};
@@ -767,22 +893,56 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.solver_name = "TotalLagrangian_Nonlinear_C3D8";
             res.constitutive_applicability_status = "LINEAR_AND_TL_ELASTIC_SMALL_STRAIN_QUALIFIED_SCOPE";
         } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
-            res.solver_name = "TotalLagrangian_J2_ElastoPlastic";
-            res.constitutive_applicability_status = "UNQUALIFIED_SIMPLIFIED_J2_PLASTICITY_PHASE6A";
+            res.solver_name = "SmallStrain_J2_RadialReturn_C3D8";
+            res.constitutive_applicability_status = "SMALL_STRAIN_J2_INCREMENTAL_ASSOCIATIVE";
         } else {
             res.solver_name = "TotalLagrangian_Progressive_Composite_CDM";
             res.constitutive_applicability_status = "UNQUALIFIED_PROGRESSIVE_COMPOSITE_CDM_PHASE6A";
         }
 
-        const int n_steps = std::clamp(cfg.load_steps, 1, 16);
+        std::vector<double> step_factors = cfg.load_history_factors;
+        if (step_factors.empty()) {
+            const int ns = std::clamp(cfg.load_steps, 1, 32);
+            step_factors.reserve(ns);
+            for (int s = 1; s <= ns; ++s) step_factors.push_back(static_cast<double>(s) / static_cast<double>(ns));
+        } else {
+            for (double v : step_factors) {
+                if (!std::isfinite(v)) {
+                    res.nonfinite_detected = true;
+                    res.termination_reason = "NONFINITE_LOAD_HISTORY";
+                    return res;
+                }
+            }
+        }
+        const int n_steps = static_cast<int>(step_factors.size());
+
         std::vector<double> f_int(n_dof, 0.0), r_vec(n_dof, 0.0), diag_k(n_dof, 1.0);
         std::vector<std::array<double, 24 * 24>> ke_list(elems.size());
-        double strain_energy_elem = 0.0;
+        const std::size_t n_gps = elems.size() * 8;
+        std::vector<std::array<double, 6>> gp_eps_p_comm(n_gps, std::array<double, 6>{0, 0, 0, 0, 0, 0});
+        std::vector<std::array<double, 6>> gp_eps_p_trial(n_gps, std::array<double, 6>{0, 0, 0, 0, 0, 0});
+        std::vector<double> gp_eq_p_comm(n_gps, 0.0), gp_eq_p_trial(n_gps, 0.0);
+        std::vector<double> gp_diss_comm(n_gps, 0.0), gp_diss_trial(n_gps, 0.0);
 
-        auto assemble_tangent_and_internal = [&](double e_scale_global) {
+        double strain_energy_elem = 0.0;
+        double thermal_energy_elem = 0.0;
+        double plastic_diss_total = 0.0;
+        double max_yield_err_mpa = 0.0;
+        int active_plastic_gps = 0;
+
+        auto assemble_tangent_and_internal = [&](double e_scale_global, double th_scale) {
             std::fill(f_int.begin(), f_int.end(), 0.0);
             std::fill(diag_k.begin(), diag_k.end(), 0.0);
             strain_energy_elem = 0.0;
+            thermal_energy_elem = 0.0;
+            plastic_diss_total = 0.0;
+            max_yield_err_mpa = 0.0;
+            active_plastic_gps = 0;
+
+            gp_eps_p_trial = gp_eps_p_comm;
+            gp_eq_p_trial = gp_eq_p_comm;
+            gp_diss_trial = gp_diss_comm;
+
             for (std::size_t ei = 0; ei < elems.size(); ++ei) {
                 auto &he = elems[ei];
                 double coords[8][3], ue[24];
@@ -794,125 +954,254 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 }
                 double ke[24][24]{};
                 double fe[24]{};
+                const double e_eff_elem = he.e_pa * e_scale_global * he.d_scale;
                 double dmat[6][6];
-                build_isotropic_d(base_e_pa * e_scale_global * he.d_scale, cfg.poisson_ratio, 1.0, dmat);
+                build_isotropic_d(e_eff_elem, cfg.poisson_ratio, 1.0, dmat);
+
+                const double eps_th_lin = he.alpha_per_k * (he.delta_t_c * th_scale);
+                double E_th[6]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+                if (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM &&
+                    std::isnan(cfg.thermal_expansion_per_k) && cfg.elem_thermal_expansion_per_k.empty()) {
+                    const double dt_el = he.delta_t_c * th_scale;
+                    const double ax = comp_alpha_xy[0] * dt_el;
+                    const double ay = comp_alpha_xy[1] * dt_el;
+                    const double az = 28.0e-6 * dt_el;
+                    const double axy = comp_alpha_xy[2] * dt_el;
+                    E_th[0] = ax + 0.5 * ax * ax;
+                    E_th[1] = ay + 0.5 * ay * ay;
+                    E_th[2] = az + 0.5 * az * az;
+                    E_th[3] = axy;
+                } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
+                    E_th[0] = eps_th_lin;
+                    E_th[1] = eps_th_lin;
+                    E_th[2] = eps_th_lin;
+                } else {
+                    const double e_th_gl = eps_th_lin + 0.5 * eps_th_lin * eps_th_lin;
+                    E_th[0] = e_th_gl;
+                    E_th[1] = e_th_gl;
+                    E_th[2] = e_th_gl;
+                }
 
                 double elem_vm_gp_max = 0.0;
-                double sig_sum[6]{};
+                double elem_eq_p_max = 0.0;
+                double sig_sum[6]{}, eps_sum[6]{};
                 int gp_cnt = 0;
+                int gp_local = 0;
+
                 for (int gx = 0; gx < 2; ++gx) {
                     for (int gy = 0; gy < 2; ++gy) {
                         for (int gz = 0; gz < 2; ++gz) {
-                            double dNdx[8][3], B[6][24];
-                            const double detJ = hex_b_matrix(coords, gp[gx], gp[gy], gp[gz], dNdx, B);
-                            double F[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-                            for (int a = 0; a < 8; ++a) {
-                                for (int i = 0; i < 3; ++i)
-                                    for (int j = 0; j < 3; ++j)
-                                        F[i][j] += ue[3 * a + i] * dNdx[a][j];
-                            }
-                            double C[3][3]{};
-                            for (int i = 0; i < 3; ++i)
-                                for (int j = 0; j < 3; ++j)
-                                    for (int k = 0; k < 3; ++k)
-                                        C[i][j] += F[k][i] * F[k][j];
-                            const double E_gl[6] = {
-                                0.5 * (C[0][0] - 1.0), 0.5 * (C[1][1] - 1.0), 0.5 * (C[2][2] - 1.0),
-                                C[0][1], C[1][2], C[0][2],
-                            };
-
-                            double B_nl[6][24]{};
-                            for (int a = 0; a < 8; ++a) {
-                                const int col = 3 * a;
-                                for (int i = 0; i < 3; ++i) {
-                                    B_nl[0][col + i] = F[i][0] * dNdx[a][0];
-                                    B_nl[1][col + i] = F[i][1] * dNdx[a][1];
-                                    B_nl[2][col + i] = F[i][2] * dNdx[a][2];
-                                    B_nl[3][col + i] = F[i][0] * dNdx[a][1] + F[i][1] * dNdx[a][0];
-                                    B_nl[4][col + i] = F[i][1] * dNdx[a][2] + F[i][2] * dNdx[a][1];
-                                    B_nl[5][col + i] = F[i][0] * dNdx[a][2] + F[i][2] * dNdx[a][0];
-                                }
-                            }
+                            const std::size_t gpid = ei * 8 + static_cast<std::size_t>(gp_local++);
+                            double dNdx[8][3], B_lin[6][24];
+                            const double detJ = hex_b_matrix(coords, gp[gx], gp[gy], gp[gz], dNdx, B_lin);
 
                             double S[6]{};
-                            for (int i = 0; i < 6; ++i)
-                                for (int j = 0; j < 6; ++j) S[i] += dmat[i][j] * E_gl[j];
-
-                            const double vm = compute_von_mises_from_cauchy(S);
-                            elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
-                            for (int i = 0; i < 6; ++i) sig_sum[i] += S[i];
-                            ++gp_cnt;
-
                             double dmat_ep[6][6];
                             for (int i = 0; i < 6; ++i)
                                 for (int j = 0; j < 6; ++j) dmat_ep[i][j] = dmat[i][j];
 
-                            if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic && cfg.yield_strength_mpa > 0.0 &&
-                                vm * 1e-6 > cfg.yield_strength_mpa) {
-                                const double over_mpa = (vm * 1e-6 - cfg.yield_strength_mpa);
-                                const double eff_e = base_e_pa * e_scale_global * he.d_scale;
-                                const double mu_s = 0.5 * eff_e / (1.0 + cfg.poisson_ratio);
-                                const double kappa_s = eff_e / (3.0 * (1.0 - 2.0 * cfg.poisson_ratio));
-                                const double h_pa = std::max(1e6, cfg.hardening_modulus_mpa * 1e6);
-                                const double d_ep = (over_mpa * 1e6) / (3.0 * mu_s + h_pa);
-                                he.eq_p = std::max(he.eq_p, d_ep);
-                                const double beta0 = h_pa / (3.0 * mu_s + h_pa);
-                                const double beta = std::clamp((cfg.yield_strength_mpa * 1e6 + h_pa * d_ep) / std::max(1.0, vm), 0.01, 1.0);
-                                const double p_tr = (S[0] + S[1] + S[2]) / 3.0;
-                                const double s_dev[6] = {S[0] - p_tr, S[1] - p_tr, S[2] - p_tr, S[3], S[4], S[5]};
-                                S[0] = p_tr + beta * s_dev[0];
-                                S[1] = p_tr + beta * s_dev[1];
-                                S[2] = p_tr + beta * s_dev[2];
-                                S[3] = beta * s_dev[3];
-                                S[4] = beta * s_dev[4];
-                                S[5] = beta * s_dev[5];
-                                const double c_rank = 3.0 * mu_s * std::max(0.0, beta - beta0) / std::max(1.0, vm * vm);
+                            if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
+                                // Small-strain incremental associative J2 radial-return plasticity
+                                double eps_tot[6]{};
+                                for (int i = 0; i < 6; ++i)
+                                    for (int j = 0; j < 24; ++j) eps_tot[i] += B_lin[i][j] * ue[j];
+
+                                double eps_e_tr[6]{};
                                 for (int i = 0; i < 6; ++i) {
-                                    for (int j = 0; j < 6; ++j) {
-                                        const double k_vol = (i < 3 && j < 3) ? kappa_s : 0.0;
-                                        dmat_ep[i][j] = k_vol + beta * (dmat[i][j] - k_vol) - c_rank * s_dev[i] * s_dev[j];
+                                    eps_e_tr[i] = eps_tot[i] - E_th[i] - gp_eps_p_comm[gpid][i];
+                                    eps_sum[i] += eps_tot[i];
+                                }
+                                double sig_tr[6]{};
+                                for (int i = 0; i < 6; ++i)
+                                    for (int j = 0; j < 6; ++j) sig_tr[i] += dmat[i][j] * eps_e_tr[j];
+
+                                const double mu_s = 0.5 * e_eff_elem / (1.0 + cfg.poisson_ratio);
+                                const double kappa_s = e_eff_elem / (3.0 * (1.0 - 2.0 * cfg.poisson_ratio));
+                                const double p_tr = (sig_tr[0] + sig_tr[1] + sig_tr[2]) / 3.0;
+                                const double s_tr[6]{
+                                    sig_tr[0] - p_tr, sig_tr[1] - p_tr, sig_tr[2] - p_tr,
+                                    sig_tr[3], sig_tr[4], sig_tr[5]};
+                                const double s_norm2 = s_tr[0]*s_tr[0] + s_tr[1]*s_tr[1] + s_tr[2]*s_tr[2] +
+                                                       2.0 * (s_tr[3]*s_tr[3] + s_tr[4]*s_tr[4] + s_tr[5]*s_tr[5]);
+                                const double s_norm = std::sqrt(s_norm2);
+                                const double q_tr = std::sqrt(1.5) * s_norm;
+
+                                const double sig_y0 = std::max(0.0, cfg.yield_strength_mpa) * 1e6;
+                                const double h_pa = std::max(0.0, cfg.hardening_modulus_mpa) * 1e6;
+                                const double sig_y_n = sig_y0 + h_pa * gp_eq_p_comm[gpid];
+                                const double f_tr = q_tr - sig_y_n;
+
+                                double eps_e_fin[6]{};
+                                for (int i = 0; i < 6; ++i) eps_e_fin[i] = eps_e_tr[i];
+
+                                if (sig_y0 > 0.0 && f_tr > 1e-8 * std::max(1.0, sig_y_n) && q_tr > 1e-12) {
+                                    const double d_ep = f_tr / (3.0 * mu_s + h_pa);
+                                    const double eq_p_new = gp_eq_p_comm[gpid] + d_ep;
+                                    const double sig_y_new = sig_y0 + h_pa * eq_p_new;
+                                    const double theta = std::clamp(1.0 - (3.0 * mu_s * d_ep) / q_tr, 0.0, 1.0);
+                                    const double n_hat[6]{
+                                        s_tr[0] / s_norm, s_tr[1] / s_norm, s_tr[2] / s_norm,
+                                        s_tr[3] / s_norm, s_tr[4] / s_norm, s_tr[5] / s_norm};
+
+                                    S[0] = p_tr + theta * s_tr[0];
+                                    S[1] = p_tr + theta * s_tr[1];
+                                    S[2] = p_tr + theta * s_tr[2];
+                                    S[3] = theta * s_tr[3];
+                                    S[4] = theta * s_tr[4];
+                                    S[5] = theta * s_tr[5];
+
+                                    for (int i = 0; i < 6; ++i) {
+                                        const double eng_scale = (i >= 3) ? 2.0 : 1.0;
+                                        const double dep_i = d_ep * std::sqrt(1.5) * n_hat[i] * eng_scale;
+                                        gp_eps_p_trial[gpid][i] = gp_eps_p_comm[gpid][i] + dep_i;
+                                        eps_e_fin[i] -= dep_i;
+                                    }
+                                    gp_eq_p_trial[gpid] = eq_p_new;
+                                    gp_diss_trial[gpid] = gp_diss_comm[gpid] + 0.5 * (sig_y_n + sig_y_new) * d_ep;
+                                    ++active_plastic_gps;
+
+                                    const double vm_ret = compute_von_mises_from_cauchy(S);
+                                    max_yield_err_mpa = std::max(max_yield_err_mpa, std::abs(vm_ret - sig_y_new) * 1e-6);
+
+                                    // Consistent elastoplastic tangent modulus C_ep
+                                    const double c_slope = theta - (h_pa / (3.0 * mu_s + h_pa));
+                                    for (int i = 0; i < 6; ++i) {
+                                        for (int j = 0; j < 6; ++j) {
+                                            double pdev = 0.0;
+                                            if (i < 3 && j < 3) pdev = (i == j ? 1.0 : 0.0) - (1.0 / 3.0);
+                                            else if (i >= 3 && i == j) pdev = 0.5;
+                                            const double k_vol = (i < 3 && j < 3) ? kappa_s : 0.0;
+                                            dmat_ep[i][j] = k_vol + 2.0 * mu_s * (theta * pdev - c_slope * n_hat[i] * n_hat[j]);
+                                        }
+                                    }
+                                } else {
+                                    for (int i = 0; i < 6; ++i) S[i] = sig_tr[i];
+                                }
+
+                                const double vm = compute_von_mises_from_cauchy(S);
+                                elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
+                                elem_eq_p_max = std::max(elem_eq_p_max, gp_eq_p_trial[gpid]);
+                                for (int i = 0; i < 6; ++i) sig_sum[i] += S[i];
+                                ++gp_cnt;
+
+                                double gp_el_en = 0.0, gp_th_en = 0.0;
+                                for (int i = 0; i < 6; ++i) {
+                                    gp_el_en += 0.5 * S[i] * eps_e_fin[i];
+                                    gp_th_en += 0.5 * S[i] * (E_th[i] + gp_eps_p_trial[gpid][i]);
+                                }
+                                strain_energy_elem += gp_el_en * detJ;
+                                thermal_energy_elem += gp_th_en * detJ;
+                                plastic_diss_total += gp_diss_trial[gpid] * detJ;
+
+                                for (int j = 0; j < 24; ++j) {
+                                    double sum = 0.0;
+                                    for (int i = 0; i < 6; ++i) sum += B_lin[i][j] * S[i];
+                                    fe[j] += sum * detJ;
+                                }
+                                double d_b[6][24]{};
+                                for (int i = 0; i < 6; ++i)
+                                    for (int j = 0; j < 24; ++j)
+                                        for (int m = 0; m < 6; ++m)
+                                            d_b[i][j] += dmat_ep[i][m] * B_lin[m][j];
+                                for (int a = 0; a < 24; ++a) {
+                                    for (int b = a; b < 24; ++b) {
+                                        double km = 0.0;
+                                        for (int i = 0; i < 6; ++i) km += B_lin[i][a] * d_b[i][b];
+                                        ke[a][b] += km * detJ;
                                     }
                                 }
-                            }
+                            } else {
+                                // Total Lagrangian Elastic / Composite CDM with exact consistent thermoelasticity
+                                double F[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+                                for (int a = 0; a < 8; ++a) {
+                                    for (int i = 0; i < 3; ++i)
+                                        for (int j = 0; j < 3; ++j)
+                                            F[i][j] += ue[3 * a + i] * dNdx[a][j];
+                                }
+                                double C[3][3]{};
+                                for (int i = 0; i < 3; ++i)
+                                    for (int j = 0; j < 3; ++j)
+                                        for (int k = 0; k < 3; ++k)
+                                            C[i][j] += F[k][i] * F[k][j];
+                                const double E_gl[6] = {
+                                    0.5 * (C[0][0] - 1.0), 0.5 * (C[1][1] - 1.0), 0.5 * (C[2][2] - 1.0),
+                                    C[0][1], C[1][2], C[0][2],
+                                };
+                                double E_el[6]{};
+                                for (int i = 0; i < 6; ++i) {
+                                    E_el[i] = E_gl[i] - E_th[i];
+                                    eps_sum[i] += E_gl[i];
+                                }
 
-                            double gp_energy = 0.0;
-                            for (int i = 0; i < 6; ++i) gp_energy += 0.5 * S[i] * E_gl[i];
-                            strain_energy_elem += gp_energy * detJ;
-
-                            for (int j = 0; j < 24; ++j) {
-                                double sum = 0.0;
-                                for (int i = 0; i < 6; ++i) sum += B_nl[i][j] * S[i];
-                                fe[j] += sum * detJ;
-                            }
-
-                            double d_b[6][24]{};
-                            for (int i = 0; i < 6; ++i)
-                                for (int j = 0; j < 24; ++j)
-                                    for (int m = 0; m < 6; ++m)
-                                        d_b[i][j] += dmat_ep[i][m] * B_nl[m][j];
-
-                            const double s_ten[3][3] = {{S[0], S[3], S[5]}, {S[3], S[1], S[4]}, {S[5], S[4], S[2]}};
-                            for (int a = 0; a < 24; ++a) {
-                                for (int b = a; b < 24; ++b) {
-                                    double km = 0.0;
-                                    for (int i = 0; i < 6; ++i) km += B_nl[i][a] * d_b[i][b];
-                                    if ((a % 3) == (b % 3)) {
-                                        const int na = a / 3, nb = b / 3;
-                                        double kg = 0.0;
-                                        for (int r = 0; r < 3; ++r)
-                                            for (int c = 0; c < 3; ++c)
-                                                kg += dNdx[na][r] * s_ten[r][c] * dNdx[nb][c];
-                                        km += kg;
+                                double B_nl[6][24]{};
+                                for (int a = 0; a < 8; ++a) {
+                                    const int col = 3 * a;
+                                    for (int i = 0; i < 3; ++i) {
+                                        B_nl[0][col + i] = F[i][0] * dNdx[a][0];
+                                        B_nl[1][col + i] = F[i][1] * dNdx[a][1];
+                                        B_nl[2][col + i] = F[i][2] * dNdx[a][2];
+                                        B_nl[3][col + i] = F[i][0] * dNdx[a][1] + F[i][1] * dNdx[a][0];
+                                        B_nl[4][col + i] = F[i][1] * dNdx[a][2] + F[i][2] * dNdx[a][1];
+                                        B_nl[5][col + i] = F[i][0] * dNdx[a][2] + F[i][2] * dNdx[a][0];
                                     }
-                                    ke[a][b] += km * detJ;
+                                }
+
+                                for (int i = 0; i < 6; ++i)
+                                    for (int j = 0; j < 6; ++j) S[i] += dmat[i][j] * E_el[j];
+
+                                const double vm = compute_von_mises_from_cauchy(S);
+                                elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
+                                for (int i = 0; i < 6; ++i) sig_sum[i] += S[i];
+                                ++gp_cnt;
+
+                                double gp_energy = 0.0, gp_th = 0.0;
+                                for (int i = 0; i < 6; ++i) {
+                                    gp_energy += 0.5 * S[i] * E_el[i];
+                                    gp_th += 0.5 * S[i] * E_th[i];
+                                }
+                                strain_energy_elem += gp_energy * detJ;
+                                thermal_energy_elem += gp_th * detJ;
+
+                                for (int j = 0; j < 24; ++j) {
+                                    double sum = 0.0;
+                                    for (int i = 0; i < 6; ++i) sum += B_nl[i][j] * S[i];
+                                    fe[j] += sum * detJ;
+                                }
+
+                                double d_b[6][24]{};
+                                for (int i = 0; i < 6; ++i)
+                                    for (int j = 0; j < 24; ++j)
+                                        for (int m = 0; m < 6; ++m)
+                                            d_b[i][j] += dmat_ep[i][m] * B_nl[m][j];
+
+                                const double s_ten[3][3] = {{S[0], S[3], S[5]}, {S[3], S[1], S[4]}, {S[5], S[4], S[2]}};
+                                for (int a = 0; a < 24; ++a) {
+                                    for (int b = a; b < 24; ++b) {
+                                        double km = 0.0;
+                                        for (int i = 0; i < 6; ++i) km += B_nl[i][a] * d_b[i][b];
+                                        if ((a % 3) == (b % 3)) {
+                                            const int na = a / 3, nb = b / 3;
+                                            double kg = 0.0;
+                                            for (int r = 0; r < 3; ++r)
+                                                for (int c = 0; c < 3; ++c)
+                                                    kg += dNdx[na][r] * s_ten[r][c] * dNdx[nb][c];
+                                            km += kg;
+                                        }
+                                        ke[a][b] += km * detJ;
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 he.vm_gauss_mpa = elem_vm_gp_max;
+                he.eq_p = elem_eq_p_max;
                 if (gp_cnt > 0) {
-                    for (int i = 0; i < 6; ++i) sig_sum[i] /= static_cast<double>(gp_cnt);
+                    for (int i = 0; i < 6; ++i) {
+                        sig_sum[i] /= static_cast<double>(gp_cnt);
+                        he.avg_stress_pa[i] = sig_sum[i];
+                        he.avg_strain[i] = eps_sum[i] / static_cast<double>(gp_cnt);
+                    }
                     he.vm_elem_avg_mpa = compute_von_mises_from_cauchy(sig_sum) * 1e-6;
                 }
                 for (int a = 0; a < 24; ++a)
@@ -979,8 +1268,9 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         // Baseline linear reference displacement for geometric_nonlinear_ratio (accounting for prescribed BCs)
         double linear_ref_disp = 0.0;
         {
-            assemble_tangent_and_internal(1.0);
+            assemble_tangent_and_internal(1.0, 1.0);
             std::vector<double> rhs_lin = f_ref, u_lin(n_dof, 0.0);
+            for (int d = 0; d < n_dof; ++d) if (!dof_fixed[d]) rhs_lin[d] -= f_int[d];
             for (std::size_t ei = 0; ei < elems.size(); ++ei) {
                 const auto &he = elems[ei];
                 for (int a = 0; a < 24; ++a) {
@@ -1001,7 +1291,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             }
         }
 
-        std::vector<double> du(n_dof, 0.0);
+        std::vector<double> du(n_dof, 0.0), u_comm = u_tot;
         double fpf_factor = -1.0, lpf_factor = -1.0;
         double f_free_norm = 0.0;
         for (int d = 0; d < n_dof; ++d) {
@@ -1017,9 +1307,15 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         bool all_steps_ok = true;
         bool pcg_ok_all = true;
         const double nr_tol = std::clamp(cfg.newton_tol, 1e-9, 1e-3);
+        double max_yield_err_overall_mpa = 0.0;
+        double lf_committed = 0.0;
+        double th_lf_committed = 0.0;
+        double e_ratio_committed = 1.0;
 
         for (int st = 1; st <= n_steps; ++st) {
-            const double lf = static_cast<double>(st) / static_cast<double>(n_steps);
+            const double lf = step_factors[static_cast<std::size_t>(st - 1)];
+            const double th_lf = cfg.ramp_thermal_with_load ? lf : 1.0;
+            u_comm = u_tot;
             for (int d = 0; d < n_dof; ++d) {
                 if (dof_fixed[d]) u_tot[d] = lf * prescribed_val[d];
             }
@@ -1031,11 +1327,13 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             }
 
             bool step_converged = false;
-            const int max_nr = 20;
+            const int max_nr = 25;
+            double f_int_max_norm = 0.0;
             for (int nr = 0; nr < max_nr; ++nr) {
-                assemble_tangent_and_internal(e_ratio);
-                double r_norm2 = 0.0, rhs_free2 = 0.0;
+                assemble_tangent_and_internal(e_ratio, th_lf);
+                double r_norm2 = 0.0, rhs_free2 = 0.0, fint_n2 = 0.0;
                 for (int d = 0; d < n_dof; ++d) {
+                    fint_n2 += f_int[d] * f_int[d];
                     if (dof_fixed[d]) { r_vec[d] = 0.0; continue; }
                     r_vec[d] = lf * f_ref[d] - f_int[d];
                     r_norm2 += r_vec[d] * r_vec[d];
@@ -1043,15 +1341,15 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 }
                 final_free_l2 = std::sqrt(r_norm2);
                 final_rhs_free_l2 = std::sqrt(rhs_free2);
-                const double scale_ref = (final_rhs_free_l2 > 1e-14)
-                                             ? final_rhs_free_l2
-                                             : std::max(1.0, base_e_pa * std::min({dx, dy, dz}) * std::min({dx, dy, dz}));
+                f_int_max_norm = std::max(f_int_max_norm, std::sqrt(fint_n2));
+                const double bal_scale_ref = std::max(1.0, lf * norm_vec3(res.equilibrium.applied_force_total_n));
+                const double scale_ref = std::max({final_rhs_free_l2, f_int_max_norm, 1.0});
                 post_update_res_ratio = final_free_l2 / scale_ref;
                 if (!std::isfinite(post_update_res_ratio)) {
                     res.nonfinite_detected = true;
                     break;
                 }
-                if (post_update_res_ratio <= nr_tol && nr > 0) {
+                if (post_update_res_ratio <= nr_tol && final_free_l2 <= (1e-5 * bal_scale_ref + 1e-10) && nr > 0) {
                     step_converged = true;
                     break;
                 }
@@ -1077,38 +1375,63 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                     }
                 }
                 // Re-evaluate true post-update residual after the final NR iterate update
-                assemble_tangent_and_internal(e_ratio);
-                double post_r2 = 0.0;
+                assemble_tangent_and_internal(e_ratio, th_lf);
+                double post_r2 = 0.0, post_fint2 = 0.0;
                 for (int d = 0; d < n_dof; ++d) {
+                    post_fint2 += f_int[d] * f_int[d];
                     if (!dof_fixed[d]) {
                         const double rr = lf * f_ref[d] - f_int[d];
                         post_r2 += rr * rr;
                     }
                 }
                 final_free_l2 = std::sqrt(post_r2);
-                post_update_res_ratio = final_free_l2 / scale_ref;
+                f_int_max_norm = std::max(f_int_max_norm, std::sqrt(post_fint2));
+                const double scale_ref_post = std::max({final_rhs_free_l2, f_int_max_norm, 1.0});
+                post_update_res_ratio = final_free_l2 / scale_ref_post;
                 if (!std::isfinite(post_update_res_ratio)) {
                     res.nonfinite_detected = true;
                     break;
                 }
-                if (post_update_res_ratio <= nr_tol && res.clamp_activations == 0) {
+                if (post_update_res_ratio <= nr_tol && final_free_l2 <= (1e-5 * bal_scale_ref + 1e-10) && res.clamp_activations == 0) {
                     step_converged = true;
                     break;
                 }
             }
 
             if (res.nonfinite_detected) {
+                u_tot = u_comm;
+                gp_eps_p_trial = gp_eps_p_comm;
+                gp_eq_p_trial = gp_eq_p_comm;
+                gp_diss_trial = gp_diss_comm;
+                ++res.rejected_newton_rollbacks;
                 res.termination_reason = "NONFINITE_ABORT";
                 res.converged = false;
                 res.valid = false;
                 return res;
             }
             if (!pcg_ok_all || res.clamp_activations > 0 || !step_converged) {
+                // Roll back trial displacement and trial plasticity state to last converged increment
+                u_tot = u_comm;
+                gp_eps_p_trial = gp_eps_p_comm;
+                gp_eq_p_trial = gp_eq_p_comm;
+                gp_diss_trial = gp_diss_comm;
+                ++res.rejected_newton_rollbacks;
+                assemble_tangent_and_internal(e_ratio_committed, th_lf_committed);
                 all_steps_ok = false;
                 if (res.clamp_activations > 0) res.termination_reason = "DISPLACEMENT_CLAMP_TRIGGERED";
                 else if (pcg_ok_all) res.termination_reason = "NEWTON_ITERATION_LIMIT";
                 break;
             }
+
+            // Commit accepted increment state (monotonicity & path history)
+            gp_eps_p_comm = gp_eps_p_trial;
+            gp_eq_p_comm = gp_eq_p_trial;
+            gp_diss_comm = gp_diss_trial;
+            u_comm = u_tot;
+            lf_committed = lf;
+            th_lf_committed = th_lf;
+            e_ratio_committed = e_ratio;
+            max_yield_err_overall_mpa = std::max(max_yield_err_overall_mpa, max_yield_err_mpa);
 
             if (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM) {
                 double peak_elem_vm_pa = 0.0;
@@ -1155,7 +1478,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
         // Recover full support reaction forces & moments from final internal vs applied force
         std::array<double, 3> r_tot_F{0.0, 0.0, 0.0}, r_tot_M{0.0, 0.0, 0.0};
-        const double lf_final = static_cast<double>(res.load_steps_completed) / static_cast<double>(n_steps);
+        const double lf_final = lf_committed;
         double u_dot_fext = 0.0;
         for (int ni = 0; ni < res.n_nodes; ++ni) {
             std::array<double, 3> r_node{0.0, 0.0, 0.0};
@@ -1163,7 +1486,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 const int gd = 3 * ni + c;
                 const double fa = lf_final * f_ref[gd];
                 if (dof_fixed[gd]) {
-                    r_node[c] = f_int[gd] - fa; // Reaction exerted by support = K*d - f_ext at constrained DOF
+                    r_node[c] = f_int[gd] - fa; // Reaction exerted by support = f_int - f_ext at constrained DOF
                     u_dot_fext += u_tot[gd] * f_int[gd];
                 } else {
                     u_dot_fext += u_tot[gd] * fa;
@@ -1195,15 +1518,20 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.equilibrium.force_balance_discrepancy_n = f_bal_err;
         res.equilibrium.moment_balance_discrepancy_nm = m_bal_err;
 
-        // Global linearized quadratic energy check vs element Gauss-quadrature energy
+        // Global energy balance accounting for thermal work & plastic dissipation
         double u_dot_fint = 0.0;
         for (int d = 0; d < n_dof; ++d) u_dot_fint += u_tot[d] * f_int[d];
         res.equilibrium.strain_energy_element_j = strain_energy_elem;
+        res.recoverable_elastic_energy_j = strain_energy_elem;
+        res.thermal_strain_energy_j = thermal_energy_elem;
+        res.plastic_dissipation_j = plastic_diss_total;
+        res.max_yield_consistency_err_mpa = max_yield_err_overall_mpa;
+        res.plastic_gauss_points_active = active_plastic_gps;
         res.equilibrium.strain_energy_global_j = 0.5 * u_dot_fint;
         res.equilibrium.external_work_j = 0.5 * u_dot_fext;
-        res.equilibrium.energy_assembly_discrepancy_j = std::abs(strain_energy_elem - 0.5 * u_dot_fint);
-        res.equilibrium.energy_equilibrium_discrepancy_j = std::abs(0.5 * u_dot_fint - 0.5 * u_dot_fext);
-        const double e_scale = std::max(1e-12, std::abs(strain_energy_elem));
+        res.equilibrium.energy_assembly_discrepancy_j = std::abs((strain_energy_elem + thermal_energy_elem) - 0.5 * u_dot_fint);
+        res.equilibrium.energy_equilibrium_discrepancy_j = std::abs((strain_energy_elem + thermal_energy_elem) - 0.5 * u_dot_fext);
+        const double e_scale = std::max({1e-12, std::abs(strain_energy_elem), std::abs(0.5 * u_dot_fext)});
         res.equilibrium.energy_conservation_verified =
             (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) && all_steps_ok &&
             (res.equilibrium.energy_equilibrium_discrepancy_j <= 1e-4 * e_scale + 1e-12);
@@ -1215,7 +1543,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             (f_bal_err <= 1e-4 * f_scale + 1e-10);
 
         res.converged = res.equilibrium.equilibrium_verified;
-        if (res.converged) res.termination_reason = "CONVERGED";
+        if (res.converged) {
+            res.termination_reason = "CONVERGED";
+        } else if (res.termination_reason == "NOT_RUN") {
+            res.termination_reason = "EQUILIBRIUM_RESIDUAL_TOLERANCE_NOT_MET";
+        }
 
         if (fpf_factor > 0.0) {
             res.fpf_observed = true;
@@ -1240,6 +1572,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                                  : "NOT_APPLICABLE_ISOTROPIC_MODEL";
         }
 
+        res.nodal_disp_m = u_tot;
         double mx_u = 0.0;
         for (int ni = 0; ni < res.n_nodes; ++ni) {
             mx_u = std::max(mx_u, std::sqrt(u_tot[3*ni]*u_tot[3*ni] + u_tot[3*ni+1]*u_tot[3*ni+1] + u_tot[3*ni+2]*u_tot[3*ni+2]));
@@ -1250,10 +1583,18 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
     // 6. Peak Stress, Interlaminar Applicability, Yield FoS, Ply Report & Surface Contours
     double peak_ep = 0.0;
+    res.elem_von_mises_mpa.reserve(elems.size());
+    res.elem_stress_avg_pa.reserve(elems.size());
+    res.elem_strain_avg.reserve(elems.size());
+    res.elem_eq_plastic_strain.reserve(elems.size());
     for (auto &he : elems) {
         peak_vm_gauss = std::max(peak_vm_gauss, he.vm_gauss_mpa);
         peak_vm_elem_avg = std::max(peak_vm_elem_avg, he.vm_elem_avg_mpa);
         peak_ep = std::max(peak_ep, he.eq_p);
+        res.elem_von_mises_mpa.push_back(he.vm_elem_avg_mpa);
+        res.elem_stress_avg_pa.push_back(he.avg_stress_pa);
+        res.elem_strain_avg.push_back(he.avg_strain);
+        res.elem_eq_plastic_strain.push_back(he.eq_p);
     }
     res.peak_von_mises_mpa = peak_vm_gauss;
     res.peak_eq_plastic_strain = peak_ep;
@@ -1282,7 +1623,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                                         ? "UNAVAILABLE_3D_TRANSVERSE_ILSS_NOT_MODELED_BY_2D_CLT"
                                         : "NOT_APPLICABLE";
 
-    // Constitutive applicability & Safety factor semantics (Section 15 & Section 17)
+    // Constitutive applicability & Safety factor semantics (Phase 6 repaired J2 + TL scope)
     if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
         const double max_strain_est = (peak_vm_gauss * 1e6) / std::max(1.0, base_e_pa);
         res.model_within_applicability = res.converged && (max_strain_est <= 0.05);
@@ -1290,6 +1631,12 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.constitutive_applicability_status = "SMALL_STRAIN_ELASTIC_REGIME_EXCEEDED";
             res.warnings.push_back("Estimated elastic strain exceeds 5% small-strain limit.");
         }
+    } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
+        const double max_el_strain = (peak_vm_gauss * 1e6) / std::max(1.0, base_e_pa);
+        const bool within_j2 = res.converged && (peak_ep <= 0.05) && (max_el_strain <= 0.05);
+        res.model_within_applicability = within_j2;
+        res.constitutive_applicability_status = within_j2 ? "SMALL_STRAIN_J2_WITHIN_APPLICABILITY"
+                                                          : "SMALL_STRAIN_J2_REGIME_EXCEEDED_OR_UNCONVERGED";
     } else {
         res.model_within_applicability = false;
     }
@@ -1302,6 +1649,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.structural_fos_available = false;
         res.structural_fos = kNaN;
         res.structural_fos_status = "NOT_APPLICABLE_COMPOSITE_USE_PLY_FAILURE_CRITERIA";
+    } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
+        res.structural_fos_available = false;
+        res.structural_fos = kNaN;
+        res.structural_fos_status = (peak_ep > 1e-12) ? "PLASTIC_YIELDING_OCCURRED_USE_LIMIT_LOAD"
+                                                      : "ELASTIC_WITHIN_J2_YIELD_SURFACE";
     } else if (cfg.mode != NonlinearFeaMode::TotalLagrangianElastic) {
         res.structural_fos_available = false;
         res.structural_fos = kNaN;

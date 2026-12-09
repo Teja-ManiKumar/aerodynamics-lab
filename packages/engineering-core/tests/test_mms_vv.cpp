@@ -69,10 +69,18 @@ int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-structural-json") {
         return lab::export_vv_structural_phase6a_json(argv[2]) ? 0 : 1;
     }
+    if (argc >= 3 && std::string(argv[1]) == "--dump-structural-phase6-json") {
+        return lab::export_vv_structural_phase6_thermal_json(argv[2]) ? 0 : 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "--structural-fast") {
         const auto st = lab::run_structural_phase6a_verification();
         std::printf("STRUCTURAL_PHASE6A passed=%d %s\n", st.all_passed ? 1 : 0, st.detail.c_str());
         return st.all_passed ? 0 : 1;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--structural-phase6-fast") {
+        const auto st6 = lab::run_structural_phase6_thermal_verification();
+        std::printf("STRUCTURAL_PHASE6 passed=%d %s\n", st6.all_passed ? 1 : 0, st6.detail.c_str());
+        return st6.all_passed ? 0 : 1;
     }
     if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
         const auto fc = lab::run_force_and_channel_verification();
@@ -424,5 +432,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(!std::isfinite(dossier.nafems_le1_membrane.gci_fine_pct) && !dossier.nafems_le1_membrane.solver_gci_valid);
     LAB_CHECK(dossier.structural_phase6a.all_passed &&
               dossier.structural_phase6a.negative_tests_passed == dossier.structural_phase6a.negative_tests_total);
+    const auto p6 = lab::run_structural_phase6_thermal_verification();
+    LAB_CHECK(p6.all_passed);
     return 0;
 }

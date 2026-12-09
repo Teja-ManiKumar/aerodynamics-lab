@@ -162,6 +162,11 @@ struct ConformalFeaLoadConfig {
     double youngs_modulus_pa = 70.0e9;
     double poisson_ratio = 0.33;
     double yield_strength_mpa = 0.0; // <= 0 => FoS unavailable
+    double reference_temp_c = 25.0;
+    double thermal_delta_c = 0.0;
+    double thermal_expansion_per_k = std::numeric_limits<double>::quiet_NaN();
+    std::string material_id{};
+    bool enforce_material_temp_limits = true;
     std::vector<double> elem_density_kg_m3{};     // optional per-element density override
     std::vector<double> elem_youngs_modulus_pa{}; // optional per-element E override
     std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};

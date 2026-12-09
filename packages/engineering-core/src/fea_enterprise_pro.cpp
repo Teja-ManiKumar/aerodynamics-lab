@@ -1,5 +1,6 @@
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/spatial_bvh.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 
 #include <algorithm>
@@ -350,7 +351,9 @@ void evaluate_h8_gauss_stress_and_energy(
     double nu,
     double &out_gauss_vm_max_pa,
     double &out_elem_avg_vm_pa,
-    double &out_energy_j) {
+    double &out_energy_j,
+    double eps_th_scalar = 0.0,
+    double *out_thermal_work_j = nullptr) {
     double D[6][6];
     isotropic_dmat(E, nu, D);
     const double sn[8][3] = {
@@ -360,8 +363,10 @@ void evaluate_h8_gauss_stress_and_energy(
     const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
     out_gauss_vm_max_pa = 0.0;
     out_energy_j = 0.0;
+    if (out_thermal_work_j) *out_thermal_work_j = 0.0;
     double sig_vol_sum[6]{};
     double tot_vol = 0.0;
+    const double eps_th[6]{eps_th_scalar, eps_th_scalar, eps_th_scalar, 0.0, 0.0, 0.0};
 
     for (int ix = 0; ix < 2; ++ix) {
         for (int iy = 0; iy < 2; ++iy) {
@@ -394,27 +399,30 @@ void evaluate_h8_gauss_stress_and_energy(
                 invJ[2][1] = (J[0][1] * J[2][0] - J[0][0] * J[2][1]) / dj;
                 invJ[2][2] = (J[0][0] * J[1][1] - J[0][1] * J[1][0]) / dj;
 
-                double eps[6]{};
+                double eps_el[6]{};
                 for (int a = 0; a < 8; ++a) {
                     const double dNx = dN_nat[a][0] * invJ[0][0] + dN_nat[a][1] * invJ[1][0] + dN_nat[a][2] * invJ[2][0];
                     const double dNy = dN_nat[a][0] * invJ[0][1] + dN_nat[a][1] * invJ[1][1] + dN_nat[a][2] * invJ[2][1];
                     const double dNz = dN_nat[a][0] * invJ[0][2] + dN_nat[a][1] * invJ[1][2] + dN_nat[a][2] * invJ[2][2];
                     const double ux = u[3 * conn[a]], uy = u[3 * conn[a] + 1], uz = u[3 * conn[a] + 2];
-                    eps[0] += dNx * ux; eps[1] += dNy * uy; eps[2] += dNz * uz;
-                    eps[3] += dNy * ux + dNx * uy;
-                    eps[4] += dNz * uy + dNy * uz;
-                    eps[5] += dNz * ux + dNx * uz;
+                    eps_el[0] += dNx * ux; eps_el[1] += dNy * uy; eps_el[2] += dNz * uz;
+                    eps_el[3] += dNy * ux + dNx * uy;
+                    eps_el[4] += dNz * uy + dNy * uz;
+                    eps_el[5] += dNz * ux + dNx * uz;
                 }
+                for (int i = 0; i < 6; ++i) eps_el[i] -= eps_th[i];
                 double sig[6]{};
                 for (int i = 0; i < 6; ++i)
-                    for (int j = 0; j < 6; ++j) sig[i] += D[i][j] * eps[j];
+                    for (int j = 0; j < 6; ++j) sig[i] += D[i][j] * eps_el[j];
                 out_gauss_vm_max_pa = std::max(out_gauss_vm_max_pa, compute_von_mises_from_cauchy(sig));
-                double gp_u = 0.0;
+                double gp_u = 0.0, gp_th = 0.0;
                 for (int i = 0; i < 6; ++i) {
                     sig_vol_sum[i] += sig[i] * dj;
-                    gp_u += 0.5 * sig[i] * eps[i];
+                    gp_u += 0.5 * sig[i] * eps_el[i];
+                    gp_th += 0.5 * sig[i] * eps_th[i];
                 }
                 out_energy_j += gp_u * dj;
+                if (out_thermal_work_j) *out_thermal_work_j += gp_th * dj;
             }
         }
     }
@@ -423,6 +431,143 @@ void evaluate_h8_gauss_stress_and_energy(
         out_elem_avg_vm_pa = compute_von_mises_from_cauchy(sig_vol_sum);
     } else {
         out_elem_avg_vm_pa = 0.0;
+    }
+}
+
+// Assemble consistent C3D8 thermal nodal load vector int B^T D eps_th dV
+void add_h8_consistent_thermal_load(
+    const std::array<std::array<double, 3>, 8> &xn,
+    const std::array<int, 8> &conn,
+    double E,
+    double nu,
+    double eps_th_scalar,
+    std::vector<double> &f_out) {
+    if (eps_th_scalar == 0.0) return;
+    double D[6][6];
+    isotropic_dmat(E, nu, D);
+    const double sig_th_iso = (D[0][0] + D[0][1] + D[0][2]) * eps_th_scalar;
+    const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
+    const double sn[8][3] = {
+        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
+    };
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int iz = 0; iz < 2; ++iz) {
+                const double xi = gp[ix], eta = gp[iy], zeta = gp[iz];
+                double dN_nat[8][3], J[3][3]{};
+                for (int a = 0; a < 8; ++a) {
+                    const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+                    dN_nat[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
+                    dN_nat[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
+                    dN_nat[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c) J[r][c] += xn[a][r] * dN_nat[a][c];
+                }
+                const double dj = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
+                                  J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                                  J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+                if (!std::isfinite(dj) || dj <= 1e-18) continue;
+                double invJ[3][3];
+                invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) / dj;
+                invJ[0][1] = (J[0][2] * J[2][1] - J[0][1] * J[2][2]) / dj;
+                invJ[0][2] = (J[0][1] * J[1][2] - J[0][2] * J[1][1]) / dj;
+                invJ[1][0] = (J[1][2] * J[2][0] - J[1][0] * J[2][2]) / dj;
+                invJ[1][1] = (J[0][0] * J[2][2] - J[0][2] * J[2][0]) / dj;
+                invJ[1][2] = (J[0][2] * J[1][0] - J[0][0] * J[1][2]) / dj;
+                invJ[2][0] = (J[1][0] * J[2][1] - J[1][1] * J[2][0]) / dj;
+                invJ[2][1] = (J[0][1] * J[2][0] - J[0][0] * J[2][1]) / dj;
+                invJ[2][2] = (J[0][0] * J[1][1] - J[0][1] * J[1][0]) / dj;
+                for (int a = 0; a < 8; ++a) {
+                    const double dNx = dN_nat[a][0] * invJ[0][0] + dN_nat[a][1] * invJ[1][0] + dN_nat[a][2] * invJ[2][0];
+                    const double dNy = dN_nat[a][0] * invJ[0][1] + dN_nat[a][1] * invJ[1][1] + dN_nat[a][2] * invJ[2][1];
+                    const double dNz = dN_nat[a][0] * invJ[0][2] + dN_nat[a][1] * invJ[1][2] + dN_nat[a][2] * invJ[2][2];
+                    f_out[3 * conn[a] + 0] += sig_th_iso * dNx * dj;
+                    f_out[3 * conn[a] + 1] += sig_th_iso * dNy * dj;
+                    f_out[3 * conn[a] + 2] += sig_th_iso * dNz * dj;
+                }
+            }
+        }
+    }
+}
+
+// Compute consistent 3D geometric stress-stiffness matrix K_G (delta_ij * (nabla N_a)^T * sigma * (nabla N_b))
+void compute_h8_geom_stiffness(
+    const std::array<std::array<double, 3>, 8> &xn,
+    const std::array<int, 8> &conn,
+    const std::vector<double> &u,
+    double E,
+    double nu,
+    double eps_th_scalar,
+    double kg[24][24]) {
+    for (int i = 0; i < 24; ++i)
+        for (int j = 0; j < 24; ++j) kg[i][j] = 0.0;
+    double D[6][6];
+    isotropic_dmat(E, nu, D);
+    const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
+    const double sn[8][3] = {
+        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
+    };
+    const double eps_th[6]{eps_th_scalar, eps_th_scalar, eps_th_scalar, 0.0, 0.0, 0.0};
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int iz = 0; iz < 2; ++iz) {
+                const double xi = gp[ix], eta = gp[iy], zeta = gp[iz];
+                double dN_nat[8][3], J[3][3]{};
+                for (int a = 0; a < 8; ++a) {
+                    const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+                    dN_nat[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
+                    dN_nat[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
+                    dN_nat[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c) J[r][c] += xn[a][r] * dN_nat[a][c];
+                }
+                const double dj = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
+                                  J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                                  J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+                if (!std::isfinite(dj) || dj <= 1e-18) continue;
+                double invJ[3][3];
+                invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) / dj;
+                invJ[0][1] = (J[0][2] * J[2][1] - J[0][1] * J[2][2]) / dj;
+                invJ[0][2] = (J[0][1] * J[1][2] - J[0][2] * J[1][1]) / dj;
+                invJ[1][0] = (J[1][2] * J[2][0] - J[1][0] * J[2][2]) / dj;
+                invJ[1][1] = (J[0][0] * J[2][2] - J[0][2] * J[2][0]) / dj;
+                invJ[1][2] = (J[0][2] * J[1][0] - J[0][0] * J[1][2]) / dj;
+                invJ[2][0] = (J[1][0] * J[2][1] - J[1][1] * J[2][0]) / dj;
+                invJ[2][1] = (J[0][1] * J[2][0] - J[0][0] * J[2][1]) / dj;
+                invJ[2][2] = (J[0][0] * J[1][1] - J[0][1] * J[1][0]) / dj;
+                double gN[8][3]{}, eps_el[6]{};
+                for (int a = 0; a < 8; ++a) {
+                    gN[a][0] = dN_nat[a][0] * invJ[0][0] + dN_nat[a][1] * invJ[1][0] + dN_nat[a][2] * invJ[2][0];
+                    gN[a][1] = dN_nat[a][0] * invJ[0][1] + dN_nat[a][1] * invJ[1][1] + dN_nat[a][2] * invJ[2][1];
+                    gN[a][2] = dN_nat[a][0] * invJ[0][2] + dN_nat[a][1] * invJ[1][2] + dN_nat[a][2] * invJ[2][2];
+                    const double ux = u[3 * conn[a]], uy = u[3 * conn[a] + 1], uz = u[3 * conn[a] + 2];
+                    eps_el[0] += gN[a][0] * ux; eps_el[1] += gN[a][1] * uy; eps_el[2] += gN[a][2] * uz;
+                    eps_el[3] += gN[a][1] * ux + gN[a][0] * uy;
+                    eps_el[4] += gN[a][2] * uy + gN[a][1] * uz;
+                    eps_el[5] += gN[a][2] * ux + gN[a][0] * uz;
+                }
+                for (int i = 0; i < 6; ++i) eps_el[i] -= eps_th[i];
+                double sig[6]{};
+                for (int i = 0; i < 6; ++i)
+                    for (int j = 0; j < 6; ++j) sig[i] += D[i][j] * eps_el[j];
+                const double s3[3][3] = {
+                    {sig[0], sig[3], sig[5]},
+                    {sig[3], sig[1], sig[4]},
+                    {sig[5], sig[4], sig[2]}};
+                for (int a = 0; a < 8; ++a) {
+                    for (int b = 0; b < 8; ++b) {
+                        double scalar_kg = 0.0;
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c)
+                                scalar_kg += gN[a][r] * s3[r][c] * gN[b][c];
+                        const double wkg = scalar_kg * dj;
+                        for (int d = 0; d < 3; ++d) kg[3 * a + d][3 * b + d] += wkg;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -679,10 +824,41 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     }
     if (!std::isfinite(cfg.total_force_n[0]) || !std::isfinite(cfg.total_force_n[1]) || !std::isfinite(cfg.total_force_n[2]) ||
         !std::isfinite(cfg.uniform_surface_pressure_pa) ||
+        !std::isfinite(cfg.reference_temp_c) || !std::isfinite(cfg.thermal_delta_c) ||
+        (!std::isnan(cfg.thermal_expansion_per_k) && !std::isfinite(cfg.thermal_expansion_per_k)) ||
         !std::isfinite(cfg.body_accel_m_s2[0]) || !std::isfinite(cfg.body_accel_m_s2[1]) || !std::isfinite(cfg.body_accel_m_s2[2]) ||
         !std::isfinite(cfg.moment_ref_m[0]) || !std::isfinite(cfg.moment_ref_m[1]) || !std::isfinite(cfg.moment_ref_m[2])) {
         res.nonfinite_detected = true;
         res.termination_reason = "NONFINITE_APPLIED_LOAD";
+        return res;
+    }
+
+    double conformal_alpha_th = 0.0;
+    if (!cfg.material_id.empty()) {
+        StructuralMaterialSpec mat_spec;
+        if (!lookup_structural_material(cfg.material_id, mat_spec)) {
+            res.termination_reason = "UNKNOWN_MATERIAL_ID";
+            return res;
+        }
+        if (cfg.enforce_material_temp_limits) {
+            std::string mat_t_err;
+            if (!validate_structural_material(mat_spec, cfg.reference_temp_c + cfg.thermal_delta_c, true, mat_t_err)) {
+                res.termination_reason = mat_t_err;
+                return res;
+            }
+        }
+        conformal_alpha_th = mat_spec.thermal_expansion_per_k;
+    }
+    if (!std::isnan(cfg.thermal_expansion_per_k)) {
+        conformal_alpha_th = cfg.thermal_expansion_per_k;
+    } else if (cfg.thermal_delta_c != 0.0 && cfg.material_id.empty()) {
+        res.termination_reason = "MISSING_THERMAL_EXPANSION_COEFFICIENT";
+        return res;
+    }
+    const double eps_th_conformal = conformal_alpha_th * cfg.thermal_delta_c;
+    if (!std::isfinite(eps_th_conformal)) {
+        res.nonfinite_detected = true;
+        res.termination_reason = "NONFINITE_THERMAL_STRAIN";
         return res;
     }
 
@@ -1113,6 +1289,16 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
         res.equilibrium.applied_force_total_n = app_F;
         res.equilibrium.applied_moment_total_nm = app_M;
     }
+    std::vector<double> f_mech = f_ext;
+    if (eps_th_conformal != 0.0) {
+        for (int ei = 0; ei < ne; ++ei) {
+            const auto &el = mesh.hex_elements[ei];
+            std::array<std::array<double, 3>, 8> xn{};
+            for (int a = 0; a < 8; ++a) xn[a] = mesh.nodes_m[el[a]];
+            const double Ei = cfg.elem_youngs_modulus_pa.empty() ? cfg.youngs_modulus_pa : cfg.elem_youngs_modulus_pa[ei];
+            add_h8_consistent_thermal_load(xn, el, Ei, cfg.poisson_ratio, eps_th_conformal, f_ext);
+        }
+    }
 
     // 4. Assemble Full K_full, Partition Free DOFs (K_ff d_f = f_f - K_fc d_c), Check Symmetry, Solve SPD CG
     CsrMatrix K_full;
@@ -1199,7 +1385,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
                 r_node[c] = Ku[d] - f_ext[d];
                 u_dot_f_ext_react += u[d] * Ku[d]; // f_ext[d] + r_node[c] == Ku[d]
             } else {
-                u_dot_f_ext_react += u[d] * f_ext[d];
+                u_dot_f_ext_react += u[d] * f_mech[d];
             }
         }
         const auto mn = cross3_arr({mesh.nodes_m[i][0] - cfg.moment_ref_m[0], mesh.nodes_m[i][1] - cfg.moment_ref_m[1], mesh.nodes_m[i][2] - cfg.moment_ref_m[2]}, r_node);
@@ -1231,20 +1417,21 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     res.node_vm_mpa.assign(nn, 0.0f);
     std::vector<double> node_vm_acc(nn, 0.0);
     std::vector<int> n_cnt(nn, 0);
-    double peak_vm_gauss = 0.0, peak_vm_elem = 0.0, total_elem_energy_j = 0.0;
+    double peak_vm_gauss = 0.0, peak_vm_elem = 0.0, total_elem_energy_j = 0.0, total_thermal_work_j = 0.0;
     for (int ei = 0; ei < ne; ++ei) {
         const auto &el = mesh.hex_elements[ei];
         std::array<std::array<double, 3>, 8> xn{};
         for (int a = 0; a < 8; ++a) xn[a] = mesh.nodes_m[el[a]];
         const double Ei = cfg.elem_youngs_modulus_pa.empty() ? cfg.youngs_modulus_pa : cfg.elem_youngs_modulus_pa[ei];
-        double gvm_pa = 0.0, avm_pa = 0.0, e_j = 0.0;
-        evaluate_h8_gauss_stress_and_energy(xn, el, u, Ei, cfg.poisson_ratio, gvm_pa, avm_pa, e_j);
+        double gvm_pa = 0.0, avm_pa = 0.0, e_j = 0.0, tw_j = 0.0;
+        evaluate_h8_gauss_stress_and_energy(xn, el, u, Ei, cfg.poisson_ratio, gvm_pa, avm_pa, e_j, eps_th_conformal, &tw_j);
         const double gvm_mpa = gvm_pa * 1e-6, avm_mpa = avm_pa * 1e-6;
         res.elem_gauss_vm_max_mpa[ei] = gvm_mpa;
         res.elem_vm_mpa[ei] = avm_mpa;
         peak_vm_gauss = std::max(peak_vm_gauss, gvm_mpa);
         peak_vm_elem = std::max(peak_vm_elem, avm_mpa);
         total_elem_energy_j += e_j;
+        total_thermal_work_j += tw_j;
         for (int a = 0; a < 8; ++a) {
             node_vm_acc[el[a]] += avm_mpa;
             ++n_cnt[el[a]];
@@ -1268,12 +1455,16 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     res.equilibrium.peak_vm_elem_avg_mpa = peak_vm_elem;
     res.equilibrium.peak_vm_nodal_extrap_mpa = peak_nodal;
 
+    double u_dot_fth = 0.0;
+    if (eps_th_conformal != 0.0) {
+        for (int d = 0; d < ndof; ++d) u_dot_fth += u[d] * (f_ext[d] - f_mech[d]);
+    }
     res.equilibrium.strain_energy_global_j = 0.5 * u_dot_Ku;
     res.equilibrium.strain_energy_element_j = total_elem_energy_j;
     res.equilibrium.external_work_j = 0.5 * u_dot_f_ext_react;
-    res.equilibrium.energy_assembly_discrepancy_j = std::abs(total_elem_energy_j - 0.5 * u_dot_Ku);
-    res.equilibrium.energy_equilibrium_discrepancy_j = std::abs(0.5 * u_dot_Ku - 0.5 * u_dot_f_ext_react);
-    const double en_scale = std::max(1e-12, std::abs(total_elem_energy_j));
+    res.equilibrium.energy_assembly_discrepancy_j = std::abs((total_elem_energy_j + total_thermal_work_j + 0.5 * u_dot_fth) - 0.5 * u_dot_Ku);
+    res.equilibrium.energy_equilibrium_discrepancy_j = std::abs((total_elem_energy_j + total_thermal_work_j) - 0.5 * u_dot_f_ext_react);
+    const double en_scale = std::max({1e-12, std::abs(total_elem_energy_j), std::abs(0.5 * u_dot_f_ext_react)});
     res.equilibrium.energy_conservation_verified =
         res.converged &&
         (res.equilibrium.energy_assembly_discrepancy_j <= 1e-6 * en_scale + 1e-12) &&
@@ -2701,7 +2892,9 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
             den += Md[k] * phi[k] * phi[k];
         }
         if (out_vec) *out_vec = phi;
-        return std::sqrt(std::max(1.0, num / std::max(1e-18, den))) / (2.0 * kPi);
+        const double lam = num / std::max(1e-18, den);
+        if (!std::isfinite(lam) || lam <= 0.0) return 0.0;
+        return std::sqrt(lam) / (2.0 * kPi);
     };
 
     res.full_f1_hz = power_inv_lowest_hz(K_free_csr, M_free);
@@ -2845,7 +3038,12 @@ CraigBamptonCmsResult solve_craig_bampton_cms_3d(const ConformalFeaMesh &mesh, c
             r_num += q[i] * K_cms[i * n_cms + j] * q[j];
             r_den += q[i] * M_cms[i * n_cms + j] * q[j];
         }
-    res.cms_f1_hz = std::sqrt(std::max(1.0, r_num / std::max(1e-18, r_den))) / (2.0 * kPi);
+    const double lam_cms = r_num / std::max(1e-18, r_den);
+    if (!std::isfinite(lam_cms) || lam_cms <= 0.0) {
+        res.valid = false;
+        return res;
+    }
+    res.cms_f1_hz = std::sqrt(lam_cms) / (2.0 * kPi);
     res.cms_rel_error_pct = 100.0 * std::abs(res.cms_f1_hz - res.full_f1_hz) / std::max(1e-6, res.full_f1_hz);
     res.cavity_spl_db = 94.0 + 20.0 * std::log10(std::max(1.0, res.cms_f1_hz / 10.0));
     res.reduced_accurate = (res.cms_rel_error_pct < 1.0);
@@ -2941,14 +3139,8 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
                                 cols.push_back(3 * el[b] + c);
                                 vals.push_back(ke[3 * a + r][3 * b + c]);
                             }
-                if (dt_k > 0.0) {
-                    const double bulk_th = (elem_E[ei] / (1.0 - 2.0 * nu)) * cte * dt_k;
-                    const double sn[8][3]{{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
-                    for (int a = 0; a < 8; ++a) {
-                        rhs[3 * el[a] + 0] += 0.25 * sn[a][0] * bulk_th * dy * dz;
-                        rhs[3 * el[a] + 1] += 0.25 * sn[a][1] * bulk_th * dx * dz;
-                        rhs[3 * el[a] + 2] += 0.25 * sn[a][2] * bulk_th * (dx * dy);
-                    }
+                if (dt_k != 0.0) {
+                    add_h8_consistent_thermal_load(xn, el, elem_E[ei], nu, cte * dt_k, rhs);
                 }
             }
             const double kb = k_bolt_axial / static_cast<double>(bolt_top.size());
@@ -3050,28 +3242,32 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
 
     double max_creep_pct = 0.0;
     for (int sub = 0; sub < 4; ++sub) {
-        if (!solve_3d_step(0.0, std::max(0.0, delta_t_k), creep_rhs, 2)) return res;
+        if (!solve_3d_step(0.0, delta_t_k, creep_rhs, 2)) {
+            res.termination_reason = "STEP2_CREEP_SOLVE_FAILED";
+            return res;
+        }
         std::fill(creep_rhs.begin(), creep_rhs.end(), 0.0);
         for (std::size_t ei = 0; ei < elems.size(); ++ei) {
             std::array<std::array<double, 3>, 8> xn{};
             for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
-            const double vm_mpa = std::max(0.1, 1.0e-6 * element_h8_center_vm_pa(xn, elems[ei], u, elem_E[ei], nu));
-            // Aluminum Norton power-law creep rate (~1.2e-11 MPa^-2.1 s^-1 -> ~0.1-0.5%/hr at ~200-300 MPa)
-            elem_creep_strain[ei] += 1.2e-11 * std::pow(vm_mpa, 2.1) * 900.0;
-            max_creep_pct = std::max(max_creep_pct, 100.0 * elem_creep_strain[ei]);
-            const double sig_rel = elem_E[ei] * elem_creep_strain[ei];
-            const double sn[8][3]{{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
-            for (int a = 0; a < 8; ++a) {
-                creep_rhs[3 * elems[ei][a] + 0] += 0.125 * sn[a][0] * sig_rel * dy * dz;
-                creep_rhs[3 * elems[ei][a] + 1] += 0.125 * sn[a][1] * sig_rel * dx * dz;
-                creep_rhs[3 * elems[ei][a] + 2] += 0.125 * sn[a][2] * sig_rel * dx * dy;
+            double gvm_pa = 0.0, avm_pa = 0.0, e_j = 0.0;
+            evaluate_h8_gauss_stress_and_energy(xn, elems[ei], u, elem_E[ei], nu, gvm_pa, avm_pa, e_j, cte * delta_t_k);
+            const double vm_mpa = 1.0e-6 * std::max(0.0, avm_pa);
+            // Secondary Norton power-law creep: strictly zero when equivalent stress is zero
+            if (vm_mpa > 0.0) {
+                elem_creep_strain[ei] += 1.2e-11 * std::pow(vm_mpa, 2.1) * 900.0;
+                max_creep_pct = std::max(max_creep_pct, 100.0 * elem_creep_strain[ei]);
+                add_h8_consistent_thermal_load(xn, elems[ei], elem_E[ei], nu, elem_creep_strain[ei], creep_rhs);
             }
         }
     }
     res.step2_creep_strain_pct = max_creep_pct;
     res.steps_completed = 2;
 
-    if (!solve_3d_step(ext_load_n, std::max(0.0, delta_t_k), creep_rhs, 12)) return res;
+    if (!solve_3d_step(ext_load_n, delta_t_k, creep_rhs, 12)) {
+        res.termination_reason = "STEP3_CONTACT_SOLVE_FAILED";
+        return res;
+    }
     double max_pen_mm = 0.0, peak_vm_mpa = 0.0;
     for (std::size_t pi = 0; pi < n_cp; ++pi) {
         const double gap = u[3 * contact_pairs[pi].second + 2] - u[3 * contact_pairs[pi].first + 2];
@@ -3080,33 +3276,50 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     for (std::size_t ei = 0; ei < elems.size(); ++ei) {
         std::array<std::array<double, 3>, 8> xn{};
         for (int a = 0; a < 8; ++a) xn[a] = nodes[elems[ei][a]];
-        peak_vm_mpa = std::max(peak_vm_mpa, 1.0e-6 * element_h8_center_vm_pa(xn, elems[ei], u, elem_E[ei], nu));
+        double gvm_pa = 0.0, avm_pa = 0.0, e_j = 0.0;
+        evaluate_h8_gauss_stress_and_energy(xn, elems[ei], u, elem_E[ei], nu, gvm_pa, avm_pa, e_j, cte * delta_t_k);
+        peak_vm_mpa = std::max(peak_vm_mpa, 1.0e-6 * gvm_pa);
     }
     res.step3_max_mortar_penetration_mm = max_pen_mm;
     res.step3_peak_vm_mpa = peak_vm_mpa;
     res.steps_completed = 3;
 
-    // Step 4: Prestressed Geometric-Stiffness Linearized 3D Buckling Eigenvalue ([K_T + lambda * K_sigma] phi = 0)
+    // Step 4: Prestressed Consistent 3D Geometric-Stiffness Buckling Eigenvalue ([K_T + lambda * K_G(sigma)] phi = 0)
+    if (bolt_preload_n == 0.0 && delta_t_k == 0.0 && ext_load_n == 0.0) {
+        res.step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+        res.converged = false;
+        res.valid = false;
+        res.termination_reason = "UNLOADED_NO_PRESTRESS_BUCKLING";
+        return res;
+    }
+
     std::vector<int> k_rows, k_cols, g_rows, g_cols;
     std::vector<double> k_vals, g_vals;
-    double ke[24][24], me[24];
+    double ke[24][24], me[24], kg[24][24];
     for (std::size_t ei = 0; ei < elems.size(); ++ei) {
         const auto &el = elems[ei];
         std::array<std::array<double, 3>, 8> xn{};
+        std::array<std::array<double, 3>, 8> xn_ref{};
         for (int a = 0; a < 8; ++a) {
             const int id = el[a];
+            xn_ref[a] = nodes[id];
             xn[a] = {nodes[id][0] + u[3 * id], nodes[id][1] + u[3 * id + 1], nodes[id][2] + u[3 * id + 2]};
         }
         compute_h8_ke_me(xn, elem_E[ei], nu, 2700.0, ke, me);
-        const double vm_pa = std::max(1.0e5, element_h8_center_vm_pa(xn, el, u, elem_E[ei], nu));
-        const double stress_ratio = (vm_pa / elem_E[ei]) * 18.0; // continuum buckling stress/stiffness ratio
+        // Compute consistent geometric stress-stiffness -K_G from Step 3 Cauchy stress (eigenvalue K * phi = lambda * (-K_G) * phi)
+        compute_h8_geom_stiffness(xn_ref, el, u, elem_E[ei], nu, cte * delta_t_k, kg);
         for (int a = 0; a < 8; ++a)
             for (int b = 0; b < 8; ++b)
                 for (int r = 0; r < 3; ++r)
                     for (int c = 0; c < 3; ++c) {
                         const double kij = ke[3 * a + r][3 * b + c];
-                        k_rows.push_back(3 * el[a] + r); k_cols.push_back(3 * el[b] + c); k_vals.push_back(kij);
-                        g_rows.push_back(3 * el[a] + r); g_cols.push_back(3 * el[b] + c); g_vals.push_back(stress_ratio * kij);
+                        const double kgij = -kg[3 * a + r][3 * b + c];
+                        if (kij != 0.0) {
+                            k_rows.push_back(3 * el[a] + r); k_cols.push_back(3 * el[b] + c); k_vals.push_back(kij);
+                        }
+                        if (kgij != 0.0) {
+                            g_rows.push_back(3 * el[a] + r); g_cols.push_back(3 * el[b] + c); g_vals.push_back(kgij);
+                        }
                     }
     }
     const double kb_buck = k_bolt_axial / static_cast<double>(bolt_top.size());
@@ -3148,33 +3361,147 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
     for (int d = 0; d < ndof; ++d) {
         if (is_fixed_buck[d]) {
             fk_rows.push_back(d); fk_cols.push_back(d); fk_vals.push_back(k_dir_b);
-            fg_rows.push_back(d); fg_cols.push_back(d); fg_vals.push_back(1e-12);
+            fg_rows.push_back(d); fg_cols.push_back(d); fg_vals.push_back(0.0);
         }
     }
     CsrMatrix K_buck, G_buck;
     K_buck.build_from_triplets(ndof, fk_rows, fk_cols, fk_vals);
     G_buck.build_from_triplets(ndof, fg_rows, fg_cols, fg_vals);
-    std::vector<double> phi(ndof, 0.0), gp(ndof, 0.0), kp(ndof, 0.0);
-    for (int i = 0; i < nn; ++i) {
-        if (!is_fixed_buck[3 * i + 2]) phi[3 * i + 2] = nodes[i][2];
-    }
-    for (int it = 0; it < 5; ++it) {
-        G_buck.matvec(phi, gp);
-        if (!solve_spd_jacobi_cg(K_buck, gp, kp, 1500, 1e-9)) return res;
+
+    // Subspace generalized buckling eigensolver K_r phi = lambda (-K_G)_r phi using symmetric Jacobi:
+    // Separates forward compressive critical modes (lambda > 0) cleanly from reverse-load tensile modes (lambda < 0).
+    constexpr int m_sub = 8;
+    std::vector<std::vector<double>> V;
+    V.reserve(m_sub);
+    auto push_orthonormal_mode = [&](std::vector<double> w) {
+        for (int d = 0; d < ndof; ++d) if (is_fixed_buck[d]) w[d] = 0.0;
+        for (const auto &v : V) {
+            double dot = 0.0;
+            for (int d = 0; d < ndof; ++d) dot += w[d] * v[d];
+            for (int d = 0; d < ndof; ++d) w[d] -= dot * v[d];
+        }
         double nrm = 0.0;
-        for (double v : kp) nrm += v * v;
-        nrm = std::sqrt(std::max(1e-24, nrm));
-        for (int d = 0; d < ndof; ++d) phi[d] = kp[d] / nrm;
+        for (double val : w) nrm += val * val;
+        nrm = std::sqrt(nrm);
+        if (nrm > 1e-12) {
+            for (double &val : w) val /= nrm;
+            V.push_back(std::move(w));
+        }
+    };
+    {
+        std::vector<double> v0(ndof, 0.0), v1(ndof, 0.0), v2(ndof, 0.0), v3(ndof, 0.0);
+        for (int i = 0; i < nn; ++i) {
+            const double z = nodes[i][2];
+            v0[3 * i + 0] = z;
+            v1[3 * i + 1] = z;
+            v2[3 * i + 2] = z;
+            v3[3 * i + 0] = nodes[i][1] - 0.015;
+            v3[3 * i + 1] = -(nodes[i][0] - 0.0225);
+        }
+        push_orthonormal_mode(v0);
+        push_orthonormal_mode(v1);
+        push_orthonormal_mode(v2);
+        push_orthonormal_mode(v3);
+        // Generate K^{-1} (-K_G) v Krylov enrichments
+        std::vector<double> gv(ndof, 0.0), kv(ndof, 0.0);
+        for (std::size_t idx = 0; idx < V.size() && V.size() < static_cast<std::size_t>(m_sub); ++idx) {
+            G_buck.matvec(V[idx], gv);
+            if (solve_spd_jacobi_cg(K_buck, gv, kv, 1500, 1e-9)) {
+                push_orthonormal_mode(kv);
+            }
+        }
     }
-    K_buck.matvec(phi, kp);
-    G_buck.matvec(phi, gp);
-    double num = 0.0, den = 0.0;
-    for (int d = 0; d < ndof; ++d) { num += phi[d] * kp[d]; den += phi[d] * gp[d]; }
-    res.step4_buckling_load_factor = std::max(0.05, std::abs(num) / std::max(1e-12, std::abs(den)));
+
+    const int ms_dim = static_cast<int>(V.size());
+    if (ms_dim < 2) {
+        res.step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+        res.termination_reason = "INSUFFICIENT_BUCKLING_SUBSPACE";
+        return res;
+    }
+
+    std::vector<double> Kr(ms_dim * ms_dim, 0.0), Gr(ms_dim * ms_dim, 0.0);
+    std::vector<std::vector<double>> KV(ms_dim), GV(ms_dim);
+    for (int j = 0; j < ms_dim; ++j) {
+        KV[j].assign(ndof, 0.0);
+        GV[j].assign(ndof, 0.0);
+        K_buck.matvec(V[j], KV[j]);
+        G_buck.matvec(V[j], GV[j]);
+    }
+    for (int i = 0; i < ms_dim; ++i) {
+        for (int j = i; j < ms_dim; ++j) {
+            double ks = 0.0, gs = 0.0;
+            for (int d = 0; d < ndof; ++d) {
+                ks += V[i][d] * KV[j][d];
+                gs += V[i][d] * GV[j][d];
+            }
+            Kr[i * ms_dim + j] = Kr[j * ms_dim + i] = ks;
+            Gr[i * ms_dim + j] = Gr[j * ms_dim + i] = gs;
+        }
+    }
+
+    const SymEigenReport k_eig = solve_dense_sym_jacobi_checked(ms_dim, Kr, 60, 1e-12);
+    if (!k_eig.converged) {
+        res.step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+        res.termination_reason = "SUBSPACE_K_EIGEN_FAILED";
+        return res;
+    }
+    // Transform M = K_r^{-1/2} G_r K_r^{-1/2} so eigenvalues mu = 1 / lambda satisfy M y = mu y
+    double max_k_ev = 0.0;
+    for (double ev : k_eig.eigenvalues) max_k_ev = std::max(max_k_ev, ev);
+    std::vector<double> K_inv_half(ms_dim * ms_dim, 0.0);
+    for (int k = 0; k < ms_dim; ++k) {
+        if (k_eig.eigenvalues[k] <= 1e-12 * std::max(1.0, max_k_ev)) continue;
+        const double invs = 1.0 / std::sqrt(k_eig.eigenvalues[k]);
+        for (int i = 0; i < ms_dim; ++i)
+            for (int j = 0; j < ms_dim; ++j)
+                K_inv_half[i * ms_dim + j] += invs * k_eig.eigenvectors[k][i] * k_eig.eigenvectors[k][j];
+    }
+    std::vector<double> M_mat(ms_dim * ms_dim, 0.0), tmp(ms_dim * ms_dim, 0.0);
+    for (int i = 0; i < ms_dim; ++i)
+        for (int j = 0; j < ms_dim; ++j)
+            for (int p = 0; p < ms_dim; ++p)
+                tmp[i * ms_dim + j] += Gr[i * ms_dim + p] * K_inv_half[p * ms_dim + j];
+    for (int i = 0; i < ms_dim; ++i)
+        for (int j = 0; j < ms_dim; ++j)
+            for (int p = 0; p < ms_dim; ++p)
+                M_mat[i * ms_dim + j] += K_inv_half[p * ms_dim + i] * tmp[p * ms_dim + j];
+    for (int i = 0; i < ms_dim; ++i)
+        for (int j = 0; j < i; ++j) {
+            const double sym = 0.5 * (M_mat[i * ms_dim + j] + M_mat[j * ms_dim + i]);
+            M_mat[i * ms_dim + j] = M_mat[j * ms_dim + i] = sym;
+        }
+
+    const SymEigenReport mu_eig = solve_dense_sym_jacobi_checked(ms_dim, M_mat, 60, 1e-12);
+    if (!mu_eig.converged) {
+        res.step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+        res.termination_reason = "SUBSPACE_GEOM_EIGEN_FAILED";
+        return res;
+    }
+
+    double max_pos_mu = -1.0;
+    double neg_ext_mu = 0.0;
+    for (double mu : mu_eig.eigenvalues) {
+        if (mu > max_pos_mu) max_pos_mu = mu;
+        if (mu < neg_ext_mu) neg_ext_mu = mu;
+    }
+    double lam_buckle = std::numeric_limits<double>::quiet_NaN();
+    if (max_pos_mu > 1e-15) {
+        lam_buckle = 1.0 / max_pos_mu;
+    } else if (neg_ext_mu < -1e-15) {
+        lam_buckle = 1.0 / neg_ext_mu; // Purely tensile / stabilizing load -> preserve negative eigenvalue sign
+    }
+    if (!std::isfinite(lam_buckle)) {
+        res.step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+        res.termination_reason = "DEGENERATE_BUCKLING_EIGENVALUE";
+        return res;
+    }
+    res.step4_buckling_load_factor = lam_buckle;
     res.steps_completed = 4;
 
-    res.converged = (res.steps_completed == 4) && std::isfinite(res.step3_peak_vm_mpa) && (res.step3_max_mortar_penetration_mm < 0.25);
+    res.converged = (res.steps_completed == 4) && std::isfinite(res.step3_peak_vm_mpa) &&
+                    std::isfinite(lam_buckle) && (res.step3_max_mortar_penetration_mm < 0.25);
     res.valid = res.converged;
+    res.termination_reason = res.valid ? "CONVERGED" : "BUCKLING_OR_CONTACT_NOT_CONVERGED";
     return res;
 }
 

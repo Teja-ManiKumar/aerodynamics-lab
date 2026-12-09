@@ -37,7 +37,16 @@ struct NonlinearFeaConfig {
     double hardening_modulus_mpa = 1800.0;
     double load_factor_g = 4.5;
     double aero_lift_n = 120.0;
-    double thermal_delta_c = 0.0;       // thermo-elastic strain & cure cool-down
+    double reference_temp_c = 25.0;
+    double thermal_delta_c = 0.0;       // thermo-elastic DeltaT = T - T_ref
+    double thermal_expansion_per_k = std::numeric_limits<double>::quiet_NaN(); // Explicit CTE [1/K] or resolved from material_id
+    std::string material_id{};          // Optional material catalog ID for CTE/provenance & service-temp limits
+    bool enforce_material_temp_limits = true;
+    bool ramp_thermal_with_load = true;
+    std::vector<double> elem_youngs_modulus_pa{};
+    std::vector<double> elem_thermal_expansion_per_k{};
+    std::vector<double> elem_thermal_delta_c{};
+    std::vector<double> load_history_factors{}; // Optional non-monotone step sequence (e.g. load -> unload -> reload)
     double impact_velocity_m_s = 45.0;  // bird-strike / drop velocity
     double impactor_mass_kg = 0.45;     // 0.45 kg - 1.8 kg projectile
     double wall_temp_k = 288.15;
@@ -121,9 +130,20 @@ struct NonlinearFeaResult {
     double eff_ex_gpa = 0.0;
     double eff_ey_gpa = 0.0;
     double eff_gxy_gpa = 0.0;
+    double recoverable_elastic_energy_j = 0.0;
+    double plastic_dissipation_j = 0.0;
+    double thermal_strain_energy_j = 0.0;
+    double max_yield_consistency_err_mpa = 0.0;
+    int plastic_gauss_points_active = 0;
+    int rejected_newton_rollbacks = 0;
     StructuralEquilibriumReport equilibrium{};
     std::vector<std::string> warnings;
 
+    std::vector<double> nodal_disp_m;
+    std::vector<double> elem_von_mises_mpa;
+    std::vector<std::array<double, 6>> elem_stress_avg_pa;
+    std::vector<std::array<double, 6>> elem_strain_avg;
+    std::vector<double> elem_eq_plastic_strain;
     std::vector<PlyFailureSummary> ply_report;
     std::vector<float> tri_vm_mpa;
     std::vector<float> tri_plastic_strain;

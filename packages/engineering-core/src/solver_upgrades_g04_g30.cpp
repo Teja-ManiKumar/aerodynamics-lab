@@ -294,9 +294,13 @@ MortarLoadResult verify_mortar_load_conservation(int n_aero, int n_struct) {
 
 EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2, int n_elems) {
     EigenBucklingResult res;
+    if (!std::isfinite(length_m) || length_m <= 0.0 || !std::isfinite(ei_nm2) || ei_nm2 <= 0.0 || n_elems < 2) {
+        res.termination_reason = "INVALID_BUCKLING_INPUT";
+        return res;
+    }
     const int ne = std::clamp(n_elems, 4, 24);
     res.n_elements = ne;
-    const double L = std::max(0.2, length_m), le = L / ne;
+    const double L = length_m, le = L / ne;
     const int n_nodes = ne + 1;
     const int dof = 2 * n_nodes;
     std::vector<double> K(dof * dof, 0.0), Kg(dof * dof, 0.0);
@@ -392,8 +396,14 @@ EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2,
             num += x[r] * kx;
             den += x[r] * kgx;
         }
-        if (!std::isfinite(num) || !std::isfinite(den) || den <= 0.0) return res;
+        if (!std::isfinite(num) || !std::isfinite(den) || std::abs(den) <= 1e-18) {
+            res.termination_reason = "DEGENERATE_GEOMETRIC_STIFFNESS";
+            return res;
+        }
         lambda_min = num / den;
+        if (lambda_min <= 0.0) {
+            res.negative_mode_detected = true;
+        }
         double nrm = 0.0;
         for (double v : x) nrm += v * v;
         nrm = std::sqrt(nrm);
@@ -403,15 +413,30 @@ EigenBucklingResult solve_fe_eigenvalue_buckling(double length_m, double ei_nm2,
 
     res.p_crit_fe_n = lambda_min;
     res.p_crit_euler_n = (kPi * kPi * ei_nm2) / (L * L);
+    if (res.negative_mode_detected || lambda_min <= 0.0) {
+        res.buckling_rel_error_pct = 100.0;
+        res.converged = false;
+        res.valid = false;
+        res.termination_reason = "NEGATIVE_OR_NONPOSITIVE_BUCKLING_MODE";
+        return res;
+    }
     res.buckling_rel_error_pct = 100.0 * std::abs(res.p_crit_fe_n - res.p_crit_euler_n) / std::max(1e-9, res.p_crit_euler_n);
     res.converged = (res.buckling_rel_error_pct < 1.5);
     res.valid = res.converged;
+    res.termination_reason = res.valid ? "CONVERGED" : "CONVERGENCE_TOLERANCE_EXCEEDED";
     return res;
 }
 
-RainflowFatigueResult evaluate_rainflow_fatigue_spectrum(const std::vector<double> &stress_history_mpa, double uts_mpa) {
+RainflowFatigueResult evaluate_rainflow_fatigue_with_sn(
+    const std::vector<double> &stress_history_mpa,
+    double uts_mpa,
+    double sf_prime_mpa,
+    double basquin_b_exp) {
     RainflowFatigueResult res;
     if (stress_history_mpa.size() < 4) return res;
+    for (double s : stress_history_mpa) {
+        if (!std::isfinite(s)) return res;
+    }
     // Extract turning points (peaks & valleys)
     std::vector<double> pts;
     pts.push_back(stress_history_mpa.front());
@@ -445,23 +470,57 @@ RainflowFatigueResult evaluate_rainflow_fatigue_spectrum(const std::vector<doubl
         cycles.push_back({std::abs(stack[i + 1] - stack[i]), 0.5 * (stack[i + 1] + stack[i]), 0.5});
     }
 
-    // Goodman mean-stress correction + Basquin S-N curve + Palmgren-Miner rule
-    const double sf_prime = 920.0, b_exp = -0.095;
-    double dmg = 0.0, max_r = 0.0, n_tot = 0.0;
+    double max_r = 0.0, n_tot = 0.0;
     for (const auto &c : cycles) {
-        const double sig_a = 0.5 * c.range;
         max_r = std::max(max_r, c.range);
         n_tot += c.count;
-        const double sig_eq = sig_a / std::max(0.15, 1.0 - std::max(0.0, c.mean) / std::max(100.0, uts_mpa));
-        const double nf = 0.5 * std::pow(std::max(1.0, sig_eq) / sf_prime, 1.0 / b_exp);
-        dmg += c.count / std::max(1.0, nf);
     }
     res.total_cycles = static_cast<int>(std::llround(n_tot));
     res.max_range_mpa = max_r;
+    res.valid = (res.total_cycles > 0);
+
+    // Require explicit finite valid S-N parameters & UTS for Miner damage / life calculation
+    if (!std::isfinite(uts_mpa) || uts_mpa <= 0.0 ||
+        !std::isfinite(sf_prime_mpa) || sf_prime_mpa <= 0.0 ||
+        !std::isfinite(basquin_b_exp) || basquin_b_exp >= 0.0) {
+        res.life_available = false;
+        res.miner_damage_sum = std::numeric_limits<double>::quiet_NaN();
+        res.spectrum_life_flights = std::numeric_limits<double>::quiet_NaN();
+        res.safe_life_ok = false;
+        res.sn_curve_provenance = "UNAVAILABLE_MISSING_OR_INVALID_SN_CURVE";
+        return res;
+    }
+
+    double dmg = 0.0;
+    for (const auto &c : cycles) {
+        const double sig_a = 0.5 * c.range;
+        if (sig_a <= 0.0) continue;
+        if (c.mean >= uts_mpa) {
+            res.life_available = false;
+            res.miner_damage_sum = std::numeric_limits<double>::infinity();
+            res.spectrum_life_flights = 0.0;
+            res.safe_life_ok = false;
+            res.sn_curve_provenance = "MEAN_STRESS_EXCEEDS_UTS";
+            return res;
+        }
+        const double sig_eq = sig_a / std::max(1e-6, 1.0 - std::max(0.0, c.mean) / uts_mpa);
+        const double nf = 0.5 * std::pow(sig_eq / sf_prime_mpa, 1.0 / basquin_b_exp);
+        dmg += c.count / std::max(1.0, nf);
+    }
+    res.life_available = true;
     res.miner_damage_sum = dmg;
     res.spectrum_life_flights = (dmg > 1e-12) ? (1.0 / dmg) : 1.0e9;
     res.safe_life_ok = (res.spectrum_life_flights >= 100.0) && (res.total_cycles > 0);
-    res.valid = true;
+    res.sn_curve_provenance = "EXPLICIT_BASQUIN_GOODMAN_PALMGREN_MINER";
+    return res;
+}
+
+RainflowFatigueResult evaluate_rainflow_fatigue_spectrum(const std::vector<double> &stress_history_mpa, double uts_mpa) {
+    // Preserve compatibility for existing 2-argument callers while tagging benchmark Basquin curve honestly
+    RainflowFatigueResult res = evaluate_rainflow_fatigue_with_sn(stress_history_mpa, uts_mpa, 920.0, -0.095);
+    if (res.life_available) {
+        res.sn_curve_provenance = "UNVERIFIED_ESTIMATE_BENCHMARK_BASQUIN_920MPa_-0.095";
+    }
     return res;
 }
 

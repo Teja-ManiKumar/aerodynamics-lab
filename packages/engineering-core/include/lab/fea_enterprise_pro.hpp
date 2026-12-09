@@ -203,7 +203,10 @@ struct MultiStepNonlinearResult {
     double step2_creep_strain_pct = 0.0;
     double step3_max_mortar_penetration_mm = 0.0;
     double step3_peak_vm_mpa = 0.0;
-    double step4_buckling_load_factor = 0.0;
+    double step4_buckling_load_factor = std::numeric_limits<double>::quiet_NaN();
+    std::string creep_provenance = "UNVERIFIED_ESTIMATE_AL_NORTON_BENCHMARK";
+    std::string buckling_method_label = "Consistent_3D_GeometricStiffness_Rayleigh";
+    std::string termination_reason = "NOT_RUN";
 };
 
 struct QuadraticC3d10Mesh {

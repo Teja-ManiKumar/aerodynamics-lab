@@ -7792,15 +7792,23 @@
           "units": {
             "density_kg_m3": "kg/m^3",
             "youngs_modulus_pa": "Pa",
+            "poisson_ratio": "dimensionless",
             "yield_strength_pa": "Pa",
             "ultimate_tensile_strength_pa": "Pa",
+            "thermal_expansion_per_k": "1/K",
+            "thermal_conductivity_w_mk": "W/(m*K)",
+            "specific_heat_j_kgk": "J/(kg*K)",
             "min_service_temp_c": "degC",
             "max_service_temp_c": "degC"
           },
           "density_kg_m3": 2700,
           "youngs_modulus_pa": 68900000000,
+          "poisson_ratio": 0.33,
           "yield_strength_pa": 276000000,
           "ultimate_tensile_strength_pa": 310000000,
+          "thermal_expansion_per_k": 2.36e-05,
+          "thermal_conductivity_w_mk": 167.0,
+          "specific_heat_j_kgk": 896.0,
           "operating_limits": {
             "min_service_temp_c": -60.0,
             "max_service_temp_c": 150.0
@@ -7829,6 +7837,14 @@
               "status": "UNVERIFIED_ESTIMATE",
               "evidence_id": "asm_matweb_6061_t6"
             },
+            "poisson_ratio": {
+              "unit": "dimensionless",
+              "source": "ASM Metals Handbook 6061-T6 Poisson ratio (0.33)",
+              "uncertainty_pct": 3.0,
+              "estimated": true,
+              "status": "UNVERIFIED_ESTIMATE",
+              "evidence_id": "asm_matweb_6061_t6"
+            },
             "yield_strength_pa": {
               "unit": "Pa",
               "source": "ASM Metals Handbook 6061-T6 tensile yield strength (276 MPa)",
@@ -7840,6 +7856,30 @@
             "ultimate_tensile_strength_pa": {
               "unit": "Pa",
               "source": "ASM Metals Handbook 6061-T6 UTS (310 MPa)",
+              "uncertainty_pct": 5.0,
+              "estimated": true,
+              "status": "UNVERIFIED_ESTIMATE",
+              "evidence_id": "asm_matweb_6061_t6"
+            },
+            "thermal_expansion_per_k": {
+              "unit": "1/K",
+              "source": "ASM Metals Handbook 6061-T6 mean CTE 20-100C (23.6e-6 / K)",
+              "uncertainty_pct": 5.0,
+              "estimated": true,
+              "status": "UNVERIFIED_ESTIMATE",
+              "evidence_id": "asm_matweb_6061_t6"
+            },
+            "thermal_conductivity_w_mk": {
+              "unit": "W/(m*K)",
+              "source": "ASM Metals Handbook 6061-T6 thermal conductivity at 25C (167 W/(m*K))",
+              "uncertainty_pct": 5.0,
+              "estimated": true,
+              "status": "UNVERIFIED_ESTIMATE",
+              "evidence_id": "asm_matweb_6061_t6"
+            },
+            "specific_heat_j_kgk": {
+              "unit": "J/(kg*K)",
+              "source": "ASM Metals Handbook 6061-T6 specific heat capacity (896 J/(kg*K))",
               "uncertainty_pct": 5.0,
               "estimated": true,
               "status": "UNVERIFIED_ESTIMATE",
@@ -7866,8 +7906,12 @@
           },
           "density_kg_m3": 1550,
           "youngs_modulus_pa": 45000000000,
+          "poisson_ratio": 0.3,
           "yield_strength_pa": 500000000,
           "ultimate_tensile_strength_pa": 550000000,
+          "thermal_expansion_per_k": 2.5e-06,
+          "thermal_conductivity_w_mk": 6.0,
+          "specific_heat_j_kgk": 900.0,
           "operating_limits": {
             "min_service_temp_c": -40.0,
             "max_service_temp_c": 85.0
@@ -7931,8 +7975,12 @@
           },
           "density_kg_m3": 1010,
           "youngs_modulus_pa": 1650000000,
+          "poisson_ratio": 0.39,
           "yield_strength_pa": 45000000,
           "ultimate_tensile_strength_pa": 48000000,
+          "thermal_expansion_per_k": 0.000109,
+          "thermal_conductivity_w_mk": 0.23,
+          "specific_heat_j_kgk": 1200.0,
           "operating_limits": {
             "min_service_temp_c": -20.0,
             "max_service_temp_c": 80.0
@@ -7996,8 +8044,12 @@
           },
           "density_kg_m3": 1240,
           "youngs_modulus_pa": 3500000000,
+          "poisson_ratio": 0.36,
           "yield_strength_pa": 60000000,
           "ultimate_tensile_strength_pa": 60000000,
+          "thermal_expansion_per_k": 6.8e-05,
+          "thermal_conductivity_w_mk": 0.13,
+          "specific_heat_j_kgk": 1800.0,
           "operating_limits": {
             "min_service_temp_c": -10.0,
             "max_service_temp_c": 45.0
@@ -8512,8 +8564,8 @@
     },
     {
       "path": "data/components/materials.json",
-      "bytes_hashed": 10143,
-      "sha256": "95c33073bf2c1445f73f30d901aa2020823130377784b0cb202784ab4059e1af",
+      "bytes_hashed": 12336,
+      "sha256": "c97f83359efd18de3c22782cf43b1d0ff2422601444dc9aa200a1d19aefed111",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

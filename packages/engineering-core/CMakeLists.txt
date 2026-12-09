@@ -15,6 +15,7 @@ add_library(lab_core STATIC
     src/subsystems_and_survivability.cpp
     src/viscous_3d_cfd.cpp
     src/nonlinear_fea.cpp
+    src/thermal_physics.cpp
     src/spatial_bvh.cpp
     src/units_and_sparse.cpp
     src/mesh_amr_prism.cpp

@@ -329,11 +329,72 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification();
 // Formal multi-grid MMS verification of 3D elasticity discretization (H8 & C3D10).
 MmsOrderReport run_fea_mms_order_verification();
 
+struct StructuralPhase6ThermalVvReport {
+    bool all_passed = false;
+    // Thermoelasticity Fixtures A-E (NonlinearFea + ConformalFea)
+    bool thermo_A_free_exp_ok = false;
+    double thermo_A_free_disp_x_mm = 0.0;
+    double thermo_A_free_vm_mpa = 0.0;
+    double thermo_A_conformal_disp_x_mm = 0.0;
+    bool thermo_B_uniaxial_restrained_ok = false;
+    double thermo_B_sigma_xx_mpa = 0.0;
+    bool thermo_B2_fixed_3d_ok = false;
+    double thermo_B2_sigma_xx_mpa = 0.0;
+    bool thermo_C_small_0_5k_ok = false;
+    double thermo_C_disp_x_mm = 0.0;
+    bool thermo_D_cooling_ok = false;
+    double thermo_D_disp_x_mm = 0.0;
+    bool thermo_E_two_materials_ok = false;
+    double thermo_E_disp_x_mm = 0.0;
+    bool thermo_missing_cte_rejected_ok = false;
+    // Heat Transfer & Energy Balance
+    bool heat_steady_1d_slab_ok = false;
+    double heat_steady_flux_err_w_m2 = 0.0;
+    bool heat_temp_dependent_robin_ok = false;
+    double heat_robin_balance_err_w_m2 = 0.0;
+    bool heat_radiation_kelvin_ok = false;
+    double heat_rad_balance_err_w_m2 = 0.0;
+    bool heat_lumped_cooling_ok = false;
+    double heat_lumped_rel_err_pct = 0.0;
+    double heat_lumped_energy_err_j_m2 = 0.0;
+    bool heat_insulated_heating_ok = false;
+    double heat_insulated_err_k = 0.0;
+    bool heat_3d_conformal_ok = false;
+    double heat_3d_max_temp_err_k = 0.0;
+    bool heat_negative_tests_ok = false;
+    // J2 Plasticity Path-History, Tangent & Rollback
+    bool j2_elastic_below_yield_ok = false;
+    bool j2_hardening_tangent_and_consistency_ok = false;
+    double j2_yield_consistency_err_mpa = 0.0;
+    bool j2_load_unload_reload_hysteresis_ok = false;
+    double j2_unload_perm_disp_mm = 0.0;
+    double j2_plastic_diss_j = 0.0;
+    bool j2_perfect_plasticity_and_rollback_ok = false;
+    // Composite CLT, Buckling, Creep, Fatigue, Modal/SDOF, Material Bounds
+    bool clt_symmetric_and_ilss_ok = false;
+    double clt_b_norm = 0.0;
+    bool buckling_euler_and_multistep_ok = false;
+    double buckling_euler_rel_err_pct = 0.0;
+    double multistep_zero_creep_pct = 0.0;
+    double multistep_nom_buckle_lf = 0.0;
+    bool fatigue_missing_sn_refused_ok = false;
+    bool sdof_and_cms_dynamics_ok = false;
+    double sdof_energy_rel_err = 0.0;
+    bool material_provenance_temp_bounds_ok = false;
+    std::string detail{};
+};
+
 // Phase 6A Structural Load Integrity, Elastic Equilibrium & 14-Case Negative Verification Suite
 StructuralPhase6aVvReport run_structural_phase6a_verification();
 
 // Export machine-readable Phase 6A structural verification dossier JSON.
 bool export_vv_structural_phase6a_json(const std::string &out_path);
+
+// Phase 6 Thermoelastic, Heat Transfer, J2 Path-History, Composite CLT, Buckling/Creep/Fatigue & SDOF Suite
+StructuralPhase6ThermalVvReport run_structural_phase6_thermal_verification();
+
+// Export separate machine-readable Phase 6 structural, material & thermal JSON evidence.
+bool export_vv_structural_phase6_thermal_json(const std::string &out_path);
 
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();

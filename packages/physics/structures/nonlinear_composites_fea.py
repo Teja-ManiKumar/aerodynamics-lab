@@ -21,17 +21,18 @@ def solve_nonlinear_composite_impact_fea(spec: dict[str, Any]) -> dict[str, Any]
     yield_mpa = max(10.0, float(spec.get("yield_strength_mpa", 280.0)))
     youngs_pa = max(1e8, float(spec.get("youngs_modulus_pa", 68e9)))
 
+    delta_temp_c = float(spec.get("thermal_delta_c", 0.0))
     laminate = evaluate_composite_laminate({
         "plies": spec.get("plies"),
         "Nx_n_m": (lift_n * (load_g / 4.5)) / max(0.05, chord_m) * 18.0,
         "Mx_nm_m": (lift_n * (load_g / 4.5) * 0.25 * span_m) / max(0.05, chord_m),
         "Vx_n_m": lift_n / max(0.05, chord_m),
-        "delta_temp_c": float(spec.get("thermal_delta_c", -155.0)),
+        "delta_temp_c": delta_temp_c,
     })
 
-    # Progressive Continuum Damage Mechanics (FPF -> Last-Ply Ultimate collapse)
+    # Reduced-order Euler-Bernoulli / CLT screening estimate ONLY (not full 3D progressive FEA delamination)
     fpf_rf = float(laminate["first_ply_reserve_factor"])
-    lpf_rf = fpf_rf * 1.38  # Reserve between matrix cracking FPF and fiber ultimate collapse
+    lpf_rf = fpf_rf * 1.38  # Screening-level reserve multiplier (UNVERIFIED_ESTIMATE; see native 3D CDM)
 
     # Total Lagrangian Cantilever Beam Membrane Stiffening check
     half_s = 0.5 * span_m
@@ -59,6 +60,9 @@ def solve_nonlinear_composite_impact_fea(spec: dict[str, Any]) -> dict[str, Any]
     return {
         "schema_version": "1.0",
         "solver": f"NonlinearFEA_{mode}",
+        "model_fidelity": "ANALYTICAL_REDUCED_ORDER_SCREENING",
+        "is_3d_fea": False,
+        "lpf_status": "UNVERIFIED_ESTIMATE_SCREENING_MULTIPLIER_1_38X",
         "converged": True,
         "linear_tip_disp_mm": round(w_lin * 1000.0, 4),
         "total_lagrangian_tip_disp_mm": round(w_tl_mm, 4),

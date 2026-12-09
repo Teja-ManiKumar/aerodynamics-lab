@@ -6,6 +6,7 @@
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 
 #include "imgui.h"
@@ -1347,7 +1348,23 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     cfg.aero_lift_n = std::max(0.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81);
     cfg.impact_velocity_m_s = static_cast<double>(params.bird_velocity_m_s);
     cfg.impactor_mass_kg = static_cast<double>(params.bird_mass_kg);
+    cfg.reference_temp_c = 25.0;
     cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
+    cfg.enforce_material_temp_limits = false; // Report service-limit exceedances cleanly rather than aborting interactive runs
+    {
+        const std::string mat_key = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM)
+                                        ? "cfrp_quasi_iso"
+                                        : "alu_6061_t6";
+        lab::StructuralMaterialSpec mat_spec{};
+        if (lab::lookup_structural_material(mat_key, mat_spec)) {
+            cfg.material_id = mat_spec.id;
+            cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
+            cfg.poisson_ratio = mat_spec.poisson_ratio;
+            cfg.density_kg_m3 = mat_spec.density_kg_m3;
+            cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
+            cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
+        }
+    }
     cfg.plies = params.composite_plies;
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
@@ -1559,9 +1576,24 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         fea_cfg.fixed_face_ids = fea_fix;
         fea_cfg.loaded_face_ids = fea_load;
         fea_cfg.allow_default_cantilever_bc = fea_fix.empty();
-        fea_cfg.youngs_modulus_pa = 70.0e9;
-        fea_cfg.poisson_ratio = 0.33;
-        fea_cfg.yield_strength_mpa = 270.0;
+        fea_cfg.reference_temp_c = 25.0;
+        fea_cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
+        fea_cfg.enforce_material_temp_limits = false;
+        {
+            const bool use_cfrp =
+                (params.family == VehicleFamily::CustomPart) &&
+                (params.active_part.material_name.find("CFRP") != std::string::npos ||
+                 params.active_part.material_name.find("Carbon") != std::string::npos);
+            lab::StructuralMaterialSpec mat_spec{};
+            if (lab::lookup_structural_material(use_cfrp ? "cfrp_quasi_iso" : "alu_6061_t6", mat_spec)) {
+                fea_cfg.material_id = mat_spec.id;
+                fea_cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
+                fea_cfg.poisson_ratio = mat_spec.poisson_ratio;
+                fea_cfg.density_kg_m3 = mat_spec.density_kg_m3;
+                fea_cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
+                fea_cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
+            }
+        }
         const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;

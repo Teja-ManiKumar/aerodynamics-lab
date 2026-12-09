@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "phase": "ORIGINAL_PHASE_6_STRUCTURAL_MATERIALS_AND_THERMAL_PHYSICS",
+  "all_passed": true,
+  "thermoelasticity": {
+    "fixture_A_free_expansion_ok": true,
+    "fixture_A_free_disp_x_mm": 1.15,
+    "fixture_A_free_vm_mpa": 3.09796e-11,
+    "fixture_A_conformal_disp_x_mm": 1.15,
+    "fixture_B_uniaxial_restrained_ok": true,
+    "fixture_B_sigma_xx_mpa": -80.5463,
+    "fixture_B2_fixed_3d_ok": true,
+    "fixture_B2_sigma_xx_mpa": -236.901,
+    "fixture_C_small_0_5k_ok": true,
+    "fixture_C_disp_x_mm": 0.0115,
+    "fixture_D_cooling_ok": true,
+    "fixture_D_disp_x_mm": -1.15,
+    "fixture_E_two_materials_ok": true,
+    "fixture_E_disp_x_mm": 0.825819,
+    "missing_cte_rejected_ok": true
+  },
+  "heat_transfer": {
+    "steady_1d_slab_ok": true,
+    "steady_flux_err_w_m2": 0,
+    "temp_dependent_robin_ok": true,
+    "robin_balance_err_w_m2": 0,
+    "radiation_kelvin_ok": true,
+    "rad_balance_err_w_m2": 9.82254e-10,
+    "lumped_cooling_ok": true,
+    "lumped_rel_err_pct": 0.000632466,
+    "lumped_energy_err_j_m2": 5.82077e-10,
+    "insulated_heating_ok": true,
+    "insulated_err_k": 9.09495e-13,
+    "conformal_3d_ok": true,
+    "conformal_3d_max_temp_err_k": 1.7053e-13,
+    "negative_tests_ok": true
+  },
+  "j2_plasticity": {
+    "elastic_below_yield_ok": true,
+    "hardening_tangent_and_consistency_ok": true,
+    "yield_consistency_err_mpa": 7.45058e-14,
+    "load_unload_reload_hysteresis_ok": true,
+    "unload_permanent_disp_mm": 2.85712,
+    "plastic_dissipation_j": 18857,
+    "perfect_plasticity_and_rollback_ok": true
+  },
+  "composites_buckling_creep_fatigue_dynamics": {
+    "clt_symmetric_and_ilss_ok": true,
+    "clt_b_norm": 8.18733e-12,
+    "buckling_euler_and_multistep_ok": true,
+    "buckling_euler_rel_err_pct": 0.000650112,
+    "multistep_zero_creep_pct": 0,
+    "multistep_nom_buckle_lf": 1126.86,
+    "fatigue_missing_sn_refused_ok": true,
+    "sdof_and_cms_dynamics_ok": true,
+    "sdof_energy_rel_err": 2.26034e-12,
+    "material_provenance_temp_bounds_ok": true
+  }
+}

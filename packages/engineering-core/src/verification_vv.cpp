@@ -3,6 +3,8 @@
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/units_and_sparse.hpp"
+#include "lab/thermal_physics.hpp"
+#include "lab/solver_upgrades_g04_g30.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/nonlinear_fea.hpp"
@@ -4943,6 +4945,646 @@ bool export_vv_structural_phase6a_json(const std::string &out_path) {
          << "    \"missing_yield_fos_unavailable\": " << (rep.neg_missing_yield_fos_unavail ? "true" : "false") << ",\n"
          << "    \"large_creep_outside_applicability\": " << (rep.neg_large_creep_unqualified ? "true" : "false") << ",\n"
          << "    \"unobserved_composite_fpf_not_fabricated\": " << (rep.neg_unobserved_fpf_not_fabricated ? "true" : "false") << "\n"
+         << "  }\n"
+         << "}\n";
+    return static_cast<bool>(fout);
+}
+
+StructuralPhase6ThermalVvReport run_structural_phase6_thermal_verification() {
+    StructuralPhase6ThermalVvReport rep;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    constexpr double kPi = std::numbers::pi_v<double>;
+
+    auto build_box_surf = [](double lx, double ly, double lz,
+                             std::vector<std::array<float, 3>> &verts,
+                             std::vector<std::uint32_t> &indices) {
+        verts = {
+            {0.0f, 0.0f, 0.0f},
+            {static_cast<float>(lx), 0.0f, 0.0f},
+            {static_cast<float>(lx), static_cast<float>(ly), 0.0f},
+            {0.0f, static_cast<float>(ly), 0.0f},
+            {0.0f, 0.0f, static_cast<float>(lz)},
+            {static_cast<float>(lx), 0.0f, static_cast<float>(lz)},
+            {static_cast<float>(lx), static_cast<float>(ly), static_cast<float>(lz)},
+            {0.0f, static_cast<float>(ly), static_cast<float>(lz)},
+        };
+        indices = {
+            0, 3, 2, 0, 2, 1,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            2, 3, 7, 2, 7, 6,
+            0, 4, 7, 0, 7, 3,
+            1, 2, 6, 1, 6, 5,
+        };
+    };
+
+    // Helper for deterministic structured box nodes on nx x ny x nz grid
+    // node index = (ix * (ny+1) + iy) * (nz+1) + iz
+    auto nid_box = [](int ix, int iy, int iz, int ny, int nz) -> int {
+        return (ix * (ny + 1) + iy) * (nz + 1) + iz;
+    };
+    auto add_sym_rollers = [&](NonlinearFeaConfig &cfg, int nx, int ny, int nz) {
+        for (int iy = 0; iy <= ny; ++iy)
+            for (int iz = 0; iz <= nz; ++iz)
+                cfg.prescribed_dofs.push_back({nid_box(0, iy, iz, ny, nz), 0, 0.0});
+        for (int ix = 0; ix <= nx; ++ix)
+            for (int iz = 0; iz <= nz; ++iz)
+                cfg.prescribed_dofs.push_back({nid_box(ix, 0, iz, ny, nz), 1, 0.0});
+        for (int ix = 0; ix <= nx; ++ix)
+            for (int iy = 0; iy <= ny; ++iy)
+                cfg.prescribed_dofs.push_back({nid_box(ix, iy, 0, ny, nz), 2, 0.0});
+    };
+
+    // 1. Thermoelastic Verification Fixtures A-E
+    {
+        std::vector<std::array<float, 3>> bv;
+        std::vector<std::uint32_t> bi;
+        const double L = 1.0, W = 0.3, H = 0.2;
+        const int nx = 4, ny = 3, nz = 2; // ny >= 3 matches nonlinear_fea clamp(cfg.ny, 3, 24)
+        build_box_surf(L, W, H, bv, bi);
+
+        auto base_therm_cfg = [&](double dt_c) {
+            NonlinearFeaConfig cfg;
+            cfg.mode = NonlinearFeaMode::TotalLagrangianElastic;
+            cfg.nx = nx; cfg.ny = ny; cfg.nz = nz;
+            cfg.load_steps = 2;
+            cfg.youngs_modulus_pa = 70.0e9;
+            cfg.poisson_ratio = 0.33;
+            cfg.density_kg_m3 = 2700.0;
+            cfg.enable_gravity_inertia = false;
+            cfg.aero_lift_n = 0.0;
+            cfg.reference_temp_c = 25.0;
+            cfg.thermal_delta_c = dt_c;
+            cfg.thermal_expansion_per_k = 23.0e-6;
+            cfg.enforce_default_root_y_mid_bc = false;
+            return cfg;
+        };
+
+        // Fixture A: Free expansion (dT = 50 K, L = 1 m, alpha = 23e-6 -> dx = 1.15 mm, stress = 0)
+        {
+            auto cfg = base_therm_cfg(50.0);
+            add_sym_rollers(cfg, nx, ny, nz);
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const int tip_node = nid_box(nx, ny, nz, ny, nz);
+            const double ux_tip_mm = (tip_node * 3 < static_cast<int>(r.nodal_disp_m.size())) ? r.nodal_disp_m[3 * tip_node] * 1000.0 : 0.0;
+            const double uy_tip_mm = (tip_node * 3 + 1 < static_cast<int>(r.nodal_disp_m.size())) ? r.nodal_disp_m[3 * tip_node + 1] * 1000.0 : 0.0;
+            const double uz_tip_mm = (tip_node * 3 + 2 < static_cast<int>(r.nodal_disp_m.size())) ? r.nodal_disp_m[3 * tip_node + 2] * 1000.0 : 0.0;
+            const double exp_x = 1.15;
+            const double exp_y = 23.0e-6 * 50.0 * W * 1000.0;
+            const double exp_z = 23.0e-6 * 50.0 * H * 1000.0;
+
+            // Also verify via ConformalFeaMesh solver
+            const auto cm = build_structured_hex_box_mesh(L, W, H, nx, ny, nz);
+            ConformalFeaLoadConfig ccfg;
+            ccfg.youngs_modulus_pa = 70.0e9;
+            ccfg.poisson_ratio = 0.33;
+            ccfg.density_kg_m3 = 2700.0;
+            ccfg.thermal_delta_c = 50.0;
+            ccfg.thermal_expansion_per_k = 23.0e-6;
+            for (const auto &pd : cfg.prescribed_dofs) ccfg.prescribed_dofs.push_back(pd);
+            const auto rc = solve_fea_on_conformal_mesh_ext(cm, ccfg);
+            const double c_ux_mm = (tip_node * 3 < static_cast<int>(rc.nodal_disp_m.size())) ? rc.nodal_disp_m[3 * tip_node] * 1000.0 : 0.0;
+
+            rep.thermo_A_free_disp_x_mm = ux_tip_mm;
+            rep.thermo_A_free_vm_mpa = r.peak_von_mises_mpa;
+            rep.thermo_A_conformal_disp_x_mm = c_ux_mm;
+            rep.thermo_A_free_exp_ok =
+                r.valid && r.converged && r.equilibrium.equilibrium_verified &&
+                std::abs(ux_tip_mm - exp_x) < 1e-5 &&
+                std::abs(uy_tip_mm - exp_y) < 1e-5 &&
+                std::abs(uz_tip_mm - exp_z) < 1e-5 &&
+                r.peak_von_mises_mpa < 1e-4 &&
+                r.recoverable_elastic_energy_j < 1e-6 &&
+                rc.valid && rc.converged &&
+                std::abs(c_ux_mm - exp_x) < 1e-6 && rc.peak_von_mises_mpa < 1e-6;
+        }
+
+        // Fixture B: Uniaxial restrained (u_x = 0 at x=0 and x=L, transverse Y/Z free -> sigma_x ~ -80.5 MPa)
+        {
+            auto cfg = base_therm_cfg(50.0);
+            add_sym_rollers(cfg, nx, ny, nz);
+            for (int iy = 0; iy <= ny; ++iy)
+                for (int iz = 0; iz <= nz; ++iz)
+                    cfg.prescribed_dofs.push_back({nid_box(nx, iy, iz, ny, nz), 0, 0.0});
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const double sxx_mpa = r.elem_stress_avg_pa.empty() ? 0.0 : r.elem_stress_avg_pa[0][0] * 1e-6;
+            rep.thermo_B_sigma_xx_mpa = sxx_mpa;
+            rep.thermo_B_uniaxial_restrained_ok =
+                r.valid && r.converged && !r.elem_stress_avg_pa.empty() &&
+                std::abs(sxx_mpa + 80.5) < 0.15 &&
+                std::abs(r.peak_von_mises_mpa - 80.5) < 0.15;
+        }
+
+        // Fixture B2: Complete 3D restraint (all DOFs fixed -> sigma = -3 K alpha dT * I = -236.76 MPa)
+        {
+            auto cfg = base_therm_cfg(50.0);
+            const int ntot = (nx + 1) * (ny + 1) * (nz + 1);
+            for (int i = 0; i < ntot; ++i) {
+                cfg.prescribed_dofs.push_back({i, 0, 0.0});
+                cfg.prescribed_dofs.push_back({i, 1, 0.0});
+                cfg.prescribed_dofs.push_back({i, 2, 0.0});
+            }
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const double expected_hydro = -(70.0e9 / (1.0 - 2.0 * 0.33)) * (23.0e-6 * 50.0) * 1e-6; // -236.7647 MPa
+            const double sxx_mpa = r.elem_stress_avg_pa.empty() ? 0.0 : r.elem_stress_avg_pa[0][0] * 1e-6;
+            const double syy_mpa = r.elem_stress_avg_pa.empty() ? 0.0 : r.elem_stress_avg_pa[0][1] * 1e-6;
+            const double szz_mpa = r.elem_stress_avg_pa.empty() ? 0.0 : r.elem_stress_avg_pa[0][2] * 1e-6;
+            rep.thermo_B2_sigma_xx_mpa = sxx_mpa;
+            rep.thermo_B2_fixed_3d_ok =
+                r.valid && r.converged &&
+                std::abs(sxx_mpa - expected_hydro) < 0.25 &&
+                std::abs(syy_mpa - expected_hydro) < 0.25 &&
+                std::abs(szz_mpa - expected_hydro) < 0.25 &&
+                r.peak_von_mises_mpa < 1e-4;
+        }
+
+        // Fixture C: Small 0.5 K temperature change (must not be discarded by > 1 K gate)
+        {
+            auto cfg = base_therm_cfg(0.5);
+            add_sym_rollers(cfg, nx, ny, nz);
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const int tip_node = nid_box(nx, ny, nz, ny, nz);
+            const double ux_tip_mm = (tip_node * 3 < static_cast<int>(r.nodal_disp_m.size())) ? r.nodal_disp_m[3 * tip_node] * 1000.0 : 0.0;
+            rep.thermo_C_disp_x_mm = ux_tip_mm;
+            rep.thermo_C_small_0_5k_ok =
+                r.valid && r.converged &&
+                std::abs(ux_tip_mm - 0.0115) < 1e-6 &&
+                r.peak_von_mises_mpa < 1e-6;
+        }
+
+        // Fixture D: Cooling (-50 K -> contraction & tensile stress under restraint)
+        {
+            auto cfg = base_therm_cfg(-50.0);
+            add_sym_rollers(cfg, nx, ny, nz);
+            const auto rf = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const int tip_node = nid_box(nx, ny, nz, ny, nz);
+            const double ux_free_mm = (tip_node * 3 < static_cast<int>(rf.nodal_disp_m.size())) ? rf.nodal_disp_m[3 * tip_node] * 1000.0 : 0.0;
+            for (int iy = 0; iy <= ny; ++iy)
+                for (int iz = 0; iz <= nz; ++iz)
+                    cfg.prescribed_dofs.push_back({nid_box(nx, iy, iz, ny, nz), 0, 0.0});
+            const auto rr = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const double sxx_cool = rr.elem_stress_avg_pa.empty() ? 0.0 : rr.elem_stress_avg_pa[0][0] * 1e-6;
+            rep.thermo_D_disp_x_mm = ux_free_mm;
+            rep.thermo_D_cooling_ok =
+                rf.valid && rr.valid &&
+                std::abs(ux_free_mm + 1.15) < 1e-5 &&
+                sxx_cool > 80.0 && sxx_cool < 81.0;
+        }
+
+        // Fixture E: Heterogeneous two materials (left half Alu CTE=23.6e-6, right half Ti CTE=8.6e-6)
+        {
+            auto cfg = base_therm_cfg(50.0);
+            add_sym_rollers(cfg, nx, ny, nz);
+            const int ne_tot = nx * ny * nz;
+            cfg.elem_youngs_modulus_pa.assign(ne_tot, 68.9e9);
+            cfg.elem_thermal_expansion_per_k.assign(ne_tot, 23.6e-6);
+            // Elements sorted by (ix * ny + iy) * nz + iz: ix >= nx/2 => Titanium
+            for (int ix = nx / 2; ix < nx; ++ix) {
+                for (int iy = 0; iy < ny; ++iy) {
+                    for (int iz = 0; iz < nz; ++iz) {
+                        const int ei = (ix * ny + iy) * nz + iz;
+                        cfg.elem_youngs_modulus_pa[ei] = 113.8e9;
+                        cfg.elem_thermal_expansion_per_k[ei] = 8.6e-6;
+                    }
+                }
+            }
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const int tip_node = nid_box(nx, ny, nz, ny, nz);
+            const double ux_tip_mm = (tip_node * 3 < static_cast<int>(r.nodal_disp_m.size())) ? r.nodal_disp_m[3 * tip_node] * 1000.0 : 0.0;
+            const double ux_alu_pure = 23.6e-6 * 50.0 * L * 1000.0;
+            const double ux_ti_pure = 8.6e-6 * 50.0 * L * 1000.0;
+            rep.thermo_E_disp_x_mm = ux_tip_mm;
+            rep.thermo_E_two_materials_ok =
+                r.valid && r.converged && r.equilibrium.equilibrium_verified &&
+                ux_tip_mm > ux_ti_pure + 0.05 && ux_tip_mm < ux_alu_pure - 0.05;
+        }
+
+        // Missing CTE must fail closed when thermal_delta_c != 0 and no material_id provided
+        {
+            NonlinearFeaConfig bad;
+            bad.mode = NonlinearFeaMode::TotalLagrangianElastic;
+            bad.nx = 3; bad.ny = 3; bad.nz = 2;
+            bad.thermal_delta_c = 25.0; // CTE left NaN and no material_id
+            const auto rb = solve_nonlinear_fea_and_composites(bv, bi, bad);
+            rep.thermo_missing_cte_rejected_ok = (!rb.valid && rb.termination_reason == "MISSING_THERMAL_EXPANSION_COEFFICIENT");
+        }
+    }
+
+    // 2. Heat Transfer & Energy Conservation
+    {
+        // Steady 1D Dirichlet slab
+        SteadyConduction1dConfig sc;
+        sc.length_m = 1.0; sc.n_elements = 20; sc.k0_w_mk = 167.0;
+        sc.left_bc = {ThermalBcType1d::DirichletTemp, 300.0};
+        sc.right_bc = {ThermalBcType1d::DirichletTemp, 400.0};
+        const auto sres = solve_steady_heat_conduction_1d(sc);
+        double max_t_err = 0.0;
+        if (sres.valid) {
+            for (std::size_t i = 0; i < sres.x_m.size(); ++i) {
+                const double t_exact = 300.0 + 100.0 * sres.x_m[i];
+                max_t_err = std::max(max_t_err, std::abs(sres.temp_k[i] - t_exact));
+            }
+        }
+        rep.heat_steady_flux_err_w_m2 = std::abs(sres.left_flux_in_w_m2 + 16700.0); // q_x = -16700 => q_in(x=0) = -16700 W/m2
+        rep.heat_steady_1d_slab_ok = sres.valid && sres.converged && max_t_err < 1e-8 &&
+                                     rep.heat_steady_flux_err_w_m2 < 1e-6 &&
+                                     sres.energy_balance_err_w_m2 < 1e-8;
+
+        // Temperature-dependent k(T) + volumetric source + Robin convection
+        SteadyConduction1dConfig rc = sc;
+        rc.k0_w_mk = 120.0; rc.k_temp_coeff_per_k = 0.0015; rc.t_ref_k = 300.0;
+        rc.volumetric_heat_w_m3 = 5000.0;
+        rc.left_bc = {ThermalBcType1d::NeumannHeatFlux, 300.0, 0.0, 0.0, 0.0};
+        rc.right_bc = {ThermalBcType1d::RobinConvection, 300.0, 0.0, 40.0, 0.0};
+        const auto rres = solve_steady_heat_conduction_1d(rc);
+        rep.heat_robin_balance_err_w_m2 = rres.energy_balance_err_w_m2;
+        rep.heat_temp_dependent_robin_ok = rres.valid && rres.converged &&
+                                           std::abs(rres.temp_k.back() - (300.0 + 5000.0 / 40.0)) < 1e-6 &&
+                                           rres.energy_balance_err_w_m2 < 1e-7;
+
+        // Stefan-Boltzmann Kelvin radiation
+        SteadyConduction1dConfig radc = sc;
+        radc.left_bc = {ThermalBcType1d::DirichletTemp, 900.0};
+        radc.right_bc = {ThermalBcType1d::Radiation, 300.0, 0.0, 0.0, 0.85};
+        const auto radres = solve_steady_heat_conduction_1d(radc);
+        rep.heat_rad_balance_err_w_m2 = radres.energy_balance_err_w_m2;
+        rep.heat_radiation_kelvin_ok = radres.valid && radres.converged &&
+                                       radres.temp_k.back() > 300.0 && radres.temp_k.back() < 900.0 &&
+                                       radres.energy_balance_err_w_m2 < 1e-6;
+
+        // Lumped transient convective cooling (Bi = h*L/k = 5*0.005/200 = 1.25e-4 << 0.1)
+        TransientThermal1dConfig lc;
+        lc.length_m = 0.005; lc.n_elements = 6;
+        lc.rho_kg_m3 = 2700.0; lc.cp_j_kgk = 900.0; lc.k0_w_mk = 200.0;
+        lc.initial_temp_k = 400.0;
+        lc.left_bc = {ThermalBcType1d::NeumannHeatFlux, 300.0, 0.0, 0.0, 0.0};
+        lc.right_bc = {ThermalBcType1d::RobinConvection, 300.0, 0.0, 15.0, 0.0};
+        lc.dt_s = 1.0; lc.n_steps = 200; lc.theta_scheme = 0.5;
+        const auto lres = solve_transient_heat_conduction_1d(lc);
+        const double tau = (lc.rho_kg_m3 * lc.cp_j_kgk * lc.length_m) / 15.0;
+        const double t_analytic = 300.0 + (400.0 - 300.0) * std::exp(-200.0 / tau);
+        rep.heat_lumped_rel_err_pct = 100.0 * std::abs(lres.mean_temp_k - t_analytic) / t_analytic;
+        rep.heat_lumped_energy_err_j_m2 = lres.energy_conservation_err_j_m2;
+        rep.heat_lumped_cooling_ok = lres.valid && lres.converged &&
+                                     rep.heat_lumped_rel_err_pct < 0.05 &&
+                                     lres.energy_conservation_err_j_m2 < 1e-4;
+
+        // Insulated adiabatic domain with uniform volumetric heating: T(t) = T0 + Qv*t/(rho*cp)
+        TransientThermal1dConfig ic = lc;
+        ic.right_bc = {ThermalBcType1d::NeumannHeatFlux, 300.0, 0.0, 0.0, 0.0};
+        ic.volumetric_heat_w_m3 = 12150.0; // -> dT/dt = 12150 / (2700*900) = 0.005 K/s => +1 K in 200 s
+        ic.dt_s = 2.0; ic.n_steps = 100;
+        const auto ires = solve_transient_heat_conduction_1d(ic);
+        const double t_adiab = 400.0 + (12150.0 * 200.0) / (2700.0 * 900.0);
+        rep.heat_insulated_err_k = std::abs(ires.mean_temp_k - t_adiab);
+        rep.heat_insulated_heating_ok = ires.valid && rep.heat_insulated_err_k < 1e-9 &&
+                                        ires.energy_conservation_err_j_m2 < 1e-5;
+
+        // 3D Conformal Solid Conduction: steady slab T(x=0)=300 K, T(x=L)=400 K
+        const auto cm = build_structured_hex_box_mesh(1.0, 0.2, 0.2, 4, 2, 2);
+        Thermal3dConfig th3;
+        th3.k_w_mk = 167.0;
+        th3.fixed_temp_face_ids = {0, 1};
+        th3.fixed_temp_face_values_k = {300.0, 400.0};
+        const auto r3 = solve_solid_heat_conduction_3d(cm, th3);
+        double max_3d_err = 0.0;
+        if (r3.valid) {
+            for (std::size_t i = 0; i < cm.nodes_m.size(); ++i) {
+                const double te = 300.0 + 100.0 * cm.nodes_m[i][0];
+                max_3d_err = std::max(max_3d_err, std::abs(r3.nodal_temp_k[i] - te));
+            }
+        }
+        rep.heat_3d_max_temp_err_k = max_3d_err;
+        rep.heat_3d_conformal_ok = r3.valid && r3.converged && max_3d_err < 1e-8 && std::abs(r3.net_boundary_plus_gen_w) < 1e-8;
+
+        // Thermal negative tests
+        SteadyConduction1dConfig bad_t0 = sc; bad_t0.left_bc.temp_k = -5.0;
+        SteadyConduction1dConfig bad_k = sc; bad_k.k0_w_mk = 0.0;
+        SteadyConduction1dConfig bad_eps = sc; bad_eps.right_bc = {ThermalBcType1d::Radiation, 300.0, 0.0, 0.0, 1.5};
+        SteadyConduction1dConfig bad_nan = sc; bad_nan.volumetric_heat_w_m3 = kNaN;
+        TransientThermal1dConfig bad_cp = lc; bad_cp.cp_j_kgk = -100.0;
+        Thermal3dConfig bad_neumann; bad_neumann.k_w_mk = 50.0; // no Dirichlet and no h > 0
+        rep.heat_negative_tests_ok =
+            !solve_steady_heat_conduction_1d(bad_t0).valid &&
+            !solve_steady_heat_conduction_1d(bad_k).valid &&
+            !solve_steady_heat_conduction_1d(bad_eps).valid &&
+            !solve_steady_heat_conduction_1d(bad_nan).valid &&
+            !solve_transient_heat_conduction_1d(bad_cp).valid &&
+            !solve_solid_heat_conduction_3d(cm, bad_neumann).valid;
+    }
+
+    // 3. J2 Plasticity Path-History, Tangent & Rollback Verification
+    {
+        std::vector<std::array<float, 3>> bv;
+        std::vector<std::uint32_t> bi;
+        const double L = 1.0, W = 0.3, H = 0.2, A = W * H;
+        const int nx = 3, ny = 3, nz = 2; // ny >= 3 matches nonlinear_fea clamp(cfg.ny, 3, 24)
+        build_box_surf(L, W, H, bv, bi);
+
+        auto build_j2_bar_cfg = [&](double target_stress_mpa, double yield_mpa, double hard_mpa) {
+            NonlinearFeaConfig cfg;
+            cfg.mode = NonlinearFeaMode::J2ElastoPlastic;
+            cfg.nx = nx; cfg.ny = ny; cfg.nz = nz;
+            cfg.youngs_modulus_pa = 70.0e9;
+            cfg.poisson_ratio = 0.30;
+            cfg.yield_strength_mpa = yield_mpa;
+            cfg.hardening_modulus_mpa = hard_mpa;
+            cfg.enable_gravity_inertia = false;
+            cfg.enforce_default_root_y_mid_bc = false;
+            add_sym_rollers(cfg, nx, ny, nz);
+            const double fx_tot = target_stress_mpa * 1e6 * A;
+            // Area weights over (ny+1)x(nz+1) bilinear grid on x=L face
+            double w_sum = 0.0;
+            std::vector<std::pair<int, double>> face_w;
+            for (int iy = 0; iy <= ny; ++iy) {
+                const double wy = (iy == 0 || iy == ny) ? 0.5 : 1.0;
+                for (int iz = 0; iz <= nz; ++iz) {
+                    const double wz = (iz == 0 || iz == nz) ? 0.5 : 1.0;
+                    const double w = wy * wz;
+                    w_sum += w;
+                    face_w.push_back({nid_box(nx, iy, iz, ny, nz), w});
+                }
+            }
+            for (const auto &fw : face_w) {
+                cfg.nodal_forces_n.push_back({fw.first, {fx_tot * (fw.second / w_sum), 0.0, 0.0}});
+            }
+            return cfg;
+        };
+
+        // 3a: Elastic below yield
+        {
+            auto cfg = build_j2_bar_cfg(60.0, 100.0, 7000.0);
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            rep.j2_elastic_below_yield_ok =
+                r.valid && r.converged && r.peak_eq_plastic_strain == 0.0 &&
+                r.plastic_dissipation_j == 0.0 && r.plastic_gauss_points_active == 0 &&
+                std::abs(r.peak_von_mises_mpa - 60.0) < 1e-4;
+        }
+
+        // 3b: Monotonic hardening tangent Et = E*H/(E+H) and yield consistency
+        {
+            const double E_pa = 70.0e9, H_pa = 7.0e9, sig_y = 100.0e6, sig_app = 120.0e6;
+            auto cfg = build_j2_bar_cfg(120.0, 100.0, 7000.0);
+            cfg.load_steps = 4;
+            const auto r = solve_nonlinear_fea_and_composites(bv, bi, cfg);
+            const double Et = (E_pa * H_pa) / (E_pa + H_pa);
+            const double eps_exact = sig_y / E_pa + (sig_app - sig_y) / Et;
+            const double tip_ux_m = r.nodal_disp_m[3 * nid_box(nx, ny, nz, ny, nz)];
+            const double rel_u_err = std::abs(tip_ux_m - eps_exact * L) / (eps_exact * L);
+            rep.j2_yield_consistency_err_mpa = r.max_yield_consistency_err_mpa;
+            rep.j2_hardening_tangent_and_consistency_ok =
+                r.valid && r.converged && rel_u_err < 1e-5 &&
+                r.max_yield_consistency_err_mpa < 1e-6 &&
+                std::abs(r.peak_von_mises_mpa - 120.0) < 1e-3 &&
+                r.plastic_dissipation_j > 0.0;
+        }
+
+        // 3c: Load -> Unload -> Permanent Set -> Reload Hysteresis
+        {
+            auto c_load = build_j2_bar_cfg(120.0, 100.0, 7000.0);
+            c_load.load_history_factors = {0.5, 0.9, 1.0};
+            const auto r_peak = solve_nonlinear_fea_and_composites(bv, bi, c_load);
+
+            auto c_unload = build_j2_bar_cfg(120.0, 100.0, 7000.0);
+            c_unload.load_history_factors = {0.5, 0.9, 1.0, 0.5, 0.0};
+            const auto r_un = solve_nonlinear_fea_and_composites(bv, bi, c_unload);
+
+            auto c_reload = build_j2_bar_cfg(120.0, 100.0, 7000.0);
+            c_reload.load_history_factors = {0.5, 0.9, 1.0, 0.5, 0.0, 0.85, 1.15};
+            const auto r_re = solve_nonlinear_fea_and_composites(bv, bi, c_reload);
+
+            const double u_perm_mm = r_un.nodal_disp_m[3 * nid_box(nx, ny, nz, ny, nz)] * 1000.0;
+            const double expected_perm_mm = r_peak.peak_eq_plastic_strain * L * 1000.0;
+            rep.j2_unload_perm_disp_mm = u_perm_mm;
+            rep.j2_plastic_diss_j = r_un.plastic_dissipation_j;
+            rep.j2_load_unload_reload_hysteresis_ok =
+                r_peak.valid && r_un.valid && r_re.valid &&
+                r_peak.peak_eq_plastic_strain > 1e-4 &&
+                std::abs(r_un.peak_eq_plastic_strain - r_peak.peak_eq_plastic_strain) < 1e-9 &&
+                std::abs(u_perm_mm - expected_perm_mm) < 1e-5 &&
+                r_un.recoverable_elastic_energy_j < 1e-6 &&
+                r_un.plastic_dissipation_j > 0.0 &&
+                r_re.peak_eq_plastic_strain > r_peak.peak_eq_plastic_strain * 1.5;
+        }
+
+        // 3d: Perfect plasticity (H = 0) & rejected increment rollback
+        {
+            // Cantilever bending at H=0: partial plastic yielding while elastic core maintains SPD
+            NonlinearFeaConfig bend;
+            bend.mode = NonlinearFeaMode::J2ElastoPlastic;
+            bend.nx = 6; bend.ny = 3; bend.nz = 2;
+            bend.load_steps = 4;
+            bend.youngs_modulus_pa = 70.0e9;
+            bend.poisson_ratio = 0.30;
+            bend.yield_strength_mpa = 50.0;
+            bend.hardening_modulus_mpa = 0.0; // Exact zero hardening (no 1e6 floor!)
+            bend.enable_gravity_inertia = false;
+            bend.enforce_default_root_y_mid_bc = false;
+            for (int iy = 0; iy <= 3; ++iy)
+                for (int iz = 0; iz <= 2; ++iz)
+                    for (int c = 0; c < 3; ++c)
+                        bend.prescribed_dofs.push_back({nid_box(0, iy, iz, 3, 2), c, 0.0});
+            for (int iy = 0; iy <= 3; ++iy)
+                for (int iz = 0; iz <= 2; ++iz)
+                    bend.nodal_forces_n.push_back({nid_box(6, iy, iz, 3, 2), {0.0, 0.0, -250000.0 / 12.0}});
+            const auto r_bend = solve_nonlinear_fea_and_composites(bv, bi, bend);
+
+            // Rollback on rejected step (> limit load at H=0)
+            auto c_fail = build_j2_bar_cfg(100.0, 100.0, 0.0);
+            c_fail.load_history_factors = {0.5, 0.8, 1.3}; // step 3 exceeds limit load!
+            const auto r_fail = solve_nonlinear_fea_and_composites(bv, bi, c_fail);
+            rep.j2_perfect_plasticity_and_rollback_ok =
+                r_bend.valid && r_bend.converged && r_bend.peak_eq_plastic_strain > 0.0 &&
+                r_bend.peak_von_mises_mpa <= 50.01 &&
+                !r_fail.valid && !r_fail.converged &&
+                r_fail.load_steps_completed == 2 &&
+                r_fail.rejected_newton_rollbacks >= 1 &&
+                r_fail.peak_eq_plastic_strain == 0.0; // Failed step 3 rolled back cleanly to elastic step 2!
+        }
+    }
+
+    // 4. Composite CLT, Buckling, Creep, Fatigue, SDOF Dynamics & Material Bounds
+    {
+        // Symmetric layup CLT -> B == 0 & ILSS unavailable
+        const std::vector<CompositePlySpec> sym_plies{
+            {"T700_EPOXY_UD", 0.0, 0.15}, {"T700_EPOXY_UD", 45.0, 0.15},
+            {"T700_EPOXY_UD", -45.0, 0.15}, {"T700_EPOXY_UD", 90.0, 0.15},
+            {"T700_EPOXY_UD", 90.0, 0.15}, {"T700_EPOXY_UD", -45.0, 0.15},
+            {"T700_EPOXY_UD", 45.0, 0.15}, {"T700_EPOXY_UD", 0.0, 0.15},
+        };
+        const auto clt = evaluate_clt_laminate(sym_plies, {0.001, -0.0003, 0.0}, {0.0, 0.0, 0.0}, -50.0);
+        rep.clt_b_norm = clt.b_coupling_frobenius_norm;
+        rep.clt_symmetric_and_ilss_ok =
+            clt.valid && clt.is_symmetric_layup && clt.b_coupling_frobenius_norm < 1e-8 &&
+            !clt.interlaminar_shear_available && std::abs(clt.M_th_n[0]) < 1e-8 &&
+            clt.ex_eff_pa > 40.0e9;
+
+        // Euler buckling + multistep zero-load / loaded checks
+        const auto bck = solve_fe_eigenvalue_buckling(1.2, 420.0, 12);
+        const auto bck_bad = solve_fe_eigenvalue_buckling(1.2, -10.0, 12);
+        const auto ms_zero = solve_multistep_nonlinear_fea(0.0, 0.0, 0.0);
+        const auto ms_nom = solve_multistep_nonlinear_fea(6500.0, 65.0, 3200.0);
+        rep.buckling_euler_rel_err_pct = bck.buckling_rel_error_pct;
+        rep.multistep_zero_creep_pct = ms_zero.step2_creep_strain_pct;
+        rep.multistep_nom_buckle_lf = ms_nom.step4_buckling_load_factor;
+        rep.buckling_euler_and_multistep_ok =
+            bck.valid && bck.converged && bck.buckling_rel_error_pct < 0.25 &&
+            !bck_bad.valid &&
+            !ms_zero.valid && ms_zero.step2_creep_strain_pct == 0.0 && std::isnan(ms_zero.step4_buckling_load_factor) &&
+            ms_nom.valid && ms_nom.converged && ms_nom.step4_buckling_load_factor > 1.0 &&
+            ms_nom.step2_creep_strain_pct > 0.0;
+
+        // Fatigue missing S-N fails closed
+        const std::vector<double> stress_hist{20.0, 220.0, 40.0, 160.0, 90.0, 280.0, 15.0, 190.0, 30.0};
+        const auto rf_no_sn = evaluate_rainflow_fatigue_with_sn(stress_hist, 520.0, kNaN, kNaN);
+        const auto rf_ok_sn = evaluate_rainflow_fatigue_with_sn(stress_hist, 520.0, 920.0, -0.095);
+        rep.fatigue_missing_sn_refused_ok =
+            rf_no_sn.valid && rf_no_sn.total_cycles >= 3 && !rf_no_sn.life_available &&
+            std::isnan(rf_no_sn.miner_damage_sum) && std::isnan(rf_no_sn.spectrum_life_flights) &&
+            rf_ok_sn.valid && rf_ok_sn.life_available && rf_ok_sn.miner_damage_sum > 0.0;
+
+        // SDOF Newmark-beta oscillator + CMS modal
+        SdofDynamicConfig sdc;
+        sdc.mass_kg = 1.0; sdc.stiffness_n_m = 100.0; sdc.damping_ns_m = 0.0;
+        sdc.u0_m = 0.01; sdc.v0_m_s = 0.0;
+        // 1 period = 2*pi/10 = 0.62831853 s; run 1000 steps of dt = 2*pi/10000 -> exact 1 full period!
+        sdc.dt_s = (2.0 * kPi / 10.0) / 1000.0;
+        sdc.n_steps = 1000;
+        const auto sd_und = solve_sdof_newmark_dynamics(sdc);
+        SdofDynamicConfig sd_damp = sdc; sd_damp.damping_ns_m = 2.0; // zeta = 0.1
+        const auto sd_dmp = solve_sdof_newmark_dynamics(sd_damp);
+        SdofDynamicConfig sd_bad = sdc; sd_bad.stiffness_n_m = -10.0;
+        const auto cms = solve_craig_bampton_and_vibroacoustic(10);
+        rep.sdof_energy_rel_err = sd_und.energy_conservation_rel_err;
+        rep.sdof_and_cms_dynamics_ok =
+            sd_und.valid && sd_und.energy_conservation_rel_err < 1e-10 &&
+            std::abs(sd_und.natural_freq_hz - (10.0 / (2.0 * kPi))) < 1e-10 &&
+            std::abs(sd_und.final_u_m - 0.01) < 1e-5 &&
+            sd_dmp.valid && std::abs(sd_dmp.damping_ratio - 0.1) < 1e-10 &&
+            std::abs(sd_dmp.final_u_m) < 0.006 &&
+            !solve_sdof_newmark_dynamics(sd_bad).valid &&
+            cms.valid && cms.reduced_accurate;
+
+        // Material provenance & temperature bounds
+        StructuralMaterialSpec alu{};
+        std::string why;
+        const bool found = lookup_structural_material("alu_6061_t6", alu);
+        const bool in_bounds = found && validate_structural_material(alu, 50.0, true, why);
+        const bool over_temp = found && !validate_structural_material(alu, 220.0, true, why) &&
+                               why == "TEMPERATURE_ABOVE_MATERIAL_SERVICE_LIMIT";
+        const bool under_temp = found && !validate_structural_material(alu, -90.0, true, why) &&
+                                why == "TEMPERATURE_BELOW_MATERIAL_SERVICE_LIMIT";
+        StructuralMaterialSpec dummy{};
+        const bool unk = !lookup_structural_material("unobtainium_xyz", dummy);
+        rep.material_provenance_temp_bounds_ok = in_bounds && over_temp && under_temp && unk;
+    }
+
+    rep.all_passed =
+        rep.thermo_A_free_exp_ok &&
+        rep.thermo_B_uniaxial_restrained_ok &&
+        rep.thermo_B2_fixed_3d_ok &&
+        rep.thermo_C_small_0_5k_ok &&
+        rep.thermo_D_cooling_ok &&
+        rep.thermo_E_two_materials_ok &&
+        rep.thermo_missing_cte_rejected_ok &&
+        rep.heat_steady_1d_slab_ok &&
+        rep.heat_temp_dependent_robin_ok &&
+        rep.heat_radiation_kelvin_ok &&
+        rep.heat_lumped_cooling_ok &&
+        rep.heat_insulated_heating_ok &&
+        rep.heat_3d_conformal_ok &&
+        rep.heat_negative_tests_ok &&
+        rep.j2_elastic_below_yield_ok &&
+        rep.j2_hardening_tangent_and_consistency_ok &&
+        rep.j2_load_unload_reload_hysteresis_ok &&
+        rep.j2_perfect_plasticity_and_rollback_ok &&
+        rep.clt_symmetric_and_ilss_ok &&
+        rep.buckling_euler_and_multistep_ok &&
+        rep.fatigue_missing_sn_refused_ok &&
+        rep.sdof_and_cms_dynamics_ok &&
+        rep.material_provenance_temp_bounds_ok;
+
+    std::ostringstream det;
+    det << "thermo(A=" << rep.thermo_A_free_exp_ok << ",ux=" << rep.thermo_A_free_disp_x_mm
+        << "mm,B=" << rep.thermo_B_uniaxial_restrained_ok << ",B2=" << rep.thermo_B2_fixed_3d_ok
+        << ",C=" << rep.thermo_C_small_0_5k_ok << ",D=" << rep.thermo_D_cooling_ok
+        << ",E=" << rep.thermo_E_two_materials_ok << ",noCTE=" << rep.thermo_missing_cte_rejected_ok << ")"
+        << " heat(steady=" << rep.heat_steady_1d_slab_ok << ",robin=" << rep.heat_temp_dependent_robin_ok
+        << ",rad=" << rep.heat_radiation_kelvin_ok << ",lump=" << rep.heat_lumped_cooling_ok
+        << ",insul=" << rep.heat_insulated_heating_ok << ",3d=" << rep.heat_3d_conformal_ok
+        << ",neg=" << rep.heat_negative_tests_ok << ")"
+        << " j2(el=" << rep.j2_elastic_below_yield_ok << ",hard=" << rep.j2_hardening_tangent_and_consistency_ok
+        << ",hyst=" << rep.j2_load_unload_reload_hysteresis_ok << ",rb=" << rep.j2_perfect_plasticity_and_rollback_ok << ")"
+        << " mech(clt=" << rep.clt_symmetric_and_ilss_ok << ",bck=" << rep.buckling_euler_and_multistep_ok
+        << ",fat=" << rep.fatigue_missing_sn_refused_ok << ",dyn=" << rep.sdof_and_cms_dynamics_ok
+        << ",mat=" << rep.material_provenance_temp_bounds_ok << ")";
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_structural_phase6_thermal_json(const std::string &out_path) {
+    const auto rep = run_structural_phase6_thermal_verification();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"ORIGINAL_PHASE_6_STRUCTURAL_MATERIALS_AND_THERMAL_PHYSICS\",\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"thermoelasticity\": {\n"
+         << "    \"fixture_A_free_expansion_ok\": " << (rep.thermo_A_free_exp_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_A_free_disp_x_mm\": " << json_num_or_null(rep.thermo_A_free_disp_x_mm) << ",\n"
+         << "    \"fixture_A_free_vm_mpa\": " << json_num_or_null(rep.thermo_A_free_vm_mpa) << ",\n"
+         << "    \"fixture_A_conformal_disp_x_mm\": " << json_num_or_null(rep.thermo_A_conformal_disp_x_mm) << ",\n"
+         << "    \"fixture_B_uniaxial_restrained_ok\": " << (rep.thermo_B_uniaxial_restrained_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_B_sigma_xx_mpa\": " << json_num_or_null(rep.thermo_B_sigma_xx_mpa) << ",\n"
+         << "    \"fixture_B2_fixed_3d_ok\": " << (rep.thermo_B2_fixed_3d_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_B2_sigma_xx_mpa\": " << json_num_or_null(rep.thermo_B2_sigma_xx_mpa) << ",\n"
+         << "    \"fixture_C_small_0_5k_ok\": " << (rep.thermo_C_small_0_5k_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_C_disp_x_mm\": " << json_num_or_null(rep.thermo_C_disp_x_mm) << ",\n"
+         << "    \"fixture_D_cooling_ok\": " << (rep.thermo_D_cooling_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_D_disp_x_mm\": " << json_num_or_null(rep.thermo_D_disp_x_mm) << ",\n"
+         << "    \"fixture_E_two_materials_ok\": " << (rep.thermo_E_two_materials_ok ? "true" : "false") << ",\n"
+         << "    \"fixture_E_disp_x_mm\": " << json_num_or_null(rep.thermo_E_disp_x_mm) << ",\n"
+         << "    \"missing_cte_rejected_ok\": " << (rep.thermo_missing_cte_rejected_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"heat_transfer\": {\n"
+         << "    \"steady_1d_slab_ok\": " << (rep.heat_steady_1d_slab_ok ? "true" : "false") << ",\n"
+         << "    \"steady_flux_err_w_m2\": " << json_num_or_null(rep.heat_steady_flux_err_w_m2) << ",\n"
+         << "    \"temp_dependent_robin_ok\": " << (rep.heat_temp_dependent_robin_ok ? "true" : "false") << ",\n"
+         << "    \"robin_balance_err_w_m2\": " << json_num_or_null(rep.heat_robin_balance_err_w_m2) << ",\n"
+         << "    \"radiation_kelvin_ok\": " << (rep.heat_radiation_kelvin_ok ? "true" : "false") << ",\n"
+         << "    \"rad_balance_err_w_m2\": " << json_num_or_null(rep.heat_rad_balance_err_w_m2) << ",\n"
+         << "    \"lumped_cooling_ok\": " << (rep.heat_lumped_cooling_ok ? "true" : "false") << ",\n"
+         << "    \"lumped_rel_err_pct\": " << json_num_or_null(rep.heat_lumped_rel_err_pct) << ",\n"
+         << "    \"lumped_energy_err_j_m2\": " << json_num_or_null(rep.heat_lumped_energy_err_j_m2) << ",\n"
+         << "    \"insulated_heating_ok\": " << (rep.heat_insulated_heating_ok ? "true" : "false") << ",\n"
+         << "    \"insulated_err_k\": " << json_num_or_null(rep.heat_insulated_err_k) << ",\n"
+         << "    \"conformal_3d_ok\": " << (rep.heat_3d_conformal_ok ? "true" : "false") << ",\n"
+         << "    \"conformal_3d_max_temp_err_k\": " << json_num_or_null(rep.heat_3d_max_temp_err_k) << ",\n"
+         << "    \"negative_tests_ok\": " << (rep.heat_negative_tests_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"j2_plasticity\": {\n"
+         << "    \"elastic_below_yield_ok\": " << (rep.j2_elastic_below_yield_ok ? "true" : "false") << ",\n"
+         << "    \"hardening_tangent_and_consistency_ok\": " << (rep.j2_hardening_tangent_and_consistency_ok ? "true" : "false") << ",\n"
+         << "    \"yield_consistency_err_mpa\": " << json_num_or_null(rep.j2_yield_consistency_err_mpa) << ",\n"
+         << "    \"load_unload_reload_hysteresis_ok\": " << (rep.j2_load_unload_reload_hysteresis_ok ? "true" : "false") << ",\n"
+         << "    \"unload_permanent_disp_mm\": " << json_num_or_null(rep.j2_unload_perm_disp_mm) << ",\n"
+         << "    \"plastic_dissipation_j\": " << json_num_or_null(rep.j2_plastic_diss_j) << ",\n"
+         << "    \"perfect_plasticity_and_rollback_ok\": " << (rep.j2_perfect_plasticity_and_rollback_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"composites_buckling_creep_fatigue_dynamics\": {\n"
+         << "    \"clt_symmetric_and_ilss_ok\": " << (rep.clt_symmetric_and_ilss_ok ? "true" : "false") << ",\n"
+         << "    \"clt_b_norm\": " << json_num_or_null(rep.clt_b_norm) << ",\n"
+         << "    \"buckling_euler_and_multistep_ok\": " << (rep.buckling_euler_and_multistep_ok ? "true" : "false") << ",\n"
+         << "    \"buckling_euler_rel_err_pct\": " << json_num_or_null(rep.buckling_euler_rel_err_pct) << ",\n"
+         << "    \"multistep_zero_creep_pct\": " << json_num_or_null(rep.multistep_zero_creep_pct) << ",\n"
+         << "    \"multistep_nom_buckle_lf\": " << json_num_or_null(rep.multistep_nom_buckle_lf) << ",\n"
+         << "    \"fatigue_missing_sn_refused_ok\": " << (rep.fatigue_missing_sn_refused_ok ? "true" : "false") << ",\n"
+         << "    \"sdof_and_cms_dynamics_ok\": " << (rep.sdof_and_cms_dynamics_ok ? "true" : "false") << ",\n"
+         << "    \"sdof_energy_rel_err\": " << json_num_or_null(rep.sdof_energy_rel_err) << ",\n"
+         << "    \"material_provenance_temp_bounds_ok\": " << (rep.material_provenance_temp_bounds_ok ? "true" : "false") << "\n"
          << "  }\n"
          << "}\n";
     return static_cast<bool>(fout);
