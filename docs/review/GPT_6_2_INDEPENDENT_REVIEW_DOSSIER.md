@@ -557,6 +557,23 @@ Completed bounded Original Phase 7 review, repairs, extensions, and independent 
    - Host full `python -m pytest -v --tb=short`: **`1529 passed, 27 skipped` (`0 failures`, `1247.04s`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`110.51s`)**; worker lifecycle: **`33 passed` (`60.83s`)**; `5/5` governance `--check` scripts exited `0`.
    - `P0D-018` hardware FC bench, battery dyno campaigns (`0/20` registry physical acceptance), and windmilling/deep-stall/Phase-8 multiphysics remain honestly open.
 
+---
+
+## 19. Original Phase 8: Multiphysics and Environmental Laboratory (`9ceeeeab` -> HEAD)
+
+Completed bounded Original Phase 8 review, repairs, extensions, and independent verification in [`PHASE_8_MULTIPHYSICS_ENVIRONMENT_REPORT.md`](PHASE_8_MULTIPHYSICS_ENVIRONMENT_REPORT.md) and [`vv_phase8_multiphysics_env.json`](vv_phase8_multiphysics_env.json) while preserving Phases 1–7 baselines, frozen WP1–WP3 contracts, historical `vv_*` JSONs, and Electrophysics Lab isolation unchanged:
+
+1. **ISA-1976 Atmosphere, Unified Wind Field, Turbulence, Rain/Dust & Icing (`isa_atmosphere.py`, `adverse_weather.py`, `industrial_extensions.cpp`):**
+   - Replaced silent `50.0 K` floor and `0.95*p_pa` vapor saturation clipping with fail-closed validation on `(75 K, 1200 K]` and `pv < p_pa`, geometric-to-geopotential conversion (`geometric_to_geopotential_m`), exact hydrostatic layer continuity (`p_11`, `p_20`), and explicit `LOCAL_NON_HYDROSTATIC_TEMP_OFFSET_AT_STD_PRESSURE` / `AGL` rejection.
+   - Unified `WindField` (power-law shear, deterministic `1-cos` gust, signed Oseguera–Bowles microburst with `SEVERE_SHEAR_ENV_WARNING_ONLY`, divergence-free Taylor-advected Fourier modes) without double counting; repaired zero-`TI` turbulence behavior and calm-wind `TI > 0` reference separation; added `evaluate_dust_impingement` with explicit unsupported erosion/clogging flags; repaired `evaluate_icing_and_shedding` mass conservation (`0.048 kg` collected / `0.024 kg` frozen exact match) and `Q/L_f` melt bound while separating melt from unsupported mechanical shedding; added `update_mass_and_cog_with_accretion`; removed lower clamps (`0.08` / `0.15`) in C++ `solve_messinger_icing_accretion` (`n0=0.00068542`).
+2. **4-Way Multiphysics, Aeroelastic Flutter/FSI & Coupled Aircraft Environment (`multiphysics_coupled.{hpp,cpp}`, `flutter_and_fracture.py`, `wingbox_fea_fsi.py`, `flight_sciences_ext.{hpp,cpp}`, `engineering_suites_ui.cpp`):**
+   - Repaired `solve_coupled_4way_multiphysics`: ISA-1976 density/ambient temperature defaults (`1.225 -> 0.8193 kg/m^3` at `4 km`), forced-convection boundary-layer recovery wall balance, Irons–Tuck vector Aitken (`4` iterations), unclipped twist divergence detection, multi-field residual stopping, and fail-closed refusal when `V_oc^2 - 4RP < 0` (`P_req=2129.87 W > P_max=144.165 W`).
+   - Fixed Theodorsen `A[1,1]` non-circulatory pitch damping sign `-(i/k)*(0.5 - a)`, removed `0.92*V_div` / `0.88*V_div` / `0.55*q_hh` heuristic overrides in Python and C++, reported `NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE` cleanly when uncrossed, added discrete virtual-work balance error and `solve_scalar_fixed_point_aitken`, and implemented & UI-wired 4-case `run_coupled_aircraft_environment_suite` (`Nominal_SL_Hover`, `Severe_1MinusCos_Gust`, `HighAlt_Cold_Soak`, `Combined_Adverse_Icing_Gust`).
+3. **Observed Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - `packages/engineering-core/build`: **`16/16 passed` (`623.96s`)**; `apps/native/build`: **`17/17 passed` (`792.08s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
+   - Host full `python -m pytest -v --tb=short`: **`1537 passed, 27 skipped` (`0 failures`, `1203.46s`, including `test_phase8_multiphysics_env.py`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`248.31s`)**; worker lifecycle: **`33 passed` (`96.04s`)**; `5/5` governance `--check` scripts exited `0`.
+   - `P0D-010/011` icing/weather physical validation campaigns (`0/20` registry physical acceptance), mechanical ice shedding, dust wear/blockage, and Phase 9+ remain open.
+
 
 
 

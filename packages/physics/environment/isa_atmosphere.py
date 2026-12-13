@@ -1,4 +1,4 @@
-"""US Standard Atmosphere 1976 (0..32 km) with Sutherland viscosity and virtual-temperature humidity correction."""
+"""US Standard Atmosphere 1976 (0..32 km geopotential) with Sutherland viscosity and moist-air density."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ from dataclasses import dataclass
 import math
 
 R_DRY_AIR = 287.05287  # J/(kg*K)
+R_WATER_VAPOR = 461.495  # J/(kg*K)
 GAMMA_AIR = 1.4
 G0 = 9.80665
+EARTH_RADIUS_ISA_M = 6356766.0
 SUTHERLAND_C1 = 1.458e-6
 SUTHERLAND_S = 110.4
 
@@ -15,6 +17,8 @@ SUTHERLAND_S = 110.4
 @dataclass(frozen=True)
 class AtmosphereState:
     altitude_m: float
+    geopotential_altitude_m: float
+    altitude_reference: str
     temperature_k: float
     pressure_pa: float
     density_kg_m3: float
@@ -22,12 +26,27 @@ class AtmosphereState:
     dynamic_viscosity_pa_s: float
     kinematic_viscosity_m2_s: float
     relative_humidity: float = 0.0
+    vapor_pressure_pa: float = 0.0
+    pressure_profile_note: str = "HYDROSTATIC_ISA_1976"
+
+
+def geometric_to_geopotential_m(geometric_alt_m: float) -> float:
+    """Convert geometric MSL altitude z to standard geopotential altitude h = R_E * z / (R_E + z)."""
+    if not math.isfinite(geometric_alt_m) or geometric_alt_m <= -EARTH_RADIUS_ISA_M:
+        raise ValueError("geometric_alt_m must be finite and above Earth center")
+    return (EARTH_RADIUS_ISA_M * geometric_alt_m) / (EARTH_RADIUS_ISA_M + geometric_alt_m)
 
 
 def saturation_vapor_pressure_pa(temperature_k: float) -> float:
-    """Magnus-Tetens approximation valid cleanly across [-45 C, +60 C]."""
+    """Magnus-Tetens saturation vapor pressure over liquid water/plane surface (domain [-50 C, +80 C])."""
+    if not math.isfinite(temperature_k) or temperature_k <= 0.0:
+        raise ValueError("temperature_k must be finite and > 0 K")
     t_c = temperature_k - 273.15
-    return 610.78 * math.exp((17.27 * t_c) / max(1.0, t_c + 237.3))
+    if t_c < -55.0 or t_c > 100.0:
+        raise ValueError(
+            f"Temperature {t_c:.2f} C outside Magnus-Tetens saturation vapor pressure applicability [-55 C, 100 C]"
+        )
+    return 610.78 * math.exp((17.27 * t_c) / (t_c + 237.3))
 
 
 def isa_atmosphere_1976(
@@ -35,46 +54,89 @@ def isa_atmosphere_1976(
     *,
     temperature_offset_k: float = 0.0,
     relative_humidity: float = 0.0,
+    altitude_kind: str = "geopotential_msl",
 ) -> AtmosphereState:
-    """Compute SI atmosphere properties (Troposphere 0..11 km, Lower Stratosphere 11..32 km)."""
-    if not math.isfinite(altitude_m) or altitude_m < -500.0 or altitude_m > 32000.0:
-        raise ValueError("altitude_m must be finite within [-500, 32000] m for ISA-1976 layers")
-    if not 0.0 <= relative_humidity <= 1.0:
+    """Compute SI atmosphere properties (Troposphere <= 11 km, Lower Stratosphere 11..32 km geopotential)."""
+    if not math.isfinite(altitude_m):
+        raise ValueError("altitude_m must be finite")
+    if not math.isfinite(temperature_offset_k):
+        raise ValueError("temperature_offset_k must be finite")
+    if not math.isfinite(relative_humidity) or not 0.0 <= relative_humidity <= 1.0:
         raise ValueError("relative_humidity must stay in [0.0, 1.0]")
 
-    h = float(altitude_m)
+    kind_norm = str(altitude_kind).strip().lower()
+    if kind_norm in ("geopotential", "geopotential_msl"):
+        h = float(altitude_m)
+        alt_ref = "GEOPOTENTIAL_MSL_M"
+    elif kind_norm in ("geometric", "geometric_msl"):
+        h = geometric_to_geopotential_m(float(altitude_m))
+        alt_ref = "GEOMETRIC_MSL_M_CONVERTED_TO_GEOPOTENTIAL"
+    else:
+        raise ValueError(
+            f"Unsupported altitude_kind={altitude_kind!r}: specify 'geopotential_msl' or 'geometric_msl' "
+            "(never treat raw AGL silently as MSL)."
+        )
+
+    if h < -500.0 or h > 32000.0:
+        raise ValueError("Geopotential altitude_m must lie within [-500, 32000] m for ISA-1976 layers")
+
+    # Continuous base pressures computed from exact hydrostatic layer equations (NASA TM-X-74335)
+    t0 = 288.15
+    p0 = 101325.0
+    lapse0 = -0.0065
+    t_11 = t0 + lapse0 * 11000.0  # 216.65 K
+    p_11 = p0 * ((t_11 / t0) ** (-G0 / (R_DRY_AIR * lapse0)))
+    p_20 = p_11 * math.exp(-G0 * (20000.0 - 11000.0) / (R_DRY_AIR * t_11))
+
     if h <= 11000.0:
-        lapse = -0.0065
-        t_isa = 288.15 + lapse * h
-        p_pa = 101325.0 * ((t_isa / 288.15) ** (-G0 / (R_DRY_AIR * lapse)))
+        t_isa = t0 + lapse0 * h
+        p_pa = p0 * ((t_isa / t0) ** (-G0 / (R_DRY_AIR * lapse0)))
     elif h <= 20000.0:
-        t_isa = 216.65
-        p_11 = 22632.06
-        p_pa = p_11 * math.exp(-G0 * (h - 11000.0) / (R_DRY_AIR * t_isa))
+        t_isa = t_11
+        p_pa = p_11 * math.exp(-G0 * (h - 11000.0) / (R_DRY_AIR * t_11))
     else:
         lapse2 = 0.0010
-        t_isa = 216.65 + lapse2 * (h - 20000.0)
-        p_20 = 5474.889
-        p_pa = p_20 * ((t_isa / 216.65) ** (-G0 / (R_DRY_AIR * lapse2)))
+        t_isa = t_11 + lapse2 * (h - 20000.0)
+        p_pa = p_20 * ((t_isa / t_11) ** (-G0 / (R_DRY_AIR * lapse2)))
 
-    t_k = max(50.0, t_isa + temperature_offset_k)
+    # Validate local off-standard temperature explicitly without silent floor clamping
+    t_k = t_isa + float(temperature_offset_k)
+    if t_k <= 75.0 or t_k > 1200.0:
+        raise ValueError(
+            f"Ambient temperature {t_k:.2f} K outside ideal-gas / Sutherland atmospheric range (75 K, 1200 K]"
+        )
+
+    pv = 0.0
     if relative_humidity > 0.0:
-        pv = min(0.95 * p_pa, relative_humidity * saturation_vapor_pressure_pa(t_k))
-        # Moist air density = (P_dry / (R_d * T)) + (P_v / (R_v * T)) with R_v = 461.495
-        rho = ((p_pa - pv) / (R_DRY_AIR * t_k)) + (pv / (461.495 * t_k))
+        e_sat = saturation_vapor_pressure_pa(t_k)
+        pv = float(relative_humidity) * e_sat
+        if pv >= p_pa:
+            raise ValueError(
+                f"Water-vapor partial pressure {pv:.1f} Pa >= ambient pressure {p_pa:.1f} Pa (unsupported boiling/supersaturated state)"
+            )
+        rho = ((p_pa - pv) / (R_DRY_AIR * t_k)) + (pv / (R_WATER_VAPOR * t_k))
     else:
         rho = p_pa / (R_DRY_AIR * t_k)
 
     a = math.sqrt(GAMMA_AIR * R_DRY_AIR * t_k)
     mu = SUTHERLAND_C1 * (t_k ** 1.5) / (t_k + SUTHERLAND_S)
     nu = mu / rho
+    profile_note = (
+        "LOCAL_NON_HYDROSTATIC_TEMP_OFFSET_AT_STD_PRESSURE"
+        if abs(temperature_offset_k) > 0.0
+        else "HYDROSTATIC_ISA_1976"
+    )
     return AtmosphereState(
-        altitude_m=h,
+        altitude_m=float(altitude_m),
+        geopotential_altitude_m=h,
+        altitude_reference=alt_ref,
         temperature_k=t_k,
         pressure_pa=p_pa,
         density_kg_m3=rho,
         speed_of_sound_m_s=a,
         dynamic_viscosity_pa_s=mu,
         kinematic_viscosity_m2_s=nu,
-        relative_humidity=relative_humidity,
+        relative_humidity=float(relative_humidity),
+        vapor_pressure_pa=pv,
+        pressure_profile_note=profile_note,
     )

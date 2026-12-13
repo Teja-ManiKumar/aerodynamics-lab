@@ -429,6 +429,32 @@ Phase7PropulsionFlightControlVvReport run_phase7_propulsion_flight_control_verif
 // Export separate machine-readable Phase 7 numerical verification JSON.
 bool export_vv_phase7_json(const std::string &out_path);
 
+struct Phase8MultiphysicsEnvVvReport {
+    bool all_passed = false;
+    bool fourway_nominal_converged_ok = false;
+    bool fourway_altitude_density_sensitivity_ok = false;
+    bool fourway_battery_collapse_refused_ok = false;
+    bool fourway_torsional_divergence_unclipped_ok = false;
+    bool messinger_icing_unclamped_ok = false;
+    bool messinger_invalid_rejected_ok = false;
+    bool flutter_crossing_vs_uncrossed_ok = false;
+    bool coupled_env_4case_suite_ok = false;
+    double nom_rho_kg_m3 = 0.0;
+    double alt4km_rho_kg_m3 = 0.0;
+    int nom_aitken_iters = 0;
+    double collapse_pmax_w = 0.0;
+    double collapse_preq_w = 0.0;
+    double glaze_near0_n0 = 0.0;
+    double flutter_nom_v_m_s = 0.0;
+    std::string detail{};
+};
+
+// Phase 8 Multiphysics, Atmospheric Environment, Icing & Aeroelasticity Suite
+Phase8MultiphysicsEnvVvReport run_phase8_multiphysics_env_verification();
+
+// Export separate machine-readable Phase 8 verification JSON.
+bool export_vv_phase8_json(const std::string &out_path);
+
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();
 

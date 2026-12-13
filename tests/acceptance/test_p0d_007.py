@@ -16,7 +16,9 @@ def test_p0d_007_icing_accretion_melting_shedding_and_bounds():
     assert unheated["icing_active"] is True
     assert unheated["accreted_mass_kg"] > heated["accreted_mass_kg"]
     assert unheated["drag_multiplier"] > 1.0
-    assert heated["shedding_event"] is True
+    assert heated["melt_event"] is True
+    assert heated["mechanical_shedding_supported"] is False
+    assert heated["shedding_event"] is None
 
     micro_uav = evaluate_icing_and_shedding(oat_c=-4.0, lwc_g_m3=0.6, exposure_s=60.0, aircraft_mass_kg=0.5)
     heavy_uav = evaluate_icing_and_shedding(oat_c=-4.0, lwc_g_m3=0.6, exposure_s=60.0, aircraft_mass_kg=10.0)

@@ -42,7 +42,8 @@ def test_aeroacoustics_vrs_cavitation_and_rf_stealth() -> None:
 
 def test_microburst_gps_multipath_rockets_and_cfd_cli(tmp_path: Path) -> None:
     mb = evaluate_microburst_wind_shear(radial_dist_m=100.0, altitude_m=20.0, peak_outflow_m_s=20.0)
-    assert mb["severe_shear_alert"] is True and mb["verdict"] == "FAIL"
+    assert mb["severe_shear_alert"] is True and mb["wind_threshold_only_does_not_establish_aircraft_failure"] is True
+    assert mb["verdict"] == "SEVERE_SHEAR_ENV_WARNING_ONLY"
     gps = evaluate_gps_multipath_and_distortion(urban_obstruction_ratio=0.90)
     assert gps["verdict"] == "FAIL" and gps["channel_provenance"] == "SYNTHETIC"
 

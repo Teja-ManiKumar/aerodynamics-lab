@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 namespace lab {
@@ -118,6 +119,8 @@ struct FlutterFractureParams {
 
 struct FlutterFractureResult {
     bool valid = false;
+    bool flutter_crossing_observed = false;
+    std::string flutter_status = "UNCHECKED";
     double flutter_speed_m_s = 0.0;
     double divergence_speed_m_s = 0.0;
     double flutter_margin = 1.0;

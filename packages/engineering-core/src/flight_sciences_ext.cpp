@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <limits>
 #include <numbers>
 
 namespace lab {
@@ -182,26 +184,92 @@ AdvancedPropulsionCycleResult evaluate_advanced_propulsion_cycles(const Advanced
 
 FlutterFractureResult evaluate_flutter_and_fracture(const FlutterFractureParams &p) {
     FlutterFractureResult out{};
-    if (p.half_chord_m <= 0.01 || p.torsional_freq_hz <= p.plunging_freq_hz || p.initial_crack_mm <= 0.0) {
+    if (!std::isfinite(p.half_chord_m) || !std::isfinite(p.torsional_freq_hz) || !std::isfinite(p.plunging_freq_hz) ||
+        !std::isfinite(p.mass_ratio_mu) || !std::isfinite(p.initial_crack_mm) ||
+        p.half_chord_m <= 0.01 || p.torsional_freq_hz <= p.plunging_freq_hz || p.mass_ratio_mu <= 0.0 ||
+        p.initial_crack_mm <= 0.0) {
+        out.flutter_status = "INVALID_INPUT";
         return out;
     }
-    // 2-DoF pitch-plunge Theodorsen-approximation dynamic flutter speed & torsional divergence speed
+
+    // 2-DoF pitch-plunge Theodorsen V-g generalized eigenvalue sweep:
+    // K^-1 (M + (1/mu)*A(k)) q = lam * q, lam = (1 + i*g)/w^2 => w = 1/sqrt(Re(lam)), g = Im(lam)/Re(lam)
     const double w_alpha = 2.0 * kPi * p.torsional_freq_hz;
     const double w_h = 2.0 * kPi * p.plunging_freq_hz;
     const double r_alpha2 = 0.25;
-    const double ecc = std::max(0.04, 0.5 + p.elastic_axis_a);
-    // Static divergence dynamic pressure q_div = K_alpha / (2 * b^2 * c * e * cl_alpha) -> scale with w_alpha * b * sqrt(mu)
-    out.divergence_speed_m_s =
-        w_alpha * p.half_chord_m * std::sqrt(std::max(2.0, p.mass_ratio_mu * r_alpha2) / (2.0 * ecc));
+    const double ecc = 0.5 + p.elastic_axis_a;
+    if (ecc > 1e-6) {
+        out.divergence_speed_m_s = w_alpha * p.half_chord_m * std::sqrt((p.mass_ratio_mu * r_alpha2) / (2.0 * ecc));
+    } else {
+        out.divergence_speed_m_s = std::numeric_limits<double>::infinity();
+    }
 
-    // Coalescence / bending-torsion coupling V-g approximation calibrated against Theodorsen reduced frequency k~0.25
-    const double freq_ratio = w_h / w_alpha;
-    const double cg_arm = std::max(0.05, std::abs(p.cg_offset_x_alpha));
-    const double coupling = std::max(0.35, 1.0 - 0.55 * freq_ratio - 0.65 * cg_arm);
-    out.flutter_speed_m_s = std::min(out.divergence_speed_m_s * 0.92,
-                                     w_alpha * p.half_chord_m * std::sqrt(p.mass_ratio_mu * coupling) * 0.72);
-    out.flutter_margin = out.flutter_speed_m_s / std::max(1.0, p.airspeed_m_s);
-    out.flutter_safe = (out.flutter_margin >= 1.15);
+    using cplx = std::complex<double>;
+    const cplx inv_k00(1.0 / (w_h * w_h), 0.0);
+    const cplx inv_k11(1.0 / (r_alpha2 * w_alpha * w_alpha), 0.0);
+    double min_flutter_v = -1.0;
+    const int nk = 80;
+    const double k_max = 1.20;
+    const double k_min = 0.02;
+    for (int ik_idx = 0; ik_idx < nk; ++ik_idx) {
+        const double k = k_max - (k_max - k_min) * (static_cast<double>(ik_idx) / static_cast<double>(nk - 1));
+        const cplx ik(0.0, k);
+        const cplx ck = cplx(1.0, 0.0) - (cplx(0.165, 0.0) * ik) / (ik + cplx(0.0455, 0.0)) -
+                        (cplx(0.335, 0.0) * ik) / (ik + cplx(0.30, 0.0));
+        const cplx inv_k(1.0 / k, 0.0);
+        const cplx inv_k2(1.0 / (k * k), 0.0);
+        const cplx ii(0.0, 1.0);
+
+        const cplx a00 = cplx(1.0, 0.0) - cplx(2.0, 0.0) * ii * inv_k * ck;
+        const cplx a01 = -(cplx(p.elastic_axis_a, 0.0) + cplx(2.0, 0.0) * inv_k2 * ck +
+                           ii * inv_k * (cplx(1.0, 0.0) + cplx(2.0 * (0.5 - p.elastic_axis_a), 0.0) * ck));
+        const cplx a10 = cplx(-p.elastic_axis_a, 0.0) +
+                         cplx(2.0 * (0.5 + p.elastic_axis_a), 0.0) * ii * inv_k * ck;
+        // Correct non-circulatory pitch damping sign -(i/k)*(0.5 - a)
+        const cplx a11 = cplx(0.125 + p.elastic_axis_a * p.elastic_axis_a, 0.0) -
+                         ii * inv_k * cplx(0.5 - p.elastic_axis_a, 0.0) +
+                         cplx(2.0 * (0.5 + p.elastic_axis_a), 0.0) * inv_k2 * ck +
+                         cplx(2.0 * (0.5 + p.elastic_axis_a) * (0.5 - p.elastic_axis_a), 0.0) * ii * inv_k * ck;
+
+        const double inv_mu = 1.0 / p.mass_ratio_mu;
+        const cplx b00 = inv_k00 * (cplx(1.0, 0.0) + inv_mu * a00);
+        const cplx b01 = inv_k00 * (cplx(p.cg_offset_x_alpha, 0.0) + inv_mu * a01);
+        const cplx b10 = inv_k11 * (cplx(p.cg_offset_x_alpha, 0.0) + inv_mu * a10);
+        const cplx b11 = inv_k11 * (cplx(r_alpha2, 0.0) + inv_mu * a11);
+
+        const cplx tr = b00 + b11;
+        const cplx det = b00 * b11 - b01 * b10;
+        const cplx disc = std::sqrt(tr * tr - cplx(4.0, 0.0) * det);
+        const cplx lams[2] = {cplx(0.5, 0.0) * (tr + disc), cplx(0.5, 0.0) * (tr - disc)};
+        for (const cplx &lam : lams) {
+            if (lam.real() > 1e-9) {
+                const double w = 1.0 / std::sqrt(lam.real());
+                const double g = lam.imag() / lam.real();
+                const double v = (w * p.half_chord_m) / k;
+                if (g >= 0.0 && v > 0.0) {
+                    if (min_flutter_v < 0.0 || v < min_flutter_v) {
+                        min_flutter_v = v;
+                    }
+                }
+            }
+        }
+    }
+
+    if (min_flutter_v > 0.0) {
+        out.flutter_crossing_observed = true;
+        out.flutter_status = "FLUTTER_CROSSING_DETECTED";
+        out.flutter_speed_m_s = min_flutter_v;
+        out.flutter_margin = out.flutter_speed_m_s / std::max(1.0, p.airspeed_m_s);
+        out.flutter_safe = (out.flutter_margin >= 1.15);
+    } else {
+        out.flutter_crossing_observed = false;
+        out.flutter_status = "NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE";
+        out.flutter_speed_m_s = 0.0;
+        out.flutter_margin = std::isfinite(out.divergence_speed_m_s)
+            ? (out.divergence_speed_m_s / std::max(1.0, p.airspeed_m_s))
+            : std::numeric_limits<double>::infinity();
+        out.flutter_safe = (out.flutter_margin >= 1.15);
+    }
 
     // Paris-Law Fracture Mechanics: da/dN = C * (Y * delta_sigma * sqrt(pi * a))^m
     constexpr double kGeomY = 1.12;

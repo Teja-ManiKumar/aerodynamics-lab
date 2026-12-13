@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0",
+  "phase": "ORIGINAL_PHASE_8_MULTIPHYSICS_ENVIRONMENT",
+  "all_passed": true,
+  "checks": {
+    "fourway_nominal_converged_ok": true,
+    "fourway_altitude_density_sensitivity_ok": true,
+    "fourway_battery_collapse_refused_ok": true,
+    "fourway_torsional_divergence_unclipped_ok": true,
+    "messinger_icing_unclamped_ok": true,
+    "messinger_invalid_rejected_ok": true,
+    "flutter_crossing_vs_uncrossed_ok": true,
+    "coupled_env_4case_suite_ok": true
+  },
+  "metrics": {
+    "nom_rho_kg_m3": 1.225,
+    "alt4km_rho_kg_m3": 0.819347,
+    "nom_aitken_iters": 4,
+    "collapse_pmax_w": 144.165,
+    "collapse_preq_w": 2129.87,
+    "glaze_near0_n0": 0.00068542,
+    "flutter_nom_v_m_s": 66.658
+  },
+  "coupled_environmental_cases": [
+    {
+      "case_name": "Nominal_SL_Hover",
+      "ok": true,
+      "qualification_status": "REDUCED_ORDER_COUPLED_SIMULATION_ONLY",
+      "air_density_kg_m3": 1.225,
+      "air_temp_k": 288.15,
+      "rms_altitude_error_m": 0,
+      "max_altitude_excursion_m": 0,
+      "min_bus_voltage_v": 24.5126,
+      "final_pack_temp_c": 15.0075,
+      "arm_tip_deflection_mm": 0.145029,
+      "thermoelastic_strain_ppm": -115,
+      "accreted_ice_mass_kg": 0
+    },
+    {
+      "case_name": "Severe_1MinusCos_Gust",
+      "ok": true,
+      "qualification_status": "REDUCED_ORDER_COUPLED_SIMULATION_ONLY",
+      "air_density_kg_m3": 1.225,
+      "air_temp_k": 288.15,
+      "rms_altitude_error_m": 0.0840608,
+      "max_altitude_excursion_m": 0.138668,
+      "min_bus_voltage_v": 24.5135,
+      "final_pack_temp_c": 15.0062,
+      "arm_tip_deflection_mm": 0.145029,
+      "thermoelastic_strain_ppm": -115,
+      "accreted_ice_mass_kg": 0
+    },
+    {
+      "case_name": "HighAlt_Cold_Soak",
+      "ok": true,
+      "qualification_status": "REDUCED_ORDER_COUPLED_SIMULATION_ONLY",
+      "air_density_kg_m3": 1.00255,
+      "air_temp_k": 243.659,
+      "rms_altitude_error_m": 0,
+      "max_altitude_excursion_m": 0,
+      "min_bus_voltage_v": 24.2697,
+      "final_pack_temp_c": -29.4806,
+      "arm_tip_deflection_mm": 0.145029,
+      "thermoelastic_strain_ppm": -1138.29,
+      "accreted_ice_mass_kg": 0
+    },
+    {
+      "case_name": "Combined_Adverse_Icing_Gust",
+      "ok": true,
+      "qualification_status": "REDUCED_ORDER_COUPLED_SIMULATION_ONLY",
+      "air_density_kg_m3": 1.00114,
+      "air_temp_k": 259.906,
+      "rms_altitude_error_m": 0.0577148,
+      "max_altitude_excursion_m": 0.0950859,
+      "min_bus_voltage_v": 24.4005,
+      "final_pack_temp_c": -13.2359,
+      "arm_tip_deflection_mm": 0.145749,
+      "thermoelastic_strain_ppm": -764.603,
+      "accreted_ice_mass_kg": 0.00992891
+    }
+  ]
+}

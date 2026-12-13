@@ -4,6 +4,9 @@
 #include "lab/controls_and_systems.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/flight_rk4.hpp"
+#include "lab/flight_sciences_ext.hpp"
+#include "lab/industrial_extensions.hpp"
+#include "lab/multiphysics_coupled.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/thermal_physics.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
@@ -5835,6 +5838,152 @@ bool export_vv_phase7_json(const std::string &out_path) {
          << "    \"nominal_pack_temp_c\": " << json_num_or_null(rep.coupled_nom_temp_c) << ",\n"
          << "    \"degraded_r0_pack_temp_c\": " << json_num_or_null(rep.coupled_high_r0_temp_c) << "\n"
          << "  }\n"
+         << "}\n";
+    return static_cast<bool>(fout);
+}
+
+Phase8MultiphysicsEnvVvReport run_phase8_multiphysics_env_verification() {
+    Phase8MultiphysicsEnvVvReport rep;
+
+    // 1. Nominal & High-Altitude 4-Way Multiphysics (ISA density + thermal convection + Aitken + bus check)
+    Coupled4WayParams p_nom;
+    const auto r_nom = solve_coupled_4way_multiphysics(p_nom);
+    rep.nom_rho_kg_m3 = r_nom.air_density_used_kg_m3;
+    rep.nom_aitken_iters = r_nom.fsi_iterations;
+    rep.fourway_nominal_converged_ok =
+        r_nom.valid && r_nom.converged && r_nom.structural_and_bus_ok && r_nom.aitken_acceleration_used &&
+        !r_nom.battery_voltage_collapse && !r_nom.twist_diverged &&
+        (r_nom.elastic_lift_n > r_nom.rigid_lift_n) && (r_nom.coupled_rel_residual < 1e-6) &&
+        (std::abs(r_nom.air_density_used_kg_m3 - 1.225) < 0.005);
+
+    Coupled4WayParams p_alt = p_nom;
+    p_alt.altitude_m = 4000.0;
+    const auto r_alt = solve_coupled_4way_multiphysics(p_alt);
+    rep.alt4km_rho_kg_m3 = r_alt.air_density_used_kg_m3;
+    rep.fourway_altitude_density_sensitivity_ok =
+        r_alt.valid && (r_alt.air_density_used_kg_m3 < 0.90) &&
+        (r_alt.rigid_lift_n < r_nom.rigid_lift_n * 0.80);
+
+    // 2. Unclipped Negative-Discriminant Battery Bus Collapse Rejection
+    Coupled4WayParams p_bat;
+    p_bat.battery_voc_v = 12.0;
+    p_bat.battery_r0_ohm = 0.25;
+    p_bat.airspeed_m_s = 50.0;
+    const auto r_bat = solve_coupled_4way_multiphysics(p_bat);
+    rep.collapse_pmax_w = r_bat.battery_max_power_w;
+    rep.collapse_preq_w = r_bat.required_elec_power_w;
+    rep.fourway_battery_collapse_refused_ok =
+        !r_bat.valid && !r_bat.structural_and_bus_ok && r_bat.battery_voltage_collapse &&
+        (r_bat.required_elec_power_w > r_bat.battery_max_power_w) &&
+        (r_bat.termination_reason == "BATTERY_VOLTAGE_COLLAPSE_NEGATIVE_DISCRIMINANT");
+
+    // 3. Unclipped Torsional Divergence Detection (no silent 0.15 rad clamping)
+    Coupled4WayParams p_div;
+    p_div.airspeed_m_s = 120.0;
+    p_div.torsional_gj_nm2 = 12.0;
+    const auto r_div = solve_coupled_4way_multiphysics(p_div);
+    rep.fourway_torsional_divergence_unclipped_ok =
+        !r_div.valid && !r_div.converged && r_div.twist_diverged;
+
+    // 4. Messinger Icing Unclamped Lower-Bound & Input Validation Checks
+    const auto ice_glaze = solve_messinger_icing_accretion(48.0, 1.80, 0.28, -0.05, 5.0, 5.0, 12.0);
+    const auto ice_fog = solve_messinger_icing_accretion(48.0, 1.80, 0.28, -5.0, 0.5, 1.5, 12.0);
+    rep.glaze_near0_n0 = ice_glaze.freezing_fraction_n0;
+    rep.messinger_icing_unclamped_ok =
+        ice_glaze.valid && (ice_glaze.freezing_fraction_n0 < 0.01) &&
+        ice_fog.valid && (ice_fog.collection_efficiency_beta0 < 0.08);
+
+    const auto ice_bad = solve_messinger_icing_accretion(48.0, 1.80, 0.28, -5.0, -0.5, 22.0, 10.0);
+    rep.messinger_invalid_rejected_ok = !ice_bad.valid && (ice_bad.ice_regime == "INVALID_INPUT");
+
+    // 5. 2-DoF Theodorsen V-g Flutter: Genuine Crossing vs Quarter-Chord Uncrossed Range
+    const auto flt_nom = evaluate_flutter_and_fracture({});
+    FlutterFractureParams p_no_cross;
+    p_no_cross.elastic_axis_a = -0.50;
+    p_no_cross.cg_offset_x_alpha = 0.0;
+    p_no_cross.mass_ratio_mu = 200.0;
+    p_no_cross.plunging_freq_hz = 12.0;
+    p_no_cross.torsional_freq_hz = 40.0;
+    const auto flt_unc = evaluate_flutter_and_fracture(p_no_cross);
+    rep.flutter_nom_v_m_s = flt_nom.flutter_speed_m_s;
+    rep.flutter_crossing_vs_uncrossed_ok =
+        flt_nom.valid && flt_nom.flutter_crossing_observed && (flt_nom.flutter_speed_m_s > 20.0) &&
+        flt_unc.valid && !flt_unc.flutter_crossing_observed &&
+        (flt_unc.flutter_status == "NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE") &&
+        !std::isfinite(flt_unc.divergence_speed_m_s);
+
+    // 6. End-to-End 4-Case Aircraft Environmental Experiment (ISA + Gust + RK4 + Battery + Structure + Icing)
+    const auto env_suite = run_coupled_aircraft_environment_suite();
+    rep.coupled_env_4case_suite_ok =
+        env_suite.valid && env_suite.cases.size() == 4 &&
+        (env_suite.cases[1].max_altitude_excursion_m > env_suite.cases[0].max_altitude_excursion_m) &&
+        (env_suite.cases[2].air_density_kg_m3 < env_suite.cases[0].air_density_kg_m3) &&
+        (env_suite.cases[3].accreted_ice_mass_kg > 0.0);
+
+    rep.all_passed = rep.fourway_nominal_converged_ok && rep.fourway_altitude_density_sensitivity_ok &&
+                     rep.fourway_battery_collapse_refused_ok && rep.fourway_torsional_divergence_unclipped_ok &&
+                     rep.messinger_icing_unclamped_ok && rep.messinger_invalid_rejected_ok &&
+                     rep.flutter_crossing_vs_uncrossed_ok && rep.coupled_env_4case_suite_ok;
+
+    std::ostringstream det;
+    det << "4way_rho=(" << rep.nom_rho_kg_m3 << "," << rep.alt4km_rho_kg_m3 << ")"
+        << " aitken_it=" << rep.nom_aitken_iters
+        << " bat_collapse(" << rep.collapse_preq_w << ">" << rep.collapse_pmax_w << ")"
+        << " ice_n0=" << rep.glaze_near0_n0
+        << " flt_nom=" << rep.flutter_nom_v_m_s;
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_phase8_json(const std::string &out_path) {
+    const auto rep = run_phase8_multiphysics_env_verification();
+    const auto env_suite = run_coupled_aircraft_environment_suite();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"ORIGINAL_PHASE_8_MULTIPHYSICS_ENVIRONMENT\",\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"checks\": {\n"
+         << "    \"fourway_nominal_converged_ok\": " << (rep.fourway_nominal_converged_ok ? "true" : "false") << ",\n"
+         << "    \"fourway_altitude_density_sensitivity_ok\": " << (rep.fourway_altitude_density_sensitivity_ok ? "true" : "false") << ",\n"
+         << "    \"fourway_battery_collapse_refused_ok\": " << (rep.fourway_battery_collapse_refused_ok ? "true" : "false") << ",\n"
+         << "    \"fourway_torsional_divergence_unclipped_ok\": " << (rep.fourway_torsional_divergence_unclipped_ok ? "true" : "false") << ",\n"
+         << "    \"messinger_icing_unclamped_ok\": " << (rep.messinger_icing_unclamped_ok ? "true" : "false") << ",\n"
+         << "    \"messinger_invalid_rejected_ok\": " << (rep.messinger_invalid_rejected_ok ? "true" : "false") << ",\n"
+         << "    \"flutter_crossing_vs_uncrossed_ok\": " << (rep.flutter_crossing_vs_uncrossed_ok ? "true" : "false") << ",\n"
+         << "    \"coupled_env_4case_suite_ok\": " << (rep.coupled_env_4case_suite_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"metrics\": {\n"
+         << "    \"nom_rho_kg_m3\": " << json_num_or_null(rep.nom_rho_kg_m3) << ",\n"
+         << "    \"alt4km_rho_kg_m3\": " << json_num_or_null(rep.alt4km_rho_kg_m3) << ",\n"
+         << "    \"nom_aitken_iters\": " << rep.nom_aitken_iters << ",\n"
+         << "    \"collapse_pmax_w\": " << json_num_or_null(rep.collapse_pmax_w) << ",\n"
+         << "    \"collapse_preq_w\": " << json_num_or_null(rep.collapse_preq_w) << ",\n"
+         << "    \"glaze_near0_n0\": " << json_num_or_null(rep.glaze_near0_n0) << ",\n"
+         << "    \"flutter_nom_v_m_s\": " << json_num_or_null(rep.flutter_nom_v_m_s) << "\n"
+         << "  },\n"
+         << "  \"coupled_environmental_cases\": [\n";
+    for (std::size_t i = 0; i < env_suite.cases.size(); ++i) {
+        const auto &c = env_suite.cases[i];
+        fout << "    {\n"
+             << "      \"case_name\": \"" << c.case_name << "\",\n"
+             << "      \"ok\": " << (c.ok ? "true" : "false") << ",\n"
+             << "      \"qualification_status\": \"" << c.qualification_status << "\",\n"
+             << "      \"air_density_kg_m3\": " << json_num_or_null(c.air_density_kg_m3) << ",\n"
+             << "      \"air_temp_k\": " << json_num_or_null(c.air_temp_k) << ",\n"
+             << "      \"rms_altitude_error_m\": " << json_num_or_null(c.rms_altitude_error_m) << ",\n"
+             << "      \"max_altitude_excursion_m\": " << json_num_or_null(c.max_altitude_excursion_m) << ",\n"
+             << "      \"min_bus_voltage_v\": " << json_num_or_null(c.min_bus_voltage_v) << ",\n"
+             << "      \"final_pack_temp_c\": " << json_num_or_null(c.final_pack_temp_c) << ",\n"
+             << "      \"arm_tip_deflection_mm\": " << json_num_or_null(c.arm_tip_deflection_mm) << ",\n"
+             << "      \"thermoelastic_strain_ppm\": " << json_num_or_null(c.thermoelastic_strain_ppm) << ",\n"
+             << "      \"accreted_ice_mass_kg\": " << json_num_or_null(c.accreted_ice_mass_kg) << "\n"
+             << "    }" << (i + 1 < env_suite.cases.size() ? "," : "") << "\n";
+    }
+    fout << "  ]\n"
          << "}\n";
     return static_cast<bool>(fout);
 }

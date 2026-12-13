@@ -75,6 +75,9 @@ int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-phase7-json") {
         return lab::export_vv_phase7_json(argv[2]) ? 0 : 1;
     }
+    if (argc >= 3 && std::string(argv[1]) == "--dump-phase8-json") {
+        return lab::export_vv_phase8_json(argv[2]) ? 0 : 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "--structural-fast") {
         const auto st = lab::run_structural_phase6a_verification();
         std::printf("STRUCTURAL_PHASE6A passed=%d %s\n", st.all_passed ? 1 : 0, st.detail.c_str());
@@ -89,6 +92,11 @@ int main(int argc, char **argv) {
         const auto p7 = lab::run_phase7_propulsion_flight_control_verification();
         std::printf("PHASE7 passed=%d %s\n", p7.all_passed ? 1 : 0, p7.detail.c_str());
         return p7.all_passed ? 0 : 1;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--phase8-fast") {
+        const auto p8 = lab::run_phase8_multiphysics_env_verification();
+        std::printf("PHASE8 passed=%d %s\n", p8.all_passed ? 1 : 0, p8.detail.c_str());
+        return p8.all_passed ? 0 : 1;
     }
     if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
         const auto fc = lab::run_force_and_channel_verification();
@@ -444,5 +452,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(p6.all_passed);
     const auto p7 = lab::run_phase7_propulsion_flight_control_verification();
     LAB_CHECK(p7.all_passed);
+    const auto p8 = lab::run_phase8_multiphysics_env_verification();
+    LAB_CHECK(p8.all_passed);
     return 0;
 }

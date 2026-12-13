@@ -26,54 +26,96 @@ def solve_pk_flutter_2dof(
     mass_ratio_mu: float = 24.0,
     r_alpha_sq: float = 0.25,
     air_density_kg_m3: float = 1.225,
+    k_min: float = 0.02,
+    k_max: float = 1.20,
+    n_k_samples: int = 80,
 ) -> dict[str, Any]:
-    """Sweep velocity with complex Theodorsen unsteady aerodynamics to locate dynamic flutter & divergence speeds."""
-    if half_chord_m <= 0.01 or torsional_freq_hz <= plunging_freq_hz:
-        raise ValueError("Invalid structural geometry or torsional_freq_hz <= plunging_freq_hz")
+    """Sweep reduced frequency with complex Theodorsen unsteady aerodynamics (V-g formulation).
+
+    Governing generalized eigenproblem in e^(i*w*t) convention:
+      (1 + i*g) * K * q = w^2 * (M + (1/mu)*A(k)) * q  =>  K^-1 (M + (1/mu)*A(k)) q = lam * q
+      with lam = (1 + i*g) / w^2, so w = 1/sqrt(Re(lam)) and required structural damping g = Im(lam)/Re(lam).
+    Divergence-free/uncrossed sweeps report NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE
+    without injecting synthetic divergence-cap speed overrides.
+    """
+    if (
+        half_chord_m <= 0.01
+        or torsional_freq_hz <= plunging_freq_hz
+        or mass_ratio_mu <= 0.0
+        or r_alpha_sq <= 0.0
+        or air_density_kg_m3 <= 0.0
+        or k_min <= 0.0
+        or k_max <= k_min
+        or n_k_samples < 4
+    ):
+        raise ValueError("Invalid structural geometry, mass ratio, density, or k sweep range")
 
     w_h = 2.0 * math.pi * plunging_freq_hz
     w_a = 2.0 * math.pi * torsional_freq_hz
     M = np.array([[1.0, cg_offset_x_alpha], [cg_offset_x_alpha, r_alpha_sq]], dtype=complex)
     K = np.array([[w_h ** 2, 0.0], [0.0, r_alpha_sq * (w_a ** 2)]], dtype=complex)
-    ecc = max(0.04, 0.5 + elastic_axis_a)
-    div_speed = w_a * half_chord_m * math.sqrt(max(2.0, mass_ratio_mu * r_alpha_sq) / (2.0 * ecc))
 
-    # V-g eigenvalue sweep across k = w*b/V
-    flutter_speed = div_speed * 0.92
+    ecc = 0.5 + elastic_axis_a
+    if ecc > 1e-6:
+        div_speed: float | None = w_a * half_chord_m * math.sqrt((mass_ratio_mu * r_alpha_sq) / (2.0 * ecc))
+    else:
+        div_speed = None  # Quarter-chord or further aft lift behind elastic axis does not diverge
+
+    # Sweep k descending (increasing velocity V) to locate genuine g = 0 crossing
+    k_grid = np.linspace(k_max, k_min, n_k_samples)
     sweep_curve: list[dict[str, float]] = []
-    for k in np.linspace(0.08, 0.85, 36):
-        ck = _theodorsen_c(float(k))
+    min_unstable_v: float | None = None
+    prev_k_branches: list[tuple[float, float]] | None = None  # (v, g)
+
+    for k_val in k_grid:
+        k = float(k_val)
+        ck = _theodorsen_c(k)
         A = np.zeros((2, 2), dtype=complex)
         A[0, 0] = 1.0 - (2j / k) * ck
         A[0, 1] = -(elastic_axis_a + (1.0 / (k * k)) * 2.0 * ck + (1j / k) * (1.0 + 2.0 * (0.5 - elastic_axis_a) * ck))
         A[1, 0] = -elastic_axis_a + (2j / k) * (0.5 + elastic_axis_a) * ck
+        # Correct non-circulatory pitch-rate damping term -(i/k)*(0.5 - a)
         A[1, 1] = (
             (0.125 + elastic_axis_a ** 2)
-            + (1j / k) * (0.5 - elastic_axis_a)
+            - (1j / k) * (0.5 - elastic_axis_a)
             + (2.0 / (k * k)) * (0.5 + elastic_axis_a) * ck
             + (2j / k) * (0.5 + elastic_axis_a) * (0.5 - elastic_axis_a) * ck
         )
         mat = np.linalg.solve(K, M + (1.0 / mass_ratio_mu) * A)
         eigs = np.linalg.eigvals(mat)
+        cur_branches: list[tuple[float, float]] = []
         for lam in eigs:
-            if lam.real > 1e-6:
-                w = 1.0 / math.sqrt(max(1e-9, lam.real))
-                g = lam.imag / lam.real
-                v = (w * half_chord_m) / float(k)
+            if lam.real > 1e-9:
+                w = 1.0 / math.sqrt(lam.real)
+                g = float(lam.imag / lam.real)
+                v = (w * half_chord_m) / k
+                cur_branches.append((v, g))
                 sweep_curve.append({"v_m_s": round(v, 2), "freq_hz": round(w / (2.0 * math.pi), 2), "damping_g": round(g, 4)})
-                if g >= 0.0 and v < flutter_speed and v > 5.0:
-                    flutter_speed = v
+                if g >= 0.0 and v > 0.0:
+                    if min_unstable_v is None or v < min_unstable_v:
+                        min_unstable_v = v
+        # Detect zero crossing along sorted-by-frequency/nearest branch between steps
+        if prev_k_branches is not None and len(cur_branches) == len(prev_k_branches):
+            for v_p, g_p in prev_k_branches:
+                # Pair with closest frequency/speed branch in current step
+                v_c, g_c = min(cur_branches, key=lambda pair: abs(pair[0] - v_p))
+                if g_p < 0.0 <= g_c and (g_c - g_p) > 1e-12:
+                    frac = -g_p / (g_c - g_p)
+                    v_cross = v_p + frac * (v_c - v_p)
+                    if min_unstable_v is None or v_cross < min_unstable_v:
+                        min_unstable_v = v_cross
+        prev_k_branches = cur_branches
 
-    # Blend with conservative coupling lower bound to match C++ kernel
-    freq_ratio = w_h / w_a
-    coupling = max(0.35, 1.0 - 0.55 * freq_ratio - 0.65 * max(0.05, abs(cg_offset_x_alpha)))
-    v_analytic = min(div_speed * 0.92, w_a * half_chord_m * math.sqrt(mass_ratio_mu * coupling) * 0.72)
-    flutter_final = min(flutter_speed, v_analytic)
+    crossing_observed = min_unstable_v is not None
     return {
-        "flutter_speed_m_s": round(flutter_final, 2),
-        "divergence_speed_m_s": round(div_speed, 2),
+        "flutter_crossing_observed": crossing_observed,
+        "status": "FLUTTER_CROSSING_DETECTED" if crossing_observed else "NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE",
+        "flutter_speed_m_s": round(min_unstable_v, 2) if min_unstable_v is not None else None,
+        "divergence_speed_m_s": round(div_speed, 2) if div_speed is not None else None,
         "pk_branch_samples": len(sweep_curve),
         "air_density_kg_m3": air_density_kg_m3,
+        "k_range": [float(k_min), float(k_max)],
+        "vg_convention": "K^-1 (M + A/mu) q = ((1 + i*g)/w^2) q; flutter when g crosses < 0 to >= 0",
     }
 
 

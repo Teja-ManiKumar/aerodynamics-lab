@@ -35,7 +35,7 @@ def test_adverse_weather_turbulence_rain_icing_and_refusals(tmp_path):
         evaluate_rain_wet_effects(rain_mm_h=150.0)
 
     ice = evaluate_icing_and_shedding(oat_c=-4.0, lwc_g_m3=0.6, exposure_s=120.0, anti_ice_power_w=8.0)
-    assert ice["icing_active"] is True and ice["accreted_mass_kg"] > 0.0 and ice["shedding_event"] is True
+    assert ice["icing_active"] is True and ice["accreted_mass_kg"] > 0.0 and ice["melt_event"] is True and ice["mechanical_shedding_supported"] is False
 
     in_path = tmp_path / "wx_in.json"
     out_path = tmp_path / "wx_out.json"

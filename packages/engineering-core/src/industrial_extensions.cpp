@@ -422,40 +422,51 @@ IcingAccretionReport solve_messinger_icing_accretion(
     rep.oat_c = oat_c;
     rep.droplet_mvd_um = droplet_mvd_um;
 
-    if (oat_c > 0.5 || lwc_g_m3 <= 0.01) {
+    if (!std::isfinite(airspeed_m_s) || !std::isfinite(wingspan_m) || !std::isfinite(chord_m) ||
+        !std::isfinite(oat_c) || !std::isfinite(lwc_g_m3) || !std::isfinite(droplet_mvd_um) ||
+        !std::isfinite(exposure_min) || airspeed_m_s < 0.0 || wingspan_m <= 0.0 || chord_m <= 0.0 ||
+        lwc_g_m3 < 0.0 || droplet_mvd_um <= 0.0 || exposure_min < 0.0) {
+        rep.ice_regime = "INVALID_INPUT";
+        return rep;
+    }
+
+    if (oat_c >= 0.0 || lwc_g_m3 <= 0.0 || airspeed_m_s <= 0.0) {
         rep.ice_regime = "Clear_Warm";
+        rep.collection_efficiency_beta0 = 0.0;
+        rep.freezing_fraction_n0 = 0.0;
         rep.valid = true;
         return rep;
     }
 
-    const double v = std::max(5.0, airspeed_m_s);
-    const double r_le = std::max(0.004, 0.018 * chord_m);
-    // Modified inertia parameter K0 -> Langmuir-Blodgett stagnation impingement beta_0
+    const double v = airspeed_m_s;
+    const double r_le = std::max(0.002, 0.018 * chord_m);
+    // Modified inertia parameter K0 -> Langmuir-Blodgett stagnation impingement beta_0 in [0, 1] without arbitrary lower clamp
     const double rho_w = 1000.0, mu_a = 1.72e-5;
     const double d_d = droplet_mvd_um * 1e-6;
     const double inert_k = (rho_w * d_d * d_d * v) / (18.0 * mu_a * r_le);
-    const double k0 = inert_k / (1.0 + 0.096 * std::pow(d_d * v * 1.225 / mu_a, 0.6));
-    const double beta0 = std::clamp(k0 / (1.0 + k0), 0.08, 0.92);
+    const double k0 = inert_k / (1.0 + 0.096 * std::pow((d_d * v * 1.225) / mu_a, 0.6));
+    const double beta0 = std::clamp(k0 / (1.0 + k0), 0.0, 1.0);
     rep.collection_efficiency_beta0 = beta0;
 
-    // Messinger energy balance freezing fraction n0 in [0..1]
+    // Messinger energy balance freezing fraction n0 in [0, 1] without artificial lower floor
     const double m_imp = beta0 * (lwc_g_m3 * 1e-3) * v; // kg / (m^2 s)
-    const double re_c = 1.225 * v * chord_m / mu_a;
-    const double h_c = 0.025 / r_le * (2.0 + 0.55 * std::sqrt(re_c * (r_le / chord_m)));
-    const double dT = std::max(0.1, -oat_c);
+    const double re_c = (1.225 * v * chord_m) / mu_a;
+    const double h_c = (0.025 / r_le) * (2.0 + 0.55 * std::sqrt(re_c * (r_le / chord_m)));
+    const double dT = -oat_c; // Strictly positive below 0 C
     const double lf_water = 334000.0;
-    const double n0 = std::clamp((h_c * dT) / std::max(1.0, m_imp * lf_water), 0.15, 1.0);
+    const double latent_sink = m_imp * lf_water;
+    const double n0 = (latent_sink > 1e-12) ? std::clamp((h_c * dT) / latent_sink, 0.0, 1.0) : 0.0;
     rep.freezing_fraction_n0 = n0;
     rep.ice_regime = (n0 >= 0.88) ? "Rime_Ice" : (n0 <= 0.45 ? "Glaze_Horn" : "Mixed_Ice");
 
     const double rho_ice = (n0 >= 0.85) ? 720.0 : 917.0;
-    const double t_sec = std::max(0.0, exposure_min * 60.0);
+    const double t_sec = exposure_min * 60.0;
     const double thick_m = (n0 * m_imp * t_sec) / rho_ice;
     rep.ice_thickness_mm = thick_m * 1000.0;
     rep.accreted_mass_kg = rho_ice * thick_m * (2.2 * r_le * wingspan_m);
 
-    // Bragg / FAA icing degradation envelope correlation wrt horn height ratio k/c
-    const double kc = (thick_m / std::max(0.05, chord_m));
+    // Bragg / FAA empirical aerodynamic degradation correlation (approximate; not resolved 3D iced CFD)
+    const double kc = thick_m / chord_m;
     rep.cl_max_penalty_pct = std::clamp(18.0 * std::sqrt(kc / 0.025), 0.0, 48.0);
     rep.cd0_increase_pct = std::clamp(85.0 * (kc / 0.025), 0.0, 220.0);
     rep.valid = true;

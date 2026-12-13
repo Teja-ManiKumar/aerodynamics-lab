@@ -373,17 +373,24 @@ def solve_modal_buckling_and_pk_flutter(spec: dict[str, Any]) -> dict[str, Any]:
                     )
         return q_mat
 
-    flutter_speed_m_s = 999.0
-    flutter_freq_hz = freqs_hz[0] if freqs_hz else 0.0
-    div_speed_m_s = 999.0
+    c_span = wb["c_root"] + (wb["c_tip"] - wb["c_root"]) * (ys / half_span)
+    c_mean = float(np.mean(c_span))
+    gj_mean = float(np.mean([wb["G_pa"] * ep["j_t_m4"] for ep in elem_props]))
+    q_div_est = (math.pi * gj_mean) / max(1e-6, 4.0 * (half_span ** 2) * (c_mean ** 2) * 0.15 * 2.0 * math.pi)
+    div_speed_strip_est = math.sqrt(max(1.0, 2.0 * q_div_est / rho_air))
+    max_sweep_v = float(spec.get("max_flutter_sweep_speed_m_s", min(800.0, max(260.0, 1.15 * div_speed_strip_est))))
+
+    flutter_speed_m_s: float | None = None
+    flutter_freq_hz: float | None = None
+    div_speed_m_s: float | None = None
     vg_summary: list[dict[str, float]] = []
 
-    for v in np.linspace(15.0, 260.0, 26):
+    for v in np.linspace(15.0, max_sweep_v, 45):
         w_est = 2.0 * math.pi * (freqs_hz[1] if len(freqs_hz) > 1 else freqs_hz[0])
         k_est = max(0.06, min(1.2, w_est * b_ref / float(v)))
         q_hh = _aero_gen_matrix(k_est) * (rho_air * (v * v) * 0.5)
         # Solve damped/unsteady complex aeroelastic eigenvalue: (K_gen - Q_hh) phi = omega^2 M_gen phi
-        sys_mat = K_gen - 0.55 * q_hh
+        sys_mat = K_gen - q_hh
         c_eigs = linalg.eigvals(sys_mat, M_gen)
         max_g = -1.0
         crit_f = freqs_hz[0]
@@ -393,31 +400,31 @@ def solve_modal_buckling_and_pk_flutter(spec: dict[str, Any]) -> dict[str, Any]:
                 if g_val > max_g:
                     max_g = g_val
                     crit_f = math.sqrt(float(ce.real)) / (2.0 * math.pi)
-            elif ce.real <= 0.0 and float(v) < div_speed_m_s:
+            elif ce.real <= 0.0 and (div_speed_m_s is None or float(v) < div_speed_m_s):
                 div_speed_m_s = float(v)
         vg_summary.append({"v_m_s": round(float(v), 1), "max_damping_g": round(max_g, 4), "freq_hz": round(crit_f, 2)})
-        if max_g > 0.02 and float(v) < flutter_speed_m_s:
+        if max_g > 0.02 and (flutter_speed_m_s is None or float(v) < flutter_speed_m_s):
             flutter_speed_m_s = float(v)
             flutter_freq_hz = crit_f
 
-    # Bound static divergence speed using first torsion frequency & chord
-    flutter_method = "pk_eigenvalue_crossing"
-    if div_speed_m_s > 900.0:
-        w_t = 2.0 * math.pi * (freqs_hz[1] if len(freqs_hz) > 1 else freqs_hz[0] * 2.2)
-        c_mean = float(np.mean(c_span))
-        gj_mean = float(np.mean([wb["G_pa"] * ep["j_t_m4"] for ep in elem_props]))
-        q_div = (math.pi * gj_mean) / max(1e-6, 4.0 * (half_span ** 2) * (c_mean ** 2) * 0.15 * 2.0 * math.pi)
-        div_speed_m_s = math.sqrt(max(100.0, 2.0 * q_div / rho_air))
-        if flutter_speed_m_s >= 900.0:
-            flutter_method = "heuristic_divergence_cap"
-        flutter_speed_m_s = min(flutter_speed_m_s, div_speed_m_s * 0.88)
-        _ = w_t
+    divergence_method = "eigenvalue_static_divergence"
+    if div_speed_m_s is None:
+        div_speed_m_s = div_speed_strip_est
+        divergence_method = "torsional_strip_divergence_estimate"
+
+    crossing_observed = flutter_speed_m_s is not None
+    flutter_method = "pk_eigenvalue_crossing" if crossing_observed else "NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE"
 
     airspeed_m_s = max(5.0, float(spec.get("airspeed_m_s", 35.0)))
+    flutter_margin = (flutter_speed_m_s / airspeed_m_s) if flutter_speed_m_s is not None else None
     return {
         "schema_version": "1.0",
         "solver": "WingBox_SOL103_Modal_SOL105_Buckling_SOL145_PK_Flutter",
+        "flutter_crossing_observed": crossing_observed,
+        "status": "FLUTTER_CROSSING_DETECTED" if crossing_observed else "NO_FLUTTER_CROSSING_OBSERVED_WITHIN_TESTED_RANGE",
         "flutter_method": flutter_method,
+        "divergence_method": divergence_method,
+        "max_sweep_speed_m_s": round(max_sweep_v, 2),
         "natural_frequencies_hz": freqs_hz,
         "mode_classifications": mode_types,
         "modal_orthogonality_error": round(off_diag_mac, 8),
@@ -425,11 +432,11 @@ def solve_modal_buckling_and_pk_flutter(spec: dict[str, Any]) -> dict[str, Any]:
         "local_skin_buckling_factor": round(local_skin_buckling_factor, 3),
         "min_buckling_load_factor": round(buckling_factor, 3),
         "buckling_safe": bool(buckling_factor >= 1.5),
-        "flutter_speed_m_s": round(flutter_speed_m_s, 2),
-        "flutter_freq_hz": round(flutter_freq_hz, 2),
+        "flutter_speed_m_s": round(flutter_speed_m_s, 2) if flutter_speed_m_s is not None else None,
+        "flutter_freq_hz": round(flutter_freq_hz, 2) if flutter_freq_hz is not None else None,
         "divergence_speed_m_s": round(div_speed_m_s, 2),
-        "flutter_margin": round(flutter_speed_m_s / airspeed_m_s, 3),
-        "flutter_safe": bool(flutter_speed_m_s / airspeed_m_s >= 1.15),
+        "flutter_margin": round(flutter_margin, 3) if flutter_margin is not None else None,
+        "flutter_safe": bool(flutter_margin >= 1.15) if flutter_margin is not None else bool(div_speed_m_s / airspeed_m_s >= 1.15),
         "vg_curve_samples": vg_summary[:10],
     }
 
@@ -528,9 +535,14 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
         prev_diff = diff.copy()
         u_cur = u_cur + omega * diff
 
-    _, _, elastic_lift_n, elastic_root_mb_nm = _aero_loads(u_cur)
+    f_aero_final, _, elastic_lift_n, elastic_root_mb_nm = _aero_loads(u_cur)
     tip_w_mm = float(u_cur[3 * (n_nodes - 1)]) * 1000.0
     tip_twist_deg = math.degrees(float(u_cur[3 * (n_nodes - 1) + 2]))
+
+    # Virtual work conservation verification: f_s^T u_s vs strain energy 0.5 u^T K u (exact discrete work identity 2 * U_strain == f^T u for converged linear solve)
+    structural_work_j = float(np.dot(f_aero_final[free_dofs], u_cur[free_dofs]))
+    twice_strain_energy_j = float(np.dot(u_cur[free_dofs], K_ff @ u_cur[free_dofs]))
+    work_balance_rel_err = abs(structural_work_j - twice_strain_energy_j) / max(1e-12, abs(structural_work_j))
 
     # Estimate aileron reversal pressure ratio using outboard torsional stiffness
     gj_out = wb["G_pa"] * elem_props[int(0.7 * n_elem)]["j_t_m4"]
@@ -552,6 +564,60 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
         "tip_elastic_twist_deg": round(tip_twist_deg, 4),
         "aileron_effectiveness": round(aileron_eff, 3),
         "aileron_reversal_q_pa": round(q_rev, 1),
+        "virtual_work_fem_j": round(structural_work_j, 6),
+        "twice_strain_energy_j": round(twice_strain_energy_j, 6),
+        "virtual_work_balance_rel_error": work_balance_rel_err,
+    }
+
+
+def solve_scalar_fixed_point_aitken(
+    a: float,
+    b: float,
+    x0: float = 0.0,
+    tol: float = 1e-12,
+    max_iter: int = 100,
+) -> dict[str, Any]:
+    """Solve scalar linear fixed-point problem x = a + b*x using dynamic Aitken relaxation.
+
+    Converges rapidly even for slowly convergent or moderately divergent contractions when |b| != 1.
+    """
+    if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(x0)) or tol <= 0.0 or max_iter < 2:
+        raise ValueError("Invalid inputs for solve_scalar_fixed_point_aitken")
+    if abs(1.0 - b) < 1e-15:
+        return {"converged": False, "status": "SINGULAR_FIXED_POINT", "x": None, "iterations": 0, "residual": None}
+    x = float(x0)
+    omega = 0.5
+    prev_r: float | None = None
+    history: list[float] = []
+    for it in range(1, max_iter + 1):
+        g_x = a + b * x
+        r = g_x - x
+        history.append(abs(r))
+        if abs(r) <= tol:
+            return {
+                "converged": True,
+                "status": "CONVERGED",
+                "x": x,
+                "iterations": it,
+                "residual": abs(r),
+                "omega_final": omega,
+                "residual_history": history,
+            }
+        if prev_r is not None:
+            dr = r - prev_r
+            if abs(dr) > 1e-18:
+                omega = max(-50.0, min(50.0, -omega * prev_r / dr))
+        prev_r = r
+        x = x + omega * r
+    final_res = abs((a + b * x) - x)
+    return {
+        "converged": final_res <= tol,
+        "status": "CONVERGED" if final_res <= tol else "MAX_ITER_REACHED",
+        "x": x,
+        "iterations": max_iter,
+        "residual": final_res,
+        "omega_final": omega,
+        "residual_history": history,
     }
 
 

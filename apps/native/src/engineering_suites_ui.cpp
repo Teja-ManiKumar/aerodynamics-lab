@@ -563,14 +563,28 @@ void draw_engineering_suites_window(
             if (ImGui::Button("Run Dynamic Closed-Loop Mates Sweep")) {
                 dm_res = lab::solve_dynamic_mechanism_trajectory(220.0, 420.0, 36);
             }
+            ImGui::SameLine();
+            static lab::CoupledEnvSuiteReport env_rep;
+            if (ImGui::Button("Run Coupled Environmental Suite (4 Cases)")) {
+                env_rep = lab::run_coupled_aircraft_environment_suite();
+            }
             if (c4_res.valid) {
-                ImGui::Text("4-Way FSI (%d it): RigidL=%.1f N -> ElasticL=%.1f N | TipW=%.2f mm Twist=%.2f deg | Vbus=%.2f V",
-                            c4_res.fsi_iterations, c4_res.rigid_lift_n, c4_res.elastic_lift_n,
+                ImGui::Text("4-Way FSI (%d it, rho=%.3f): RigidL=%.1f N -> ElasticL=%.1f N | TipW=%.2f mm Twist=%.2f deg | Vbus=%.2f V",
+                            c4_res.fsi_iterations, c4_res.air_density_used_kg_m3, c4_res.rigid_lift_n, c4_res.elastic_lift_n,
                             c4_res.tip_deflection_mm, c4_res.tip_twist_deg, c4_res.battery_bus_voltage_v);
+            } else if (c4_res.battery_voltage_collapse || c4_res.twist_diverged) {
+                ImGui::Text("4-Way FSI REFUSED: %s", c4_res.termination_reason.c_str());
             }
             if (dm_res.valid) {
                 ImGui::Text("Dynamic Mechanism (%d stations): PeakPin=%.1f N | CrankTau=%.2f Nm | Lewis=%.1f MPa",
                             dm_res.stations, dm_res.peak_pin_force_n, dm_res.peak_crank_torque_nm, dm_res.peak_gear_lewis_mpa);
+            }
+            if (env_rep.valid) {
+                for (const auto &ec : env_rep.cases) {
+                    ImGui::Text("Env[%s]: rho=%.3f AltErr=%.3fm Vmin=%.2fV Ice=%.4fkg",
+                                ec.case_name.c_str(), ec.air_density_kg_m3, ec.rms_altitude_error_m,
+                                ec.min_bus_voltage_v, ec.accreted_ice_mass_kg);
+                }
             }
 
             ImGui::Separator();
@@ -1206,8 +1220,13 @@ void draw_engineering_suites_window(
                 changed = true;
             }
             const auto &f = evidence.ext_flutter;
-            ImGui::Text("2-DoF Flutter Vf = %.1f m/s | Divergence Vd = %.1f m/s | Margin=%.2fx (%s)",
-                        f.flutter_speed_m_s, f.divergence_speed_m_s, f.flutter_margin, f.flutter_safe ? "SAFE" : "FLUTTER RISK");
+            if (f.flutter_crossing_observed) {
+                ImGui::Text("2-DoF Flutter Vf = %.1f m/s | Divergence Vd = %.1f m/s | Margin=%.2fx (%s)",
+                            f.flutter_speed_m_s, f.divergence_speed_m_s, f.flutter_margin, f.flutter_safe ? "SAFE" : "FLUTTER RISK");
+            } else {
+                ImGui::Text("2-DoF Flutter: %s | Divergence Vd = %.1f m/s",
+                            f.flutter_status.c_str(), f.divergence_speed_m_s);
+            }
             ImGui::Text("Paris Law Fracture: Kc Critical=%.1f mm | Cycles=%.0f | NDI Every=%.0f cyc (%s)",
                         f.critical_crack_mm, f.cycles_to_critical, f.ndi_interval_cycles, f.fracture_safe ? "OK" : "FAIL");
             ImGui::Text("Thin-Wall Bredt Shear Flow=%.0f N/m | Diag Tension k=%.2f", f.shear_flow_n_m, f.diagonal_tension_k);
