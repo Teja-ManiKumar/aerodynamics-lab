@@ -4,8 +4,10 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -20,100 +22,270 @@ constexpr double kPi = std::numbers::pi_v<double>;
 constexpr double kGravity = 9.80665;
 } // namespace
 
+LinearSystem2x2Stability evaluate_linear_2x2_stability(double a00, double a01, double a10, double a11) {
+    LinearSystem2x2Stability s;
+    if (!std::isfinite(a00) || !std::isfinite(a01) || !std::isfinite(a10) || !std::isfinite(a11)) {
+        return s;
+    }
+    const double tr = a00 + a11;
+    const double det = a00 * a11 - a01 * a10;
+    const double disc = tr * tr - 4.0 * det;
+    std::complex<double> l1, l2;
+    if (disc >= 0.0) {
+        const double sd = std::sqrt(disc);
+        l1 = std::complex<double>(0.5 * (tr + sd), 0.0);
+        l2 = std::complex<double>(0.5 * (tr - sd), 0.0);
+    } else {
+        const double wd = 0.5 * std::sqrt(-disc);
+        l1 = std::complex<double>(0.5 * tr, wd);
+        l2 = std::complex<double>(0.5 * tr, -wd);
+    }
+    s.eig1_real = l1.real();
+    s.eig1_imag = l1.imag();
+    s.eig2_real = l2.real();
+    s.eig2_imag = l2.imag();
+    s.max_eig_real = std::max(s.eig1_real, s.eig2_real);
+    s.stable = (s.max_eig_real < 0.0);
+
+    if (disc < 0.0) {
+        s.wn_rad_s = std::hypot(l1.real(), l1.imag());
+        s.zeta = (s.wn_rad_s > 0.0) ? (-l1.real() / s.wn_rad_s) : 0.0;
+    } else {
+        s.wn_rad_s = (det != 0.0) ? std::sqrt(std::abs(det)) : std::max(std::abs(l1.real()), std::abs(l2.real()));
+        if (det > 0.0 && s.wn_rad_s > 0.0) {
+            s.zeta = -tr / (2.0 * s.wn_rad_s);
+        } else {
+            s.zeta = -s.max_eig_real / std::max(1e-12, s.wn_rad_s);
+        }
+    }
+
+    auto eigen_res_2 = [&](std::complex<double> lam) -> double {
+        std::complex<double> m00 = std::complex<double>(a00, 0.0) - lam;
+        std::complex<double> m01(a01, 0.0);
+        std::complex<double> m10(a10, 0.0);
+        std::complex<double> m11 = std::complex<double>(a11, 0.0) - lam;
+        std::complex<double> v0, v1;
+        if (std::abs(m01) + std::abs(m00) >= std::abs(m10) + std::abs(m11)) {
+            if (std::abs(m01) >= std::abs(m00)) {
+                v0 = m01;
+                v1 = -m00;
+            } else {
+                v0 = m01;
+                v1 = -m00;
+            }
+        } else {
+            v0 = m11;
+            v1 = -m10;
+        }
+        const double nrm = std::hypot(std::abs(v0), std::abs(v1));
+        if (nrm <= 1e-15) {
+            v0 = std::complex<double>(1.0, 0.0);
+            v1 = std::complex<double>(0.0, 0.0);
+        } else {
+            v0 /= nrm;
+            v1 /= nrm;
+        }
+        const auto r0 = m00 * v0 + m01 * v1;
+        const auto r1 = m10 * v0 + m11 * v1;
+        return std::hypot(std::abs(r0), std::abs(r1));
+    };
+    s.eigenpair_residual = std::max(eigen_res_2(l1), eigen_res_2(l2));
+    s.valid = true;
+    return s;
+}
+
 FlightDynamicsControlResult evaluate_flight_dynamics_and_control(const FlightDynamicsControlParams &p) {
     FlightDynamicsControlResult out{};
-    if (p.airspeed_m_s <= 1.0 || p.mass_kg <= 0.05 || p.wing_area_m2 <= 0.01 || p.iyy_kg_m2 <= 1e-5) {
+    out.bode_gain_margin_db = std::numeric_limits<double>::quiet_NaN();
+    out.bode_phase_margin_deg = std::numeric_limits<double>::quiet_NaN();
+    out.ekf15_pos_std_m = std::numeric_limits<double>::quiet_NaN();
+    out.lqr_riccati_residual = std::numeric_limits<double>::quiet_NaN();
+    if (!std::isfinite(p.airspeed_m_s) || p.airspeed_m_s <= 1.0
+        || !std::isfinite(p.mass_kg) || p.mass_kg <= 0.05
+        || !std::isfinite(p.wing_area_m2) || p.wing_area_m2 <= 0.01
+        || !std::isfinite(p.wingspan_m) || p.wingspan_m <= 0.05
+        || !std::isfinite(p.mean_chord_m) || p.mean_chord_m <= 0.01
+        || !std::isfinite(p.ixx_kg_m2) || p.ixx_kg_m2 <= 1e-5
+        || !std::isfinite(p.iyy_kg_m2) || p.iyy_kg_m2 <= 1e-5
+        || !std::isfinite(p.izz_kg_m2) || p.izz_kg_m2 <= 1e-5
+        || !std::isfinite(p.static_margin_frac) || !std::isfinite(p.cl_alpha)
+        || !std::isfinite(p.lqr_q_weight) || p.lqr_q_weight <= 0.0
+        || !std::isfinite(p.lqr_r_weight) || p.lqr_r_weight <= 0.0) {
         return out;
     }
+
     const double v = p.airspeed_m_s;
     const double q_bar = 0.5 * 1.225 * v * v;
-    const double cm_alpha = -std::max(0.05, p.cl_alpha * p.static_margin_frac);
+    // Exact signed static margin: SM < 0 => Cm_alpha > 0 (pitch-unstable), never clamped positive.
+    const double cm_alpha = -p.cl_alpha * p.static_margin_frac;
+    out.cm_alpha = cm_alpha;
 
-    // Longitudinal Short-Period & Phugoid dimensional approximations
     const double m_alpha = (q_bar * p.wing_area_m2 * p.mean_chord_m * cm_alpha) / p.iyy_kg_m2;
     const double m_q = (q_bar * p.wing_area_m2 * p.mean_chord_m * p.mean_chord_m * p.cm_q) / (2.0 * v * p.iyy_kg_m2);
     const double z_w = -(q_bar * p.wing_area_m2 * p.cl_alpha) / (p.mass_kg * v);
-    const double sp_wn2 = std::max(0.5, z_w * m_q - m_alpha);
-    out.short_period_wn_rad_s = std::sqrt(sp_wn2);
-    out.short_period_zeta = std::max(0.05, -(z_w + m_q) / (2.0 * out.short_period_wn_rad_s));
+    const auto sp = evaluate_linear_2x2_stability(z_w, 1.0, m_alpha, m_q);
+    out.short_period_wn_rad_s = sp.wn_rad_s;
+    out.short_period_zeta = sp.zeta;
+    out.short_period_max_eig_real = sp.max_eig_real;
+    out.short_period_eig_residual = sp.eigenpair_residual;
 
     out.phugoid_wn_rad_s = (std::sqrt(2.0) * kGravity) / v;
-    out.phugoid_zeta = 0.055; // Lightly damped L/D ~ 13 phugoid baseline
+    out.phugoid_zeta = 0.055; // Screening phugoid L/D estimate; requires full 4x4 state matrix for longitudinal coupling
 
-    // Lateral-Directional Dutch Roll, Roll Subsidence, Spiral Mode
-    const double n_beta = (q_bar * p.wing_area_m2 * p.wingspan_m * std::max(0.02, p.cn_beta)) / std::max(1e-4, p.izz_kg_m2);
-    const double n_r = -(q_bar * p.wing_area_m2 * p.wingspan_m * p.wingspan_m * 0.14) / (2.0 * v * std::max(1e-4, p.izz_kg_m2));
-    out.dutch_roll_wn_rad_s = std::sqrt(std::max(0.2, n_beta));
-    out.dutch_roll_zeta = std::clamp(-n_r / (2.0 * out.dutch_roll_wn_rad_s) + 0.08, 0.02, 0.9);
-    const double l_p = -(q_bar * p.wing_area_m2 * p.wingspan_m * p.wingspan_m * 0.45) / (2.0 * v * std::max(1e-4, p.ixx_kg_m2));
-    out.roll_tau_s = 1.0 / std::max(0.2, -l_p);
-    out.spiral_pole_1_s = -0.02 + 0.04 * (0.04 + p.cl_beta); // Dihedral < 0 stabilizes spiral mode
-
-    // 2-state Algebraic Riccati (CARE) iterative solver for pitch loop x=[theta, q], u=delta_e
-    const double b_ctrl = std::abs((q_bar * p.wing_area_m2 * p.mean_chord_m * p.cm_de) / p.iyy_kg_m2);
-    const double r_inv = 1.0 / std::max(0.01, p.lqr_r_weight);
-    double p00 = 1.0, p01 = 0.1, p11 = 1.0;
-    const double a01 = 1.0, a10 = m_alpha, a11 = m_q + z_w;
-    for (int it = 0; it < 200; ++it) {
-        const double b2r = b_ctrl * b_ctrl * r_inv;
-        const double dp00 = 2.0 * a10 * p01 + p.lqr_q_weight - b2r * p01 * p01;
-        const double dp01 = a01 * p00 + a11 * p01 + a10 * p11 - b2r * p01 * p11;
-        const double dp11 = 2.0 * (a01 * p01 + a11 * p11) + 0.25 * p.lqr_q_weight - b2r * p11 * p11;
-        p00 = std::max(1e-4, p00 + 0.005 * dp00);
-        p01 += 0.005 * dp01;
-        p11 = std::max(1e-4, p11 + 0.005 * dp11);
+    // Lateral-Directional Dutch Roll, Roll Subsidence, Spiral Mode (signed, no instability clamping)
+    const double n_beta = (q_bar * p.wing_area_m2 * p.wingspan_m * p.cn_beta) / p.izz_kg_m2;
+    const double n_r = -(q_bar * p.wing_area_m2 * p.wingspan_m * p.wingspan_m * 0.14) / (2.0 * v * p.izz_kg_m2);
+    if (n_beta > 0.0) {
+        out.dutch_roll_wn_rad_s = std::sqrt(n_beta);
+        out.dutch_roll_zeta = (-n_r / (2.0 * out.dutch_roll_wn_rad_s)) + 0.08;
+    } else {
+        out.dutch_roll_wn_rad_s = 0.0;
+        out.dutch_roll_zeta = -1.0;
     }
-    out.lqr_k_theta = b_ctrl * r_inv * p01;
-    out.lqr_k_q = b_ctrl * r_inv * p11;
+    const double l_p = -(q_bar * p.wing_area_m2 * p.wingspan_m * p.wingspan_m * 0.45) / (2.0 * v * p.ixx_kg_m2);
+    out.roll_tau_s = (l_p < -1e-12) ? (1.0 / (-l_p)) : std::numeric_limits<double>::infinity();
+    out.spiral_pole_1_s = -0.02 + 0.04 * (0.04 + p.cl_beta);
 
-    // Bode frequency sweep on PID + Pitch Plant with 15 ms actuator lag
+    // Exact closed-form 2x2 CARE solution for [theta, q], A=[[0, 1], [m_alpha, m_q + z_w]], B=[[0], [b_ctrl]]
+    const double b_ctrl = std::abs((q_bar * p.wing_area_m2 * p.mean_chord_m * p.cm_de) / p.iyy_kg_m2);
+    const double a10 = m_alpha;
+    const double a11 = m_q + z_w;
+    const double q00 = p.lqr_q_weight;
+    const double q11 = 0.25 * p.lqr_q_weight;
+    const double r_val = p.lqr_r_weight;
+    const double gamma = (b_ctrl * b_ctrl) / r_val;
+    if (b_ctrl > 1e-12 && gamma > 0.0) {
+        const double p01 = (a10 + std::sqrt(a10 * a10 + gamma * q00)) / gamma;
+        const double p11 = (a11 + std::sqrt(a11 * a11 + gamma * (2.0 * p01 + q11))) / gamma;
+        const double p00 = -a11 * p01 - a10 * p11 + gamma * p01 * p11;
+
+        const double ric00 = 2.0 * a10 * p01 - gamma * p01 * p01 + q00;
+        const double ric01 = p00 + a11 * p01 + a10 * p11 - gamma * p01 * p11;
+        const double ric11 = 2.0 * p01 + 2.0 * a11 * p11 - gamma * p11 * p11 + q11;
+        const double ric_res = std::max({std::abs(ric00), std::abs(ric01), std::abs(ric11)});
+
+        const double k_th = (b_ctrl * p01) / r_val;
+        const double k_q = (b_ctrl * p11) / r_val;
+        const auto cl = evaluate_linear_2x2_stability(0.0, 1.0, a10 - b_ctrl * k_th, a11 - b_ctrl * k_q);
+
+        out.lqr_k_theta = k_th;
+        out.lqr_k_q = k_q;
+        out.lqr_riccati_residual = ric_res;
+        out.lqr_closed_loop_stable = cl.valid && cl.stable;
+        out.lqr_converged = std::isfinite(ric_res) && (ric_res < 1e-10)
+                            && (p00 > 0.0) && ((p00 * p11 - p01 * p01) > 0.0)
+                            && out.lqr_closed_loop_stable;
+    }
+
+    // Populate 20-point display curve (kept 20 points for UI compatibility) + high-res crossover detection
     out.bode_freq_rad_s.clear();
     out.bode_mag_db.clear();
     out.bode_phase_deg.clear();
-    double gm_db = 24.0;
-    double pm_deg = 75.0;
+    const double c0_plant = z_w * m_q - m_alpha;
+    const double c1_plant = -(z_w + m_q);
+    auto eval_ol = [&](double w, double &mag_db_out, double &phase_deg_out) {
+        const std::complex<double> jw(0.0, w);
+        const std::complex<double> ctrl_num = p.pid_kp + p.pid_kd * jw + p.pid_ki / jw;
+        const std::complex<double> plant_den = (jw * jw) + c1_plant * jw + c0_plant;
+        const std::complex<double> delay = std::polar(1.0, -w * 0.015);
+        const std::complex<double> g = (ctrl_num * b_ctrl / plant_den) * delay;
+        const double mag = std::abs(g);
+        mag_db_out = 20.0 * std::log10(std::max(1e-12, mag));
+        phase_deg_out = std::arg(g) * (180.0 / kPi);
+    };
+
+    double prev_unwrapped = 0.0;
     for (int k = 0; k < 20; ++k) {
         const double w = 0.4 * std::pow(1.45, k);
-        // Open-loop G(jw) ~ (kp + kd*jw + ki/(jw)) * b_ctrl / (-w^2 + j*w*(-a11) + sp_wn2) * exp(-j*w*0.015)
-        const double num_re = p.pid_kp * b_ctrl;
-        const double num_im = (p.pid_kd * w - p.pid_ki / w) * b_ctrl;
-        const double den_re = sp_wn2 - w * w;
-        const double den_im = w * std::max(0.5, -a11);
-        const double mag = std::hypot(num_re, num_im) / std::max(1e-4, std::hypot(den_re, den_im));
-        double phase = (std::atan2(num_im, num_re) - std::atan2(den_im, den_re) - w * 0.015) * (180.0 / kPi);
-        while (phase > 0.0) phase -= 360.0;
-        const double mag_db = 20.0 * std::log10(std::max(1e-4, mag));
+        double mdb = 0.0, ph = 0.0;
+        eval_ol(w, mdb, ph);
+        if (k == 0) {
+            while (ph > 180.0) ph -= 360.0;
+            while (ph <= -180.0) ph += 360.0;
+            if (ph > 0.0 && (p.pid_ki > 0.0 || ph > 90.0)) ph -= 360.0;
+        } else {
+            double dp = ph - prev_unwrapped;
+            while (dp > 180.0) { ph -= 360.0; dp -= 360.0; }
+            while (dp < -180.0) { ph += 360.0; dp += 360.0; }
+        }
+        prev_unwrapped = ph;
         out.bode_freq_rad_s.push_back(w);
-        out.bode_mag_db.push_back(mag_db);
-        out.bode_phase_deg.push_back(phase);
-        if (std::abs(mag_db) < 3.5) {
-            pm_deg = std::min(pm_deg, 180.0 + phase);
-        }
-        if (phase <= -175.0 && phase >= -195.0) {
-            gm_db = std::min(gm_db, -mag_db);
-        }
+        out.bode_mag_db.push_back(mdb);
+        out.bode_phase_deg.push_back(ph);
     }
-    out.bode_gain_margin_db = gm_db;
-    out.bode_phase_margin_deg = std::max(0.0, pm_deg);
 
-    // Avionics Data Buses: ARINC 429 (100 kbps, 32-bit/word) & MIL-STD-1553B (1 Mbps, 20-bit words)
+    // 400-point log grid [0.05, 1000] rad/s for genuine Gain/Phase Crossover detection (never fake defaults)
+    double prev_mdb = 0.0, prev_ph = 0.0;
+    double worst_gm = std::numeric_limits<double>::infinity();
+    double worst_pm = std::numeric_limits<double>::infinity();
+    bool has_gm = false;
+    bool has_pm = false;
+    const int n_fine = 400;
+    const double w_lo = std::log(0.05), w_hi = std::log(1000.0);
+    for (int k = 0; k < n_fine; ++k) {
+        const double w = std::exp(w_lo + (w_hi - w_lo) * (static_cast<double>(k) / (n_fine - 1)));
+        double mdb = 0.0, ph = 0.0;
+        eval_ol(w, mdb, ph);
+        if (k == 0) {
+            while (ph > 180.0) ph -= 360.0;
+            while (ph <= -180.0) ph += 360.0;
+            if (ph > 0.0) ph -= 360.0;
+        } else {
+            double dp = ph - prev_ph;
+            while (dp > 180.0) { ph -= 360.0; dp -= 360.0; }
+            while (dp < -180.0) { ph += 360.0; dp += 360.0; }
+
+            if ((prev_mdb >= 0.0 && mdb <= 0.0) || (prev_mdb <= 0.0 && mdb >= 0.0)) {
+                const double dm = mdb - prev_mdb;
+                const double frac = (std::abs(dm) < 1e-15) ? 0.5 : std::clamp(-prev_mdb / dm, 0.0, 1.0);
+                const double p_cross = prev_ph + frac * (ph - prev_ph);
+                worst_pm = std::min(worst_pm, 180.0 + p_cross);
+                has_pm = true;
+            }
+            const double t0 = prev_ph + 180.0;
+            const double t1 = ph + 180.0;
+            if ((t0 >= 0.0 && t1 <= 0.0) || (t0 <= 0.0 && t1 >= 0.0)) {
+                const double dt = t1 - t0;
+                const double frac = (std::abs(dt) < 1e-15) ? 0.5 : std::clamp(-t0 / dt, 0.0, 1.0);
+                const double m_cross = prev_mdb + frac * (mdb - prev_mdb);
+                worst_gm = std::min(worst_gm, -m_cross);
+                has_gm = true;
+            }
+        }
+        prev_mdb = mdb;
+        prev_ph = ph;
+    }
+    out.bode_gain_margin_finite = has_gm;
+    out.bode_phase_margin_finite = has_pm;
+    if (has_gm) out.bode_gain_margin_db = worst_gm;
+    if (has_pm) out.bode_phase_margin_deg = worst_pm;
+
+    // Avionics Data Buses: ARINC 429 (100 kbps, 32-bit/word) & MIL-STD-1553B (1 Mbps)
     out.arinc429_bus_util_pct = (static_cast<double>(p.arinc429_rate_hz) * 18.0 * 32.0 / 100000.0) * 100.0;
     out.mil1553_bus_util_pct = (static_cast<double>(p.mil1553_msgs_per_frame) * 50.0 * 640.0 / 1000000.0) * 100.0;
-    out.modes_stable = (out.short_period_zeta >= 0.30) && (out.dutch_roll_zeta >= 0.08) && (out.spiral_pole_1_s <= 0.05);
-    out.control_margins_ok = (out.bode_gain_margin_db >= 6.0) && (out.bode_phase_margin_deg >= 35.0) &&
-                             (out.arinc429_bus_util_pct <= 70.0) && (out.mil1553_bus_util_pct <= 70.0);
-    // MIL-F-8785C / MIL-STD-1797 Flying Qualities Level classification + TECS/L1/ES-EKF sizing metrics
-    if (out.short_period_zeta >= 0.35 && out.dutch_roll_zeta >= 0.12 && out.phugoid_zeta >= 0.04 && out.spiral_pole_1_s <= 0.03) {
+    out.modes_stable = sp.valid && sp.stable && (n_beta > 0.0) && (out.dutch_roll_zeta > 0.0) && (out.spiral_pole_1_s < 0.0);
+    out.control_margins_ok = out.modes_stable
+                             && (!has_gm || out.bode_gain_margin_db >= 6.0)
+                             && (!has_pm || out.bode_phase_margin_deg >= 35.0)
+                             && (out.arinc429_bus_util_pct <= 70.0)
+                             && (out.mil1553_bus_util_pct <= 70.0);
+
+    if (!out.modes_stable) {
+        out.flying_qualities_level = 0;
+    } else if (out.short_period_zeta >= 0.35 && out.dutch_roll_zeta >= 0.12 && out.phugoid_zeta >= 0.04 && out.spiral_pole_1_s < 0.0) {
         out.flying_qualities_level = 1;
-    } else if (out.short_period_zeta >= 0.20 && out.dutch_roll_zeta >= 0.05 && out.spiral_pole_1_s <= 0.08) {
+    } else if (out.short_period_zeta >= 0.20 && out.dutch_roll_zeta >= 0.05) {
         out.flying_qualities_level = 2;
     } else {
         out.flying_qualities_level = 3;
     }
-    out.tecs_crossover_hz = std::min(1.2, out.short_period_wn_rad_s / (2.0 * kPi * 4.5));
+    out.tecs_crossover_hz = out.short_period_wn_rad_s / (2.0 * kPi * 4.5);
     out.l1_lookahead_m = std::max(25.0, 2.4 * v);
-    out.ekf15_pos_std_m = 0.24; // Steady-state GPS/IMU 15-state ES-EKF RMS error envelope
-    out.hil_mavlink_ready = true;
+    // Do NOT fabricate a fixed EKF RMS or hardware HIL readiness inside open-loop linear analysis.
+    out.ekf15_pos_std_available = false;
+    out.ekf15_pos_std_m = std::numeric_limits<double>::quiet_NaN();
+    out.hil_mavlink_ready = false;
+    out.hil_status = "UNVERIFIED_OPEN_LOOP_ANALYSIS_ONLY";
     out.valid = true;
     return out;
 }

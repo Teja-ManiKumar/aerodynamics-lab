@@ -119,6 +119,9 @@ class AxialLoad:
     power_w: float
     air_density_kg_m3: float
     diameter_m: float
+    eta_prop: float | None = None
+    reynolds_number: float | None = None
+    tip_mach: float | None = None
 
 
 class AxialPropellerModel:
@@ -222,11 +225,19 @@ class AxialPropellerModel:
         torque_n_m = (air_density_kg_m3 * n_rev_s ** 2 * self._diameter_m ** 5 * cp
                       / (2.0 * pi))
         power_w = 2.0 * pi * n_rev_s * torque_n_m
+        # Propulsive efficiency eta_prop = T*V / P_shaft = J*CT / CP for propulsive V_a > 0, CT >= 0, CP > 0.
+        # At static V_a == 0, useful translational power TV == 0 -> eta_prop = 0.0 (not Hover Figure of Merit).
+        if axial_speed_m_s == 0.0:
+            eta_prop: float | None = 0.0
+        elif cp > 0.0 and ct >= 0.0:
+            eta_prop = (j * ct) / cp
+        else:
+            eta_prop = None
         return AxialLoad(
             rpm=rpm, n_rev_s=n_rev_s, axial_speed_m_s=axial_speed_m_s, j=j,
             ct=ct, cp=cp, thrust_n=thrust_n, torque_n_m=torque_n_m,
             power_w=power_w, air_density_kg_m3=air_density_kg_m3,
-            diameter_m=self._diameter_m)
+            diameter_m=self._diameter_m, eta_prop=eta_prop)
 
 
 def body_frame_force(load: AxialLoad, axis_body: np.ndarray) -> np.ndarray:

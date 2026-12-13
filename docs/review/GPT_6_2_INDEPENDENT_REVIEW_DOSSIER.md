@@ -539,6 +539,25 @@ Completed bounded Original Phase 6 review, repairs, extensions, and independent 
    - Host `pytest`: `75/75` targeted Phase 6/structural/material passed (`10.63s`); full `pytest` prior to `reconcile_registry.py` ran `1522 passed, 27 skipped, 2 failed` (registry hash drift only), and post-reconcile registry tests passed **`8/8` (`2.87s`)**; `5/5` governance `--check` scripts exited `0`.
    - `.local/cad-venv` CAD & project-assets (`43 passed, 12 failed`) + worker suite (`21 passed, 12 failed`): all `12` failures on `insufficient_memory_headroom` (`2427.1 / 15865.6 MiB` free RAM). H8 cantilever shear locking (`52.90%->23.01%->11.22%`), small-strain J2/CLT assumptions, `"UNVERIFIED_ESTIMATE"` catalog data, and `0/20` physical acceptance campaigns remain honestly open.
 
+---
+
+## 18. Original Phase 7: Propulsion, Electronics, Flight Dynamics and Control (`63528f6` -> HEAD)
+
+Completed bounded Original Phase 7 review, repairs, extensions, and independent verification in [`PHASE_7_PROPULSION_ELECTRONICS_FLIGHT_CONTROL_REPORT.md`](PHASE_7_PROPULSION_ELECTRONICS_FLIGHT_CONTROL_REPORT.md) and [`vv_phase7_propulsion_flight_control.json`](vv_phase7_propulsion_flight_control.json) while preserving Phases 1–6 baselines, frozen WP1–WP3 contracts, frozen historical `vv_*` JSONs, and Electrophysics Lab isolation unchanged (plus Phase 6 report Fixture B2 $\nu=0.33$ analytical reference distinction `-236.765 MPa` vs computed `-236.901 MPa`):
+
+1. **2-RC Battery Energy Balance, Propulsion, Motor/ESC & Kirchhoff Network (`thevenin_battery.py`, `electrical_network.py`, `axial_prop.py`):**
+   - Replaced steady $I^2(R_0+R_1+R_2)$ heating in `thevenin_battery.py` with exact interval-integrated RC dissipation $\int_0^{\Delta t} v_j^2/R_j\,ds$, exact ZOH affine thermal balance, SOC-exhaustion cutoff, and strict parameter validation ($t=0^+$ `28.800 W`, steady `34.200 W`, electrical/thermal balance residuals `< 1e-10 J` across timestep refinement).
+   - Added SI lumped motor/ESC power conservation (`Pin=285.42 W, Pout=233.60 W, Ploss=44.22 W, Pstor=7.60 W, err=0`) with fail-closed convention/torque/current/voltage checks, nodal KCL/KVL DC wiring network (`kcl_res=3.245e-12 A`, `p_err=4.093e-12 W`), and explicit $\eta_{\text{prop}}=J C_T/C_P$ on `axial_prop.py`.
+2. **Flight Dynamics, Fixed-Wing Applicability, Control Stability, Estimators & MAVLink (`flight_rk4.{hpp,cpp}`, `controls_and_systems.{hpp,cpp}`, `control_compiler_pro.cpp`, `sixdof_fixed_wing.py`, `eigen_lqr_bode.py`, `ekf_estimator.py`, `gnc_autopilot_hil.py`, `hil_serial.py`):**
+   - Rejected nonfinite/zero quaternions instead of identity fallback; blocked reversed (`u <= 0`) and near-zero (`< 2 m/s`) flow in C++ and Python fixed-wing aero; added full $3\times 3$ SPD inertia & component-rotor coupled `run_coupled_multirotor_rk4` (hover force/torque err `0`, torque-free $L$/$KE$ rel err `9.13e-13`/`9.87e-14`, partial-dt const-accel err `2.22e-16 m`, degraded `r0` bus voltage `24.37 V -> 19.91 V`).
+   - Removed negative static-margin and positive damping masking (`SM=-0.15 -> cm_alpha=+0.735, max_eig_real=+1.96724, modes_stable=false`), added exact closed-form CARE Riccati verification (`1.78e-15` C++, `4.62e-14` Python), fine crossover Bode detection without `24/75` defaults, and removed hardcoded `ekf15_pos_std_m=0.24` / `hil_mavlink_ready=true`.
+   - Fixed `EsEkf15.update_gps_baro` attitude injection `dx[6:9]`, routed autopilot rate feedback to delayed bias-corrected gyro, fixed MAVLink `#93` `<QQ16fB` 16-channel wire order + incompatible-flag rejection + golden-packet test, and classified static `serial_rx_bytes` as `synthetic_packet_injection`.
+3. **Observed Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - `packages/engineering-core/build`: **`16/16 passed` (`347.77s`)**; `apps/native/build`: **`17/17 passed` (`438.69s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
+   - Host full `python -m pytest -v --tb=short`: **`1529 passed, 27 skipped` (`0 failures`, `1247.04s`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`110.51s`)**; worker lifecycle: **`33 passed` (`60.83s`)**; `5/5` governance `--check` scripts exited `0`.
+   - `P0D-018` hardware FC bench, battery dyno campaigns (`0/20` registry physical acceptance), and windmilling/deep-stall/Phase-8 multiphysics remain honestly open.
+
+
 
 
 

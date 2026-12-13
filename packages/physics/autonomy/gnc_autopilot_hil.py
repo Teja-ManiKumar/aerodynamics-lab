@@ -586,9 +586,10 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
             roll_est, _, _ = _euler_from_quat_wxyz(ekf.q)
             alt_est = float(ekf.p[2])
             spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
+            om_est = delayed_gyro - ekf.bg
             pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
-            de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_true[1]))
-            da_raw = -1.8 * roll_est - 0.3 * float(om_true[0])
+            de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_est[1]))
+            da_raw = -1.8 * roll_est - 0.3 * float(om_est[0])
             thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
             de_norm = max(-1.0, min(1.0, de_raw))
             da_norm = max(-1.0, min(1.0, da_raw))

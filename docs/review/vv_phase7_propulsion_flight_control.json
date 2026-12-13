@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "phase": "ORIGINAL_PHASE_7_PROPULSION_ELECTRONICS_FLIGHT_CONTROL",
+  "all_passed": true,
+  "flight_dynamics": {
+    "hover_trim_ok": true,
+    "hover_force_err_n": 0,
+    "hover_torque_err_nm": 0,
+    "asym_moment_map_ok": true,
+    "asym_torque_err_nm": 0,
+    "torque_free_conservation_ok": true,
+    "torque_free_angmom_rel_err": 9.13283e-13,
+    "torque_free_ke_rel_err": 9.87257e-14,
+    "const_accel_and_partial_dt_ok": true,
+    "const_accel_pos_err_m": 2.22045e-16,
+    "nonfinite_quat_rejected_ok": true,
+    "fixed_wing_reversed_rejected_ok": true
+  },
+  "control_stability": {
+    "diag_stable_vs_unstable_ok": true,
+    "neg_static_margin_unmasked_ok": true,
+    "no_crossover_honest_ok": true,
+    "care_riccati_ok": true,
+    "care_riccati_residual": 1.77636e-15
+  },
+  "integrated_system": {
+    "coupled_aircraft_system_ok": true,
+    "nominal_min_bus_v": 24.3735,
+    "degraded_r0_min_bus_v": 19.9106,
+    "nominal_pack_temp_c": 25.0416,
+    "degraded_r0_pack_temp_c": 25.2664
+  }
+}

@@ -31,8 +31,11 @@ struct FlightDynamicsControlParams {
 
 struct FlightDynamicsControlResult {
     bool valid = false;
+    double cm_alpha = 0.0;
     double short_period_wn_rad_s = 0.0;
     double short_period_zeta = 0.0;
+    double short_period_max_eig_real = 0.0;
+    double short_period_eig_residual = 0.0;
     double phugoid_wn_rad_s = 0.0;
     double phugoid_zeta = 0.0;
     double dutch_roll_wn_rad_s = 0.0;
@@ -41,21 +44,43 @@ struct FlightDynamicsControlResult {
     double spiral_pole_1_s = 0.0;
     double lqr_k_theta = 0.0;
     double lqr_k_q = 0.0;
+    bool lqr_converged = false;
+    double lqr_riccati_residual = 0.0;
+    bool lqr_closed_loop_stable = false;
     double bode_gain_margin_db = 0.0;
     double bode_phase_margin_deg = 0.0;
+    bool bode_gain_margin_finite = false;
+    bool bode_phase_margin_finite = false;
     double arinc429_bus_util_pct = 0.0;
     double mil1553_bus_util_pct = 0.0;
     std::vector<double> bode_freq_rad_s;
     std::vector<double> bode_mag_db;
     std::vector<double> bode_phase_deg;
-    bool modes_stable = true;
-    bool control_margins_ok = true;
-    int flying_qualities_level = 1;
+    bool modes_stable = false;
+    bool control_margins_ok = false;
+    int flying_qualities_level = 0; // 0 = unavailable/unstable screening only
     double tecs_crossover_hz = 0.0;
     double l1_lookahead_m = 0.0;
     double ekf15_pos_std_m = 0.0;
-    bool hil_mavlink_ready = true;
+    bool ekf15_pos_std_available = false;
+    bool hil_mavlink_ready = false;
+    std::string hil_status = "UNVERIFIED_OPEN_LOOP_ANALYSIS_ONLY";
 };
+
+struct LinearSystem2x2Stability {
+    bool valid = false;
+    bool stable = false;
+    double eig1_real = 0.0;
+    double eig1_imag = 0.0;
+    double eig2_real = 0.0;
+    double eig2_imag = 0.0;
+    double max_eig_real = 0.0;
+    double wn_rad_s = 0.0;
+    double zeta = 0.0;
+    double eigenpair_residual = 0.0;
+};
+
+LinearSystem2x2Stability evaluate_linear_2x2_stability(double a00, double a01, double a10, double a11);
 
 struct CarpetSizingSafetyParams {
     double mass_kg = 4.5;

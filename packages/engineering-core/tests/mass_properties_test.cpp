@@ -411,10 +411,20 @@ int main() {
         return 39;
     }
     const auto ctl = lab::evaluate_flight_dynamics_and_control({});
-    if (!ctl.valid || !ctl.modes_stable || ctl.lqr_k_theta <= 0.0 || ctl.bode_freq_rad_s.size() != 20 ||
-        ctl.arinc429_bus_util_pct <= 0.0 || ctl.flying_qualities_level < 1 || ctl.flying_qualities_level > 2 ||
-        ctl.tecs_crossover_hz <= 0.0 || ctl.l1_lookahead_m < 25.0 || ctl.ekf15_pos_std_m <= 0.0 || !ctl.hil_mavlink_ready) {
+    if (!ctl.valid || !ctl.modes_stable || !ctl.lqr_converged || ctl.lqr_riccati_residual > 1e-10
+        || ctl.lqr_k_theta <= 0.0 || ctl.bode_freq_rad_s.size() != 20
+        || ctl.arinc429_bus_util_pct <= 0.0 || ctl.flying_qualities_level < 1 || ctl.flying_qualities_level > 2
+        || ctl.tecs_crossover_hz <= 0.0 || ctl.l1_lookahead_m < 25.0
+        || ctl.ekf15_pos_std_available || ctl.hil_mavlink_ready) {
         std::cerr << "Controls/LQR/Bode/Buses/GNC check failed\n";
+        return 40;
+    }
+    lab::FlightDynamicsControlParams ctl_unstable_p;
+    ctl_unstable_p.static_margin_frac = -0.15;
+    const auto ctl_unstable = lab::evaluate_flight_dynamics_and_control(ctl_unstable_p);
+    if (!ctl_unstable.valid || ctl_unstable.modes_stable || ctl_unstable.short_period_max_eig_real <= 0.0
+        || ctl_unstable.flying_qualities_level != 0) {
+        std::cerr << "Negative static margin must report unstable pitch modes cleanly\n";
         return 40;
     }
     const auto sz3 = lab::evaluate_carpet_sizing_and_safety({});

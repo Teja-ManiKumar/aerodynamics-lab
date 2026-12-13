@@ -87,7 +87,7 @@ Using a standalone baseline harness prior to code modifications:
 ### 5.1 Thermoelasticity (Fixtures A–E + Conformal + Negative)
 - **Fixture A (Free expansion $1\text{ m}, E=70\text{ GPa}, \alpha=23\times 10^{-6}\text{ K}^{-1}, \Delta T=50\text{ K}$):** `fixture_A_free_disp_x_mm = 1.15`, `fixture_A_free_vm_mpa = 3.09796e-11`, `fixture_A_conformal_disp_x_mm = 1.15` (`ok=true`)
 - **Fixture B (Uniaxial restrained $\varepsilon_{xx}=0$, free $y,z$, expected $-80.5\text{ MPa}$):** `fixture_B_sigma_xx_mpa = -80.5463` (`ok=true`)
-- **Fixture B2 (3D fixed $\varepsilon=0$, $\nu=0.3$, expected $-3K\alpha\Delta T = -236.901\text{ MPa}$):** `fixture_B2_sigma_xx_mpa = -236.901` (`ok=true`)
+- **Fixture B2 (3D fixed $\varepsilon=0$, $\nu=0.33$, small-strain analytical reference $-3K\alpha\Delta T \approx -236.765\text{ MPa}$):** computed Total Lagrangian `fixture_B2_sigma_xx_mpa = -236.901` (`ok=true`)
 - **Fixture C (Small $\Delta T = 0.5\text{ K}$):** `fixture_C_disp_x_mm = 0.0115` (`ok=true`)
 - **Fixture D (Cooling $\Delta T = -50\text{ K}$):** `fixture_D_disp_x_mm = -1.15` (`ok=true`)
 - **Fixture E (Distinct synthetic material expansion):** `fixture_E_disp_x_mm = 0.825819` (`ok=true`)

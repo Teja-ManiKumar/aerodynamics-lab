@@ -25,11 +25,13 @@ def test_mavlink_v2_hil_codec_and_probe() -> None:
     a_pkt = encode_hil_actuator_controls([0.52, 0.54, 0.52, 0.54], time_usec=45000)
     a_dec = decode_mavlink_v2_frame(a_pkt)
     assert a_dec["msg_id"] == 93 and a_dec["crc_ok"]
-    assert abs(a_dec["controls"][1] - 0.54) < 1e-3
+    assert len(a_dec["controls"]) == 16
+    assert abs(a_dec["controls"][1] - 0.54) < 1e-6
 
     probe = run_hil_bridge_probe({"mode": "loopback", "rc_throttle": 0.62})
     assert probe["mavlink_loopback_ok"] is True
-    assert probe["decoded_motor_pwm"] == [0.62, 0.62, 0.62, 0.62]
+    assert probe["evidence_classification"] == "software_loopback_codec_test"
+    assert probe["decoded_controls_norm_4"] == [0.62, 0.62, 0.62, 0.62]
 
     # Live serial without verified MAVLink HEARTBEAT rx bytes must never claim physical board connected
     unverified_live = run_hil_bridge_probe({"mode": "live_serial", "rc_throttle": 0.50})

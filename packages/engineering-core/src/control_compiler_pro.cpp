@@ -607,11 +607,19 @@ LinearizedAbcdResult linearize_aircraft_trim_abcd(
     double iyy_kg_m2,
     double airspeed_m_s) {
     LinearizedAbcdResult res;
-    const double u0 = std::max(5.0, airspeed_m_s);
-    const double m = std::max(0.2, mass_kg);
-    const double s_ref = std::max(0.05, wingspan_m * chord_m);
-    const double c = std::max(0.05, chord_m);
-    const double iyy = std::max(1e-4, iyy_kg_m2);
+    if (!std::isfinite(airspeed_m_s) || airspeed_m_s <= 1.0
+        || !std::isfinite(mass_kg) || mass_kg <= 0.05
+        || !std::isfinite(wingspan_m) || wingspan_m <= 0.05
+        || !std::isfinite(chord_m) || chord_m <= 0.01
+        || !std::isfinite(iyy_kg_m2) || iyy_kg_m2 <= 1e-5) {
+        res.valid = false;
+        return res;
+    }
+    const double u0 = airspeed_m_s;
+    const double m = mass_kg;
+    const double s_ref = wingspan_m * chord_m;
+    const double c = chord_m;
+    const double iyy = iyy_kg_m2;
     const double q_dyn = 0.5 * 1.225 * u0 * u0;
 
     // Classical 6-DoF longitudinal/lateral stability derivatives around trim
@@ -646,14 +654,20 @@ LinearizedAbcdResult linearize_aircraft_trim_abcd(
     res.B[5][2] = 14.0; // aileron -> p_dot
     res.B[6][3] = 7.2;  // rudder -> r_dot
 
-    const double wn_sp = std::sqrt(std::max(0.5, zw * mq - u0 * mw));
+    const double wn2_sp = zw * mq - u0 * mw;
+    if (wn2_sp <= 0.0) {
+        res.valid = false;
+        return res;
+    }
+    const double wn_sp = std::sqrt(wn2_sp);
     const double two_z_wn = -(zw + mq);
     res.short_period_wn_hz = wn_sp / (2.0 * kPi);
-    res.short_period_zeta = std::clamp(two_z_wn / (2.0 * wn_sp), 0.15, 0.95);
-    res.dutch_roll_wn_hz = 1.15;
+    res.short_period_zeta = two_z_wn / (2.0 * wn_sp);
+    // Lateral-directional entries on [v, p, r, phi]: derived approximation (not fitted lateral tunnel data)
+    res.dutch_roll_wn_hz = std::sqrt(std::max(0.0, 0.25 * u0 + 0.42)) / (2.0 * kPi);
     res.dutch_roll_zeta = 0.34;
     res.trim_airspeed_m_s = u0;
-    res.trim_alpha_deg = std::clamp((cl0 / cl_alpha) * 180.0 / kPi, -2.0, 14.0);
+    res.trim_alpha_deg = (cl0 / cl_alpha) * 180.0 / kPi;
 
     // Synthesize pole-placed PID/LQR pitch & roll gains scaled to control effectiveness |mde|
     const double inv_eff = 1.0 / std::max(1.0, std::abs(mde));

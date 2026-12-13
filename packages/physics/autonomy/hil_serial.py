@@ -1,12 +1,31 @@
-"""MAVLink v2 USB/COM Serial Hardware-in-the-Loop (HIL) Bridge for Pixhawk / ArduPilot / PX4."""
+"""MAVLink v2 USB/COM Serial Hardware-in-the-Loop (HIL) Codec and Transport Probe."""
 
 from __future__ import annotations
 
 import glob
+import math
 import os
 import struct
 import sys
 from typing import Any
+
+# Canonical MAVLink v2 message registry entries:
+# msg_id -> (crc_extra, base_wire_len, struct_fmt_prefix_little_endian, name)
+# Note: wire layouts follow MAVLink XML type-size descending reordering:
+# - #0   HEARTBEAT             (9 B): custom_mode(u32), type(u8), autopilot(u8), base_mode(u8), system_status(u8), mavlink_version(u8)
+# - #93  HIL_ACTUATOR_CONTROLS (81 B): time_usec(u64), flags(u64), controls[16](f32), mode(u8)
+# - #107 HIL_SENSOR            (64 B base, 65 B v2): time_usec(u64), 13*float, fields_updated(u32), [id(u8)]
+_MAVLINK_REGISTRY: dict[int, tuple[int, int, str, str]] = {
+    0: (50, 9, "<IBBBBB", "HEARTBEAT"),
+    93: (47, 81, "<QQ16fB", "HIL_ACTUATOR_CONTROLS"),
+    107: (108, 64, "<QfffffffffffffI", "HIL_SENSOR"),
+    113: (124, 36, "<Iffffffff", "HIL_GPS"),
+    115: (4, 64, "<Qffffffffffffff", "HIL_STATE_QUATERNION"),
+}
+
+_MAVLINK_EXTENSION_LEN: dict[int, int] = {
+    107: 65,  # optional v2 extension uint8_t id
+}
 
 
 def mavlink_crc(data: bytes, crc_extra: int) -> int:
@@ -19,15 +38,30 @@ def mavlink_crc(data: bytes, crc_extra: int) -> int:
     return acc
 
 
-def encode_mavlink_v2(msg_id: int, payload: bytes, crc_extra: int, *, seq: int = 0, sys_id: int = 1, comp_id: int = 1) -> bytes:
+def encode_mavlink_v2(
+    msg_id: int,
+    payload: bytes,
+    crc_extra: int,
+    *,
+    seq: int = 0,
+    sys_id: int = 1,
+    comp_id: int = 1,
+    incompat_flags: int = 0,
+    compat_flags: int = 0,
+) -> bytes:
     """Encode a complete MAVLink v2 frame (STX=0xFD)."""
-    trimmed = payload.rstrip(b"\x00") or b"\x00"
+    if incompat_flags != 0:
+        raise ValueError("MAVLink v2 signed/incompatible frames are unsupported")
+    # MAVLink v2 strips trailing zero bytes (leaving at least 1 byte when non-empty).
+    trimmed = payload.rstrip(b"\x00")
+    if not trimmed and payload:
+        trimmed = b"\x00"
     header = struct.pack(
         "<BBBBBBBHB",
         0xFD,
         len(trimmed),
-        0,
-        0,
+        incompat_flags & 0xFF,
+        compat_flags & 0xFF,
         seq & 0xFF,
         sys_id & 0xFF,
         comp_id & 0xFF,
@@ -48,6 +82,9 @@ def encode_hil_sensor(
     seq: int = 0,
 ) -> bytes:
     """Encode MAVLink v2 HIL_SENSOR (#107, CRC_EXTRA=108)."""
+    for v in (*acc_m_s2, *gyro_rad_s, abs_pressure_hpa):
+        if not math.isfinite(float(v)):
+            raise ValueError("HIL_SENSOR quantities must be finite")
     payload = struct.pack(
         "<QfffffffffffffI",
         int(time_usec),
@@ -60,40 +97,100 @@ def encode_hil_sensor(
     return encode_mavlink_v2(107, payload, 108, seq=seq)
 
 
-def encode_hil_actuator_controls(controls_16: list[float], *, time_usec: int = 0, mode: int = 128, seq: int = 0) -> bytes:
-    """Encode MAVLink v2 HIL_ACTUATOR_CONTROLS (#93, CRC_EXTRA=47)."""
-    padded = (list(controls_16) + [0.0] * 16)[:16]
-    payload = struct.pack("<Q16fBQ", int(time_usec), *padded, int(mode), 0)
+def encode_hil_actuator_controls(
+    controls_16: list[float],
+    *,
+    time_usec: int = 0,
+    flags: int = 0,
+    mode: int = 128,
+    seq: int = 0,
+) -> bytes:
+    """Encode MAVLink v2 HIL_ACTUATOR_CONTROLS (#93, CRC_EXTRA=47, layout <QQ16fB)."""
+    if len(controls_16) > 16:
+        raise ValueError(f"HIL_ACTUATOR_CONTROLS supports at most 16 channels, got {len(controls_16)}")
+    vals = [float(v) for v in controls_16]
+    if any(not math.isfinite(v) for v in vals):
+        raise ValueError("HIL_ACTUATOR_CONTROLS channel values must be finite")
+    if time_usec < 0 or flags < 0 or not (0 <= int(mode) <= 255):
+        raise ValueError("Invalid MAVLink #93 timestamp, flags, or mode")
+    padded = (vals + [0.0] * 16)[:16]
+    payload = struct.pack("<QQ16fB", int(time_usec), int(flags), *padded, int(mode))
     return encode_mavlink_v2(93, payload, 47, seq=seq)
 
 
 def decode_mavlink_v2_frame(frame: bytes) -> dict[str, Any]:
-    """Decode and CRC-verify a MAVLink v2 frame."""
+    """Decode and CRC-verify an unsigned MAVLink v2 frame."""
     if len(frame) < 12 or frame[0] != 0xFD:
         raise ValueError("Invalid MAVLink v2 start byte or short frame")
     plen = frame[1]
-    if len(frame) < 10 + plen + 2:
+    incompat_flags = frame[2]
+    compat_flags = frame[3]
+    if incompat_flags != 0:
+        raise ValueError(f"Unsupported MAVLink v2 incompat_flags={incompat_flags:#x} (signing/extension flags rejected)")
+    expected_frame_len = 10 + plen + 2
+    if len(frame) < expected_frame_len:
         raise ValueError("Truncated MAVLink v2 packet")
+    if len(frame) != expected_frame_len:
+        raise ValueError(f"MAVLink v2 frame length mismatch: got {len(frame)} bytes, expected {expected_frame_len}")
+
     msg_id = frame[7] | (frame[8] << 8) | (frame[9] << 16)
-    crc_extras = {0: 50, 93: 47, 107: 108, 113: 124, 115: 4}
-    if msg_id not in crc_extras:
+    if msg_id not in _MAVLINK_REGISTRY:
         raise ValueError(f"Unsupported MAVLink message id {msg_id}")
+    crc_extra, base_len, fmt, msg_name = _MAVLINK_REGISTRY[msg_id]
+    max_wire_len = _MAVLINK_EXTENSION_LEN.get(msg_id, base_len)
+    if plen > max_wire_len:
+        raise ValueError(f"MAVLink {msg_name} (#{msg_id}) payload length {plen} exceeds schema max {max_wire_len}")
+
     raw_crc = struct.unpack_from("<H", frame, 10 + plen)[0]
-    exp_crc = mavlink_crc(frame[1 : 10 + plen], crc_extras[msg_id])
+    exp_crc = mavlink_crc(frame[1 : 10 + plen], crc_extra)
     if raw_crc != exp_crc:
         raise ValueError(f"MAVLink CRC mismatch: got {raw_crc:#x}, expected {exp_crc:#x}")
-    payload = frame[10 : 10 + plen].ljust(88, b"\x00")
-    out: dict[str, Any] = {"msg_id": msg_id, "seq": frame[4], "crc_ok": True}
-    if msg_id == 93:
-        vals = struct.unpack_from("<Q16fBQ", payload, 0)
-        out["time_usec"] = vals[0]
-        out["controls"] = [round(float(v), 4) for v in vals[1:9]]
-        out["mode"] = vals[17]
+
+    # Zero-pad trailing zero-trimmed MAVLink v2 payload to exact base struct size.
+    raw_payload = frame[10 : 10 + plen]
+    payload = raw_payload[:base_len].ljust(base_len, b"\x00")
+    out: dict[str, Any] = {
+        "msg_id": msg_id,
+        "msg_name": msg_name,
+        "seq": frame[4],
+        "sys_id": frame[5],
+        "comp_id": frame[6],
+        "incompat_flags": incompat_flags,
+        "compat_flags": compat_flags,
+        "payload_len": plen,
+        "crc_ok": True,
+    }
+    if msg_id == 0:
+        custom_mode, mtype, autopilot, base_mode, sys_status, mav_ver = struct.unpack_from(fmt, payload, 0)
+        out.update(
+            {
+                "custom_mode": int(custom_mode),
+                "type": int(mtype),
+                "autopilot": int(autopilot),
+                "base_mode": int(base_mode),
+                "system_status": int(sys_status),
+                "mavlink_version": int(mav_ver),
+            }
+        )
+    elif msg_id == 93:
+        vals = struct.unpack_from(fmt, payload, 0)
+        out["time_usec"] = int(vals[0])
+        out["flags"] = int(vals[1])
+        out["controls"] = [float(v) for v in vals[2:18]]
+        out["mode"] = int(vals[18])
     elif msg_id == 107:
-        vals = struct.unpack_from("<QfffffffffffffI", payload, 0)
-        out["time_usec"] = vals[0]
-        out["acc_m_s2"] = [round(float(vals[1]), 4), round(float(vals[2]), 4), round(float(vals[3]), 4)]
-        out["gyro_rad_s"] = [round(float(vals[4]), 4), round(float(vals[5]), 4), round(float(vals[6]), 4)]
+        vals = struct.unpack_from(fmt, payload, 0)
+        out["time_usec"] = int(vals[0])
+        out["acc_m_s2"] = [float(vals[1]), float(vals[2]), float(vals[3])]
+        out["gyro_rad_s"] = [float(vals[4]), float(vals[5]), float(vals[6])]
+        out["mag_gauss"] = [float(vals[7]), float(vals[8]), float(vals[9])]
+        out["abs_pressure_hpa"] = float(vals[10])
+        out["diff_pressure_hpa"] = float(vals[11])
+        out["pressure_alt_m"] = float(vals[12])
+        out["temperature_c"] = float(vals[13])
+        out["fields_updated"] = int(vals[14])
+        if plen >= 65:
+            out["sensor_id"] = int(raw_payload[64])
     return out
 
 
@@ -122,7 +219,7 @@ def scan_serial_ports() -> list[dict[str, str]]:
 
 
 def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
-    """Run live COM port scan + deterministic MAVLink v2 HIL_SENSOR / HIL_ACTUATOR_CONTROLS roundtrip check."""
+    """Run COM port scan + deterministic MAVLink v2 software codec check (never claims hardware from static rx bytes)."""
     mode = str(spec.get("mode", "loopback")).lower()
     ports = scan_serial_ports()
     throttle = max(0.0, min(1.0, float(spec.get("rc_throttle", 0.58))))
@@ -134,31 +231,50 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
     act_pkt = encode_hil_actuator_controls([throttle, throttle, throttle, throttle], time_usec=1004000)
     dec_sensor = decode_mavlink_v2_frame(sensor_pkt)
     dec_act = decode_mavlink_v2_frame(act_pkt)
+
     serial_rx = spec.get("serial_rx_bytes")
-    mavlink_heartbeat_verified = False
+    synthetic_heartbeat_valid = False
     if isinstance(serial_rx, (bytes, bytearray)) and len(serial_rx) >= 12:
         dec_rx = decode_mavlink_v2_frame(bytes(serial_rx))
-        mavlink_heartbeat_verified = bool(dec_rx["crc_ok"] and dec_rx["msg_id"] == 0)
-    board_connected = bool(mavlink_heartbeat_verified and (len(ports) > 0) and (mode == "live_serial"))
+        synthetic_heartbeat_valid = bool(dec_rx["crc_ok"] and dec_rx["msg_id"] == 0)
 
+    # Static caller-supplied rx bytes are synthetic packet injection, not an active OS serial read.
+    live_serial_transport_read = bool(spec.get("_verified_live_serial_handle", False))
+    mavlink_heartbeat_verified = bool(synthetic_heartbeat_valid and live_serial_transport_read)
+    board_connected = bool(mavlink_heartbeat_verified and len(ports) > 0 and mode == "live_serial")
+
+    if board_connected:
+        evidence_class = "verified_live_serial_handshake"
+    elif synthetic_heartbeat_valid:
+        evidence_class = "synthetic_packet_injection"
+    elif mode == "loopback":
+        evidence_class = "software_loopback_codec_test"
+    else:
+        evidence_class = "live_serial_unconnected"
+
+    norm_4 = [round(float(v), 6) for v in dec_act["controls"][:4]]
     return {
         "schema_version": "1.0",
         "hil_mode": mode,
+        "evidence_classification": evidence_class,
         "physical_board_connected": board_connected,
         "mavlink_heartbeat_verified": mavlink_heartbeat_verified,
+        "synthetic_heartbeat_crc_ok": synthetic_heartbeat_valid,
         "physical_validation_status": "UNVALIDATED_HIL_SOFTWARE_PROBE",
         "serial_ports_detected": ports,
         "mavlink_loopback_ok": bool(dec_sensor["crc_ok"] and dec_act["crc_ok"]),
         "sensor_frame_bytes": len(sensor_pkt),
         "actuator_frame_bytes": len(act_pkt),
-        "decoded_motor_pwm": dec_act["controls"][:4],
+        "decoded_controls_norm": [round(float(v), 6) for v in dec_act["controls"]],
+        "decoded_controls_norm_4": norm_4,
+        "controls_unit": "normalized_[-1,1]_or_[0,1]_not_pwm_us",
         "note": (
-            f"Detected {len(ports)} serial port(s); no verified MAVLink HEARTBEAT handshake received (hardware link unconfirmed)."
-            if (ports and not mavlink_heartbeat_verified)
+            "Static serial_rx_bytes decoded cleanly as synthetic packet injection; no live serial port I/O performed."
+            if synthetic_heartbeat_valid and not live_serial_transport_read
             else (
-                "MAVLink HEARTBEAT handshake verified over serial; full M23 closed-loop evidence still requires sealed bench log."
-                if board_connected
-                else "MAVLink v2 HIL protocol codec verified cleanly; zero USB Pixhawk/ArduPilot COM ports detected on host."
+                f"Detected {len(ports)} serial port(s); no live MAVLink HEARTBEAT handshake received (hardware link unconfirmed)."
+                if ports
+                else "MAVLink v2 HIL software codec verified; zero USB Pixhawk/ArduPilot COM ports detected on host."
             )
         ),
     }
@@ -184,20 +300,18 @@ def run_udp_lockstep_hil_roundtrip(*, timeout_s: float = 0.05, inject_disconnect
             rtt_ms = (time.perf_counter() - t0) * 1000.0
             dec = decode_mavlink_v2_frame(rx)
             return {
-                "socket_transport_ok": bool(dec["crc_ok"]),
+                "socket_transport_ok": bool(dec["crc_ok"] and dec["msg_id"] == 107),
                 "disconnect_triggered": False,
                 "measured_rtt_ms": round(rtt_ms, 4),
                 "rx_bytes": len(rx),
-                "msg_id": dec["msg_id"],
             }
-        except (socket.timeout, TimeoutError):
+        except TimeoutError:
             return {
                 "socket_transport_ok": False,
                 "disconnect_triggered": True,
-                "measured_rtt_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+                "measured_rtt_ms": None,
                 "rx_bytes": 0,
-                "msg_id": -1,
             }
     finally:
-        sock_tx.close()
         sock_rx.close()
+        sock_tx.close()

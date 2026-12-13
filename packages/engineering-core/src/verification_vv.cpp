@@ -1,7 +1,9 @@
 #include "lab/verification_vv.hpp"
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/controls_and_systems.hpp"
 #include "lab/fea_enterprise_pro.hpp"
+#include "lab/flight_rk4.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/thermal_physics.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
@@ -5585,6 +5587,253 @@ bool export_vv_structural_phase6_thermal_json(const std::string &out_path) {
          << "    \"sdof_and_cms_dynamics_ok\": " << (rep.sdof_and_cms_dynamics_ok ? "true" : "false") << ",\n"
          << "    \"sdof_energy_rel_err\": " << json_num_or_null(rep.sdof_energy_rel_err) << ",\n"
          << "    \"material_provenance_temp_bounds_ok\": " << (rep.material_provenance_temp_bounds_ok ? "true" : "false") << "\n"
+         << "  }\n"
+         << "}\n";
+    return static_cast<bool>(fout);
+}
+
+Phase7PropulsionFlightControlVvReport run_phase7_propulsion_flight_control_verification() {
+    Phase7PropulsionFlightControlVvReport rep;
+    constexpr double kG = 9.80665;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+    const std::vector<RotorComponentSpec> quad_rotors = {
+        {{0.25, 0.25, 0.0}, {0.0, 0.0, 1.0}, +1, 0.015, 25.0},
+        {{-0.25, -0.25, 0.0}, {0.0, 0.0, 1.0}, +1, 0.015, 25.0},
+        {{0.25, -0.25, 0.0}, {0.0, 0.0, 1.0}, -1, 0.015, 25.0},
+        {{-0.25, 0.25, 0.0}, {0.0, 0.0, 1.0}, -1, 0.015, 25.0},
+    };
+
+    // 1. Hover fixture: m=2kg, T_total=19.6133N, T_each=4.903325N
+    {
+        const double t_each = (2.0 * kG) / 4.0;
+        CoupledMultirotorConfig cfg;
+        cfg.mass_kg = 2.0;
+        cfg.rotors = quad_rotors;
+        cfg.closed_loop_altitude_hold = false;
+        cfg.rotor_thrust_cmds_n = {t_each, t_each, t_each, t_each};
+        cfg.cd_a_m2 = 0.0;
+        cfg.initial_position_m = {0.0, 0.0, 2.0};
+        cfg.dt_s = 0.005;
+        cfg.duration_s = 0.2;
+        const auto res = run_coupled_multirotor_rk4(cfg);
+        rep.hover_force_err_n = std::abs(res.net_force_body_n[2] - 2.0 * kG);
+        rep.hover_torque_err_nm = std::max({std::abs(res.net_torque_body_nm[0]),
+                                            std::abs(res.net_torque_body_nm[1]),
+                                            std::abs(res.net_torque_body_nm[2])});
+        rep.hover_trim_ok = res.ok && !res.aborted
+                            && (rep.hover_force_err_n < 1e-12)
+                            && (rep.hover_torque_err_nm < 1e-13)
+                            && (std::abs(res.final_position_m[2] - 2.0) < 1e-12);
+    }
+
+    // 2. Asymmetric rotor moment mapping
+    {
+        const double t_each = (2.0 * kG) / 4.0;
+        CoupledMultirotorConfig cfg;
+        cfg.mass_kg = 2.0;
+        cfg.rotors = quad_rotors;
+        cfg.closed_loop_altitude_hold = false;
+        // Delta +1N at (+0.25, +0.25), -1N at (-0.25, -0.25) -> tau_x=+0.5, tau_y=-0.5, tau_z=0 (both spin +1, net thrust=0)
+        cfg.rotor_thrust_cmds_n = {t_each + 1.0, t_each - 1.0, t_each, t_each};
+        cfg.cd_a_m2 = 0.0;
+        cfg.dt_s = 0.005;
+        cfg.duration_s = 0.01;
+        const auto res = run_coupled_multirotor_rk4(cfg);
+        rep.asym_torque_err_nm = std::max({std::abs(res.net_torque_body_nm[0] - 0.5),
+                                           std::abs(res.net_torque_body_nm[1] + 0.5),
+                                           std::abs(res.net_torque_body_nm[2])});
+        rep.asym_moment_map_ok = res.ok && (rep.asym_torque_err_nm < 1e-13);
+    }
+
+    // 3. Torque-free asymmetric rigid body rotation: world angular momentum & rotational KE conservation
+    {
+        CoupledMultirotorConfig cfg;
+        cfg.mass_kg = 2.0;
+        cfg.inertia_tensor_kg_m2 = {
+            0.04, 0.0, 0.0,
+            0.0, 0.07, 0.0,
+            0.0, 0.0, 0.11
+        };
+        cfg.rotors = {};
+        cfg.closed_loop_altitude_hold = false;
+        cfg.enable_gravity = false;
+        cfg.cd_a_m2 = 0.0;
+        cfg.initial_omega_body_rad_s = {0.8, 1.4, -0.9};
+        cfg.dt_s = 0.002;
+        cfg.duration_s = 1.0;
+        const auto res = run_coupled_multirotor_rk4(cfg);
+        const double dl = std::sqrt(
+            std::pow(res.final_angular_momentum_world_nms[0] - res.initial_angular_momentum_world_nms[0], 2)
+            + std::pow(res.final_angular_momentum_world_nms[1] - res.initial_angular_momentum_world_nms[1], 2)
+            + std::pow(res.final_angular_momentum_world_nms[2] - res.initial_angular_momentum_world_nms[2], 2));
+        const double l0 = std::sqrt(
+            res.initial_angular_momentum_world_nms[0] * res.initial_angular_momentum_world_nms[0]
+            + res.initial_angular_momentum_world_nms[1] * res.initial_angular_momentum_world_nms[1]
+            + res.initial_angular_momentum_world_nms[2] * res.initial_angular_momentum_world_nms[2]);
+        rep.torque_free_angmom_rel_err = dl / std::max(1e-15, l0);
+        rep.torque_free_ke_rel_err = std::abs(res.final_rot_ke_j - res.initial_rot_ke_j) / std::max(1e-15, res.initial_rot_ke_j);
+        rep.torque_free_conservation_ok = res.ok && !res.aborted
+                                          && (rep.torque_free_angmom_rel_err < 1e-9)
+                                          && (rep.torque_free_ke_rel_err < 1e-9);
+    }
+
+    // 4. Constant vertical acceleration + partial final timestep + NaN quaternion rejection
+    {
+        const double a_z = 5.0;
+        const double t_total = 2.0 * (kG + a_z);
+        CoupledMultirotorConfig cfg;
+        cfg.mass_kg = 2.0;
+        cfg.rotors = quad_rotors;
+        cfg.closed_loop_altitude_hold = false;
+        cfg.rotor_thrust_cmds_n = {t_total / 4.0, t_total / 4.0, t_total / 4.0, t_total / 4.0};
+        cfg.cd_a_m2 = 0.0;
+        cfg.initial_position_m = {0.0, 0.0, 1.0};
+        cfg.initial_velocity_m_s = {0.0, 0.0, 0.5};
+        cfg.dt_s = 0.01;
+        cfg.duration_s = 0.403;
+        const auto res = run_coupled_multirotor_rk4(cfg);
+        const double z_exact = 1.0 + 0.5 * 0.403 + 0.5 * a_z * 0.403 * 0.403;
+        rep.const_accel_pos_err_m = std::abs(res.final_position_m[2] - z_exact);
+        rep.const_accel_and_partial_dt_ok = res.ok && !res.aborted
+                                            && (std::abs(res.final_time_s - 0.403) < 1e-12)
+                                            && (rep.const_accel_pos_err_m < 1e-12);
+
+        CoupledMultirotorConfig bad_q = cfg;
+        bad_q.initial_quaternion_wxyz = {kNaN, 0.0, 0.0, 0.0};
+        const auto r_nan = run_coupled_multirotor_rk4(bad_q);
+        CoupledMultirotorConfig zero_q = cfg;
+        zero_q.initial_quaternion_wxyz = {0.0, 0.0, 0.0, 0.0};
+        const auto r_zero = run_coupled_multirotor_rk4(zero_q);
+        rep.nonfinite_quat_rejected_ok = (!r_nan.ok && r_nan.aborted) && (!r_zero.ok && r_zero.aborted);
+    }
+
+    // 5. Fixed-wing reversed / near-zero flow rejection
+    {
+        FixedWingSimConfig fw;
+        const auto ok_eval = evaluate_fixed_wing_aero_frd(fw, {18.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 2.0);
+        const auto rev_eval = evaluate_fixed_wing_aero_frd(fw, {-10.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 2.0);
+        const auto slow_eval = evaluate_fixed_wing_aero_frd(fw, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 2.0);
+        rep.fixed_wing_reversed_rejected_ok = ok_eval.applicable && !rev_eval.applicable && !slow_eval.applicable;
+    }
+
+    // 6. Control stability fixtures, negative SM unmasked, Bode no-crossover honest, CARE Riccati
+    {
+        const auto st = evaluate_linear_2x2_stability(-1.0, 0.0, 0.0, -2.0);
+        const auto un = evaluate_linear_2x2_stability(-1.0, 0.0, 0.0, 0.2);
+        rep.control_diag_stable_vs_unstable_ok = st.valid && st.stable && (std::abs(st.max_eig_real + 1.0) < 1e-12)
+                                                 && un.valid && !un.stable && (std::abs(un.max_eig_real - 0.2) < 1e-12)
+                                                 && (st.eigenpair_residual < 1e-12) && (un.eigenpair_residual < 1e-12);
+
+        FlightDynamicsControlParams neg_sm;
+        neg_sm.static_margin_frac = -0.15;
+        const auto r_neg = evaluate_flight_dynamics_and_control(neg_sm);
+        rep.control_neg_sm_unmasked_ok = r_neg.valid && !r_neg.modes_stable && (r_neg.cm_alpha > 0.0)
+                                         && (r_neg.short_period_max_eig_real > 0.0) && (r_neg.flying_qualities_level == 0);
+
+        FlightDynamicsControlParams low_gain;
+        low_gain.airspeed_m_s = 12.0;
+        low_gain.pid_kp = 0.05;
+        low_gain.pid_ki = 0.0;
+        low_gain.pid_kd = 0.0;
+        const auto r_lg = evaluate_flight_dynamics_and_control(low_gain);
+        rep.control_no_crossover_honest_ok = r_lg.valid && !r_lg.bode_phase_margin_finite
+                                             && std::isnan(r_lg.bode_phase_margin_deg);
+
+        const auto nom = evaluate_flight_dynamics_and_control({});
+        rep.control_care_riccati_res = nom.lqr_riccati_residual;
+        rep.control_care_riccati_ok = nom.valid && nom.modes_stable && nom.lqr_converged
+                                      && (nom.lqr_riccati_residual < 1e-11) && nom.lqr_closed_loop_stable
+                                      && !nom.ekf15_pos_std_available && !nom.hil_mavlink_ready;
+    }
+
+    // 7. Integrated coupled multirotor aircraft-system experiment (nominal vs high R0 battery + saturation)
+    {
+        CoupledMultirotorConfig nom;
+        nom.mass_kg = 2.0;
+        nom.rotors = quad_rotors;
+        nom.closed_loop_altitude_hold = true;
+        nom.initial_position_m = {0.0, 0.0, 1.0};
+        nom.target_altitude_m = 2.0;
+        nom.battery_r0_ohm = 0.025;
+        nom.duration_s = 1.0;
+        const auto r_nom = run_coupled_multirotor_rk4(nom);
+
+        CoupledMultirotorConfig degraded = nom;
+        degraded.battery_r0_ohm = 0.16;
+        const auto r_deg = run_coupled_multirotor_rk4(degraded);
+
+        CoupledMultirotorConfig sat_cfg = nom;
+        sat_cfg.target_altitude_m = 40.0;
+        for (auto &rr : sat_cfg.rotors) rr.max_thrust_n = 7.0;
+        const auto r_sat = run_coupled_multirotor_rk4(sat_cfg);
+
+        rep.coupled_nom_min_v = r_nom.min_bus_voltage_v;
+        rep.coupled_high_r0_min_v = r_deg.min_bus_voltage_v;
+        rep.coupled_nom_temp_c = r_nom.final_pack_temp_c;
+        rep.coupled_high_r0_temp_c = r_deg.final_pack_temp_c;
+        rep.integrated_system_coupling_ok = r_nom.ok && !r_nom.aborted
+                                            && r_deg.min_bus_voltage_v < r_nom.min_bus_voltage_v - 0.5
+                                            && r_deg.final_pack_temp_c > r_nom.final_pack_temp_c
+                                            && r_sat.saturated;
+    }
+
+    rep.all_passed = rep.hover_trim_ok && rep.asym_moment_map_ok && rep.torque_free_conservation_ok
+                     && rep.const_accel_and_partial_dt_ok && rep.nonfinite_quat_rejected_ok
+                     && rep.fixed_wing_reversed_rejected_ok && rep.control_diag_stable_vs_unstable_ok
+                     && rep.control_neg_sm_unmasked_ok && rep.control_no_crossover_honest_ok
+                     && rep.control_care_riccati_ok && rep.integrated_system_coupling_ok;
+
+    std::ostringstream det;
+    det << "flight(hover=" << rep.hover_trim_ok << ",asym=" << rep.asym_moment_map_ok
+        << ",tf_L=" << rep.torque_free_angmom_rel_err << ",tf_KE=" << rep.torque_free_ke_rel_err
+        << ",accel=" << rep.const_accel_and_partial_dt_ok << ",nanQ=" << rep.nonfinite_quat_rejected_ok
+        << ",fwRev=" << rep.fixed_wing_reversed_rejected_ok << ")"
+        << " ctrl(diag=" << rep.control_diag_stable_vs_unstable_ok
+        << ",negSM=" << rep.control_neg_sm_unmasked_ok << ",noCross=" << rep.control_no_crossover_honest_ok
+        << ",riccati=" << rep.control_care_riccati_res << ")"
+        << " sys(Vnom=" << rep.coupled_nom_min_v << ",VhighR=" << rep.coupled_high_r0_min_v << ")";
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_phase7_json(const std::string &out_path) {
+    const auto rep = run_phase7_propulsion_flight_control_verification();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"ORIGINAL_PHASE_7_PROPULSION_ELECTRONICS_FLIGHT_CONTROL\",\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"flight_dynamics\": {\n"
+         << "    \"hover_trim_ok\": " << (rep.hover_trim_ok ? "true" : "false") << ",\n"
+         << "    \"hover_force_err_n\": " << json_num_or_null(rep.hover_force_err_n) << ",\n"
+         << "    \"hover_torque_err_nm\": " << json_num_or_null(rep.hover_torque_err_nm) << ",\n"
+         << "    \"asym_moment_map_ok\": " << (rep.asym_moment_map_ok ? "true" : "false") << ",\n"
+         << "    \"asym_torque_err_nm\": " << json_num_or_null(rep.asym_torque_err_nm) << ",\n"
+         << "    \"torque_free_conservation_ok\": " << (rep.torque_free_conservation_ok ? "true" : "false") << ",\n"
+         << "    \"torque_free_angmom_rel_err\": " << json_num_or_null(rep.torque_free_angmom_rel_err) << ",\n"
+         << "    \"torque_free_ke_rel_err\": " << json_num_or_null(rep.torque_free_ke_rel_err) << ",\n"
+         << "    \"const_accel_and_partial_dt_ok\": " << (rep.const_accel_and_partial_dt_ok ? "true" : "false") << ",\n"
+         << "    \"const_accel_pos_err_m\": " << json_num_or_null(rep.const_accel_pos_err_m) << ",\n"
+         << "    \"nonfinite_quat_rejected_ok\": " << (rep.nonfinite_quat_rejected_ok ? "true" : "false") << ",\n"
+         << "    \"fixed_wing_reversed_rejected_ok\": " << (rep.fixed_wing_reversed_rejected_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"control_stability\": {\n"
+         << "    \"diag_stable_vs_unstable_ok\": " << (rep.control_diag_stable_vs_unstable_ok ? "true" : "false") << ",\n"
+         << "    \"neg_static_margin_unmasked_ok\": " << (rep.control_neg_sm_unmasked_ok ? "true" : "false") << ",\n"
+         << "    \"no_crossover_honest_ok\": " << (rep.control_no_crossover_honest_ok ? "true" : "false") << ",\n"
+         << "    \"care_riccati_ok\": " << (rep.control_care_riccati_ok ? "true" : "false") << ",\n"
+         << "    \"care_riccati_residual\": " << json_num_or_null(rep.control_care_riccati_res) << "\n"
+         << "  },\n"
+         << "  \"integrated_system\": {\n"
+         << "    \"coupled_aircraft_system_ok\": " << (rep.integrated_system_coupling_ok ? "true" : "false") << ",\n"
+         << "    \"nominal_min_bus_v\": " << json_num_or_null(rep.coupled_nom_min_v) << ",\n"
+         << "    \"degraded_r0_min_bus_v\": " << json_num_or_null(rep.coupled_high_r0_min_v) << ",\n"
+         << "    \"nominal_pack_temp_c\": " << json_num_or_null(rep.coupled_nom_temp_c) << ",\n"
+         << "    \"degraded_r0_pack_temp_c\": " << json_num_or_null(rep.coupled_high_r0_temp_c) << "\n"
          << "  }\n"
          << "}\n";
     return static_cast<bool>(fout);

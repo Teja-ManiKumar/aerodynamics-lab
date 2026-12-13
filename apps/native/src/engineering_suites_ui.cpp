@@ -1095,13 +1095,21 @@ void draw_engineering_suites_window(
             ImGui::Text("Dutch Roll: wn=%.2f rad/s, zeta=%.3f | Roll tau=%.3fs | Spiral=%.4f",
                         c.dutch_roll_wn_rad_s, c.dutch_roll_zeta, c.roll_tau_s, c.spiral_pole_1_s);
             ImGui::Separator();
-            ImGui::Text("CARE LQR Pitch Gains: K_theta = %.3f | K_q = %.3f", c.lqr_k_theta, c.lqr_k_q);
-            ImGui::Text("Bode Margins: GM = %.1f dB | PM = %.1f deg (%s)",
-                        c.bode_gain_margin_db, c.bode_phase_margin_deg, c.control_margins_ok ? "OK" : "TIGHT");
+            ImGui::Text("CARE LQR Pitch Gains: K_theta = %.3f | K_q = %.3f (ARE res=%.1e)",
+                        c.lqr_k_theta, c.lqr_k_q, c.lqr_riccati_residual);
+            ImGui::Text("Bode Margins: GM = %s | PM = %s (%s)",
+                        c.bode_gain_margin_finite ? std::to_string(c.bode_gain_margin_db).c_str() : "UNBOUNDED",
+                        c.bode_phase_margin_finite ? std::to_string(c.bode_phase_margin_deg).c_str() : "UNBOUNDED",
+                        c.control_margins_ok ? "OK" : "TIGHT");
             ImGui::Text("Avionics Buses: ARINC 429 = %.1f%% | MIL-STD-1553B = %.1f%%",
                         c.arinc429_bus_util_pct, c.mil1553_bus_util_pct);
-            ImGui::Text("MIL-F-8785C Level %d | TECS BW=%.2f Hz | L1=%.1f m | ES-EKF15=%.2f m",
-                        c.flying_qualities_level, c.tecs_crossover_hz, c.l1_lookahead_m, c.ekf15_pos_std_m);
+            if (c.ekf15_pos_std_available) {
+                ImGui::Text("Screening FQ Level %d | TECS BW=%.2f Hz | L1=%.1f m | ES-EKF15=%.2f m",
+                            c.flying_qualities_level, c.tecs_crossover_hz, c.l1_lookahead_m, c.ekf15_pos_std_m);
+            } else {
+                ImGui::Text("Screening FQ Level %d | TECS BW=%.2f Hz | L1=%.1f m | ES-EKF15=N/A (open-loop)",
+                            c.flying_qualities_level, c.tecs_crossover_hz, c.l1_lookahead_m);
+            }
             if (ImGui::Button("Solve 6-DoF Trim & LQR") && ipc != nullptr) {
                 std::ostringstream js;
                 js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"

@@ -136,19 +136,35 @@ class EsEkf15:
         self.P = F @ self.P @ F.T + G @ self.q_proc @ G.T
 
     def update_gps_baro(self, pos_meas: np.ndarray, pos_std_m: float = 0.5) -> None:
+        if not math.isfinite(pos_std_m) or pos_std_m <= 0.0:
+            raise ValueError("pos_std_m must be finite and > 0")
+        pos_arr = np.asarray(pos_meas, dtype=float)
+        if pos_arr.shape != (3,) or not np.all(np.isfinite(pos_arr)):
+            raise ValueError("pos_meas must be a finite 3-vector")
         H = np.zeros((3, 15), dtype=float)
         H[0:3, 0:3] = np.eye(3)
         R = np.eye(3) * (pos_std_m ** 2)
-        y = np.asarray(pos_meas, dtype=float) - self.p
+        y = pos_arr - self.p
         S = H @ self.P @ H.T + R
         K = self.P @ H.T @ np.linalg.inv(S)
         dx = K @ y
         self.p += dx[0:3]
         self.v += dx[3:6]
+        dth = dx[6:9]
+        dq = np.array([1.0, 0.5 * dth[0], 0.5 * dth[1], 0.5 * dth[2]], dtype=float)
+        w1, x1, y1, z1 = self.q
+        w2, x2, y2, z2 = dq
+        q_upd = np.array([
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ], dtype=float)
+        self.q = q_upd / max(1e-12, float(np.linalg.norm(q_upd)))
         self.bg += dx[9:12]
         self.ba += dx[12:15]
         I_kh = np.eye(15) - K @ H
-        self.P = I_kh @ self.P @ I_kh.T + K @ R @ K.T
+        self.P = 0.5 * ((I_kh @ self.P @ I_kh.T + K @ R @ K.T) + (I_kh @ self.P @ I_kh.T + K @ R @ K.T).T)
 
 
 def run_es_ekf15_verification(*, seed: int = 11, duration_s: float = 4.0, dt_s: float = 0.01) -> dict[str, Any]:

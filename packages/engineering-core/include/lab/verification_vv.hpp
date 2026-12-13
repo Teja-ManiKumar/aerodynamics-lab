@@ -396,6 +396,39 @@ StructuralPhase6ThermalVvReport run_structural_phase6_thermal_verification();
 // Export separate machine-readable Phase 6 structural, material & thermal JSON evidence.
 bool export_vv_structural_phase6_thermal_json(const std::string &out_path);
 
+struct Phase7PropulsionFlightControlVvReport {
+    bool all_passed = false;
+    bool hover_trim_ok = false;
+    double hover_force_err_n = 0.0;
+    double hover_torque_err_nm = 0.0;
+    bool asym_moment_map_ok = false;
+    double asym_torque_err_nm = 0.0;
+    bool torque_free_conservation_ok = false;
+    double torque_free_angmom_rel_err = 0.0;
+    double torque_free_ke_rel_err = 0.0;
+    bool const_accel_and_partial_dt_ok = false;
+    double const_accel_pos_err_m = 0.0;
+    bool nonfinite_quat_rejected_ok = false;
+    bool fixed_wing_reversed_rejected_ok = false;
+    bool control_diag_stable_vs_unstable_ok = false;
+    bool control_neg_sm_unmasked_ok = false;
+    bool control_no_crossover_honest_ok = false;
+    bool control_care_riccati_ok = false;
+    double control_care_riccati_res = 0.0;
+    bool integrated_system_coupling_ok = false;
+    double coupled_nom_min_v = 0.0;
+    double coupled_high_r0_min_v = 0.0;
+    double coupled_nom_temp_c = 0.0;
+    double coupled_high_r0_temp_c = 0.0;
+    std::string detail{};
+};
+
+// Phase 7 Propulsion, Flight Dynamics, Fixed-Wing Envelope, Controls & Coupled Aircraft Suite
+Phase7PropulsionFlightControlVvReport run_phase7_propulsion_flight_control_verification();
+
+// Export separate machine-readable Phase 7 numerical verification JSON.
+bool export_vv_phase7_json(const std::string &out_path);
+
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();
 

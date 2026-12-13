@@ -65,10 +65,14 @@ def compute_fixed_wing_wrench_body(
     r_frd = -float(omega_body_rad_s[2])
 
     airspeed = math.sqrt(u * u + v_frd * v_frd + w_frd * w_frd)
+    if not math.isfinite(airspeed) or not math.isfinite(rho_kg_m3) or rho_kg_m3 <= 0.0:
+        raise ValueError("Airspeed and positive air density must be finite")
     if airspeed < 2.0:
         raise ValueError("Airspeed < 2.0 m/s below fixed-wing aerodynamic model support")
-    alpha = math.atan2(w_frd, max(1e-6, u))
-    beta = math.asin(max(-0.99, min(0.99, v_frd / airspeed)))
+    if u <= 0.0:
+        raise ValueError(f"Reversed or zero axial flow u={u:.3f} m/s outside fixed-wing derivative support")
+    alpha = math.atan2(w_frd, u)
+    beta = math.asin(max(-1.0, min(1.0, v_frd / airspeed)))
     if abs(math.degrees(alpha)) > aero.alpha_stall_deg:
         raise ValueError(f"Post-stall AoA |alpha|={abs(math.degrees(alpha)):.2f} deg > {aero.alpha_stall_deg} deg")
 
