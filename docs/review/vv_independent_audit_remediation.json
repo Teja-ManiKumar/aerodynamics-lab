@@ -1,0 +1,241 @@
+{
+  "schema_version": "1.0",
+  "audit_source": {
+    "archive": "Aerodynamics-Lab-Independent-Audit-71618ed.zip",
+    "local_dir": ".local/results/independent-71618ed-1215/",
+    "reviewed_commit": "71618ed48e9fb174e21effa4b7d88483a60500ca",
+    "frozen_rc_source_commit": "ceec0e34245b709c4cb5fd7d98413334630baf47"
+  },
+  "remediation_rc": {
+    "code_and_tests_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+    "archive_path": "dist/AerodynamicsLab-RC.zip",
+    "archive_sha256": "660fc974cac59da2d2617895f0e7818a776535d729b1d2268d58c84c8db9996d",
+    "archive_size_bytes": 1214934350,
+    "archive_file_count": 12790,
+    "manifest_verified_files": 12788,
+    "runtime_capability_status": "capability_verified",
+    "extracted_zip_parity_checked": 384,
+    "extracted_zip_mismatches": 0,
+    "extracted_zip_strict_integrity_ok": true,
+    "extracted_concurrent_smoke_exit_codes": [0, 0],
+    "extracted_occt_d03_bbox_mm": [453.0, 145.245, 12.245]
+  },
+  "items": [
+    {
+      "id": "D01",
+      "group": "A",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Separated authoritative analysis_scene (build_cad_analysis_scene) from presentation scene so exploded view, camera orbit, section cut, shading mode, selection, display flags, and playback never alter FEA/CFD/physics inputs or results.",
+      "files": ["apps/native/src/cad_mesh_builder.hpp", "apps/native/src/cad_mesh_builder.cpp", "apps/native/src/app_workbench.hpp", "apps/native/src/app_workbench.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D02",
+      "group": "B",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Refused 6-DoF RK4 flight execution cleanly (UNSUPPORTED) for standalone CustomPart (!attach_custom_part), RocketSpacecraft, Benchmark200, and Benchmark2000 lacking an aircraft propulsion/flight model.",
+      "files": ["apps/native/src/worker_ipc.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D03",
+      "group": "B",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed forced sketch overwrite and freeform override in trigger_freeform_occt_build and Build OCCT Solid UI button, routed parametric sketches through build_part_occt_cad_payload_json, and fixed CCW semicircle arc sweep direction for stadium slot profiles in freeform_cad.py (exact 453.0 x 145.245 x 12.245 mm B-Rep).",
+      "files": ["apps/native/src/app_workbench.cpp", "apps/native/src/menus_and_panels.cpp", "apps/native/src/freeform_sketch_cad.cpp", "packages/geometry/freeform_cad.py"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp", "tests/cad/test_freeform_cad.py:test_d03_slot_plate_and_s03_direct_push_pull_normal_inference"]
+    },
+    {
+      "id": "D04",
+      "group": "B",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Cleared trajectory arrays, playback flags, and viewport trajectory path in reset_transient_results_and_replay (new_project, open_project_file, restore_*, switch_family) and Clear Replay button.",
+      "files": ["apps/native/src/app_workbench.cpp", "apps/native/src/menus_and_panels.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D05",
+      "group": "B",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed artificial validation_status == 'FAIL' thrust-to-weight cap in WorkerIPC::run_cpp_rk4_flight so RK4 evaluates authoritative computed thrust-to-weight directly.",
+      "files": ["apps/native/src/worker_ipc.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D06",
+      "group": "C",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Sorted active mates deterministically before tree traversal and checked full SO(3) relative quaternion geodesic error (>0.5 deg) across loop closing mates in both C++ and Python mate solvers.",
+      "files": ["packages/engineering-core/include/lab/mechanical_mates.hpp", "packages/engineering-core/src/mechanical_mates.cpp", "packages/geometry/mechanical_mates.py"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp", "tests/acceptance/test_audit_remediation.py:test_d06_opposing_loop_mates_fail_closed_and_order_independent"]
+    },
+    {
+      "id": "D07",
+      "group": "D",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed clamping floors (1e9/1e8/500) in wingbox_fea_fsi.py and added strict fail-closed ValueError validation on empty specs, booleans, non-finite values, Poisson ratio out of (-1, 0.5), and non-positive stiffness/geometry parameters.",
+      "files": ["packages/physics/structures/wingbox_fea_fsi.py"],
+      "verification": ["tests/acceptance/test_audit_remediation.py:test_d07_wingbox_fea_rejects_invalid_and_scales_modulus"]
+    },
+    {
+      "id": "D08",
+      "group": "D",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Added strict validation in viscous_3d_cfd.py rejecting non-integer or out-of-range [4, 512] grid counts, non-positive physical inputs, and closures outside {'RANS_KW_SST','DDES_SST','DDES_SA','LES_SMAGORINSKY'}.",
+      "files": ["packages/physics/aerodynamics/viscous_3d_cfd.py"],
+      "verification": ["tests/acceptance/test_audit_remediation.py:test_d08_viscous_cfd_config_rejects_invalid_grid_and_closure"]
+    },
+    {
+      "id": "D09",
+      "group": "E",
+      "classification": "REPAIR",
+      "status": "FIXED_SOURCE_VERIFIED_GUI_RETEST_REQUIRED",
+      "summary": "Synchronized 3D viewport legend title and numeric range across StressVonMises, PlasticCompositeDamage, ViscousYPlusThermal, SurfaceCurvature, and SurfaceCp with adaptive formatting for sub-centiscale values.",
+      "files": ["apps/native/src/menus_and_panels.cpp"],
+      "verification": ["Compiled C++ source in AerodynamicsLab.exe; interactive ImGui viewport visual retest required."]
+    },
+    {
+      "id": "D10",
+      "group": "E",
+      "classification": "REPAIR",
+      "status": "FIXED_SOURCE_VERIFIED_GUI_RETEST_REQUIRED",
+      "summary": "Replaced generic '3D FVM/FEM' banner/inspector label with active aerodynamic and structural solver labels (active_cfd_solver_method, active_struct_solver_method, aero_solver_label, structural_solver_label) grounded to the actual executed solver.",
+      "files": ["apps/native/src/cad_types.hpp", "apps/native/src/cad_mesh_builder.cpp", "apps/native/src/freeform_sketch_cad.cpp", "apps/native/src/app_workbench.cpp", "apps/native/src/menus_and_panels.cpp"],
+      "verification": ["Compiled C++ source and verified cache/summary fields; interactive ImGui text retest required."]
+    },
+    {
+      "id": "D11",
+      "group": "B",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Reset params to default AircraftDesignParams (preserving session no_python_mode and unit_system), cleared undo/redo stacks, and cleared transient state inside AppWorkbench::new_project.",
+      "files": ["apps/native/src/app_workbench.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D12",
+      "group": "D",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Aligned part_studio.active_workplane default normalization identically across C++ (engineering_document.cpp, worker_ipc.cpp) and Python (document_v2.py) so saving unchanged v2 documents preserves engineering_input_sha256 and CURRENT evidence status.",
+      "files": ["packages/shared-schemas/aeroforge_schemas/document_v2.py", "packages/engineering-core/src/engineering_document.cpp", "apps/native/src/worker_ipc.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp", "tests/acceptance/test_audit_remediation.py:test_d12_active_workplane_default_canonical_sha_stable"]
+    },
+    {
+      "id": "D13",
+      "group": "D",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Added fail-closed ValueError checks in virtual_evidence_scorecard.py requiring finite strictly positive cpp_mass_kg and python_mass_kg and bounded benchmark_twin_percent in [0, 100].",
+      "files": ["packages/physics/validation/virtual_evidence_scorecard.py"],
+      "verification": ["tests/acceptance/test_audit_remediation.py:test_d13_scorecard_rejects_nonpositive_mass_and_out_of_range_percent"]
+    },
+    {
+      "id": "D14",
+      "group": "D",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Changed evaluate_ewis_harness empty-wires return to evaluated_harness_present=False, compliance_status='NOT_EVALUATED_EMPTY_HARNESS', and False for all three boolean compliance flags.",
+      "files": ["packages/geometry/ewis_harness.py"],
+      "verification": ["tests/acceptance/test_audit_remediation.py:test_d14_ewis_empty_harness_not_marked_compliant"]
+    },
+    {
+      "id": "D15",
+      "group": "C",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed duplicate trailing-edge loop vertex in sample_naca4_airfoil, capped twisted propeller blade roots/tips with consistent edge winding, welded analysis scenes per-solid (tri_solid_ids), and gated allow_overlapping_multi_part strictly on validated closed zero-degenerate assemblies in run_viscous_3d_cfd_cpp.",
+      "files": ["apps/native/src/cad_types.hpp", "apps/native/src/cad_mesh_builder.cpp", "apps/native/src/app_workbench.cpp", "packages/engineering-core/include/lab/viscous_3d_cfd.hpp", "packages/engineering-core/src/viscous_3d_cfd.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D16",
+      "group": "A",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Computed JCS SHA-256 input_sha256 and full-precision result_sha256 over exact scalars, array hashes, structural material/modulus, fastener material, and constitutive scope while excluding volatile paths and timestamps.",
+      "files": ["packages/physics/aerodynamics/embedded_3d_cfd_fea.py"],
+      "verification": ["tests/acceptance/test_audit_remediation.py:test_d16_embedded_result_sha_distinguishes_modulus_and_ignores_paths"]
+    },
+    {
+      "id": "D17",
+      "group": "A",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Decoupled BOM titanium_screws hardware flag from bulk structural modulus, added explicit Airframe Structural Material selector (structural_material_id / structural_youngs_modulus_pa / structural_yield_mpa) across native FEA and embedded 3D payloads, and disclosed constitutive_scope clearly.",
+      "files": ["apps/native/src/cad_types.hpp", "apps/native/src/freeform_sketch_cad.cpp", "apps/native/src/app_workbench.cpp", "apps/native/src/menus_and_panels.cpp", "apps/native/src/worker_ipc.cpp", "packages/physics/aerodynamics/embedded_3d_cfd_fea.py"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "D18",
+      "group": "C",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Computed independent mobility DoF via Gaussian-elimination Jacobian rank (n_cols - rank) and redundant constraints (n_jac_rows - rank) in C++ and Python mate solvers, and surfaced alerts on overconstrained/conflicting loops in Mates UI.",
+      "files": ["packages/engineering-core/include/lab/mechanical_mates.hpp", "packages/engineering-core/src/mechanical_mates.cpp", "packages/geometry/mechanical_mates.py", "apps/native/src/library_and_mates_ui.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp", "tests/acceptance/test_audit_remediation.py:test_d18_duplicate_mates_do_not_inflate_free_dof"]
+    },
+    {
+      "id": "D19",
+      "group": "A",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Computed doc_meta.engineering_input_sha256 synchronously in rebuild_geometry and solver dispatchers, bound project_id/document_revision/engineering_input_sha256/analysis_mesh_sha256 into solver completion validation, and discarded stale or cross-project results.",
+      "files": ["apps/native/src/app_workbench.hpp", "apps/native/src/app_workbench.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "I01",
+      "group": "E",
+      "classification": "EXTEND",
+      "status": "FIXED_SOURCE_VERIFIED_GUI_RETEST_REQUIRED",
+      "summary": "Added adaptive scientific formatting (%.3e / %.3f / %.1f) on micro-scale scalar outputs (legend, stress/displacement KPIs) and ImGui::TextWrapped on long evidence/solver disclosures.",
+      "files": ["apps/native/src/menus_and_panels.cpp", "apps/native/src/app_workbench.cpp"],
+      "verification": ["Compiled cleanly in AerodynamicsLab.exe; visual layout clipping/truncation retest required in interactive ImGui GUI."]
+    },
+    {
+      "id": "I02",
+      "group": "E",
+      "classification": "EXTEND",
+      "status": "FIXED_SOURCE_VERIFIED_GUI_RETEST_REQUIRED",
+      "summary": "Initialized Windows Open/Save file dialogs (lpstrInitialDir) to writable Documents\\AerodynamicsLab\\Projects (with resolve_writable_state_dir fallback) rather than build/install binary directories.",
+      "files": ["apps/native/src/worker_ipc.cpp"],
+      "verification": ["Compiled cleanly in AerodynamicsLab.exe; OS Win32 dialog manual retest required."]
+    },
+    {
+      "id": "S01",
+      "group": "F",
+      "classification": "DEFER",
+      "status": "INVESTIGATED_NOT_REPRODUCED_INDEPENDENT_DUMP_NEEDED",
+      "summary": "Tested concurrent headless --smoke-test launches (exits 0, 0 locally and from extracted RC ZIP) and live dual-instance Win32 focus switching without reproducing silent exit; io.IniFilename=nullptr, fb_w<=0 guards, and session-scoped IPC dirs verified in source.",
+      "files": ["apps/native/src/main.cpp"],
+      "verification": ["Concurrent extracted RC smoke exits p1=0, p2=0; requires OS crash dump / Event Viewer trace if reproduced under external UIA automation."]
+    },
+    {
+      "id": "S02",
+      "group": "F",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed preexisting stale occt_mesh.json on freeform-cad launch and overwrote occt_mesh.json with {'ok': false} on worker timeout/failure in WorkerIPC, eliminating stale mesh reload after failed rebuild.",
+      "files": ["apps/native/src/app_workbench.cpp", "apps/native/src/worker_ipc.cpp"],
+      "verification": ["apps/native/tests/native_cad_tests.cpp:run_audit_remediation_native_tests"]
+    },
+    {
+      "id": "S03",
+      "group": "F",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Updated direct_push_pull in freeform_cad.py to infer actual face midpoint outward normal via BRepGProp_Face when omitted, normalize explicit vectors, reject near-zero/tangent directions, and reject zero volume delta.",
+      "files": ["packages/geometry/freeform_cad.py"],
+      "verification": ["tests/cad/test_freeform_cad.py:test_d03_slot_plate_and_s03_direct_push_pull_normal_inference"]
+    }
+  ]
+}
