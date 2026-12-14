@@ -56,10 +56,16 @@ public:
     std::string build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const;
     std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
+    enum class InventionExperimentMode {
+        AuthoritativeProject = 0,
+        SyntheticConceptScreening = 1,
+    };
+
     std::string build_custom_invention_payload_json(
         const AircraftDesignParams &params,
         const DocumentIdentityMeta *meta = nullptr,
-        double duration_s = 1.5) const;
+        double duration_s = 1.5,
+        InventionExperimentMode mode = InventionExperimentMode::AuthoritativeProject) const;
 
     // Structured EngineeringDocumentV2 (document_version = "2.0") persistent serializer & strict validator
     static lab::json::Value capture_owned_runtime_snapshot(

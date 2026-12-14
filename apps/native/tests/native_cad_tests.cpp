@@ -2363,7 +2363,8 @@ int main() {
         meta_v1.document_revision = 1;
         meta_v1.experiment_backend_id = "lab_core";
 
-        const std::string payload_v1 = ipc.build_custom_invention_payload_json(cp, &meta_v1, 1.0);
+        const std::string payload_v1 = ipc.build_custom_invention_payload_json(
+            cp, &meta_v1, 1.0, aerolab::WorkerIPC::InventionExperimentMode::SyntheticConceptScreening);
         LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", payload_v1));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
@@ -2396,7 +2397,8 @@ int main() {
         cp.payload_mass_kg = 2.0f;
         meta_v1.document_revision = 2;
         meta_v1.revision_id = "22222222-3333-4444-8555-666666666662";
-        const std::string payload_v2 = ipc.build_custom_invention_payload_json(cp, &meta_v1, 1.0);
+        const std::string payload_v2 = ipc.build_custom_invention_payload_json(
+            cp, &meta_v1, 1.0, aerolab::WorkerIPC::InventionExperimentMode::SyntheticConceptScreening);
         LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", payload_v2));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
@@ -2440,6 +2442,149 @@ int main() {
         LAB_CHECK(loaded_meta.evidence_records.size() == 1 &&
                   loaded_meta.evidence_records[0].evidence_id == "33333333-4444-4555-8666-777777777771");
         lab::remove_all_long_safe(inv_dir);
+    }
+
+    // 10. Phase 10 Mandatory Native Invention Evidence Integrity Regression Cases
+    {
+        auto read_last_out_json = [&ipc]() -> std::optional<lab::json::Value> {
+            const auto out_p = ipc.last_output_path();
+            if (out_p.empty() || !std::filesystem::exists(out_p)) return std::nullopt;
+            std::ifstream fin(out_p);
+            const std::string txt((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+            return lab::json::parse(txt);
+        };
+
+        auto read_int = [](const lab::json::Value *obj, const char *k, int &out) -> bool {
+            const auto *v = obj ? obj->find(k) : nullptr;
+            return v != nullptr && v->try_int(out);
+        };
+        auto read_dbl = [](const lab::json::Value *obj, const char *k, double &out) -> bool {
+            const auto *v = obj ? obj->find(k) : nullptr;
+            return v != nullptr && v->try_double(out);
+        };
+        auto arr_dbl = [](const lab::json::Array *arr, std::size_t idx, double &out) -> bool {
+            return arr != nullptr && idx < arr->size() && (*arr)[idx].try_double(out);
+        };
+
+        // Case 1: Project containing zero rotors must NOT acquire a fabricated rotor
+        aerolab::AircraftDesignParams zero_p;
+        zero_p.project_name = "ZeroRotorGlider";
+        zero_p.family = aerolab::VehicleFamily::FixedWing;
+        zero_p.rotor_count = 0;
+        zero_p.wingspan_m = 2.0f;
+        zero_p.root_chord_m = 0.25f;
+        zero_p.tip_chord_m = 0.15f;
+        zero_p.airspeed_m_s = 15.0f;
+        aerolab::DocumentIdentityMeta zero_meta;
+        zero_meta.project_id = "aaaa0001-0000-4000-8000-000000000001";
+        zero_meta.revision_id = "rev-zero-1";
+        zero_meta.document_revision = 3;
+        const std::string p_zero = ipc.build_custom_invention_payload_json(zero_p, &zero_meta, 0.8);
+        const auto pz_json = lab::json::parse(p_zero);
+        LAB_CHECK(pz_json.has_value());
+        LAB_CHECK(pz_json->find("experiment_mode")->get_string("") == "authoritative_project");
+        LAB_CHECK(pz_json->find("effectors")->as_array()->empty());
+        LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", p_zero));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        LAB_CHECK(ipc.snapshot_status().last_ok);
+        const auto rz = read_last_out_json();
+        LAB_CHECK(rz.has_value());
+        int eff_cnt = 99, z_doc_rev = 0;
+        LAB_CHECK(read_int(&*rz, "effector_count", eff_cnt) && eff_cnt == 0);
+        LAB_CHECK(rz->find("status")->get_string("") == "NO_CONTROL_EFFECTORS");
+        LAB_CHECK(read_int(&*rz, "document_revision", z_doc_rev) && z_doc_rev == 3);
+        LAB_CHECK(rz->find("geometry_revision")->get_string("") == "rev-zero-1");
+
+        // Case 2 & 6 & 7: Asymmetric rotor arrangement preserves actual positions, orientations, catalog provenance & project revision
+        aerolab::AircraftDesignParams asym_p;
+        asym_p.project_name = "AsymmetricTriTilt";
+        asym_p.family = aerolab::VehicleFamily::Multirotor;
+        asym_p.rotor_count = 3;
+        asym_p.frame_mass_kg = 1.0f;
+        asym_p.battery_mass_kg = 0.7f;
+        asym_p.payload_mass_kg = 0.4f;
+        asym_p.active_propulsion_part_id = "motor_mn3508_kv380";
+        aerolab::DocumentIdentityMeta asym_meta;
+        asym_meta.project_id = "aaaa0002-0000-4000-8000-000000000002";
+        asym_meta.revision_id = "rev-asym-7";
+        asym_meta.document_revision = 7;
+        lab::json::Array legacy_rotor_arr;
+        auto add_legacy_r = [&](const char *id, double x, double y, double z, double fx, double fy, double fz, int spin) {
+            lab::json::Value r{lab::json::Object{}};
+            r.set("id", id);
+            r.set("position_m", lab::json::Array{lab::json::Value(x), lab::json::Value(y), lab::json::Value(z)});
+            r.set("force_dir", lab::json::Array{lab::json::Value(fx), lab::json::Value(fy), lab::json::Value(fz)});
+            r.set("spin_direction", spin);
+            legacy_rotor_arr.push_back(std::move(r));
+        };
+        add_legacy_r("asym_front", 0.55, 0.12, 0.04, 0.10, 0.0, 0.994987, 1);
+        add_legacy_r("asym_rear_l", -0.31, 0.44, 0.01, 0.0, 0.08, 0.996795, -1);
+        add_legacy_r("asym_rear_r", -0.29, -0.39, 0.01, 0.0, -0.08, 0.996795, 1);
+        asym_meta.legacy_rotors = lab::json::Value(std::move(legacy_rotor_arr));
+
+        const std::string p_asym = ipc.build_custom_invention_payload_json(asym_p, &asym_meta, 0.8);
+        const auto pa_json = lab::json::parse(p_asym);
+        LAB_CHECK(pa_json.has_value());
+        const auto *effs_a = pa_json->find("effectors")->as_array();
+        LAB_CHECK(effs_a && effs_a->size() == 3);
+        double max_f_payload_04 = 0.0;
+        LAB_CHECK(read_dbl(&(*effs_a)[0], "max_force_n", max_f_payload_04));
+        LAB_CHECK(std::abs(max_f_payload_04 - 24.5) < 1e-6); // Exact MN3508 catalog limit, not weight-scaled!
+        LAB_CHECK((*effs_a)[0].find("model_id")->get_string("") == "motor_mn3508_kv380");
+        LAB_CHECK((*effs_a)[0].find("data_source")->get_string("") == "DEVELOPMENT_BENCH_NOMINAL");
+
+        // Verify exact asymmetric positions and force directions preserved in payload
+        const auto *pos0 = (*effs_a)[0].find("pos_m")->as_array();
+        const auto *dir1 = (*effs_a)[1].find("force_dir")->as_array();
+        double p0x = 0.0, p0y = 0.0, d1y = 0.0;
+        LAB_CHECK(arr_dbl(pos0, 0, p0x) && std::abs(p0x - 0.55) < 1e-9);
+        LAB_CHECK(arr_dbl(pos0, 1, p0y) && std::abs(p0y - 0.12) < 1e-9);
+        LAB_CHECK(arr_dbl(dir1, 1, d1y) && std::abs(d1y - 0.08) < 1e-9);
+
+        LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", p_asym));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        LAB_CHECK(ipc.snapshot_status().last_ok);
+        const auto ra = read_last_out_json();
+        LAB_CHECK(ra.has_value());
+        int a_doc_rev = 0;
+        LAB_CHECK(read_int(&*ra, "document_revision", a_doc_rev) && a_doc_rev == 7);
+        LAB_CHECK(ra->find("geometry_revision")->get_string("") == "rev-asym-7");
+        LAB_CHECK(ra->find("scientific_qualification")->get_string("") == "REDUCED_ORDER_UNQUALIFIED");
+        LAB_CHECK(ra->find("independent_physical_validation")->get_string("") == "UNVALIDATED");
+
+        // Case 3: Changing payload mass must NOT increase the installed rotor's declared max capability
+        asym_p.payload_mass_kg = 12.0f;
+        const std::string p_heavy = ipc.build_custom_invention_payload_json(asym_p, &asym_meta, 0.8);
+        const auto ph_json = lab::json::parse(p_heavy);
+        LAB_CHECK(ph_json.has_value());
+        double max_f_payload_12 = 0.0;
+        LAB_CHECK(read_dbl(&(*ph_json->find("effectors")->as_array())[0], "max_force_n", max_f_payload_12));
+        LAB_CHECK(std::abs(max_f_payload_12 - max_f_payload_04) < 1e-9);
+
+        // Case 4: Missing propulsion operating data cannot produce an authoritative propulsion-feasibility result
+        aerolab::AircraftDesignParams miss_p;
+        miss_p.project_name = "MissingPropDataQuad";
+        miss_p.rotor_count = 4;
+        miss_p.active_propulsion_part_id = "unregistered_custom_motor_xyz";
+        const std::string p_miss = ipc.build_custom_invention_payload_json(miss_p, &asym_meta, 0.8);
+        LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", p_miss));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        LAB_CHECK(ipc.snapshot_status().last_ok);
+        const auto rm = read_last_out_json();
+        LAB_CHECK(rm.has_value());
+        LAB_CHECK(rm->find("status")->get_string("") == "MISSING_PROPULSION_OPERATING_DATA");
+        LAB_CHECK(!rm->find("physical_model_available")->get_bool(true));
+        LAB_CHECK(!rm->find("propulsion_feasibility_available")->get_bool(true));
+        LAB_CHECK(!rm->find("trim_feasible")->get_bool(true));
+
+        // Case 5: Explicit synthetic actuators & synthetic concept screening disclose limitations honestly
+        const std::string p_synth = ipc.build_custom_invention_payload_json(
+            miss_p, &asym_meta, 0.8, aerolab::WorkerIPC::InventionExperimentMode::SyntheticConceptScreening);
+        const auto ps_json = lab::json::parse(p_synth);
+        LAB_CHECK(ps_json.has_value());
+        LAB_CHECK(ps_json->find("experiment_mode")->get_string("") == "synthetic_concept_screening");
+        LAB_CHECK(ps_json->find("synthetic_assumptions_disclosed")->get_bool(false));
+        LAB_CHECK(!ps_json->find("claims_installed_component_capability")->get_bool(true));
     }
 
     std::cout << "native_cad_tests: ALL PASSED\n";

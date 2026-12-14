@@ -150,15 +150,30 @@ def render_markdown(report: dict) -> str:
     if report.get("uncertainty"):
         u = report["uncertainty"]
         lines.append("## Uncertainty (Monte Carlo)")
-        lines.append(
-            f"- {u['quantity']}: best estimate {u['best_estimate']:.0f} s "
-            f"(mean {u['mean']:.0f} s, std {u['std']:.0f} s, 5–95 %: "
-            f"{u['p05']:.0f}–{u['p95']:.0f} s, n={u['n_samples']})"
-        )
+        n_eval = u.get("n_evaluated", u.get("n_samples", 0))
+        n_feas = u.get("n_feasible", u.get("n_samples", 0))
+        p_feas = u.get("p_feasible_model")
+        p_txt = f"{p_feas:.1%}" if p_feas is not None else "N/A"
+        if u.get("mean") is not None:
+            best_txt = f"{u['best_estimate']:.0f} s" if u.get("best_estimate") is not None else "UNAVAILABLE"
+            lines.append(
+                f"- {u['quantity']}: best estimate {best_txt} "
+                f"(conditional mean {u['mean']:.0f} s, std {u['std']:.0f} s, 5–95 %: "
+                f"{u['p05']:.0f}–{u['p95']:.0f} s, feasible={n_feas}/{n_eval} [{p_txt} model-only])"
+            )
+        else:
+            lines.append(
+                f"- {u['quantity']}: UNAVAILABLE (0 feasible samples out of {n_eval}; "
+                f"infeasible={u.get('n_infeasible', 0)}, unsupported={u.get('n_unsupported', 0)}, "
+                f"numerical_failure={u.get('n_numerical_failure', 0)}, censored={u.get('n_censored', 0)})"
+            )
         lines.append("- sensitivities (endurance at parameter edges):")
         for name, s in u["sensitivities"].items():
-            lines.append(f"  - {name}: {s['endurance_low_s']:.0f} – "
-                         f"{s['endurance_high_s']:.0f} s (Δ {s['delta_s']:.0f} s)")
+            if s.get("endurance_low_s") is not None and s.get("endurance_high_s") is not None and s.get("delta_s") is not None:
+                lines.append(f"  - {name}: {s['endurance_low_s']:.0f} – "
+                             f"{s['endurance_high_s']:.0f} s (Δ {s['delta_s']:.0f} s)")
+            else:
+                lines.append(f"  - {name}: UNAVAILABLE ({s.get('low_outcome', '?')} / {s.get('high_outcome', '?')})")
     lines.append("")
     lines.append("## Evidence classification")
     lines.append("- **independently physically validated**: " +

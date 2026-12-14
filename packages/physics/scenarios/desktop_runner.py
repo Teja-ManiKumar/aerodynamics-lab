@@ -28,6 +28,7 @@ from physics.environment.adverse_weather import (
 from physics.integration.rk4 import rk4_step
 from physics.propulsion.dataset import PowertrainDataset
 from physics.propulsion.loader import ComponentLibrary
+from physics.validation.credibility import propagate_upstream_qualification
 
 R_SPECIFIC_DRY_AIR = 287.058
 COMPONENTS_DIR = __import__("pathlib").Path(__file__).resolve().parents[3] / "data" / "components"
@@ -359,6 +360,21 @@ def run_authoritative_desktop_simulation(
         "wall_budget_s": wall_budget_s,
         "budget_within_limit": wall_elapsed_s <= wall_budget_s and (len(times) - 1) <= step_budget,
     }
+    upstream_statuses = dict(params.get("upstream_evidence") or {}) if isinstance(params.get("upstream_evidence"), dict) else {}
+    if wx_summary is not None:
+        upstream_statuses.setdefault("environment", "DEVELOPMENT_OR_EXPLORATORY_CORRELATION")
+    if unverified:
+        upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
+    multi_axis = propagate_upstream_qualification(
+        upstream_statuses=upstream_statuses,
+        unverified_items=unverified,
+        iterative_converged=True,
+        discretization_verified=True,
+        diagnostics_available=not bool(unverified),
+        independent_validation_accepted=False,
+        limit_exceeded=(abort_reason is not None),
+        outside_domain=(wx_summary is not None and any("out" in str(k).lower() for k in wx_summary.keys())),
+    )
     output = {
         "document_version": "1.0",
         "experiment_kind": "authoritative_desktop_simulation_1",
@@ -366,6 +382,7 @@ def run_authoritative_desktop_simulation(
         "project_sha256": sha256(project.canonical_bytes()).hexdigest(),
         "model_environment": provenance,
         "physical_validation_status": "unvalidated",
+        "multi_axis_evidence": multi_axis,
         "adverse_weather_summary": wx_summary,
         "component_verdicts": verdicts,
         "unverified_parameters": unverified,

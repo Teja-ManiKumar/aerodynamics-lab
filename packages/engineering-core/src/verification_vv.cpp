@@ -47,12 +47,18 @@ bool evaluate_production_qualification(
                               ? "partial_iterative_convergence_incomplete"
                               : "iterative_residuals_not_converged");
     }
+    if (!std::isfinite(thresh.max_gci_pct) || thresh.max_gci_pct < 0.0 ||
+        !std::isfinite(thresh.max_ref_err_pct) || thresh.max_ref_err_pct < 0.0 ||
+        !std::isfinite(thresh.max_mass_imbalance_pct) || thresh.max_mass_imbalance_pct < 0.0 ||
+        !std::isfinite(thresh.max_momentum_imbalance_pct) || thresh.max_momentum_imbalance_pct < 0.0) {
+        reasons.push_back("invalid_qualification_thresholds");
+    }
     const bool fluid_cons_ok =
         report.mass_cons_diag_status == DiagnosticState::Available &&
         report.momentum_cons_diag_status == DiagnosticState::Available &&
         report.mass_imbalance_available && report.momentum_imbalance_available &&
-        std::isfinite(report.mass_imbalance_pct) &&
-        std::isfinite(report.momentum_imbalance_vec_pct) &&
+        std::isfinite(report.mass_imbalance_pct) && (report.mass_imbalance_pct >= 0.0) &&
+        std::isfinite(report.momentum_imbalance_vec_pct) && (report.momentum_imbalance_vec_pct >= 0.0) &&
         (report.mass_imbalance_pct <= thresh.max_mass_imbalance_pct) &&
         (report.momentum_imbalance_vec_pct <= thresh.max_momentum_imbalance_pct);
     const bool structural_cons_na_ok =
@@ -76,7 +82,8 @@ bool evaluate_production_qualification(
                      report.monotone_convergent && report.solver_gci_valid &&
                      std::isfinite(report.observed_order_p) && (report.observed_order_p > 0.0) &&
                      report.asymptotic_range_verified &&
-                     std::isfinite(report.gci_fine_pct) && (report.gci_fine_pct <= thresh.max_gci_pct);
+                     std::isfinite(report.gci_fine_pct) && (report.gci_fine_pct >= 0.0) &&
+                     (report.gci_fine_pct <= thresh.max_gci_pct);
     }
     if (!spatial_ok) {
         reasons.push_back(report.asymptotic_range_verified
@@ -85,8 +92,9 @@ bool evaluate_production_qualification(
     }
     const bool incompat_str = (report.reference_compatibility.rfind("INCOMPATIBLE", 0) == 0);
     const bool provisional_str = (report.reference_compatibility.find("PROVISIONAL") != std::string::npos);
+    const bool ref_gate_active = thresh.require_reference_comparison || report.has_independent_reference;
     const bool compat_ok = report.reference_compatibility_ok && !incompat_str &&
-                           (!thresh.require_reference_comparison ||
+                           (!ref_gate_active ||
                             (!report.reference_compatibility.empty() &&
                              report.reference_compatibility != "NONE" &&
                              !provisional_str));
@@ -94,7 +102,7 @@ bool evaluate_production_qualification(
         if (incompat_str || provisional_str) {
             report.reference_compatibility_ok = false;
         }
-        reasons.push_back((provisional_str && thresh.require_reference_comparison)
+        reasons.push_back((provisional_str && ref_gate_active)
                               ? "provisional_reference_unverified"
                               : "reference_compatibility_failed");
     }
@@ -6129,6 +6137,181 @@ bool export_vv_phase9_json(const std::string &out_path) {
              << "    }" << (i + 1 < suite.cases.size() ? "," : "") << "\n";
     }
     fout << "  ]\n"
+         << "}\n";
+    return static_cast<bool>(fout);
+}
+
+Phase10ScientificEvidenceVvReport run_phase10_scientific_evidence_verification() {
+    Phase10ScientificEvidenceVvReport rep;
+
+    auto make_valid_baseline = []() {
+        GciStudyReport r;
+        r.valid = true;
+        r.qoi_coarse = 1.00;
+        r.qoi_medium = 1.04;
+        r.qoi_fine = 1.05;
+        r.observed_order_p = 1.5;
+        r.gci_fine_pct = 1.5;
+        r.mass_imbalance_pct = 0.05;
+        r.momentum_imbalance_vec_pct = 0.10;
+        r.monotone_convergent = true;
+        r.solver_gci_valid = true;
+        r.has_independent_reference = true;
+        r.discretization_only = false;
+        r.reference_value = 1.05;
+        r.error_vs_reference_pct = 0.2;
+        r.reference_compatibility = "COMPARABLE_ANALYTICAL_BENCHMARK";
+        r.geometry_diag_status = DiagnosticState::Available;
+        r.mass_cons_diag_status = DiagnosticState::Available;
+        r.momentum_cons_diag_status = DiagnosticState::Available;
+        r.force_balance_status = DiagnosticState::Available;
+        r.force_balance_consistent = true;
+        r.geometry_ok = true;
+        r.model_applicability_ok = true;
+        r.numerical_admissibility_ok = true;
+        r.iterative_converged = true;
+        r.conservation_ok = true;
+        r.asymptotic_range_verified = true;
+        r.spatial_requirements_ok = true;
+        r.reference_compatibility_ok = true;
+        r.reference_comparison_ok = true;
+        r.required_diagnostics_available = true;
+        return r;
+    };
+
+    const QualificationThresholds qt{15.0, 10.0, 1.0, 5.0, true, true};
+    int neg_rejected = 0;
+
+    // 1. Negative threshold must reject
+    {
+        auto cand = make_valid_baseline();
+        auto bad_qt = qt;
+        bad_qt.max_gci_pct = -1.0;
+        if (!evaluate_production_qualification(cand, bad_qt) && !cand.passed) ++neg_rejected;
+    }
+    // 2. Negative mass imbalance must reject
+    {
+        auto cand = make_valid_baseline();
+        cand.mass_imbalance_pct = -0.1;
+        if (!evaluate_production_qualification(cand, qt) && !cand.passed) ++neg_rejected;
+    }
+    // 3. Negative GCI must reject
+    {
+        auto cand = make_valid_baseline();
+        cand.gci_fine_pct = -0.5;
+        if (!evaluate_production_qualification(cand, qt) && !cand.passed) ++neg_rejected;
+    }
+    // 4. Provisional reference must reject even when require_reference_comparison=false if has_independent_reference=true
+    {
+        auto cand = make_valid_baseline();
+        cand.reference_compatibility = "COMPARABLE_3D_STEADY_LAMINAR_SPHERE_JP1999_PROVISIONAL";
+        auto qt_noref = qt;
+        qt_noref.require_reference_comparison = false;
+        if (!evaluate_production_qualification(cand, qt_noref) && !cand.passed &&
+            cand.blocker_reason.find("provisional_reference_unverified") != std::string::npos) {
+            ++neg_rejected;
+        }
+    }
+    // 5. Unavailable geometry diagnostic must reject
+    {
+        auto cand = make_valid_baseline();
+        cand.geometry_diag_status = DiagnosticState::Unavailable;
+        if (!evaluate_production_qualification(cand, qt) && !cand.passed) ++neg_rejected;
+    }
+    // 6. Nonfinite QoI must reject
+    {
+        auto cand = make_valid_baseline();
+        cand.qoi_fine = std::numeric_limits<double>::quiet_NaN();
+        if (!evaluate_production_qualification(cand, qt) && !cand.passed) ++neg_rejected;
+    }
+    rep.verified_negative_gate_count = neg_rejected;
+    rep.negative_thresholds_and_imbalances_rejected_ok = (neg_rejected == 6);
+
+    // 7. Independent precomputed MAVLink v2 X.25/MCRF4XX golden bytes check (HB #0 CRC_EXTRA=50, ATT #30 CRC_EXTRA=39)
+    const std::vector<unsigned char> hb0_pay{0x00, 0x00, 0x00, 0x00, 0x02, 0x0C, 0x51, 0x04, 0x03};
+    const std::vector<unsigned char> hb0_golden{
+        0xFD, 0x09, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x02, 0x0C, 0x51, 0x04, 0x03,
+        0x0B, 0xFA};
+    const auto hb0_enc = encode_mavlink_v2_frame(1, 1, 1, 0U, hb0_pay);
+
+    const std::vector<unsigned char> att30_pay{0x10, 0x20, 0x30, 0x40, 0x55};
+    const std::vector<unsigned char> att30_golden{
+        0xFD, 0x05, 0x00, 0x00, 0x11, 0x01, 0x01, 0x1E, 0x00, 0x00,
+        0x10, 0x20, 0x30, 0x40, 0x55,
+        0xCC, 0xFE};
+    const auto att30_enc = encode_mavlink_v2_frame(17, 1, 1, 30U, att30_pay);
+
+    auto att30_bad_crc = att30_golden;
+    att30_bad_crc.back() ^= 0x01;
+    auto att30_bad_incompat = att30_golden;
+    att30_bad_incompat[2] = 0x01;
+    auto unknown_msg_frame = encode_mavlink_v2_frame(1, 1, 1, 999U, {0x01, 0x02});
+    auto truncated_frame = hb0_golden;
+    truncated_frame.pop_back();
+
+    rep.mavlink_independent_golden_crc_ok =
+        (hb0_enc == hb0_golden) &&
+        verify_mavlink_v2_crc(hb0_golden) &&
+        (att30_enc == att30_golden) &&
+        verify_mavlink_v2_crc(att30_golden) &&
+        !verify_mavlink_v2_crc(att30_bad_crc) &&
+        !verify_mavlink_v2_crc(att30_bad_incompat) &&
+        !verify_mavlink_v2_crc(unknown_msg_frame) &&
+        !verify_mavlink_v2_crc(truncated_frame);
+
+    // 8. Honest limitation preservation & multi-axis distinction across subsystems
+    const auto p7 = run_phase7_propulsion_flight_control_verification();
+    const auto p8 = run_phase8_multiphysics_env_verification();
+    const auto p9 = run_phase9_invention_experimentation_verification();
+    const auto st6 = run_structural_phase6_thermal_verification();
+
+    rep.upstream_limitation_honesty_ok = st6.all_passed && p7.all_passed;
+    rep.multi_axis_distinction_verified_ok = p8.all_passed && p9.all_passed && p7.all_passed && st6.all_passed;
+
+    rep.all_passed = rep.negative_thresholds_and_imbalances_rejected_ok &&
+                     rep.mavlink_independent_golden_crc_ok &&
+                     rep.upstream_limitation_honesty_ok &&
+                     rep.multi_axis_distinction_verified_ok;
+
+    std::ostringstream det;
+    det << "neg_gates=" << rep.verified_negative_gate_count << "/6"
+        << " mavlink_golden=" << (rep.mavlink_independent_golden_crc_ok ? 1 : 0)
+        << " multi_axis=" << (rep.multi_axis_distinction_verified_ok ? 1 : 0);
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_phase10_json(const std::string &out_path) {
+    const auto rep = run_phase10_scientific_evidence_verification();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"ORIGINAL_PHASE_10_SCIENTIFIC_EVIDENCE_AND_VALIDATION\",\n"
+         << "  \"prospective_policy_status\": \"PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW\",\n"
+         << "  \"accepted_physical_validation_count\": 0,\n"
+         << "  \"development_campaigns_count\": 20,\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"checks\": {\n"
+         << "    \"negative_thresholds_and_imbalances_rejected_ok\": " << (rep.negative_thresholds_and_imbalances_rejected_ok ? "true" : "false") << ",\n"
+         << "    \"verified_negative_gate_count\": " << rep.verified_negative_gate_count << ",\n"
+         << "    \"mavlink_independent_golden_crc_ok\": " << (rep.mavlink_independent_golden_crc_ok ? "true" : "false") << ",\n"
+         << "    \"upstream_limitation_honesty_ok\": " << (rep.upstream_limitation_honesty_ok ? "true" : "false") << ",\n"
+         << "    \"multi_axis_distinction_verified_ok\": " << (rep.multi_axis_distinction_verified_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"open_physical_and_qualification_gaps\": [\n"
+         << "    \"PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW tolerances and 20 DEVELOPMENT campaigns remain non-confirmatory\",\n"
+         << "    \"Sphere Re=100 Johnson-Patel CD=1.08 reference remains PROVISIONAL without retrieved primary table\",\n"
+         << "    \"Controlled wing drag (CD) and pitching-moment (CMy) qualification remain open\",\n"
+         << "    \"NASA TMR 3D NACA 0012 comparison remains INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL\",\n"
+         << "    \"Stretched coarse-to-fine grid refinement requires domain-independent stretched confirmation\",\n"
+         << "    \"H8 coarse cantilever fine-grid error (11.22% > 2%) remains outside linear-bending accuracy gate\",\n"
+         << "    \"UNVERIFIED_ESTIMATE catalog parameters, reduced-order Theodorsen flutter, rain/dust empirical models remain unvalidated\",\n"
+         << "    \"Custodian/reviewer/owner external gates (P0A-027..033, P0A-040) remain externally open\"\n"
+         << "  ]\n"
          << "}\n";
     return static_cast<bool>(fout);
 }

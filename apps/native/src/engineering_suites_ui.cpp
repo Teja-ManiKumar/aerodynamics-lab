@@ -93,7 +93,8 @@ void draw_engineering_suites_window(
     const std::function<void()> &rebuild_geometry,
     const std::function<void()> &run_viscous_3d_cfd,
     const std::function<void()> &run_nonlinear_fea,
-    const std::function<void()> &run_conformal_3d_solve) {
+    const std::function<void()> &run_conformal_3d_solve,
+    const DocumentIdentityMeta *doc_meta) {
     if (!params.show_engineering_suites) {
         return;
     }
@@ -1442,13 +1443,24 @@ void draw_engineering_suites_window(
                                     ? "Preset 6-DoF Invention Control Allocator + RK4 test queued"
                                     : ipc->snapshot_status().summary_line;
             }
-            if (ImGui::Button("Run Current Project Assembly in Invention Sim") && ipc != nullptr) {
+            if (ImGui::Button("Run Authoritative Project Experiment") && ipc != nullptr) {
                 export_banner = ipc->launch_python_command(
                                     "invent-vehicle-sim",
-                                    ipc->build_custom_invention_payload_json(params, nullptr, 1.5))
-                                    ? "Custom Project Assembly Invention simulation queued"
+                                    ipc->build_custom_invention_payload_json(
+                                        params, doc_meta, 1.5, WorkerIPC::InventionExperimentMode::AuthoritativeProject))
+                                    ? "Authoritative Project Invention experiment queued (actual project components & catalog limits)"
                                     : ipc->snapshot_status().summary_line;
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Run Synthetic Concept Screening") && ipc != nullptr) {
+                export_banner = ipc->launch_python_command(
+                                    "invent-vehicle-sim",
+                                    ipc->build_custom_invention_payload_json(
+                                        params, doc_meta, 1.5, WorkerIPC::InventionExperimentMode::SyntheticConceptScreening))
+                                    ? "Synthetic Concept Screening queued (disclosed synthetic assumptions; not installed hardware)"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            ImGui::TextDisabled("Reduced-order screening only; authoritative mode preserves 0-rotor, asymmetric layout & catalog limits.");
             if (ImGui::Button("Unfold Sheet-Metal Flat Pattern (.dxf)") && ipc != nullptr) {
                 const auto dxf_p = ipc->tmp_dir() / "sheet_flat_blank.dxf";
                 std::ostringstream js;

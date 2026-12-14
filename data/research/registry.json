@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0",
   "product": "Aerodynamics Lab",
-  "repository": "https://github.com/god88844-hub/aerodynamics-lab",
+  "repository": "https://github.com/Teja-ManiKumar/aerodynamics-lab",
   "checked_at": "2026-11-19",
-  "project_license": "Apache-2.0; external works retain their own licenses",
+  "project_license": "Elastic-2.0; external works retain their own licenses",
   "phase0_requirement_ids": [
     "FND",
     "CAD",

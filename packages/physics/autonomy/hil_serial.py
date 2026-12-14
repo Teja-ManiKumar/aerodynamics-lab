@@ -17,6 +17,7 @@ from typing import Any
 # - #107 HIL_SENSOR            (64 B base, 65 B v2): time_usec(u64), 13*float, fields_updated(u32), [id(u8)]
 _MAVLINK_REGISTRY: dict[int, tuple[int, int, str, str]] = {
     0: (50, 9, "<IBBBBB", "HEARTBEAT"),
+    30: (39, 28, "<Iffffff", "ATTITUDE"),
     93: (47, 81, "<QQ16fB", "HIL_ACTUATOR_CONTROLS"),
     107: (108, 64, "<QfffffffffffffI", "HIL_SENSOR"),
     113: (124, 36, "<Iffffffff", "HIL_GPS"),

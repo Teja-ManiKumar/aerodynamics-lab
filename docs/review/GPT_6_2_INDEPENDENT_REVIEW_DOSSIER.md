@@ -590,7 +590,25 @@ Completed bounded Original Phase 9 review, Phase 8 continuity/abort safeguards, 
 3. **Observed Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
    - `packages/engineering-core/build`: **`16/16 passed` (`323.30s`)**; `apps/native/build`: **`17/17 passed` (`404.99s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
    - Host full `python -m pytest -v --tb=short`: **`1544 passed, 27 skipped` (`0 failures`, `1216.81s`, including `test_phase9_invention_experimentation.py`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`103.82s`)**; worker lifecycle: **`33 passed` (`59.66s`)**.
-   - Physical custom-aircraft flight validation (`0/20` registry physical acceptance) and Phase 10+ remain open.
+- Physical custom-aircraft flight validation (`0/20` registry physical acceptance) and Phase 10+ remain open.
+
+---
+
+## 21. Original Phase 10: Scientific Evidence and Validation (`d195d1bd` -> HEAD)
+
+Completed Original Phase 10 software evidence, provenance, UQ accounting, qualification predicate, upstream propagation, and independent MAVLink CRC verification in [`PHASE_10_SCIENTIFIC_EVIDENCE_VALIDATION_REPORT.md`](PHASE_10_SCIENTIFIC_EVIDENCE_VALIDATION_REPORT.md) and [`vv_phase10_scientific_evidence.json`](vv_phase10_scientific_evidence.json) while preserving Phases 1–9 baselines, `PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW`, frozen WP1–WP3 contracts, all historical `vv_*` JSONs, and Electrophysics Lab isolation unchanged:
+
+1. **Governance Registry & Prospective Policy Preservation (`data/research/registry.json`, `data/registry.json`):**
+   - Reconciled stale `Apache-2.0` and `god88844-hub` metadata to `Elastic-2.0; external works retain their own licenses` and `https://github.com/Teja-ManiKumar/aerodynamics-lab`; preserved 70 SHA-256 source records, external licenses, and `20/20` `DEVELOPMENT` campaigns (`0` physical acceptances).
+2. **Native Invention Evidence Integrity & Multi-Axis UI Clarity (`worker_ipc.{hpp,cpp}`, `universal_inventor.py`, `engineering_suites_ui.{hpp,cpp}`, `menus_and_panels.cpp`):**
+   - Separated `AuthoritativeProject` (0 rotors preserved, asymmetric `legacy_rotors`/`inserted_parts` positions and orientations preserved, payload-invariant catalog thrust limits, `MISSING_PROPULSION_OPERATING_DATA` fail-closed refusal, revision/SHA-256 traceability) from disclosed `SyntheticConceptScreening`; updated UI buttons and multi-axis evidence/decision labels (`Physical Evidence` / `Decision Status`).
+3. **Monte Carlo UQ, Predicate Hardening, Multi-Axis Propagation & Independent MAVLink CRC (`uq.py`, `report.py`, `verification_vv.{hpp,cpp}`, `credibility.py`, `desktop_runner.py`, `controls_and_systems.cpp`, `hil_serial.py`):**
+   - Fixed `uq.py` outcome accounting (`n_requested`, `n_evaluated`, `n_feasible`, `n_infeasible`, `n_unsupported`, `n_numerical_failure`, `n_censored`, `n_missing`, `p_feasible_model`, conditional `None` stats & edge failures without `0.0` masking).
+   - Hardened `evaluate_production_qualification` (`6/6` negative threshold/imbalance/GCI/provisional/unavailable/NaN gates), added `propagate_upstream_qualification` preventing downstream promotion of unqualified upstream evidence, and fixed C++ `encode_mavlink_v2_frame` / `verify_mavlink_v2_crc` per-message `CRC_EXTRA` validated against independent ITU-T `0x8408` golden vectors (`HB0` `0x0B 0xFA`, `ATT30` `0xCC 0xFE`).
+4. **Observed Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - `packages/engineering-core/build`: **`16/16 passed` (`577.98s`)**; `apps/native/build`: **`17/17 passed` (`622.92s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
+   - Host full `python -m pytest -v --tb=short`: **`1551 passed, 27 skipped` (`0 failures`, `1321.98s`, including `7/7` in `test_phase10_scientific_evidence.py`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`110.49s`)**; worker lifecycle: **`33 passed` (`61.34s`)**; `5/5` governance `--check` scripts exited `0`.
+   - Independent physical validation (`0/20` registry physical acceptance, custodian/reviewer/owner external gates) and Phases 11–12 remain open.
 
 
 

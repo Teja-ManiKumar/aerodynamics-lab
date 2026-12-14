@@ -1570,7 +1570,16 @@ void AppWorkbench::draw_right_inspector() {
                                      : ((evidence.validation_status == "UNVALIDATED_CUSTOM" || evidence.validation_status == "OUT_OF_ENVELOPE")
                                             ? ImVec4(0.75f, 0.45f, 0.08f, 1.0f)
                                             : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
-        ImGui::TextColored(badge_col, "Status: %s", evidence.validation_status.c_str());
+        ImGui::TextColored(badge_col, "Overall Evidence Status: %s", evidence.validation_status.c_str());
+        const char *phys_ev_label = (evidence.validation_status == "DEVELOPMENT")
+            ? "DEVELOPMENT COMPARISON ONLY (not confirmatory)"
+            : ((evidence.validation_status == "OUT_OF_ENVELOPE")
+                   ? "OUTSIDE MODEL DOMAIN"
+                   : "UNVALIDATED (synthetic / exploratory)");
+        const char *decision_label = (evidence.validation_status == "FAIL")
+            ? "MODELLED LIMIT EXCEEDED"
+            : ((evidence.validation_status == "OUT_OF_ENVELOPE") ? "INCONCLUSIVE / UNSUPPORTED" : "EXPLORATORY ONLY");
+        ImGui::TextDisabled("Physical Evidence: %s | Decision: %s", phys_ev_label, decision_label);
 
         char ready_buf[72];
         std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",

@@ -81,6 +81,14 @@ int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-phase9-json") {
         return lab::export_vv_phase9_json(argv[2]) ? 0 : 1;
     }
+    if (argc >= 3 && std::string(argv[1]) == "--dump-phase10-json") {
+        return lab::export_vv_phase10_json(argv[2]) ? 0 : 1;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--phase10-fast") {
+        const auto p10 = lab::run_phase10_scientific_evidence_verification();
+        std::printf("PHASE10_EVIDENCE passed=%d %s\n", p10.all_passed ? 1 : 0, p10.detail.c_str());
+        return p10.all_passed ? 0 : 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "--structural-fast") {
         const auto st = lab::run_structural_phase6a_verification();
         std::printf("STRUCTURAL_PHASE6A passed=%d %s\n", st.all_passed ? 1 : 0, st.detail.c_str());
@@ -464,5 +472,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(p8.all_passed);
     const auto p9 = lab::run_phase9_invention_experimentation_verification();
     LAB_CHECK(p9.all_passed);
+    const auto p10 = lab::run_phase10_scientific_evidence_verification();
+    LAB_CHECK(p10.all_passed);
     return 0;
 }

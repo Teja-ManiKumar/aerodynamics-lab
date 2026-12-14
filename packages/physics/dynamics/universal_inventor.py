@@ -66,8 +66,9 @@ def _failure_result(
     effector_count: int = 0,
     unsupported_mechanisms: list[str] | None = None,
     notes: list[str] | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "schema_version": "1.0",
         "solver": "Universal_Invention_6DoF_Bounded_Allocator",
         "invention_name": name,
@@ -75,6 +76,7 @@ def _failure_result(
         "input_valid": input_valid,
         "geometry_valid": geometry_valid,
         "physical_model_available": physical_model_available,
+        "propulsion_feasibility_available": False,
         "mathematical_feasibility": False,
         "numerical_execution": "NOT_EXECUTED",
         "numerical_convergence": False,
@@ -88,6 +90,9 @@ def _failure_result(
         "invention_flyable": False,
         "deprecated_note": "'invention_flyable' is a deprecated alias for reduced-order mathematical trim + RK4 tracking only.",
     }
+    if extra:
+        out.update(extra)
+    return out
 
 
 def _parse_vec3(val: Any, field_name: str) -> np.ndarray:
@@ -183,6 +188,22 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         source_mode = "EXPLICIT_CUSTOM"
 
     name = str(cfg.get("name", "Custom_Invention")).strip() or "Custom_Invention"
+    experiment_mode = str(cfg.get("experiment_mode") or ("synthetic_concept_screening" if preset else "custom_explicit")).strip()
+    synthetic_disclosed = bool(cfg.get("synthetic_assumptions_disclosed", bool(preset) or experiment_mode == "synthetic_concept_screening"))
+    claims_installed_cap = bool(cfg.get("claims_installed_component_capability", not synthetic_disclosed))
+    geom_rev = str(cfg.get("geometry_revision", "rev1"))
+    doc_rev = cfg.get("document_revision")
+    doc_identity = cfg.get("document_identity") if isinstance(cfg.get("document_identity"), dict) else None
+    input_sha = str(cfg.get("engineering_input_sha256", ""))
+    trace_extra = {
+        "experiment_mode": experiment_mode,
+        "synthetic_assumptions_disclosed": synthetic_disclosed,
+        "claims_installed_component_capability": claims_installed_cap,
+        "geometry_revision": geom_rev,
+        "document_revision": doc_rev,
+        "document_identity": doc_identity,
+        "engineering_input_sha256": input_sha,
+    }
     raw_surfaces = cfg["surfaces"]
     raw_effectors = cfg["effectors"]
     if not isinstance(raw_surfaces, list) or not isinstance(raw_effectors, list):
@@ -223,6 +244,7 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
 
     # Validate surface & effector schemas + mechanism applicability strictly before assembly
     unsupported_mechs: list[str] = []
+    missing_propulsion: list[str] = []
     prescribed_actuators: list[str] = []
     prescribed_motion_nodes: list[str] = []
     surfaces: list[dict[str, Any]] = []
@@ -237,13 +259,13 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
             (fuselage_mass_kg, _parse_vec3(fus_comp.get("pos_m", [0.0, 0.0, 0.0]), "fuselage.pos_m"), fus_R, fus_I)
         ]
         prov_set = {fus_prov}
-        component_identities.append({"id": "fuselage", "mass_kg": fuselage_mass_kg, "provenance": fus_prov, "geometry_revision": str(cfg.get("geometry_revision", "rev1"))})
+        component_identities.append({"id": "fuselage", "mass_kg": fuselage_mass_kg, "provenance": fus_prov, "geometry_revision": geom_rev})
 
         if payload_kg > 0.0:
             pay_R, pay_I, pay_prov = _component_local_inertia({}, payload_kg, 0.06)
             bodies.append((payload_kg, payload_pos, pay_R, pay_I))
             prov_set.add(pay_prov)
-            component_identities.append({"id": "payload", "mass_kg": payload_kg, "provenance": pay_prov, "geometry_revision": str(cfg.get("geometry_revision", "rev1"))})
+            component_identities.append({"id": "payload", "mass_kg": payload_kg, "provenance": pay_prov, "geometry_revision": geom_rev})
 
         for idx, s in enumerate(raw_surfaces):
             if not isinstance(s, dict):
@@ -282,20 +304,42 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
             fdir = _parse_vec3(e.get("force_dir", [0.0, 0.0, 1.0]), f"effector[{eid}].force_dir")
             if float(np.linalg.norm(fdir)) <= 1e-12:
                 raise ValueError(f"effector {eid!r} force_dir cannot be zero")
-            umax_j = float(e.get("max_force_n", 50.0))
-            umin_j = float(e.get("min_force_n", -umax_j))
-            if not (math.isfinite(umax_j) and math.isfinite(umin_j) and umax_j >= umin_j and umax_j > 0.0):
-                raise ValueError(f"effector {eid!r} invalid force limits min={umin_j}, max={umax_j}")
+            data_avail = bool(e.get("propulsion_data_available", True))
+            raw_max = e.get("max_force_n")
             if e.get("prescribed_kinematic_motion"):
                 prescribed_motion_nodes.append(eid)
             if ekind == MATHEMATICAL_ACTUATOR_KIND:
                 prescribed_actuators.append(eid)
             elif ekind not in SUPPORTED_PHYSICAL_EFFECTOR_KINDS:
                 unsupported_mechs.append(f"{eid}:{ekind or 'UNSPECIFIED'}")
+            elif (not data_avail) or (raw_max is None):
+                missing_propulsion.append(f"{eid}:{ekind}")
+                umax_j = 0.0
+                umin_j = 0.0
+            if data_avail and raw_max is not None:
+                umax_j = float(raw_max)
+                umin_j = float(e.get("min_force_n", -umax_j))
+                if not (math.isfinite(umax_j) and math.isfinite(umin_j) and umax_j >= umin_j and umax_j > 0.0):
+                    raise ValueError(f"effector {eid!r} invalid force limits min={umin_j}, max={umax_j}")
+            elif ekind == MATHEMATICAL_ACTUATOR_KIND and raw_max is None:
+                umax_j = 50.0
+                umin_j = float(e.get("min_force_n", -umax_j))
             R_e, I_e, prov_e = _component_local_inertia(e, m_e, 0.04)
             bodies.append((m_e, pos_e, R_e, I_e))
             prov_set.add(prov_e)
-            component_identities.append({"id": eid, "kind": ekind or "UNSPECIFIED", "mass_kg": m_e, "provenance": prov_e, "geometry_revision": str(e.get("geometry_revision", cfg.get("geometry_revision", "rev1")))})
+            component_identities.append({
+                "id": eid,
+                "kind": ekind or "UNSPECIFIED",
+                "mass_kg": m_e,
+                "pos_m": [float(v) for v in pos_e],
+                "force_dir": [float(v) for v in fdir],
+                "max_force_n": None if (not data_avail or raw_max is None) else float(umax_j),
+                "propulsion_data_available": data_avail and (raw_max is not None or ekind == MATHEMATICAL_ACTUATOR_KIND),
+                "data_source": str(e.get("data_source") or prov_e),
+                "model_id": str(e.get("model_id") or eid),
+                "provenance": prov_e,
+                "geometry_revision": str(e.get("geometry_revision", geom_rev)),
+            })
             effectors.append(e)
     except (TypeError, ValueError) as exc:
         return _failure_result(
@@ -319,6 +363,25 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
             effector_count=len(effectors),
             unsupported_mechanisms=unsupported_mechs,
             notes=[f"Unsupported mechanism(s) lack validated physical force/power models: {', '.join(unsupported_mechs)}"],
+            extra={**trace_extra, "component_identities": component_identities},
+        )
+
+    if missing_propulsion:
+        return _failure_result(
+            name=name,
+            status="MISSING_PROPULSION_OPERATING_DATA",
+            input_valid=True,
+            geometry_valid=True,
+            physical_model_available=False,
+            surface_count=len(surfaces),
+            effector_count=len(effectors),
+            notes=[f"Missing component propulsion operating data (no weight-scaled thrust fabrication): {', '.join(missing_propulsion)}"],
+            extra={
+                **trace_extra,
+                "scientific_qualification": "UNAVAILABLE_MISSING_PROPULSION_DATA",
+                "missing_propulsion_components": missing_propulsion,
+                "component_identities": component_identities,
+            },
         )
 
     # 1. Exact SE(3) Mass, CG & Parallel-Axis Tensor Aggregation
@@ -345,6 +408,7 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
                 surface_count=0,
                 effector_count=0,
                 notes=["Explicitly empty surface and effector lists preserved without preset substitution."],
+                extra=trace_extra,
             ),
             "source_mode": source_mode,
             "total_mass_kg": round(total_mass_kg, 4),
@@ -389,6 +453,7 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
                 surface_count=len(surfaces),
                 effector_count=0,
                 notes=["Explicitly empty effectors list cannot achieve powered trim or active control."],
+                extra=trace_extra,
             ),
             "source_mode": source_mode,
             "total_mass_kg": round(total_mass_kg, 4),
@@ -552,11 +617,13 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         "solver": "Universal_Invention_6DoF_Bounded_Allocator",
         "allocation_solver": "scipy.optimize.lsq_linear_bounded",
         "source_mode": source_mode,
+        **trace_extra,
         "invention_name": name,
         "status": "COMPLETED_REDUCED_ORDER_EXPLORATION",
         "input_valid": True,
         "geometry_valid": True,
         "physical_model_available": True,
+        "propulsion_feasibility_available": len(prescribed_actuators) == 0,
         "mathematical_feasibility": trim_feasible,
         "numerical_execution": "COMPLETED",
         "numerical_convergence": lsq_ok,

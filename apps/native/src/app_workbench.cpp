@@ -1880,7 +1880,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); },
         [this]() { run_viscous_3d_cfd_cpp(); },
         [this]() { run_nonlinear_fea_cpp(); },
-        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
+        &doc_meta);
     draw_unified_workflow_panel(
         params, scene, freeform_ui, cfd_fea_cache, shading_mode, viewport_.get(), ipc_.get(), export_banner,
         [this]() { rebuild_geometry(); },

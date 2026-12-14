@@ -478,6 +478,22 @@ Phase9InventionExperimentationVvReport run_phase9_invention_experimentation_veri
 // Export separate machine-readable Phase 9 & corrected Phase 8 safeguard JSON evidence.
 bool export_vv_phase9_json(const std::string &out_path);
 
+struct Phase10ScientificEvidenceVvReport {
+    bool all_passed = false;
+    bool negative_thresholds_and_imbalances_rejected_ok = false;
+    bool mavlink_independent_golden_crc_ok = false;
+    bool upstream_limitation_honesty_ok = false;
+    bool multi_axis_distinction_verified_ok = false;
+    int verified_negative_gate_count = 0;
+    std::string detail{};
+};
+
+// Phase 10 Scientific Evidence, Qualification Predicate Hardening & Independent MAVLink CRC Checks
+Phase10ScientificEvidenceVvReport run_phase10_scientific_evidence_verification();
+
+// Export separate machine-readable Phase 10 scientific evidence JSON.
+bool export_vv_phase10_json(const std::string &out_path);
+
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();
 

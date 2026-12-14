@@ -606,6 +606,21 @@ static void mav_crc_accumulate(unsigned char data, unsigned short &crc) {
                                       (static_cast<unsigned short>(tmp) << 3) ^ (static_cast<unsigned short>(tmp) >> 4));
 }
 
+unsigned char mavlink_crc_extra_for_msg(unsigned int msg_id, bool *known = nullptr) {
+    if (known) *known = true;
+    switch (msg_id) {
+    case 0U: return 50;    // HEARTBEAT
+    case 30U: return 39;   // ATTITUDE
+    case 93U: return 47;   // HIL_ACTUATOR_CONTROLS
+    case 107U: return 108; // HIL_SENSOR
+    case 113U: return 124; // HIL_GPS
+    case 115U: return 4;   // HIL_STATE_QUATERNION
+    default:
+        if (known) *known = false;
+        return 0;
+    }
+}
+
 std::vector<unsigned char> encode_mavlink_v2_frame(
     unsigned char seq,
     unsigned char sys_id,
@@ -628,7 +643,9 @@ std::vector<unsigned char> encode_mavlink_v2_frame(
     for (std::size_t i = 0; i < len; ++i) frame.push_back(payload[i]);
     unsigned short crc = 0xFFFFU;
     for (std::size_t i = 1; i < frame.size(); ++i) mav_crc_accumulate(frame[i], crc);
-    mav_crc_accumulate(50, crc); // standard CRC_EXTRA seed
+    bool known_msg = false;
+    const unsigned char crc_extra = mavlink_crc_extra_for_msg(msg_id, &known_msg);
+    mav_crc_accumulate(crc_extra, crc);
     frame.push_back(static_cast<unsigned char>(crc & 0xFFU));
     frame.push_back(static_cast<unsigned char>((crc >> 8) & 0xFFU));
     return frame;
@@ -636,11 +653,18 @@ std::vector<unsigned char> encode_mavlink_v2_frame(
 
 bool verify_mavlink_v2_crc(const std::vector<unsigned char> &frame) {
     if (frame.size() < 12 || frame[0] != 0xFD) return false;
+    if (frame[2] != 0) return false; // incompat_flags (signed/unknown) unsupported
     const std::size_t len = frame[1];
     if (frame.size() != 12 + len) return false;
+    const unsigned int msg_id = static_cast<unsigned int>(frame[7]) |
+                                (static_cast<unsigned int>(frame[8]) << 8) |
+                                (static_cast<unsigned int>(frame[9]) << 16);
+    bool known_msg = false;
+    const unsigned char crc_extra = mavlink_crc_extra_for_msg(msg_id, &known_msg);
+    if (!known_msg) return false;
     unsigned short crc = 0xFFFFU;
     for (std::size_t i = 1; i < 10 + len; ++i) mav_crc_accumulate(frame[i], crc);
-    mav_crc_accumulate(50, crc);
+    mav_crc_accumulate(crc_extra, crc);
     const unsigned short recv = static_cast<unsigned short>(frame[10 + len] | (static_cast<unsigned short>(frame[11 + len]) << 8));
     return crc == recv;
 }

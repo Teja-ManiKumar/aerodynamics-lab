@@ -2,8 +2,8 @@
   "schema_version": "2.0",
   "checked_at": "2026-11-20",
   "canonical": true,
-  "repository": "https://github.com/god88844-hub/aerodynamics-lab",
-  "project_license": "Apache-2.0; external works retain their own licenses",
+  "repository": "https://github.com/Teja-ManiKumar/aerodynamics-lab",
+  "project_license": "Elastic-2.0; external works retain their own licenses",
   "policy": {
     "version": "1.0.0",
     "path": "docs/VALIDATION_TOLERANCES.md",
@@ -21,8 +21,8 @@
   "source_catalogs": [
     {
       "path": "data/research/registry.json",
-      "bytes_hashed": 113449,
-      "sha256": "da72d37d80ccdde3be1f5d045cccbf0272939967986f315a2b1bf1774f900871",
+      "bytes_hashed": 113452,
+      "sha256": "560856bfbccd3bdb877f381834c52539a430ec68aed520befcf4d2b959088a67",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {
@@ -8642,8 +8642,8 @@
     },
     {
       "path": "data/research/registry.json",
-      "bytes_hashed": 113449,
-      "sha256": "da72d37d80ccdde3be1f5d045cccbf0272939967986f315a2b1bf1774f900871",
+      "bytes_hashed": 113452,
+      "sha256": "560856bfbccd3bdb877f381834c52539a430ec68aed520befcf4d2b959088a67",
       "hash_semantics": "LF_NORMALIZED_REPOSITORY_TEXT"
     },
     {

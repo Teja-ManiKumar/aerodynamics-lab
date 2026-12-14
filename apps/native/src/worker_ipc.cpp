@@ -618,12 +618,90 @@ std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &pa
     return oss.str();
 }
 
+namespace {
+
+std::array<double, 3> rotate_z_by_quat_wxyz(const std::array<double, 4> &q) {
+    const double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!std::isfinite(n2) || n2 <= 1e-24) {
+        return {0.0, 0.0, 1.0};
+    }
+    const double inv = 1.0 / std::sqrt(n2);
+    const double w = q[0] * inv, x = q[1] * inv, y = q[2] * inv, z = q[3] * inv;
+    // Active Hamilton rotation R(q) * [0, 0, 1]^T
+    return {
+        2.0 * (x * z + w * y),
+        2.0 * (y * z - w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    };
+}
+
+std::array<double, 3> rotate_z_by_euler_deg(const std::array<float, 3> &rot_deg) {
+    constexpr double kPiL = 3.14159265358979323846;
+    const double rx = static_cast<double>(rot_deg[0]) * kPiL / 180.0;
+    const double ry = static_cast<double>(rot_deg[1]) * kPiL / 180.0;
+    const double rz = static_cast<double>(rot_deg[2]) * kPiL / 180.0;
+    const double cx = std::cos(rx), sx = std::sin(rx);
+    const double cy = std::cos(ry), sy = std::sin(ry);
+    const double cz = std::cos(rz), sz = std::sin(rz);
+    // Z * Y * X applied to [0, 0, 1]^T
+    return {
+        cz * sy * cx + sz * sx,
+        sz * sy * cx - cz * sx,
+        cy * cx,
+    };
+}
+
+struct ResolvedRotorCapability {
+    bool data_available = false;
+    double max_force_n = 0.0;
+    double min_force_n = 0.0;
+    double mass_kg = 0.1;
+    std::string model_id;
+    std::string data_source = "MISSING_OPERATING_DATA";
+};
+
+ResolvedRotorCapability resolve_authoritative_rotor_capability(
+    const AircraftDesignParams &params,
+    const std::string &part_id,
+    double fallback_mass_kg) {
+    ResolvedRotorCapability out;
+    out.mass_kg = (fallback_mass_kg > 0.0) ? fallback_mass_kg : 0.1;
+    if (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.0f) {
+        out.data_available = true;
+        out.max_force_n = static_cast<double>(params.cal_measured_max_thrust_n);
+        out.model_id = part_id.empty() ? "user_bench_thrust_stand" : part_id;
+        out.data_source = "BENCH_CALIBRATION_OVERRIDE";
+        if (!part_id.empty()) {
+            if (const auto *cat = lab::find_standard_part_by_id(part_id); cat && cat->mass_kg > 0.0) {
+                out.mass_kg = cat->mass_kg;
+            }
+        }
+        return out;
+    }
+    if (!part_id.empty()) {
+        if (const auto *cat = lab::find_standard_part_by_id(part_id); cat != nullptr && cat->max_thrust_n > 0.0) {
+            out.data_available = true;
+            out.max_force_n = cat->max_thrust_n;
+            out.mass_kg = (cat->mass_kg > 0.0) ? cat->mass_kg : out.mass_kg;
+            out.model_id = cat->id;
+            out.data_source = cat->provenance;
+            return out;
+        }
+    }
+    out.data_available = false;
+    out.model_id = part_id.empty() ? "UNSPECIFIED" : part_id;
+    out.data_source = "MISSING_PROPULSION_OPERATING_DATA";
+    return out;
+}
+
+} // namespace
+
 std::string WorkerIPC::build_custom_invention_payload_json(
     const AircraftDesignParams &params,
     const DocumentIdentityMeta *meta,
-    double duration_s) const {
-    const int nr = std::clamp(params.rotor_count, 1, 32);
-    const double fuselage_mass = std::max(0.1, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg));
+    double duration_s,
+    InventionExperimentMode mode) const {
+    const double fuselage_mass = std::max(0.0, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg));
     const double payload_mass = std::max(0.0, static_cast<double>(params.payload_mass_kg));
     const double arm_len = std::max(0.08, static_cast<double>(params.arm_length_m));
     const double span_m = static_cast<double>(params.wingspan_m);
@@ -638,69 +716,249 @@ std::string WorkerIPC::build_custom_invention_payload_json(
                                params.family == VehicleFamily::Tailsitter ||
                                params.family == VehicleFamily::CustomPart) &&
                               (span_m > 0.1 && root_c > 0.02);
-    const double wing_mass = std::max(0.15, 0.35 * fuselage_mass);
+    const double wing_mass = std::max(0.15, 0.35 * std::max(0.1, fuselage_mass));
     const std::string geom_rev = (meta && !meta->revision_id.empty()) ? meta->revision_id : "rev1";
+    const int doc_rev_num = meta ? meta->document_revision : 1;
     const std::string proj_id = (meta && !meta->project_id.empty()) ? meta->project_id : "unsaved-local-project";
-    const bool use_cruise = include_wing && (params.airspeed_m_s > 6.0f);
-    const double cruise_v = use_cruise ? static_cast<double>(params.airspeed_m_s) : 0.0;
-    const double est_weight_n = (fuselage_mass + payload_mass + (include_wing ? wing_mass : 0.0) +
-                                 nr * std::max(0.05, static_cast<double>(params.motor_mass_kg))) *
-                                9.80665;
-    const double per_rotor_max_n = std::max(25.0, (2.4 * est_weight_n) / static_cast<double>(nr));
+    const std::string input_sha = meta ? meta->engineering_input_sha256 : "";
+    const bool synthetic_mode = (mode == InventionExperimentMode::SyntheticConceptScreening);
 
     std::ostringstream oss;
     oss << std::setprecision(15)
         << "{\n"
         << "  \"name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"experiment_mode\": \"" << (synthetic_mode ? "synthetic_concept_screening" : "authoritative_project") << "\",\n"
+        << "  \"synthetic_assumptions_disclosed\": " << (synthetic_mode ? "true" : "false") << ",\n"
+        << "  \"claims_installed_component_capability\": " << (synthetic_mode ? "false" : "true") << ",\n"
+        << "  \"provenance\": \"" << (synthetic_mode ? "SYNTHETIC_CONCEPT_SCREENING" : "AUTHORITATIVE_PROJECT_COMPONENTS") << "\",\n"
         << "  \"geometry_revision\": \"" << json_escape(geom_rev) << "\",\n"
+        << "  \"document_revision\": " << doc_rev_num << ",\n"
+        << "  \"engineering_input_sha256\": \"" << json_escape(input_sha) << "\",\n"
         << "  \"document_identity\": {\n"
         << "    \"doc_uuid\": \"" << json_escape(proj_id) << "\",\n"
         << "    \"project_name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "    \"document_revision\": " << doc_rev_num << ",\n"
         << "    \"geometry_revision\": \"" << json_escape(geom_rev) << "\"\n"
         << "  },\n"
         << "  \"experiment\": {\n"
         << "    \"backend_id\": \"" << (meta ? json_escape(meta->experiment_backend_id) : "lab_core") << "\",\n"
         << "    \"duration_s\": " << std::max(0.25, duration_s) << "\n"
         << "  },\n"
-        << "  \"fuselage_mass_kg\": " << fuselage_mass << ",\n"
-        << "  \"payload_mass_kg\": " << payload_mass << ",\n"
-        << "  \"payload_pos_m\": [0.04, 0.0, -0.02],\n"
-        << "  \"airspeed_m_s\": " << cruise_v << ",\n"
-        << "  \"duration_s\": " << std::max(0.25, duration_s) << ",\n";
+        << "  \"fuselage_mass_kg\": " << (synthetic_mode ? std::max(0.1, fuselage_mass) : fuselage_mass) << ",\n"
+        << "  \"payload_mass_kg\": " << payload_mass << ",\n";
+
+    if (synthetic_mode) {
+        const int nr = std::clamp(params.rotor_count, 1, 32);
+        const bool use_cruise = include_wing && (params.airspeed_m_s > 6.0f);
+        const double cruise_v = use_cruise ? static_cast<double>(params.airspeed_m_s) : 0.0;
+        const double est_weight_n = (std::max(0.1, fuselage_mass) + payload_mass + (include_wing ? wing_mass : 0.0) +
+                                     nr * std::max(0.05, static_cast<double>(params.motor_mass_kg))) *
+                                    9.80665;
+        const double per_rotor_max_n = std::max(25.0, (2.4 * est_weight_n) / static_cast<double>(nr));
+        oss << "  \"payload_pos_m\": [0.04, 0.0, -0.02],\n"
+            << "  \"airspeed_m_s\": " << cruise_v << ",\n"
+            << "  \"duration_s\": " << std::max(0.25, duration_s) << ",\n";
+        if (include_wing) {
+            oss << "  \"surfaces\": [\n"
+                << "    {\"id\": \"main_wing\", \"pos_m\": [-0.05, 0.0, 0.0], \"area_m2\": " << wing_area
+                << ", \"span_m\": " << span_m << ", \"mean_chord_m\": " << mean_c
+                << ", \"mass_kg\": " << wing_mass << ", \"provenance\": \"SYNTHETIC_WING_ESTIMATE\""
+                << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}\n"
+                << "  ],\n";
+        } else {
+            oss << "  \"surfaces\": [],\n";
+        }
+        oss << "  \"effectors\": [\n";
+        constexpr double kPiInv = 3.14159265358979323846;
+        for (int i = 0; i < nr; ++i) {
+            const double ang = (kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr);
+            const double rx = arm_len * std::cos(ang);
+            const double ry = arm_len * std::sin(ang);
+            const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+            oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
+                << rx << ", " << ry << ", 0.02], \"force_dir\": [0.0, 0.0, 1.0], \"yaw_torque_per_n\": "
+                << yaw_coeff << ", \"min_force_n\": 0.0, \"max_force_n\": " << per_rotor_max_n
+                << ", \"mass_kg\": " << std::max(0.05, static_cast<double>(params.motor_mass_kg))
+                << ", \"propulsion_data_available\": true, \"data_source\": \"SYNTHETIC_WEIGHT_SCALED_ASSUMPTION\""
+                << ", \"model_id\": \"synthetic_concept_rotor\""
+                << ", \"claims_installed_component_capability\": false"
+                << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}";
+            if (i + 1 < nr || use_cruise) oss << ",";
+            oss << "\n";
+        }
+        if (use_cruise) {
+            oss << "    {\"id\": \"cruise_pusher\", \"kind\": \"rotor\", \"pos_m\": [-0.25, 0.0, 0.0], "
+                << "\"force_dir\": [1.0, 0.0, 0.0], \"min_force_n\": 0.0, \"max_force_n\": "
+                << std::max(25.0, 0.8 * est_weight_n) << ", \"mass_kg\": 0.20"
+                << ", \"propulsion_data_available\": true, \"data_source\": \"SYNTHETIC_SCREENING_PUSHER\""
+                << ", \"model_id\": \"synthetic_cruise_pusher\""
+                << ", \"claims_installed_component_capability\": false"
+                << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}\n";
+        }
+        oss << "  ]\n}\n";
+        return oss.str();
+    }
+
+    // Authoritative Current Project Mode: never invent rotors from 0, never scale thrust from weight,
+    // never fabricate circular positions or pusher thrusters absent from the project.
+    const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
+    oss << "  \"payload_pos_m\": [0.0, 0.0, 0.0],\n"
+        << "  \"airspeed_m_s\": " << airspeed << ",\n"
+        << "  \"duration_s\": " << std::max(0.25, duration_s) << ",\n"
+        << "  \"propulsion_catalog_id\": \"" << json_escape(params.active_propulsion_part_id) << "\",\n";
 
     if (include_wing) {
         oss << "  \"surfaces\": [\n"
-            << "    {\"id\": \"main_wing\", \"pos_m\": [-0.05, 0.0, 0.0], \"area_m2\": " << wing_area
+            << "    {\"id\": \"main_wing\", \"pos_m\": [0.0, 0.0, 0.0], \"area_m2\": " << wing_area
             << ", \"span_m\": " << span_m << ", \"mean_chord_m\": " << mean_c
-            << ", \"mass_kg\": " << wing_mass << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}\n"
+            << ", \"mass_kg\": " << wing_mass << ", \"provenance\": \"PARAMETRIC_SURFACE_ESTIMATE\""
+            << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}\n"
             << "  ],\n";
     } else {
         oss << "  \"surfaces\": [],\n";
     }
 
     oss << "  \"effectors\": [\n";
-    constexpr double kPiInv = 3.14159265358979323846;
-    for (int i = 0; i < nr; ++i) {
-        const double ang = (kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr);
-        const double rx = arm_len * std::cos(ang);
-        const double ry = arm_len * std::sin(ang);
-        const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
-        oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
-            << rx << ", " << ry << ", 0.02], \"force_dir\": [0.0, 0.0, 1.0], \"yaw_torque_per_n\": "
-            << yaw_coeff << ", \"min_force_n\": 0.0, \"max_force_n\": " << per_rotor_max_n
-            << ", \"mass_kg\": " << std::max(0.05, static_cast<double>(params.motor_mass_kg))
-            << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}";
-        if (i + 1 < nr || use_cruise) oss << ",";
-        oss << "\n";
+    bool wrote_effector = false;
+    auto emit_comma_if_needed = [&]() {
+        if (wrote_effector) oss << ",\n";
+        wrote_effector = true;
+    };
+
+    const bool has_legacy_rotors = (meta != nullptr && meta->legacy_rotors.is_array() && !meta->legacy_rotors.as_array()->empty());
+    std::vector<const InsertedLibraryPart *> motor_parts;
+    for (const auto &ip : params.inserted_parts) {
+        if (ip.category == "Motors" || ip.category == "Turbines & EDFs" ||
+            ip.shape == lab::StandardPartShape::MotorCan || ip.shape == lab::StandardPartShape::Turbine) {
+            motor_parts.push_back(&ip);
+        }
     }
-    if (use_cruise) {
-        oss << "    {\"id\": \"cruise_pusher\", \"kind\": \"rotor\", \"pos_m\": [-0.25, 0.0, 0.0], "
-            << "\"force_dir\": [1.0, 0.0, 0.0], \"min_force_n\": 0.0, \"max_force_n\": "
-            << std::max(25.0, 0.8 * est_weight_n) << ", \"mass_kg\": 0.20, \"geometry_revision\": \""
-            << json_escape(geom_rev) << "\"}\n";
+
+    if (has_legacy_rotors) {
+        const auto &arr = *meta->legacy_rotors.as_array();
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            const auto &ro = arr[i];
+            std::string eid = "rotor_" + std::to_string(i);
+            if (const auto *idv = ro.find("id"); idv && idv->is_string() && !idv->get_string().empty()) {
+                eid = idv->get_string();
+            }
+            std::string ekind = "rotor";
+            if (const auto *kv = ro.find("kind"); kv && kv->is_string() && !kv->get_string().empty()) {
+                ekind = kv->get_string();
+            }
+            std::array<double, 3> pos{0.0, 0.0, 0.0};
+            if (const auto *pv = ro.find("position_m") ? ro.find("position_m") : ro.find("pos_m");
+                pv && pv->as_array() && pv->as_array()->size() == 3) {
+                for (int k = 0; k < 3; ++k) (*pv->as_array())[k].try_double(pos[k]);
+            }
+            std::array<double, 3> fdir{0.0, 0.0, 1.0};
+            if (const auto *fv = ro.find("force_dir"); fv && fv->as_array() && fv->as_array()->size() == 3) {
+                for (int k = 0; k < 3; ++k) (*fv->as_array())[k].try_double(fdir[k]);
+            } else if (const auto *qv = ro.find("orientation_wxyz"); qv && qv->as_array() && qv->as_array()->size() == 4) {
+                std::array<double, 4> q{1.0, 0.0, 0.0, 0.0};
+                for (int k = 0; k < 4; ++k) (*qv->as_array())[k].try_double(q[k]);
+                fdir = rotate_z_by_quat_wxyz(q);
+            }
+            int spin_dir = (i % 2 == 0) ? 1 : -1;
+            if (const auto *sv = ro.find("spin_direction")) sv->try_int(spin_dir);
+            double yaw_coeff = (spin_dir >= 0) ? -0.025 : 0.025;
+            if (const auto *yv = ro.find("yaw_torque_per_n")) yv->try_double(yaw_coeff);
+
+            std::string part_id = params.active_propulsion_part_id;
+            if (const auto *pp = ro.find("propulsion_part_id"); pp && pp->is_string()) part_id = pp->get_string();
+
+            ResolvedRotorCapability cap;
+            double explicit_max = 0.0;
+            double explicit_min = 0.0;
+            double explicit_mass = static_cast<double>(params.motor_mass_kg);
+            if (const auto *mv = ro.find("mass_kg")) mv->try_double(explicit_mass);
+            if (const auto *mxv = ro.find("max_force_n"); mxv && mxv->try_double(explicit_max) && explicit_max > 0.0) {
+                cap.data_available = true;
+                cap.max_force_n = explicit_max;
+                if (const auto *mnv = ro.find("min_force_n")) mnv->try_double(explicit_min);
+                cap.min_force_n = explicit_min;
+                cap.mass_kg = explicit_mass;
+                cap.model_id = (ekind == "prescribed_actuator") ? eid : (part_id.empty() ? eid : part_id);
+                cap.data_source = (ekind == "prescribed_actuator") ? "PRESCRIBED_MATHEMATICAL_ACTUATOR" : "PROJECT_EXPLICIT_ROTOR_SPEC";
+                if (const auto *drv = ro.find("provenance"); drv && drv->is_string() && !drv->get_string().empty()) {
+                    cap.data_source = drv->get_string();
+                }
+            } else {
+                cap = resolve_authoritative_rotor_capability(params, part_id, explicit_mass);
+            }
+
+            emit_comma_if_needed();
+            oss << "    {\"id\": \"" << json_escape(eid) << "\", \"kind\": \"" << json_escape(ekind) << "\", "
+                << "\"pos_m\": [" << pos[0] << ", " << pos[1] << ", " << pos[2] << "], "
+                << "\"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2] << "], "
+                << "\"yaw_torque_per_n\": " << yaw_coeff << ", "
+                << "\"mass_kg\": " << cap.mass_kg << ", "
+                << "\"propulsion_data_available\": " << (cap.data_available ? "true" : "false") << ", "
+                << "\"data_source\": \"" << json_escape(cap.data_source) << "\", "
+                << "\"model_id\": \"" << json_escape(cap.model_id) << "\", "
+                << "\"geometry_revision\": \"" << json_escape(geom_rev) << "\"";
+            if (cap.data_available) {
+                oss << ", \"min_force_n\": " << cap.min_force_n << ", \"max_force_n\": " << cap.max_force_n;
+            }
+            oss << "}";
+        }
+    } else if (!motor_parts.empty()) {
+        for (std::size_t i = 0; i < motor_parts.size(); ++i) {
+            const auto *ip = motor_parts[i];
+            const std::array<double, 3> fdir = ip->has_orientation_quat
+                ? rotate_z_by_quat_wxyz(ip->orientation_wxyz)
+                : rotate_z_by_euler_deg(ip->rot_deg);
+            const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(params, ip->catalog_id, ip->mass_kg);
+            const std::string eid = !ip->instance_id.empty() ? ip->instance_id : ("inserted_motor_" + std::to_string(i));
+            const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+            emit_comma_if_needed();
+            oss << "    {\"id\": \"" << json_escape(eid) << "\", \"kind\": \"rotor\", "
+                << "\"pos_m\": [" << ip->pos_m[0] << ", " << ip->pos_m[1] << ", " << ip->pos_m[2] << "], "
+                << "\"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2] << "], "
+                << "\"yaw_torque_per_n\": " << yaw_coeff << ", "
+                << "\"mass_kg\": " << cap.mass_kg << ", "
+                << "\"propulsion_data_available\": " << (cap.data_available ? "true" : "false") << ", "
+                << "\"data_source\": \"" << json_escape(cap.data_source) << "\", "
+                << "\"model_id\": \"" << json_escape(cap.model_id) << "\", "
+                << "\"geometry_revision\": \"" << json_escape(geom_rev) << "\"";
+            if (cap.data_available) {
+                oss << ", \"min_force_n\": " << cap.min_force_n << ", \"max_force_n\": " << cap.max_force_n;
+            }
+            oss << "}";
+        }
+    } else {
+        const int nr = std::max(0, std::min(params.rotor_count, 32));
+        constexpr double kPiInv = 3.14159265358979323846;
+        const double tilt_rad = (params.family == VehicleFamily::VTOL)
+            ? (static_cast<double>(params.vtol_tilt_deg) * kPiInv / 180.0)
+            : 0.0;
+        const std::array<double, 3> fdir{std::sin(tilt_rad), 0.0, std::cos(tilt_rad)};
+        const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(
+            params, params.active_propulsion_part_id, static_cast<double>(params.motor_mass_kg));
+        for (int i = 0; i < nr; ++i) {
+            const double ang = (nr == 1)
+                ? 0.0
+                : ((kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr));
+            const double rx = (nr == 1) ? 0.0 : arm_len * std::cos(ang);
+            const double ry = (nr == 1) ? 0.0 : arm_len * std::sin(ang);
+            const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+            emit_comma_if_needed();
+            oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
+                << rx << ", " << ry << ", 0.02], \"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2]
+                << "], \"yaw_torque_per_n\": " << yaw_coeff
+                << ", \"mass_kg\": " << cap.mass_kg
+                << ", \"propulsion_data_available\": " << (cap.data_available ? "true" : "false")
+                << ", \"data_source\": \"" << json_escape(cap.data_source) << "\""
+                << ", \"model_id\": \"" << json_escape(cap.model_id) << "\""
+                << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"";
+            if (cap.data_available) {
+                oss << ", \"min_force_n\": " << cap.min_force_n << ", \"max_force_n\": " << cap.max_force_n;
+            }
+            oss << "}";
+        }
     }
-    oss << "  ]\n"
-        << "}\n";
+    if (wrote_effector) oss << "\n";
+    oss << "  ]\n}\n";
     return oss.str();
 }
 

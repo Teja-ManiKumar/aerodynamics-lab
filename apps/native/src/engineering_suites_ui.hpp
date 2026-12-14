@@ -21,7 +21,8 @@ void draw_engineering_suites_window(
     const std::function<void()> &rebuild_geometry,
     const std::function<void()> &run_viscous_3d_cfd,
     const std::function<void()> &run_nonlinear_fea,
-    const std::function<void()> &run_conformal_3d_solve = nullptr);
+    const std::function<void()> &run_conformal_3d_solve = nullptr,
+    const DocumentIdentityMeta *doc_meta = nullptr);
 
 void draw_pfd_hud_overlay(
     const AircraftDesignParams &params,
