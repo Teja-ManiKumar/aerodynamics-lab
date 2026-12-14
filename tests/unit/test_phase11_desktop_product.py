@@ -85,10 +85,11 @@ def test_desktop_runner_reports_explicit_rk4_numerical_status() -> None:
 
     sim_ref = run_authoritative_desktop_simulation(proj, verify_temporal_refinement=True)
     ma_ref = sim_ref["multi_axis_evidence"]
-    assert ma_ref["discretization_verified"] is True
-    assert ma_ref["whole_trajectory_temporal_verified"] is True
-    assert ma_ref["temporal_verification_basis"] == "whole_trajectory_rk4_dt_halving"
-    assert ma_ref["numerical_status"] == NumericalStatus.ITERATIVE_NOT_APPLICABLE.value
+    assert ma_ref["discretization_verified"] is False
+    assert ma_ref["whole_trajectory_temporal_verified"] is False
+    assert ma_ref["temporal_verification_basis"] == "endpoint_position_and_quantity_refinement_diagnostic"
+    assert ma_ref["numerical_status"] == NumericalStatus.TEMPORAL_INCOMPLETE.value
+    assert ma_ref["refinement_diagnostics"]["promotes_complete_trajectory_qualification"] is False
 
 
 # Section 2.3 & 2.4: Reduced-order invention assumption disclosure & Phase 10 GCI note
@@ -241,12 +242,20 @@ def test_standalone_packaging_runtime_accounting_and_launcher(tmp_path: Path) ->
     ]
     assert verify_staged_package_integrity(stage_bundled)["integrity_ok"] is True
 
-    # Adding OCCT/CadQuery markers inside python_runtime makes bundled capabilities available.
+    # Adding OCCT/CadQuery markers alone only stages unverified files until a runtime capability probe executes.
     (fake_rt / "Lib" / "site-packages" / "cadquery").mkdir(parents=True)
     (fake_rt / "Lib" / "site-packages" / "OCP").mkdir(parents=True)
     ((fake_rt / "Lib" / "site-packages" / "cadquery") / "__init__.py").write_text("# stub\n", encoding="utf-8")
     ((fake_rt / "Lib" / "site-packages" / "OCP") / "__init__.py").write_text("# stub\n", encoding="utf-8")
     stage_full = tmp_path / "stage_full" / "AerodynamicsLab"
     res_full = stage_standalone_package(stage_full, repo_root=REPO_ROOT, python_runtime_dir=fake_rt)
-    assert res_full["unavailable_without_external_or_bundled_python"] == []
+    assert res_full["runtime_capability_status"] == "staged_unverified_files_only"
+    assert res_full["runtime_capability_stages"]["runtime_files_present"] is True
+    assert res_full["runtime_capability_stages"]["capability_probe_successful"] is False
+    assert res_full["supported_bundled_python_capabilities"] == []
+    assert res_full["staged_python_capabilities"] == [
+        "exact_occt_brep",
+        "step_export",
+        "python_scientific_worker",
+    ]
     assert verify_staged_package_integrity(stage_full)["integrity_ok"] is True

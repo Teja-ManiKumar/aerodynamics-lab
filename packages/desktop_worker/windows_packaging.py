@@ -5,10 +5,11 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -16,6 +17,12 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+OUTER_METADATA_FILES = frozenset({"SHA256SUMS.txt", "package_manifest.json"})
+_PLATFORM_BIN_FORMATS: dict[str, tuple[str, ...]] = {
+    "windows": ("PE",),
+    "linux": ("ELF",),
+    "macos": ("Mach-O", "Mach-O-Fat"),
+}
 
 PACKAGE_TREE_ITEMS = (
     "apps/native/CMakeLists.txt",
@@ -120,13 +127,49 @@ def _is_safe_rel_posix_path(rel_path: str) -> bool:
     return all(part not in ("", ".", "..") for part in parts)
 
 
+def _is_unsafe_link(path: Path) -> bool:
+    """Detect symlinks and Windows junctions/reparse points without following targets."""
+    if path.is_symlink() or os.path.islink(path):
+        return True
+    try:
+        st = path.lstat()
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_reparse_tag", 0))
+
+
 def _assert_no_symlinks(root_dir: Path, path: Path) -> bool:
+    if _is_unsafe_link(root_dir):
+        return False
     cur = root_dir
     for part in path.relative_to(root_dir).parts:
         cur = cur / part
-        if cur.is_symlink() or os.path.islink(cur):
+        if _is_unsafe_link(cur):
             return False
     return True
+
+
+def _resolve_git_commit(repo_root: Path) -> str | None:
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode == 0:
+            sha = res.stdout.strip()
+            if re.fullmatch(r"[0-9a-f]{40}", sha):
+                return sha
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def _load_build_sbom():
@@ -257,13 +300,22 @@ def _find_bundled_interpreter(pkg: Path) -> Path | None:
     return None
 
 
-def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float = 45.0) -> dict[str, Any]:
+def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float = 90.0) -> dict[str, Any]:
     """Verify bundled runtime execution, OCCT/scientific extensions, and real B-Rep/STEP workflow."""
     pkg = Path(package_dir).resolve()
+    rt_dir = pkg / "python_runtime"
+    runtime_files_present = bool(
+        rt_dir.is_dir() and (list(rt_dir.rglob("OCP*")) or list(rt_dir.rglob("cadquery*")))
+    )
     interp = _find_bundled_interpreter(pkg)
     if interp is None:
         return {
             "status": "runtime_absent",
+            "runtime_files_present": runtime_files_present,
+            "interpreter_available": False,
+            "dependencies_available": False,
+            "capability_probe_successful": False,
+            "production_workflow_demonstrated": False,
             "runtime_verified": False,
             "capability_verified": False,
             "exact_cad_available": False,
@@ -275,12 +327,17 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
     if not _assert_no_symlinks(pkg, interp):
         return {
             "status": "runtime_incompatible",
+            "runtime_files_present": runtime_files_present,
+            "interpreter_available": False,
+            "dependencies_available": False,
+            "capability_probe_successful": False,
+            "production_workflow_demonstrated": False,
             "runtime_verified": False,
             "capability_verified": False,
             "exact_cad_available": False,
             "verified_capabilities": [],
             "missing_dependencies": [],
-            "error": "Bundled interpreter path traverses a symlink",
+            "error": "Bundled interpreter path traverses a symlink or reparse point",
         }
 
     # Build minimal isolated environment without dev venv or PYTHONPATH contamination
@@ -325,6 +382,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         except (OSError, subprocess.SubprocessError) as exc:
             return {
                 "status": "runtime_incompatible",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": False,
+                "dependencies_available": False,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": False,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -335,6 +397,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         if proc.returncode != 0:
             return {
                 "status": "runtime_incompatible",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": False,
+                "dependencies_available": False,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": False,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -347,6 +414,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         except Exception as exc:
             return {
                 "status": "runtime_incompatible",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": False,
+                "dependencies_available": False,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": False,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -355,11 +427,14 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
                 "error": f"Malformed probe output: {exc}",
             }
 
-        rt_root_str = str((pkg / "python_runtime").resolve()).casefold()
-        prefix_str = str(Path(probe["prefix"]).resolve()).casefold()
-        if not prefix_str.startswith(rt_root_str):
+        if not Path(probe["prefix"]).resolve().is_relative_to((pkg / "python_runtime").resolve()):
             return {
                 "status": "runtime_incompatible",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": False,
+                "dependencies_available": False,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": False,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -372,6 +447,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         if missing:
             return {
                 "status": "dependency_unavailable",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": True,
+                "dependencies_available": False,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": True,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -385,6 +465,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         if not lab_script.is_file():
             return {
                 "status": "dependency_unavailable",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": True,
+                "dependencies_available": True,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": True,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -426,6 +511,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         except (OSError, subprocess.SubprocessError) as exc:
             return {
                 "status": "dependency_unavailable",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": True,
+                "dependencies_available": True,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": True,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -436,6 +526,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         if run_cad.returncode != 0 or not out_json.is_file():
             return {
                 "status": "dependency_unavailable",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": True,
+                "dependencies_available": True,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": True,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -454,6 +549,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
         ):
             return {
                 "status": "dependency_unavailable",
+                "runtime_files_present": runtime_files_present,
+                "interpreter_available": True,
+                "dependencies_available": True,
+                "capability_probe_successful": False,
+                "production_workflow_demonstrated": False,
                 "runtime_verified": True,
                 "capability_verified": False,
                 "exact_cad_available": False,
@@ -464,6 +564,11 @@ def verify_bundled_runtime_capabilities(package_dir: Path, *, timeout_s: float =
 
         return {
             "status": "capability_verified",
+            "runtime_files_present": runtime_files_present,
+            "interpreter_available": True,
+            "dependencies_available": True,
+            "capability_probe_successful": True,
+            "production_workflow_demonstrated": True,
             "runtime_verified": True,
             "capability_verified": True,
             "exact_cad_available": True,
@@ -503,6 +608,9 @@ def stage_standalone_package(
     bundle_sbom: bool = True,
     target_platform: str | None = None,
     target_arch: str | None = None,
+    verify_runtime: bool = False,
+    runtime_verification: dict[str, Any] | None = None,
+    source_commit: str | None = None,
 ) -> dict[str, Any]:
     """Assemble a standalone offline distribution without HTTP or dev-checkout dependencies."""
     target_dir = Path(target_dir).resolve()
@@ -596,6 +704,11 @@ def stage_standalone_package(
     )
     staged_files.append({"path": "install_linux.sh", "sha256": _file_sha256(lin_install)})
 
+    # Run runtime capability probe BEFORE finalizing SBOM, checksums, and manifest (without modifying target_dir payload)
+    eff_rt_report = runtime_verification
+    if verify_runtime and eff_rt_report is None:
+        eff_rt_report = verify_bundled_runtime_capabilities(target_dir)
+
     sbom_sha256 = None
     if bundle_sbom:
         build_sbom = _load_build_sbom()
@@ -617,21 +730,46 @@ def stage_standalone_package(
         else ("linux" if sys.platform.startswith("linux") else ("macos" if sys.platform == "darwin" else "windows"))
     )
     eff_arch = target_arch or (binary_arch_info["arch"] if binary_arch_info.get("valid") else _norm_host_arch())
-    has_occt_bundled = python_runtime_bundled and bool(
+    has_occt_files = python_runtime_bundled and bool(
         list((target_dir / "python_runtime").rglob("OCP*")) or list((target_dir / "python_runtime").rglob("cadquery*"))
     )
-    unavailable_optional = [] if has_occt_bundled else ["occt_brep_step_export", "python_worker_commands"]
+    deps_avail = bool(eff_rt_report and eff_rt_report.get("dependencies_available"))
+    probe_ok = bool(eff_rt_report and eff_rt_report.get("capability_probe_successful"))
+    workflow_ok = bool(eff_rt_report and eff_rt_report.get("production_workflow_demonstrated"))
+
+    if eff_rt_report is not None:
+        rt_cap_status = str(eff_rt_report.get("status", "runtime_incompatible"))
+    elif has_occt_files:
+        rt_cap_status = "staged_unverified_files_only"
+    elif python_runtime_bundled:
+        rt_cap_status = "interpreter_only_unverified"
+    else:
+        rt_cap_status = "runtime_absent"
+
+    if probe_ok and workflow_ok and eff_rt_report is not None:
+        supported_py = list(eff_rt_report.get("verified_capabilities", []))
+        unavailable_optional: list[str] = []
+    else:
+        supported_py = []
+        unavailable_optional = (
+            ["occt_brep_step_export_unverified_until_runtime_probe"]
+            if has_occt_files
+            else ["occt_brep_step_export", "python_worker_commands"]
+        )
+
+    staged_py_caps = ["exact_occt_brep", "step_export", "python_scientific_worker"] if has_occt_files else []
     supported_native = (
         ["v2_document", "parametric_cad", "native_vlm", "native_cfd", "native_fea", "native_rk4", "peer_bundle"]
         if native_binary_bundled
         else []
     )
-    supported_py = ["exact_occt_brep", "step_export", "python_scientific_worker"] if has_occt_bundled else []
+    eff_commit = source_commit or _resolve_git_commit(repo_root)
 
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
         "distribution_kind": "runnable_release_candidate" if native_binary_bundled else "source_payload_stage",
+        "source_commit": eff_commit,
         "target_platform": eff_platform,
         "target_arch": eff_arch,
         "http_server_required": False,
@@ -641,7 +779,17 @@ def stage_standalone_package(
         "python_venv_bundled": False,
         "python_runtime_bundled": python_runtime_bundled,
         "optional_python_worker_runtime_required_for_occt": True,
+        "runtime_capability_status": rt_cap_status,
+        "runtime_capability_stages": {
+            "runtime_files_present": has_occt_files,
+            "interpreter_available": python_runtime_bundled,
+            "dependencies_available": deps_avail,
+            "capability_probe_successful": probe_ok,
+            "production_workflow_demonstrated": workflow_ok,
+        },
+        "runtime_verification_summary": eff_rt_report,
         "supported_offline_native_capabilities": supported_native,
+        "staged_python_capabilities": staged_py_caps,
         "supported_bundled_python_capabilities": supported_py,
         "unavailable_without_external_or_bundled_python": unavailable_optional,
         "sbom_path": "SBOM_CycloneDX.json" if bundle_sbom else None,
@@ -658,13 +806,19 @@ def stage_standalone_package(
         "sha256sums_path": str(sums_path),
         "sbom_path": str(target_dir / "SBOM_CycloneDX.json") if bundle_sbom else None,
         "sbom_sha256": sbom_sha256,
+        "source_commit": eff_commit,
         "distribution_kind": manifest["distribution_kind"],
         "target_platform": eff_platform,
         "target_arch": eff_arch,
         "native_binary_bundled": native_binary_bundled,
         "python_venv_bundled": False,
         "python_runtime_bundled": python_runtime_bundled,
+        "runtime_capability_status": rt_cap_status,
+        "runtime_capability_stages": manifest["runtime_capability_stages"],
+        "staged_python_capabilities": staged_py_caps,
+        "supported_bundled_python_capabilities": supported_py,
         "unavailable_without_external_or_bundled_python": unavailable_optional,
+        "runtime_verification": eff_rt_report,
         "file_count": len(staged_files),
     }
 
@@ -677,9 +831,24 @@ def verify_staged_package_integrity(
     expected_arch: str | None = None,
     require_python_runtime: bool = False,
     verify_runtime: bool = False,
+    strict_filesystem: bool = True,
+    allowed_outer_metadata: frozenset[str] = OUTER_METADATA_FILES,
 ) -> dict[str, Any]:
-    """Strictly verify package_manifest.json, SHA256SUMS.txt parity, paths, binary arch & capabilities."""
+    """Strictly verify package_manifest.json, SHA256SUMS.txt, full disk payload parity, binary arch & capabilities."""
     pkg = Path(package_dir).resolve()
+    if _is_unsafe_link(pkg):
+        return {
+            "schema_version": "1.0",
+            "package_dir": str(pkg),
+            "verified_files": 0,
+            "total_listed": 0,
+            "actual_payload_file_count": 0,
+            "executable_launch_verified": False,
+            "structural_integrity_ok": False,
+            "mismatches": ["package_root_is_symlink_or_reparse_point"],
+            "runtime_verification": None,
+            "integrity_ok": False,
+        }
     manifest_path = pkg / "package_manifest.json"
     sums_path = pkg / "SHA256SUMS.txt"
     if not manifest_path.is_file() or not sums_path.is_file():
@@ -694,7 +863,11 @@ def verify_staged_package_integrity(
             "package_dir": str(pkg),
             "verified_files": 0,
             "total_listed": 0,
+            "actual_payload_file_count": 0,
+            "executable_launch_verified": False,
+            "structural_integrity_ok": False,
             "mismatches": [f"malformed_manifest:{exc}"],
+            "runtime_verification": None,
             "integrity_ok": False,
         }
     if not isinstance(manifest, dict):
@@ -703,11 +876,49 @@ def verify_staged_package_integrity(
             "package_dir": str(pkg),
             "verified_files": 0,
             "total_listed": 0,
+            "actual_payload_file_count": 0,
+            "executable_launch_verified": False,
+            "structural_integrity_ok": False,
             "mismatches": ["malformed_manifest_not_object"],
+            "runtime_verification": None,
             "integrity_ok": False,
         }
     if manifest.get("http_server_required") is not False:
         raise ValueError("Standalone distribution must declare http_server_required=false")
+
+    # Enumerate actual filesystem payload without following symlinks/junctions
+    actual_payload_files: dict[str, Path] = {}
+    actual_norm_folded: set[str] = set()
+    for root_str, dirnames, filenames in os.walk(pkg, followlinks=False):
+        root_p = Path(root_str)
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames):
+            dp = root_p / dname
+            d_rel = dp.relative_to(pkg).as_posix()
+            if _is_unsafe_link(dp):
+                mismatches.append(f"symlink_or_reparse_point_refused:{d_rel}")
+            else:
+                kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fp = root_p / fname
+            f_rel = fp.relative_to(pkg).as_posix()
+            if _is_unsafe_link(fp):
+                mismatches.append(f"symlink_or_reparse_point_refused:{f_rel}")
+                continue
+            try:
+                fp_res = fp.resolve()
+                if not fp_res.is_relative_to(pkg):
+                    mismatches.append(f"filesystem_entry_outside_root:{f_rel}")
+                    continue
+            except OSError:
+                mismatches.append(f"unresolvable_filesystem_entry:{f_rel}")
+                continue
+            norm_rel = PurePosixPath(f_rel).as_posix()
+            if norm_rel in allowed_outer_metadata:
+                continue
+            actual_payload_files[norm_rel] = fp
+            actual_norm_folded.add(norm_rel.casefold() if os.name == "nt" else norm_rel)
 
     # Validate required manifest metadata fields & declared platform/arch
     for req_key in ("schema_version", "package_mode", "file_count", "files"):
@@ -740,12 +951,14 @@ def verify_staged_package_integrity(
         if not _is_safe_rel_posix_path(rel_str):
             mismatches.append(f"unsafe_checksum_path:{rel_str}")
             continue
-        if rel_str in sums_map:
+        norm_sum_rel = PurePosixPath(rel_str).as_posix()
+        if norm_sum_rel in sums_map:
             mismatches.append(f"duplicate_checksum_path:{rel_str}")
             continue
-        sums_map[rel_str] = digest_str
+        sums_map[norm_sum_rel] = digest_str
 
     manifest_map: dict[str, str] = {}
+    seen_folded: set[str] = set()
     verified = 0
     for rec in files_raw:
         if not isinstance(rec, dict) or not isinstance(rec.get("path"), str) or not isinstance(rec.get("sha256"), str):
@@ -759,18 +972,25 @@ def verify_staged_package_integrity(
         if not _SHA256_RE.fullmatch(rec_sha):
             mismatches.append(f"malformed_manifest_sha256:{rel}")
             continue
-        if rel in manifest_map:
+        norm_rel = PurePosixPath(rel).as_posix()
+        fold_key = norm_rel.casefold() if os.name == "nt" else norm_rel
+        if norm_rel in manifest_map or fold_key in seen_folded:
             mismatches.append(f"duplicate_manifest_path:{rel}")
             continue
-        manifest_map[rel] = rec_sha
+        manifest_map[norm_rel] = rec_sha
+        seen_folded.add(fold_key)
 
-        p = pkg / rel
-        if p.is_symlink() or os.path.islink(p):
+        if norm_rel in allowed_outer_metadata:
+            mismatches.append(f"outer_metadata_listed_in_payload:{rel}")
+            continue
+
+        p = pkg / norm_rel
+        if _is_unsafe_link(p):
             mismatches.append(f"symlink_refused:{rel}")
             continue
         try:
             p_res = p.resolve()
-            if not str(p_res).startswith(str(pkg)):
+            if not p_res.is_relative_to(pkg):
                 mismatches.append(f"path_escape_outside_root:{rel}")
                 continue
         except OSError:
@@ -782,15 +1002,19 @@ def verify_staged_package_integrity(
         if not _assert_no_symlinks(pkg, p):
             mismatches.append(f"symlink_parent_refused:{rel}")
             continue
-        if rel not in sums_map:
+        if norm_rel not in sums_map:
             mismatches.append(f"missing_checksum_entry:{rel}")
-        elif sums_map[rel] != rec_sha:
+        elif sums_map[norm_rel] != rec_sha:
             mismatches.append(f"manifest_checksum_disagreement:{rel}")
         actual = _file_sha256(p)
         if actual != rec_sha:
             mismatches.append(f"sha256_mismatch:{rel}")
-        elif rel in sums_map and sums_map[rel] == actual:
+        elif norm_rel in sums_map and sums_map[norm_rel] == actual:
             verified += 1
+
+    if strict_filesystem:
+        for extra_disk in sorted(set(actual_payload_files) - set(manifest_map)):
+            mismatches.append(f"unexpected_unlisted_payload_file:{extra_disk}")
 
     for extra_rel in sorted(set(sums_map) - set(manifest_map)):
         mismatches.append(f"extra_unlisted_checksum_entry:{extra_rel}")
@@ -802,15 +1026,21 @@ def verify_staged_package_integrity(
     if manifest.get("sbom_path") and manifest.get("sbom_path") not in manifest_map:
         mismatches.append(f"sbom_not_in_manifest:{manifest.get('sbom_path')}")
 
-    # Executable, runtime, and capability consistency checks
+    # Executable, binary format, runtime, and capability consistency checks
     exe_rel = manifest.get("native_executable_path")
-    has_exe = bool(exe_rel and isinstance(exe_rel, str) and (pkg / exe_rel).is_file())
+    has_exe = bool(exe_rel and isinstance(exe_rel, str) and _is_safe_rel_posix_path(exe_rel) and (pkg / exe_rel).is_file())
     if require_runnable and (not manifest.get("native_binary_bundled") or not has_exe):
         mismatches.append("missing_required_native_executable")
     if has_exe:
-        b_info = _inspect_binary_arch(pkg / exe_rel)
+        norm_exe = PurePosixPath(exe_rel).as_posix()
+        if norm_exe not in manifest_map:
+            mismatches.append(f"executable_not_in_verified_manifest:{exe_rel}")
+        b_info = _inspect_binary_arch(pkg / norm_exe)
+        expected_formats = _PLATFORM_BIN_FORMATS.get(str(manifest.get("target_platform") or ""))
         if not b_info.get("valid"):
             mismatches.append(f"invalid_native_executable_header:{exe_rel}")
+        elif expected_formats and b_info.get("format") not in expected_formats:
+            mismatches.append(f"executable_format_mismatch:{b_info.get('format')}!={expected_formats}")
         elif expected_arch and b_info.get("arch") != expected_arch:
             mismatches.append(f"executable_arch_mismatch:{b_info.get('arch')}!={expected_arch}")
         elif manifest.get("target_arch") and b_info.get("arch") != manifest.get("target_arch"):
@@ -822,9 +1052,17 @@ def verify_staged_package_integrity(
     interp = _find_bundled_interpreter(pkg)
     if require_python_runtime and interp is None:
         mismatches.append("missing_required_python_runtime")
-    if manifest.get("supported_bundled_python_capabilities") and interp is None:
-        mismatches.append("invalid_python_capability_claim_without_runtime")
+    if interp is not None:
+        interp_rel = interp.relative_to(pkg).as_posix()
+        if interp_rel not in manifest_map:
+            mismatches.append(f"python_runtime_not_in_verified_manifest:{interp_rel}")
+    if manifest.get("supported_bundled_python_capabilities"):
+        if interp is None:
+            mismatches.append("invalid_python_capability_claim_without_runtime")
+        elif manifest.get("runtime_capability_status") != "capability_verified":
+            mismatches.append("invalid_python_capability_claim_without_runtime_probe")
 
+    structural_ok = len(mismatches) == 0 and verified > 0
     runtime_report: dict[str, Any] | None = None
     if verify_runtime:
         runtime_report = verify_bundled_runtime_capabilities(pkg)
@@ -835,8 +1073,12 @@ def verify_staged_package_integrity(
         "schema_version": "1.0",
         "package_dir": str(pkg),
         "distribution_kind": manifest.get("distribution_kind"),
+        "source_commit": manifest.get("source_commit"),
         "verified_files": verified,
         "total_listed": len(files_raw),
+        "actual_payload_file_count": len(actual_payload_files),
+        "executable_launch_verified": False,
+        "structural_integrity_ok": structural_ok,
         "mismatches": mismatches,
         "runtime_verification": runtime_report,
         "integrity_ok": len(mismatches) == 0 and verified > 0,
@@ -851,59 +1093,121 @@ def safe_stage_update_or_rollback(
     simulate_corrupt: bool = False,
     simulate_running_lock: bool = False,
     min_free_bytes: int = 32 * 1024 * 1024,
+    python_runtime_dir: Path | None = None,
+    verify_runtime: bool = False,
+    allow_capability_downgrade: bool = False,
 ) -> dict[str, Any]:
-    """Stage & verify an offline update outside install_dir, swap via backup, and roll back on failure."""
+    """Restricted test/staging directory-swap helper with exclusive lock, capability preservation, and backup rollback.
+
+    Note: In-place production auto-updating is disabled (`production_in_place_updater_enabled=False`);
+    manual extraction of a versioned standalone ZIP is the supported distribution upgrade mechanism.
+    `simulate_running_lock` is a synthetic test fixture and does not perform OS process/file-lock detection.
+    """
     install_dir = Path(install_dir).resolve()
     install_dir.parent.mkdir(parents=True, exist_ok=True)
     lock_path = install_dir.parent / f".{install_dir.name}.update.lock"
     staging_dir = install_dir.parent / f".{install_dir.name}.staging"
     backup_dir = install_dir.parent / f".{install_dir.name}.backup"
+    meta_common = {
+        "update_semantics": "staged_directory_swap_with_backup_rollback",
+        "production_in_place_updater_enabled": False,
+        "recommended_distribution_mechanism": "manual_versioned_standalone_zip_extraction",
+        "running_lock_detection_scope": "synthetic_test_fixture_only",
+        "install_dir": str(install_dir),
+    }
 
-    if lock_path.exists():
-        return {
-            "status": "rejected_concurrent_update",
-            "rolled_back": False,
-            "error": f"Concurrent update lock active: {lock_path}",
-            "update_semantics": "staged_directory_swap_with_backup_rollback",
-            "install_dir": str(install_dir),
-        }
     if simulate_running_lock:
         return {
+            **meta_common,
             "status": "rejected_application_running",
             "rolled_back": False,
-            "error": "Target application executable is currently running",
-            "update_semantics": "staged_directory_swap_with_backup_rollback",
-            "install_dir": str(install_dir),
+            "error": "Target application executable reported active (synthetic test fixture)",
         }
 
     if shutil.disk_usage(install_dir.parent).free < min_free_bytes:
         return {
+            **meta_common,
             "status": "rejected_insufficient_disk_space",
             "rolled_back": False,
             "error": f"Free disk space below required {min_free_bytes} bytes",
-            "update_semantics": "staged_directory_swap_with_backup_rollback",
-            "install_dir": str(install_dir),
         }
 
-    lock_path.write_text(f"pid={os.getpid()}\n", encoding="utf-8")
     try:
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+    except FileExistsError:
+        return {
+            **meta_common,
+            "status": "rejected_concurrent_update",
+            "rolled_back": False,
+            "error": f"Concurrent update lock active: {lock_path}",
+        }
+
+    try:
+        with os.fdopen(lock_fd, "w", encoding="utf-8") as lfh:
+            lfh.write(f"pid={os.getpid()}\n")
+
+        prev_runnable = False
+        prev_rt = False
+        prev_platform: str | None = None
+        prev_arch: str | None = None
+        prev_manifest_path = install_dir / "package_manifest.json"
+        if install_dir.exists() and prev_manifest_path.is_file():
+            try:
+                prev_manifest = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+                if isinstance(prev_manifest, dict):
+                    prev_runnable = bool(prev_manifest.get("native_binary_bundled"))
+                    prev_rt = bool(prev_manifest.get("python_runtime_bundled"))
+                    prev_platform = prev_manifest.get("target_platform")
+                    prev_arch = prev_manifest.get("target_arch")
+            except (json.JSONDecodeError, OSError):
+                pass
+
         for tmp_d in (staging_dir, backup_dir):
             if tmp_d.exists():
                 shutil.rmtree(tmp_d)
 
-        # 1. Stage candidate completely in separate directory and verify BEFORE modifying install_dir
-        stage_standalone_package(staging_dir, repo_root=staging_source)
+        # 1. Stage candidate completely in separate directory and verify BEFORE touching install_dir
+        stage_summary = stage_standalone_package(
+            staging_dir,
+            repo_root=staging_source,
+            python_runtime_dir=python_runtime_dir,
+            verify_runtime=verify_runtime,
+        )
+        if not allow_capability_downgrade:
+            if prev_runnable and not stage_summary.get("native_binary_bundled"):
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                return {
+                    **meta_common,
+                    "status": "rejected_capability_downgrade",
+                    "rolled_back": False,
+                    "error": "Refused replacing runnable release candidate with a source-only payload lacking native binary",
+                }
+            if prev_rt and not stage_summary.get("python_runtime_bundled"):
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                return {
+                    **meta_common,
+                    "status": "rejected_capability_downgrade",
+                    "rolled_back": False,
+                    "error": "Refused replacing runtime-bundled installation with a package lacking python_runtime",
+                }
+
         if simulate_corrupt:
             (staging_dir / "NOTICE_STANDALONE.txt").write_text("CORRUPTED_CANDIDATE", encoding="utf-8")
-        pre_chk = verify_staged_package_integrity(staging_dir)
+        pre_chk = verify_staged_package_integrity(
+            staging_dir,
+            require_runnable=prev_runnable and not allow_capability_downgrade,
+            require_python_runtime=prev_rt and not allow_capability_downgrade,
+            expected_platform=prev_platform,
+            expected_arch=prev_arch,
+            verify_runtime=verify_runtime,
+        )
         if not pre_chk["integrity_ok"]:
             shutil.rmtree(staging_dir, ignore_errors=True)
             return {
+                **meta_common,
                 "status": "rejected_corrupt_candidate",
                 "rolled_back": False,
                 "error": f"Candidate integrity verification failed: {pre_chk['mismatches']}",
-                "update_semantics": "staged_directory_swap_with_backup_rollback",
-                "install_dir": str(install_dir),
             }
 
         # 2. Preserve existing installation into backup before publication swap
@@ -914,30 +1218,38 @@ def safe_stage_update_or_rollback(
             if simulate_failure:
                 raise OSError("Simulated interrupted install/update failure")
             shutil.move(str(staging_dir), str(install_dir))
-            post_chk = verify_staged_package_integrity(install_dir)
+            post_chk = verify_staged_package_integrity(
+                install_dir,
+                require_runnable=prev_runnable and not allow_capability_downgrade,
+                require_python_runtime=prev_rt and not allow_capability_downgrade,
+                expected_platform=prev_platform,
+                expected_arch=prev_arch,
+                verify_runtime=verify_runtime,
+            )
             if not post_chk["integrity_ok"]:
                 raise OSError(f"Post-publication integrity check failed: {post_chk['mismatches']}")
             if backup_dir.exists():
                 shutil.rmtree(backup_dir)
             return {
+                **meta_common,
                 "status": "updated",
                 "rolled_back": False,
                 "verified_files": post_chk["verified_files"],
-                "update_semantics": "staged_directory_swap_with_backup_rollback",
-                "install_dir": str(install_dir),
             }
         except OSError as exc:
-            if install_dir.exists():
+            if install_dir.exists() and (not had_existing or backup_dir.exists()):
                 shutil.rmtree(install_dir, ignore_errors=True)
-            if had_existing and backup_dir.exists():
+            restored = False
+            if had_existing and backup_dir.exists() and not install_dir.exists():
                 shutil.move(str(backup_dir), str(install_dir))
+                restored = install_dir.exists()
             shutil.rmtree(staging_dir, ignore_errors=True)
             return {
+                **meta_common,
                 "status": "failed_rolled_back",
-                "rolled_back": had_existing,
+                "rolled_back": restored,
+                "backup_preserved_at": str(backup_dir) if backup_dir.exists() else None,
                 "error": str(exc),
-                "update_semantics": "staged_directory_swap_with_backup_rollback",
-                "install_dir": str(install_dir),
             }
     finally:
         if lock_path.exists():

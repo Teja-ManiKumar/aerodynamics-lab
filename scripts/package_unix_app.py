@@ -132,6 +132,8 @@ def stage_linux_appdir(
         "native_binaries_included": copied_bins,
         "runnable_binary_bundled": bool(bin_exe.is_file() and bin_info.get("valid")),
         "executable_permissions_ok": bool(bin_exe.is_file() and os.access(bin_exe, os.X_OK)),
+        "signature_status": "unsigned",
+        "platform_runtime_qualification": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
         "artifact_classification": "appdir_staging_bundle_not_compiled_appimage_or_installed_deb",
         "sbom_sha256": sbom["sbom_sha256"],
     }
@@ -219,6 +221,7 @@ def stage_macos_app_bundle(
         "runnable_binary_bundled": bool(mac_exe.is_file() and mac_info.get("valid")),
         "executable_permissions_ok": bool(mac_exe.is_file() and os.access(mac_exe, os.X_OK)),
         "signature_status": "unsigned",
+        "platform_runtime_qualification": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
         "artifact_classification": "unsigned_macos_app_bundle_and_dmg_recipe",
         "sbom_sha256": sbom["sbom_sha256"],
     }

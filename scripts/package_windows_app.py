@@ -48,7 +48,8 @@ def main() -> int:
     parser.add_argument("--bundle-cad-runtime", action="store_true", help="Bundle relocatable standalone python_runtime from local CAD env")
     parser.add_argument("--python-runtime", type=Path, help="Explicit standalone python_runtime directory to bundle")
     parser.add_argument("--cad-venv", type=Path, help="Optional source venv to stage relocatable runtime when --bundle-cad-runtime is set")
-    parser.add_argument("--verify-runtime", action="store_true", help="Execute capability probe on bundled python_runtime")
+    parser.add_argument("--verify-runtime", action="store_true", help="Execute capability probe on bundled python_runtime before finalizing manifest")
+    parser.add_argument("--source-commit", type=str, default=None, help="Override recorded source commit SHA")
     args = parser.parse_args()
 
     rt_dir = args.python_runtime
@@ -57,9 +58,13 @@ def main() -> int:
         stage_portable_python_runtime(staged_rt, venv_root=args.cad_venv)
         rt_dir = staged_rt
 
-    summary = stage_standalone_package(args.target_dir, repo_root=ROOT, python_runtime_dir=rt_dir)
-    if args.verify_runtime:
-        summary["runtime_verification"] = verify_bundled_runtime_capabilities(args.target_dir)
+    summary = stage_standalone_package(
+        args.target_dir,
+        repo_root=ROOT,
+        python_runtime_dir=rt_dir,
+        verify_runtime=bool(args.verify_runtime),
+        source_commit=args.source_commit,
+    )
     summary["integrity_verification"] = verify_staged_package_integrity(
         args.target_dir,
         require_runnable=bool(summary.get("native_binary_bundled")),

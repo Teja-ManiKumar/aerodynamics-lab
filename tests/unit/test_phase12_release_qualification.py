@@ -50,14 +50,36 @@ def test_section4_rk4_termination_and_discretization_combinations() -> None:
     assert ma["abort_kind"] is None
     assert ma["adverse_outcome_predicted"] is False
 
-    # 2. Whole-trajectory refinement verified -> ITERATIVE_NOT_APPLICABLE (verified)
-    res_verified = run_authoritative_desktop_simulation(proj, verify_temporal_refinement=True)
-    ma_v = res_verified["multi_axis_evidence"]
-    assert ma_v["discretization_verified"] is True
-    assert ma_v["whole_trajectory_temporal_verified"] is True
-    assert ma_v["temporal_verification_basis"] == "whole_trajectory_rk4_dt_halving"
-    assert ma_v["numerical_status"] == NumericalStatus.ITERATIVE_NOT_APPLICABLE.value
-    assert ma_v["whole_trajectory_error_m"] >= 0.0
+    # 2. Endpoint + quantity refinement diagnostic must NOT promote complete trajectory verification
+    res_refined = run_authoritative_desktop_simulation(proj, verify_temporal_refinement=True)
+    ma_v = res_refined["multi_axis_evidence"]
+    assert ma_v["discretization_verified"] is False
+    assert ma_v["whole_trajectory_temporal_verified"] is False
+    assert ma_v["whole_trajectory_error_m"] is None
+    assert ma_v["temporal_verification_basis"] == "endpoint_position_and_quantity_refinement_diagnostic"
+    assert ma_v["numerical_status"] == NumericalStatus.TEMPORAL_INCOMPLETE.value
+    assert ma_v["endpoint_position_richardson_est_m"] >= 0.0
+    ref_diag = ma_v["refinement_diagnostics"]
+    assert ref_diag["promotes_complete_trajectory_qualification"] is False
+    assert ref_diag["effective_dt_ratio"] > 1.5
+    assert ref_diag["endpoint_velocity_diff_m_s"] >= 0.0
+    assert ref_diag["endpoint_orientation_geodesic_rad"] >= 0.0
+    assert ref_diag["endpoint_angular_velocity_diff_rad_s"] >= 0.0
+    assert ref_diag["max_altitude_diff_m"] >= 0.0
+    assert ref_diag["final_bus_voltage_diff_v"] >= 0.0
+    assert ref_diag["abort_event_agreement"] is True
+
+    # 2b. User-supplied whole_trajectory_temporal_verified=True parameter MUST NOT grant verification
+    p_param = _load_sample_project()
+    p_param.experiment.parameters["whole_trajectory_temporal_verified"] = True
+    res_param = run_authoritative_desktop_simulation(p_param, verify_temporal_refinement=False)
+    ma_p = res_param["multi_axis_evidence"]
+    assert ma_p["discretization_verified"] is False
+    assert ma_p["whole_trajectory_temporal_verified"] is False
+    assert ma_p["numerical_status"] == NumericalStatus.TEMPORAL_INCOMPLETE.value
+    assert ma_p["temporal_verification_basis"] == "single_step_rk4_richardson_local_proxy"
+    assert ma_p["model_validated"] is False
+    assert ma_p["promoted_to_validated"] is False
 
     # 3. Computational budget timeout must NOT set adverse_outcome_predicted / limit_exceeded=True
     p_budget = _load_sample_project()
@@ -317,9 +339,37 @@ def test_section12_fourteen_package_integrity_cases(tmp_path: Path) -> None:
     chk14 = verify_staged_package_integrity(pkg14, verify_runtime=True)
     assert chk14["integrity_ok"] is False and any("runtime_capability_failed:runtime_incompatible" in x for x in chk14["mismatches"])
 
+    # 15. Unexpected unlisted payload file on disk rejected by strict filesystem check
+    pkg15 = clone(base_bundled, "case15_unlisted_file")
+    (pkg15 / "unexpected_drop.dll").write_bytes(b"rogue")
+    chk15 = verify_staged_package_integrity(pkg15)
+    assert chk15["integrity_ok"] is False
+    assert "unexpected_unlisted_payload_file:unexpected_drop.dll" in chk15["mismatches"]
+    assert chk15["executable_launch_verified"] is False
+
+    # 16. Executable binary format mismatch (ELF header claiming Windows) rejected
+    pkg16 = clone(base_bundled, "case16_wrong_fmt")
+    elf_hdr = b"\x7fELF\x02\x01\x01" + b"\x00" * 11 + (62).to_bytes(2, "little") + b"\x00" * 64
+    _tamper_rehash_manifest_only(pkg16, "AerodynamicsLab.exe", elf_hdr)
+    (pkg16 / "SHA256SUMS.txt").write_text(
+        "\n".join(f"{r['sha256']}  {r['path']}" for r in json.loads((pkg16 / "package_manifest.json").read_text(encoding="utf-8"))["files"]) + "\n",
+        encoding="utf-8",
+    )
+    chk16 = verify_staged_package_integrity(pkg16, require_runnable=True)
+    assert chk16["integrity_ok"] is False and any("executable_format_mismatch" in x for x in chk16["mismatches"])
+
+    # 17. Claiming verified python capabilities without runtime probe rejected even if runtime files exist
+    pkg17 = clone(base_bundled, "case17_unprobed_cap_claim")
+    m17 = json.loads((pkg17 / "package_manifest.json").read_text(encoding="utf-8"))
+    m17["supported_bundled_python_capabilities"] = ["exact_occt_brep"]
+    (pkg17 / "package_manifest.json").write_text(json.dumps(m17, indent=2) + "\n", encoding="utf-8")
+    chk17 = verify_staged_package_integrity(pkg17)
+    assert chk17["integrity_ok"] is False
+    assert "invalid_python_capability_claim_without_runtime_probe" in chk17["mismatches"]
+
 
 def test_section14_safe_update_rollback_and_guards(tmp_path: Path) -> None:
-    """Update staging rejects corrupt/locked/low-space states and rolls back interrupted swaps."""
+    """Update staging enforces capability preservation, atomic locking, rollback, and restricts production use."""
     install_dir = tmp_path / "AerodynamicsLabInstall"
     user_proj = tmp_path / "UserProjects" / "keep_me.aerolab.json"
     user_proj.parent.mkdir(parents=True)
@@ -329,15 +379,48 @@ def test_section14_safe_update_rollback_and_guards(tmp_path: Path) -> None:
     init = safe_stage_update_or_rollback(REPO_ROOT, install_dir)
     assert init["status"] == "updated"
     assert init["update_semantics"] == "staged_directory_swap_with_backup_rollback"
+    assert init["production_in_place_updater_enabled"] is False
+    assert init["recommended_distribution_mechanism"] == "manual_versioned_standalone_zip_extraction"
+    assert init["running_lock_detection_scope"] == "synthetic_test_fixture_only"
+
+    # Source-only tree lacking native executable MUST NOT replace a runnable release
+    if (install_dir / "package_manifest.json").is_file() and json.loads((install_dir / "package_manifest.json").read_text(encoding="utf-8")).get("native_binary_bundled"):
+        src_only = tmp_path / "src_only_checkout"
+        for sub in (
+            "apps/desktop", "apps/api/app/services", "packages/engineering-core", "packages/desktop_worker",
+            "packages/physics", "packages/geometry", "packages/optimization", "packages/shared-schemas/aeroforge_schemas",
+            "scripts", "data", "apps/native/src",
+        ):
+            src_p = REPO_ROOT / sub
+            if src_p.is_dir():
+                shutil.copytree(src_p, src_only / sub, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+        for frel in (
+            "apps/native/CMakeLists.txt", "apps/desktop/requirements-cad.lock", "apps/api/requirements.lock",
+            "LICENSE", "NOTICE",
+        ):
+            (src_only / frel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / frel, src_only / frel)
+        downgrade = safe_stage_update_or_rollback(src_only, install_dir)
+        assert downgrade["status"] == "rejected_capability_downgrade"
+        assert verify_staged_package_integrity(install_dir, require_runnable=True)["integrity_ok"] is True
 
     # Corrupt candidate rejected pre-swap
     corrupt = safe_stage_update_or_rollback(REPO_ROOT, install_dir, simulate_corrupt=True)
     assert corrupt["status"] == "rejected_corrupt_candidate"
     assert verify_staged_package_integrity(install_dir)["integrity_ok"] is True
 
-    # Running app lock rejected
+    # Running app lock (synthetic fixture) rejected
     running = safe_stage_update_or_rollback(REPO_ROOT, install_dir, simulate_running_lock=True)
     assert running["status"] == "rejected_application_running"
+
+    # Concurrent atomic lockfile rejected
+    lock_file = install_dir.parent / f".{install_dir.name}.update.lock"
+    lock_file.write_text("pid=99999\n", encoding="utf-8")
+    try:
+        conc = safe_stage_update_or_rollback(REPO_ROOT, install_dir)
+        assert conc["status"] == "rejected_concurrent_update"
+    finally:
+        lock_file.unlink(missing_ok=True)
 
     # Low disk space rejected
     low_disk = safe_stage_update_or_rollback(REPO_ROOT, install_dir, min_free_bytes=10**18)
@@ -351,21 +434,27 @@ def test_section14_safe_update_rollback_and_guards(tmp_path: Path) -> None:
 
 
 def test_section6_runtime_capability_statuses_and_unix_staging(tmp_path: Path) -> None:
-    """Runtime verifier distinguishes absent vs incompatible states; unix packager emits honest labels."""
+    """Runtime verifier distinguishes all 5 capability stages; unix packager emits honest labels."""
     empty_pkg = tmp_path / "empty_pkg"
     empty_pkg.mkdir()
     r_abs = verify_bundled_runtime_capabilities(empty_pkg)
     assert r_abs["status"] == "runtime_absent"
+    assert r_abs["interpreter_available"] is False
+    assert r_abs["dependencies_available"] is False
+    assert r_abs["capability_probe_successful"] is False
+    assert r_abs["production_workflow_demonstrated"] is False
     assert r_abs["exact_cad_available"] is False
 
     mac_stage = tmp_path / "mac_stage"
     res_mac = stage_macos_app_bundle(mac_stage)
     assert res_mac["signature_status"] == "unsigned"
+    assert res_mac["platform_runtime_qualification"] == "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN"
     assert res_mac["artifact_classification"] == "unsigned_macos_app_bundle_and_dmg_recipe"
     assert (mac_stage / "AerodynamicsLab.app" / "Contents" / "Resources" / "SBOM_CycloneDX.json").is_file()
 
     lin_stage = tmp_path / "lin_stage"
     res_lin = stage_linux_appdir(lin_stage)
     assert res_lin["platform"] == "linux"
+    assert res_lin["platform_runtime_qualification"] == "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN"
     assert res_lin["artifact_classification"] == "appdir_staging_bundle_not_compiled_appimage_or_installed_deb"
     assert (lin_stage / "AerodynamicsLab.AppDir" / "usr" / "share" / "aerodynamics-lab" / "SBOM_CycloneDX.json").is_file()

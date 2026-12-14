@@ -381,8 +381,13 @@ def run_authoritative_desktop_simulation(
         upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
     budget_ok = (abort_kind != "budget_exceeded") and (wall_elapsed_s <= wall_budget_s) and ((len(times) - 1) <= step_budget)
     local_diagnostic_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
+
+    # Whole-trajectory temporal qualification is never granted by user params or endpoint-only comparison.
     whole_traj_verified = False
-    whole_traj_error_m: float | None = None
+    endpoint_pos_est_m: float | None = None
+    endpoint_pos_diagnostic_ok: bool | None = None
+    refinement_diagnostics: dict[str, Any] | None = None
+
     if verify_temporal_refinement and abort_kind is None and budget_ok:
         refined = run_authoritative_desktop_simulation(
             project,
@@ -391,17 +396,59 @@ def run_authoritative_desktop_simulation(
             step_budget=step_budget * 2 + 2,
             verify_temporal_refinement=False,
         )
-        if not refined["result"]["aborted"]:
-            r_fine = np.array(refined["result"]["final_position_m"], dtype=float)
+        ref_fid = refined["execution_fidelity"]
+        ref_res = refined["result"]
+        ref_tel = ref_res["telemetry"]
+        ref_dt = float(ref_fid["effective_dt_s"])
+        dt_ratio = (effective_dt / ref_dt) if ref_dt > 0.0 else None
+        abort_agree = bool(ref_res["aborted"] == (abort_reason is not None))
+        refinement_diagnostics = {
+            "classification": "endpoint_position_and_quantity_refinement_diagnostic",
+            "promotes_complete_trajectory_qualification": False,
+            "coarse_effective_dt_s": effective_dt,
+            "fine_effective_dt_s": ref_dt,
+            "effective_dt_ratio": dt_ratio,
+            "coarse_aborted": abort_reason is not None,
+            "fine_aborted": bool(ref_res["aborted"]),
+            "abort_reason_coarse": abort_reason,
+            "abort_reason_fine": ref_res.get("abort_reason"),
+            "abort_event_agreement": abort_agree,
+        }
+        if not ref_res["aborted"]:
+            r_fine = np.array(ref_res["final_position_m"], dtype=float)
             r_coarse = states_arr[-1, 0:3]
-            whole_traj_error_m = float(np.linalg.norm(r_fine - r_coarse) / 15.0)
-            whole_traj_verified = bool(math.isfinite(whole_traj_error_m) and whole_traj_error_m < 1e-2)
-    elif bool(params.get("whole_trajectory_temporal_verified", False)):
-        whole_traj_verified = True
+            endpoint_pos_diff_m = float(np.linalg.norm(r_fine - r_coarse))
+            endpoint_pos_est_m = float(endpoint_pos_diff_m / 15.0)
+            endpoint_pos_diagnostic_ok = bool(math.isfinite(endpoint_pos_est_m) and endpoint_pos_est_m < 1e-2)
+
+            v_fine = np.array([ref_tel["vx"][-1], ref_tel["vy"][-1], ref_tel["vz"][-1]], dtype=float)
+            v_coarse = states_arr[-1, 3:6]
+            q_fine = normalize(np.array(ref_tel["q_wxyz"][-1], dtype=float))
+            q_coarse = normalize(states_arr[-1, 6:10])
+            dot_q = min(1.0, max(0.0, abs(float(np.dot(q_fine, q_coarse)))))
+            w_fine = np.array(ref_tel["omega_body_rad_s"][-1], dtype=float)
+            w_coarse = states_arr[-1, 10:13]
+            max_alt_fine = float(ref_res["max_altitude_m"])
+            max_alt_coarse = float(np.max(states_arr[:, 2]))
+            v_bus_fine = float(ref_tel["v_bus_v"][-1])
+            v_bus_coarse = float(voltage_history[-1])
+
+            refinement_diagnostics.update(
+                {
+                    "endpoint_position_diff_m": endpoint_pos_diff_m,
+                    "endpoint_position_richardson_est_m": endpoint_pos_est_m,
+                    "endpoint_position_diagnostic_ok": endpoint_pos_diagnostic_ok,
+                    "endpoint_velocity_diff_m_s": float(np.linalg.norm(v_fine - v_coarse)),
+                    "endpoint_orientation_geodesic_rad": float(2.0 * math.acos(dot_q)),
+                    "endpoint_angular_velocity_diff_rad_s": float(np.linalg.norm(w_fine - w_coarse)),
+                    "max_altitude_diff_m": abs(max_alt_fine - max_alt_coarse),
+                    "final_bus_voltage_diff_v": abs(v_bus_fine - v_bus_coarse),
+                }
+            )
 
     temporal_basis = (
-        "whole_trajectory_rk4_dt_halving"
-        if whole_traj_verified
+        "endpoint_position_and_quantity_refinement_diagnostic"
+        if refinement_diagnostics is not None
         else "single_step_rk4_richardson_local_proxy"
     )
     multi_axis = propagate_upstream_qualification(
@@ -409,7 +456,7 @@ def run_authoritative_desktop_simulation(
         unverified_items=unverified,
         iterative_converged=False,
         iterative_applicable=False,  # Explicit RK4 time integration is non-iterative
-        discretization_verified=whole_traj_verified,
+        discretization_verified=False,
         diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift) and (abort_kind != "numerical_failure"),
         independent_validation_accepted=False,
         limit_exceeded=(abort_kind == "physical_limit"),
@@ -421,8 +468,11 @@ def run_authoritative_desktop_simulation(
     multi_axis["temporal_verification_basis"] = temporal_basis
     multi_axis["local_diagnostic_passed"] = local_diagnostic_ok
     multi_axis["local_rk4_step_doubling_error_m"] = num_err_est
-    multi_axis["whole_trajectory_temporal_verified"] = whole_traj_verified
-    multi_axis["whole_trajectory_error_m"] = whole_traj_error_m
+    multi_axis["whole_trajectory_temporal_verified"] = False
+    multi_axis["whole_trajectory_error_m"] = None
+    multi_axis["endpoint_position_richardson_est_m"] = endpoint_pos_est_m
+    multi_axis["endpoint_position_diagnostic_ok"] = endpoint_pos_diagnostic_ok
+    multi_axis["refinement_diagnostics"] = refinement_diagnostics
     multi_axis["abort_kind"] = abort_kind
     output = {
         "document_version": "1.0",
