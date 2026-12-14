@@ -137,6 +137,7 @@ struct Dispatch {
     void(APIENTRY *DeleteBuffers)(GLsizei, const GLuint *) = nullptr;
     void(APIENTRY *BindBuffer)(GLenum, GLuint) = nullptr;
     void(APIENTRY *BufferData)(GLenum, GLsizeiptr, const void *, GLenum) = nullptr;
+    void(APIENTRY *BufferSubData)(GLenum, GLsizeiptr, GLsizeiptr, const void *) = nullptr;
     void(APIENTRY *VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *) = nullptr;
     void(APIENTRY *EnableVertexAttribArray)(GLuint) = nullptr;
 
@@ -209,6 +210,7 @@ struct Dispatch {
         DeleteBuffers = reinterpret_cast<decltype(DeleteBuffers)>(get("glDeleteBuffers"));
         BindBuffer = reinterpret_cast<decltype(BindBuffer)>(get("glBindBuffer"));
         BufferData = reinterpret_cast<decltype(BufferData)>(get("glBufferData"));
+        BufferSubData = reinterpret_cast<decltype(BufferSubData)>(get("glBufferSubData"));
         VertexAttribPointer = reinterpret_cast<decltype(VertexAttribPointer)>(get("glVertexAttribPointer"));
         EnableVertexAttribArray = reinterpret_cast<decltype(EnableVertexAttribArray)>(get("glEnableVertexAttribArray"));
         CreateShader = reinterpret_cast<decltype(CreateShader)>(get("glCreateShader"));

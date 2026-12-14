@@ -4,6 +4,7 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -42,8 +43,16 @@ def process_inventory() -> dict[int, int]:
             return result
         finally:
             kernel.CloseHandle(handle)
+    if sys.platform == "darwin":
+        out = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+        result = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                result[int(parts[0])] = int(parts[1])
+        return result
     if not sys.platform.startswith("linux"):
-        raise ValueError("Memory observation currently supports Windows and Linux")
+        raise NotImplementedError(f"Process inventory unsupported on platform '{sys.platform}'")
     result = {}
     for directory in Path("/proc").iterdir():
         if directory.name.isdigit():
@@ -69,13 +78,31 @@ def resident_memory(process: ProcessRef) -> dict:
             raise ctypes.WinError(ctypes.get_last_error())
         return {"resident_bytes": counters.resident, "os_peak_resident_bytes": counters.peak,
                 "private_commit_bytes": counters.private}
+    if sys.platform == "darwin":
+        out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(process.pid)], text=True).strip()
+        if not out:
+            raise ProcessLookupError(f"Process {process.pid} exited or is unavailable via ps")
+        rss_bytes = int(out.split()[0]) * 1024
+        return {
+            "resident_bytes": rss_bytes,
+            "os_peak_resident_bytes": None,
+            "private_commit_bytes": None,
+            "unavailable_metrics": ["os_peak_resident_bytes", "private_commit_bytes"],
+        }
+    if not sys.platform.startswith("linux"):
+        raise NotImplementedError(f"Resident memory observation unsupported on platform '{sys.platform}'")
     values = {}
     for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
         key, _, value = line.partition(":")
         if key in ("VmRSS", "VmHWM"):
             values[key] = int(value.split()[0]) * 1024
-    return {"resident_bytes": values.get("VmRSS", 0), "os_peak_resident_bytes": values.get("VmHWM", 0),
-            "private_commit_bytes": None}
+    if "VmRSS" not in values:
+        raise OSError(f"VmRSS unavailable in /proc/{process.pid}/status")
+    return {
+        "resident_bytes": values["VmRSS"],
+        "os_peak_resident_bytes": values.get("VmHWM"),
+        "private_commit_bytes": None,
+    }
 
 
 class ProcessTreeObserver:
@@ -134,11 +161,22 @@ class ProcessTreeObserver:
             sample["worker_resident_bytes"] = sum(p["resident_bytes"] for p in sample["processes"]
                                                    if not p["desktop"] and not p["launcher"])
         records = [p for sample in self.samples for p in sample["processes"]]
-        return {"method": "Windows working set / Linux VmRSS; 100 ms requested sampling",
+        desktop_recs = [p for p in records if p["desktop"]]
+        launcher_recs = [p for p in records if p["launcher"]]
+        desktop_peaks = [p["os_peak_resident_bytes"] for p in desktop_recs if p.get("os_peak_resident_bytes") is not None]
+        launcher_peaks = [p["os_peak_resident_bytes"] for p in launcher_recs if p.get("os_peak_resident_bytes") is not None]
+        method = (
+            "Windows working set / private commit; 100 ms requested sampling"
+            if os.name == "nt"
+            else ("macOS ps RSS (peak HWM/private unavailable); 100 ms requested sampling"
+                  if sys.platform == "darwin"
+                  else "Linux VmRSS/VmHWM (private commit unavailable); 100 ms requested sampling")
+        )
+        return {"method": method,
             "desktop_pid": desktop_pid, "root_launcher_pid": self.root_pid,
-            "limitations": "Resident sums double-count shared pages. Short-lived processes or peaks between samples may be missed. No GPU or unique physical-memory accounting; no OS memory cap.",
-            "desktop_os_peak_resident_bytes": max((p["os_peak_resident_bytes"] for p in records if p["desktop"]), default=0),
-            "launcher_os_peak_resident_bytes": max((p["os_peak_resident_bytes"] for p in records if p["launcher"]), default=0),
+            "limitations": "Resident sums double-count shared pages. Short-lived processes or peaks between samples may be missed. No GPU or unique physical-memory accounting; no OS memory cap; unavailable OS metrics report None.",
+            "desktop_os_peak_resident_bytes": max(desktop_peaks) if desktop_peaks else (None if desktop_recs else 0),
+            "launcher_os_peak_resident_bytes": max(launcher_peaks) if launcher_peaks else (None if launcher_recs else 0),
             "sampled_peak_worker_resident_sum_bytes": max((s["worker_resident_bytes"] for s in self.samples), default=0),
             "sample_count": len(self.samples), "samples": self.samples,
             "observed_processes": [ref.record() for ref in self.processes.values()]}

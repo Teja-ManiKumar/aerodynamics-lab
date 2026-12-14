@@ -139,8 +139,9 @@ void draw_engineering_suites_window(
                 rebuild_geometry();
             }
             if (cfd_fea.has_viscous_3d && ImGui::Button("Export Volumetric .vtk (ParaView)")) {
-                const auto vtk_dir = std::filesystem::path(".local/tmp");
-                std::filesystem::create_directories(vtk_dir);
+                const auto vtk_dir = ipc ? ipc->exports_dir() : lab::resolve_writable_state_dir({}, "exports");
+                std::error_code ec;
+                lab::create_directories_long_safe(vtk_dir, ec);
                 const auto vtk_path = vtk_dir / "viscous_3d_field.vtk";
                 if (lab::export_viscous_vtk_legacy(cfd_fea.viscous_res, vtk_path.string())) {
                     export_banner = "Exported ParaView Legacy VTK field -> " + vtk_path.string();
@@ -479,10 +480,12 @@ void draw_engineering_suites_window(
             if (poly_res.valid) {
                 ImGui::SameLine();
                 if (ImGui::Button("Export .vtu (ParaView XML)")) {
-                    std::filesystem::create_directories(".local/tmp");
-                    const auto vtu_p = ".local/tmp/unstructured_poly_fvm.vtu";
-                    export_banner = lab::export_unstructured_vtu(poly_res, vtu_p)
-                                        ? (std::string("Exported ParaView XML UnstructuredGrid -> ") + vtu_p)
+                    const auto exp_dir = ipc ? ipc->exports_dir() : lab::resolve_writable_state_dir({}, "exports");
+                    std::error_code ec;
+                    lab::create_directories_long_safe(exp_dir, ec);
+                    const auto vtu_p = exp_dir / "unstructured_poly_fvm.vtu";
+                    export_banner = lab::export_unstructured_vtu(poly_res, vtu_p.string())
+                                        ? (std::string("Exported ParaView XML UnstructuredGrid -> ") + vtu_p.string())
                                         : "Failed to write .vtu";
                 }
                 ImGui::Text("Cells: %d Tets + %d Hex/Poly | Faces=%d | GG Grad Err=%.2e | Mass Imb=%.2f%% | dP=%.1f Pa",

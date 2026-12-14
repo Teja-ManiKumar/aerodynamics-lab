@@ -199,7 +199,11 @@ FileWriteResult stage_document_assets_cpp(
     const std::filesystem::path &destination_root,
     bool verify_only = false);
 
-// Returns preferred_root/.local/<subdir> if writable, otherwise OS writable app-state directory.
+// Converts to Win32 long-path form when needed while preserving Unicode characters.
+std::filesystem::path to_fs_path(const std::filesystem::path &p);
+bool create_directories_long_safe(const std::filesystem::path &dir, std::error_code &ec);
+
+// Returns preferred_root/.local/<subdir> only for writable dev checkouts, otherwise OS writable app-state directory.
 std::filesystem::path resolve_writable_state_dir(
     const std::filesystem::path &preferred_root,
     const std::string &subdir);

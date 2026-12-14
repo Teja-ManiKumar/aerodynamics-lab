@@ -41,6 +41,7 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     doc_meta.revision_id = lab::generate_uuid_v4();
     doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
+    ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
     init_default_mates_for_params(params);
     load_or_init_keymap();
     apply_light_cad_theme();
@@ -50,12 +51,24 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
 
 void AppWorkbench::init_headless_for_tests(const std::filesystem::path &repo_root) {
     repo_root_ = repo_root;
+    {
+        std::error_code ec;
+        if (!repo_root_.empty() &&
+            !std::filesystem::exists(repo_root_ / "package_manifest.json", ec) &&
+            !std::filesystem::exists(repo_root_ / ".git", ec)) {
+            if (lab::create_directories_long_safe(repo_root_, ec)) {
+                std::ofstream marker(lab::to_fs_path(repo_root_ / ".aerolab_test_state_root"), std::ios::trunc);
+                marker << "headless_test_state_root\n";
+            }
+        }
+    }
     ipc_ = std::make_unique<WorkerIPC>(repo_root_);
     doc_meta = DocumentIdentityMeta{};
     doc_meta.project_id = lab::generate_uuid_v4();
     doc_meta.revision_id = lab::generate_uuid_v4();
     doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
+    ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
     init_default_mates_for_params(params);
     rebuild_geometry();
 }
@@ -69,10 +82,16 @@ AppWorkbench::~AppWorkbench() {
 
 void AppWorkbench::shutdown() {
     cfd_cancel_flag.store(true);
+    if (ipc_) {
+        ipc_->cancel_active_job();
+    }
     if (native_solver_thread_.joinable()) {
         native_solver_thread_.join();
     }
     autosave_session();
+    if (ipc_) {
+        ipc_->shutdown_worker();
+    }
     if (gl_ && logo_tex_) {
         gl_->DeleteTextures(1, &logo_tex_);
         logo_tex_ = 0;
@@ -215,6 +234,9 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     loaded_meta.active_file_path = (doc_meta.project_id == loaded_meta.project_id) ? doc_meta.active_file_path : "";
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
+    if (ipc_) {
+        ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
+    }
     camera = cam_cand;
     section_cut = sec_cand;
     shading_mode = sh_cand;
@@ -275,6 +297,9 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     doc_meta.document_revision = 1;
     last_autosaved_rev_ = 0;
     last_autosaved_doc_sha_.clear();
+    if (ipc_) {
+        ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
+    }
     switch_family(family);
     export_banner = "Created new project (" + doc_meta.project_id.substr(0, 8) + ")";
     return true;
@@ -313,6 +338,9 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     loaded_meta.recovery_generation = read_committed_recovery_gen(state_dir, loaded_meta.project_id);
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
+    if (ipc_) {
+        ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
+    }
     camera = cam_cand;
     section_cut = sec_cand;
     shading_mode = sh_cand;
@@ -984,7 +1012,28 @@ void AppWorkbench::sync_feature_tree() {
                             "Standards"});
 }
 
+void AppWorkbench::update_selection_presentation() {
+    const auto t0 = std::chrono::steady_clock::now();
+    ++selection_update_count;
+    if (viewport_) {
+        if (selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
+            const auto &part = scene.assembly_parts[static_cast<std::size_t>(selected_part_idx)];
+            const std::array<float, 3> center{
+                static_cast<float>(part.position_m[0]),
+                static_cast<float>(part.position_m[1]),
+                static_cast<float>(part.position_m[2]),
+            };
+            viewport_->set_selection_highlight(true, center, part.half_extents_m);
+        } else {
+            viewport_->set_selection_highlight(false, {0.0f, 0.0f, 0.0f}, {0.03f, 0.03f, 0.03f});
+        }
+    }
+    last_selection_update_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 void AppWorkbench::rebuild_geometry() {
+    const auto t_reb0 = std::chrono::steady_clock::now();
+    ++geometry_rebuild_count;
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
     if (last_engineering_rev_hash_ != 0 && cur_rev != last_engineering_rev_hash_) {
         if (!doc_meta.revision_id.empty()) {
@@ -1004,12 +1053,15 @@ void AppWorkbench::rebuild_geometry() {
         cfd_fea_cache = EmbeddedCfdFeaCache{};
     }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode);
+    const auto t_up0 = std::chrono::steady_clock::now();
     if (viewport_) {
         viewport_->upload_scene(scene);
         if (params.show_isosurface && cfd_fea_cache.has_field) {
             build_volume_marching_tets_isosurface(scene, params, cfd_fea_cache, viewport_.get());
         }
     }
+    last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
+    update_selection_presentation();
     evaluate_live_physics_and_curves(params, scene, evidence, &cfd_fea_cache);
     {
         lab::LiveVlmWingSpec ws;
@@ -1023,6 +1075,7 @@ void AppWorkbench::rebuild_geometry() {
     }
     boundary_dirty = true;
     sync_feature_tree();
+    last_geometry_rebuild_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_reb0).count();
 }
 
 void AppWorkbench::set_no_python_mode(bool enabled) {
@@ -1051,10 +1104,12 @@ void AppWorkbench::trigger_freeform_occt_build() {
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     brep_cache.validity_status = GeometryValidityStatus::Pending;
     brep_cache.status_summary = "OCCT B-Rep rebuild pending...";
+    std::error_code ec;
+    lab::create_directories_long_safe(ipc_->exports_dir(), ec);
     const std::string payload = build_freeform_cad_payload_json(
-        params.active_part, ipc_->tmp_dir() / "occt_mesh.json", repo_root_ / ".local" / "tmp" / "native_exports",
-        rev_hash);
-    ipc_->launch_python_command("freeform-cad", payload);
+        params.active_part, ipc_->tmp_dir() / "occt_mesh.json", ipc_->exports_dir(), rev_hash);
+    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
+    ipc_->launch_python_command("freeform-cad", payload, "", &ctx);
 }
 
 bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {
@@ -1072,10 +1127,13 @@ bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
     if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
+    std::error_code ec;
+    const auto emb_dir = ipc_->exports_dir() / "embedded_3d_run";
+    lab::create_directories_long_safe(emb_dir, ec);
     const std::string payload = build_embedded_cfd_fea_payload_json(
-        params, scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json",
-        repo_root_ / ".local" / "tmp" / "native_exports" / "embedded_3d_run");
-    if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running 3D panel CFD + C3D8 FEM...")) {
+        params, scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json", emb_dir);
+    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
+    if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running 3D panel CFD + C3D8 FEM...", &ctx)) {
         export_banner = "Running 3D Mesher + FVM/FEM Solver...";
     }
 }
@@ -1916,11 +1974,11 @@ void AppWorkbench::record_macro_action(const std::string &py_stmt) {
 }
 
 bool AppWorkbench::save_macro_script() const {
-    const auto jdir = repo_root_ / ".local" / "journals";
+    const auto jdir = lab::resolve_writable_state_dir(repo_root_, "journals");
     std::error_code ec;
-    std::filesystem::create_directories(jdir, ec);
+    lab::create_directories_long_safe(jdir, ec);
     const auto dst = jdir / "session_macro.py";
-    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return false;
     ofs << "\"\"\"Recorded Aerodynamics Lab SDK Macro Journal.\"\"\"\n"
         << "from aerolab import AerolabSession\n\n"
@@ -1939,11 +1997,11 @@ bool AppWorkbench::save_macro_script() const {
 }
 
 bool AppWorkbench::save_keymap() const {
-    const auto cfg_dir = repo_root_ / ".local" / "config";
+    const auto cfg_dir = lab::resolve_writable_state_dir(repo_root_, "config");
     std::error_code ec;
-    std::filesystem::create_directories(cfg_dir, ec);
+    lab::create_directories_long_safe(cfg_dir, ec);
     const auto dst = cfg_dir / "keymap.json";
-    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return false;
     ofs << "{\n"
         << "  \"command_palette\": \"Ctrl+K\",\n"
@@ -1956,8 +2014,8 @@ bool AppWorkbench::save_keymap() const {
 }
 
 void AppWorkbench::load_or_init_keymap() {
-    const auto src = repo_root_ / ".local" / "config" / "keymap.json";
-    std::ifstream ifs(src);
+    const auto src = lab::resolve_writable_state_dir(repo_root_, "config") / "keymap.json";
+    std::ifstream ifs(lab::to_fs_path(src));
     if (!ifs.is_open()) {
         save_keymap();
         return;

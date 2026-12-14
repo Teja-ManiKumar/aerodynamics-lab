@@ -6,6 +6,8 @@ import math
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 MIB = 1024**2
 GIB = 1024**3
@@ -41,6 +43,37 @@ class ResourceBudget:
         return asdict(self)
 
 
+def _parse_darwin_vm_stat_available_bytes(vm_stat_text: str, page_size: int) -> int:
+    """Compute reclaimable + free physical bytes from macOS `vm_stat` output."""
+    if page_size <= 0:
+        raise ValueError("macOS VM page size must be positive")
+    pages: dict[str, int] = {}
+    for line in vm_stat_text.splitlines():
+        if ":" not in line:
+            continue
+        key, _, raw = line.partition(":")
+        token = raw.strip().rstrip(".")
+        if token.isdigit():
+            pages[key.strip()] = int(token)
+    if "Pages free" not in pages:
+        raise OSError("Unable to parse 'Pages free' from macOS vm_stat output")
+    avail_pages = pages["Pages free"] + pages.get("Pages inactive", 0) + pages.get("Pages speculative", 0)
+    return int(avail_pages) * int(page_size)
+
+
+def _darwin_memory_capacity() -> dict:
+    total_raw = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip()
+    page_raw = subprocess.check_output(["sysctl", "-n", "hw.pagesize"], text=True).strip()
+    vm_stat_text = subprocess.check_output(["vm_stat"], text=True)
+    total_bytes = int(total_raw)
+    page_size = int(page_raw)
+    avail_bytes = _parse_darwin_vm_stat_available_bytes(vm_stat_text, page_size)
+    return {
+        "total_bytes": total_bytes,
+        "available_bytes": min(total_bytes, max(0, avail_bytes)),
+    }
+
+
 def memory_capacity() -> dict:
     if os.name == "nt":
         class Status(ctypes.Structure):
@@ -54,12 +87,18 @@ def memory_capacity() -> dict:
         if not kernel.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise ctypes.WinError(ctypes.get_last_error())
         return {"total_bytes": status.total, "available_bytes": status.available}
-    values = {}
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        key, _, value = line.partition(":")
-        if key in ("MemTotal", "MemAvailable"):
-            values[key] = int(value.split()[0]) * 1024
-    return {"total_bytes": values["MemTotal"], "available_bytes": values["MemAvailable"]}
+    if sys.platform == "darwin":
+        return _darwin_memory_capacity()
+    if sys.platform.startswith("linux"):
+        values = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                values[key] = int(value.split()[0]) * 1024
+        if "MemTotal" not in values or "MemAvailable" not in values:
+            raise OSError("Incomplete /proc/meminfo telemetry (MemTotal/MemAvailable required)")
+        return {"total_bytes": values["MemTotal"], "available_bytes": values["MemAvailable"]}
+    raise NotImplementedError(f"Host memory capacity observation unsupported on platform '{sys.platform}'")
 
 
 def capacity_snapshot(directory: Path) -> dict:

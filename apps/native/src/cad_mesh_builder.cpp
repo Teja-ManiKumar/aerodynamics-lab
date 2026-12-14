@@ -12,6 +12,7 @@
 #include "lab/industrial_extensions.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -577,6 +578,8 @@ std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, i
     return closed;
 }
 
+static std::atomic<std::uint64_t> g_scene_geometry_version{1};
+
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx, const FreeformBrepCache *brep,
                                   const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading) {
     if (params.family == VehicleFamily::Benchmark200) {
@@ -586,6 +589,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         return build_2000part_benchmark_scene(selected_part_idx);
     }
     GeneratedCADScene out;
+    out.geometry_version = g_scene_geometry_version.fetch_add(1, std::memory_order_relaxed);
     const auto is_sel = [&](int idx) { return idx == selected_part_idx; };
 
     if (params.family == VehicleFamily::CustomPart) {
@@ -1477,9 +1481,11 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
 
 GeneratedCADScene build_200part_benchmark_scene(int selected_part_idx) {
     GeneratedCADScene out;
+    out.geometry_version = g_scene_geometry_version.fetch_add(1, std::memory_order_relaxed);
     int part_i = 0;
-    auto push_part = [&](const std::string &name, const std::string &cat, double m, Vec3 pos) {
-        out.assembly_parts.push_back({name, cat, m, {pos.x, pos.y, pos.z}, false});
+    auto push_part = [&](const std::string &name, const std::string &cat, double m, Vec3 pos,
+                         std::array<float, 3> half_ext = {0.03f, 0.03f, 0.03f}) {
+        out.assembly_parts.push_back({name, cat, m, {pos.x, pos.y, pos.z}, false, half_ext});
         ++part_i;
     };
 
@@ -1527,11 +1533,12 @@ GeneratedCADScene build_200part_benchmark_scene(int selected_part_idx) {
 
 GeneratedCADScene build_2000part_benchmark_scene(int selected_part_idx) {
     GeneratedCADScene out;
+    out.geometry_version = g_scene_geometry_version.fetch_add(1, std::memory_order_relaxed);
     std::vector<lab::AabbItem> bvh_items;
     bvh_items.reserve(2000);
     int part_i = 0;
     auto push_part = [&](const std::string &name, const std::string &cat, double m, Vec3 pos, Vec3 half_ext) {
-        out.assembly_parts.push_back({name, cat, m, {pos.x, pos.y, pos.z}, false});
+        out.assembly_parts.push_back({name, cat, m, {pos.x, pos.y, pos.z}, false, {half_ext.x, half_ext.y, half_ext.z}});
         bvh_items.push_back({
             part_i,
             {pos.x - half_ext.x, pos.y - half_ext.y, pos.z - half_ext.z},

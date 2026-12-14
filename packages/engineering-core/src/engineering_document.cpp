@@ -903,7 +903,7 @@ std::wstring to_win32_long_path(const std::filesystem::path &p) {
 } // namespace
 #endif
 
-static std::filesystem::path to_fs_path(const std::filesystem::path &p) {
+std::filesystem::path to_fs_path(const std::filesystem::path &p) {
 #ifdef _WIN32
     const std::wstring lp = to_win32_long_path(p);
     if (lp.size() >= 240) {
@@ -915,7 +915,7 @@ static std::filesystem::path to_fs_path(const std::filesystem::path &p) {
 #endif
 }
 
-static bool create_directories_long_safe(const std::filesystem::path &dir, std::error_code &ec) {
+bool create_directories_long_safe(const std::filesystem::path &dir, std::error_code &ec) {
     ec.clear();
     if (dir.empty()) return true;
     std::filesystem::create_directories(to_fs_path(dir), ec);
@@ -1387,26 +1387,76 @@ std::filesystem::path resolve_writable_state_dir(
         std::filesystem::remove(probe, ec);
         return good;
     };
-    const auto primary = preferred_root / ".local" / subdir;
-    if (try_writable(primary)) return primary;
+
+#ifdef _WIN32
+    if (const wchar_t *env_state = _wgetenv(L"AEROFORGE_STATE_DIR"); env_state && *env_state) {
+        const auto explicit_dir = std::filesystem::path(env_state) / subdir;
+        if (try_writable(explicit_dir)) return explicit_dir;
+    }
+#else
+    if (const char *env_state = std::getenv("AEROFORGE_STATE_DIR"); env_state && *env_state) {
+        const auto explicit_dir = std::filesystem::path(env_state) / subdir;
+        if (try_writable(explicit_dir)) return explicit_dir;
+    }
+#endif
+
+    std::error_code dev_ec;
+    const bool is_installed_pkg = !preferred_root.empty() &&
+                                  std::filesystem::exists(preferred_root / "package_manifest.json", dev_ec);
+    const bool is_dev_checkout = !preferred_root.empty() && !is_installed_pkg &&
+                                 std::filesystem::exists(preferred_root / ".git", dev_ec);
+    const bool is_isolated_test_root = !preferred_root.empty() && !is_installed_pkg &&
+                                       std::filesystem::exists(preferred_root / ".aerolab_test_state_root", dev_ec);
+    if (is_dev_checkout || is_isolated_test_root) {
+        const auto dev_local = preferred_root / ".local" / subdir;
+        if (try_writable(dev_local)) return dev_local;
+    }
 
     std::filesystem::path fallback;
 #ifdef _WIN32
-    if (const char *lad = std::getenv("LOCALAPPDATA")) {
-        fallback = std::filesystem::path(lad) / "AerodynamicsLab" / subdir;
+    if (const wchar_t *lad = _wgetenv(L"LOCALAPPDATA"); lad && *lad) {
+        fallback = std::filesystem::path(lad) / L"AerodynamicsLab" / subdir;
+    } else if (const wchar_t *appdata = _wgetenv(L"APPDATA"); appdata && *appdata) {
+        fallback = std::filesystem::path(appdata) / L"AerodynamicsLab" / subdir;
+    } else
+#elif defined(__APPLE__)
+    if (const char *home = std::getenv("HOME"); home && *home) {
+        if (subdir == "cache" || subdir == "tmp") {
+            fallback = std::filesystem::path(home) / "Library" / "Caches" / "AerodynamicsLab" / subdir;
+        } else if (subdir == "logs") {
+            fallback = std::filesystem::path(home) / "Library" / "Logs" / "AerodynamicsLab";
+        } else if (subdir == "config") {
+            fallback = std::filesystem::path(home) / "Library" / "Preferences" / "AerodynamicsLab";
+        } else {
+            fallback = std::filesystem::path(home) / "Library" / "Application Support" / "AerodynamicsLab" / subdir;
+        }
     } else
 #endif
-    if (const char *xdg = std::getenv("XDG_STATE_HOME")) {
-        fallback = std::filesystem::path(xdg) / "aerodynamics-lab" / subdir;
-    } else if (const char *home = std::getenv("HOME")) {
-        fallback = std::filesystem::path(home) / ".local" / "state" / "aerodynamics-lab" / subdir;
+    if (subdir == "cache" || subdir == "tmp") {
+        if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) {
+            fallback = std::filesystem::path(xdg) / "aerodynamics-lab" / subdir;
+        } else if (const char *home = std::getenv("HOME"); home && *home) {
+            fallback = std::filesystem::path(home) / ".cache" / "aerodynamics-lab" / subdir;
+        }
+    } else if (subdir == "config") {
+        if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
+            fallback = std::filesystem::path(xdg) / "aerodynamics-lab";
+        } else if (const char *home = std::getenv("HOME"); home && *home) {
+            fallback = std::filesystem::path(home) / ".config" / "aerodynamics-lab";
+        }
     } else {
-        std::error_code ec;
-        fallback = std::filesystem::temp_directory_path(ec) / "aerodynamics-lab" / subdir;
+        if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg) {
+            fallback = std::filesystem::path(xdg) / "aerodynamics-lab" / subdir;
+        } else if (const char *home = std::getenv("HOME"); home && *home) {
+            fallback = std::filesystem::path(home) / ".local" / "state" / "aerodynamics-lab" / subdir;
+        }
     }
+    if (!fallback.empty() && try_writable(fallback)) return fallback;
+
     std::error_code ec;
-    std::filesystem::create_directories(fallback, ec);
-    return fallback;
+    const auto temp_dir = std::filesystem::temp_directory_path(ec) / "aerodynamics-lab" / subdir;
+    create_directories_long_safe(temp_dir, ec);
+    return temp_dir;
 }
 
 DocumentClassification classify_native_family_enum(int family_enum) {

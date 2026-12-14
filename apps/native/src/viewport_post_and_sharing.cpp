@@ -376,8 +376,8 @@ void draw_live_polar_and_convergence_window(
                 vp.elapsed_ms, vp.cl, vp.cd_total, vp.cl / std::max(1e-5, vp.cd_total), vp.oswald_e, vp.static_margin_pct);
     ImGui::SameLine();
     if (ImGui::SmallButton("Export Polar CSV")) {
-        std::filesystem::create_directories(".local/exports");
-        std::ofstream pf(".local/exports/vlm_polar.csv", std::ios::trunc);
+        const auto ed = lab::resolve_writable_state_dir({}, "exports");
+        std::ofstream pf(lab::to_fs_path(ed / "vlm_polar.csv"), std::ios::trunc);
         pf << "alpha_deg,CL,CD,Cm\n";
         for (std::size_t i = 0; i < vp.alpha_sweep_deg.size(); ++i) {
             pf << vp.alpha_sweep_deg[i] << "," << vp.cl_sweep[i] << "," << vp.cd_sweep[i] << "," << vp.cm_sweep[i] << "\n";
@@ -547,7 +547,7 @@ void draw_peer_sharing_and_hub_window(
 
     static char author_buf[64] = "aerolab_engineer";
     static char note_buf[128] = "Complete multi-part assembly + MISRA-C control law handoff";
-    static char local_path_buf[256] = ".local/shared_peer.aerobundle";
+    static char local_path_buf[256] = "";
     static char remote_url_buf[256] = "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/data/community_hub_index.json";
     static std::string last_bundle_sha = "root";
     static std::string status_line = "Zero-server P2P handoff ready ($0/mo — share via GitHub/Drive/Discord/USB)";
@@ -557,7 +557,12 @@ void draw_peer_sharing_and_hub_window(
     static bool hub_init = false;
     if (!hub_init) {
         hub_init = true;
-        std::ifstream hifs("data/community_hub_index.json");
+        if (local_path_buf[0] == '\0') {
+            const auto def_bundle = (ipc ? ipc->exports_dir() : lab::resolve_writable_state_dir({}, "exports")) / "shared_peer.aerobundle";
+            std::snprintf(local_path_buf, sizeof(local_path_buf), "%s", def_bundle.string().c_str());
+        }
+        const auto root_dir = ipc ? ipc->repo_root() : detect_repo_root();
+        std::ifstream hifs(lab::to_fs_path(root_dir / "data" / "community_hub_index.json"));
         if (hifs.is_open()) {
             const std::string htxt((std::istreambuf_iterator<char>(hifs)), std::istreambuf_iterator<char>());
             hub_packs = parse_hub_index_json(htxt);
@@ -678,9 +683,11 @@ void draw_peer_sharing_and_hub_window(
                 if (!std::filesystem::exists(chosen_path)) {
                     const auto dl_res = lab::fetch_https_optional(pk.download_url);
                     if (dl_res.ok && !dl_res.body.empty()) {
-                        std::filesystem::create_directories(".local/hub_cache");
-                        chosen_path = ".local/hub_cache/" + pk.id + ".aerobundle";
-                        std::ofstream bfs(chosen_path, std::ios::binary | std::ios::trunc);
+                        const auto hub_dir = lab::resolve_writable_state_dir({}, "cache") / "hub_cache";
+                        std::error_code hec;
+                        lab::create_directories_long_safe(hub_dir, hec);
+                        chosen_path = (hub_dir / (pk.id + ".aerobundle")).string();
+                        std::ofstream bfs(lab::to_fs_path(chosen_path), std::ios::binary | std::ios::trunc);
                         bfs.write(dl_res.body.data(), static_cast<std::streamsize>(dl_res.body.size()));
                     }
                 }

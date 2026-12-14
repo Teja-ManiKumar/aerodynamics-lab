@@ -272,16 +272,17 @@ void AppWorkbench::draw_menu_bar() {
         ImGui::Separator();
         if (ImGui::MenuItem("Build Exact Part STEP/STL/DXF (OCCT Worker)")) {
             ipc_->launch_python_command("build-custom-part",
-                                        ipc_->build_part_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
+                                        ipc_->build_part_payload_json(params, ipc_->exports_dir()));
             show_part_export_modal = true;
         }
         if (ImGui::MenuItem("Export 2D Wing Drawing (SVG / DXF)")) {
             ipc_->launch_python_command("export-drawing",
-                                        ipc_->build_drawing_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
+                                        ipc_->build_drawing_payload_json(params, ipc_->exports_dir()));
         }
         if (ImGui::MenuItem("Export Full 2D Orthographic Blueprint + GD&T (.svg)")) {
-            const auto out_dir = repo_root_ / ".local" / "tmp" / "native_exports";
-            std::filesystem::create_directories(out_dir);
+            const auto out_dir = ipc_->exports_dir();
+            std::error_code ec;
+            lab::create_directories_long_safe(out_dir, ec);
             const auto svg_p = (out_dir / "vehicle_blueprint_gdnt.svg").string();
             if (export_vehicle_blueprint_svg(params, scene, evidence, svg_p)) {
                 export_banner = "Saved 2D Orthographic GD&T Blueprint: " + svg_p;
@@ -289,15 +290,16 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Export HLR 2D Drawing + Section A-A + MBD PMI (OCCT)")) {
             ipc_->launch_python_command("drawing-mbd",
-                                        ipc_->build_drawing_mbd_payload_json(params, scene, repo_root_ / ".local" / "tmp" / "native_exports" / "drawing_mbd"));
+                                        ipc_->build_drawing_mbd_payload_json(params, scene, ipc_->exports_dir() / "drawing_mbd"));
         }
         if (ImGui::MenuItem("Export Assembly XCAF STEP Hierarchy (OCCT)")) {
             ipc_->launch_python_command("assembly-step",
-                                        ipc_->build_assembly_step_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports"));
+                                        ipc_->build_assembly_step_payload_json(params, ipc_->exports_dir()));
         }
         if (ImGui::MenuItem("Export PBR Surface glTF 2.0 & Wavefront .obj (C++20)")) {
-            const auto out_dir = repo_root_ / ".local" / "tmp" / "native_exports";
-            std::filesystem::create_directories(out_dir);
+            const auto out_dir = ipc_->exports_dir();
+            std::error_code ec;
+            lab::create_directories_long_safe(out_dir, ec);
             std::vector<std::array<float, 3>> vp, vn;
             vp.reserve(scene.vertices.size());
             vn.reserve(scene.vertices.size());
@@ -312,14 +314,14 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Export EWIS 3D Harness Bundle + Nailboard (SVG/DXF/STEP)")) {
             ipc_->launch_python_command("ewis-harness",
-                                        ipc_->build_ewis_payload_json(params, evidence, repo_root_ / ".local" / "tmp" / "native_exports" / "ewis"));
+                                        ipc_->build_ewis_payload_json(params, evidence, ipc_->exports_dir() / "ewis"));
         }
         if (ImGui::MenuItem("Export ECAD IDF 3.0 (.emn/.emp) + 3D PCB STEP + DRC")) {
             ipc_->launch_python_command("ecad-mcad",
-                                        ipc_->build_ecad_payload_json(params, repo_root_ / ".local" / "tmp" / "native_exports" / "ecad"));
+                                        ipc_->build_ecad_payload_json(params, ipc_->exports_dir() / "ecad"));
         }
         if (ImGui::MenuItem("Export Traceable HTML Engineering Report (.html)")) {
-            const auto rep_p = repo_root_ / ".local" / "reports" / "aerodynamics_lab_report.html";
+            const auto rep_p = lab::resolve_writable_state_dir(repo_root_, "reports") / "aerodynamics_lab_report.html";
             std::ostringstream js;
             js << "{\n  \"project_name\": \"" << params.project_name << "\",\n"
                << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
@@ -333,13 +335,14 @@ void AppWorkbench::draw_menu_bar() {
             export_banner = "Exported HTML Engineering Report -> " + rep_p.string();
         }
         if (ImGui::MenuItem("Save Session Python Macro (.py)")) {
+            const auto mpath = lab::resolve_writable_state_dir(repo_root_, "journals") / "session_macro.py";
             export_banner = save_macro_script()
-                                ? "Saved SDK Macro -> .local/journals/session_macro.py"
+                                ? ("Saved SDK Macro -> " + mpath.string())
                                 : "Failed writing session macro script";
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {
-            std::exit(0);
+            request_app_exit = true;
         }
         ImGui::EndMenu();
     }
@@ -792,7 +795,7 @@ void AppWorkbench::draw_left_feature_tree() {
                         std::snprintf(label, sizeof(label), "%s  (%.3f kg)##p%d", part.name.c_str(), part.mass_kg, i);
                         if (ImGui::Selectable(label, selected_part_idx == i)) {
                             selected_part_idx = (selected_part_idx == i) ? -1 : i;
-                            rebuild_geometry();
+                            update_selection_presentation();
                         }
                     }
                 }
@@ -812,7 +815,7 @@ void AppWorkbench::draw_left_feature_tree() {
                 std::snprintf(label, sizeof(label), "%s  (%.3f kg)", part.name.c_str(), part.mass_kg);
                 if (ImGui::Selectable(label, selected_part_idx == i)) {
                     selected_part_idx = (selected_part_idx == i) ? -1 : i;
-                    rebuild_geometry();
+                    update_selection_presentation();
                 }
             }
         }
@@ -821,9 +824,22 @@ void AppWorkbench::draw_left_feature_tree() {
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Worker Status", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto st = ipc_->snapshot_status();
-        ImGui::TextColored(st.last_ok ? ImVec4(0.10f, 0.42f, 0.25f, 1.0f) : ImVec4(0.80f, 0.16f, 0.16f, 1.0f),
-                           "%s", st.last_ok ? "Worker Ready / OK" : "Worker Warning / Error");
+        const ImVec4 st_col = st.running
+            ? ImVec4(0.12f, 0.36f, 0.78f, 1.0f)
+            : (st.last_ok ? ImVec4(0.10f, 0.42f, 0.25f, 1.0f) : ImVec4(0.80f, 0.16f, 0.16f, 1.0f));
+        ImGui::TextColored(st_col, "[%s] %s",
+                           worker_lifecycle_state_name(st.lifecycle_state),
+                           st.last_ok ? "OK" : (st.running ? "Active" : "Notice / Error"));
+        if (!st.job_id.empty()) {
+            ImGui::TextDisabled("Session %s | Job %s (%.0f ms)",
+                                st.session_id.substr(0, 8).c_str(),
+                                st.job_id.substr(0, 8).c_str(),
+                                st.elapsed_ms);
+        }
         ImGui::TextWrapped("%s", st.summary_line.c_str());
+        if (!st.failure_reason.empty()) {
+            ImGui::TextColored(ImVec4(0.78f, 0.18f, 0.16f, 1.0f), "Detail: %s", st.failure_reason.c_str());
+        }
         if (st.running && ImGui::Button("Cancel Active Job")) {
             ipc_->cancel_active_job();
         }
@@ -1953,7 +1969,8 @@ void AppWorkbench::draw_modals() {
             ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
-        ImGui::TextDisabled("Customizable Keybindings (.local/config/keymap.json):");
+        const auto kpath = (lab::resolve_writable_state_dir(repo_root_, "config") / "keymap.json").string();
+        ImGui::TextDisabled("Customizable Keybindings (%s):", kpath.c_str());
         char b_cut[16], b_zeb[16], b_cfd[16], b_fea[16];
         std::snprintf(b_cut, sizeof(b_cut), "%s", key_cut_view.c_str());
         std::snprintf(b_zeb, sizeof(b_zeb), "%s", key_zebra.c_str());
@@ -1965,7 +1982,7 @@ void AppWorkbench::draw_modals() {
         if (ImGui::InputText("Nonlinear FEA Key", b_fea, sizeof(b_fea))) key_nl_fea = b_fea;
         if (ImGui::Button("Save Keymap")) {
             save_keymap();
-            export_banner = "Saved custom keybindings -> .local/config/keymap.json";
+            export_banner = "Saved custom keybindings -> " + kpath;
         }
         ImGui::SameLine();
         if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();

@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api")]
 
-from desktop_worker.windows_packaging import stage_standalone_package  # noqa: E402
+from desktop_worker.windows_packaging import _find_mingw_runtime_dlls, stage_standalone_package  # noqa: E402
 from export_sbom import build_sbom  # noqa: E402
 from package_windows_app import create_reproducible_installer_archive  # noqa: E402
 
@@ -78,6 +78,8 @@ def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> d
     )
     if native_exe is not None:
         shutil.copy2(native_exe, bin_dir / "AerodynamicsLab.exe")
+        for dll in _find_mingw_runtime_dlls():
+            shutil.copy2(dll, bin_dir / dll.name)
 
     (output_dir / "AerodynamicsLab.iss").write_text(INNO_TEMPLATE, encoding="utf-8")
     (output_dir / "Install-AerodynamicsLab.ps1").write_text(PS_INSTALLER, encoding="utf-8")

@@ -616,3 +616,21 @@ Completed Original Phase 10 software evidence, provenance, UQ accounting, qualif
 
 
 
+
+---
+
+## 22. Original Phase 11: Industrial-Grade Desktop Product and Performance (`d73565b3` -> HEAD)
+
+Completed Original Phase 11 desktop robustness, path separation, worker lifecycle isolation, OS resource telemetry, rendering/selection performance optimization, and standalone Windows distribution verification in [`PHASE_11_DESKTOP_PRODUCT_PERFORMANCE_REPORT.md`](PHASE_11_DESKTOP_PRODUCT_PERFORMANCE_REPORT.md) and [`vv_phase11_desktop_performance.json`](vv_phase11_desktop_performance.json) while preserving Phases 1–10 baselines, frozen WP1–WP3 contracts, `tasks.json`, and Electrophysics Lab isolation untouched:
+
+1. **Narrow Phase 10 Status-Consistency Fixes (`credibility.py`, `desktop_runner.py`, `universal_inventor.py`, `worker_ipc.cpp`, `PHASE_10_SCIENTIFIC_EVIDENCE_VALIDATION_REPORT.md`):**
+   - Prevented `promoted_to_validated=True` when `unsupported_reason` or `outside_domain` is set, separated `model_validated` from `adverse_outcome_predicted` on `limit_exceeded=True`, replaced hardcoded `iterative_converged=True` in `desktop_runner.py` with `ITERATIVE_NOT_APPLICABLE` + temporal Richardson local proxy, surfaced `placement_provenance`/`yaw_torque_provenance`/`assumption_disclosures`, and clarified pre-Phase-5 (`4.075%`) vs latest Phase 5 (`1.762%`) Lift GCI.
+2. **Installed Path Separation, Worker Lifecycle & Shutdown (`engineering_document.{hpp,cpp}`, `worker_ipc.{hpp,cpp}`, `app_workbench.{hpp,cpp}`, UI panels, `main.cpp`):**
+   - Stopped packaged/installed launches from writing `.local/` inside install directories (`resolve_writable_state_dir`), eliminated CWD-relative `.local/` and `"data/"` UI paths, converted Win32 CLI arguments to UTF-8, isolated per-session `WorkerIPC` temp workspaces, enforced Win32 `CreateJobObjectW` / POSIX `setpgid` cleanup on timeout/cancel/shutdown, guarded project switches (`ResultSuperseded`), and replaced `std::exit(0)` with `AppWorkbench::shutdown()`.
+3. **OS Resource Telemetry & Rendering Performance (`resources.py`, `metrics.py`, `cad_mesh_builder.cpp`, `viewport_gl.{hpp,cpp}`, `gl_core_33.hpp`, `menus_and_panels.cpp`):**
+   - Added macOS `sysctl`/`vm_stat`/`ps` telemetry paths (honest `None` for unavailable OS peaks and `NotImplementedError` on unsupported OSs); separated `update_selection_presentation()` (`0.0006 ms`, `0` geometry rebuilds during loop) from full `rebuild_geometry()`, added `ViewportGL::upload_scene()` version/proto caching + `BufferSubData`, and corrected `Benchmark2000` reporting to `2,160` unique + `58,240` instanced = `60,400` triangles (`cpu_render_mean_ms = 1.30153 ms`, `60.0062 FPS`).
+4. **Standalone Windows Packaging & Observed Receipts (`windows_packaging.py`, `build_windows_launcher.py`, `build_windows_installer.py`):**
+   - Removed legacy Godot launcher invocation, bundled required MinGW runtime DLLs (`libgomp-1.dll`, `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libdl.dll`), lazy-imported `project_workflow`, and verified a read-only standalone install outside the workspace with spaces/Unicode paths, `C:\Windows\System32` working directory, and scrubbed `PATH` (`531/531` hashes verified, `cfd/fea/bench` exit `0`, zero `.local/` created in install dir).
+   - `packages/engineering-core/build`: **`16/16 passed` (`652.78s`)**; `apps/native/build`: **`17/17 passed` (`733.84s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
+   - Host full `python -m pytest -v --tb=short`: **`1556 passed, 27 skipped` (`0 failures`, `1326.51s`, including `5/5` in `test_phase11_desktop_product.py`)**; `.local/cad-venv`: **`55 passed` (`106.13s`)** + **`33 passed` (`63.18s`)**; `5/5` governance `--check` scripts exited `0`.
+   - Remaining external/deferred items (`P0D-022/027/031` multi-PC tiers, live macOS hardware run, Phase 12 signing/external review) remain open.

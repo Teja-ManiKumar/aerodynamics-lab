@@ -25,6 +25,9 @@ public:
     void shutdown();
 
     void upload_scene(const GeneratedCADScene &scene);
+    void set_selection_highlight(bool enabled, std::array<float, 3> center_m, std::array<float, 3> half_ext_m) noexcept;
+    std::uint64_t gpu_upload_count() const noexcept { return gpu_upload_count_; }
+    std::uint64_t gpu_cache_hit_count() const noexcept { return gpu_cache_hit_count_; }
     void upload_trajectory_path(const std::vector<std::array<double, 3>> &traj_pos_m);
     void upload_grid_and_bounds(float extent_m = 2.0f, float step_m = 0.25f);
     void upload_isosurface(const std::vector<MeshVertex> &verts, const std::vector<std::uint32_t> &indices);
@@ -103,6 +106,19 @@ private:
     gl33::GLsizei vec_vert_count_ = 0;
     std::array<float, 3> bounds_min_{-0.6f, -0.6f, -0.3f};
     std::array<float, 3> bounds_max_{0.6f, 0.6f, 0.3f};
+
+    std::uint64_t uploaded_geometry_version_ = 0;
+    std::uint64_t uploaded_proto_hash_ = 0;
+    std::size_t uploaded_proto_v_bytes_ = 0;
+    std::size_t uploaded_proto_i_bytes_ = 0;
+    std::size_t cap_mesh_v_ = 0, cap_mesh_i_ = 0, cap_edges_ = 0, cap_wake_ = 0;
+    std::size_t cap_inst_v_ = 0, cap_inst_i_ = 0, cap_inst_data_ = 0;
+    std::uint64_t gpu_upload_count_ = 0;
+    std::uint64_t gpu_cache_hit_count_ = 0;
+
+    bool has_selection_box_ = false;
+    std::array<float, 3> selection_center_{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> selection_half_ext_{0.04f, 0.04f, 0.04f};
 };
 
 Mat4 mat4_perspective(float fov_y_rad, float aspect, float z_near, float z_far);

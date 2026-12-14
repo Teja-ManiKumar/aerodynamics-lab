@@ -23,7 +23,7 @@
   "validation_policy_raw_sha256": "a732dbe33ac601b6e0ebb20ac3b9acaf7293d8bc48d4cf619d38a5cca25b1dcf",
   "validator_sources": {
     "packages/desktop_worker/protocol.py": "8becd898671e3e6583a0f02a78958abac799a32168ae32e61fe14b15e2ddd92b",
-    "packages/desktop_worker/resources.py": "5b23ac6bc63521a784cc3a40c6038eb4356c694252d8d349ffcb77df9d05b6dd",
+    "packages/desktop_worker/resources.py": "1aa0246798fd0c2c2bb526667fa81a7ceae8b2d8a643157b4e54276b52f5aa07",
     "packages/shared-schemas/aeroforge_schemas/cad.py": "1009eafd48a0b1ac8236af0e48ecd7074dbbde7e64fcd66e7f9ff4904e821a51",
     "packages/shared-schemas/aeroforge_schemas/foundation.py": "9cdfedcd0460e4fcac64a89fbe76e83f91af52b6af5dcdcceae235fd8f84ac4c",
     "packages/shared-schemas/aeroforge_schemas/project.py": "3a03ca49871809b9305c664e1e88d043626489bd0f948f899be13f7f59e2f8a1",

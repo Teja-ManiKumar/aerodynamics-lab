@@ -542,6 +542,7 @@ struct AssemblyPartSummary {
     double mass_kg = 0.0;
     std::array<double, 3> position_m{0.0, 0.0, 0.0};
     bool is_custom_part = false;
+    std::array<float, 3> half_extents_m{0.03f, 0.03f, 0.03f};
 };
 
 struct MeshVertex {
@@ -666,6 +667,7 @@ struct GeneratedCADScene {
     double reference_area_m2 = 0.0;
     double aspect_ratio = 0.0;
     lab::MechanicalMatesSolution latest_mates_solution{};
+    std::uint64_t geometry_version = 0;
 };
 
 struct CameraOrbitState {

@@ -40,9 +40,11 @@ class ImplementationStatus(str, Enum):
 class NumericalStatus(str, Enum):
     CONVERGED = "converged"
     NOT_CONVERGED = "not_converged"
+    ITERATIVE_NOT_APPLICABLE = "iterative_convergence_not_applicable"
     NUMERICALLY_VERIFIED = "numerically_verified_for_selected_fixtures"
     SPATIAL_INCOMPLETE = "spatial_qualification_incomplete"
     TEMPORAL_INCOMPLETE = "temporal_qualification_incomplete"
+    ACCURACY_NOT_ESTABLISHED = "numerical_accuracy_not_established"
     DIAGNOSTIC_UNAVAILABLE = "required_diagnostic_unavailable"
 
 
@@ -69,14 +71,16 @@ def propagate_upstream_qualification(
     upstream_statuses: dict[str, str] | None = None,
     unverified_items: list[str] | None = None,
     iterative_converged: bool = True,
+    iterative_applicable: bool = True,
     discretization_verified: bool = True,
     diagnostics_available: bool = True,
     independent_validation_accepted: bool = False,
     limit_exceeded: bool = False,
+    budget_exceeded: bool = False,
     outside_domain: bool = False,
     unsupported_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Propagate upstream evidence/provenance constraints so downstream runs cannot self-promote."""
+    """Propagate upstream evidence/provenance constraints without contradictory promotion."""
     upstream = dict(upstream_statuses or {})
     limitations: list[str] = []
     has_unqualified_upstream = False
@@ -89,49 +93,79 @@ def propagate_upstream_qualification(
         has_unqualified_upstream = True
         limitations.extend(f"unverified:{item}" for item in unverified_items)
 
+    def _compute_numerical_status() -> NumericalStatus:
+        if not diagnostics_available:
+            return NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        if iterative_applicable and not iterative_converged:
+            return NumericalStatus.NOT_CONVERGED
+        if not discretization_verified:
+            return NumericalStatus.TEMPORAL_INCOMPLETE if not iterative_applicable else NumericalStatus.SPATIAL_INCOMPLETE
+        if not iterative_applicable:
+            return NumericalStatus.ITERATIVE_NOT_APPLICABLE
+        return NumericalStatus.CONVERGED
+
+    in_domain_supported = not bool(unsupported_reason) and not bool(outside_domain)
+    numerical_ok = diagnostics_available and (iterative_converged or not iterative_applicable) and discretization_verified and not budget_exceeded
+    model_validated = bool(independent_validation_accepted and not has_unqualified_upstream and in_domain_supported and numerical_ok)
+
     if unsupported_reason:
         impl = ImplementationStatus.UNSUPPORTED
         num = NumericalStatus.DIAGNOSTIC_UNAVAILABLE
         phys = PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
         dec = EngineeringDecisionStatus.OUTSIDE_MODEL_DOMAIN
-    elif limit_exceeded:
-        impl = ImplementationStatus.EXECUTION_COMPLETED
-        num = NumericalStatus.CONVERGED if iterative_converged else NumericalStatus.NOT_CONVERGED
-        phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if has_unqualified_upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
-        dec = EngineeringDecisionStatus.MODELED_LIMIT_EXCEEDED
+        limitations.append(f"unsupported:{unsupported_reason}")
+    elif budget_exceeded and not limit_exceeded:
+        impl = ImplementationStatus.EXECUTION_FAILED
+        num = NumericalStatus.TEMPORAL_INCOMPLETE if diagnostics_available else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
+        dec = EngineeringDecisionStatus.INCONCLUSIVE
+        limitations.append("computational_budget_terminated_not_aircraft_failure")
     elif outside_domain:
         impl = ImplementationStatus.EXECUTION_COMPLETED
-        num = NumericalStatus.CONVERGED if iterative_converged else NumericalStatus.NOT_CONVERGED
+        num = _compute_numerical_status()
         phys = PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
         dec = EngineeringDecisionStatus.OUTSIDE_MODEL_DOMAIN
+    elif limit_exceeded:
+        impl = ImplementationStatus.EXECUTION_COMPLETED
+        num = _compute_numerical_status()
+        # Preserve validated scientific model status when a validated model predicts an adverse physical limit.
+        if model_validated:
+            phys = PhysicalEvidenceStatus.ACCEPTED_WITHIN_DOMAIN
+        else:
+            phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
+        dec = EngineeringDecisionStatus.MODELED_LIMIT_EXCEEDED
     else:
         impl = ImplementationStatus.EXECUTION_COMPLETED
-        if not diagnostics_available:
-            num = NumericalStatus.DIAGNOSTIC_UNAVAILABLE
-        elif not iterative_converged:
-            num = NumericalStatus.NOT_CONVERGED
-        elif not discretization_verified:
-            num = NumericalStatus.SPATIAL_INCOMPLETE
-        else:
-            num = NumericalStatus.CONVERGED
-        if independent_validation_accepted and not has_unqualified_upstream and diagnostics_available and iterative_converged and discretization_verified:
+        num = _compute_numerical_status()
+        if model_validated:
             phys = PhysicalEvidenceStatus.ACCEPTED_WITHIN_DOMAIN
             dec = EngineeringDecisionStatus.SUPPORTED_WITHIN_DOMAIN
-        elif has_unqualified_upstream or not diagnostics_available:
+        elif has_unqualified_upstream or not numerical_ok:
             phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
-            dec = EngineeringDecisionStatus.INCONCLUSIVE if not diagnostics_available else EngineeringDecisionStatus.EXPLORATORY_ONLY
+            dec = EngineeringDecisionStatus.INCONCLUSIVE if not numerical_ok else EngineeringDecisionStatus.EXPLORATORY_ONLY
         else:
             phys = PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
             dec = EngineeringDecisionStatus.EXPLORATORY_ONLY
 
+    promoted_to_validated = bool(
+        phys == PhysicalEvidenceStatus.ACCEPTED_WITHIN_DOMAIN
+        and dec == EngineeringDecisionStatus.SUPPORTED_WITHIN_DOMAIN
+        and model_validated
+    )
+
     return {
         "implementation_status": impl.value,
         "numerical_status": num.value,
+        "iterative_convergence_applicable": bool(iterative_applicable),
+        "discretization_verified": bool(discretization_verified),
+        "budget_exceeded": bool(budget_exceeded),
         "physical_evidence_status": phys.value,
         "engineering_decision_status": dec.value,
+        "model_validated": bool(model_validated),
+        "adverse_outcome_predicted": bool(limit_exceeded),
         "upstream_constraints": upstream,
         "propagated_limitations": limitations,
-        "promoted_to_validated": bool(independent_validation_accepted and not has_unqualified_upstream and diagnostics_available and iterative_converged and discretization_verified),
+        "promoted_to_validated": promoted_to_validated,
     }
 
 

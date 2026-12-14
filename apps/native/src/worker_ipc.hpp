@@ -12,10 +12,61 @@
 
 namespace aerolab {
 
+enum class WorkerLifecycleState {
+    Idle = 0,
+    Queued = 1,
+    Starting = 2,
+    Running = 3,
+    CancellationRequested = 4,
+    Cancelled = 5,
+    ResourceAdmissionRefused = 6,
+    TimedOut = 7,
+    Failed = 8,
+    Completed = 9,
+    ResultSuperseded = 10,
+};
+
+inline const char *worker_lifecycle_state_name(WorkerLifecycleState s) {
+    switch (s) {
+    case WorkerLifecycleState::Idle: return "Idle";
+    case WorkerLifecycleState::Queued: return "Queued";
+    case WorkerLifecycleState::Starting: return "Starting";
+    case WorkerLifecycleState::Running: return "Running";
+    case WorkerLifecycleState::CancellationRequested: return "CancellationRequested";
+    case WorkerLifecycleState::Cancelled: return "Cancelled";
+    case WorkerLifecycleState::ResourceAdmissionRefused: return "ResourceAdmissionRefused";
+    case WorkerLifecycleState::TimedOut: return "TimedOut";
+    case WorkerLifecycleState::Failed: return "Failed";
+    case WorkerLifecycleState::Completed: return "Completed";
+    case WorkerLifecycleState::ResultSuperseded: return "ResultSuperseded";
+    }
+    return "Unknown";
+}
+
+struct WorkerJobContext {
+    std::string project_id;
+    std::string revision_id;
+    int document_revision = 1;
+    std::string input_sha256;
+    int timeout_ms = -1; // < 0 selects per-command budget automatically
+};
+
 struct WorkerJobStatus {
     bool running = false;
     bool last_ok = true;
+    bool skipped_no_python = false;
+    bool result_superseded = false;
+    WorkerLifecycleState lifecycle_state = WorkerLifecycleState::Idle;
+    std::string session_id;
+    std::string job_id;
+    std::string project_id;
+    std::string revision_id;
+    int document_revision = 0;
+    std::string input_sha256;
+    double elapsed_ms = 0.0;
+    int timeout_ms = 120000;
     std::string active_command;
+    std::string failure_reason;
     std::string summary_line = "Ready (local C++20 lab_core + Python worker)";
     std::vector<std::string> log_lines;
 };
@@ -28,7 +79,10 @@ public:
     bool is_busy() const { return busy_.load(); }
     void set_no_python_mode(bool enabled) { no_python_mode_.store(enabled); }
     bool no_python_mode() const { return no_python_mode_.load(); }
+    void set_active_project_context(const std::string &project_id, const std::string &revision_id = "", int doc_rev = 1);
+    const std::string &session_id() const { return session_id_; }
     WorkerJobStatus snapshot_status() const;
+    void shutdown_worker();
 
     // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run (dispatches fixed-wing/jet vs multirotor)
     void run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
@@ -38,14 +92,21 @@ public:
     bool poll_completed_results(LiveEvidenceSummary &summary);
     bool consume_pending_occt_mesh(FreeformBrepCache &cache);
     bool consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache);
+    const std::filesystem::path &repo_root() const { return repo_root_; }
     const std::filesystem::path &tmp_dir() const { return tmp_dir_; }
+    const std::filesystem::path &exports_dir() const { return exports_dir_; }
+    const std::filesystem::path &log_dir() const { return log_dir_; }
     std::filesystem::path last_output_path() const {
         std::lock_guard<std::mutex> lock(mu_);
         return last_out_file_;
     }
 
     // Background subprocess invocation of scripts/lab_project.py
-    bool launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note = "");
+    bool launch_python_command(
+        const std::string &cmd,
+        const std::string &input_json,
+        const std::string &note = "",
+        const WorkerJobContext *ctx = nullptr);
     bool cancel_active_job();
 
     std::string build_project_payload_json(const AircraftDesignParams &params) const;
@@ -101,10 +162,20 @@ private:
     void append_log(const std::string &line);
 
     std::filesystem::path repo_root_;
+    std::string session_id_;
+    std::filesystem::path log_dir_;
+    std::filesystem::path exports_dir_;
     std::filesystem::path tmp_dir_;
     std::filesystem::path last_out_file_;
+    std::string active_project_id_;
+    std::string active_revision_id_;
+    int active_doc_revision_ = 1;
+    WorkerJobContext last_result_ctx_;
+    std::string last_result_cmd_;
+    std::string last_result_job_id_;
     std::atomic<std::uint64_t> job_seq_{0};
     std::atomic<bool> busy_{false};
+    std::atomic<bool> shutting_down_{false};
     std::atomic<bool> cancel_requested_{false};
     std::atomic<bool> no_python_mode_{false};
     std::atomic<bool> pending_result_{false};

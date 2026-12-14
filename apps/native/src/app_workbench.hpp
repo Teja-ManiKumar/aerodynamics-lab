@@ -52,7 +52,9 @@ public:
     void undo();
     void redo();
     void rebuild_geometry();
+    void update_selection_presentation();
     bool autosave_session();
+    bool request_app_exit = false;
     bool restore_last_session();
     bool restore_recovery_for_project(const std::string &project_id);
 
@@ -86,7 +88,14 @@ public:
     void on_files_dropped(const std::vector<std::string> &paths);
     void recenter_section_cut();
     WorkerIPC *worker() { return ipc_.get(); }
+    const ViewportGL *viewport() const noexcept { return viewport_.get(); }
     std::uint64_t logo_texture_id() const { return static_cast<std::uint64_t>(logo_tex_); }
+
+    std::uint64_t geometry_rebuild_count = 0;
+    std::uint64_t selection_update_count = 0;
+    double last_geometry_rebuild_ms = 0.0;
+    double last_gpu_upload_ms = 0.0;
+    double last_selection_update_ms = 0.0;
 
     std::atomic<bool> cfd_cancel_flag{false};
 

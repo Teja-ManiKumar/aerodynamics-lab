@@ -36,16 +36,33 @@ def build_launcher() -> Path:
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     wchar_t exeBuf[MAX_PATH];
     GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
-    std::wstring dir(exeBuf);
-    dir = dir.substr(0, dir.find_last_of(L"\\/"));
-    std::wstring root = dir + L"\\..\\..";
-    std::wstring godot = root + L"\\.local\\tools\\godot\\Godot_v4.7.2-stable_win64.exe";
-    std::wstring desk = root + L"\\apps\\desktop";
-    std::wstring cmd = L"\"" + godot + L"\" --path \"" + desk + L"\" --rendering-driver vulkan --rendering-method forward_plus";
+    std::wstring exeDir(exeBuf);
+    exeDir = exeDir.substr(0, exeDir.find_last_of(L"\\/"));
+    std::wstring root = exeDir + L"\\..\\..";
+    std::wstring candidates[4] = {
+        exeDir + L"\\bin\\AerodynamicsLab.exe",
+        exeDir + L"\\AerodynamicsLabNative.exe",
+        root + L"\\apps\\native\\build\\AerodynamicsLab.exe",
+        root + L"\\apps\\native\\build\\Release\\AerodynamicsLab.exe",
+    };
+    std::wstring target;
+    for (const auto &c : candidates) {
+        DWORD attr = GetFileAttributesW(c.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            target = c;
+            break;
+        }
+    }
+    if (target.empty()) {
+        MessageBoxW(nullptr, L"Could not locate standalone AerodynamicsLab native executable.", L"Aerodynamics Lab", MB_ICONERROR);
+        return 1;
+    }
+    std::wstring cmd = L"\"" + target + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, root.c_str(), &si, &pi)) {
+    std::wstring workDir = target.substr(0, target.find_last_of(L"\\/"));
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, workDir.c_str(), &si, &pi)) {
         MessageBoxW(nullptr, L"Could not launch Aerodynamics Lab runtime.", L"Aerodynamics Lab", MB_ICONERROR);
         return 1;
     }

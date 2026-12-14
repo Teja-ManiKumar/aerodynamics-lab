@@ -25,10 +25,15 @@
 #include <windows.h>
 #include <commdlg.h>
 #else
+#include <cerrno>
+#include <limits.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace aerolab {
@@ -96,29 +101,215 @@ ResolvedHardwareIds resolve_hardware_ids(const AircraftDesignParams &params) {
 
 } // namespace
 
-std::filesystem::path detect_repo_root() {
+namespace {
+
+std::filesystem::path detect_executable_dir() {
     std::error_code ec;
-    auto cur = std::filesystem::current_path(ec);
-    for (int i = 0; i < 6; ++i) {
-        if (std::filesystem::exists(cur / "scripts" / "lab_project.py", ec)) {
-            return cur;
+#ifdef _WIN32
+    wchar_t buf[32768];
+    const DWORD len = GetModuleFileNameW(nullptr, buf, 32768);
+    if (len > 0 && len < 32768) {
+        return std::filesystem::path(buf).parent_path();
+    }
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0) {
+        std::string buf(sz, '\0');
+        if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+            return std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec).parent_path();
         }
+    }
+#else
+    char buf[PATH_MAX]{};
+    const ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) {
+        buf[len] = '\0';
+        return std::filesystem::path(buf).parent_path();
+    }
+#endif
+    return {};
+}
+
+bool is_aerolab_resource_root(const std::filesystem::path &cand) {
+    std::error_code ec;
+    if (cand.empty()) return false;
+    if (std::filesystem::exists(cand / "scripts" / "lab_project.py", ec)) return true;
+    if (std::filesystem::exists(cand / "data" / "components", ec) &&
+        std::filesystem::exists(cand / "package_manifest.json", ec)) {
+        return true;
+    }
+    return false;
+}
+
+std::filesystem::path walk_up_for_resource_root(std::filesystem::path cur) {
+    for (int i = 0; i < 6 && !cur.empty(); ++i) {
+        if (is_aerolab_resource_root(cur)) return cur;
         if (!cur.has_parent_path() || cur == cur.parent_path()) break;
         cur = cur.parent_path();
+    }
+    return {};
+}
+
+int command_default_timeout_ms(const std::string &cmd) {
+    if (cmd == "embedded-cfd-fea" || cmd == "vv-dossier" || cmd == "opt-design" || cmd == "opt-sweep") {
+        return 180000;
+    }
+    if (cmd == "freeform-cad" || cmd == "export-assembly-step") {
+        return 90000;
+    }
+    return 120000;
+}
+
+#ifdef _WIN32
+std::wstring utf8_to_wide(const std::string &s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 0) return std::wstring(s.begin(), s.end());
+    std::wstring out(static_cast<std::size_t>(n - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
+    return out;
+}
+
+std::filesystem::path resolve_python_executable_win(const std::filesystem::path &repo_root) {
+    std::error_code ec;
+    if (const wchar_t *py_env = _wgetenv(L"LAB_PYTHON"); py_env && *py_env) {
+        const std::filesystem::path p(py_env);
+        if (std::filesystem::exists(p, ec)) return p;
+        wchar_t found[MAX_PATH]{};
+        if (SearchPathW(nullptr, py_env, L".exe", MAX_PATH, found, nullptr) > 0) {
+            return std::filesystem::path(found);
+        }
+        return {};
+    }
+    for (const auto &rel : {
+             std::filesystem::path("python_runtime") / "python.exe",
+             std::filesystem::path(".local") / "cad-venv" / "Scripts" / "python.exe",
+         }) {
+        const auto cand = repo_root / rel;
+        if (std::filesystem::exists(cand, ec)) return cand;
+    }
+    wchar_t found[MAX_PATH]{};
+    if (SearchPathW(nullptr, L"python.exe", nullptr, MAX_PATH, found, nullptr) > 0) {
+        return std::filesystem::path(found);
+    }
+    return {};
+}
+#else
+std::filesystem::path resolve_python_executable_posix(const std::filesystem::path &repo_root) {
+    std::error_code ec;
+    auto check_exec = [&](const std::filesystem::path &p) -> bool {
+        return !p.empty() && std::filesystem::exists(p, ec) && (access(p.c_str(), X_OK) == 0);
+    };
+    if (const char *py_env = std::getenv("LAB_PYTHON"); py_env && *py_env) {
+        const std::filesystem::path p(py_env);
+        if (p.has_parent_path()) return check_exec(p) ? p : std::filesystem::path{};
+        if (const char *path_env = std::getenv("PATH")) {
+            std::stringstream ss(path_env);
+            std::string dir;
+            while (std::getline(ss, dir, ':')) {
+                if (check_exec(std::filesystem::path(dir) / py_env)) return std::filesystem::path(dir) / py_env;
+            }
+        }
+        return {};
+    }
+    for (const auto &rel : {
+             std::filesystem::path("python_runtime") / "bin" / "python3",
+             std::filesystem::path(".local") / "cad-venv" / "bin" / "python",
+         }) {
+        const auto cand = repo_root / rel;
+        if (check_exec(cand)) return cand;
+    }
+    if (const char *path_env = std::getenv("PATH")) {
+        for (const char *exe_name : {"python3", "python"}) {
+            std::stringstream ss(path_env);
+            std::string dir;
+            while (std::getline(ss, dir, ':')) {
+                const auto cand = std::filesystem::path(dir) / exe_name;
+                if (check_exec(cand)) return cand;
+            }
+        }
+    }
+    return {};
+}
+#endif
+
+} // namespace
+
+std::filesystem::path detect_repo_root() {
+    std::error_code ec;
+#ifdef _WIN32
+    if (const wchar_t *res_env = _wgetenv(L"AEROLAB_RESOURCES_DIR"); res_env && *res_env) {
+        const auto p = std::filesystem::path(res_env);
+        if (is_aerolab_resource_root(p)) return p;
+    }
+#else
+    if (const char *res_env = std::getenv("AEROLAB_RESOURCES_DIR"); res_env && *res_env) {
+        const auto p = std::filesystem::path(res_env);
+        if (is_aerolab_resource_root(p)) return p;
+    }
+#endif
+    if (const auto exe_dir = detect_executable_dir(); !exe_dir.empty()) {
+        if (const auto found = walk_up_for_resource_root(exe_dir); !found.empty()) {
+            return found;
+        }
+    }
+    if (const auto found = walk_up_for_resource_root(std::filesystem::current_path(ec)); !found.empty()) {
+        return found;
+    }
+    if (const auto exe_dir = detect_executable_dir(); !exe_dir.empty()) {
+        return exe_dir;
     }
     return std::filesystem::current_path(ec);
 }
 
 WorkerIPC::WorkerIPC(std::filesystem::path repo_root)
-    : repo_root_(std::move(repo_root)), tmp_dir_(repo_root_ / ".local" / "tmp" / "native_ipc") {
+    : repo_root_(std::move(repo_root)),
+      session_id_(lab::generate_uuid_v4()),
+      log_dir_(lab::resolve_writable_state_dir(repo_root_, "logs")),
+      exports_dir_(lab::resolve_writable_state_dir(repo_root_, "exports") / "native_exports"),
+      tmp_dir_(lab::resolve_writable_state_dir(repo_root_, "cache") / "native_ipc" / ("session_" + session_id_)) {
     std::error_code ec;
-    std::filesystem::create_directories(tmp_dir_, ec);
-    append_log("Aerodynamics Lab C++20 engine initialized. Repo: " + repo_root_.string());
+    lab::create_directories_long_safe(tmp_dir_, ec);
+    lab::create_directories_long_safe(log_dir_, ec);
+    lab::create_directories_long_safe(exports_dir_, ec);
+    status_.session_id = session_id_;
+    append_log("Aerodynamics Lab C++20 engine initialized. Resources: " + repo_root_.string() +
+               " | Session: " + session_id_);
 }
 
 WorkerIPC::~WorkerIPC() {
+    shutdown_worker();
+}
+
+void WorkerIPC::shutdown_worker() {
+    shutting_down_.store(true);
+    cancel_active_job();
     if (worker_thread_.joinable()) {
         worker_thread_.join();
+    }
+    std::error_code ec;
+    if (!tmp_dir_.empty()) {
+        lab::remove_all_long_safe(tmp_dir_);
+    }
+}
+
+void WorkerIPC::set_active_project_context(
+    const std::string &project_id,
+    const std::string &revision_id,
+    int doc_rev) {
+    std::lock_guard lock(mu_);
+    const bool switched = !active_project_id_.empty() && !project_id.empty() && active_project_id_ != project_id;
+    active_project_id_ = project_id;
+    active_revision_id_ = revision_id;
+    active_doc_revision_ = doc_rev;
+    if (switched) {
+        // Supersede any pending results from the previous project so they cannot land in the new project.
+        if (pending_result_.exchange(false) || pending_occt_mesh_.exchange(false) || pending_cfd_fea_.exchange(false)) {
+            status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
+            status_.result_superseded = true;
+            status_.summary_line = "Superseded previous project worker output on project switch.";
+        }
     }
 }
 
@@ -129,13 +320,12 @@ void WorkerIPC::append_log(const std::string &line) {
         status_.log_lines.erase(status_.log_lines.begin());
     }
     std::error_code ec;
-    const auto log_dir = repo_root_ / ".local" / "logs";
-    std::filesystem::create_directories(log_dir, ec);
-    const auto log_path = log_dir / "aerolab.log";
+    lab::create_directories_long_safe(log_dir_, ec);
+    const auto log_path = log_dir_ / "aerolab.log";
     if (std::filesystem::exists(log_path, ec) && std::filesystem::file_size(log_path, ec) > 262144) {
-        std::filesystem::rename(log_path, log_dir / "aerolab.log.1", ec);
+        std::filesystem::rename(log_path, log_dir_ / "aerolab.log.1", ec);
     }
-    std::ofstream lfs(log_path, std::ios::app);
+    std::ofstream lfs(lab::to_fs_path(log_path), std::ios::app);
     if (lfs.is_open()) {
         lfs << line << "\n";
     }
@@ -144,6 +334,11 @@ void WorkerIPC::append_log(const std::string &line) {
 bool WorkerIPC::cancel_active_job() {
     if (!busy_.load()) return false;
     cancel_requested_.store(true);
+    {
+        std::lock_guard lock(mu_);
+        status_.lifecycle_state = WorkerLifecycleState::CancellationRequested;
+        status_.summary_line = "Cancellation requested by user for active worker job.";
+    }
     append_log("Cancellation requested by user for active worker job.");
     return true;
 }
@@ -862,7 +1057,10 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             int spin_dir = (i % 2 == 0) ? 1 : -1;
             if (const auto *sv = ro.find("spin_direction")) sv->try_int(spin_dir);
             double yaw_coeff = (spin_dir >= 0) ? -0.025 : 0.025;
-            if (const auto *yv = ro.find("yaw_torque_per_n")) yv->try_double(yaw_coeff);
+            bool yaw_explicit = false;
+            if (const auto *yv = ro.find("yaw_torque_per_n"); yv && yv->try_double(yaw_coeff)) {
+                yaw_explicit = true;
+            }
 
             std::string part_id = params.active_propulsion_part_id;
             if (const auto *pp = ro.find("propulsion_part_id"); pp && pp->is_string()) part_id = pp->get_string();
@@ -892,6 +1090,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
                 << "\"pos_m\": [" << pos[0] << ", " << pos[1] << ", " << pos[2] << "], "
                 << "\"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2] << "], "
                 << "\"yaw_torque_per_n\": " << yaw_coeff << ", "
+                << "\"yaw_torque_provenance\": \"" << (yaw_explicit ? "PROJECT_EXPLICIT_YAW_COEFF" : "ASSUMED_DEFAULT_YAW_TORQUE_COEFF") << "\", "
+                << "\"placement_provenance\": \"PROJECT_LEGACY_ROTORS_EXACT\", "
                 << "\"mass_kg\": " << cap.mass_kg << ", "
                 << "\"propulsion_data_available\": " << (cap.data_available ? "true" : "false") << ", "
                 << "\"data_source\": \"" << json_escape(cap.data_source) << "\", "
@@ -916,6 +1116,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
                 << "\"pos_m\": [" << ip->pos_m[0] << ", " << ip->pos_m[1] << ", " << ip->pos_m[2] << "], "
                 << "\"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2] << "], "
                 << "\"yaw_torque_per_n\": " << yaw_coeff << ", "
+                << "\"yaw_torque_provenance\": \"ASSUMED_DEFAULT_YAW_TORQUE_COEFF\", "
+                << "\"placement_provenance\": \"PROJECT_INSERTED_PARTS_EXACT\", "
                 << "\"mass_kg\": " << cap.mass_kg << ", "
                 << "\"propulsion_data_available\": " << (cap.data_available ? "true" : "false") << ", "
                 << "\"data_source\": \"" << json_escape(cap.data_source) << "\", "
@@ -946,6 +1148,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
                 << rx << ", " << ry << ", 0.02], \"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2]
                 << "], \"yaw_torque_per_n\": " << yaw_coeff
+                << ", \"yaw_torque_provenance\": \"ASSUMED_DEFAULT_YAW_TORQUE_COEFF\""
+                << ", \"placement_provenance\": \"PARAMETRIC_CIRCLE_PLACEMENT_ESTIMATE\""
                 << ", \"mass_kg\": " << cap.mass_kg
                 << ", \"propulsion_data_available\": " << (cap.data_available ? "true" : "false")
                 << ", \"data_source\": \"" << json_escape(cap.data_source) << "\""
@@ -2589,16 +2793,90 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     return load_document_v2_json(json_text, params, unused_meta);
 }
 
-bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note) {
+bool WorkerIPC::launch_python_command(
+    const std::string &cmd,
+    const std::string &input_json,
+    const std::string &note,
+    const WorkerJobContext *ctx) {
+    if (shutting_down_.load()) {
+        return false;
+    }
+    const std::string job_id = lab::generate_uuid_v4();
+    WorkerJobContext eff_ctx = ctx ? *ctx : WorkerJobContext{};
+    {
+        std::lock_guard lock(mu_);
+        if (eff_ctx.project_id.empty()) eff_ctx.project_id = active_project_id_;
+        if (eff_ctx.revision_id.empty()) eff_ctx.revision_id = active_revision_id_;
+        if (eff_ctx.document_revision <= 0) eff_ctx.document_revision = active_doc_revision_;
+    }
+    if (eff_ctx.input_sha256.empty() && !input_json.empty()) {
+        // Record compact deterministic FNV-1a / length tag when caller did not pre-compute V2 JCS SHA-256
+        std::uint64_t h = 14695981039346656037ULL;
+        for (unsigned char ch : input_json) {
+            h ^= ch;
+            h *= 1099511628211ULL;
+        }
+        std::ostringstream hs;
+        hs << "fnv1a64:" << std::hex << h;
+        eff_ctx.input_sha256 = hs.str();
+    }
+    const int budget_timeout_ms = (eff_ctx.timeout_ms == 0)
+        ? 0
+        : (eff_ctx.timeout_ms > 0 ? eff_ctx.timeout_ms : command_default_timeout_ms(cmd));
+
     if (no_python_mode_.load()) {
         std::lock_guard lock(mu_);
         status_.running = false;
-        status_.last_ok = true;
-        status_.active_command.clear();
-        status_.summary_line = "No-Python Mode (--no-python): skipped Python worker for '" + cmd + "' (using C++20 core).";
+        status_.last_ok = false;
+        status_.skipped_no_python = true;
+        status_.result_superseded = false;
+        status_.lifecycle_state = WorkerLifecycleState::ResourceAdmissionRefused;
+        status_.session_id = session_id_;
+        status_.job_id = job_id;
+        status_.project_id = eff_ctx.project_id;
+        status_.revision_id = eff_ctx.revision_id;
+        status_.document_revision = eff_ctx.document_revision;
+        status_.input_sha256 = eff_ctx.input_sha256;
+        status_.elapsed_ms = 0.0;
+        status_.timeout_ms = budget_timeout_ms;
+        status_.active_command = cmd;
+        status_.failure_reason = "no_python_mode_active";
+        status_.summary_line = "No-Python Mode (--no-python): Python worker '" + cmd + "' NOT executed (skipped).";
         status_.log_lines.push_back(status_.summary_line);
         return false;
     }
+    if (cmd.empty() || budget_timeout_ms <= 0) {
+        std::lock_guard lock(mu_);
+        status_.running = false;
+        status_.last_ok = false;
+        status_.skipped_no_python = false;
+        status_.lifecycle_state = WorkerLifecycleState::ResourceAdmissionRefused;
+        status_.job_id = job_id;
+        status_.failure_reason = cmd.empty() ? "empty_command" : "invalid_nonpositive_timeout";
+        status_.summary_line = "Worker refused: " + status_.failure_reason;
+        status_.log_lines.push_back(status_.summary_line);
+        return false;
+    }
+
+    // Check writable scratch & disk headroom (>= 8 MiB)
+    {
+        std::error_code sec;
+        lab::create_directories_long_safe(tmp_dir_, sec);
+        const auto sp = std::filesystem::space(tmp_dir_, sec);
+        if (sec || sp.available < 8ULL * 1024ULL * 1024ULL) {
+            std::lock_guard lock(mu_);
+            status_.running = false;
+            status_.last_ok = false;
+            status_.skipped_no_python = false;
+            status_.lifecycle_state = WorkerLifecycleState::ResourceAdmissionRefused;
+            status_.job_id = job_id;
+            status_.failure_reason = sec ? ("unwritable_cache_dir: " + sec.message()) : "insufficient_disk_space_under_8MiB";
+            status_.summary_line = "Worker admission refused: " + status_.failure_reason;
+            status_.log_lines.push_back(status_.summary_line);
+            return false;
+        }
+    }
+
     if (busy_.exchange(true)) {
         return false;
     }
@@ -2609,136 +2887,268 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
     {
         std::lock_guard lock(mu_);
         status_.running = true;
+        status_.last_ok = false;
+        status_.skipped_no_python = false;
+        status_.result_superseded = false;
+        status_.lifecycle_state = WorkerLifecycleState::Queued;
+        status_.session_id = session_id_;
+        status_.job_id = job_id;
+        status_.project_id = eff_ctx.project_id;
+        status_.revision_id = eff_ctx.revision_id;
+        status_.document_revision = eff_ctx.document_revision;
+        status_.input_sha256 = eff_ctx.input_sha256;
+        status_.elapsed_ms = 0.0;
+        status_.timeout_ms = budget_timeout_ms;
         status_.active_command = cmd;
-        status_.summary_line = "Running local worker: " + cmd + "...";
-        status_.log_lines.push_back("> python scripts/lab_project.py " + cmd);
+        status_.failure_reason.clear();
+        status_.summary_line = "Queued local worker: " + cmd + "...";
+        status_.log_lines.push_back("> python scripts/lab_project.py " + cmd + " [job=" + job_id.substr(0, 8) + "]");
     }
 
     const std::uint64_t seq = ++job_seq_;
-    worker_thread_ = std::thread([this, cmd, input_json, note, seq]() {
+    worker_thread_ = std::thread([this, cmd, input_json, note, eff_ctx, job_id, budget_timeout_ms, seq]() {
+        const auto t_start = std::chrono::steady_clock::now();
+        {
+            std::lock_guard lock(mu_);
+            status_.lifecycle_state = WorkerLifecycleState::Starting;
+        }
         std::error_code ec;
-        const auto job_dir = tmp_dir_ / ("job_" + std::to_string(seq));
-        std::filesystem::create_directories(job_dir, ec);
-        std::filesystem::create_directories(repo_root_ / ".local" / "tmp" / "native_exports", ec);
+        const auto job_dir = tmp_dir_ / ("job_" + std::to_string(seq) + "_" + job_id.substr(0, 8));
+        lab::create_directories_long_safe(job_dir, ec);
+        lab::create_directories_long_safe(exports_dir_, ec);
         const auto in_file = job_dir / "job_in.json";
         const auto out_file = job_dir / "job_out.json";
         const auto err_file = job_dir / "job_err.json";
+        const auto meta_file = job_dir / "job_meta.json";
         {
-            std::ofstream ofs(in_file, std::ios::binary | std::ios::trunc);
+            std::ofstream ofs(lab::to_fs_path(in_file), std::ios::binary | std::ios::trunc);
             ofs << input_json;
-            ofs.flush();
         }
-        const char *py_env = std::getenv("LAB_PYTHON");
-        std::string py = (py_env && *py_env) ? std::string(py_env) : std::string{};
-        if (py.empty()) {
-#ifdef _WIN32
-            const auto venv_py = repo_root_ / ".local" / "cad-venv" / "Scripts" / "python.exe";
-#else
-            const auto venv_py = repo_root_ / ".local" / "cad-venv" / "bin" / "python";
-#endif
-            if (std::filesystem::exists(venv_py, ec)) {
-                py = venv_py.string();
-            } else {
-                py = "python";
-            }
+        {
+            std::ofstream mfs(lab::to_fs_path(meta_file), std::ios::binary | std::ios::trunc);
+            mfs << "{\n"
+                << "  \"session_id\": \"" << json_escape(session_id_) << "\",\n"
+                << "  \"job_id\": \"" << json_escape(job_id) << "\",\n"
+                << "  \"project_id\": \"" << json_escape(eff_ctx.project_id) << "\",\n"
+                << "  \"revision_id\": \"" << json_escape(eff_ctx.revision_id) << "\",\n"
+                << "  \"document_revision\": " << eff_ctx.document_revision << ",\n"
+                << "  \"command\": \"" << json_escape(cmd) << "\",\n"
+                << "  \"input_sha256\": \"" << json_escape(eff_ctx.input_sha256) << "\",\n"
+                << "  \"timeout_ms\": " << budget_timeout_ms << "\n"
+                << "}\n";
         }
-        const std::string script = (repo_root_ / "scripts" / "lab_project.py").string();
+
+        const auto script_path = repo_root_ / "scripts" / "lab_project.py";
         int rc = -1;
         bool timed_out = false;
         bool cancelled = false;
+        std::string spawn_error;
+
 #ifdef _WIN32
-        auto win_quote = [](const std::string &arg) -> std::string {
-            std::string q = "\"";
-            for (char c : arg) {
-                if (c == '"') q += "\\\"";
-                else q.push_back(c);
-            }
-            q.push_back('"');
-            return q;
-        };
-        std::ostringstream shell;
-        shell << win_quote(py) << " " << win_quote(script) << " " << cmd << " " << win_quote(in_file.string()) << " "
-              << win_quote(out_file.string()) << " --error-output " << win_quote(err_file.string());
-        if (!note.empty()) {
-            shell << " --note " << win_quote(note);
-        }
-        STARTUPINFOA si{};
-        PROCESS_INFORMATION pi{};
-        si.cb = sizeof(si);
-        std::string cmdline = shell.str();
-        if (CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                           repo_root_.string().c_str(), &si, &pi)) {
-            DWORD wait_rc = WAIT_TIMEOUT;
-            for (int ms = 0; ms < 120000; ms += 50) {
-                if (cancel_requested_.load()) {
-                    cancelled = true;
-                    TerminateProcess(pi.hProcess, 130);
-                    WaitForSingleObject(pi.hProcess, 1000);
-                    rc = 130;
-                    break;
+        const auto py_path = resolve_python_executable_win(repo_root_);
+        if (py_path.empty()) {
+            spawn_error = "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, PATH)";
+        } else if (!std::filesystem::exists(script_path, ec)) {
+            spawn_error = "Worker entry script missing: " + script_path.string();
+        } else {
+            auto win_quote_w = [](const std::wstring &arg) -> std::wstring {
+                std::wstring q = L"\"";
+                for (wchar_t c : arg) {
+                    if (c == L'"') q += L"\\\"";
+                    else q.push_back(c);
                 }
-                wait_rc = WaitForSingleObject(pi.hProcess, 50);
-                if (wait_rc != WAIT_TIMEOUT) break;
+                q.push_back(L'"');
+                return q;
+            };
+            std::wstring cmdline = win_quote_w(py_path.wstring()) + L" " + win_quote_w(script_path.wstring()) + L" " +
+                                   utf8_to_wide(cmd) + L" " + win_quote_w(in_file.wstring()) + L" " +
+                                   win_quote_w(out_file.wstring()) + L" --error-output " + win_quote_w(err_file.wstring());
+            if (!note.empty()) {
+                cmdline += L" --note " + win_quote_w(utf8_to_wide(note));
             }
-            if (!cancelled && wait_rc == WAIT_TIMEOUT) {
-                timed_out = true;
-                TerminateProcess(pi.hProcess, 124);
-                WaitForSingleObject(pi.hProcess, 2000);
-                rc = 124;
-            } else if (!cancelled) {
-                DWORD exit_code = 1;
-                GetExitCodeProcess(pi.hProcess, &exit_code);
-                rc = static_cast<int>(exit_code);
+            HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+            if (hJob != nullptr) {
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+                jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
             }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
+            STARTUPINFOW si{};
+            PROCESS_INFORMATION pi{};
+            si.cb = sizeof(si);
+            const DWORD create_flags = CREATE_NO_WINDOW | (hJob != nullptr ? CREATE_SUSPENDED : 0);
+            if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, create_flags, nullptr,
+                               repo_root_.wstring().c_str(), &si, &pi)) {
+                if (hJob != nullptr) {
+                    if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+                        CloseHandle(hJob);
+                        hJob = nullptr;
+                    }
+                    ResumeThread(pi.hThread);
+                }
+                {
+                    std::lock_guard lock(mu_);
+                    status_.lifecycle_state = WorkerLifecycleState::Running;
+                    status_.summary_line = "Running local worker: " + cmd + "...";
+                }
+                DWORD wait_rc = WAIT_TIMEOUT;
+                for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
+                    if (cancel_requested_.load()) {
+                        cancelled = true;
+                        if (hJob != nullptr) TerminateJobObject(hJob, 130);
+                        TerminateProcess(pi.hProcess, 130);
+                        WaitForSingleObject(pi.hProcess, 1500);
+                        rc = 130;
+                        break;
+                    }
+                    const DWORD slice = static_cast<DWORD>(std::min(50, budget_timeout_ms - ms));
+                    wait_rc = WaitForSingleObject(pi.hProcess, slice);
+                    if (wait_rc != WAIT_TIMEOUT) break;
+                }
+                if (!cancelled && wait_rc == WAIT_TIMEOUT) {
+                    timed_out = true;
+                    if (hJob != nullptr) TerminateJobObject(hJob, 124);
+                    TerminateProcess(pi.hProcess, 124);
+                    WaitForSingleObject(pi.hProcess, 2000);
+                    rc = 124;
+                } else if (!cancelled) {
+                    DWORD exit_code = 1;
+                    GetExitCodeProcess(pi.hProcess, &exit_code);
+                    rc = static_cast<int>(exit_code);
+                }
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            } else {
+                spawn_error = "CreateProcessW failed (win32_err=" + std::to_string(GetLastError()) + ")";
+            }
+            if (hJob != nullptr) {
+                CloseHandle(hJob);
+            }
         }
 #else
-        std::vector<std::string> args = {
-            py, script, cmd, in_file.string(), out_file.string(), "--error-output", err_file.string(),
-        };
-        if (!note.empty()) {
-            args.emplace_back("--note");
-            args.emplace_back(note);
-        }
-        std::vector<char *> argv_exec;
-        argv_exec.reserve(args.size() + 1);
-        for (auto &a : args) argv_exec.push_back(a.data());
-        argv_exec.push_back(nullptr);
-
-        const pid_t pid = fork();
-        if (pid == 0) {
-            if (chdir(repo_root_.string().c_str()) != 0) {
-                _exit(127);
+        const auto py_path = resolve_python_executable_posix(repo_root_);
+        if (py_path.empty()) {
+            spawn_error = "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, PATH)";
+        } else if (!std::filesystem::exists(script_path, ec)) {
+            spawn_error = "Worker entry script missing: " + script_path.string();
+        } else {
+            std::vector<std::string> args = {
+                py_path.string(), script_path.string(), cmd, in_file.string(), out_file.string(),
+                "--error-output", err_file.string(),
+            };
+            if (!note.empty()) {
+                args.emplace_back("--note");
+                args.emplace_back(note);
             }
-            execvp(argv_exec[0], argv_exec.data());
-            _exit(127);
-        } else if (pid > 0) {
-            int status = 0;
-            for (int ms = 0; ms < 120000; ms += 50) {
-                if (cancel_requested_.load()) {
-                    cancelled = true;
-                    kill(pid, SIGTERM);
+            std::vector<char *> argv_exec;
+            argv_exec.reserve(args.size() + 1);
+            for (auto &a : args) argv_exec.push_back(a.data());
+            argv_exec.push_back(nullptr);
+
+            const pid_t pid = fork();
+            if (pid == 0) {
+                setpgid(0, 0);
+                if (chdir(repo_root_.string().c_str()) != 0) {
+                    _exit(127);
+                }
+                execvp(argv_exec[0], argv_exec.data());
+                _exit(127);
+            } else if (pid > 0) {
+                {
+                    std::lock_guard lock(mu_);
+                    status_.lifecycle_state = WorkerLifecycleState::Running;
+                    status_.summary_line = "Running local worker: " + cmd + "...";
+                }
+                int status = 0;
+                bool finished = false;
+                auto terminate_tree_posix = [&]() {
+                    kill(-pid, SIGTERM);
+                    for (int g = 0; g < 1500; g += 50) {
+                        if (waitpid(pid, &status, WNOHANG) > 0) return;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    }
+                    kill(-pid, SIGKILL);
                     waitpid(pid, &status, 0);
-                    rc = 130;
-                    break;
+                };
+                for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
+                    if (cancel_requested_.load()) {
+                        cancelled = true;
+                        terminate_tree_posix();
+                        rc = 130;
+                        finished = true;
+                        break;
+                    }
+                    const pid_t wr = waitpid(pid, &status, WNOHANG);
+                    if (wr > 0) {
+                        rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+                        finished = true;
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
-                const pid_t wr = waitpid(pid, &status, WNOHANG);
-                if (wr > 0) {
-                    rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-                    break;
+                if (!finished && !cancelled) {
+                    timed_out = true;
+                    terminate_tree_posix();
+                    rc = 124;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else {
+                spawn_error = "fork() failed (errno=" + std::to_string(errno) + ")";
             }
         }
 #endif
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+        std::string err_detail = spawn_error;
+        if (err_detail.empty() && rc != 0 && std::filesystem::exists(err_file, ec)) {
+            std::ifstream efs(lab::to_fs_path(err_file));
+            std::string etxt((std::istreambuf_iterator<char>(efs)), std::istreambuf_iterator<char>());
+            if (!etxt.empty()) {
+                err_detail = etxt.substr(0, std::min<std::size_t>(etxt.size(), 240));
+            }
+        }
+
         std::lock_guard lock(mu_);
         status_.running = false;
-        status_.last_ok = (rc == 0) && !timed_out && !cancelled;
+        status_.elapsed_ms = elapsed_ms;
+        const bool project_changed = !active_project_id_.empty() && !eff_ctx.project_id.empty() &&
+                                     (active_project_id_ != eff_ctx.project_id);
         if (cancelled) {
+            status_.last_ok = false;
+            status_.lifecycle_state = WorkerLifecycleState::Cancelled;
+            status_.failure_reason = "cancelled_by_user";
             status_.summary_line = "Worker cancelled cleanly on " + cmd;
-        } else if (rc == 0 && !timed_out) {
+        } else if (timed_out) {
+            status_.last_ok = false;
+            status_.lifecycle_state = WorkerLifecycleState::TimedOut;
+            status_.failure_reason = "timeout_" + std::to_string(budget_timeout_ms) + "ms";
+            status_.summary_line = "Worker timed out (" + std::to_string(budget_timeout_ms) + " ms) on " + cmd;
+        } else if (!spawn_error.empty() || rc != 0) {
+            status_.last_ok = false;
+            status_.lifecycle_state = WorkerLifecycleState::Failed;
+            status_.failure_reason = err_detail.empty() ? ("exit_code_" + std::to_string(rc)) : err_detail;
+            status_.summary_line = !spawn_error.empty()
+                ? ("Worker launch failed on " + cmd + ": " + spawn_error)
+                : ("Worker exited (" + std::to_string(rc) + ") on " + cmd);
+            if (cmd == "freeform-cad") {
+                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+                if (!std::filesystem::exists(mesh_p, ec)) {
+                    std::ofstream efs(lab::to_fs_path(mesh_p));
+                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
+                }
+                pending_occt_mesh_.store(!project_changed);
+            }
+        } else if (project_changed || shutting_down_.load()) {
+            status_.last_ok = false;
+            status_.result_superseded = true;
+            status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
+            status_.failure_reason = shutting_down_.load() ? "shutdown_in_progress" : "project_switched_during_execution";
+            status_.summary_line = "Discarded worker result for " + cmd + " (" + status_.failure_reason + ")";
+        } else {
+            status_.last_ok = true;
+            status_.result_superseded = false;
+            status_.lifecycle_state = WorkerLifecycleState::Completed;
             last_out_file_ = out_file;
+            last_result_ctx_ = eff_ctx;
+            last_result_cmd_ = cmd;
+            last_result_job_id_ = job_id;
             status_.summary_line = "Worker finished: " + cmd + " -> " + job_dir.filename().string() + "/" + out_file.filename().string();
             if (cmd == "freeform-cad") {
                 pending_occt_mesh_.store(true);
@@ -2746,18 +3156,6 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
                 pending_cfd_fea_.store(true);
             }
             pending_result_.store(true);
-        } else if (timed_out) {
-            status_.summary_line = "Worker timed out (120s) on " + cmd;
-        } else {
-            status_.summary_line = "Worker exited (" + std::to_string(rc) + ") on " + cmd;
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                if (!std::filesystem::exists(mesh_p)) {
-                    std::ofstream efs(mesh_p);
-                    efs << "{\"ok\": false, \"error\": \"Worker exited with code " << rc << "\"}";
-                }
-                pending_occt_mesh_.store(true);
-            }
         }
         status_.log_lines.push_back(status_.summary_line);
         busy_.store(false);
@@ -2767,11 +3165,29 @@ bool WorkerIPC::launch_python_command(const std::string &cmd, const std::string 
 
 bool WorkerIPC::consume_pending_occt_mesh(FreeformBrepCache &cache) {
     if (!pending_occt_mesh_.exchange(false)) return false;
+    {
+        std::lock_guard lock(mu_);
+        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
+            last_result_ctx_.project_id != active_project_id_) {
+            status_.result_superseded = true;
+            status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
+            return false;
+        }
+    }
     return load_occt_mesh_json(tmp_dir_ / "occt_mesh.json", cache);
 }
 
 bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {
     if (!pending_cfd_fea_.exchange(false)) return false;
+    {
+        std::lock_guard lock(mu_);
+        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
+            last_result_ctx_.project_id != active_project_id_) {
+            status_.result_superseded = true;
+            status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
+            return false;
+        }
+    }
     return load_embedded_cfd_fea_json(tmp_dir_ / "cfd_fea_field.json", cache);
 }
 
@@ -2782,9 +3198,15 @@ bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {
     std::filesystem::path out_file;
     {
         std::lock_guard lock(mu_);
+        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
+            last_result_ctx_.project_id != active_project_id_) {
+            status_.result_superseded = true;
+            status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
+            return false;
+        }
         out_file = last_out_file_.empty() ? (tmp_dir_ / "job_out.json") : last_out_file_;
     }
-    std::ifstream ifs(out_file);
+    std::ifstream ifs(lab::to_fs_path(out_file));
     if (!ifs) return false;
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     auto parse_scalars = [&](const char *key) -> std::vector<double> {

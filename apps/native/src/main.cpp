@@ -1,6 +1,7 @@
 #include "app_workbench.hpp"
 #include "gl_core_33.hpp"
 #include "logo_assets.hpp"
+#include "lab/engineering_document.hpp"
 
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -26,6 +27,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <psapi.h>
+#include <shellapi.h>
 #endif
 
 static void pace_compositor_frame(std::chrono::steady_clock::time_point frame_start) {
@@ -40,7 +42,33 @@ static void pace_compositor_frame(std::chrono::steady_clock::time_point frame_st
     }
 }
 
+static std::filesystem::path utf8_path(const std::string &s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+}
+
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    std::vector<std::string> utf8_arg_storage;
+    std::vector<char *> utf8_argv;
+    int wargc = 0;
+    if (LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc); wargv != nullptr && wargc > 0) {
+        utf8_arg_storage.reserve(static_cast<std::size_t>(wargc));
+        utf8_argv.reserve(static_cast<std::size_t>(wargc) + 1);
+        for (int i = 0; i < wargc; ++i) {
+            const int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string u8(len > 1 ? static_cast<std::size_t>(len - 1) : 0, '\0');
+            if (len > 1) {
+                WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, u8.data(), len, nullptr, nullptr);
+            }
+            utf8_arg_storage.push_back(std::move(u8));
+            utf8_argv.push_back(utf8_arg_storage.back().data());
+        }
+        utf8_argv.push_back(nullptr);
+        argc = wargc;
+        argv = utf8_argv.data();
+        LocalFree(wargv);
+    }
+#endif
     bool smoke_test = false;
     bool benchmark_200 = false;
     bool benchmark_2000 = false;
@@ -260,30 +288,47 @@ int main(int argc, char **argv) {
         }
 
         std::vector<double> dt_ms;
+        std::vector<double> cpu_ms;
         dt_ms.reserve(benchmark_frames);
+        cpu_ms.reserve(benchmark_frames);
+        const std::uint64_t rebuilds_before = app.geometry_rebuild_count;
+        const std::uint64_t sel_before = app.selection_update_count;
+        const std::uint64_t gpu_uploads_before = app.viewport() ? app.viewport()->gpu_upload_count() : 0;
+        const std::uint64_t gpu_hits_before = app.viewport() ? app.viewport()->gpu_cache_hit_count() : 0;
         auto prev = std::chrono::steady_clock::now();
         for (int f = 0; f < benchmark_frames; ++f) {
             glfwPollEvents();
             app.camera.yaw_deg += 0.40f;
             if (f % 30 == 0 && !app.scene.assembly_parts.empty()) {
                 app.selected_part_idx = (f / 30) % static_cast<int>(app.scene.assembly_parts.size());
-                app.rebuild_geometry();
+                app.update_selection_presentation();
             }
             const auto now = std::chrono::steady_clock::now();
             const float dt = std::chrono::duration<float>(now - prev).count();
             render_one_frame(dt);
+            const auto after_render = std::chrono::steady_clock::now();
+            cpu_ms.push_back(std::chrono::duration<double, std::milli>(after_render - prev).count());
             pace_compositor_frame(prev);
             const auto after = std::chrono::steady_clock::now();
             dt_ms.push_back(std::chrono::duration<double, std::milli>(after - prev).count());
             prev = after;
         }
         std::sort(dt_ms.begin(), dt_ms.end());
+        std::sort(cpu_ms.begin(), cpu_ms.end());
         const double total_ms = std::accumulate(dt_ms.begin(), dt_ms.end(), 0.0);
         const double mean_fps = (total_ms > 0.0) ? (1000.0 * benchmark_frames / total_ms) : 0.0;
+        const double cpu_total_ms = std::accumulate(cpu_ms.begin(), cpu_ms.end(), 0.0);
+        const double cpu_mean_ms = (benchmark_frames > 0) ? (cpu_total_ms / benchmark_frames) : 0.0;
+        const double cpu_p95_ms = cpu_ms[cpu_ms.size() * 95 / 100];
         const double p50 = dt_ms[dt_ms.size() * 50 / 100];
         const double p95 = dt_ms[dt_ms.size() * 95 / 100];
         const double p99 = dt_ms[dt_ms.size() * 99 / 100];
         const double mx = dt_ms.back();
+        const std::size_t unique_tris = app.scene.indices.size() / 3;
+        const std::size_t proto_tris = app.scene.instance_proto_indices.size() / 3;
+        const std::size_t inst_count = app.scene.instances.size();
+        const std::size_t inst_tris = inst_count * proto_tris;
+        const std::size_t total_rendered_tris = unique_tris + inst_tris;
         std::size_t peak_ws_bytes = 0, private_bytes = 0;
 #ifdef _WIN32
         PROCESS_MEMORY_COUNTERS_EX pmc{};
@@ -293,16 +338,20 @@ int main(int argc, char **argv) {
         }
 #endif
         if (!benchmark_out.empty()) {
-            const std::filesystem::path bp(benchmark_out);
+            const std::filesystem::path bp = utf8_path(benchmark_out);
             if (bp.has_parent_path()) {
                 std::error_code ec;
-                std::filesystem::create_directories(bp.parent_path(), ec);
+                lab::create_directories_long_safe(bp.parent_path(), ec);
             }
-            std::ofstream ofs(bp);
+            std::ofstream ofs(lab::to_fs_path(bp));
             ofs << "{\n"
                 << "  \"window_mode\": \"visible_native_opengl_imgui_dwmflush\",\n"
                 << "  \"parts\": " << app.scene.assembly_parts.size() << ",\n"
-                << "  \"triangles\": " << (app.scene.indices.size() / 3) << ",\n"
+                << "  \"unique_non_instanced_triangles\": " << unique_tris << ",\n"
+                << "  \"prototype_triangles\": " << proto_tris << ",\n"
+                << "  \"instanced_component_count\": " << inst_count << ",\n"
+                << "  \"instanced_triangles\": " << inst_tris << ",\n"
+                << "  \"triangles\": " << total_rendered_tris << ",\n"
                 << "  \"edge_segments\": " << (app.scene.cad_edges.size() / 2) << ",\n"
                 << "  \"frames\": " << benchmark_frames << ",\n"
                 << "  \"mean_fps\": " << mean_fps << ",\n"
@@ -310,6 +359,15 @@ int main(int argc, char **argv) {
                 << "  \"p95_ms\": " << p95 << ",\n"
                 << "  \"p99_ms\": " << p99 << ",\n"
                 << "  \"max_ms\": " << mx << ",\n"
+                << "  \"cpu_render_mean_ms\": " << cpu_mean_ms << ",\n"
+                << "  \"cpu_render_p95_ms\": " << cpu_p95_ms << ",\n"
+                << "  \"geometry_rebuilds_during_loop\": " << (app.geometry_rebuild_count - rebuilds_before) << ",\n"
+                << "  \"selection_updates_during_loop\": " << (app.selection_update_count - sel_before) << ",\n"
+                << "  \"gpu_uploads_during_loop\": " << ((app.viewport() ? app.viewport()->gpu_upload_count() : 0) - gpu_uploads_before) << ",\n"
+                << "  \"gpu_cache_hits_during_loop\": " << ((app.viewport() ? app.viewport()->gpu_cache_hit_count() : 0) - gpu_hits_before) << ",\n"
+                << "  \"last_geometry_rebuild_ms\": " << app.last_geometry_rebuild_ms << ",\n"
+                << "  \"last_gpu_upload_ms\": " << app.last_gpu_upload_ms << ",\n"
+                << "  \"last_selection_update_ms\": " << app.last_selection_update_ms << ",\n"
                 << "  \"peak_working_set_bytes\": " << peak_ws_bytes << ",\n"
                 << "  \"private_bytes\": " << private_bytes << "\n"
                 << "}\n";
@@ -487,7 +545,7 @@ int main(int argc, char **argv) {
     int frames = 0;
     bool exit_ok = true;
 
-    while (!glfwWindowShouldClose(window)) {
+    while (!glfwWindowShouldClose(window) && !app.request_app_exit) {
         glfwPollEvents();
         if (app.params.use_usb_joystick && glfwJoystickPresent(GLFW_JOYSTICK_1)) {
             int count = 0;
@@ -509,10 +567,10 @@ int main(int argc, char **argv) {
 
         ++frames;
         if (smoke_test && frames == 3 && !screenshot_path.empty()) {
-            const std::filesystem::path sp(screenshot_path);
+            const std::filesystem::path sp = utf8_path(screenshot_path);
             if (sp.has_parent_path()) {
                 std::error_code ec;
-                std::filesystem::create_directories(sp.parent_path(), ec);
+                lab::create_directories_long_safe(sp.parent_path(), ec);
             }
             std::vector<std::uint8_t> win_rgba(static_cast<std::size_t>(fb_w) * fb_h * 4);
             gl.ReadPixels(0, 0, fb_w, fb_h, gl33::GL_RGBA_V, gl33::GL_UNSIGNED_BYTE_V, win_rgba.data());

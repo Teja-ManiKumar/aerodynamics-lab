@@ -247,6 +247,7 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
     missing_propulsion: list[str] = []
     prescribed_actuators: list[str] = []
     prescribed_motion_nodes: list[str] = []
+    assumption_disclosures: list[str] = []
     surfaces: list[dict[str, Any]] = []
     effectors: list[dict[str, Any]] = []
     component_identities: list[dict[str, Any]] = []
@@ -285,9 +286,19 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError(f"surface {sid!r} mean_chord_m must be positive")
             pos_s = _parse_vec3(s.get("pos_m", [0.0, 0.0, 0.0]), f"surface[{sid}].pos_m")
             R_s, I_s, prov_s = _component_local_inertia(s, m_s, max(0.05, 0.2 * span))
+            surf_prov = str(s.get("provenance") or prov_s)
+            if "ESTIMATE" in surf_prov.upper() or "SYNTHETIC" in surf_prov.upper():
+                assumption_disclosures.append(f"surface:{sid}:{surf_prov}")
             bodies.append((m_s, pos_s, R_s, I_s))
             prov_set.add(prov_s)
-            component_identities.append({"id": sid, "kind": "lifting_surface", "mass_kg": m_s, "provenance": prov_s, "geometry_revision": str(s.get("geometry_revision", cfg.get("geometry_revision", "rev1")))})
+            component_identities.append({
+                "id": sid,
+                "kind": "lifting_surface",
+                "mass_kg": m_s,
+                "provenance": surf_prov,
+                "inertia_provenance": prov_s,
+                "geometry_revision": str(s.get("geometry_revision", cfg.get("geometry_revision", "rev1"))),
+            })
             surfaces.append(s)
 
         for idx, e in enumerate(raw_effectors):
@@ -325,6 +336,10 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
                 umax_j = 50.0
                 umin_j = float(e.get("min_force_n", -umax_j))
             R_e, I_e, prov_e = _component_local_inertia(e, m_e, 0.04)
+            yaw_prov = str(e.get("yaw_torque_provenance") or ("EXPLICIT_SPECIFIED" if "yaw_torque_per_n" in e else "DEFAULT_ZERO"))
+            place_prov = str(e.get("placement_provenance") or "EXPLICIT_SPECIFIED")
+            if "ESTIMATE" in place_prov.upper() or "ASSUMED" in yaw_prov.upper() or "SYNTHETIC" in place_prov.upper():
+                assumption_disclosures.append(f"effector:{eid}:{place_prov}:{yaw_prov}")
             bodies.append((m_e, pos_e, R_e, I_e))
             prov_set.add(prov_e)
             component_identities.append({
@@ -337,6 +352,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
                 "propulsion_data_available": data_avail and (raw_max is not None or ekind == MATHEMATICAL_ACTUATOR_KIND),
                 "data_source": str(e.get("data_source") or prov_e),
                 "model_id": str(e.get("model_id") or eid),
+                "placement_provenance": place_prov,
+                "yaw_torque_provenance": yaw_prov,
                 "provenance": prov_e,
                 "geometry_revision": str(e.get("geometry_revision", geom_rev)),
             })
@@ -638,6 +655,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         "physical_propulsion_validated": False,
         "control_authority_note": "Matrix rank and static trim feasibility do not establish dynamic controllability or physical thrust availability.",
         "mass_properties_provenance": mass_provenance,
+        "reduced_order_assumptions_present": bool(assumption_disclosures),
+        "assumption_disclosures": assumption_disclosures,
         "component_identities": component_identities,
         "surface_count": len(surfaces),
         "effector_count": n_eff,

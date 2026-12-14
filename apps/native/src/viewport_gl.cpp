@@ -617,38 +617,93 @@ void ViewportGL::ensure_fbo(int width, int height) {
     gl_->BindFramebuffer(gl33::GL_FRAMEBUFFER_V, 0);
 }
 
+void ViewportGL::set_selection_highlight(
+    bool enabled, std::array<float, 3> center_m, std::array<float, 3> half_ext_m) noexcept {
+    has_selection_box_ = enabled;
+    selection_center_ = center_m;
+    selection_half_ext_ = {
+        std::max(0.012f, half_ext_m[0]),
+        std::max(0.012f, half_ext_m[1]),
+        std::max(0.012f, half_ext_m[2]),
+    };
+}
+
 void ViewportGL::upload_scene(const GeneratedCADScene &scene) {
     if (!gl_) return;
+    if (scene.geometry_version != 0 && scene.geometry_version == uploaded_geometry_version_) {
+        ++gpu_cache_hit_count_;
+        return;
+    }
+    ++gpu_upload_count_;
+    uploaded_geometry_version_ = scene.geometry_version;
+
+    auto upload_buf = [&](gl33::GLenum target, gl33::GLuint buf, std::size_t &cap_bytes,
+                          std::size_t bytes, const void *data, gl33::GLenum usage) {
+        gl_->BindBuffer(target, buf);
+        if (bytes == 0) {
+            if (cap_bytes != 0) {
+                gl_->BufferData(target, 0, nullptr, usage);
+                cap_bytes = 0;
+            }
+            return;
+        }
+        if (gl_->BufferSubData && bytes <= cap_bytes && cap_bytes <= bytes * 4) {
+            gl_->BufferSubData(target, 0, static_cast<gl33::GLsizeiptr>(bytes), data);
+        } else {
+            gl_->BufferData(target, static_cast<gl33::GLsizeiptr>(bytes), data, usage);
+            cap_bytes = bytes;
+        }
+    };
+
     gl_->BindVertexArray(vao_mesh_);
-    gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_mesh_);
-    gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.vertices.size() * sizeof(MeshVertex)),
-                    scene.vertices.empty() ? nullptr : scene.vertices.data(), gl33::GL_DYNAMIC_DRAW_V);
-    gl_->BindBuffer(gl33::GL_ELEMENT_ARRAY_BUFFER_V, ebo_mesh_);
-    gl_->BufferData(gl33::GL_ELEMENT_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.indices.size() * sizeof(std::uint32_t)),
-                    scene.indices.empty() ? nullptr : scene.indices.data(), gl33::GL_DYNAMIC_DRAW_V);
+    upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_mesh_, cap_mesh_v_,
+               scene.vertices.size() * sizeof(MeshVertex),
+               scene.vertices.empty() ? nullptr : scene.vertices.data(), gl33::GL_DYNAMIC_DRAW_V);
+    upload_buf(gl33::GL_ELEMENT_ARRAY_BUFFER_V, ebo_mesh_, cap_mesh_i_,
+               scene.indices.size() * sizeof(std::uint32_t),
+               scene.indices.empty() ? nullptr : scene.indices.data(), gl33::GL_DYNAMIC_DRAW_V);
     mesh_index_count_ = static_cast<gl33::GLsizei>(scene.indices.size());
 
-    gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_edges_);
-    gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.cad_edges.size() * sizeof(EdgeVertex)),
-                    scene.cad_edges.empty() ? nullptr : scene.cad_edges.data(), gl33::GL_DYNAMIC_DRAW_V);
+    upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_edges_, cap_edges_,
+               scene.cad_edges.size() * sizeof(EdgeVertex),
+               scene.cad_edges.empty() ? nullptr : scene.cad_edges.data(), gl33::GL_DYNAMIC_DRAW_V);
     edge_vert_count_ = static_cast<gl33::GLsizei>(scene.cad_edges.size());
 
-    gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_wake_);
-    gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.wake_lines.size() * sizeof(EdgeVertex)),
-                    scene.wake_lines.empty() ? nullptr : scene.wake_lines.data(), gl33::GL_DYNAMIC_DRAW_V);
+    upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_wake_, cap_wake_,
+               scene.wake_lines.size() * sizeof(EdgeVertex),
+               scene.wake_lines.empty() ? nullptr : scene.wake_lines.data(), gl33::GL_DYNAMIC_DRAW_V);
     wake_vert_count_ = static_cast<gl33::GLsizei>(scene.wake_lines.size());
 
     gl_->BindVertexArray(vao_inst_);
-    gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_inst_);
-    gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.instance_proto_verts.size() * sizeof(MeshVertex)),
-                    scene.instance_proto_verts.empty() ? nullptr : scene.instance_proto_verts.data(), gl33::GL_DYNAMIC_DRAW_V);
-    gl_->BindBuffer(gl33::GL_ELEMENT_ARRAY_BUFFER_V, ebo_inst_);
-    gl_->BufferData(gl33::GL_ELEMENT_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.instance_proto_indices.size() * sizeof(std::uint32_t)),
-                    scene.instance_proto_indices.empty() ? nullptr : scene.instance_proto_indices.data(), gl33::GL_DYNAMIC_DRAW_V);
+    const std::size_t proto_v_bytes = scene.instance_proto_verts.size() * sizeof(MeshVertex);
+    const std::size_t proto_i_bytes = scene.instance_proto_indices.size() * sizeof(std::uint32_t);
+    std::uint64_t proto_hash = 14695981039346656037ULL;
+    auto mix_u64 = [&](std::uint64_t v) {
+        proto_hash ^= v;
+        proto_hash *= 1099511628211ULL;
+    };
+    mix_u64(proto_v_bytes);
+    mix_u64(proto_i_bytes);
+    if (!scene.instance_proto_verts.empty()) {
+        const auto &vf = scene.instance_proto_verts.front();
+        const auto &vb = scene.instance_proto_verts.back();
+        mix_u64(static_cast<std::uint64_t>(std::lround(vf.px * 1e6f)));
+        mix_u64(static_cast<std::uint64_t>(std::lround(vb.pz * 1e6f)));
+    }
+    if (proto_hash != uploaded_proto_hash_ || proto_v_bytes != uploaded_proto_v_bytes_ ||
+        proto_i_bytes != uploaded_proto_i_bytes_) {
+        upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_inst_, cap_inst_v_, proto_v_bytes,
+                   scene.instance_proto_verts.empty() ? nullptr : scene.instance_proto_verts.data(), gl33::GL_DYNAMIC_DRAW_V);
+        upload_buf(gl33::GL_ELEMENT_ARRAY_BUFFER_V, ebo_inst_, cap_inst_i_, proto_i_bytes,
+                   scene.instance_proto_indices.empty() ? nullptr : scene.instance_proto_indices.data(), gl33::GL_DYNAMIC_DRAW_V);
+        uploaded_proto_hash_ = proto_hash;
+        uploaded_proto_v_bytes_ = proto_v_bytes;
+        uploaded_proto_i_bytes_ = proto_i_bytes;
+    }
     inst_index_count_ = static_cast<gl33::GLsizei>(scene.instance_proto_indices.size());
-    gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_inst_data_);
-    gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, static_cast<gl33::GLsizeiptr>(scene.instances.size() * sizeof(InstanceXform)),
-                    scene.instances.empty() ? nullptr : scene.instances.data(), gl33::GL_DYNAMIC_DRAW_V);
+    upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_inst_data_, cap_inst_data_,
+               scene.instances.size() * sizeof(InstanceXform),
+               scene.instances.empty() ? nullptr : scene.instances.data(), gl33::GL_DYNAMIC_DRAW_V);
     inst_count_ = static_cast<gl33::GLsizei>(scene.instances.size());
 
     if (scene.vertices.empty()) {
@@ -1016,6 +1071,41 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const std::array<float, 3>
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
         gl_->BindVertexArray(vao_gizmo_);
         gl_->DrawArrays(gl33::GL_LINES_V, 0, 18);
+        gl_->Enable(gl33::GL_DEPTH_TEST_V);
+    }
+
+    // 9b. Presentation-only Selection Highlight Box (O(1) without rebuilding CAD/GPU scene buffers)
+    if (has_selection_box_) {
+        const float x0 = selection_center_[0] - selection_half_ext_[0];
+        const float x1 = selection_center_[0] + selection_half_ext_[0];
+        const float y0 = selection_center_[1] - selection_half_ext_[1];
+        const float y1 = selection_center_[1] + selection_half_ext_[1];
+        const float z0 = selection_center_[2] - selection_half_ext_[2];
+        const float z1 = selection_center_[2] + selection_half_ext_[2];
+        const float sr = 0.08f, sg = 0.72f, sb = 0.98f;
+        const EdgeVertex sel_box[24] = {
+            {x0, y0, z0, sr, sg, sb}, {x1, y0, z0, sr, sg, sb},
+            {x1, y0, z0, sr, sg, sb}, {x1, y1, z0, sr, sg, sb},
+            {x1, y1, z0, sr, sg, sb}, {x0, y1, z0, sr, sg, sb},
+            {x0, y1, z0, sr, sg, sb}, {x0, y0, z0, sr, sg, sb},
+            {x0, y0, z1, sr, sg, sb}, {x1, y0, z1, sr, sg, sb},
+            {x1, y0, z1, sr, sg, sb}, {x1, y1, z1, sr, sg, sb},
+            {x1, y1, z1, sr, sg, sb}, {x0, y1, z1, sr, sg, sb},
+            {x0, y1, z1, sr, sg, sb}, {x0, y0, z1, sr, sg, sb},
+            {x0, y0, z0, sr, sg, sb}, {x0, y0, z1, sr, sg, sb},
+            {x1, y0, z0, sr, sg, sb}, {x1, y0, z1, sr, sg, sb},
+            {x1, y1, z0, sr, sg, sb}, {x1, y1, z1, sr, sg, sb},
+            {x0, y1, z0, sr, sg, sb}, {x0, y1, z1, sr, sg, sb},
+        };
+        gl_->Disable(gl33::GL_DEPTH_TEST_V);
+        gl_->BindBuffer(gl33::GL_ARRAY_BUFFER_V, vbo_gizmo_);
+        gl_->BufferData(gl33::GL_ARRAY_BUFFER_V, sizeof(sel_box), sel_box, gl33::GL_DYNAMIC_DRAW_V);
+        gl_->UseProgram(prog_line_);
+        gl_->Uniform1i(gl_->GetUniformLocation(prog_line_, "uCutEnabled"), 0);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
+        gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
+        gl_->BindVertexArray(vao_gizmo_);
+        gl_->DrawArrays(gl33::GL_LINES_V, 0, 24);
         gl_->Enable(gl33::GL_DEPTH_TEST_V);
     }
 }

@@ -8,8 +8,6 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from desktop_worker.project_workflow import recover_last_valid_project
-
 ROOT = Path(__file__).resolve().parents[2]
 
 PACKAGE_TREE_ITEMS = (
@@ -58,7 +56,29 @@ def _file_sha256(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
 
 
-def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dict[str, Any]:
+_WINDOWS_RUNTIME_DLLS = (
+    "libgomp-1.dll",
+    "libwinpthread-1.dll",
+    "libgcc_s_seh-1.dll",
+    "libdl.dll",
+)
+
+
+def _find_mingw_runtime_dlls() -> list[Path]:
+    """Locate non-Windows compiler/OpenMP runtime DLLs required by MinGW-built AerodynamicsLab.exe."""
+    compiler = shutil.which("g++") or shutil.which("gcc")
+    if not compiler:
+        return []
+    bin_dir = Path(compiler).resolve().parent
+    return [bin_dir / dll for dll in _WINDOWS_RUNTIME_DLLS if (bin_dir / dll).is_file()]
+
+
+def stage_standalone_package(
+    target_dir: Path,
+    *,
+    repo_root: Path = ROOT,
+    python_runtime_dir: Path | None = None,
+) -> dict[str, Any]:
     """Assemble a clean-user standalone offline distribution without HTTP/dev dependencies."""
     target_dir = Path(target_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -85,15 +105,32 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
             shutil.copy2(src, dst)
             staged_files.append({"path": rel, "sha256": _file_sha256(dst)})
 
-    for binary_rel, staged_name in (
-        ("apps/native/build/AerodynamicsLab.exe", "AerodynamicsLab.exe"),
-        ("apps/native/build/AerodynamicsLab", "AerodynamicsLab"),
+    for binary_rel_candidates, staged_name in (
+        (("apps/native/build/AerodynamicsLab.exe", "apps/native/build/Release/AerodynamicsLab.exe"), "AerodynamicsLab.exe"),
+        (("apps/native/build/AerodynamicsLab",), "AerodynamicsLab"),
     ):
-        native_bin = repo_root / binary_rel
-        if native_bin.is_file():
+        native_bin = next((repo_root / cand for cand in binary_rel_candidates if (repo_root / cand).is_file()), None)
+        if native_bin is not None:
             dst_bin = target_dir / staged_name
             shutil.copy2(native_bin, dst_bin)
             staged_files.append({"path": staged_name, "sha256": _file_sha256(dst_bin)})
+            if staged_name == "AerodynamicsLab.exe":
+                for dll in _find_mingw_runtime_dlls():
+                    dst_dll = target_dir / dll.name
+                    shutil.copy2(dll, dst_dll)
+                    staged_files.append({"path": dll.name, "sha256": _file_sha256(dst_dll)})
+
+    rt_src = python_runtime_dir if python_runtime_dir is not None else (repo_root / "python_runtime")
+    python_runtime_bundled = False
+    if rt_src is not None and Path(rt_src).is_dir():
+        rt_dst = target_dir / "python_runtime"
+        if rt_dst.exists():
+            shutil.rmtree(rt_dst)
+        shutil.copytree(rt_src, rt_dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for item in sorted(rt_dst.rglob("*")):
+            if item.is_file():
+                staged_files.append({"path": item.relative_to(target_dir).as_posix(), "sha256": _file_sha256(item)})
+        python_runtime_bundled = (rt_dst / "python.exe").is_file() or (rt_dst / "bin" / "python3").is_file()
 
     notice_path = target_dir / "NOTICE_STANDALONE.txt"
     notice_path.write_text(NOTICE_TEXT, encoding="utf-8")
@@ -129,13 +166,21 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
     sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
 
     native_binary_bundled = any(item["path"] in ("AerodynamicsLab.exe", "AerodynamicsLab") for item in staged_files)
+    unavailable_optional = [] if python_runtime_bundled else ["occt_brep_step_export", "python_worker_commands"]
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
         "http_server_required": False,
         "native_binary_bundled": native_binary_bundled,
         "python_venv_bundled": False,
+        "python_runtime_bundled": python_runtime_bundled,
         "optional_python_worker_runtime_required_for_occt": True,
+        "supported_offline_native_capabilities": (
+            ["v2_document", "parametric_cad", "native_vlm", "native_cfd", "native_fea", "native_rk4", "peer_bundle"]
+            if native_binary_bundled
+            else []
+        ),
+        "unavailable_without_external_or_bundled_python": unavailable_optional,
         "file_count": len(staged_files),
         "files": staged_files,
     }
@@ -147,6 +192,8 @@ def stage_standalone_package(target_dir: Path, *, repo_root: Path = ROOT) -> dic
         "sha256sums_path": str(sums_path),
         "native_binary_bundled": native_binary_bundled,
         "python_venv_bundled": False,
+        "python_runtime_bundled": python_runtime_bundled,
+        "unavailable_without_external_or_bundled_python": unavailable_optional,
         "file_count": len(staged_files),
     }
 
@@ -216,4 +263,6 @@ def safe_stage_update_or_rollback(
 
 def recover_user_project_after_corruption(project_path: Path) -> dict[str, Any]:
     """Recover the last valid user project snapshot after a corrupt project write."""
+    from desktop_worker.project_workflow import recover_last_valid_project
+
     return recover_last_valid_project(project_path, restore_to=project_path)

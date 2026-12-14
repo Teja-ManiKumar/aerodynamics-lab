@@ -365,16 +365,21 @@ def run_authoritative_desktop_simulation(
         upstream_statuses.setdefault("environment", "DEVELOPMENT_OR_EXPLORATORY_CORRELATION")
     if unverified:
         upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
+    budget_ok = bool(execution_fidelity["budget_within_limit"])
+    temporal_proxy_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
     multi_axis = propagate_upstream_qualification(
         upstream_statuses=upstream_statuses,
         unverified_items=unverified,
         iterative_converged=True,
-        discretization_verified=True,
-        diagnostics_available=not bool(unverified),
+        iterative_applicable=False,  # Explicit RK4 time integration is non-iterative
+        discretization_verified=temporal_proxy_ok,
+        diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift),
         independent_validation_accepted=False,
         limit_exceeded=(abort_reason is not None),
+        budget_exceeded=(not budget_ok),
         outside_domain=(wx_summary is not None and any("out" in str(k).lower() for k in wx_summary.keys())),
     )
+    multi_axis["temporal_verification_basis"] = "single_step_rk4_richardson_local_proxy"
     output = {
         "document_version": "1.0",
         "experiment_kind": "authoritative_desktop_simulation_1",

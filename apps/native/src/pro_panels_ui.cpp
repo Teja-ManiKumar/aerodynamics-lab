@@ -2,6 +2,7 @@
 #include "viewport_post_and_sharing.hpp"
 #include "lab/control_compiler_pro.hpp"
 #include "lab/ecosystem_bridges.hpp"
+#include "lab/engineering_document.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 
 #include <imgui.h>
@@ -296,17 +297,19 @@ void draw_unified_workflow_panel(
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Export .pvd")) {
-        std::filesystem::create_directories(".local/exports");
-        std::ofstream pf(".local/exports/transient_collection.pvd", std::ios::trunc);
+        const auto ed = lab::resolve_writable_state_dir({}, "exports");
+        const auto pvd_p = ed / "transient_collection.pvd";
+        std::ofstream pf(lab::to_fs_path(pvd_p), std::ios::trunc);
         pf << lab::export_paraview_pvd_cpp({{0.0, "frame_000.vtu"}, {0.05, "frame_001.vtu"}, {0.10, "frame_002.vtu"}});
-        export_banner = "C++20 Exported .local/exports/transient_collection.pvd";
+        export_banner = "C++20 Exported " + pvd_p.string();
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Export .vsp3")) {
-        std::filesystem::create_directories(".local/exports");
-        std::ofstream vf(".local/exports/aerolab_model.vsp3", std::ios::trunc);
+        const auto ed = lab::resolve_writable_state_dir({}, "exports");
+        const auto vsp_p = ed / "aerolab_model.vsp3";
+        std::ofstream vf(lab::to_fs_path(vsp_p), std::ios::trunc);
         vf << lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.prop_diameter_m);
-        export_banner = "C++20 Exported .local/exports/aerolab_model.vsp3";
+        export_banner = "C++20 Exported " + vsp_p.string();
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Polars & Res")) params.open_polar_convergence = !params.open_polar_convergence;
@@ -397,15 +400,17 @@ void draw_control_node_editor_window(
         }
         gs.output_block_id = find_name(params.ctrl_output_node_id);
         const auto rep = lab::compile_control_graph_c99(gs);
+        const auto fw_dir = lab::resolve_writable_state_dir({}, "exports") / "fw_gen";
         if (rep.valid) {
-            std::filesystem::create_directories(".local/fw_gen");
-            std::ofstream fh(".local/fw_gen/aero_ctrl_graph.h", std::ios::trunc); fh << rep.header_h;
-            std::ofstream fc(".local/fw_gen/aero_ctrl_graph.c", std::ios::trunc); fc << rep.source_c;
-            std::ofstream fp(".local/fw_gen/px4_aerolab_module.cpp", std::ios::trunc); fp << rep.px4_module_cpp;
-            std::ofstream fs(".local/fw_gen/stm32_hal_isr.c", std::ios::trunc); fs << rep.stm32_hal_c;
-            std::ofstream fcm(".local/fw_gen/CMakeLists.txt", std::ios::trunc); fcm << rep.target_cmake;
+            std::error_code ec;
+            lab::create_directories_long_safe(fw_dir, ec);
+            std::ofstream fh(lab::to_fs_path(fw_dir / "aero_ctrl_graph.h"), std::ios::trunc); fh << rep.header_h;
+            std::ofstream fc(lab::to_fs_path(fw_dir / "aero_ctrl_graph.c"), std::ios::trunc); fc << rep.source_c;
+            std::ofstream fp(lab::to_fs_path(fw_dir / "px4_aerolab_module.cpp"), std::ios::trunc); fp << rep.px4_module_cpp;
+            std::ofstream fs(lab::to_fs_path(fw_dir / "stm32_hal_isr.c"), std::ios::trunc); fs << rep.stm32_hal_c;
+            std::ofstream fcm(lab::to_fs_path(fw_dir / "CMakeLists.txt"), std::ios::trunc); fcm << rep.target_cmake;
         }
-        compile_summary = rep.summary + " -> .local/fw_gen/";
+        compile_summary = rep.summary + " -> " + fw_dir.string();
         export_banner = compile_summary;
     }
     ImGui::TextWrapped("%s", compile_summary.c_str());
@@ -509,9 +514,9 @@ void draw_y145_drawing_sheet_window(
     }
     ImGui::SameLine();
     if (ImGui::Button("Export Y14.5 Vector SVG + DXF (C++20)")) {
-        std::filesystem::create_directories(".local/exports");
-        std::ofstream sf(".local/exports/y145_drawing_sheet.svg", std::ios::trunc);
-        std::ofstream df(".local/exports/y145_drawing_sheet.dxf", std::ios::trunc);
+        const auto ed = lab::resolve_writable_state_dir({}, "exports");
+        std::ofstream sf(lab::to_fs_path(ed / "y145_drawing_sheet.svg"), std::ios::trunc);
+        std::ofstream df(lab::to_fs_path(ed / "y145_drawing_sheet.dxf"), std::ios::trunc);
         sf << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1180\" height=\"820\">\n"
            << "<rect width=\"1180\" height=\"820\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"3\"/>\n"
            << "<rect x=\"18\" y=\"18\" width=\"1144\" height=\"784\" fill=\"none\" stroke=\"#0f172a\" stroke-width=\"1.5\"/>\n"
@@ -569,7 +574,7 @@ void draw_y145_drawing_sheet_window(
         }
         sf << "</svg>\n";
         df << "0\nENDSEC\n0\nEOF\n";
-        export_banner = "Exported ASME Y14.5 SVG & AutoCAD DXF -> .local/exports/y145_drawing_sheet.{svg,dxf}";
+        export_banner = "Exported ASME Y14.5 SVG & AutoCAD DXF -> " + ed.string();
     }
 
     ImGui::BeginChild("SheetCanvas", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_NoScrollbar);
@@ -766,8 +771,8 @@ void draw_python_console_window(
         if (do_vlm) {
             std::ofstream cf;
             if (do_csv) {
-                std::filesystem::create_directories(".local/exports");
-                cf.open(".local/exports/batch_sweep_results.csv", std::ios::trunc);
+                const auto ed = lab::resolve_writable_state_dir({}, "exports");
+                cf.open(lab::to_fs_path(ed / "batch_sweep_results.csv"), std::ios::trunc);
                 cf << sw_var << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm\n";
             }
             for (double v = sw_start; v <= sw_end + 1e-6 && sweep_x.size() < 64; v += sw_step) {
@@ -794,8 +799,9 @@ void draw_python_console_window(
                        << "," << r.static_margin_pct << "," << tip_mm << "\n";
                 }
             }
+            const auto ed = lab::resolve_writable_state_dir({}, "exports");
             last_run_note = "Executed C++20 sweep (" + std::to_string(sweep_x.size()) + " pts over " + sw_var + ")" +
-                            (do_csv ? " -> .local/exports/batch_sweep_results.csv" : "");
+                            (do_csv ? (" -> " + (ed / "batch_sweep_results.csv").string()) : "");
             export_banner = last_run_note;
         }
     }
