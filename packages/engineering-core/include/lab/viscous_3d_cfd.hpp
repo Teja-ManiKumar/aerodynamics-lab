@@ -70,6 +70,7 @@ struct ViscousCfdConfig {
 
     // Geometry representation, farfield domain & numerical rigor hooks
     bool use_cut_cells = true;                  // Path B conservative embedded-boundary cut-cell discretization
+    bool allow_overlapping_multi_part = false;  // Explicit opt-in ONLY for verified closed multi-component assemblies
     bool use_staircase_legacy = false;          // explicit approximate staircase mode for comparison experiments
     bool enable_cut_cell_redistribution = false; // disabled by default for steady SIMPLE (implicit preconditioner stabilizes small cells)
     bool enable_transient_cut_cell_redistribution = true; // preserve stabilization for transient / DDES_SST / LES_Smagorinsky

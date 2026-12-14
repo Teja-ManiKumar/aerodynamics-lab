@@ -570,16 +570,18 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     }
 
     const auto &sol = scene.latest_mates_solution;
-    ImGui::Text("Solver: %d Active Mates | Free DoF: %d | Min FoS: %.2fx | SAT Clr: %.1f mm (Swept %.1f mm)",
-                sol.active_mates, sol.total_free_dof,
-                [&]() {
-                    double mn = 99.0;
-                    for (const auto &ms : sol.mate_states) mn = std::min(mn, ms.joint_fos);
-                    return mn > 50.0 ? 50.0 : mn;
-                }(),
-                sol.min_clearance_mm, sol.swept_min_clearance_mm);
-    if (sol.any_limit_violated || sol.any_interference || sol.swept_interference) {
-        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s",
+    ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Redundant: %d) | Min FoS: %.2fx | SAT Clr: %.1f mm (Swept %.1f mm)",
+                       sol.active_mates, sol.independent_dof, sol.redundant_constraints,
+                       [&]() {
+                           double mn = 99.0;
+                           for (const auto &ms : sol.mate_states) mn = std::min(mn, ms.joint_fos);
+                           return mn > 50.0 ? 50.0 : mn;
+                       }(),
+                       sol.min_clearance_mm, sol.swept_min_clearance_mm);
+    if (sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
+        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s",
+                           sol.has_inconsistent_loop ? "Conflicting kinematic loop! " : "",
+                           (sol.redundant_constraints > 0) ? "Overconstrained / redundant mates! " : "",
                            sol.any_limit_violated ? "Joint stop limit exceeded! " : "",
                            sol.any_interference ? "SAT OBB interference! " : "",
                            (!sol.any_interference && sol.swept_interference) ? "Swept travel interference!" : "");

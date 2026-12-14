@@ -20,23 +20,49 @@ def _theodorsen_c(k: float) -> complex:
     return 1.0 - (0.165 * ik) / (ik + 0.0455) - (0.335 * ik) / (ik + 0.30)
 
 
+def _require_pos_finite(spec: dict[str, Any], key: str, default: float) -> float:
+    raw = spec.get(key, default)
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be numeric, not bool")
+    val = float(raw)
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"{key} must be finite and positive (got {raw!r})")
+    return val
+
+
 def _wingbox_geometry_and_matrices(spec: dict[str, Any]) -> dict[str, Any]:
     """Assemble Timoshenko bending + Bredt closed-cell torsion FEM stiffness, mass & geometric stiffness."""
-    span_m = max(0.4, float(spec.get("wingspan_m", 2.4)))
+    if not isinstance(spec, dict) or not spec:
+        raise ValueError("wingbox FEA specification must not be empty; provide geometry and material properties")
+    span_m = _require_pos_finite(spec, "wingspan_m", 2.4)
     half_span = 0.5 * span_m
-    c_root = max(0.08, float(spec.get("root_chord_m", 0.34)))
-    c_tip = max(0.05, float(spec.get("tip_chord_m", 0.20)))
-    tc_ratio = max(0.05, min(0.24, float(spec.get("thickness_ratio", 0.12))))
-    skin_t = max(0.0003, float(spec.get("skin_thickness_m", 0.0014)))
-    web_t = max(0.0004, float(spec.get("web_thickness_m", 0.0022)))
-    cap_area = max(1e-6, float(spec.get("spar_cap_area_m2", 4.5e-5)))
-    e_pa = max(1e9, float(spec.get("E_pa", 7.1e10)))
-    nu = max(0.15, min(0.45, float(spec.get("nu", 0.33))))
-    g_pa = max(1e8, float(spec.get("G_pa", e_pa / (2.0 * (1.0 + nu)))))
-    rho_mat = max(500.0, float(spec.get("material_density_kg_m3", 2780.0)))
-    yield_mpa = max(50.0, float(spec.get("yield_mpa", 310.0)))
+    c_root = _require_pos_finite(spec, "root_chord_m", 0.34)
+    c_tip = _require_pos_finite(spec, "tip_chord_m", 0.20)
+    tc_ratio = _require_pos_finite(spec, "thickness_ratio", 0.12)
+    if tc_ratio > 0.5:
+        raise ValueError(f"thickness_ratio must be within (0, 0.5] (got {tc_ratio})")
+    skin_t = _require_pos_finite(spec, "skin_thickness_m", 0.0014)
+    web_t = _require_pos_finite(spec, "web_thickness_m", 0.0022)
+    cap_area = _require_pos_finite(spec, "spar_cap_area_m2", 4.5e-5)
+    e_pa = _require_pos_finite(spec, "E_pa", 7.1e10)
+    nu_raw = spec.get("nu", 0.33)
+    if isinstance(nu_raw, bool):
+        raise ValueError("nu must be numeric, not bool")
+    nu = float(nu_raw)
+    if not math.isfinite(nu) or nu <= -1.0 or nu >= 0.5:
+        raise ValueError(f"Poisson ratio nu must satisfy -1 < nu < 0.5 (got {nu_raw!r})")
+    g_pa = _require_pos_finite(spec, "G_pa", e_pa / (2.0 * (1.0 + nu)))
+    rho_mat = _require_pos_finite(spec, "material_density_kg_m3", 2780.0)
+    yield_mpa = _require_pos_finite(spec, "yield_mpa", 310.0)
     sweep_deg = float(spec.get("sweep_deg", 12.0))
-    n_elem = max(6, min(40, int(spec.get("n_elem", 14))))
+    if not math.isfinite(sweep_deg) or abs(sweep_deg) >= 85.0:
+        raise ValueError(f"sweep_deg must be finite and within (-85, 85) (got {sweep_deg!r})")
+    raw_ne = spec.get("n_elem", 14)
+    if isinstance(raw_ne, bool) or not isinstance(raw_ne, (int, float)) or int(raw_ne) != float(raw_ne):
+        raise ValueError(f"n_elem must be an integer >= 2 (got {raw_ne!r})")
+    n_elem = int(raw_ne)
+    if n_elem < 2 or n_elem > 200:
+        raise ValueError(f"n_elem must be within [2, 200] (got {n_elem})")
 
     n_nodes = n_elem + 1
     n_dof = 3 * n_nodes  # per node: [w, theta_x (dw/dy), theta_y (torsion)]

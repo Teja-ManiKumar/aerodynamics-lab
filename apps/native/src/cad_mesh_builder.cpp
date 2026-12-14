@@ -9,6 +9,7 @@
 #include "lab/flight_sciences_ext.hpp"
 #include "lab/controls_and_systems.hpp"
 #include "lab/engineering_document.hpp"
+#include "lab/peer_bundle.hpp"
 #include "lab/subsystems_and_survivability.hpp"
 #include "lab/industrial_extensions.hpp"
 
@@ -19,6 +20,8 @@
 #include <cstring>
 #include <fstream>
 #include <numbers>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 
 namespace aerolab {
@@ -111,6 +114,13 @@ void add_explode_guide(GeneratedCADScene &out, Vec3 a, Vec3 b) {
     }
 }
 
+inline void push_tri_idx(GeneratedCADScene &out, std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+    out.indices.push_back(a);
+    out.indices.push_back(b);
+    out.indices.push_back(c);
+    out.tri_solid_ids.push_back(out.active_solid_id);
+}
+
 void push_quad(GeneratedCADScene &out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
                float r, float g, float bl, float cp = 0.0f, bool outline = true) {
     const Vec3 n = normalize_v(cross_v(b - a, c - a));
@@ -119,12 +129,8 @@ void push_quad(GeneratedCADScene &out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
     out.vertices.push_back({b.x, b.y, b.z, n.x, n.y, n.z, r, g, bl, cp});
     out.vertices.push_back({c.x, c.y, c.z, n.x, n.y, n.z, r, g, bl, cp});
     out.vertices.push_back({d.x, d.y, d.z, n.x, n.y, n.z, r, g, bl, cp});
-    out.indices.push_back(base + 0);
-    out.indices.push_back(base + 1);
-    out.indices.push_back(base + 2);
-    out.indices.push_back(base + 0);
-    out.indices.push_back(base + 2);
-    out.indices.push_back(base + 3);
+    push_tri_idx(out, base + 0, base + 1, base + 2);
+    push_tri_idx(out, base + 0, base + 2, base + 3);
     if (outline) {
         push_edge(out, a, b);
         push_edge(out, b, c);
@@ -135,6 +141,7 @@ void push_quad(GeneratedCADScene &out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
 
 void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_rad,
                       float r, float g, float bl, float cp = 0.0f) {
+    ++out.active_solid_id;
     const float hx = size.x * 0.5f;
     const float hy = size.y * 0.5f;
     const float hz = size.z * 0.5f;
@@ -155,6 +162,7 @@ void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_
 
 void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float height, int segs,
                     float r, float g, float bl, float cp = 0.0f, Vec3 tilt_euler_y = {0, 0, 0}) {
+    ++out.active_solid_id;
     const float hz = height * 0.5f;
     std::vector<Vec3> top_pts(segs), bot_pts(segs);
     for (int i = 0; i < segs; ++i) {
@@ -184,21 +192,18 @@ void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float hei
         const auto v_base = static_cast<std::uint32_t>(out.vertices.size());
         out.vertices.push_back({top_pts[i].x, top_pts[i].y, top_pts[i].z, up_n.x, up_n.y, up_n.z, r, g, bl, cp});
         out.vertices.push_back({top_pts[next].x, top_pts[next].y, top_pts[next].z, up_n.x, up_n.y, up_n.z, r, g, bl, cp});
-        out.indices.push_back(top_c_idx);
-        out.indices.push_back(v_base);
-        out.indices.push_back(v_base + 1);
+        push_tri_idx(out, top_c_idx, v_base, v_base + 1);
 
         const auto vb_base = static_cast<std::uint32_t>(out.vertices.size());
         out.vertices.push_back({bot_pts[next].x, bot_pts[next].y, bot_pts[next].z, -up_n.x, -up_n.y, -up_n.z, r, g, bl, cp});
         out.vertices.push_back({bot_pts[i].x, bot_pts[i].y, bot_pts[i].z, -up_n.x, -up_n.y, -up_n.z, r, g, bl, cp});
-        out.indices.push_back(top_c_idx + 1);
-        out.indices.push_back(vb_base);
-        out.indices.push_back(vb_base + 1);
+        push_tri_idx(out, top_c_idx + 1, vb_base, vb_base + 1);
     }
 }
 
 void add_hollow_duct(GeneratedCADScene &out, Vec3 center, float inner_r, float outer_r, float length_m,
                      int segs, float r, float g, float bl, Vec3 tilt_euler_y = {0.0f, 0.0f, 0.0f}) {
+    ++out.active_solid_id;
     const float hx = length_m * 0.5f;
     std::vector<Vec3> f_out(segs), b_out(segs), f_in(segs), b_in(segs);
     for (int i = 0; i < segs; ++i) {
@@ -234,6 +239,7 @@ void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, f
     const int n_prof = static_cast<int>(airfoil.size());
 
     for (int b = 0; b < blades; ++b) {
+        ++out.active_solid_id;
         const float az0 = spin_rad + 2.0f * kPi * static_cast<float>(b) / static_cast<float>(blades);
         std::vector<std::vector<Vec3>> rings(n_radial + 1, std::vector<Vec3>(n_prof));
         std::vector<float> radial_cp(n_radial + 1, 0.0f);
@@ -265,12 +271,32 @@ void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, f
             const float cp_mid = 0.5f * (radial_cp[i] + radial_cp[i + 1]);
             for (int j = 0; j < n_prof; ++j) {
                 const int jn = (j + 1) % n_prof;
-                push_quad(out, rings[i][j], rings[i + 1][j], rings[i + 1][jn], rings[i][jn],
+                push_quad(out, rings[i][j], rings[i][jn], rings[i + 1][jn], rings[i + 1][j],
                           r_base, g_base, b_base, cp_mid, false);
             }
             push_edge(out, rings[i][0], rings[i + 1][0]);
             push_edge(out, rings[i][n_prof / 2], rings[i + 1][n_prof / 2]);
         }
+        // Watertight root and tip caps matching outward edge orientation
+        auto add_ring_cap = [&](const std::vector<Vec3> &ring, bool flip_winding, float cp_cap) {
+            Vec3 ctr{0.0f, 0.0f, 0.0f};
+            for (const auto &pt : ring) ctr = ctr + pt;
+            ctr = ctr * (1.0f / static_cast<float>(ring.size()));
+            const Vec3 cap_n = normalize_v(cross_v(ring[0] - ctr, ring[1] - ctr)) * (flip_winding ? 1.0f : -1.0f);
+            const auto c_idx = static_cast<std::uint32_t>(out.vertices.size());
+            out.vertices.push_back({ctr.x, ctr.y, ctr.z, cap_n.x, cap_n.y, cap_n.z, r_base, g_base, b_base, cp_cap});
+            for (int j = 0; j < n_prof; ++j) {
+                const int jn = (j + 1) % n_prof;
+                const Vec3 &p0 = ring[flip_winding ? jn : j];
+                const Vec3 &p1 = ring[flip_winding ? j : jn];
+                const auto v0 = static_cast<std::uint32_t>(out.vertices.size());
+                out.vertices.push_back({p0.x, p0.y, p0.z, cap_n.x, cap_n.y, cap_n.z, r_base, g_base, b_base, cp_cap});
+                out.vertices.push_back({p1.x, p1.y, p1.z, cap_n.x, cap_n.y, cap_n.z, r_base, g_base, b_base, cp_cap});
+                push_tri_idx(out, c_idx, v0, v0 + 1);
+            }
+        };
+        add_ring_cap(rings.front(), true, radial_cp.front());
+        add_ring_cap(rings.back(), false, radial_cp.back());
         for (int j = 0; j < n_prof; ++j) {
             push_edge(out, rings.back()[j], rings.back()[(j + 1) % n_prof]);
         }
@@ -281,6 +307,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
                      float sweep_deg, float dihedral_deg, float twist_tip_deg,
                      const std::string &airfoil_code, float r, float g, float b, bool emit_wake,
                      float wing_tip_flex_m = 0.0f, float elevon_deflect_deg = 0.0f) {
+    ++out.active_solid_id;
     const auto sec = sample_naca4_airfoil(airfoil_code, 16);
     const int n_sec = static_cast<int>(sec.size());
     const int n_half = 8;
@@ -338,6 +365,26 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
         for (int j = 0; j < n_sec; ++j) {
             push_edge(out, ribs.back()[j], ribs.back()[(j + 1) % n_sec]);
         }
+        // Watertight wingtip cap (excluding degenerate TE wrap if any)
+        {
+            const auto &tip_r = ribs.back();
+            Vec3 tip_ctr{0.0f, 0.0f, 0.0f};
+            for (const auto &pt : tip_r) tip_ctr = tip_ctr + pt;
+            tip_ctr = tip_ctr * (1.0f / static_cast<float>(n_sec));
+            const Vec3 tip_n{0.0f, static_cast<float>(side), 0.0f};
+            const auto c_idx = static_cast<std::uint32_t>(out.vertices.size());
+            out.vertices.push_back({tip_ctr.x, tip_ctr.y, tip_ctr.z, tip_n.x, tip_n.y, tip_n.z, r, g, b, cp_span.back()});
+            for (int j = 0; j < n_sec; ++j) {
+                const int jn = (j + 1) % n_sec;
+                const Vec3 &p0 = (side > 0) ? tip_r[j] : tip_r[jn];
+                const Vec3 &p1 = (side > 0) ? tip_r[jn] : tip_r[j];
+                if (std::hypot(p1.x - p0.x, p1.z - p0.z) < 1e-6f && std::abs(p1.y - p0.y) < 1e-6f) continue;
+                const auto v0 = static_cast<std::uint32_t>(out.vertices.size());
+                out.vertices.push_back({p0.x, p0.y, p0.z, tip_n.x, tip_n.y, tip_n.z, r, g, b, cp_span.back()});
+                out.vertices.push_back({p1.x, p1.y, p1.z, tip_n.x, tip_n.y, tip_n.z, r, g, b, cp_span.back()});
+                push_tri_idx(out, c_idx, v0, v0 + 1);
+            }
+        }
         if (emit_wake) {
             for (int s_i = 1; s_i <= n_half; s_i += 2) {
                 const Vec3 te = ribs[s_i][0];
@@ -350,6 +397,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
 }
 
 void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, float radius_m, float r, float g, float b) {
+    ++out.active_solid_id;
     const int n_stations = 12;
     const int n_ring = 16;
     std::vector<std::vector<Vec3>> rings(n_stations + 1, std::vector<Vec3>(n_ring));
@@ -371,7 +419,7 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
     for (int i = 0; i < n_stations; ++i) {
         for (int j = 0; j < n_ring; ++j) {
             const int jn = (j + 1) % n_ring;
-            push_quad(out, rings[i][j], rings[i + 1][j], rings[i + 1][jn], rings[i][jn], r, g, b, -0.2f, false);
+            push_quad(out, rings[i][j], rings[i][jn], rings[i + 1][jn], rings[i + 1][j], r, g, b, -0.2f, false);
         }
         if (i % 2 == 0) {
             for (int j = 0; j < n_ring; ++j) {
@@ -379,10 +427,28 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
             }
         }
     }
+    // Watertight tail (-X) and nose (+X) caps
+    auto add_fuse_cap = [&](const std::vector<Vec3> &ring, float cx, float nx_sign) {
+        const Vec3 ctr{cx, center.y, center.z};
+        const auto c_idx = static_cast<std::uint32_t>(out.vertices.size());
+        out.vertices.push_back({ctr.x, ctr.y, ctr.z, nx_sign, 0.0f, 0.0f, r, g, b, -0.2f});
+        for (int j = 0; j < n_ring; ++j) {
+            const int jn = (j + 1) % n_ring;
+            const Vec3 &p0 = (nx_sign > 0.0f) ? ring[j] : ring[jn];
+            const Vec3 &p1 = (nx_sign > 0.0f) ? ring[jn] : ring[j];
+            const auto v0 = static_cast<std::uint32_t>(out.vertices.size());
+            out.vertices.push_back({p0.x, p0.y, p0.z, nx_sign, 0.0f, 0.0f, r, g, b, -0.2f});
+            out.vertices.push_back({p1.x, p1.y, p1.z, nx_sign, 0.0f, 0.0f, r, g, b, -0.2f});
+            push_tri_idx(out, c_idx, v0, v0 + 1);
+        }
+    };
+    add_fuse_cap(rings.front(), center.x - 0.5f * length_m, -1.0f);
+    add_fuse_cap(rings.back(), center.x + 0.5f * length_m, 1.0f);
 }
 
 void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
                                const FreeformBrepCache *brep = nullptr) {
+    ++out.active_solid_id;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
     if (is_freeform && brep && brep->has_occt_mesh && brep->occt_exact_brep &&
         brep->validity_status == GeometryValidityStatus::ValidAuthoritative) {
@@ -397,9 +463,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             const std::uint32_t i0 = base + brep->indices[3 * ti + 0];
             const std::uint32_t i1 = base + brep->indices[3 * ti + 1];
             const std::uint32_t i2 = base + brep->indices[3 * ti + 2];
-            out.indices.push_back(i0);
-            out.indices.push_back(i1);
-            out.indices.push_back(i2);
+            push_tri_idx(out, i0, i1, i2);
             const int fid = (ti < brep->tri_face_ids.size()) ? brep->tri_face_ids[ti] : -1;
             out.tri_face_ids.push_back(fid);
             if (part.picked_face_id >= 0 && fid == part.picked_face_id) {
@@ -575,14 +639,146 @@ std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, i
     std::vector<AirfoilSectionPoint> closed;
     closed.reserve(2 * n - 1);
     for (int i = n - 1; i >= 0; --i) closed.push_back(upper[i]);
-    for (int i = 1; i < n; ++i) closed.push_back(lower[i]);
+    const bool closed_te = std::hypot(upper.back().x - lower.back().x, upper.back().z - lower.back().z) < 1e-5f;
+    const int lower_end = closed_te ? (n - 1) : n;
+    for (int i = 1; i < lower_end; ++i) closed.push_back(lower[i]);
     return closed;
+}
+
+std::string compute_scene_mesh_sha256(const GeneratedCADScene &scene) {
+    std::string raw;
+    raw.reserve(scene.vertices.size() * 12 + scene.indices.size() * 4 + 32);
+    auto append_pod = [&](const auto &v) {
+        raw.append(reinterpret_cast<const char *>(&v), sizeof(v));
+    };
+    const std::uint64_t nv = scene.vertices.size();
+    const std::uint64_t ni = scene.indices.size();
+    append_pod(nv);
+    append_pod(ni);
+    for (const auto &v : scene.vertices) {
+        append_pod(v.px);
+        append_pod(v.py);
+        append_pod(v.pz);
+    }
+    for (const auto &idx : scene.indices) {
+        append_pod(idx);
+    }
+    return lab::sha256_hex(raw.data(), raw.size());
+}
+
+static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
+    if (scene.vertices.empty() || scene.indices.size() < 3) return;
+    constexpr double kQ = 100000.0; // 0.01 mm spatial quantization
+    std::map<std::tuple<long long, long long, long long, std::uint32_t>, std::uint32_t> pos_map;
+    std::vector<MeshVertex> welded_v;
+    welded_v.reserve(scene.vertices.size());
+    std::vector<std::uint32_t> welded_i;
+    std::vector<int> welded_f;
+    std::vector<std::uint32_t> welded_s;
+    welded_i.reserve(scene.indices.size());
+    welded_f.reserve(scene.indices.size() / 3);
+    welded_s.reserve(scene.indices.size() / 3);
+    std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> seen_tri;
+    const std::size_t nt = scene.indices.size() / 3;
+    auto intern_vertex = [&](std::uint32_t orig_vi, std::uint32_t solid_id) -> std::uint32_t {
+        const auto &v = scene.vertices[orig_vi];
+        const std::tuple<long long, long long, long long, std::uint32_t> key{
+            static_cast<long long>(std::llround(static_cast<double>(v.px) * kQ)),
+            static_cast<long long>(std::llround(static_cast<double>(v.py) * kQ)),
+            static_cast<long long>(std::llround(static_cast<double>(v.pz) * kQ)),
+            solid_id,
+        };
+        auto [it, ins] = pos_map.emplace(key, static_cast<std::uint32_t>(welded_v.size()));
+        if (ins) welded_v.push_back(v);
+        return it->second;
+    };
+    for (std::size_t t = 0; t < nt; ++t) {
+        const std::uint32_t sid = (t < scene.tri_solid_ids.size()) ? scene.tri_solid_ids[t] : 0u;
+        const auto i0 = intern_vertex(scene.indices[3 * t + 0], sid);
+        const auto i1 = intern_vertex(scene.indices[3 * t + 1], sid);
+        const auto i2 = intern_vertex(scene.indices[3 * t + 2], sid);
+        if (i0 == i1 || i1 == i2 || i2 == i0) continue;
+        const auto &a = welded_v[i0], &b = welded_v[i1], &c = welded_v[i2];
+        const double ux = b.px - a.px, uy = b.py - a.py, uz = b.pz - a.pz;
+        const double vx = c.px - a.px, vy = c.py - a.py, vz = c.pz - a.pz;
+        const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+        if (std::sqrt(cx * cx + cy * cy + cz * cz) < 1e-11) continue;
+        std::array<std::uint32_t, 3> sk{i0, i1, i2};
+        std::sort(sk.begin(), sk.end());
+        if (!seen_tri.insert({sk[0], sk[1], sk[2]}).second) continue;
+        welded_i.push_back(i0);
+        welded_i.push_back(i1);
+        welded_i.push_back(i2);
+        welded_f.push_back(t < scene.tri_face_ids.size() ? scene.tri_face_ids[t] : -1);
+        welded_s.push_back(sid);
+    }
+    // Check per connected vertex-shell orientation and flip inward shells if needed
+    const std::size_t nv_w = welded_v.size();
+    const std::size_t nt_w = welded_i.size() / 3;
+    std::vector<std::vector<std::size_t>> v2t(nv_w);
+    for (std::size_t t = 0; t < nt_w; ++t) {
+        v2t[welded_i[3 * t]].push_back(t);
+        v2t[welded_i[3 * t + 1]].push_back(t);
+        v2t[welded_i[3 * t + 2]].push_back(t);
+    }
+    std::vector<bool> t_vis(nt_w, false);
+    for (std::size_t t0 = 0; t0 < nt_w; ++t0) {
+        if (t_vis[t0]) continue;
+        std::vector<std::size_t> comp;
+        std::vector<std::size_t> q{t0};
+        t_vis[t0] = true;
+        while (!q.empty()) {
+            const std::size_t cur = q.back();
+            q.pop_back();
+            comp.push_back(cur);
+            for (int k = 0; k < 3; ++k) {
+                for (std::size_t nb : v2t[welded_i[3 * cur + k]]) {
+                    if (!t_vis[nb]) {
+                        t_vis[nb] = true;
+                        q.push_back(nb);
+                    }
+                }
+            }
+        }
+        double vol6 = 0.0;
+        for (std::size_t t : comp) {
+            const auto &a = welded_v[welded_i[3 * t]];
+            const auto &b = welded_v[welded_i[3 * t + 1]];
+            const auto &c = welded_v[welded_i[3 * t + 2]];
+            vol6 += static_cast<double>(a.px) * (b.py * c.pz - b.pz * c.py) -
+                    static_cast<double>(a.py) * (b.px * c.pz - b.pz * c.px) +
+                    static_cast<double>(a.pz) * (b.px * c.py - b.py * c.px);
+        }
+        if (vol6 < 0.0) {
+            for (std::size_t t : comp) {
+                std::swap(welded_i[3 * t + 1], welded_i[3 * t + 2]);
+            }
+        }
+    }
+    scene.vertices = std::move(welded_v);
+    scene.indices = std::move(welded_i);
+    scene.tri_face_ids = std::move(welded_f);
+    scene.tri_solid_ids = std::move(welded_s);
+    scene.analysis_mesh_sha256 = compute_scene_mesh_sha256(scene);
 }
 
 static std::atomic<std::uint64_t> g_scene_geometry_version{1};
 
+GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params, const FreeformBrepCache *brep) {
+    GeneratedCADScene s = build_cad_scene(
+        params, -1, brep, nullptr, ShadingMode::ShadedEdges, SceneBuildPurpose::Analysis);
+    weld_scene_vertices_for_analysis(s);
+    return s;
+}
+
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx, const FreeformBrepCache *brep,
-                                  const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading) {
+                                  const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading, SceneBuildPurpose purpose) {
+    const bool is_analysis = (purpose == SceneBuildPurpose::Analysis);
+    if (is_analysis) {
+        selected_part_idx = -1;
+        cfd_fea = nullptr;
+        shading = ShadingMode::ShadedEdges;
+    }
     if (params.family == VehicleFamily::Benchmark200) {
         return build_200part_benchmark_scene(selected_part_idx);
     }
@@ -604,12 +800,12 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         return out;
     }
 
-    const float spin = params.spin_phase_rad;
-    const float explode = std::clamp(params.explode_factor, 0.0f, 1.5f);
-    const float wing_flex_m = std::clamp(0.008f * (params.airspeed_m_s / 25.0f) * (params.wingspan_m / 1.5f) *
+    const float spin = is_analysis ? 0.0f : params.spin_phase_rad;
+    const float explode = is_analysis ? 0.0f : std::clamp(params.explode_factor, 0.0f, 1.5f);
+    const float wing_flex_m = is_analysis ? 0.0f : std::clamp(0.008f * (params.airspeed_m_s / 25.0f) * (params.wingspan_m / 1.5f) *
                                              (1.0f + 0.04f * std::abs(params.alpha_deg)),
                                          0.0f, 0.065f);
-    const float elevon_deg = params.rc_roll * 18.0f + params.rc_pitch * 12.0f;
+    const float elevon_deg = is_analysis ? 0.0f : (params.rc_roll * 18.0f + params.rc_pitch * 12.0f);
 
     if (params.family == VehicleFamily::Multirotor) {
         const float fw = params.frame_width_m;
@@ -1288,8 +1484,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.assembly_parts.push_back({ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true});
     }
 
-    // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing
-    if (params.show_class_a_gordon) {
+    // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing (presentation overlay)
+    if (!is_analysis && params.show_class_a_gordon) {
         const auto gordon = lab::build_class_a_gordon_patch(
             std::max(0.45, static_cast<double>(params.fuselage_length_m) * 0.72),
             std::max(0.14, static_cast<double>(params.fuselage_radius_m) * 2.2),
@@ -1313,7 +1509,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
 
     // Apply embedded 3D VLM / Viscous 3D CFD & Nonlinear/C3D8I FEM contours when revision hash matches
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
-    if (cfd_fea && (cfd_fea->has_field || cfd_fea->has_viscous_3d || cfd_fea->has_nonlinear_fea) &&
+    if (!is_analysis && cfd_fea &&
+        (cfd_fea->has_field || cfd_fea->has_viscous_3d || cfd_fea->has_nonlinear_fea) &&
         cfd_fea->design_rev_hash == cur_rev) {
         const std::size_t n_tris = out.indices.size() / 3;
         if (!out.vertices.empty()) {
@@ -1407,23 +1604,25 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
-    // Visual Toroidal Tip Loop, Ion EHD Grid, or Cyclorotor Pitching Drum Overlay
-    if (params.toroidal_prop_enabled) {
-        const int nr = std::clamp(params.rotor_count, 1, 12);
-        const float r_tor = std::max(0.06f, params.prop_diameter_m * 0.48f);
-        for (int i = 0; i < nr && params.family == VehicleFamily::Multirotor; ++i) {
-            const float ang = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
-            add_hollow_duct(out, {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.032f},
-                            r_tor - 0.008f, r_tor + 0.008f, 0.012f, 20, 0.16f, 0.88f, 0.98f);
-        }
-    } else if (params.alt_prop_mode == 1) {
-        // High-voltage EHD copper collector + emitter wire frame underneath airframe
-        add_oriented_box(out, {0.0f, 0.0f, -0.055f}, {params.arm_length_m * 1.4f, params.arm_length_m * 1.4f, 0.012f},
-                         0.0f, 0.82f, 0.50f, 0.22f);
-    } else if (params.alt_prop_mode == 2) {
-        // Horizontal pitching-blade Cyclorotor drums on left/right flanks
-        for (float sy : {-params.arm_length_m * 0.65f, params.arm_length_m * 0.65f}) {
-            add_hollow_duct(out, {0.0f, sy, 0.03f}, 0.09f, 0.105f, 0.18f, 18, 0.24f, 0.55f, 0.88f, {kPi * 0.5f, 0.0f, 0.0f});
+    // Visual Toroidal Tip Loop, Ion EHD Grid, or Cyclorotor Pitching Drum Overlay (Presentation-only)
+    if (!is_analysis) {
+        if (params.toroidal_prop_enabled) {
+            const int nr = std::clamp(params.rotor_count, 1, 12);
+            const float r_tor = std::max(0.06f, params.prop_diameter_m * 0.48f);
+            for (int i = 0; i < nr && params.family == VehicleFamily::Multirotor; ++i) {
+                const float ang = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
+                add_hollow_duct(out, {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.032f},
+                                r_tor - 0.008f, r_tor + 0.008f, 0.012f, 20, 0.16f, 0.88f, 0.98f);
+            }
+        } else if (params.alt_prop_mode == 1) {
+            // High-voltage EHD copper collector + emitter wire frame underneath airframe
+            add_oriented_box(out, {0.0f, 0.0f, -0.055f}, {params.arm_length_m * 1.4f, params.arm_length_m * 1.4f, 0.012f},
+                             0.0f, 0.82f, 0.50f, 0.22f);
+        } else if (params.alt_prop_mode == 2) {
+            // Horizontal pitching-blade Cyclorotor drums on left/right flanks
+            for (float sy : {-params.arm_length_m * 0.65f, params.arm_length_m * 0.65f}) {
+                add_hollow_duct(out, {0.0f, sy, 0.03f}, 0.09f, 0.105f, 0.18f, 18, 0.24f, 0.55f, 0.88f, {kPi * 0.5f, 0.0f, 0.0f});
+            }
         }
     }
 
@@ -1467,7 +1666,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
-    if (shading == ShadingMode::SurfaceCurvature && !out.vertices.empty() && !out.indices.empty()) {
+    if (!is_analysis && shading == ShadingMode::SurfaceCurvature && !out.vertices.empty() && !out.indices.empty()) {
         std::vector<std::array<float, 3>> vpos;
         vpos.reserve(out.vertices.size());
         for (const auto &v : out.vertices) vpos.push_back({v.px, v.py, v.pz});
@@ -2574,9 +2773,28 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
         summary.cfd_fea_solved = true;
         summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
+        summary.cfd_aero_panels = cfd_fea->n_aero_panels;
         summary.fem_solid_elems = cfd_fea->n_solid_elems;
         summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
         summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
+        if (!cfd_fea->aero_solver_label.empty()) {
+            summary.active_cfd_solver_method = cfd_fea->aero_solver_label;
+        } else if (cfd_fea->has_viscous_3d) {
+            summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
+        } else if (cfd_fea->last_unstruct_rans.valid) {
+            summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
+        } else {
+            summary.active_cfd_solver_method = "3D VLM + BL/Wave";
+        }
+        if (!cfd_fea->structural_solver_label.empty()) {
+            summary.active_struct_solver_method = cfd_fea->structural_solver_label;
+        } else if (cfd_fea->has_nonlinear_fea) {
+            summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
+        } else if (cfd_fea->has_conformal_fea) {
+            summary.active_struct_solver_method = "Conformal 3D C3D8 FEA";
+        } else {
+            summary.active_struct_solver_method = "C3D8I FEM";
+        }
         if (std::isfinite(cfd_fea->structural_fos)) {
             if (params.family == VehicleFamily::CustomPart) {
                 summary.structural_fos = cfd_fea->structural_fos;
@@ -2587,9 +2805,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     } else {
         summary.cfd_fea_solved = false;
         summary.cfd_fluid_cells = 0;
+        summary.cfd_aero_panels = 0;
         summary.fem_solid_elems = 0;
         summary.fem_peak_vm_mpa = 0.0;
         summary.fem_max_disp_mm = 0.0;
+        summary.active_cfd_solver_method = "Not Solved";
+        summary.active_struct_solver_method = "Analytical Beam Screening";
     }
 
     summary.library_parts_count = static_cast<int>(params.inserted_parts.size());
@@ -2918,6 +3139,9 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
         mix_str(mm.child_body);
         mix_f(static_cast<float>(mm.drive_value));
     }
+    mix_str(params.structural_material_id);
+    mix_f(static_cast<float>(params.structural_youngs_modulus_pa * 1e-9));
+    mix_f(static_cast<float>(params.structural_yield_mpa));
     mix_u64(static_cast<std::uint64_t>(params.viscous_cfd_closure));
     mix_u64(static_cast<std::uint64_t>(params.viscous_cfd_res));
     mix_u64(static_cast<std::uint64_t>(params.nonlinear_fea_mode));

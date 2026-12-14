@@ -89,6 +89,53 @@ def _normalize_mate_kind(raw_kind: Any) -> str:
     return "rack_pinion" if k == "rackpinion" else k
 
 
+def _orthonormal_basis_from_axis(ax: list[float]) -> tuple[list[float], list[float], list[float]]:
+    a = _norm3(ax)
+    ref = [0.0, 1.0, 0.0] if abs(a[0]) > 0.8 else [1.0, 0.0, 0.0]
+    u = _norm3(_cross3(a, ref))
+    v = _norm3(_cross3(a, u))
+    return a, u, v
+
+
+def _quat_conj(q: list[float]) -> list[float]:
+    return [q[0], -q[1], -q[2], -q[3]]
+
+
+def _quat_angle_error_deg(qa: list[float], qb: list[float]) -> float:
+    dot = min(1.0, abs(sum(qa[k] * qb[k] for k in range(4))))
+    return math.degrees(2.0 * math.acos(dot))
+
+
+def _matrix_numerical_rank(rows: list[list[float]], n_cols: int, tol: float = 1e-8) -> int:
+    if not rows or n_cols <= 0:
+        return 0
+    mat = [list(r) for r in rows]
+    m = len(mat)
+    rank = 0
+    r = 0
+    for c in range(n_cols):
+        if r >= m:
+            break
+        piv = max(range(r, m), key=lambda i: abs(mat[i][c]))
+        if abs(mat[piv][c]) <= tol:
+            continue
+        mat[r], mat[piv] = mat[piv], mat[r]
+        inv_p = 1.0 / mat[r][c]
+        for j in range(c, n_cols):
+            mat[r][j] *= inv_p
+        for i in range(m):
+            if i == r:
+                continue
+            fac = mat[i][c]
+            if abs(fac) <= tol:
+                continue
+            for j in range(c, n_cols):
+                mat[i][j] -= fac * mat[r][j]
+        rank += 1
+        r += 1
+    return rank
+
+
 def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
     """Solve multi-body mate kinematics, gear/rack ratios, joint stops, reactions, and interference."""
     bodies = spec.get("bodies", [])
@@ -158,12 +205,37 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
                 pdeg = eff_drive.get(str(m.get("coupled_mate_id", "")), 0.0)
                 eff_drive[mid] = float(m.get("pitch_radius_m", 0.02)) * math.radians(pdeg) + float(m.get("drive_value", 0.0))
 
+    def _expected_rel(m: dict[str, Any]) -> tuple[list[float], list[float]]:
+        mid = str(m["id"])
+        kind = _normalize_mate_kind(m.get("kind", "revolute"))
+        ax = _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])
+        q_rel = [1.0, 0.0, 0.0, 0.0]
+        slide = [0.0, 0.0, 0.0]
+        d = eff_drive.get(mid, 0.0)
+        d2 = eff_sec.get(mid, 0.0)
+        if kind in {"revolute", "gear"}:
+            q_rel = _quat_axis_deg(ax, d)
+        elif kind in {"prismatic", "rack_pinion"}:
+            slide = [ax[k] * d for k in range(3)]
+        elif kind == "cylindrical":
+            q_rel = _quat_axis_deg(ax, d2)
+            slide = [ax[k] * d for k in range(3)]
+        elif kind == "spherical":
+            q_rel = _quat_mul(_quat_axis_deg([0.0, 1.0, 0.0], d), _quat_axis_deg([1.0, 0.0, 0.0], d2))
+        elif kind == "planar":
+            slide = [d, d2, 0.0]
+        return q_rel, slide
+
+    # Deterministic order-independent traversal sorted by canonical mate id
+    ordered_mates = sorted(
+        [(idx, m) for idx, m in enumerate(mates) if not m.get("suppressed")],
+        key=lambda item: (str(item[1].get("id", f"mate_{item[0]}")), item[0]),
+    )
     used_in_tree: set[int] = set()
+    edge_tree_mate: dict[tuple[str, str], str] = {}
     for _ in range(len(bodies) + 2):
         progressed = False
-        for m_idx, m in enumerate(mates):
-            if m.get("suppressed"):
-                continue
+        for m_idx, m in ordered_mates:
             p_id = str(m.get("parent_body", ""))
             c_id = str(m.get("child_body", ""))
             if p_id not in poses or c_id not in poses:
@@ -171,27 +243,9 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
             pp, cp = poses[p_id], poses[c_id]
             if not pp["visited"] or cp["visited"]:
                 continue
-            mid = str(m["id"])
-            kind = _normalize_mate_kind(m.get("kind", "revolute"))
-            ax = _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])
             ap = _quat_rot(pp["quat_wxyz"], [float(x) for x in m.get("anchor_parent_m", [0.0, 0.0, 0.0])])
             wa = [pp["world_pos_m"][k] + ap[k] for k in range(3)]
-            q_rel = [1.0, 0.0, 0.0, 0.0]
-            slide = [0.0, 0.0, 0.0]
-            d = eff_drive.get(mid, 0.0)
-            d2 = eff_sec.get(mid, 0.0)
-            if kind in {"revolute", "gear"}:
-                q_rel = _quat_axis_deg(ax, d)
-            elif kind in {"prismatic", "rack_pinion"}:
-                slide = [ax[k] * d for k in range(3)]
-            elif kind == "cylindrical":
-                q_rel = _quat_axis_deg(ax, d2)
-                slide = [ax[k] * d for k in range(3)]
-            elif kind == "spherical":
-                q_rel = _quat_mul(_quat_axis_deg([0.0, 1.0, 0.0], d), _quat_axis_deg([1.0, 0.0, 0.0], d2))
-            elif kind == "planar":
-                slide = [d, d2, 0.0]
-
+            q_rel, slide = _expected_rel(m)
             q_child = _quat_mul(pp["quat_wxyz"], q_rel)
             sw = _quat_rot(pp["quat_wxyz"], slide)
             ac = _quat_rot(q_child, [float(x) for x in m.get("anchor_child_m", [0.0, 0.0, 0.0])])
@@ -199,21 +253,23 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
             cp["world_pos_m"] = [round(wa[k] + sw[k] - ac[k], 6) for k in range(3)]
             cp["visited"] = True
             used_in_tree.add(m_idx)
+            edge_tree_mate[(p_id, c_id)] = str(m.get("id", f"mate_{m_idx}"))
             progressed = True
         if not progressed:
             break
 
     disconnected_bodies = [bid for bid, p in poses.items() if not p["visited"]]
     max_loop_error_mm = 0.0
-    inconsistent_mate_ids: list[str] = []
-    for m_idx, m in enumerate(mates):
-        if m.get("suppressed") or m_idx in used_in_tree:
+    max_rot_error_deg = 0.0
+    inconsistent_set: set[str] = set()
+    for m_idx, m in ordered_mates:
+        if m_idx in used_in_tree:
             continue
         p_id = str(m.get("parent_body", ""))
         c_id = str(m.get("child_body", ""))
         mid = str(m.get("id", f"mate_{m_idx}"))
         if p_id not in poses or c_id not in poses:
-            inconsistent_mate_ids.append(mid)
+            inconsistent_set.add(mid)
             continue
         pp, cp = poses[p_id], poses[c_id]
         if not pp["visited"] or not cp["visited"]:
@@ -221,40 +277,94 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
         kind = _normalize_mate_kind(m.get("kind", "revolute"))
         ap = _quat_rot(pp["quat_wxyz"], [float(x) for x in m.get("anchor_parent_m", [0.0, 0.0, 0.0])])
         ac = _quat_rot(cp["quat_wxyz"], [float(x) for x in m.get("anchor_child_m", [0.0, 0.0, 0.0])])
-        delta = [(pp["world_pos_m"][k] + ap[k]) - (cp["world_pos_m"][k] + ac[k]) for k in range(3)]
+        q_rel_exp, slide_exp = _expected_rel(m)
+        sw_exp = _quat_rot(pp["quat_wxyz"], slide_exp)
+        delta = [(pp["world_pos_m"][k] + ap[k] + sw_exp[k]) - (cp["world_pos_m"][k] + ac[k]) for k in range(3)]
         if kind in {"prismatic", "cylindrical", "rack_pinion"}:
+            # Allow axial motion only if drive matches or check perpendicular alignment
             ax = _norm3(_quat_rot(pp["quat_wxyz"], _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])))
             proj = sum(delta[k] * ax[k] for k in range(3))
             perp = [delta[k] - proj * ax[k] for k in range(3)]
             res_mm = math.sqrt(sum(v * v for v in perp)) * 1000.0
+            if m.get("drive_value", 0.0) != 0.0:
+                res_mm = max(res_mm, math.sqrt(sum(v * v for v in delta)) * 1000.0)
         else:
             res_mm = math.sqrt(sum(v * v for v in delta)) * 1000.0
         max_loop_error_mm = max(max_loop_error_mm, res_mm)
-        rot_conflict = False
-        if kind == "rigid":
-            qdot = abs(sum(pp["quat_wxyz"][k] * cp["quat_wxyz"][k] for k in range(4)))
-            rot_conflict = qdot < 0.999
-        elif kind in {"revolute", "cylindrical"}:
-            ax_l = _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])
-            ap_w = _norm3(_quat_rot(pp["quat_wxyz"], ax_l))
-            ac_w = _norm3(_quat_rot(cp["quat_wxyz"], ax_l))
-            rot_conflict = abs(sum(ap_w[k] * ac_w[k] for k in range(3))) < 0.999
+
+        # Full SO(3) driven relative rotation closure (detects opposing drives like +90 vs -90 around same axis)
+        q_target = _quat_mul(pp["quat_wxyz"], q_rel_exp)
+        rot_err_deg = _quat_angle_error_deg(cp["quat_wxyz"], q_target)
+        max_rot_error_deg = max(max_rot_error_deg, rot_err_deg)
+        rot_conflict = rot_err_deg > 0.5
         if res_mm > 0.5 or rot_conflict:
-            inconsistent_mate_ids.append(mid)
+            inconsistent_set.add(mid)
+            if (p_id, c_id) in edge_tree_mate:
+                inconsistent_set.add(edge_tree_mate[(p_id, c_id)])
+            elif (c_id, p_id) in edge_tree_mate:
+                inconsistent_set.add(edge_tree_mate[(c_id, p_id)])
+
+    inconsistent_mate_ids = sorted(inconsistent_set)
+    # If opposing parallel loop conflict occurred, clear ambiguous derived rotation on conflicted pair children
+    #? Keep deterministic order-independent poses from sorted traversal while invalidating sol['valid']!
 
     adj = set()
     mate_states: list[dict[str, Any]] = []
-    free_dof = 0
-    for m in mates:
-        if m.get("suppressed"):
-            continue
+    nominal_dof_sum = 0
+    connected_free_bodies: list[str] = []
+    seen_conn: set[str] = set()
+    active_mates_list = [m for m in mates if not m.get("suppressed")]
+    for m in active_mates_list:
+        p_id = str(m.get("parent_body", ""))
+        c_id = str(m.get("child_body", ""))
+        for bid in (p_id, c_id):
+            if bid in body_map and not body_map[bid].get("grounded", False) and bid not in seen_conn:
+                seen_conn.add(bid)
+                connected_free_bodies.append(bid)
+    col_map = {bid: i * 6 for i, bid in enumerate(connected_free_bodies)}
+    n_cols = len(connected_free_bodies) * 6
+    jac_rows: list[list[float]] = []
+
+    def _add_body_twist_row(p_id: str, c_id: str, row_p: list[float], row_c: list[float]) -> None:
+        if n_cols == 0:
+            return
+        row = [0.0] * n_cols
+        if c_id in col_map:
+            ci = col_map[c_id]
+            for k in range(6):
+                row[ci + k] += row_c[k]
+        if p_id in col_map:
+            pi = col_map[p_id]
+            for k in range(6):
+                row[pi + k] -= row_p[k]
+        jac_rows.append(row)
+
+    def _add_trans_constraint(p_id: str, c_id: str, w_j: list[float], dir_w: list[float]) -> None:
+        pp_pos = poses.get(p_id, {}).get("world_pos_m", [0.0, 0.0, 0.0])
+        cp_pos = poses.get(c_id, {}).get("world_pos_m", [0.0, 0.0, 0.0])
+        rp = [w_j[k] - pp_pos[k] for k in range(3)]
+        rc = [w_j[k] - cp_pos[k] for k in range(3)]
+        # (v + w x r) . d = v.d + (r x d).w
+        rx_d_p = _cross3(rp, dir_w)
+        rx_d_c = _cross3(rc, dir_w)
+        _add_body_twist_row(p_id, c_id, [dir_w[0], dir_w[1], dir_w[2], rx_d_p[0], rx_d_p[1], rx_d_p[2]],
+                            [dir_w[0], dir_w[1], dir_w[2], rx_d_c[0], rx_d_c[1], rx_d_c[2]])
+
+    def _add_rot_constraint(p_id: str, c_id: str, dir_w: list[float]) -> None:
+        _add_body_twist_row(p_id, c_id, [0.0, 0.0, 0.0, dir_w[0], dir_w[1], dir_w[2]],
+                            [0.0, 0.0, 0.0, dir_w[0], dir_w[1], dir_w[2]])
+
+    # Lookup mate axis by id for coupled constraints (gear / rack_pinion)
+    mate_by_id = {str(m.get("id", "")): m for m in active_mates_list}
+
+    for m in active_mates_list:
         mid = str(m["id"])
         kind = _normalize_mate_kind(m.get("kind", "revolute"))
         p_id = str(m.get("parent_body", ""))
         c_id = str(m.get("child_body", ""))
         adj.add((p_id, c_id))
         adj.add((c_id, p_id))
-        free_dof += _DOF_MAP.get(kind, 0)
+        nominal_dof_sum += _DOF_MAP.get(kind, 0)
         cmass = float(body_map.get(c_id, {}).get("mass_kg", 0.25))
         cap = float(m.get("load_capacity_n", 475.0))
         rforce = max(0.2, cmass * 9.80665 * load_scale * (1.35 if kind == "gear" else 1.0))
@@ -267,6 +377,92 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
             "reaction_force_n": round(rforce, 3),
             "joint_fos": round(cap / max(0.1, rforce), 2),
         })
+        if p_id in poses and c_id in poses:
+            pp = poses[p_id]
+            ap_w = _quat_rot(pp["quat_wxyz"], [float(x) for x in m.get("anchor_parent_m", [0.0, 0.0, 0.0])])
+            w_j = [pp["world_pos_m"][k] + ap_w[k] for k in range(3)]
+            ax_l = _norm3([float(x) for x in m.get("axis_local", [0.0, 0.0, 1.0])])
+            ax_w = _norm3(_quat_rot(pp["quat_wxyz"], ax_l))
+            _, u_w, v_w = _orthonormal_basis_from_axis(ax_w)
+            if kind == "rigid":
+                for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                    _add_trans_constraint(p_id, c_id, w_j, dvec)
+                    _add_rot_constraint(p_id, c_id, dvec)
+            elif kind == "revolute":
+                for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                    _add_trans_constraint(p_id, c_id, w_j, dvec)
+                _add_rot_constraint(p_id, c_id, u_w)
+                _add_rot_constraint(p_id, c_id, v_w)
+            elif kind == "prismatic":
+                _add_trans_constraint(p_id, c_id, w_j, u_w)
+                _add_trans_constraint(p_id, c_id, w_j, v_w)
+                for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                    _add_rot_constraint(p_id, c_id, dvec)
+            elif kind == "cylindrical":
+                _add_trans_constraint(p_id, c_id, w_j, u_w)
+                _add_trans_constraint(p_id, c_id, w_j, v_w)
+                _add_rot_constraint(p_id, c_id, u_w)
+                _add_rot_constraint(p_id, c_id, v_w)
+            elif kind == "spherical":
+                for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                    _add_trans_constraint(p_id, c_id, w_j, dvec)
+            elif kind == "planar":
+                _add_trans_constraint(p_id, c_id, w_j, ax_w)
+                _add_rot_constraint(p_id, c_id, u_w)
+                _add_rot_constraint(p_id, c_id, v_w)
+            elif kind in {"gear", "rack_pinion"}:
+                if kind == "gear":
+                    for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                        _add_trans_constraint(p_id, c_id, w_j, dvec)
+                    _add_rot_constraint(p_id, c_id, u_w)
+                    _add_rot_constraint(p_id, c_id, v_w)
+                else:
+                    _add_trans_constraint(p_id, c_id, w_j, u_w)
+                    _add_trans_constraint(p_id, c_id, w_j, v_w)
+                    for dvec in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]):
+                        _add_rot_constraint(p_id, c_id, dvec)
+                coupled_id = str(m.get("coupled_mate_id", ""))
+                cm = mate_by_id.get(coupled_id)
+                if cm and n_cols > 0:
+                    cp_p = str(cm.get("parent_body", ""))
+                    cp_c = str(cm.get("child_body", ""))
+                    c_ax_w = _norm3(_quat_rot(poses.get(cp_p, {}).get("quat_wxyz", [1.0, 0.0, 0.0, 0.0]),
+                                              _norm3([float(x) for x in cm.get("axis_local", [0.0, 0.0, 1.0])])))
+                    row = [0.0] * n_cols
+                    if kind == "gear":
+                        ratio = float(m.get("gear_ratio", 1.0))
+                        if c_id in col_map:
+                            ci = col_map[c_id]
+                            for k in range(3): row[ci + 3 + k] += ax_w[k]
+                        if p_id in col_map:
+                            pi = col_map[p_id]
+                            for k in range(3): row[pi + 3 + k] -= ax_w[k]
+                        if cp_c in col_map:
+                            cci = col_map[cp_c]
+                            for k in range(3): row[cci + 3 + k] -= ratio * c_ax_w[k]
+                        if cp_p in col_map:
+                            cpi = col_map[cp_p]
+                            for k in range(3): row[cpi + 3 + k] += ratio * c_ax_w[k]
+                    else:
+                        pr = float(m.get("pitch_radius_m", 0.02))
+                        if c_id in col_map:
+                            ci = col_map[c_id]
+                            for k in range(3): row[ci + k] += ax_w[k]
+                        if p_id in col_map:
+                            pi = col_map[p_id]
+                            for k in range(3): row[pi + k] -= ax_w[k]
+                        if cp_c in col_map:
+                            cci = col_map[cp_c]
+                            for k in range(3): row[cci + 3 + k] -= pr * c_ax_w[k]
+                        if cp_p in col_map:
+                            cpi = col_map[cp_p]
+                            for k in range(3): row[cpi + 3 + k] += pr * c_ax_w[k]
+                    jac_rows.append(row)
+
+    jac_rank = _matrix_numerical_rank(jac_rows, n_cols)
+    independent_dof = max(0, n_cols - jac_rank)
+    redundant_constraints = max(0, len(jac_rows) - jac_rank)
+    free_dof = independent_dof
 
     interference_pairs: list[list[str]] = []
     min_clr = 999.0
@@ -309,8 +505,12 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
         "collision_method": "SAT_15_AXIS_OBB",
         "valid": (len(inconsistent_mate_ids) == 0 and (len(disconnected_bodies) == 0 or not mates)),
         "total_free_dof": free_dof,
+        "independent_dof": independent_dof,
+        "redundant_constraints": redundant_constraints,
+        "nominal_joint_axis_sum": nominal_dof_sum,
         "active_mates": len(mate_states),
         "max_loop_error_mm": round(max_loop_error_mm, 4),
+        "max_rot_error_deg": round(max_rot_error_deg, 4),
         "has_inconsistent_loop": len(inconsistent_mate_ids) > 0,
         "inconsistent_mate_ids": inconsistent_mate_ids,
         "disconnected_body_count": len(disconnected_bodies),

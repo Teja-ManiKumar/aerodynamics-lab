@@ -53,6 +53,7 @@ public:
     void redo();
     void rebuild_geometry();
     void update_selection_presentation();
+    void reset_transient_results_and_replay(bool cancel_jobs = true);
     bool autosave_session();
     bool request_app_exit = false;
     bool restore_last_session();
@@ -70,6 +71,7 @@ public:
     CameraOrbitState camera;
     SectionCutState section_cut;
     GeneratedCADScene scene;
+    GeneratedCADScene analysis_scene;
     LiveEvidenceSummary evidence;
     std::vector<FeatureNode> feature_tree;
     FreeformBrepCache brep_cache;
@@ -152,7 +154,9 @@ private:
         enum class Kind { ViscousCfd, NonlinearFea, Conformal3D } kind = Kind::ViscousCfd;
         std::string project_id;
         std::string engineering_input_sha256;
+        std::string analysis_mesh_sha256;
         std::uint64_t design_rev_hash = 0;
+        std::uint64_t document_revision = 0;
         bool canceled = false;
         bool failed = false;
         std::string export_banner;

@@ -94,10 +94,10 @@ def expand_entities_with_primitives(raw_entities: list[dict[str, Any]]) -> list[
             c1 = [cx - half_c * tx, cy - half_c * ty]
             c2 = [cx + half_c * tx, cy + half_c * ty]
             ang_deg = math.degrees(ang)
-            _emit({"id": f"{eid}_top", "kind": "line", "p0": [c1[0] + r * nx, c1[1] + r * ny], "p1": [c2[0] + r * nx, c2[1] + r * ny], "construction": cons})
-            _emit({"id": f"{eid}_arc2", "kind": "arc", "center": c2, "radius": r, "start_deg": ang_deg + 90.0, "end_deg": ang_deg - 90.0, "construction": cons})
-            _emit({"id": f"{eid}_bot", "kind": "line", "p0": [c2[0] - r * nx, c2[1] - r * ny], "p1": [c1[0] - r * nx, c1[1] - r * ny], "construction": cons})
-            _emit({"id": f"{eid}_arc1", "kind": "arc", "center": c1, "radius": r, "start_deg": ang_deg - 90.0, "end_deg": ang_deg + 90.0, "construction": cons})
+            _emit({"id": f"{eid}_bot", "kind": "line", "p0": [c1[0] - r * nx, c1[1] - r * ny], "p1": [c2[0] - r * nx, c2[1] - r * ny], "construction": cons})
+            _emit({"id": f"{eid}_arc2", "kind": "arc", "center": c2, "radius": r, "start_deg": ang_deg - 90.0, "end_deg": ang_deg + 90.0, "construction": cons})
+            _emit({"id": f"{eid}_top", "kind": "line", "p0": [c2[0] + r * nx, c2[1] + r * ny], "p1": [c1[0] + r * nx, c1[1] + r * ny], "construction": cons})
+            _emit({"id": f"{eid}_arc1", "kind": "arc", "center": c1, "radius": r, "start_deg": ang_deg + 90.0, "end_deg": ang_deg + 270.0, "construction": cons})
         elif kind == "polygon":
             cx, cy = [float(x) for x in ent.get("center", [0.0, 0.0])]
             r = max(1e-4, float(ent.get("radius_m", 0.03)))
@@ -1465,8 +1465,8 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             if solid is None:
                 raise ValueError("direct_push_pull requires an existing base solid body")
             offset_m = float(feat.get("distance_m", feat.get("depth_m", 0.015)))
-            if abs(offset_m) < 1e-5:
-                raise ValueError("direct_push_pull distance_m must be non-zero")
+            if not math.isfinite(offset_m) or abs(offset_m) < 1e-5:
+                raise ValueError("direct_push_pull distance_m must be finite and non-zero")
             wp, topo_status = _resolve_face_plane(feat.get("workplane"), cached_faces)
             if feat.get("workplane"):
                 toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
@@ -1479,12 +1479,37 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             if not (0 <= fid < len(all_faces)):
                 raise ValueError(f"direct_push_pull target face {fid} out of range")
             target_face = all_faces[fid]
-            n_dir = np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float)
-            n_dir = _norm3(n_dir)
+            from OCP.BRepGProp import BRepGProp_Face
+            from OCP.gp import gp_Pnt as _gp_Pnt, gp_Vec as _gp_Vec
+            bf = BRepGProp_Face(target_face)
+            u0, u1, v0, v1 = bf.Bounds()
+            gp_p = _gp_Pnt()
+            gp_n = _gp_Vec()
+            bf.Normal(0.5 * (u0 + u1), 0.5 * (v0 + v1), gp_p, gp_n)
+            face_n_mag = gp_n.Magnitude()
+            geom_normal = (
+                _norm3(np.array([gp_n.X(), gp_n.Y(), gp_n.Z()], dtype=float))
+                if face_n_mag > 1e-12
+                else np.array([0.0, 0.0, 1.0], dtype=float)
+            )
+            explicit_normal = (wp or {}).get("normal") if (wp and "normal" in wp) else None
+            if explicit_normal is not None:
+                n_dir = _norm3(np.array(explicit_normal, dtype=float))
+                if abs(float(np.dot(n_dir, geom_normal))) < 0.05:
+                    raise ValueError(
+                        f"direct_push_pull direction {n_dir.tolist()} is nearly tangent to target face {fid} "
+                        f"(face normal {geom_normal.tolist()})"
+                    )
+            else:
+                n_dir = geom_normal
+            old_vol = abs(float(solid.Volume()))
             push_vec = gp_Vec(*(n_dir * (offset_m * 1000.0)).tolist())
             # Exact face extrusion/cut along target face normal directly on B-Rep without needing a sketch
             prism = cq.Shape.cast(BRepPrimAPI_MakePrism(target_face, push_vec).Shape())
             solid = solid.fuse(prism) if offset_m > 0.0 else solid.cut(prism)
+            new_vol = abs(float(solid.Volume()))
+            if abs(new_vol - old_vol) <= 1e-12:
+                raise ValueError("direct_push_pull produced zero solid volume change (check target face and direction)")
             feature_log.append(f"direct_push_pull:{offset_m*1000:+.1f}mm")
 
         elif op == "class_a_sculpt_face":

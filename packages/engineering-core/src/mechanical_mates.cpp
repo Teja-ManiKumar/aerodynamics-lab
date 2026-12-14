@@ -4,6 +4,8 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <numeric>
+#include <set>
 
 namespace lab {
 namespace {
@@ -93,6 +95,53 @@ double obb_sat_separation_m(
         }
     }
     return max_sep;
+}
+
+double quat_angle_error_deg(const std::array<double, 4> &qa, const std::array<double, 4> &qb) {
+    const double d = std::min(1.0, std::abs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]));
+    return (2.0 * std::acos(d)) * (180.0 / kPi);
+}
+
+void orthonormal_basis_from_axis(const std::array<double, 3> &ax_in,
+                                 std::array<double, 3> &a,
+                                 std::array<double, 3> &u,
+                                 std::array<double, 3> &v) {
+    a = norm3(ax_in);
+    const std::array<double, 3> ref = (std::abs(a[0]) > 0.8) ? std::array<double, 3>{0.0, 1.0, 0.0}
+                                                             : std::array<double, 3>{1.0, 0.0, 0.0};
+    u = norm3(cross3(a, ref));
+    v = norm3(cross3(a, u));
+}
+
+int matrix_numerical_rank(std::vector<std::vector<double>> mat, int n_cols, double tol = 1e-8) {
+    if (mat.empty() || n_cols <= 0) return 0;
+    const int m = static_cast<int>(mat.size());
+    int rank = 0;
+    int r = 0;
+    for (int c = 0; c < n_cols && r < m; ++c) {
+        int piv = r;
+        double best = std::abs(mat[r][c]);
+        for (int i = r + 1; i < m; ++i) {
+            const double val = std::abs(mat[i][c]);
+            if (val > best) {
+                best = val;
+                piv = i;
+            }
+        }
+        if (best <= tol) continue;
+        if (piv != r) std::swap(mat[r], mat[piv]);
+        const double inv_p = 1.0 / mat[r][c];
+        for (int j = c; j < n_cols; ++j) mat[r][j] *= inv_p;
+        for (int i = 0; i < m; ++i) {
+            if (i == r) continue;
+            const double fac = mat[i][c];
+            if (std::abs(fac) <= tol) continue;
+            for (int j = c; j < n_cols; ++j) mat[i][j] -= fac * mat[r][j];
+        }
+        ++rank;
+        ++r;
+    }
+    return rank;
 }
 
 int free_dof_for_mate(MateKind kind) {
@@ -204,13 +253,46 @@ MechanicalMatesSolution run_fk_pass(
         }
     }
 
+    auto expected_rel = [&](std::size_t mi) {
+        const auto &m = mates[mi];
+        const std::array<double, 3> axis_n = norm3(m.axis_local);
+        std::array<double, 4> q_rel{1.0, 0.0, 0.0, 0.0};
+        std::array<double, 3> slide_local{0.0, 0.0, 0.0};
+        if (m.kind == MateKind::Revolute || m.kind == MateKind::Gear) {
+            q_rel = quat_axis_deg(axis_n, eff_drive[mi]);
+        } else if (m.kind == MateKind::Prismatic || m.kind == MateKind::RackPinion) {
+            slide_local = {axis_n[0] * eff_drive[mi], axis_n[1] * eff_drive[mi], axis_n[2] * eff_drive[mi]};
+        } else if (m.kind == MateKind::Cylindrical) {
+            q_rel = quat_axis_deg(axis_n, eff_sec[mi]);
+            slide_local = {axis_n[0] * eff_drive[mi], axis_n[1] * eff_drive[mi], axis_n[2] * eff_drive[mi]};
+        } else if (m.kind == MateKind::Spherical) {
+            const auto q1 = quat_axis_deg({0.0, 1.0, 0.0}, eff_drive[mi]);
+            const auto q2 = quat_axis_deg({1.0, 0.0, 0.0}, eff_sec[mi]);
+            q_rel = quat_mul(q1, q2);
+        } else if (m.kind == MateKind::Planar) {
+            slide_local = {eff_drive[mi], eff_sec[mi], 0.0};
+        }
+        return std::make_pair(q_rel, slide_local);
+    };
+
+    // Deterministic order-independent traversal sorted by canonical mate id
+    std::vector<std::size_t> ordered_idx;
+    ordered_idx.reserve(mates.size());
+    for (std::size_t mi = 0; mi < mates.size(); ++mi) {
+        if (!mates[mi].suppressed) ordered_idx.push_back(mi);
+    }
+    std::sort(ordered_idx.begin(), ordered_idx.end(), [&](std::size_t a, std::size_t b) {
+        if (mates[a].id != mates[b].id) return mates[a].id < mates[b].id;
+        return a < b;
+    });
+
     // Topological SE(3) propagation across kinematic tree
     std::vector<bool> used_in_tree(mates.size(), false);
+    std::map<std::pair<std::string, std::string>, std::string> edge_tree_mate;
     for (std::size_t pass = 0; pass < bodies.size() + 2; ++pass) {
         bool progressed = false;
-        for (std::size_t mi = 0; mi < mates.size(); ++mi) {
+        for (std::size_t mi : ordered_idx) {
             const auto &m = mates[mi];
-            if (m.suppressed) continue;
             const auto itp = body_idx.find(m.parent_body);
             const auto itc = body_idx.find(m.child_body);
             if (itp == body_idx.end() || itc == body_idx.end()) continue;
@@ -218,31 +300,13 @@ MechanicalMatesSolution run_fk_pass(
             auto &child_pose = sol.body_poses[itc->second];
             if (!parent_pose.visited || child_pose.visited) continue;
 
-            const std::array<double, 3> axis_n = norm3(m.axis_local);
             const std::array<double, 3> world_anchor_p = {
                 parent_pose.world_pos_m[0] + quat_rot(parent_pose.quat_wxyz, m.anchor_parent_m)[0],
                 parent_pose.world_pos_m[1] + quat_rot(parent_pose.quat_wxyz, m.anchor_parent_m)[1],
                 parent_pose.world_pos_m[2] + quat_rot(parent_pose.quat_wxyz, m.anchor_parent_m)[2],
             };
 
-            std::array<double, 4> q_rel{1.0, 0.0, 0.0, 0.0};
-            std::array<double, 3> slide_local{0.0, 0.0, 0.0};
-
-            if (m.kind == MateKind::Revolute || m.kind == MateKind::Gear) {
-                q_rel = quat_axis_deg(axis_n, eff_drive[mi]);
-            } else if (m.kind == MateKind::Prismatic || m.kind == MateKind::RackPinion) {
-                slide_local = {axis_n[0] * eff_drive[mi], axis_n[1] * eff_drive[mi], axis_n[2] * eff_drive[mi]};
-            } else if (m.kind == MateKind::Cylindrical) {
-                q_rel = quat_axis_deg(axis_n, eff_sec[mi]);
-                slide_local = {axis_n[0] * eff_drive[mi], axis_n[1] * eff_drive[mi], axis_n[2] * eff_drive[mi]};
-            } else if (m.kind == MateKind::Spherical) {
-                const auto q1 = quat_axis_deg({0.0, 1.0, 0.0}, eff_drive[mi]);
-                const auto q2 = quat_axis_deg({1.0, 0.0, 0.0}, eff_sec[mi]);
-                q_rel = quat_mul(q1, q2);
-            } else if (m.kind == MateKind::Planar) {
-                slide_local = {eff_drive[mi], eff_sec[mi], 0.0};
-            }
-
+            const auto [q_rel, slide_local] = expected_rel(mi);
             const std::array<double, 4> q_child = quat_mul(parent_pose.quat_wxyz, q_rel);
             const std::array<double, 3> slide_world = quat_rot(parent_pose.quat_wxyz, slide_local);
             const std::array<double, 3> child_anchor_world = quat_rot(q_child, m.anchor_child_m);
@@ -254,6 +318,7 @@ MechanicalMatesSolution run_fk_pass(
             };
             child_pose.visited = true;
             used_in_tree[mi] = true;
+            edge_tree_mate[{m.parent_body, m.child_body}] = m.id;
             progressed = true;
         }
         if (!progressed) break;
@@ -266,47 +331,102 @@ MechanicalMatesSolution run_fk_pass(
             sol.disconnected_bodies.push_back(bp.body_id);
         }
     }
-    for (std::size_t mi = 0; mi < mates.size(); ++mi) {
+    std::set<std::string> inconsistent_set;
+    for (std::size_t mi : ordered_idx) {
         const auto &m = mates[mi];
-        if (m.suppressed || used_in_tree[mi]) continue;
+        if (used_in_tree[mi]) continue;
         const auto itp = body_idx.find(m.parent_body);
         const auto itc = body_idx.find(m.child_body);
         if (itp == body_idx.end() || itc == body_idx.end()) {
             sol.has_inconsistent_loop = true;
-            sol.inconsistent_mate_ids.push_back(m.id);
+            inconsistent_set.insert(m.id);
             continue;
         }
         const auto &pp = sol.body_poses[itp->second];
         const auto &cp = sol.body_poses[itc->second];
         if (!pp.visited || !cp.visited) continue;
+        const auto [q_rel_exp, slide_exp] = expected_rel(mi);
         const auto ap = quat_rot(pp.quat_wxyz, m.anchor_parent_m);
+        const auto sw_exp = quat_rot(pp.quat_wxyz, slide_exp);
         const auto ac = quat_rot(cp.quat_wxyz, m.anchor_child_m);
-        const double ex = (pp.world_pos_m[0] + ap[0]) - (cp.world_pos_m[0] + ac[0]);
-        const double ey = (pp.world_pos_m[1] + ap[1]) - (cp.world_pos_m[1] + ac[1]);
-        const double ez = (pp.world_pos_m[2] + ap[2]) - (cp.world_pos_m[2] + ac[2]);
+        const double ex = (pp.world_pos_m[0] + ap[0] + sw_exp[0]) - (cp.world_pos_m[0] + ac[0]);
+        const double ey = (pp.world_pos_m[1] + ap[1] + sw_exp[1]) - (cp.world_pos_m[1] + ac[1]);
+        const double ez = (pp.world_pos_m[2] + ap[2] + sw_exp[2]) - (cp.world_pos_m[2] + ac[2]);
         double residual_mm = std::sqrt(ex * ex + ey * ey + ez * ez) * 1000.0;
         if (m.kind == MateKind::Prismatic || m.kind == MateKind::Cylindrical || m.kind == MateKind::RackPinion) {
             const auto ax = norm3(quat_rot(pp.quat_wxyz, norm3(m.axis_local)));
             const double proj = ex * ax[0] + ey * ax[1] + ez * ax[2];
             const double px = ex - proj * ax[0], py = ey - proj * ax[1], pz = ez - proj * ax[2];
-            residual_mm = std::sqrt(px * px + py * py + pz * pz) * 1000.0;
+            double perp_mm = std::sqrt(px * px + py * py + pz * pz) * 1000.0;
+            if (std::abs(m.drive_value) > 1e-9) {
+                residual_mm = std::max(perp_mm, residual_mm);
+            } else {
+                residual_mm = perp_mm;
+            }
         }
         sol.max_loop_error_mm = std::max(sol.max_loop_error_mm, residual_mm);
-        bool rot_conflict = false;
-        if (m.kind == MateKind::Rigid) {
-            const double qdot = std::abs(pp.quat_wxyz[0] * cp.quat_wxyz[0] + pp.quat_wxyz[1] * cp.quat_wxyz[1] +
-                                         pp.quat_wxyz[2] * cp.quat_wxyz[2] + pp.quat_wxyz[3] * cp.quat_wxyz[3]);
-            rot_conflict = (qdot < 0.999);
-        } else if (m.kind == MateKind::Revolute || m.kind == MateKind::Cylindrical) {
-            const auto ap_w = norm3(quat_rot(pp.quat_wxyz, norm3(m.axis_local)));
-            const auto ac_w = norm3(quat_rot(cp.quat_wxyz, norm3(m.axis_local)));
-            const double adot = std::abs(ap_w[0] * ac_w[0] + ap_w[1] * ac_w[1] + ap_w[2] * ac_w[2]);
-            rot_conflict = (adot < 0.999);
-        }
+
+        const auto q_target = quat_mul(pp.quat_wxyz, q_rel_exp);
+        const double rot_err_deg = quat_angle_error_deg(cp.quat_wxyz, q_target);
+        sol.max_rot_error_deg = std::max(sol.max_rot_error_deg, rot_err_deg);
+        const bool rot_conflict = rot_err_deg > 0.5;
         if (residual_mm > 0.5 || rot_conflict) {
             sol.has_inconsistent_loop = true;
-            sol.inconsistent_mate_ids.push_back(m.id);
+            inconsistent_set.insert(m.id);
+            if (auto it_e = edge_tree_mate.find({m.parent_body, m.child_body}); it_e != edge_tree_mate.end()) {
+                inconsistent_set.insert(it_e->second);
+            } else if (auto it_er = edge_tree_mate.find({m.child_body, m.parent_body}); it_er != edge_tree_mate.end()) {
+                inconsistent_set.insert(it_er->second);
+            }
         }
+    }
+    sol.inconsistent_mate_ids.assign(inconsistent_set.begin(), inconsistent_set.end());
+
+    // Build Jacobian for independent mobility DOF & detect redundant constraints
+    std::map<std::string, int> col_map;
+    int n_cols = 0;
+    for (std::size_t mi = 0; mi < mates.size(); ++mi) {
+        const auto &m = mates[mi];
+        if (m.suppressed) continue;
+        for (const std::string &bid : {m.parent_body, m.child_body}) {
+            const auto itb = body_idx.find(bid);
+            if (itb != body_idx.end() && !bodies[itb->second].grounded && !col_map.contains(bid)) {
+                col_map[bid] = n_cols;
+                n_cols += 6;
+            }
+        }
+    }
+    std::vector<std::vector<double>> jac_rows;
+    auto add_body_twist_row = [&](const std::string &p_id, const std::string &c_id,
+                                  const std::array<double, 6> &rp, const std::array<double, 6> &rc) {
+        if (n_cols == 0) return;
+        std::vector<double> row(static_cast<std::size_t>(n_cols), 0.0);
+        if (const auto itc = col_map.find(c_id); itc != col_map.end()) {
+            for (int k = 0; k < 6; ++k) row[itc->second + k] += rc[k];
+        }
+        if (const auto itp = col_map.find(p_id); itp != col_map.end()) {
+            for (int k = 0; k < 6; ++k) row[itp->second + k] -= rp[k];
+        }
+        jac_rows.push_back(std::move(row));
+    };
+    auto add_trans_row = [&](const std::string &p_id, const std::string &c_id,
+                             const std::array<double, 3> &wj, const std::array<double, 3> &dw) {
+        const auto itp = body_idx.find(p_id);
+        const auto itc = body_idx.find(c_id);
+        const std::array<double, 3> ppos = (itp != body_idx.end()) ? sol.body_poses[itp->second].world_pos_m : std::array<double, 3>{0, 0, 0};
+        const std::array<double, 3> cpos = (itc != body_idx.end()) ? sol.body_poses[itc->second].world_pos_m : std::array<double, 3>{0, 0, 0};
+        const auto rxd_p = cross3({wj[0] - ppos[0], wj[1] - ppos[1], wj[2] - ppos[2]}, dw);
+        const auto rxd_c = cross3({wj[0] - cpos[0], wj[1] - cpos[1], wj[2] - cpos[2]}, dw);
+        add_body_twist_row(p_id, c_id, {dw[0], dw[1], dw[2], rxd_p[0], rxd_p[1], rxd_p[2]},
+                           {dw[0], dw[1], dw[2], rxd_c[0], rxd_c[1], rxd_c[2]});
+    };
+    auto add_rot_row = [&](const std::string &p_id, const std::string &c_id, const std::array<double, 3> &dw) {
+        add_body_twist_row(p_id, c_id, {0, 0, 0, dw[0], dw[1], dw[2]}, {0, 0, 0, dw[0], dw[1], dw[2]});
+    };
+
+    std::map<std::string, const MechanicalMateSpec *> mate_by_id;
+    for (const auto &m : mates) {
+        if (!m.suppressed) mate_by_id[m.id] = &m;
     }
 
     // Build mate states, DOF count, reaction forces & bearing/fastener safety
@@ -314,8 +434,90 @@ MechanicalMatesSolution run_fk_pass(
         const auto &m = mates[mi];
         if (m.suppressed) continue;
         ++sol.active_mates;
-        sol.total_free_dof += free_dof_for_mate(m.kind);
+        sol.nominal_joint_axis_sum += free_dof_for_mate(m.kind);
         if (violated[mi]) sol.any_limit_violated = true;
+
+        if (body_idx.contains(m.parent_body) && body_idx.contains(m.child_body)) {
+            const auto &pp = sol.body_poses[body_idx[m.parent_body]];
+            const auto wa = quat_rot(pp.quat_wxyz, m.anchor_parent_m);
+            const std::array<double, 3> wj{pp.world_pos_m[0] + wa[0], pp.world_pos_m[1] + wa[1], pp.world_pos_m[2] + wa[2]};
+            std::array<double, 3> aw, uw, vw;
+            orthonormal_basis_from_axis(quat_rot(pp.quat_wxyz, norm3(m.axis_local)), aw, uw, vw);
+            if (m.kind == MateKind::Rigid) {
+                for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                    add_trans_row(m.parent_body, m.child_body, wj, dv);
+                    add_rot_row(m.parent_body, m.child_body, dv);
+                }
+            } else if (m.kind == MateKind::Revolute) {
+                for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                    add_trans_row(m.parent_body, m.child_body, wj, dv);
+                }
+                add_rot_row(m.parent_body, m.child_body, uw);
+                add_rot_row(m.parent_body, m.child_body, vw);
+            } else if (m.kind == MateKind::Prismatic) {
+                add_trans_row(m.parent_body, m.child_body, wj, uw);
+                add_trans_row(m.parent_body, m.child_body, wj, vw);
+                for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                    add_rot_row(m.parent_body, m.child_body, dv);
+                }
+            } else if (m.kind == MateKind::Cylindrical) {
+                add_trans_row(m.parent_body, m.child_body, wj, uw);
+                add_trans_row(m.parent_body, m.child_body, wj, vw);
+                add_rot_row(m.parent_body, m.child_body, uw);
+                add_rot_row(m.parent_body, m.child_body, vw);
+            } else if (m.kind == MateKind::Spherical) {
+                for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                    add_trans_row(m.parent_body, m.child_body, wj, dv);
+                }
+            } else if (m.kind == MateKind::Planar) {
+                add_trans_row(m.parent_body, m.child_body, wj, aw);
+                add_rot_row(m.parent_body, m.child_body, uw);
+                add_rot_row(m.parent_body, m.child_body, vw);
+            } else if (m.kind == MateKind::Gear || m.kind == MateKind::RackPinion) {
+                if (m.kind == MateKind::Gear) {
+                    for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                        add_trans_row(m.parent_body, m.child_body, wj, dv);
+                    }
+                    add_rot_row(m.parent_body, m.child_body, uw);
+                    add_rot_row(m.parent_body, m.child_body, vw);
+                } else {
+                    add_trans_row(m.parent_body, m.child_body, wj, uw);
+                    add_trans_row(m.parent_body, m.child_body, wj, vw);
+                    for (const auto &dv : std::array<std::array<double, 3>, 3>{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}) {
+                        add_rot_row(m.parent_body, m.child_body, dv);
+                    }
+                }
+                if (const auto itcm = mate_by_id.find(m.coupled_mate_id); itcm != mate_by_id.end() && n_cols > 0) {
+                    const auto *cm = itcm->second;
+                    std::array<double, 4> cpq{1, 0, 0, 0};
+                    if (const auto itcp = body_idx.find(cm->parent_body); itcp != body_idx.end()) {
+                        cpq = sol.body_poses[itcp->second].quat_wxyz;
+                    }
+                    const auto cax = norm3(quat_rot(cpq, norm3(cm->axis_local)));
+                    std::vector<double> row(static_cast<std::size_t>(n_cols), 0.0);
+                    if (m.kind == MateKind::Gear) {
+                        if (const auto itc = col_map.find(m.child_body); itc != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itc->second + 3 + k] += aw[k];
+                        if (const auto itp = col_map.find(m.parent_body); itp != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itp->second + 3 + k] -= aw[k];
+                        if (const auto itcc = col_map.find(cm->child_body); itcc != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itcc->second + 3 + k] -= m.gear_ratio * cax[k];
+                        if (const auto itcp2 = col_map.find(cm->parent_body); itcp2 != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itcp2->second + 3 + k] += m.gear_ratio * cax[k];
+                    } else {
+                        if (const auto itc = col_map.find(m.child_body); itc != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itc->second + k] += aw[k];
+                        if (const auto itp = col_map.find(m.parent_body); itp != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itp->second + k] -= aw[k];
+                        if (const auto itcc = col_map.find(cm->child_body); itcc != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itcc->second + 3 + k] -= m.pitch_radius_m * cax[k];
+                        if (const auto itcp2 = col_map.find(cm->parent_body); itcp2 != col_map.end())
+                            for (int k = 0; k < 3; ++k) row[itcp2->second + 3 + k] += m.pitch_radius_m * cax[k];
+                    }
+                    jac_rows.push_back(std::move(row));
+                }
+            }
+        }
 
         SolvedMateState st;
         st.mate_id = m.id;
@@ -371,10 +573,17 @@ MechanicalMatesSolution run_fk_pass(
         }
     }
 
+    const int n_jac_rows = static_cast<int>(jac_rows.size());
+    const int jac_rank = matrix_numerical_rank(std::move(jac_rows), n_cols);
+    sol.independent_dof = std::max(0, n_cols - jac_rank);
+    sol.redundant_constraints = std::max(0, n_jac_rows - jac_rank);
+    sol.total_free_dof = sol.independent_dof;
+
     sol.swept_min_clearance_mm = sol.min_clearance_mm;
     sol.swept_interference = sol.any_interference;
     sol.valid = !sol.has_inconsistent_loop && (sol.disconnected_body_count == 0 || mates.empty());
-    sol.summary = "Mates: " + std::to_string(sol.active_mates) + " | Free DoF: " + std::to_string(sol.total_free_dof) +
+    sol.summary = "Mates: " + std::to_string(sol.active_mates) + " | Indep DoF: " + std::to_string(sol.total_free_dof) +
+                  (sol.redundant_constraints > 0 ? (" | Redundant Constr: " + std::to_string(sol.redundant_constraints)) : "") +
                   (sol.any_limit_violated ? " | LIMIT BREACH" : " | Limits OK") +
                   (sol.any_interference ? " | INTERFERENCE" : "") +
                   (sol.has_inconsistent_loop ? " | INCONSISTENT LOOP" : "") +

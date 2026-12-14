@@ -737,7 +737,38 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
             raise ValueError(f"Invalid non-positive or nonfinite physical input: {nm}={val!r}")
     if not math.isfinite(mach) or mach < 0.0 or not math.isfinite(alpha_deg):
         raise ValueError(f"Invalid mach or alpha_deg: mach={mach!r}, alpha_deg={alpha_deg!r}")
+    structural_material_id = str(spec.get("structural_material_id", "user_specified" if "youngs_modulus_pa" in spec else "cfrp_quasi_iso_default"))
+    fastener_material = str(spec.get("fastener_material", "unspecified"))
+    constitutive_scope = str(spec.get("constitutive_scope", "homogeneous_equivalent_isotropic_solid"))
     res_mode = str(spec.get("mesh_resolution", "medium")).lower()
+
+    scientific_input_payload = {
+        "schema_version": "2.0",
+        "airspeed_m_s": airspeed,
+        "alpha_deg": alpha_deg,
+        "air_density_kg_m3": rho,
+        "mach": mach,
+        "total_mass_kg": mass_kg,
+        "youngs_modulus_pa": e_pa,
+        "yield_strength_mpa": yield_mpa,
+        "structural_material_id": structural_material_id,
+        "fastener_material": fastener_material,
+        "constitutive_scope": constitutive_scope,
+        "mesh_resolution": res_mode,
+        "airfoil_code": airfoil_code,
+        "wingspan_m": float(spec.get("wingspan_m", 1.65)),
+        "root_chord_m": float(spec.get("root_chord_m", 0.28)),
+        "tip_chord_m": float(spec.get("tip_chord_m", 0.16)),
+        "sweep_deg": float(spec.get("sweep_deg", 12.0)),
+        "bc_regions": spec.get("bc_regions") or [],
+        "geometry_sha256": sha256(
+            np.ascontiguousarray(verts, dtype=np.float64).tobytes()
+            + np.ascontiguousarray(tris, dtype=np.int64).tobytes()
+        ).hexdigest(),
+    }
+    input_sha256 = sha256(
+        json.dumps(scientific_input_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
 
     # 1. Surface triangulation geometry
     p0 = verts[tris[:, 0]]
@@ -1086,6 +1117,12 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     result = {
         "schema_version": "2.0",
         "design_rev_hash": spec.get("design_rev_hash"),
+        "input_sha256": input_sha256,
+        "structural_material_id": structural_material_id,
+        "fastener_material": fastener_material,
+        "constitutive_scope": constitutive_scope,
+        "youngs_modulus_pa": e_pa,
+        "yield_strength_mpa": yield_mpa,
         "field_mode": "EMBEDDED_3D_VLM_AND_C3D8I_FEM",
         "aero_solver_disclosure": "3D_VLM_with_BL_and_Wave_Corrections_not_full_3D_RANS",
         "boundary_condition_mode": (
@@ -1114,7 +1151,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "peak_suction_cp": round(float(np.min(panel_cp)), 4),
         "max_positive_cp": round(float(np.max(panel_cp)), 4),
         "peak_von_mises_mpa": round(peak_vm_mpa, 4),
-        "max_disp_mm": round(max_disp_mm, 5),
+        "max_disp_mm": round(max_disp_mm, 8),
         "structural_fos": round(structural_fos, 3),
         "load_transfer_force_error_n": round(load_transfer_err_n, 10),
         "bc_summary": bc_labels,
@@ -1126,8 +1163,36 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
             "calculix_inp": ccx_path_str,
             "vtk_polydata": vtk_path_str,
         },
-        "result_sha256": sha256(f"{n_tris}:{n_fluid_cells}:{len(elem_nodes)}:{int_cl:.4f}:{peak_vm_mpa:.4f}".encode("utf-8")).hexdigest(),
+        "units": {
+            "force": "N",
+            "displacement": "mm",
+            "stress": "MPa",
+            "modulus": "Pa",
+        },
     }
+    scientific_result_for_hash = {
+        k: v
+        for k, v in result.items()
+        if k not in {"exports", "design_rev_hash", "result_sha256"}
+    }
+    scientific_result_for_hash["exact_scalars"] = {
+        "lift_n": float(lift_n),
+        "drag_n": float(drag_n),
+        "cl": float(int_cl),
+        "cd": float(int_cd),
+        "peak_vm_mpa": float(peak_vm_mpa),
+        "max_disp_mm": float(max_disp_mm),
+        "structural_fos": float(structural_fos),
+        "fea_equilibrium_rel_res": float(fea_eq_rel_res),
+    }
+    scientific_result_for_hash["exact_field_sha256"] = sha256(
+        np.ascontiguousarray(panel_cp, dtype=np.float64).tobytes()
+        + np.ascontiguousarray(panel_vm_mpa, dtype=np.float64).tobytes()
+        + np.ascontiguousarray(u_disp, dtype=np.float64).tobytes()
+    ).hexdigest()
+    result["result_sha256"] = sha256(
+        json.dumps(scientific_result_for_hash, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
     if spec.get("field_out_path"):
         fp = Path(spec["field_out_path"])
         fp.parent.mkdir(parents=True, exist_ok=True)

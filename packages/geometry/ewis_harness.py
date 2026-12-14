@@ -183,12 +183,38 @@ def evaluate_ewis_harness(spec: dict[str, Any]) -> dict[str, Any]:
             "waypoints_m": [[round(c, 5) for c in pt] for pt in routed_pts],
         })
 
+    if not wires_raw:
+        return {
+            "schema_version": "1.0",
+            "evaluated_harness_present": False,
+            "compliance_status": "NOT_EVALUATED_EMPTY_HARNESS",
+            "wire_count": 0,
+            "node_count": len(nodes_raw),
+            "bundle_od_mm": 0.0,
+            "derating_factor": None,
+            "total_cut_length_m": 0.0,
+            "total_harness_mass_kg": 0.0,
+            "worst_voltage_drop_v": None,
+            "obstacle_detours": 0,
+            "all_ampacity_ok": False,
+            "all_bend_radius_ok": False,
+            "emi_compliant": False,
+            "emi_warnings": ["No evaluable wires in harness; compliance not established."],
+            "wires": [],
+        }
+
     bundle_od_mm = math.sqrt(sum_d_sq_mm2) * 1.15 if sum_d_sq_mm2 > 0.0 else 0.0
     if has_hv_power and has_unshielded_sensitive:
         emi_warnings.append("AS50881 EMI: Unshielded signal lines co-bundled with >=10A HV power without physical separator")
 
     return {
         "schema_version": "1.0",
+        "evaluated_harness_present": True,
+        "compliance_status": (
+            "COMPLIANT"
+            if (all_ampacity_ok and all_bend_ok and len(emi_warnings) == 0)
+            else "NON_COMPLIANT"
+        ),
         "wire_count": len(routed_wires),
         "node_count": len(nodes_raw),
         "bundle_od_mm": round(bundle_od_mm, 2),

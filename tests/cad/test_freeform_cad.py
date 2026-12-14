@@ -614,3 +614,75 @@ def test_occt_fillet_fallback_and_feature_rollback(tmp_path: Path) -> None:
     assert abs(res_rb["volume_m3"] - 0.06 * 0.04 * 0.012) < 1e-9
 
 
+def test_d03_slot_plate_and_s03_direct_push_pull_normal_inference(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+
+    # D03: Stadium slot (0.453 x 0.145) must sweep outward semicircle ends to exact 453 mm overall span
+    slot_spec = {
+        "part_name": "Stadium Slot Plate",
+        "density_kg_m3": 1580.0,
+        "density_source": "builtin_material_library",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.012,
+                "workplane": {"preset": "XY"},
+                "sketch": {
+                    "entities": [
+                        {
+                            "id": "slot_profile",
+                            "kind": "slot",
+                            "center": [0.0, 0.0],
+                            "length_m": 0.453,
+                            "width_m": 0.145,
+                            "angle_deg": 0.0,
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    res_slot = build_freeform_cad_model(slot_spec, export_dir=tmp_path / "slot")
+    assert res_slot["brep_check_valid"] is True
+    dx = res_slot["bbox_max_m"][0] - res_slot["bbox_min_m"][0]
+    dy = res_slot["bbox_max_m"][1] - res_slot["bbox_min_m"][1]
+    assert abs(max(dx, dy) - 0.453) < 1e-3
+    assert abs(min(dx, dy) - 0.145) < 1e-3
+
+    # S03: direct_push_pull infers outward normal from face when normal is omitted, and rejects zero-delta
+    box_spec = {
+        "part_name": "Implicit PushPull Box",
+        "density_kg_m3": 2700.0,
+        "density_source": "al_6061_t6_asm",
+        "features": [
+            {
+                "op": "extrude_boss",
+                "depth_m": 0.020,
+                "workplane": {"preset": "XY"},
+                "sketch": {"entities": [{"id": "b", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.12, "height_m": 0.12}]},
+            }
+        ],
+    }
+    r_box = build_freeform_cad_model(box_spec)
+    top_f = max(r_box["tessellation"]["faces"], key=lambda f: f["center_m"][2])
+    r_pull = build_freeform_cad_model({
+        **box_spec,
+        "features": [
+            box_spec["features"][0],
+            {"op": "direct_push_pull", "distance_m": 0.010, "workplane": {"face_topo_id": top_f["topo_id"]}},
+        ],
+    })
+    assert r_pull["brep_check_valid"] is True
+    assert abs(r_pull["volume_m3"] - 0.12 * 0.12 * 0.030) < 1e-6
+
+    with pytest.raises(ValueError):
+        build_freeform_cad_model({
+            **box_spec,
+            "features": [
+                box_spec["features"][0],
+                {"op": "direct_push_pull", "distance_m": 0.0, "workplane": {"face_topo_id": top_f["topo_id"]}},
+            ],
+        })
+
+
+

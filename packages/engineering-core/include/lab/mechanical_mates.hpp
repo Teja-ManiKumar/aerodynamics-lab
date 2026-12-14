@@ -82,8 +82,12 @@ struct SolvedMateState {
 struct MechanicalMatesSolution {
     bool valid = false;
     int total_free_dof = 0;
+    int independent_dof = 0;
+    int redundant_constraints = 0;
+    int nominal_joint_axis_sum = 0;
     int active_mates = 0;
     double max_loop_error_mm = 0.0;
+    double max_rot_error_deg = 0.0;
     bool has_inconsistent_loop = false;
     int disconnected_body_count = 0;
     std::vector<std::string> disconnected_bodies;

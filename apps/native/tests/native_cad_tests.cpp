@@ -26,6 +26,8 @@
 #include <memory>
 #include <thread>
 
+static void run_audit_remediation_native_tests();
+
 static void run_phase11_native_tests() {
     const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
     std::filesystem::remove_all(p11_suite);
@@ -295,11 +297,12 @@ static void run_phase12_native_tests() {
 }
 
 int main() {
-    // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils
+    // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils (30 unique loop points, no duplicate TE)
     for (const std::string &code : {"2412", "0012", "4412", "23012", "6412"}) {
         const auto airfoil = aerolab::sample_naca4_airfoil(code, 16);
-        LAB_CHECK(airfoil.size() == 31);
+        LAB_CHECK(airfoil.size() == 30);
         LAB_CHECK(std::abs(airfoil.front().x - 1.0f) < 1e-4f);
+        LAB_CHECK(std::hypot(airfoil.front().x - airfoil.back().x, airfoil.front().z - airfoil.back().z) > 1e-5f);
     }
 
     // 2. Build all 15 VehicleFamily CAD scenes and verify non-empty triangles + CAD edges + realistic T/W
@@ -2867,6 +2870,231 @@ int main() {
     // 26. Phase 12 Runtime Discovery Fail-Closed Guards, Process-Tree Containment & Conformal Cancel Safety
     run_phase12_native_tests();
 
+    // 27. Independent Audit Remediation (D01-D19, S02, Section 30 Presentation Invariance)
+    run_audit_remediation_native_tests();
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
+}
+
+static void run_audit_remediation_native_tests() {
+    const auto audit_dir = std::filesystem::temp_directory_path() / "aerolab_audit_remediation_tests";
+    std::filesystem::remove_all(audit_dir);
+    std::filesystem::create_directories(audit_dir);
+
+    auto wb = std::make_unique<aerolab::AppWorkbench>();
+    wb->init_headless_for_tests(audit_dir);
+    wb->set_no_python_mode(true);
+
+    // D01 & Section 30: Presentation invariance (explode, camera, section cut, shading, selection, display flags, replay)
+    wb->switch_family(aerolab::VehicleFamily::FixedWing);
+    wb->params.explode_factor = 0.0f;
+    wb->rebuild_geometry();
+    const std::string base_mesh_sha = wb->analysis_scene.analysis_mesh_sha256;
+    const std::string base_eng_sha = wb->doc_meta.engineering_input_sha256;
+    const double base_mass = wb->evidence.total_mass_kg;
+    const double base_cl = wb->evidence.cl;
+    const double base_cd = wb->evidence.cd;
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+    const int base_el = wb->cfd_fea_cache.n_solid_elems;
+    const double base_disp = wb->cfd_fea_cache.max_disp_mm;
+    const double base_vm = wb->cfd_fea_cache.peak_vm_mpa;
+
+    // Perturb every presentation control
+    wb->params.explode_factor = 1.25f;
+    wb->camera.yaw_deg = 125.0f;
+    wb->camera.pitch_deg = -15.0f;
+    wb->camera.distance_m = 4.5f;
+    wb->section_cut.enabled = true;
+    wb->section_cut.axis = aerolab::SectionCutAxis::X;
+    wb->section_cut.offset_m = 0.15f;
+    wb->section_cut.flip = true;
+    wb->shading_mode = aerolab::ShadingMode::StressVonMises;
+    wb->selected_part_idx = 1;
+    wb->dark_canvas = true;
+    wb->viewport_layout = aerolab::ViewportLayout::Ortho4View;
+    wb->params.show_class_a_gordon = true;
+    wb->params.spin_phase_rad = 1.4f;
+    wb->evidence.playing = true;
+    wb->evidence.playback_time_s = 0.8f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == base_mesh_sha);
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == base_eng_sha);
+    LAB_CHECK(std::abs(wb->evidence.total_mass_kg - base_mass) < 1e-12);
+    LAB_CHECK(std::abs(wb->evidence.cl - base_cl) < 1e-12);
+    LAB_CHECK(std::abs(wb->evidence.cd - base_cd) < 1e-12);
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.n_solid_elems == base_el);
+    LAB_CHECK(std::abs(wb->cfd_fea_cache.max_disp_mm - base_disp) < 1e-12);
+    LAB_CHECK(std::abs(wb->cfd_fea_cache.peak_vm_mpa - base_vm) < 1e-12);
+
+    // Reset explode -> must match reassembled
+    wb->params.explode_factor = 0.0f;
+    wb->section_cut.enabled = false;
+    wb->dark_canvas = false;
+    wb->params.show_class_a_gordon = false;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == base_mesh_sha);
+
+    // D17: Fasteners decoupled from bulk structural modulus
+    wb->params.nonlinear_fea_mode = 0; // Isotropic TotalLagrangian
+    wb->params.structural_material_id = "alu_6061_t6";
+    wb->params.structural_youngs_modulus_pa = 68.9e9;
+    wb->params.titanium_screws = false;
+    wb->rebuild_geometry();
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+    const double disp_alu_no_ti = wb->cfd_fea_cache.max_disp_mm;
+    const auto emb_no_ti = aerolab::build_embedded_cfd_fea_payload_json(
+        wb->params, wb->analysis_scene, wb->evidence, audit_dir / "f1.json", audit_dir / "e1");
+    wb->params.titanium_screws = true;
+    wb->rebuild_geometry();
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+    LAB_CHECK(std::abs(wb->cfd_fea_cache.max_disp_mm - disp_alu_no_ti) < 1e-9);
+    const auto emb_ti_bolt = aerolab::build_embedded_cfd_fea_payload_json(
+        wb->params, wb->analysis_scene, wb->evidence, audit_dir / "f2.json", audit_dir / "e2");
+    LAB_CHECK(emb_no_ti.find("\"structural_material_id\": \"alu_6061_t6\"") != std::string::npos);
+    LAB_CHECK(emb_ti_bolt.find("\"structural_material_id\": \"alu_6061_t6\"") != std::string::npos);
+    LAB_CHECK(emb_ti_bolt.find("6.89e+10") != std::string::npos);
+    wb->params.structural_material_id = "ti_6al_4v";
+    wb->params.structural_youngs_modulus_pa = 113.8e9;
+    wb->rebuild_geometry();
+    const auto emb_mat_ti = aerolab::build_embedded_cfd_fea_payload_json(
+        wb->params, wb->analysis_scene, wb->evidence, audit_dir / "f3.json", audit_dir / "e3");
+    LAB_CHECK(emb_mat_ti.find("1.138e+11") != std::string::npos);
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea && wb->cfd_fea_cache.max_disp_mm < disp_alu_no_ti);
+
+    // D02: CustomPart & non-flight families refused by RK4 flight
+    wb->new_project(aerolab::VehicleFamily::CustomPart);
+    wb->params.attach_custom_part = false;
+    wb->rebuild_geometry();
+    wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+    LAB_CHECK(!wb->evidence.has_trajectory);
+    LAB_CHECK(wb->evidence.validation_status == "UNSUPPORTED");
+
+    // D03: RoundedPlate dimensions preserved in OCCT build payload (no init_default_freeform_sketch overwrite)
+    wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+    wb->params.active_part.width_m = 0.145f;
+    wb->params.active_part.length_m = 0.453f;
+    wb->params.active_part.freeform_mode = false;
+    const auto occt_pl = aerolab::build_part_occt_cad_payload_json(
+        wb->params.active_part, audit_dir / "occt_mesh.json", audit_dir / "exp_d03", 1);
+    LAB_CHECK(occt_pl.find("0.145") != std::string::npos && occt_pl.find("0.453") != std::string::npos);
+
+    // D04 & D11 & D19: Transient replay, arm_length_m leak, and engineering_input_sha256 across new_project / switch_family
+    wb->new_project(aerolab::VehicleFamily::FixedWing);
+    wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+    LAB_CHECK(wb->evidence.has_trajectory && wb->evidence.playing);
+    const std::string fw_sha = wb->doc_meta.engineering_input_sha256;
+    wb->switch_family(aerolab::VehicleFamily::Multirotor);
+    LAB_CHECK(!wb->evidence.has_trajectory && !wb->evidence.playing && wb->evidence.traj_pos_m.empty());
+    LAB_CHECK(!wb->doc_meta.engineering_input_sha256.empty() && wb->doc_meta.engineering_input_sha256 != fw_sha);
+    wb->params.arm_length_m = 0.029f;
+    wb->rebuild_geometry();
+    LAB_CHECK(!wb->evidence.clearance_ok);
+    wb->new_project(aerolab::VehicleFamily::Multirotor);
+    LAB_CHECK(std::abs(wb->params.arm_length_m - 0.30f) < 1e-4f);
+    LAB_CHECK(wb->evidence.clearance_ok);
+
+    // D05: FAIL status does not artificially throttle thrust_to_weight=2.0 at t=0
+    wb->evidence.thrust_to_weight = 2.0;
+    wb->evidence.validation_status = "FAIL";
+    wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+    LAB_CHECK(wb->evidence.has_trajectory && wb->evidence.max_altitude_m > 2.5);
+
+    // D15: Watertight Multirotor analysis_scene & converged 3D viscous CFD
+    wb->new_project(aerolab::VehicleFamily::Multirotor);
+    wb->rebuild_geometry();
+    {
+        std::vector<std::array<float, 3>> vpos;
+        vpos.reserve(wb->analysis_scene.vertices.size());
+        for (const auto &v : wb->analysis_scene.vertices) vpos.push_back({v.px, v.py, v.pz});
+        const auto srep = lab::validate_cad_surface_integrity(
+            vpos, wb->analysis_scene.indices, wb->analysis_scene.tri_face_ids, false);
+        LAB_CHECK(srep.valid && srep.closed && srep.degenerate_triangles == 0 &&
+                  srep.duplicate_triangles == 0 && srep.open_boundary_edges == 0 && srep.nonmanifold_edges == 0);
+    }
+    wb->params.viscous_cfd_res = 0;
+    wb->run_viscous_3d_cfd_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_viscous_3d && wb->cfd_fea_cache.n_fluid_cells > 1000);
+
+    // D06 & D18: Opposing mates order-independence & duplicate mate redundant constraint count
+    {
+        std::vector<lab::RigidBodyNode> lb{
+            {"base", "Base", 1.0, {0.1, 0.1, 0.05}, true, false},
+            {"link", "Link", 0.5, {0.1, 0.05, 0.05}, false, false},
+        };
+        lab::MechanicalMateSpec ma{"m1", lab::MateKind::Revolute, "base", "link", {0.2, 0, 0}, {0, 0, 0}, {0, 0, 1}, 90.0};
+        lab::MechanicalMateSpec mb{"m2", lab::MateKind::Revolute, "base", "link", {0.2, 0, 0}, {0, 0, 0}, {0, 0, 1}, -90.0};
+        const auto s_fwd = lab::solve_mechanical_mates(lb, {ma, mb}, false, 0.0, 1.0);
+        const auto s_rev = lab::solve_mechanical_mates(lb, {mb, ma}, false, 0.0, 1.0);
+        LAB_CHECK(!s_fwd.valid && !s_rev.valid);
+        LAB_CHECK(s_fwd.has_inconsistent_loop && s_rev.has_inconsistent_loop);
+        LAB_CHECK(s_fwd.max_rot_error_deg > 170.0 && s_rev.max_rot_error_deg > 170.0);
+
+        auto m_base = lab::solve_mechanical_mates(wb->params.mate_bodies, wb->params.mechanical_mates, false, 0.0, 1.0);
+        auto dup_m = wb->params.mechanical_mates;
+        dup_m.push_back(dup_m[0]);
+        dup_m.back().id = "dup_mate_extra";
+        auto m_dup = lab::solve_mechanical_mates(wb->params.mate_bodies, dup_m, false, 0.0, 1.0);
+        LAB_CHECK(m_dup.independent_dof == m_base.independent_dof);
+        LAB_CHECK(m_dup.redundant_constraints > m_base.redundant_constraints);
+    }
+
+    // D12: C++ / Python engineering_input_sha256 consistency when part_studio.active_workplane defaulted
+    {
+        const std::string doc_s = aerolab::WorkerIPC::build_document_v2_json(
+            wb->params, wb->doc_meta, &wb->camera, &wb->section_cut, wb->shading_mode, wb->viewport_layout);
+        auto p_with_wp = lab::json::parse(doc_s);
+        LAB_CHECK(p_with_wp.has_value());
+        const std::string sha_with_wp = lab::compute_v2_engineering_input_sha256(*p_with_wp);
+        auto p_no_wp = *p_with_wp;
+        if (const auto *ps = p_no_wp.find("part_studio"); ps && ps->as_object()) {
+            lab::json::Object ps_obj = *ps->as_object();
+            std::erase_if(ps_obj, [](const auto &kv) { return kv.first == "active_workplane"; });
+            p_no_wp.set("part_studio", lab::json::Value{std::move(ps_obj)});
+        }
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(p_no_wp) == sha_with_wp);
+    }
+
+    // S02: Failed freeform-cad execution MUST overwrite stale ok:true occt_mesh.json
+    {
+        const auto s02_root = audit_dir / "s02_stale_mesh";
+        std::filesystem::create_directories(s02_root);
+        {
+            std::ofstream pm(s02_root / "package_manifest.json", std::ios::trunc);
+            pm << "{\"schema_version\":\"1.0\",\"python_runtime_bundled\":false}\n";
+        }
+        std::filesystem::create_directories(s02_root / "scripts");
+        {
+            std::ofstream lp(s02_root / "scripts" / "lab_project.py", std::ios::trunc);
+            lp << "import sys; sys.exit(2)\n";
+        }
+        aerolab::WorkerIPC s02_ipc(s02_root);
+        const auto stale_mesh = s02_ipc.tmp_dir() / "occt_mesh.json";
+        std::filesystem::create_directories(stale_mesh.parent_path());
+        {
+            std::ofstream sf(stale_mesh, std::ios::trunc);
+            sf << "{\"ok\": true, \"is_valid\": true, \"volume_m3\": 0.123}\n";
+        }
+        aerolab::WorkerJobContext s02_ctx{"p_s02", "r1", 1, "abc", 5000};
+        s02_ipc.launch_python_command("freeform-cad", "{}", "", &s02_ctx);
+        while (s02_ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        aerolab::FreeformBrepCache s02_cache;
+        s02_ipc.consume_pending_occt_mesh(s02_cache);
+        LAB_CHECK(!s02_cache.has_occt_mesh);
+        LAB_CHECK(!s02_cache.occt_exact_brep);
+    }
+
+    wb->shutdown();
+    std::filesystem::remove_all(audit_dir);
 }

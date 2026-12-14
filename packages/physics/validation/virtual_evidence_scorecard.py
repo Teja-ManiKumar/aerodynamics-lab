@@ -24,10 +24,19 @@ def compute_virtual_evidence_scorecard(
         ("mach", mach),
         ("alpha_deg", alpha_deg),
     ):
-        if not math.isfinite(val):
+        if isinstance(val, bool) or not math.isfinite(val):
             raise ValueError(f"{name} must be finite")
+    if cpp_mass_kg <= 0.0 or python_mass_kg <= 0.0:
+        raise ValueError(f"cpp_mass_kg ({cpp_mass_kg}) and python_mass_kg ({python_mass_kg}) must be strictly positive")
+    if mach < 0.0:
+        raise ValueError(f"mach ({mach}) must be non-negative")
+    if benchmark_twin_percent is not None:
+        if isinstance(benchmark_twin_percent, bool) or not math.isfinite(benchmark_twin_percent):
+            raise ValueError("benchmark_twin_percent must be finite")
+        if benchmark_twin_percent < 0.0 or benchmark_twin_percent > 100.0:
+            raise ValueError(f"benchmark_twin_percent ({benchmark_twin_percent}) must lie in [0, 100]")
 
-    mass_rel_diff = abs(cpp_mass_kg - python_mass_kg) / max(1e-9, abs(python_mass_kg))
+    mass_rel_diff = abs(cpp_mass_kg - python_mass_kg) / python_mass_kg
     numerical_parity_pass = mass_rel_diff <= 1e-6
 
     envelope_failures: list[str] = []
@@ -56,6 +65,7 @@ def compute_virtual_evidence_scorecard(
         },
         "pinned_benchmark_status": "DEVELOPMENT",
         "benchmark_twin_percent": benchmark_twin_percent,
+        "benchmark_twin_percent_source": "supplied_unlinked" if benchmark_twin_percent is not None else "none",
         "envelope_failures": envelope_failures,
         "custom_modification_present": has_custom_modified_part,
         "physical_acceptance_granted": False,

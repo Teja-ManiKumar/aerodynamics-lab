@@ -1514,10 +1514,46 @@ std::string compute_v2_engineering_input_sha256(const json::Value &doc_v2) {
         "part_studio", "assembly", "composite_layup", "boundary_conditions",
         "solver_config", "control_graph", "geometry", "experiment",
     };
+    auto is_default_workplane = [](const json::Value *wp) -> bool {
+        if (!wp || !wp->is_object()) return false;
+        const auto *kind = wp->find("kind");
+        const auto *pfid = wp->find("picked_face_id");
+        const auto *ftid = wp->find("face_topo_id");
+        const auto *orig = wp->find("origin_m");
+        const auto *nrm = wp->find("normal");
+        const auto *uax = wp->find("u_axis");
+        const auto *vax = wp->find("v_axis");
+        if (!kind || kind->get_string() != "XY") return false;
+        std::int64_t fid = 0;
+        if (!pfid || !pfid->try_i64(fid) || fid != -1) return false;
+        if (!ftid || !ftid->is_string() || !ftid->get_string().empty()) return false;
+        auto vec_eq = [](const json::Value *v, std::array<double, 3> exp_v) -> bool {
+            if (!v || !v->as_array() || v->as_array()->size() != 3) return false;
+            for (int i = 0; i < 3; ++i) {
+                double d = 0.0;
+                if (!(*v->as_array())[i].try_double(d) || d != exp_v[i]) return false;
+            }
+            return true;
+        };
+        return vec_eq(orig, {0.0, 0.0, 0.0}) &&
+               vec_eq(nrm, {0.0, 0.0, 1.0}) &&
+               vec_eq(uax, {1.0, 0.0, 0.0}) &&
+               vec_eq(vax, {0.0, 1.0, 0.0});
+    };
     json::Value subset{json::Object{}};
     for (const char *k : kSections) {
         if (const auto *v = doc_v2.find(k)) {
-            subset.set(k, *v);
+            if (std::string(k) == "part_studio" && v->is_object()) {
+                json::Value ps_norm = *v;
+                if (is_default_workplane(ps_norm.find("active_workplane"))) {
+                    if (auto *obj = std::get_if<json::Object>(&ps_norm.data)) {
+                        std::erase_if(*obj, [](const auto &kv) { return kv.first == "active_workplane"; });
+                    }
+                }
+                subset.set(k, std::move(ps_norm));
+            } else {
+                subset.set(k, *v);
+            }
         }
     }
     return json::jcs_sha256_hex(subset);

@@ -876,6 +876,7 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
     }
 
     auto mark_failed = [&](const std::string &reason) -> bool {
+        cache.last_attempted_rev_hash = cache.design_rev_hash;
         cache.has_occt_mesh = false;
         cache.occt_exact_brep = false;
         cache.validity_status = GeometryValidityStatus::Failed;
@@ -888,7 +889,7 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
         cache.volume_m3 = 0.0;
         cache.mass_kg = 0.0;
         cache.status_summary = std::string("OCCT B-Rep Failed: ") + reason +
-                               (cache.last_valid_available ? " (last valid snapshot retained)" : "");
+                               (cache.last_valid_available ? " (prior valid solid invalidated pending rebuild/restore)" : "");
         return false;
     };
 
@@ -1034,6 +1035,107 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
                                : ("OCCT B-Rep Failed: " + cache.failure_reason);
     (void)vol_nums;
     return cache.has_occt_mesh;
+}
+
+std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
+                                             const std::filesystem::path &export_dir,
+                                             std::uint64_t design_rev_hash) {
+    if (part.freeform_mode && part.sketch_kind == SketchShapeKind::FreeformBrep &&
+        (!part.freeform_features.empty() || !part.freeform_sketch.entities.empty())) {
+        return build_freeform_cad_payload_json(part, mesh_out_path, export_dir, design_rev_hash);
+    }
+
+    CustomPartParams synth = part;
+    synth.freeform_mode = true;
+    synth.freeform_features.clear();
+    synth.freeform_sketch = FreeformSketchState{};
+    WorkplaneSpec wp = make_workplane_from_normal(-1, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
+    wp.preset = "XY";
+    synth.active_workplane = wp;
+
+    const float w = std::max(0.01f, part.width_m);
+    const float l = std::max(0.02f, part.length_m);
+    const float t = std::max(0.003f, part.thickness_m);
+    const float hr = std::max(0.0f, std::min(part.hole_radius_m, 0.45f * std::min(w, l)));
+
+    FreeformCadFeature boss;
+    boss.op = part.revolve_360 ? FreeformOpKind::Revolve : FreeformOpKind::ExtrudeBoss;
+    boss.depth_m = t;
+    boss.angle_deg = 360.0f;
+    boss.sketch.workplane = wp;
+
+    if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
+        FreeformSketchEntity s;
+        s.id = "slot_profile";
+        s.kind = FreeformEntityKind::Slot;
+        s.x0 = 0.0f; s.y0 = 0.0f;
+        s.x1 = l; s.width_m = w;
+        s.start_deg = 0.0f;
+        boss.sketch.entities.push_back(std::move(s));
+    } else if (part.sketch_kind == SketchShapeKind::RingDuct) {
+        FreeformSketchEntity outer;
+        outer.id = "ring_outer";
+        outer.kind = FreeformEntityKind::Circle;
+        outer.x0 = 0.0f; outer.y0 = 0.0f;
+        outer.radius = 0.5f * w;
+        boss.sketch.entities.push_back(std::move(outer));
+    } else if (part.sketch_kind == SketchShapeKind::HexMount) {
+        FreeformSketchEntity hex;
+        hex.id = "hex_profile";
+        hex.kind = FreeformEntityKind::Polygon;
+        hex.x0 = 0.0f; hex.y0 = 0.0f;
+        hex.radius = 0.5f * w;
+        hex.sides = 6;
+        boss.sketch.entities.push_back(std::move(hex));
+    } else if (part.sketch_kind == SketchShapeKind::AirfoilSection ||
+               part.sketch_kind == SketchShapeKind::CustomPropeller ||
+               part.sketch_kind == SketchShapeKind::CustomBodyShell) {
+        FreeformSketchEntity sp;
+        sp.id = "parametric_outline";
+        sp.kind = FreeformEntityKind::Spline;
+        sp.closed = true;
+        const int n_pts = 16;
+        for (int i = 0; i <= n_pts; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
+            const float x = (0.5f - u) * l;
+            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
+            sp.spline_pts.push_back({x, std::max(0.0005f, yt)});
+        }
+        for (int i = n_pts - 1; i >= 1; --i) {
+            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
+            const float x = (0.5f - u) * l;
+            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
+            sp.spline_pts.push_back({x, -std::max(0.0005f, yt)});
+        }
+        boss.sketch.entities.push_back(std::move(sp));
+    } else {
+        const float hx = 0.5f * l, hy = 0.5f * w;
+        boss.sketch.entities = {
+            {"l0", FreeformEntityKind::Line, false, true, -hx, -hy,  hx, -hy},
+            {"l1", FreeformEntityKind::Line, false, true,  hx, -hy,  hx,  hy},
+            {"l2", FreeformEntityKind::Line, false, true,  hx,  hy, -hx,  hy},
+            {"l3", FreeformEntityKind::Line, false, true, -hx,  hy, -hx, -hy},
+        };
+    }
+    synth.freeform_sketch = boss.sketch;
+    synth.freeform_features.push_back(std::move(boss));
+
+    if (part.sketch_kind == SketchShapeKind::RingDuct || hr > 1e-4f) {
+        const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct)
+                                ? std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w))
+                                : hr;
+        FreeformCadFeature hole;
+        hole.op = FreeformOpKind::ExtrudeCut;
+        hole.depth_m = t * 1.25f;
+        hole.sketch.workplane = wp;
+        hole.sketch.workplane.origin_m = {0.0f, 0.0f, t * 1.05f};
+        hole.sketch.entities = {
+            {"center_hole", FreeformEntityKind::Circle, false, true, 0.0f, 0.0f, 0.0f, 0.0f, cut_r},
+        };
+        synth.freeform_features.push_back(std::move(hole));
+    }
+
+    return build_freeform_cad_payload_json(synth, mesh_out_path, export_dir, design_rev_hash);
 }
 
 std::string serialize_freeform_part_json(const CustomPartParams &part) {
@@ -1308,9 +1410,17 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
                                                 const std::filesystem::path &field_out_path,
                                                 const std::filesystem::path &export_dir) {
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
+    const double bulk_e_pa = (params.structural_youngs_modulus_pa > 0.0 && std::isfinite(params.structural_youngs_modulus_pa))
+                                 ? params.structural_youngs_modulus_pa
+                                 : 42.0e9;
+    const double bulk_yield_mpa = (params.structural_yield_mpa > 0.0 && std::isfinite(params.structural_yield_mpa))
+                                      ? params.structural_yield_mpa
+                                      : (params.family == VehicleFamily::CustomPart ? 275.0 : 240.0);
+    const std::string bulk_mat_id = !params.structural_material_id.empty() ? params.structural_material_id : "cfrp_quasi_iso";
     std::ostringstream oss;
     oss << "{\n"
         << "  \"design_rev_hash\": " << rev_hash << ",\n"
+        << "  \"analysis_mesh_sha256\": \"" << scene.analysis_mesh_sha256 << "\",\n"
         << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
         << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
         << "  \"tip_chord_m\": " << params.tip_chord_m << ",\n"
@@ -1321,8 +1431,11 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
         << "  \"air_density_kg_m3\": " << summary.air_density_kg_m3 << ",\n"
         << "  \"mach\": " << summary.mach << ",\n"
         << "  \"total_mass_kg\": " << std::max(0.1, summary.total_mass_kg) << ",\n"
-        << "  \"youngs_modulus_pa\": " << (params.titanium_screws ? 110.0e9 : 42.0e9) << ",\n"
-        << "  \"yield_strength_mpa\": " << (params.family == VehicleFamily::CustomPart ? 275.0 : 240.0) << ",\n"
+        << "  \"structural_material_id\": \"" << bulk_mat_id << "\",\n"
+        << "  \"fastener_material\": \"" << (params.titanium_screws ? "Ti-6Al-4V" : "Steel_Class_12_9") << "\",\n"
+        << "  \"constitutive_scope\": \"homogeneous_equivalent_isotropic_solid\",\n"
+        << "  \"youngs_modulus_pa\": " << bulk_e_pa << ",\n"
+        << "  \"yield_strength_mpa\": " << bulk_yield_mpa << ",\n"
         << "  \"mesh_resolution\": \"medium\",\n"
         << "  \"field_out_path\": \"" << field_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\"";
@@ -1358,9 +1471,15 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     const auto vm_vals = parse_number_array_section(text, "panel_von_mises_mpa");
     if (cp_vals.empty() || vm_vals.size() != cp_vals.size()) return false;
 
+    cache.n_aero_panels = static_cast<int>(read_num_field(text, "n_aero_panels", 0.0));
     cache.n_fluid_cells = static_cast<int>(read_num_field(text, "n_fluid_cells", 0.0));
     cache.n_boundary_cut_cells = static_cast<int>(read_num_field(text, "n_boundary_cut_cells", 0.0));
     cache.n_solid_elems = static_cast<int>(read_num_field(text, "n_solid_elems", 0.0));
+    cache.request_sha256 = read_str_field(text, "input_sha256", "");
+    cache.result_sha256 = read_str_field(text, "result_sha256", "");
+    cache.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(cache.n_aero_panels) + " panels; " +
+                              std::to_string(cache.n_fluid_cells) + " viz cells)";
+    cache.structural_solver_label = "C3D8I FEM (" + std::to_string(cache.n_solid_elems) + " hex)";
     cache.design_rev_hash = 0;
     {
         const auto kp = text.find("\"design_rev_hash\"");
@@ -1423,8 +1542,11 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     }
 
     cache.has_field = true;
-    cache.status_summary = "3D VLM + C3D8I FEM Solved (" + std::to_string(cache.n_fluid_cells) + " fluid, " +
-                           std::to_string(cache.n_solid_elems) + " hex)";
+    cache.has_viscous_3d = false;
+    cache.has_nonlinear_fea = false;
+    cache.status_summary = "3D VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
+                           std::to_string(cache.n_fluid_cells) + " viz cells) + C3D8I FEM (" +
+                           std::to_string(cache.n_solid_elems) + " hex) Solved";
     return true;
 }
 

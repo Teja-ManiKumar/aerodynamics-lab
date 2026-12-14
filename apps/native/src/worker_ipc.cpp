@@ -402,6 +402,29 @@ void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveE
 }
 
 void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary) {
+    const bool no_flight_model =
+        (params.family == VehicleFamily::CustomPart && !params.attach_custom_part) ||
+        params.family == VehicleFamily::RocketSpacecraft ||
+        params.family == VehicleFamily::Benchmark200 ||
+        params.family == VehicleFamily::Benchmark2000;
+    if (no_flight_model) {
+        summary.has_trajectory = false;
+        summary.playing = false;
+        summary.playback_time_s = 0.0f;
+        summary.duration_s = 0.0f;
+        summary.traj_t_s.clear();
+        summary.traj_pos_m.clear();
+        summary.traj_quat_wxyz.clear();
+        summary.validation_status = "UNSUPPORTED";
+        summary.status_detail =
+            "6-DoF Sim Refused: Selected CAD/benchmark configuration has no aircraft propulsion/flight dynamics model.";
+        std::lock_guard lock(mu_);
+        status_.last_ok = false;
+        status_.summary_line = summary.status_detail;
+        status_.log_lines.push_back(status_.summary_line);
+        return;
+    }
+
     const bool is_winged = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Seaplane ||
                             params.family == VehicleFamily::Jet || params.family == VehicleFamily::MorphingWing ||
                             params.family == VehicleFamily::Tailsitter || params.family == VehicleFamily::FlyingWing ||
@@ -434,9 +457,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
             std::max(0.008, 0.12 * mass_kg * b * b),
         };
         const double lift_tw = (summary.lift_n > 0.01) ? (summary.lift_n / std::max(0.05, mass_kg * 9.80665)) : 0.0;
-        const double effective_tw = (summary.validation_status == "FAIL")
-                                        ? std::min(0.40, std::max(0.05, summary.thrust_to_weight))
-                                        : std::max(0.35, std::max(summary.thrust_to_weight, 0.55 * lift_tw));
+        const double effective_tw = std::max(0.05, std::max(summary.thrust_to_weight, 0.55 * lift_tw));
         fw_cfg.max_thrust_n = (mass_kg * 9.80665 * effective_tw) / rho_ratio;
         fw_cfg.air_density_kg_m3 = rho;
         fw_cfg.wind_world_m_s = {params.wind_x_m_s * gust_gain, params.wind_y_m_s * gust_gain, 0.0};
@@ -458,9 +479,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                            ? 2
                            : (params.family == VehicleFamily::CargoUAV ? 6 : std::clamp(params.rotor_count, 2, 32));
         cfg.air_density_kg_m3 = rho;
-        const double effective_tw = (summary.validation_status == "FAIL")
-                                        ? std::min(0.85, std::max(0.05, summary.thrust_to_weight))
-                                        : std::max(0.05, summary.thrust_to_weight);
+        const double effective_tw = std::max(0.05, summary.thrust_to_weight);
         // flight_rk4 scales max_total_thrust_n by (rho / 1.225); divide here so density is applied once cleanly.
         cfg.max_total_thrust_n = (cfg.mass_kg * 9.80665 * effective_tw) / rho_ratio;
         cfg.cd_a_m2 = (params.family == VehicleFamily::InsectFlapper) ? 0.003 : 0.06;
@@ -1729,10 +1748,34 @@ lab::json::Value build_owned_v2_doc_impl(
     dp.set("wing_asymmetry_diff", static_cast<double>(params.wing_asymmetry_diff));
     dp.set("tail_spread_pct", static_cast<double>(params.tail_spread_pct));
     dp.set("tail_tilt_rad", static_cast<double>(params.tail_tilt_deg) * kDeg2RadDoc);
+    if (!params.structural_material_id.empty() && params.structural_material_id != "cfrp_quasi_iso") {
+        dp.set("structural_material_id", params.structural_material_id);
+        dp.set("structural_youngs_modulus_pa", params.structural_youngs_modulus_pa);
+        dp.set("structural_yield_mpa", params.structural_yield_mpa);
+    }
     doc.set("discipline_params", std::move(dp));
 
     // Part Studio
     lab::json::Value ps{lab::json::Object{}};
+    {
+        lab::json::Value awp{lab::json::Object{}};
+        awp.set("kind", params.active_part.active_workplane.preset);
+        awp.set("picked_face_id", params.active_part.active_workplane.picked_face_id);
+        awp.set("face_topo_id", params.active_part.active_workplane.face_topo_id);
+        awp.set("origin_m", vec3_to_json(params.active_part.active_workplane.origin_m[0],
+                                         params.active_part.active_workplane.origin_m[1],
+                                         params.active_part.active_workplane.origin_m[2]));
+        awp.set("normal", vec3_to_json(params.active_part.active_workplane.normal[0],
+                                       params.active_part.active_workplane.normal[1],
+                                       params.active_part.active_workplane.normal[2]));
+        awp.set("u_axis", vec3_to_json(params.active_part.active_workplane.u_axis[0],
+                                       params.active_part.active_workplane.u_axis[1],
+                                       params.active_part.active_workplane.u_axis[2]));
+        awp.set("v_axis", vec3_to_json(params.active_part.active_workplane.v_axis[0],
+                                       params.active_part.active_workplane.v_axis[1],
+                                       params.active_part.active_workplane.v_axis[2]));
+        ps.set("active_workplane", std::move(awp));
+    }
     ps.set("part_name", params.active_part.part_name);
     ps.set("sketch_kind", sketch_kind_to_str(params.active_part.sketch_kind));
     ps.set("width_m", static_cast<double>(params.active_part.width_m));
@@ -2476,6 +2519,17 @@ bool WorkerIPC::load_document_v2_json(
         read_f(*dp, "wing_asymmetry_diff", cand.wing_asymmetry_diff);
         read_f(*dp, "tail_spread_pct", cand.tail_spread_pct);
         read_f_rad2deg(*dp, "tail_tilt_rad", cand.tail_tilt_deg);
+        if (const auto *smid = dp->find("structural_material_id"); smid && smid->is_string() && !smid->get_string().empty()) {
+            cand.structural_material_id = smid->get_string();
+        }
+        if (const auto *sy = dp->find("structural_youngs_modulus_pa")) {
+            double v = 0.0;
+            if (sy->try_double(v) && v > 0.0) cand.structural_youngs_modulus_pa = v;
+        }
+        if (const auto *syld = dp->find("structural_yield_mpa")) {
+            double v = 0.0;
+            if (syld->try_double(v) && v > 0.0) cand.structural_yield_mpa = v;
+        }
     }
 
     if (const auto *ps = v2.find("part_studio")) {
@@ -2496,6 +2550,20 @@ bool WorkerIPC::load_document_v2_json(
             sketch_from_json(*fsk, cand.active_part.freeform_sketch);
             cand.active_part.active_workplane = cand.active_part.freeform_sketch.workplane;
             solve_sketch_constraints_cpp(cand.active_part.freeform_sketch);
+        }
+        if (const auto *awp = ps->find("active_workplane")) {
+            if (const auto *k = awp->find("kind")) cand.active_part.active_workplane.preset = k->get_string("XY");
+            if (const auto *pf = awp->find("picked_face_id")) pf->try_int(cand.active_part.active_workplane.picked_face_id);
+            if (const auto *ft = awp->find("face_topo_id")) cand.active_part.active_workplane.face_topo_id = ft->get_string();
+            auto read_wp_v3 = [](const lab::json::Value &o, const char *key, std::array<float, 3> &dst) {
+                if (const auto *av = o.find(key); av && av->as_array() && av->as_array()->size() == 3) {
+                    for (int i = 0; i < 3; ++i) (*av->as_array())[i].try_float(dst[i]);
+                }
+            };
+            read_wp_v3(*awp, "origin_m", cand.active_part.active_workplane.origin_m);
+            read_wp_v3(*awp, "normal", cand.active_part.active_workplane.normal);
+            read_wp_v3(*awp, "u_axis", cand.active_part.active_workplane.u_axis);
+            read_wp_v3(*awp, "v_axis", cand.active_part.active_workplane.v_axis);
         }
         if (const auto *fts = ps->find("freeform_features"); fts && fts->as_array()) {
             cand.active_part.freeform_features.clear();
@@ -3210,11 +3278,23 @@ bool WorkerIPC::launch_python_command(
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
             status_.failure_reason = "cancelled_by_user";
             status_.summary_line = "Worker cancelled cleanly on " + cmd;
+            if (cmd == "freeform-cad") {
+                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+                std::filesystem::remove(mesh_p, ec);
+            }
         } else if (timed_out) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::TimedOut;
             status_.failure_reason = "timeout_" + std::to_string(budget_timeout_ms) + "ms";
             status_.summary_line = "Worker timed out (" + std::to_string(budget_timeout_ms) + " ms) on " + cmd;
+            if (cmd == "freeform-cad") {
+                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
+                if (efs.is_open()) {
+                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
+                }
+                pending_occt_mesh_.store(!project_changed);
+            }
         } else if (!spawn_error.empty() || rc != 0) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Failed;
@@ -3224,8 +3304,8 @@ bool WorkerIPC::launch_python_command(
                 : ("Worker exited (" + std::to_string(rc) + ") on " + cmd);
             if (cmd == "freeform-cad") {
                 const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                if (!std::filesystem::exists(mesh_p, ec)) {
-                    std::ofstream efs(lab::to_fs_path(mesh_p));
+                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
+                if (efs.is_open()) {
                     efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
                 }
                 pending_occt_mesh_.store(!project_changed);
@@ -3420,17 +3500,46 @@ bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {
     return false;
 }
 
+#ifdef _WIN32
+namespace {
+std::wstring resolve_default_projects_dir_w() {
+    std::filesystem::path dir;
+    if (const char *up = std::getenv("USERPROFILE"); up && *up) {
+        dir = std::filesystem::path(up) / "Documents" / "AerodynamicsLab" / "Projects";
+        std::error_code ec;
+        lab::create_directories_long_safe(dir, ec);
+        if (ec || !std::filesystem::exists(dir, ec)) {
+            dir.clear();
+        }
+    }
+    if (dir.empty()) {
+        dir = lab::resolve_writable_state_dir({}, "projects");
+        std::error_code ec;
+        lab::create_directories_long_safe(dir, ec);
+    }
+    const std::string utf8 = dir.string();
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), wlen);
+    return out;
+}
+} // namespace
+#endif
+
 std::string native_open_file_dialog(const char *filter_desc, const char *ext) {
 #ifdef _WIN32
     wchar_t file_buf[MAX_PATH] = L"";
     wchar_t filter_w[128] = L"All Files (*.*)\0*.*\0";
     (void)filter_desc;
     (void)ext;
+    const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = init_dir_w.empty() ? nullptr : init_dir_w.c_str();
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) {
         int len = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);
@@ -3452,11 +3561,13 @@ std::string native_save_file_dialog(const char *default_name, const char *filter
     wchar_t filter_w[128] = L"All Files (*.*)\0*.*\0";
     (void)filter_desc;
     (void)ext;
+    const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = init_dir_w.empty() ? nullptr : init_dir_w.c_str();
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
     if (GetSaveFileNameW(&ofn)) {
         int len = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);

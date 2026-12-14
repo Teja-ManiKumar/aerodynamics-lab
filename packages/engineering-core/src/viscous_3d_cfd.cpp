@@ -541,6 +541,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         ccfg.ny = ny;
         ccfg.nz = nz;
         ccfg.use_cut_cells = true;
+        ccfg.allow_overlapping_multi_part = cfg.allow_overlapping_multi_part;
         ccfg.cluster_to_body = cfg.stretch_farfield_grid;
         ccfg.use_custom_bounds = true;
         ccfg.dom_min_m = {dom_min.x, dom_min.y, dom_min.z};

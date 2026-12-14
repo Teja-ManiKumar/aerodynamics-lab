@@ -806,6 +806,9 @@ class PresentationPreferencesV2(DocV2Model):
     pick_face_action: int = 0
 
 
+_DEFAULT_WORKPLANE_DICT = WorkplaneV2().model_dump(mode="json")
+
+
 class EngineeringDocumentV2(DocV2Model):
     schema_id: Literal["aeroforge.engineering_document.v2"] = DOCUMENT_V2_SCHEMA_ID
     document_version: Literal["2.0"] = DOCUMENT_V2_VERSION
@@ -832,6 +835,9 @@ class EngineeringDocumentV2(DocV2Model):
         Excludes presentation_preferences, evidence_records, and mutable revision timestamps.
         """
         full = self.model_dump(mode="json")
+        ps = dict(full["part_studio"])
+        if ps.get("active_workplane") == _DEFAULT_WORKPLANE_DICT:
+            ps.pop("active_workplane", None)
         return {
             "schema_id": full["schema_id"],
             "document_version": full["document_version"],
@@ -841,7 +847,7 @@ class EngineeringDocumentV2(DocV2Model):
             "environment": full["environment"],
             "powertrain_selection": full["powertrain_selection"],
             "discipline_params": full["discipline_params"],
-            "part_studio": full["part_studio"],
+            "part_studio": ps,
             "assembly": full["assembly"],
             "composite_layup": full["composite_layup"],
             "boundary_conditions": full["boundary_conditions"],

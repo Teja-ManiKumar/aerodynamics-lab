@@ -2,6 +2,7 @@
 #include "logo_assets.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "lab/unstructured_poly_fvm.hpp"
+#include "lab/thermal_physics.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -1293,13 +1294,36 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             vdl->AddRectFilled(ImVec2(bx, by + (1.0f - t0) * bh), ImVec2(bx + bw, by + (1.0f - t1) * bh + 0.5f), col);
         }
         vdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(30, 41, 59, 255));
-        const char *hdr = (shading_mode == ShadingMode::StressVonMises) ? "VM (MPa)" : "Scalar Cp";
-        const float vmax = (shading_mode == ShadingMode::StressVonMises) ? static_cast<float>(std::max(1.0, cfd_fea_cache.peak_vm_mpa)) : params.scalar_range_max;
-        const float vmin = (shading_mode == ShadingMode::StressVonMises) ? 0.0f : params.scalar_range_min;
+        const char *hdr = "Scalar Cp";
+        float vmin = params.scalar_range_min;
+        float vmax = params.scalar_range_max;
+        if (shading_mode == ShadingMode::StressVonMises) {
+            hdr = "VM (MPa)";
+            vmin = 0.0f;
+            vmax = static_cast<float>(std::max(1e-4, cfd_fea_cache.peak_vm_mpa));
+        } else if (shading_mode == ShadingMode::PlasticCompositeDamage) {
+            hdr = "Damage FI";
+            vmin = 0.0f;
+            vmax = 1.0f;
+        } else if (shading_mode == ShadingMode::ViscousYPlusThermal) {
+            hdr = "Wall y+ (-)";
+            vmin = 0.0f;
+            vmax = 120.0f;
+        } else if (shading_mode == ShadingMode::SurfaceCurvature) {
+            hdr = "Curv H";
+        }
+        auto fmt_legend = [](char *buf, std::size_t cap, float val) {
+            const float av = std::abs(val);
+            if (av > 0.0f && av < 0.01f) {
+                std::snprintf(buf, cap, "%.2e", val);
+            } else {
+                std::snprintf(buf, cap, "%.2f", val);
+            }
+        };
         char s_max[24], s_mid[24], s_min[24];
-        std::snprintf(s_max, sizeof(s_max), "%.2f", vmax);
-        std::snprintf(s_mid, sizeof(s_mid), "%.2f", 0.5f * (vmax + vmin));
-        std::snprintf(s_min, sizeof(s_min), "%.2f", vmin);
+        fmt_legend(s_max, sizeof(s_max), vmax);
+        fmt_legend(s_mid, sizeof(s_mid), 0.5f * (vmax + vmin));
+        fmt_legend(s_min, sizeof(s_min), vmin);
         vdl->AddText(ImVec2(bx - 4.0f, by - 18.0f), IM_COL32(15, 23, 42, 255), hdr);
         vdl->AddText(ImVec2(bx + bw + 6.0f, by - 4.0f), IM_COL32(15, 23, 42, 255), s_max);
         vdl->AddText(ImVec2(bx + bw + 6.0f, by + 0.5f * bh - 6.0f), IM_COL32(15, 23, 42, 255), s_mid);
@@ -1318,6 +1342,13 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         if (ImGui::Button("Clear Replay")) {
             evidence.has_trajectory = false;
             evidence.playing = false;
+            evidence.playback_time_s = 0.0f;
+            evidence.traj_t_s.clear();
+            evidence.traj_pos_m.clear();
+            evidence.traj_quat_wxyz.clear();
+            if (viewport_) {
+                viewport_->upload_trajectory_path({});
+            }
         }
     }
 
@@ -1430,8 +1461,6 @@ void AppWorkbench::draw_right_inspector() {
                 init_default_freeform_sketch(params.active_part);
             }
             if (ImGui::Button("Build OCCT Solid (STEP/STL/B-Rep)")) {
-                params.active_part.freeform_mode = true;
-                params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
                 trigger_freeform_occt_build();
             }
             changed |= ImGui::SliderFloat("Part Length (m)", &params.active_part.length_m, 0.04f, 0.60f, "%.3f");
@@ -1485,10 +1514,41 @@ void AppWorkbench::draw_right_inspector() {
                                       : (params.family == VehicleFamily::Airliner ? 420.0f : 120.0f);
             changed |= ImGui::SliderFloat("Airspeed (m/s)", &params.airspeed_m_s, 0.5f, max_spd, "%.1f", ImGuiSliderFlags_Logarithmic);
             ImGui::Separator();
-            ImGui::TextDisabled("Standards Fasteners & Harness BOM:");
+            ImGui::TextDisabled("Airframe Structural Material (FEA):");
+            const char *mat_ids[] = {"cfrp_quasi_iso", "alu_6061_t6", "ti_6al_4v", "steel_4130", "pa12_nylon", "pla_fdg"};
+            const char *mat_labels[] = {
+                "CFRP Quasi-Iso (E=45 GPa)",
+                "Alu 6061-T6 (E=68.9 GPa)",
+                "Ti-6Al-4V Grade 5 (E=113.8 GPa)",
+                "Steel 4130 (E=205 GPa)",
+                "Nylon PA12 (E=1.65 GPa)",
+                "PLA Polymer (E=3.5 GPa)"
+            };
+            int mat_idx = 0;
+            for (int mi = 0; mi < 6; ++mi) {
+                if (params.structural_material_id == mat_ids[mi]) {
+                    mat_idx = mi;
+                    break;
+                }
+            }
+            if (ImGui::Combo("Airframe Material", &mat_idx, mat_labels, 6)) {
+                push_undo_snapshot();
+                params.structural_material_id = mat_ids[mat_idx];
+                lab::StructuralMaterialSpec ms{};
+                if (lab::lookup_structural_material(params.structural_material_id, ms)) {
+                    params.structural_youngs_modulus_pa = ms.youngs_modulus_pa;
+                    params.structural_yield_mpa = ms.yield_strength_pa * 1e-6;
+                    if (ms.category != "composite" && params.nonlinear_fea_mode == 2) {
+                        params.nonlinear_fea_mode = 0; // Switch from composite CDM to isotropic TotalLagrangian for metals/polymers
+                    }
+                }
+                changed = true;
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("Standards Fasteners & Harness BOM (Bolts/Screws only):");
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
             changed |= ImGui::Combo("Joint Screw", &params.screw_size_idx, screw_sizes, 6);
-            changed |= ImGui::Checkbox("Ti-6Al-4V Fasteners", &params.titanium_screws);
+            changed |= ImGui::Checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
             changed |= ImGui::SliderInt("Power Wire (AWG)", &params.wire_awg, 10, 22);
             changed |= ImGui::SliderFloat("Exploded View", &params.explode_factor, 0.0f, 1.5f, "%.2f");
             changed |= ImGui::SliderFloat("RF Range (km)", &params.rf_distance_km, 0.2f, 25.0f, "%.1f");
@@ -1566,15 +1626,29 @@ void AppWorkbench::draw_right_inspector() {
         if (params.family != VehicleFamily::RocketSpacecraft) {
             ImGui::Text("CL: %.2f | CD: %.3f | L/D: %.1f", evidence.cl, evidence.cd, evidence.lift_to_drag);
         }
+        auto fmt_sci = [](char *buf, std::size_t cap, double val) {
+            const double av = std::abs(val);
+            if (av > 0.0 && av < 0.01) {
+                std::snprintf(buf, cap, "%.3e", val);
+            } else if (av < 10.0) {
+                std::snprintf(buf, cap, "%.3f", val);
+            } else {
+                std::snprintf(buf, cap, "%.1f", val);
+            }
+        };
         if (evidence.cfd_fea_solved) {
-            ImGui::Text("3D FVM/FEM: %d fluid, %d C3D8 | VM: %.1f MPa | %.2f mm",
-                        evidence.cfd_fluid_cells, evidence.fem_solid_elems,
-                        evidence.fem_peak_vm_mpa, evidence.fem_max_disp_mm);
+            char vm_s[24], disp_s[24];
+            fmt_sci(vm_s, sizeof(vm_s), evidence.fem_peak_vm_mpa);
+            fmt_sci(disp_s, sizeof(disp_s), evidence.fem_max_disp_mm);
+            ImGui::TextWrapped("%s / %s: %d fluid, %d solid | VM: %s MPa | %s mm",
+                               evidence.active_cfd_solver_method.c_str(),
+                               evidence.active_struct_solver_method.c_str(),
+                               evidence.cfd_fluid_cells, evidence.fem_solid_elems, vm_s, disp_s);
         }
         if (evidence.mates_active_count > 0 || evidence.library_parts_count > 0) {
-            ImGui::Text("Library: %d parts (%.3f kg) | %s",
-                        evidence.library_parts_count, evidence.library_parts_mass_kg,
-                        evidence.mates_summary.c_str());
+            ImGui::TextWrapped("Library: %d parts (%.3f kg) | %s",
+                               evidence.library_parts_count, evidence.library_parts_mass_kg,
+                               evidence.mates_summary.c_str());
         }
         draw_polar_plot(evidence);
     }
@@ -1595,7 +1669,7 @@ void AppWorkbench::draw_right_inspector() {
         const char *decision_label = (evidence.validation_status == "FAIL")
             ? "MODELLED LIMIT EXCEEDED"
             : ((evidence.validation_status == "OUT_OF_ENVELOPE") ? "INCONCLUSIVE / UNSUPPORTED" : "EXPLORATORY ONLY");
-        ImGui::TextDisabled("Physical Evidence: %s | Decision: %s", phys_ev_label, decision_label);
+        ImGui::TextWrapped("Physical Evidence: %s | Decision: %s", phys_ev_label, decision_label);
 
         char ready_buf[72];
         std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
@@ -1618,7 +1692,9 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
             ImGui::PopStyleColor();
         } else {
-            ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.08f, 1.0f), "Baseline Ref: N/A (%s)", evidence.benchmark_source_tag.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.75f, 0.45f, 0.08f, 1.0f));
+            ImGui::TextWrapped("Baseline Ref: N/A (%s)", evidence.benchmark_source_tag.c_str());
+            ImGui::PopStyleColor();
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
         if (ImGui::Button("Progressive Boundary Search (Modes 1-5)")) {

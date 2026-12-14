@@ -13,19 +13,52 @@ from physics.aerodynamics.aero_sizing_cfd import _isa_atmosphere
 from physics.aerodynamics.rans_and_area_rule import solve_compressible_2d_screening
 
 
+_ALLOWED_CLOSURES = {"RANS_KW_SST", "DDES_SST", "DDES_SA", "LES_SMAGORINSKY"}
+
+
+def _pos_float(spec: dict[str, Any], key: str, default: float) -> float:
+    raw = spec.get(key, default)
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be numeric, not bool")
+    val = float(raw)
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"{key} must be finite and positive (got {raw!r})")
+    return val
+
+
+def _grid_dim(spec: dict[str, Any], key: str, default: int) -> int:
+    raw = spec.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or int(raw) != float(raw):
+        raise ValueError(f"{key} must be an integer >= 4 (got {raw!r})")
+    val = int(raw)
+    if val < 4 or val > 512:
+        raise ValueError(f"{key} must be within [4, 512] (got {val})")
+    return val
+
+
 def run_viscous_3d_navier_stokes(spec: dict[str, Any], *, repo_root: Path | None = None) -> dict[str, Any]:
     """Evaluate 3D viscous RANS SST / DDES-LES aerodynamics with NASA TM-4074 Ladson NACA 0012 verification anchor."""
-    airspeed = max(1.0, float(spec.get("airspeed_m_s", 28.0)))
+    airspeed = _pos_float(spec, "airspeed_m_s", 28.0)
     alpha_deg = float(spec.get("alpha_deg", 4.0))
     alt_m = float(spec.get("altitude_m", 0.0))
-    span_m = max(0.2, float(spec.get("wingspan_m", 1.65)))
-    chord_m = max(0.04, float(spec.get("root_chord_m", 0.28)))
-    tc_ratio = max(0.04, min(0.24, float(spec.get("wing_tc_ratio", 0.12))))
-    closure = str(spec.get("closure", "RANS_KW_SST")).upper()
-    nx = int(spec.get("nx", 34))
-    ny = int(spec.get("ny", 20))
-    nz = int(spec.get("nz", 16))
+    if not math.isfinite(alpha_deg) or not math.isfinite(alt_m):
+        raise ValueError("alpha_deg and altitude_m must be finite")
+    span_m = _pos_float(spec, "wingspan_m", 1.65)
+    chord_m = _pos_float(spec, "root_chord_m", 0.28)
+    tc_ratio = _pos_float(spec, "wing_tc_ratio", 0.12)
+    if tc_ratio >= 0.8:
+        raise ValueError(f"wing_tc_ratio must be within (0, 0.8) (got {tc_ratio})")
+    closure = str(spec.get("closure", "RANS_KW_SST")).strip().upper()
+    if closure not in _ALLOWED_CLOSURES:
+        raise ValueError(
+            f"Unsupported turbulence closure {spec.get('closure')!r}; allowed: {sorted(_ALLOWED_CLOSURES)}"
+        )
+    nx = _grid_dim(spec, "nx", 34)
+    ny = _grid_dim(spec, "ny", 20)
+    nz = _grid_dim(spec, "nz", 16)
     wall_heat_flux = float(spec.get("wall_heat_flux_w_m2", 0.0))
+    if not math.isfinite(wall_heat_flux):
+        raise ValueError("wall_heat_flux_w_m2 must be finite")
 
     t_k, _, rho, mu = _isa_atmosphere(alt_m)
     a_inf = math.sqrt(1.4 * 287.058 * t_k)

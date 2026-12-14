@@ -460,6 +460,9 @@ struct AircraftDesignParams {
     std::string active_battery_part_id = "bat_6s_10000_hv";
 
     // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
+    std::string structural_material_id = "cfrp_quasi_iso";
+    double structural_youngs_modulus_pa = 42.0e9;
+    double structural_yield_mpa = 240.0;
     int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
     int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (32x18x14), 2=Fine (44x24x18)
     int viscous_cfd_max_iters = 420;
@@ -588,6 +591,7 @@ struct FreeformBrepCache {
     std::vector<std::string> ambiguous_topo_refs;
     std::vector<std::string> unresolved_topo_refs;
     bool last_valid_available = false;
+    std::uint64_t last_attempted_rev_hash = 0;
     std::vector<MeshVertex> last_valid_vertices;
     std::vector<std::uint32_t> last_valid_indices;
     std::vector<int> last_valid_tri_face_ids;
@@ -603,6 +607,17 @@ struct EmbeddedCfdFeaCache {
     bool has_viscous_3d = false;
     bool has_nonlinear_fea = false;
     std::uint64_t design_rev_hash = 0;
+    std::uint64_t document_revision = 0;
+    std::string project_id;
+    std::string engineering_input_sha256;
+    std::string request_sha256;
+    std::string result_sha256;
+    std::string analysis_mesh_sha256;
+    std::string aero_solver_label;
+    std::string structural_solver_label;
+    std::string structural_material_id;
+    double structural_youngs_modulus_pa = 0.0;
+    int n_aero_panels = 0;
     int n_fluid_cells = 0;
     int n_boundary_cut_cells = 0;
     int n_actual_prism_cells = 0;
@@ -668,6 +683,9 @@ struct GeneratedCADScene {
     double aspect_ratio = 0.0;
     lab::MechanicalMatesSolution latest_mates_solution{};
     std::uint64_t geometry_version = 0;
+    std::string analysis_mesh_sha256;
+    std::uint32_t active_solid_id = 0;
+    std::vector<std::uint32_t> tri_solid_ids;
 };
 
 struct CameraOrbitState {
@@ -727,8 +745,11 @@ struct LiveEvidenceSummary {
     double fem_peak_vm_mpa = 0.0;
     double fem_max_disp_mm = 0.0;
     int cfd_fluid_cells = 0;
+    int cfd_aero_panels = 0;
     int fem_solid_elems = 0;
     bool cfd_fea_solved = false;
+    std::string active_cfd_solver_method = "Not Solved";
+    std::string active_struct_solver_method = "Analytical Beam Screening";
     int library_parts_count = 0;
     double library_parts_mass_kg = 0.0;
     int mates_active_count = 0;
