@@ -78,3 +78,65 @@
 5. `.local/cad-venv` Windows worker lifecycle (`test_reusable_worker.py`, `test_worker_resources.py`, `test_worker_admission.py`, `test_worker_record_locking.py`, `test_worker_retirement.py`): **`33/33` passed** (`62.37 s`).
 6. Full host `python -m pytest -v --tb=short`: **`1562 passed, 27 skipped`** (`0 failures`, `1529.53 s`, including all 6 tests in `tests/unit/test_phase12_release_qualification.py`).
 7. Governance scripts (`export_contracts.py --check`, `reconcile_registry.py --check`, `check_master_plan.py --check`, `build_scientific_dossier.py --check`, `generate_capability_matrix.py --check`): **`5/5` exit `0`**.
+
+
+---
+
+## 5. Final Phase 12 Release Closeout Addendum (`9379c1a4` -> `ceec0e34` -> HEAD)
+
+Separate machine-readable closeout evidence: [`vv_phase12_final_closeout.json`](vv_phase12_final_closeout.json) (all prior `vv_*.json` artifacts preserved untouched).
+
+### 5.1 Closeout Defects Corrected
+1. **Removed Project-Controlled Numerical Qualification (`packages/physics/scenarios/desktop_runner.py`):**
+   - Removed the `params.get("whole_trajectory_temporal_verified", False)` bypass that allowed user parameters to mark a run temporally verified. Passing `whole_trajectory_temporal_verified=True` in project parameters without refinement leaves `discretization_verified=False`, `whole_trajectory_temporal_verified=False`, `numerical_status="temporal_qualification_incomplete"`, and `promoted_to_validated=False`.
+2. **Reclassified Endpoint Temporal Refinement (`packages/physics/scenarios/desktop_runner.py`):**
+   - `verify_temporal_refinement=True` now reports `temporal_verification_basis="endpoint_position_and_quantity_refinement_diagnostic"` without promoting endpoint agreement alone to `discretization_verified=True` or `whole_trajectory_temporal_verified=True`. Separately scaled diagnostics (`endpoint_position_diff_m`, `endpoint_position_richardson_est_m`, `endpoint_velocity_diff_m_s`, `endpoint_orientation_geodesic_rad`, `endpoint_angular_velocity_diff_rad_s`, `max_altitude_diff_m`, `final_bus_voltage_diff_v`, `abort_event_agreement`, `effective_dt_ratio`, `promotes_complete_trajectory_qualification=False`) are preserved under `multi_axis_evidence["refinement_diagnostics"]`.
+3. **Full Filesystem-Manifest Correspondence & Symlink/Format Guards (`packages/desktop_worker/windows_packaging.py`):**
+   - `verify_staged_package_integrity()` defines explicit excluded outer metadata (`OUTER_METADATA_FILES = {"SHA256SUMS.txt", "package_manifest.json"}`), enumerates actual disk files via `os.walk(..., followlinks=False)`, rejects any unexpected unlisted disk file (`unexpected_unlisted_payload_file`), normalized/case-folded duplicates, non-root escapes via filesystem-aware `Path.is_relative_to()`, symlinks/Windows reparse points (`_is_unsafe_link`), and platform-binary format mismatches (`PE`/`ELF`/`Mach-O`). Reports structural verification separately (`structural_integrity_ok`, `executable_launch_verified=False`).
+4. **Honest Runtime Capability Manifest Stages (`packages/desktop_worker/windows_packaging.py`, `scripts/package_windows_app.py`):**
+   - Separates `runtime_files_present`, `interpreter_available`, `dependencies_available`, `capability_probe_successful`, and `production_workflow_demonstrated`. Directory presence alone sets `runtime_capability_status="staged_unverified_files_only"` and `supported_bundled_python_capabilities=[]`; `supported_bundled_python_capabilities` is populated only when the runtime probe (`python_runtime\python.exe -s` + `build-custom-part` STEP artifact) succeeds before sealing `SHA256SUMS.txt` and `package_manifest.json`.
+5. **Restricted Safe Update Path (`packages/desktop_worker/windows_packaging.py`):**
+   - Uses atomic `os.open(..., os.O_CREAT | os.O_EXCL | os.O_RDWR)` locking, enforces capability preservation (`rejected_capability_downgrade` if a source-only or unbundled stage attempts to replace a runnable or runtime-bundled installation), preserves backups until post-swap verification passes, marks `simulate_running_lock` as `synthetic_test_fixture_only`, and sets `production_in_place_updater_enabled=False` (`recommended_distribution_mechanism="manual_versioned_standalone_zip_extraction"`).
+
+### 5.2 Final Source-to-Artifact Provenance & Extracted-ZIP Verification (`ceec0e34245b709c4cb5fd7d98413334630baf47`)
+- **Final Local Windows RC ZIP:** `dist/AerodynamicsLab-RC-win64.zip`, **`1,214,678,076` bytes**, `12,790` ZIP entries (`12,788` staged payload files), `sha256: 1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46`, `sbom_sha256: 764fd6c3394e95c9fc10eda1be9de0fd009f1435d23ad668a4dabb2edc7342c4`, `source_commit: ceec0e34245b709c4cb5fd7d98413334630baf47`, `signature_status: unsigned`.
+- **Extracted-ZIP Structural & Source Parity:** Extracted `dist/AerodynamicsLab-RC-win64.zip` into an external directory with spaces and Unicode characters (`Aerolab_ZIP_Ext_Ω_*` / `User State αβγ`): `verify_staged_package_integrity(..., strict_filesystem=True)` passed `12,788 / 12,788` (`mismatches=[]`), and **428 / 428** project-owned source/package/script/data/license blobs matched `git ls-tree -r ceec0e34245b709c4cb5fd7d98413334630baf47` with `0` mismatches.
+- **Extracted-ZIP Functional Workflows (read-only `package_manifest.json` & `AerodynamicsLab.exe`, `PATH=%WINDIR%\System32;%WINDIR%`, `CWD=C:\Windows\System32`, isolated `LOCALAPPDATA`; no OS firewall/network isolation claimed):**
+  - Native GUI/solver modes: `--viscous-cfd` (exit `0`, `9,044,733` B PNG), `--nonlinear-fea --library-demo` (exit `0`, `9,044,733` B PNG), `--benchmark-200 --frames 90` (exit `0`, `mean_fps = 60.0107`), and native+bundled-Python **`--freeform-demo`** without `--no-python` (exit `0`, `9,044,733` B PNG, exported `.step` under isolated `LOCALAPPDATA`).
+  - Direct bundled `python_runtime\python.exe -s scripts\lab_project.py`: `build-custom-part` (`cadquery_occt`, `20,272` B STEP), `import-legacy -> validate-v2 -> save-version-v2 -> validate-v2 -> simulate` all exited `0` (`sim_status="completed"`, `sim_numerical_status="temporal_qualification_incomplete"`, `sim_promoted=False`), with zero `.local/` created in the read-only extracted directory.
+
+### 5.3 Remote Release Workflow (`49336816950`) & Ordinary CI (`49336814216`) on `ceec0e34`
+- **Release Desktop Build ([49336816950](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49336816950)):**
+  - `build-windows-app`: **success** — verified `12,799 / 12,799` files (`WIN_INTEGRITY_OK`), `runtime_capability_status="capability_verified"`, `step_probe_bytes=20342`, `AerodynamicsLab-Windows-x64.zip` (`1,208,128,925` B, `sha256: 423840203d83ecd23566debc62db001e3669fbd5d70af92d3729b14489af3baa`, `sbom_sha256: fafc89f2da716799e09289615aed289bee4bb65b9a1c0b8e73bf3984fd1c33f0`), artifact `AerodynamicsLab-Windows-Standalone` (`id=16784791437`, `374,056,001` B, `sha256:fc5235b74ecebad74586743bdd0ff23ce0fa4c761ca594199f1a6fa75b05269f`).
+  - `build-linux-app`: **success** — ELF native binary bundled, CTest + `xvfb-run` smoke PNG passed, `platform_runtime_qualification="STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN"`, `AerodynamicsLab-Linux-x64.tar.gz` (`5,378,609` B, `sha256: ce48355f73e473fcba94f61c149cf29c0347ff40010de2e097de149a1e4b41b4`), artifact `AerodynamicsLab-Linux-Standalone` (`id=16782438999`, `9,107,518` B, `sha256:ca4b401c1ca72ab0ef1178f3f256d0cfa528158d6c720981ac92e1366efab1af`).
+  - `build-macos-app`: **cancelled** (GitHub `macos-latest` runner queue 15-min timeout before runner assignment; Linux & macOS remain `STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN`).
+- **Ordinary CI on `ceec0e34` ([49336814216](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49336814216)):** `desktop-foundation`, `python-tests`, `web-build`, `windows-worker`, `packaged-app` passed (`5/6`); `macos-native` was cancelled by the same GitHub `macos-latest` queue timeout on both attempts (preceding code commit `9379c1a4` passed `6/6` including `macos-native` in run `49314565578`).
+
+### 5.4 Closeout Sequential Final Regressions (Post-Fix `ceec0e34`)
+- Targeted closeout suite (`verify_release_ci`, `p0a_036`, `plm_release`, `full_software_e2e`, `phase10`, `phase11`, `phase12`): **`29/29` passed** (`544.86 s`).
+- `packages/engineering-core/build` CTest: **`16/16` passed** (`633.45 s`).
+- `apps/native/build` CTest: **`17/17` passed** (`542.04 s`; `native_cad_tests` `152.64 s`).
+- `AerodynamicsLab.exe --smoke-test --no-python` (`4` modes): **`4/4` exit `0`** (`9,044,733` B PNG each).
+- `.local/cad-venv` CAD & assets: **`55/55` passed** (`188.65 s`); Windows worker lifecycle: **`33/33` passed** (`98.01 s`, post-cancel `100.0%` owned-RAM reclaimed; two earlier runs on host pressure/transient scratch hit `insufficient_memory_headroom` / `WinError 3`).
+- Full host `python -m pytest -v --tb=short`: **`1562 passed, 27 skipped`** (`0 failures`, `1669.19 s`; `27` skipped in unbundled host Python for optional raw research packs `test_p0a_005/007/008/009/010/011/013` and host `cadquery` CAD tests covered in `.local/cad-venv`).
+- Governance checks (`export_contracts`, `reconcile_registry`, `check_master_plan`, `build_scientific_dossier`, `generate_capability_matrix`): **`5/5` exit `0`**.
+
+### 5.5 Owner Interactive Acceptance Checklist (Not Yet Executed by Owner)
+1. **Extract & Launch:** Unzip `AerodynamicsLab-RC-win64.zip` to a non-repo user folder with spaces and double-click `AerodynamicsLab.exe`; confirm OpenGL 3.3 Core UI opens cleanly with zero repo or external Python dependencies.
+2. **Create Project:** Use File menu / UI project creation to create a new V2 engineering project (`document_version="2.0"`).
+3. **Create Geometry:** Select a vehicle/part preset and generate 3D parametric geometry in the CAD viewport.
+4. **Modify Dimensions:** Adjust wingspan/chord/part dimensions and verify live 3D mesh and mass/geometry update.
+5. **Create or Edit Assembly:** Inspect or insert standard catalog components/rotors/mates into the assembly scene and check positions/BOM.
+6. **Inspect Exact CAD (`python_runtime` + OCCT):** Trigger freeform OCCT build / STEP export in the UI (without `--no-python`) and confirm a valid STEP AP214 file exports to your user exports folder (`%LOCALAPPDATA%\AerodynamicsLab`).
+7. **Assign Material Properties:** Select or assign a supported material (e.g., `alu_6061_t6` / `cfrp_quasi_iso`) and verify `UNVERIFIED_ESTIMATE` / provenance indicators display honestly.
+8. **Run Supported CFD Experiment:** Trigger a native CFD run (`Viscous 3D CFD`) and inspect progress/convergence behavior.
+9. **Inspect Calculated Results:** Review $C_L$, $C_D$, conservation diagnostics, and surface $C_p$ rendering; confirm open drag/moment limitations are displayed.
+10. **Run Supported Structural Experiment:** Run `Nonlinear / Conformal FEA` (`NL FEA & Plies`) and inspect displacement, Von Mises stress, and safety factor / failure status.
+11. **Execute Flight or Environmental Experiment:** Run 6-DoF RK4 / coupled adverse-weather experiment and confirm telemetry plots and operating-limit verdicts update.
+12. **Inspect Scientific Limitations:** Verify multi-axis evidence displays `UNVALIDATED_CUSTOM` / `DEVELOPMENT` / `temporal_qualification_incomplete` (never promoted to validated flight authority).
+13. **Save Project:** Save the project to a user folder (including Unicode characters if desired) cleanly.
+14. **Close & Reopen Project:** Exit `AerodynamicsLab.exe` completely, relaunch, and reopen the saved V2 file.
+15. **Compare Engineering Identity & Results:** Confirm matching component parameters, `project_sha256` / revision metadata, and reproducible outputs.
+16. **Change Graphics Quality Without Changing Inputs:** Switch shading modes / viewport layout (`Wireframe`, `Ortho4View`) and confirm mass, $C_L$, FoS, and `document_revision` remain identical.
+17. **Request Cancellation:** Start a heavy CFD/FEA or Python worker operation, click Cancel, and confirm prompt cancellation without orphaned background python processes.
+18. **Verify Clean Shutdown:** Close the window normally; verify clean exit (`%LOCALAPPDATA%\AerodynamicsLab` holds user state and the extracted install folder contains no `.local/` directory).

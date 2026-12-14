@@ -1,0 +1,186 @@
+{
+  "schema_version": "1.0",
+  "phase": "FINAL_PHASE_12_RELEASE_CLOSEOUT",
+  "starting_commit": "9379c1a4ad94c98d5d5d7891c0bc9a7dfe1e9be9",
+  "previous_green_ci": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49314565578",
+  "frozen_code_commit": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+  "status_axes": {
+    "software_verification": "PASSED_LOCAL_AND_5_OF_6_CI_WITH_MACOS_QUEUE_CANCEL",
+    "distribution_qualification": "WINDOWS_ZIP_RC_EXTRACTED_AND_VERIFIED_UNSIGNED",
+    "platform_qualification": {
+      "windows_x86_64": "PRIMARY_16GB_INTEL_MEASURED_AND_EXTRACTED_ZIP_VERIFIED",
+      "linux_x86_64": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
+      "macos": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN"
+    },
+    "scientific_qualification": "DEVELOPMENT_AND_UNVALIDATED_CUSTOM_ONLY_0_OF_20_PHYSICAL",
+    "independent_acceptance": "OPEN_PENDING_OWNER_CHECKLIST_SIGNING_AND_PHYSICAL_VALIDATION"
+  },
+  "temporal_qualification_repairs": {
+    "project_param_bypass_removed": true,
+    "endpoint_only_refinement_promotes_trajectory_qualification": false,
+    "default_temporal_basis": "single_step_rk4_richardson_local_proxy",
+    "refined_diagnostic_basis": "endpoint_position_and_quantity_refinement_diagnostic",
+    "numerical_status_without_whole_trajectory_proof": "temporal_qualification_incomplete",
+    "quantity_specific_diagnostics_preserved": [
+      "endpoint_position_diff_m",
+      "endpoint_position_richardson_est_m",
+      "endpoint_velocity_diff_m_s",
+      "endpoint_orientation_geodesic_rad",
+      "endpoint_angular_velocity_diff_rad_s",
+      "max_altitude_diff_m",
+      "final_bus_voltage_diff_v",
+      "abort_event_agreement",
+      "effective_dt_ratio"
+    ]
+  },
+  "packaging_and_update_repairs": {
+    "outer_metadata_files": [
+      "SHA256SUMS.txt",
+      "package_manifest.json"
+    ],
+    "strict_filesystem_unlisted_file_rejection": true,
+    "filesystem_aware_containment_is_relative_to": true,
+    "symlink_and_reparse_point_detection": true,
+    "platform_binary_format_and_arch_verified": true,
+    "capability_manifest_stages_separated": [
+      "runtime_files_present",
+      "interpreter_available",
+      "dependencies_available",
+      "capability_probe_successful",
+      "production_workflow_demonstrated"
+    ],
+    "production_in_place_updater_enabled": false,
+    "recommended_distribution_mechanism": "manual_versioned_standalone_zip_extraction",
+    "capability_downgrade_refused": true,
+    "atomic_lockfile_os_open_excl": true
+  },
+  "windows_release_candidate": {
+    "zip_path": "dist/AerodynamicsLab-RC-win64.zip",
+    "staged_dir": "dist/AerodynamicsLab-RC",
+    "source_commit": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+    "zip_size_bytes": 1214678076,
+    "zip_sha256": "1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46",
+    "zip_entry_count": 12790,
+    "staged_payload_file_count": 12788,
+    "sbom_sha256": "764fd6c3394e95c9fc10eda1be9de0fd009f1435d23ad668a4dabb2edc7342c4",
+    "runtime_capability_status": "capability_verified",
+    "step_probe_bytes": 20342,
+    "signature_status": "unsigned"
+  },
+  "extracted_zip_verification": {
+    "integrity_ok": true,
+    "structural_integrity_ok": true,
+    "verified_files": 12788,
+    "actual_payload_file_count": 12788,
+    "executable_launch_verified": false,
+    "source_to_commit_blobs_checked": 428,
+    "source_to_commit_mismatches": 0,
+    "environment_tested": "External Windows directory with spaces/Unicode, read-only package_manifest.json & AerodynamicsLab.exe, PATH=System32;Windows, CWD=System32, isolated LOCALAPPDATA (no OS firewall/network namespace isolation)"
+  },
+  "extracted_workflows": {
+    "native_cfd_smoke_exit": 0,
+    "native_fea_lib_smoke_exit": 0,
+    "native_freeform_occt_worker_exit": 0,
+    "native_freeform_exports_step_created": true,
+    "native_bench200_exit": 0,
+    "native_bench200_mean_fps": 60.0107,
+    "bundled_cad_build_custom_part_exit": 0,
+    "bundled_cad_backend": "cadquery_occt",
+    "bundled_step_bytes": 20272,
+    "v2_import_exit": 0,
+    "v2_validate_initial_exit": 0,
+    "v2_save_version_exit": 0,
+    "v2_validate_reopened_exit": 0,
+    "v2_simulate_exit": 0,
+    "sim_status": "completed",
+    "sim_numerical_status": "temporal_qualification_incomplete",
+    "sim_promoted_to_validated": false,
+    "install_dir_no_dotlocal": true,
+    "isolated_user_state_created": true
+  },
+  "remote_workflows_on_ceec0e34": {
+    "ci_run": {
+      "run_id": 49336814216,
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49336814216",
+      "desktop_foundation": "success",
+      "python_tests": "success",
+      "web_build": "success",
+      "windows_worker": "success",
+      "packaged_app": "success",
+      "macos_native": "cancelled_by_github_queue_timeout"
+    },
+    "release_desktop_run": {
+      "run_id": 49336816950,
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49336816950",
+      "build_windows_app": {
+        "conclusion": "success",
+        "verified_files": 12799,
+        "runtime_capability_status": "capability_verified",
+        "step_probe_bytes": 20342,
+        "zip_size_bytes": 1208128925,
+        "zip_sha256": "423840203d83ecd23566debc62db001e3669fbd5d70af92d3729b14489af3baa",
+        "sbom_sha256": "fafc89f2da716799e09289615aed289bee4bb65b9a1c0b8e73bf3984fd1c33f0",
+        "artifact_name": "AerodynamicsLab-Windows-Standalone",
+        "artifact_id": 16784791437,
+        "artifact_bytes": 374056001,
+        "artifact_digest": "sha256:fc5235b74ecebad74586743bdd0ff23ce0fa4c761ca594199f1a6fa75b05269f"
+      },
+      "build_linux_app": {
+        "conclusion": "success",
+        "platform_runtime_qualification": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
+        "tar_bytes": 5378609,
+        "tar_sha256": "ce48355f73e473fcba94f61c149cf29c0347ff40010de2e097de149a1e4b41b4",
+        "artifact_name": "AerodynamicsLab-Linux-Standalone",
+        "artifact_id": 16782438999,
+        "artifact_bytes": 9107518,
+        "artifact_digest": "sha256:ca4b401c1ca72ab0ef1178f3f256d0cfa528158d6c720981ac92e1366efab1af"
+      },
+      "build_macos_app": {
+        "conclusion": "cancelled_by_github_queue_timeout"
+      }
+    }
+  },
+  "local_final_regressions": {
+    "targeted_closeout_pytest": {
+      "passed": 29,
+      "total": 29,
+      "duration_s": 544.86
+    },
+    "cad_venv_cad_and_assets": {
+      "passed": 55,
+      "total": 55,
+      "duration_s": 188.65
+    },
+    "cad_venv_worker_lifecycle": {
+      "passed": 33,
+      "total": 33,
+      "duration_s": 98.01,
+      "note": "Prior 2 attempts on constrained/transient host state hit 8 and 1 failures on resource_admission_refused (insufficient_memory_headroom) / scratch path race; clean run passed 33/33 with 100% owned_resident_reclaimed"
+    },
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_s": 633.45
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_s": 542.04
+    },
+    "native_smoke_renders": {
+      "passed": 4,
+      "total": 4,
+      "png_bytes": 9044733
+    },
+    "host_full_pytest": {
+      "passed": 1562,
+      "skipped": 27,
+      "failed": 0,
+      "duration_s": 1669.19
+    },
+    "governance_checks": {
+      "passed": 5,
+      "total": 5
+    }
+  }
+}
