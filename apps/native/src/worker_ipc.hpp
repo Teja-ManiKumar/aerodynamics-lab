@@ -66,6 +66,8 @@ struct WorkerJobStatus {
     double elapsed_ms = 0.0;
     int timeout_ms = 120000;
     std::string active_command;
+    std::string python_runtime_source;
+    bool process_tree_contained = false;
     std::string failure_reason;
     std::string summary_line = "Ready (local C++20 lab_core + Python worker)";
     std::vector<std::string> log_lines;

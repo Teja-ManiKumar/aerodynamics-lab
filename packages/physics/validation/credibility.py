@@ -77,6 +77,9 @@ def propagate_upstream_qualification(
     independent_validation_accepted: bool = False,
     limit_exceeded: bool = False,
     budget_exceeded: bool = False,
+    cancelled: bool = False,
+    numerical_failure: bool = False,
+    invalid_input: bool = False,
     outside_domain: bool = False,
     unsupported_reason: str | None = None,
 ) -> dict[str, Any]:
@@ -94,7 +97,7 @@ def propagate_upstream_qualification(
         limitations.extend(f"unverified:{item}" for item in unverified_items)
 
     def _compute_numerical_status() -> NumericalStatus:
-        if not diagnostics_available:
+        if numerical_failure or not diagnostics_available:
             return NumericalStatus.DIAGNOSTIC_UNAVAILABLE
         if iterative_applicable and not iterative_converged:
             return NumericalStatus.NOT_CONVERGED
@@ -105,7 +108,13 @@ def propagate_upstream_qualification(
         return NumericalStatus.CONVERGED
 
     in_domain_supported = not bool(unsupported_reason) and not bool(outside_domain)
-    numerical_ok = diagnostics_available and (iterative_converged or not iterative_applicable) and discretization_verified and not budget_exceeded
+    execution_ok = not bool(budget_exceeded) and not bool(cancelled) and not bool(numerical_failure) and not bool(invalid_input)
+    numerical_ok = (
+        diagnostics_available
+        and (iterative_converged or not iterative_applicable)
+        and discretization_verified
+        and execution_ok
+    )
     model_validated = bool(independent_validation_accepted and not has_unqualified_upstream and in_domain_supported and numerical_ok)
 
     if unsupported_reason:
@@ -114,6 +123,24 @@ def propagate_upstream_qualification(
         phys = PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
         dec = EngineeringDecisionStatus.OUTSIDE_MODEL_DOMAIN
         limitations.append(f"unsupported:{unsupported_reason}")
+    elif invalid_input:
+        impl = ImplementationStatus.INVALID_INPUT
+        num = NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        phys = PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
+        dec = EngineeringDecisionStatus.INCONCLUSIVE
+        limitations.append("invalid_engineering_input")
+    elif numerical_failure:
+        impl = ImplementationStatus.EXECUTION_FAILED
+        num = NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
+        dec = EngineeringDecisionStatus.INCONCLUSIVE
+        limitations.append("numerical_failure_not_aircraft_failure")
+    elif cancelled:
+        impl = ImplementationStatus.EXECUTION_FAILED
+        num = NumericalStatus.TEMPORAL_INCOMPLETE if diagnostics_available else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
+        dec = EngineeringDecisionStatus.INCONCLUSIVE
+        limitations.append("execution_cancelled_by_user")
     elif budget_exceeded and not limit_exceeded:
         impl = ImplementationStatus.EXECUTION_FAILED
         num = NumericalStatus.TEMPORAL_INCOMPLETE if diagnostics_available else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
@@ -159,6 +186,9 @@ def propagate_upstream_qualification(
         "iterative_convergence_applicable": bool(iterative_applicable),
         "discretization_verified": bool(discretization_verified),
         "budget_exceeded": bool(budget_exceeded),
+        "cancelled": bool(cancelled),
+        "numerical_failure": bool(numerical_failure),
+        "invalid_input": bool(invalid_input),
         "physical_evidence_status": phys.value,
         "engineering_decision_status": dec.value,
         "model_validated": bool(model_validated),

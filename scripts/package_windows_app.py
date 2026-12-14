@@ -13,8 +13,12 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api")]
 
-from desktop_worker.windows_packaging import stage_standalone_package  # noqa: E402
-from export_sbom import build_sbom  # noqa: E402
+from desktop_worker.windows_packaging import (  # noqa: E402
+    stage_portable_python_runtime,
+    stage_standalone_package,
+    verify_bundled_runtime_capabilities,
+    verify_staged_package_integrity,
+)
 
 
 def create_reproducible_installer_archive(package_dir: Path, archive_path: Path) -> dict[str, object]:
@@ -41,17 +45,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target_dir", type=Path)
     parser.add_argument("--zip", dest="zip_path", type=Path, help="Optional reproducible standalone ZIP archive path")
+    parser.add_argument("--bundle-cad-runtime", action="store_true", help="Bundle relocatable standalone python_runtime from local CAD env")
+    parser.add_argument("--python-runtime", type=Path, help="Explicit standalone python_runtime directory to bundle")
+    parser.add_argument("--cad-venv", type=Path, help="Optional source venv to stage relocatable runtime when --bundle-cad-runtime is set")
+    parser.add_argument("--verify-runtime", action="store_true", help="Execute capability probe on bundled python_runtime")
     args = parser.parse_args()
-    summary = stage_standalone_package(args.target_dir, repo_root=ROOT)
-    sbom = build_sbom(ROOT)
-    sbom_path = Path(args.target_dir) / "SBOM_CycloneDX.json"
-    sbom_path.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
-    summary["sbom_path"] = str(sbom_path)
-    summary["sbom_sha256"] = sbom["sbom_sha256"]
-    if args.zip_path is not None:
+
+    rt_dir = args.python_runtime
+    if args.bundle_cad_runtime and rt_dir is None:
+        staged_rt = Path(args.target_dir).resolve() / "python_runtime"
+        stage_portable_python_runtime(staged_rt, venv_root=args.cad_venv)
+        rt_dir = staged_rt
+
+    summary = stage_standalone_package(args.target_dir, repo_root=ROOT, python_runtime_dir=rt_dir)
+    if args.verify_runtime:
+        summary["runtime_verification"] = verify_bundled_runtime_capabilities(args.target_dir)
+    summary["integrity_verification"] = verify_staged_package_integrity(
+        args.target_dir,
+        require_runnable=bool(summary.get("native_binary_bundled")),
+        require_python_runtime=bool(args.bundle_cad_runtime or args.python_runtime),
+        verify_runtime=bool(args.verify_runtime),
+    )
+    if args.zip_path is not None and summary["integrity_verification"]["integrity_ok"]:
         summary["installer_archive"] = create_reproducible_installer_archive(Path(args.target_dir), args.zip_path)
     print(json.dumps(summary, indent=2))
-    return 0
+    return 0 if summary["integrity_verification"]["integrity_ok"] else 2
 
 
 if __name__ == "__main__":

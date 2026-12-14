@@ -197,6 +197,103 @@ static void run_phase11_native_tests() {
     std::filesystem::remove_all(p11_suite);
 }
 
+static void run_phase12_native_tests() {
+    const auto p12_suite = std::filesystem::temp_directory_path() / ("aerolab_p12_" + lab::generate_uuid_v4().substr(0, 8));
+    std::filesystem::remove_all(p12_suite);
+    std::filesystem::create_directories(p12_suite);
+
+    // Clear LAB_PYTHON temporarily so runtime discovery exercises installed/bundled paths only
+#ifdef _WIN32
+    std::wstring prev_copy;
+    if (const wchar_t *prev = _wgetenv(L"LAB_PYTHON")) prev_copy = prev;
+    _wputenv_s(L"LAB_PYTHON", L"");
+#else
+    std::string prev_copy;
+    if (const char *prev = std::getenv("LAB_PYTHON")) prev_copy = prev;
+    unsetenv("LAB_PYTHON");
+#endif
+
+    // 26a. Broken bundled python_runtime MUST refuse silent system-Python fallback
+    {
+        const auto broken_pkg = p12_suite / "InstalledBrokenRuntime";
+        std::filesystem::create_directories(broken_pkg / "python_runtime");
+        std::filesystem::create_directories(broken_pkg / "scripts");
+        std::filesystem::create_directories(broken_pkg / "data" / "components");
+        {
+            std::ofstream pm(broken_pkg / "package_manifest.json", std::ios::trunc);
+            pm << "{\"schema_version\":\"1.0\",\"python_runtime_bundled\":true}\n";
+            std::ofstream lp(broken_pkg / "scripts" / "lab_project.py", std::ios::trunc);
+            lp << "import sys; sys.exit(0)\n";
+        }
+        aerolab::WorkerIPC ipc_broken(broken_pkg);
+        aerolab::WorkerJobContext ctx{"p12_a", "r1", 1, "abc", 5000};
+        LAB_CHECK(ipc_broken.launch_python_command("phase3-4-eval", "{}", "", &ctx));
+        while (ipc_broken.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const auto st = ipc_broken.snapshot_status();
+        LAB_CHECK(!st.last_ok);
+        LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Failed);
+        LAB_CHECK(st.python_runtime_source == "bundled_runtime_broken");
+        LAB_CHECK(st.failure_reason.find("fallback") != std::string::npos);
+        LAB_CHECK(!std::filesystem::exists(broken_pkg / ".local"));
+    }
+
+    // 26b. Unbundled installed package without bundled runtime or LAB_PYTHON refuses silent PATH fallback
+    {
+        const auto unbundled_pkg = p12_suite / "InstalledUnbundled";
+        std::filesystem::create_directories(unbundled_pkg / "scripts");
+        std::filesystem::create_directories(unbundled_pkg / "data" / "components");
+        {
+            std::ofstream pm(unbundled_pkg / "package_manifest.json", std::ios::trunc);
+            pm << "{\"schema_version\":\"1.0\",\"python_runtime_bundled\":false}\n";
+            std::ofstream lp(unbundled_pkg / "scripts" / "lab_project.py", std::ios::trunc);
+            lp << "import sys; sys.exit(0)\n";
+        }
+        aerolab::WorkerIPC ipc_unb(unbundled_pkg);
+        aerolab::WorkerJobContext ctx{"p12_b", "r1", 1, "def", 5000};
+        LAB_CHECK(ipc_unb.launch_python_command("phase3-4-eval", "{}", "", &ctx));
+        while (ipc_unb.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const auto st = ipc_unb.snapshot_status();
+        LAB_CHECK(!st.last_ok);
+        LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Failed);
+        LAB_CHECK(st.python_runtime_source == "unbundled_installed_no_runtime");
+        LAB_CHECK(!std::filesystem::exists(unbundled_pkg / ".local"));
+    }
+
+#ifdef _WIN32
+    _wputenv_s(L"LAB_PYTHON", prev_copy.c_str());
+#else
+    if (prev_copy.empty()) unsetenv("LAB_PYTHON");
+    else setenv("LAB_PYTHON", prev_copy.c_str(), 1);
+#endif
+
+    // 26c. Contained worker execution records process_tree_contained=true on supported platform spawn
+    {
+        const auto repo_root = aerolab::detect_repo_root();
+        aerolab::WorkerIPC ipc_tree(repo_root);
+        aerolab::WorkerJobContext short_ctx{"p12_c", "r1", 1, "ghi", 80};
+        LAB_CHECK(ipc_tree.launch_python_command("phase3-4-eval", "{}", "", &short_ctx));
+        while (ipc_tree.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const auto st = ipc_tree.snapshot_status();
+        LAB_CHECK(st.process_tree_contained);
+        LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::TimedOut);
+    }
+
+    // 26d. Conformal 3D FEA cancellation guard during async solve / clean destruction
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(p12_suite / "wb_cancel");
+        wb->set_no_python_mode(true);
+        wb->params.family = aerolab::VehicleFamily::FixedWing;
+        wb->rebuild_geometry();
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        wb->cfd_cancel_flag.store(true);
+        wb->wait_for_native_solver();
+        LAB_CHECK(!wb->is_native_solver_busy());
+    }
+
+    std::filesystem::remove_all(p12_suite);
+}
+
 int main() {
     // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils
     for (const std::string &code : {"2412", "0012", "4412", "23012", "6412"}) {
@@ -2766,6 +2863,9 @@ int main() {
 
     // 25. Phase 11 Installed Paths, Unicode/Space Paths, Concurrent Worker Isolation, Timeout, Cancel & Superseding
     run_phase11_native_tests();
+
+    // 26. Phase 12 Runtime Discovery Fail-Closed Guards, Process-Tree Containment & Conformal Cancel Safety
+    run_phase12_native_tests();
 
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;

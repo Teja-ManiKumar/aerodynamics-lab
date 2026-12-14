@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0",
+  "phase": "ORIGINAL_PHASE_12_RELEASE_QUALIFICATION_AND_INDEPENDENT_REVIEW",
+  "starting_commit": "562e666bc56665df5caf912feb170d115f863a40",
+  "previous_green_ci": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49285586850",
+  "status_axes": {
+    "software_verification": "PASSED",
+    "distribution_qualification": "WINDOWS_RC_VERIFIED_UNIX_STAGED_ONLY_UNSIGNED",
+    "platform_qualification": "PRIMARY_WIN32_INTEL_16GB_MEASURED_OTHER_TIERS_AND_MAC_LINUX_HARDWARE_OPEN",
+    "scientific_qualification": "DEVELOPMENT_AND_UNVALIDATED_CUSTOM_ONLY_0_OF_20_PHYSICAL",
+    "independent_acceptance": "OPEN_PENDING_OWNER_REVIEWER_AND_PHYSICAL_SIGNOFF"
+  },
+  "narrow_scientific_status_fixes": {
+    "credibility_extra_flags": [
+      "cancelled",
+      "numerical_failure",
+      "invalid_input"
+    ],
+    "desktop_runner_non_iterative_rk4": true,
+    "default_temporal_basis": "single_step_rk4_richardson_local_proxy",
+    "whole_trajectory_refinement_flag": "verify_temporal_refinement",
+    "budget_vs_limit_separation_verified": true
+  },
+  "windows_release_candidate": {
+    "staged_dir": "dist/AerodynamicsLab-RC",
+    "zip_path": "dist/AerodynamicsLab-RC-win64.zip",
+    "distribution_kind": "runnable_release_candidate",
+    "target_platform": "windows",
+    "target_arch": "x86_64",
+    "native_binary_bundled": true,
+    "python_runtime_bundled": true,
+    "python_venv_bundled": false,
+    "staged_file_count": 12788,
+    "zip_file_count": 12790,
+    "zip_size_bytes": 1214659092,
+    "zip_sha256": "978fe74e4941d66453c686b0d4fa2397b6ec740f8cef5c6945794c93a046c876",
+    "sbom_sha256": "764fd6c3394e95c9fc10eda1be9de0fd009f1435d23ad668a4dabb2edc7342c4",
+    "sbom_reconciliation": {
+      "total_components": 439,
+      "bundled_python_distributions_count": 72,
+      "declared_cad_lock_missing_from_bundle": [
+        "uvloop"
+      ],
+      "bundled_not_in_cad_lock": []
+    },
+    "runtime_capability_probe": {
+      "status": "capability_verified",
+      "runtime_verified": true,
+      "capability_verified": true,
+      "exact_cad_available": true,
+      "verified_capabilities": [
+        "exact_occt_brep",
+        "step_export",
+        "python_scientific_worker"
+      ],
+      "step_probe_bytes": 20342
+    },
+    "signature_status": "unsigned"
+  },
+  "external_clean_env_rc_test": {
+    "read_only_install_manifest_and_exe": true,
+    "scrubbed_path_and_system32_cwd": true,
+    "unicode_user_state_dir": true,
+    "rc_smoke_cfd_exit": 0,
+    "rc_smoke_fea_lib_exit": 0,
+    "rc_benchmark_200_exit": 0,
+    "rc_benchmark_200_mean_fps": 60.0231,
+    "rc_bundled_cad_exit": 0,
+    "rc_bundled_import_v2_exit": 0,
+    "rc_bundled_validate_v2_exit": 0,
+    "rc_bundled_simulate_exit": 0,
+    "install_dir_no_dotlocal": true,
+    "user_state_isolated_to_localappdata": true
+  },
+  "test_receipts": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_s": 368.51
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_s": 466.52,
+      "native_cad_tests_duration_s": 108.34
+    },
+    "native_smoke_renders": {
+      "passed": 4,
+      "total": 4,
+      "png_bytes": 9044733
+    },
+    "cad_venv_cad_and_assets": {
+      "passed": 55,
+      "total": 55,
+      "duration_s": 111.69
+    },
+    "cad_venv_worker_lifecycle": {
+      "passed": 33,
+      "total": 33,
+      "duration_s": 62.37
+    },
+    "host_full_pytest": {
+      "passed": 1562,
+      "skipped": 27,
+      "failed": 0,
+      "duration_s": 1529.53
+    },
+    "governance_checks": {
+      "passed": 5,
+      "total": 5
+    }
+  },
+  "governance_preservation": {
+    "tasks_total": 150,
+    "tasks_done": 81,
+    "tasks_pending": 69,
+    "next_builder_task_master_plan": "P0D-018",
+    "first_pending_task_in_array": "P0A-027",
+    "registry_sources": 70,
+    "registry_campaigns_development": 20,
+    "registry_physical_acceptances": 0,
+    "prospective_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW",
+    "electrophysics_lab_modified": false
+  }
+}

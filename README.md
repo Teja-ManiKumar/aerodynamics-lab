@@ -35,16 +35,22 @@ ctest --test-dir apps/native/build --output-on-failure
 .\apps\native\build\AerodynamicsLab.exe
 ```
 
-### Tests, Contracts & Packaging
+### Tests, Contracts & Standalone Packaging
 
 ```powershell
 python -m pytest -q
 python scripts/check_master_plan.py --check
 python scripts/reconcile_registry.py --check
 python scripts/export_contracts.py --check
-python scripts/package_windows_app.py dist/AerodynamicsLab --zip dist/AerodynamicsLab-win64.zip
+python scripts/package_windows_app.py dist/AerodynamicsLab --bundle-cad-runtime --verify-runtime --zip dist/AerodynamicsLab-win64.zip
 python scripts/package_unix_app.py dist/unix --platform both
 ```
+
+### Runtime Modes, Writable State & Hardware Qualification Scope
+
+- **Standalone `--bundle-cad-runtime` vs `--no-python`:** When packaged with `--bundle-cad-runtime` (and verified via `--verify-runtime`), Windows distributions embed a portable Python 3.11 + Open CASCADE (`cadquery` / `OCP`) runtime under `python_runtime/`, allowing installed non-repo launches without system Python. Passing `--no-python` runs purely on the native C++20 `lab_core` workbench while disabling exact OCCT B-Rep/STEP worker commands cleanly. Unbundled source stages without `python_runtime/` require an explicit `LAB_PYTHON` override (silent system-`PATH` fallback is disabled inside installed packages).
+- **Read-Only Install Tree vs OS User Data:** Installed builds treat their installation root as read-only (`package_manifest.json`) and write logs, caches, worker scratch workspaces, keymaps, and exports under `%LOCALAPPDATA%\AerodynamicsLab` (Windows) or `$XDG_STATE_HOME` / `~/.local/state/aerodynamics-lab` (POSIX). Dev checkouts continue using repo-local `.local/`.
+- **Hardware & Signing Status:** Native benchmark qualification has been measured locally on Windows (`Intel Core Ultra 7 155U`, integrated Intel Graphics, `15.5 GiB` usable RAM; see `docs/acceptance/P0A-038.md`). Lower-memory 8 GB PCs, discrete GPUs, macOS interactive Metal UI, Linux GPU OpenGL, and hardware-in-the-loop targets remain unmeasured outside CI. Releases remain **unsigned** (no Authenticode, GPG/DEB signing, or Apple notarization certificate) until official signing credentials and installer/user acceptance are completed.
 
 ## License
 

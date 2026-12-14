@@ -161,6 +161,23 @@ int command_default_timeout_ms(const std::string &cmd) {
     return 120000;
 }
 
+struct ResolvedPythonRuntime {
+    std::filesystem::path exe;
+    std::string source;
+    bool bundled = false;
+    std::string error;
+};
+
+bool manifest_declares_bundled_python(const std::filesystem::path &repo_root) {
+    std::error_code ec;
+    const auto manifest = repo_root / "package_manifest.json";
+    if (!std::filesystem::exists(manifest, ec)) return false;
+    std::ifstream ifs(lab::to_fs_path(manifest));
+    std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    return content.find("\"python_runtime_bundled\": true") != std::string::npos ||
+           content.find("\"python_runtime_bundled\":true") != std::string::npos;
+}
+
 #ifdef _WIN32
 std::wstring utf8_to_wide(const std::string &s) {
     if (s.empty()) return {};
@@ -171,54 +188,79 @@ std::wstring utf8_to_wide(const std::string &s) {
     return out;
 }
 
-std::filesystem::path resolve_python_executable_win(const std::filesystem::path &repo_root) {
+ResolvedPythonRuntime resolve_python_executable_win(const std::filesystem::path &repo_root) {
     std::error_code ec;
     if (const wchar_t *py_env = _wgetenv(L"LAB_PYTHON"); py_env && *py_env) {
         const std::filesystem::path p(py_env);
-        if (std::filesystem::exists(p, ec)) return p;
+        if (std::filesystem::exists(p, ec)) return {p, "explicit_env_override", false, ""};
         wchar_t found[MAX_PATH]{};
         if (SearchPathW(nullptr, py_env, L".exe", MAX_PATH, found, nullptr) > 0) {
-            return std::filesystem::path(found);
+            return {std::filesystem::path(found), "explicit_env_override", false, ""};
         }
-        return {};
+        return {{}, "explicit_env_override_invalid", false, "LAB_PYTHON override does not point to an existing Python executable"};
     }
-    for (const auto &rel : {
-             std::filesystem::path("python_runtime") / "python.exe",
-             std::filesystem::path(".local") / "cad-venv" / "Scripts" / "python.exe",
-         }) {
-        const auto cand = repo_root / rel;
-        if (std::filesystem::exists(cand, ec)) return cand;
+    const bool expect_bundled = std::filesystem::exists(repo_root / "python_runtime", ec) || manifest_declares_bundled_python(repo_root);
+    const auto bundled_exe = repo_root / "python_runtime" / "python.exe";
+    if (expect_bundled) {
+        if (std::filesystem::is_regular_file(bundled_exe, ec)) {
+            return {bundled_exe, "bundled_runtime", true, ""};
+        }
+        return {{}, "bundled_runtime_broken", false,
+                "Bundled python_runtime is declared/present but python_runtime/python.exe is missing (refusing silent system-Python fallback)"};
+    }
+    const auto dev_venv = repo_root / ".local" / "cad-venv" / "Scripts" / "python.exe";
+    if (std::filesystem::is_regular_file(dev_venv, ec)) {
+        return {dev_venv, "dev_venv", false, ""};
+    }
+    if (std::filesystem::exists(repo_root / "package_manifest.json", ec) && !std::filesystem::exists(repo_root / ".git", ec)) {
+        return {{}, "unbundled_installed_no_runtime", false,
+                "Installed distribution has no bundled python_runtime and LAB_PYTHON is not set (use --no-python or install runtime)"};
     }
     wchar_t found[MAX_PATH]{};
     if (SearchPathW(nullptr, L"python.exe", nullptr, MAX_PATH, found, nullptr) > 0) {
-        return std::filesystem::path(found);
+        return {std::filesystem::path(found), "external_system_python_fallback", false, ""};
     }
-    return {};
+    return {{}, "missing", false, "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, dev venv, PATH)"};
 }
 #else
-std::filesystem::path resolve_python_executable_posix(const std::filesystem::path &repo_root) {
+ResolvedPythonRuntime resolve_python_executable_posix(const std::filesystem::path &repo_root) {
     std::error_code ec;
     auto check_exec = [&](const std::filesystem::path &p) -> bool {
-        return !p.empty() && std::filesystem::exists(p, ec) && (access(p.c_str(), X_OK) == 0);
+        return !p.empty() && std::filesystem::is_regular_file(p, ec) && (access(p.c_str(), X_OK) == 0);
     };
     if (const char *py_env = std::getenv("LAB_PYTHON"); py_env && *py_env) {
         const std::filesystem::path p(py_env);
-        if (p.has_parent_path()) return check_exec(p) ? p : std::filesystem::path{};
+        if (p.has_parent_path()) {
+            if (check_exec(p)) return {p, "explicit_env_override", false, ""};
+            return {{}, "explicit_env_override_invalid", false, "LAB_PYTHON override does not resolve to an executable"};
+        }
         if (const char *path_env = std::getenv("PATH")) {
             std::stringstream ss(path_env);
             std::string dir;
             while (std::getline(ss, dir, ':')) {
-                if (check_exec(std::filesystem::path(dir) / py_env)) return std::filesystem::path(dir) / py_env;
+                if (check_exec(std::filesystem::path(dir) / py_env)) {
+                    return {std::filesystem::path(dir) / py_env, "explicit_env_override", false, ""};
+                }
             }
         }
-        return {};
+        return {{}, "explicit_env_override_invalid", false, "LAB_PYTHON override not found on PATH"};
     }
-    for (const auto &rel : {
-             std::filesystem::path("python_runtime") / "bin" / "python3",
-             std::filesystem::path(".local") / "cad-venv" / "bin" / "python",
-         }) {
-        const auto cand = repo_root / rel;
-        if (check_exec(cand)) return cand;
+    const bool expect_bundled = std::filesystem::exists(repo_root / "python_runtime", ec) || manifest_declares_bundled_python(repo_root);
+    if (expect_bundled) {
+        for (const auto &cand : {
+                 repo_root / "python_runtime" / "bin" / "python3",
+                 repo_root / "python_runtime" / "bin" / "python",
+             }) {
+            if (check_exec(cand)) return {cand, "bundled_runtime", true, ""};
+        }
+        return {{}, "bundled_runtime_broken", false,
+                "Bundled python_runtime is declared/present but interpreter is missing or non-executable (refusing silent system-Python fallback)"};
+    }
+    const auto dev_venv = repo_root / ".local" / "cad-venv" / "bin" / "python";
+    if (check_exec(dev_venv)) return {dev_venv, "dev_venv", false, ""};
+    if (std::filesystem::exists(repo_root / "package_manifest.json", ec) && !std::filesystem::exists(repo_root / ".git", ec)) {
+        return {{}, "unbundled_installed_no_runtime", false,
+                "Installed distribution has no bundled python_runtime and LAB_PYTHON is not set (use --no-python or install runtime)"};
     }
     if (const char *path_env = std::getenv("PATH")) {
         for (const char *exe_name : {"python3", "python"}) {
@@ -226,11 +268,11 @@ std::filesystem::path resolve_python_executable_posix(const std::filesystem::pat
             std::string dir;
             while (std::getline(ss, dir, ':')) {
                 const auto cand = std::filesystem::path(dir) / exe_name;
-                if (check_exec(cand)) return cand;
+                if (check_exec(cand)) return {cand, "external_system_python_fallback", false, ""};
             }
         }
     }
-    return {};
+    return {{}, "missing", false, "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, dev venv, PATH)"};
 }
 #endif
 
@@ -250,6 +292,13 @@ std::filesystem::path detect_repo_root() {
     }
 #endif
     if (const auto exe_dir = detect_executable_dir(); !exe_dir.empty()) {
+        for (const auto &bundle_rel : {
+                 exe_dir / ".." / "share" / "aerodynamics-lab", // Linux AppDir (usr/bin/../share/aerodynamics-lab)
+                 exe_dir / ".." / "Resources",                  // macOS .app (Contents/MacOS/../Resources)
+             }) {
+            const auto cand = std::filesystem::weakly_canonical(bundle_rel, ec);
+            if (!cand.empty() && is_aerolab_resource_root(cand)) return cand;
+        }
         if (const auto found = walk_up_for_resource_root(exe_dir); !found.empty()) {
             return found;
         }
@@ -2900,6 +2949,8 @@ bool WorkerIPC::launch_python_command(
         status_.elapsed_ms = 0.0;
         status_.timeout_ms = budget_timeout_ms;
         status_.active_command = cmd;
+        status_.python_runtime_source.clear();
+        status_.process_tree_contained = false;
         status_.failure_reason.clear();
         status_.summary_line = "Queued local worker: " + cmd + "...";
         status_.log_lines.push_back("> python scripts/lab_project.py " + cmd + " [job=" + job_id.substr(0, 8) + "]");
@@ -2942,12 +2993,15 @@ bool WorkerIPC::launch_python_command(
         int rc = -1;
         bool timed_out = false;
         bool cancelled = false;
+        bool tree_contained = false;
+        std::string runtime_source;
         std::string spawn_error;
 
 #ifdef _WIN32
-        const auto py_path = resolve_python_executable_win(repo_root_);
-        if (py_path.empty()) {
-            spawn_error = "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, PATH)";
+        const auto rt = resolve_python_executable_win(repo_root_);
+        runtime_source = rt.source;
+        if (rt.exe.empty()) {
+            spawn_error = rt.error;
         } else if (!std::filesystem::exists(script_path, ec)) {
             spawn_error = "Worker entry script missing: " + script_path.string();
         } else {
@@ -2960,81 +3014,100 @@ bool WorkerIPC::launch_python_command(
                 q.push_back(L'"');
                 return q;
             };
-            std::wstring cmdline = win_quote_w(py_path.wstring()) + L" " + win_quote_w(script_path.wstring()) + L" " +
-                                   utf8_to_wide(cmd) + L" " + win_quote_w(in_file.wstring()) + L" " +
-                                   win_quote_w(out_file.wstring()) + L" --error-output " + win_quote_w(err_file.wstring());
+            std::wstring cmdline = win_quote_w(rt.exe.wstring()) + L" ";
+            if (rt.bundled) cmdline += L"-s ";
+            cmdline += win_quote_w(script_path.wstring()) + L" " + utf8_to_wide(cmd) + L" " +
+                       win_quote_w(in_file.wstring()) + L" " + win_quote_w(out_file.wstring()) +
+                       L" --error-output " + win_quote_w(err_file.wstring());
             if (!note.empty()) {
                 cmdline += L" --note " + win_quote_w(utf8_to_wide(note));
             }
             HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+            bool job_configured = false;
             if (hJob != nullptr) {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
                 jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+                job_configured = SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli)) != FALSE;
             }
-            STARTUPINFOW si{};
-            PROCESS_INFORMATION pi{};
-            si.cb = sizeof(si);
-            const DWORD create_flags = CREATE_NO_WINDOW | (hJob != nullptr ? CREATE_SUSPENDED : 0);
-            if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, create_flags, nullptr,
-                               repo_root_.wstring().c_str(), &si, &pi)) {
-                if (hJob != nullptr) {
-                    if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
-                        CloseHandle(hJob);
-                        hJob = nullptr;
-                    }
-                    ResumeThread(pi.hThread);
-                }
-                {
-                    std::lock_guard lock(mu_);
-                    status_.lifecycle_state = WorkerLifecycleState::Running;
-                    status_.summary_line = "Running local worker: " + cmd + "...";
-                }
-                DWORD wait_rc = WAIT_TIMEOUT;
-                for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
-                    if (cancel_requested_.load()) {
-                        cancelled = true;
-                        if (hJob != nullptr) TerminateJobObject(hJob, 130);
-                        TerminateProcess(pi.hProcess, 130);
-                        WaitForSingleObject(pi.hProcess, 1500);
-                        rc = 130;
-                        break;
-                    }
-                    const DWORD slice = static_cast<DWORD>(std::min(50, budget_timeout_ms - ms));
-                    wait_rc = WaitForSingleObject(pi.hProcess, slice);
-                    if (wait_rc != WAIT_TIMEOUT) break;
-                }
-                if (!cancelled && wait_rc == WAIT_TIMEOUT) {
-                    timed_out = true;
-                    if (hJob != nullptr) TerminateJobObject(hJob, 124);
-                    TerminateProcess(pi.hProcess, 124);
-                    WaitForSingleObject(pi.hProcess, 2000);
-                    rc = 124;
-                } else if (!cancelled) {
-                    DWORD exit_code = 1;
-                    GetExitCodeProcess(pi.hProcess, &exit_code);
-                    rc = static_cast<int>(exit_code);
-                }
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
+            if (!job_configured) {
+                if (hJob != nullptr) CloseHandle(hJob);
+                spawn_error = "Win32 Job Object process-tree containment setup failed (win32_err=" +
+                              std::to_string(GetLastError()) + ")";
             } else {
-                spawn_error = "CreateProcessW failed (win32_err=" + std::to_string(GetLastError()) + ")";
-            }
-            if (hJob != nullptr) {
+                STARTUPINFOW si{};
+                PROCESS_INFORMATION pi{};
+                si.cb = sizeof(si);
+                const DWORD create_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+                if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, create_flags, nullptr,
+                                   repo_root_.wstring().c_str(), &si, &pi)) {
+                    if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+                        const DWORD assign_err = GetLastError();
+                        TerminateProcess(pi.hProcess, 1);
+                        WaitForSingleObject(pi.hProcess, 1000);
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                        spawn_error = "Win32 AssignProcessToJobObject failed (win32_err=" +
+                                      std::to_string(assign_err) + "); worker aborted rather than running uncontained";
+                    } else {
+                        tree_contained = true;
+                        ResumeThread(pi.hThread);
+                        {
+                            std::lock_guard lock(mu_);
+                            status_.python_runtime_source = runtime_source;
+                            status_.process_tree_contained = true;
+                            status_.lifecycle_state = WorkerLifecycleState::Running;
+                            status_.summary_line = "Running local worker: " + cmd + "...";
+                        }
+                        DWORD wait_rc = WAIT_TIMEOUT;
+                        for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
+                            if (cancel_requested_.load()) {
+                                cancelled = true;
+                                TerminateJobObject(hJob, 130);
+                                TerminateProcess(pi.hProcess, 130);
+                                WaitForSingleObject(pi.hProcess, 1500);
+                                rc = 130;
+                                break;
+                            }
+                            const DWORD slice = static_cast<DWORD>(std::min(50, budget_timeout_ms - ms));
+                            wait_rc = WaitForSingleObject(pi.hProcess, slice);
+                            if (wait_rc != WAIT_TIMEOUT) break;
+                        }
+                        if (!cancelled && wait_rc == WAIT_TIMEOUT) {
+                            timed_out = true;
+                            TerminateJobObject(hJob, 124);
+                            TerminateProcess(pi.hProcess, 124);
+                            WaitForSingleObject(pi.hProcess, 2000);
+                            rc = 124;
+                        } else if (!cancelled) {
+                            DWORD exit_code = 1;
+                            GetExitCodeProcess(pi.hProcess, &exit_code);
+                            rc = static_cast<int>(exit_code);
+                        }
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    }
+                } else {
+                    spawn_error = "CreateProcessW failed (win32_err=" + std::to_string(GetLastError()) + ")";
+                }
                 CloseHandle(hJob);
             }
         }
 #else
-        const auto py_path = resolve_python_executable_posix(repo_root_);
-        if (py_path.empty()) {
-            spawn_error = "Python runtime executable not found (checked LAB_PYTHON, bundled runtime, PATH)";
+        const auto rt = resolve_python_executable_posix(repo_root_);
+        runtime_source = rt.source;
+        if (rt.exe.empty()) {
+            spawn_error = rt.error;
         } else if (!std::filesystem::exists(script_path, ec)) {
             spawn_error = "Worker entry script missing: " + script_path.string();
         } else {
-            std::vector<std::string> args = {
-                py_path.string(), script_path.string(), cmd, in_file.string(), out_file.string(),
-                "--error-output", err_file.string(),
-            };
+            std::vector<std::string> args = {rt.exe.string()};
+            if (rt.bundled) args.emplace_back("-s");
+            args.emplace_back(script_path.string());
+            args.emplace_back(cmd);
+            args.emplace_back(in_file.string());
+            args.emplace_back(out_file.string());
+            args.emplace_back("--error-output");
+            args.emplace_back(err_file.string());
             if (!note.empty()) {
                 args.emplace_back("--note");
                 args.emplace_back(note);
@@ -3053,21 +3126,40 @@ bool WorkerIPC::launch_python_command(
                 execvp(argv_exec[0], argv_exec.data());
                 _exit(127);
             } else if (pid > 0) {
+                if (setpgid(pid, pid) == 0 || errno == EACCES || errno == ESRCH) {
+                    tree_contained = true;
+                }
                 {
                     std::lock_guard lock(mu_);
+                    status_.python_runtime_source = runtime_source;
+                    status_.process_tree_contained = tree_contained;
                     status_.lifecycle_state = WorkerLifecycleState::Running;
                     status_.summary_line = "Running local worker: " + cmd + "...";
                 }
                 int status = 0;
                 bool finished = false;
+                bool leader_reaped = false;
+                auto pgroup_alive = [&]() -> bool {
+                    return (kill(-pid, 0) == 0) || (errno == EPERM);
+                };
                 auto terminate_tree_posix = [&]() {
                     kill(-pid, SIGTERM);
                     for (int g = 0; g < 1500; g += 50) {
-                        if (waitpid(pid, &status, WNOHANG) > 0) return;
+                        if (!leader_reaped && waitpid(pid, &status, WNOHANG) > 0) {
+                            leader_reaped = true;
+                        }
+                        if (leader_reaped && !pgroup_alive()) return;
                         std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     }
                     kill(-pid, SIGKILL);
-                    waitpid(pid, &status, 0);
+                    if (!leader_reaped) {
+                        waitpid(pid, &status, 0);
+                        leader_reaped = true;
+                    }
+                    for (int g = 0; g < 500 && pgroup_alive(); g += 25) {
+                        kill(-pid, SIGKILL);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
                 };
                 for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
                     if (cancel_requested_.load()) {
@@ -3079,6 +3171,7 @@ bool WorkerIPC::launch_python_command(
                     }
                     const pid_t wr = waitpid(pid, &status, WNOHANG);
                     if (wr > 0) {
+                        leader_reaped = true;
                         rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
                         finished = true;
                         break;
@@ -3108,6 +3201,8 @@ bool WorkerIPC::launch_python_command(
         std::lock_guard lock(mu_);
         status_.running = false;
         status_.elapsed_ms = elapsed_ms;
+        status_.python_runtime_source = runtime_source;
+        status_.process_tree_contained = tree_contained;
         const bool project_changed = !active_project_id_.empty() && !eff_ctx.project_id.empty() &&
                                      (active_project_id_ != eff_ctx.project_id);
         if (cancelled) {

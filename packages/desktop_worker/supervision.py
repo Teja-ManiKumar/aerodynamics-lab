@@ -248,8 +248,15 @@ def supervise(session: Path, session_id: str, owner_pid: int, *, startup_timeout
                         ready_seen = True
                         last_activity = now
                     active = session / "active.json"
+                    active_doc = None
                     if active.exists():
-                        job = read_record(active).get("job_id")
+                        try:
+                            active_doc = read_record(active)
+                        except FileNotFoundError:
+                            # Engine may finish and unlink active.json concurrently between exists() and read_record().
+                            active_doc = None
+                    if active_doc is not None:
+                        job = active_doc.get("job_id")
                         if not isinstance(job, str) or not IDENTIFIER.fullmatch(job):
                             raise ValueError("Invalid active-job identity")
                         if job != active_id:
@@ -297,7 +304,10 @@ def supervise(session: Path, session_id: str, owner_pid: int, *, startup_timeout
         supervisor.close()
         active = session / "active.json"
         if active.is_file():
-            current = read_record(active).get("job_id")
+            try:
+                current = read_record(active).get("job_id")
+            except FileNotFoundError:
+                current = None
             if isinstance(current, str) and IDENTIFIER.fullmatch(current):
                 directory = session / "jobs" / current
                 if directory.is_dir() and not (directory / "complete.json").exists() and not (directory / "error.json").exists():

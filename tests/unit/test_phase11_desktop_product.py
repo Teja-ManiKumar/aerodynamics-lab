@@ -76,9 +76,19 @@ def test_desktop_runner_reports_explicit_rk4_numerical_status() -> None:
     sim = run_authoritative_desktop_simulation(proj)
     ma = sim["multi_axis_evidence"]
     assert ma["iterative_convergence_applicable"] is False
-    assert ma["numerical_status"] == NumericalStatus.ITERATIVE_NOT_APPLICABLE.value
+    assert ma["discretization_verified"] is False
+    assert ma["whole_trajectory_temporal_verified"] is False
+    assert ma["local_diagnostic_passed"] is True
+    assert ma["numerical_status"] == NumericalStatus.TEMPORAL_INCOMPLETE.value
     assert ma["temporal_verification_basis"] == "single_step_rk4_richardson_local_proxy"
     assert ma["budget_exceeded"] is False
+
+    sim_ref = run_authoritative_desktop_simulation(proj, verify_temporal_refinement=True)
+    ma_ref = sim_ref["multi_axis_evidence"]
+    assert ma_ref["discretization_verified"] is True
+    assert ma_ref["whole_trajectory_temporal_verified"] is True
+    assert ma_ref["temporal_verification_basis"] == "whole_trajectory_rk4_dt_halving"
+    assert ma_ref["numerical_status"] == NumericalStatus.ITERATIVE_NOT_APPLICABLE.value
 
 
 # Section 2.3 & 2.4: Reduced-order invention assumption disclosure & Phase 10 GCI note
@@ -225,5 +235,18 @@ def test_standalone_packaging_runtime_accounting_and_launcher(tmp_path: Path) ->
     res_b = stage_standalone_package(stage_bundled, repo_root=REPO_ROOT, python_runtime_dir=fake_rt)
     assert res_b["python_runtime_bundled"] is True
     assert res_b["python_venv_bundled"] is False
-    assert res_b["unavailable_without_external_or_bundled_python"] == []
+    assert res_b["unavailable_without_external_or_bundled_python"] == [
+        "occt_brep_step_export",
+        "python_worker_commands",
+    ]
     assert verify_staged_package_integrity(stage_bundled)["integrity_ok"] is True
+
+    # Adding OCCT/CadQuery markers inside python_runtime makes bundled capabilities available.
+    (fake_rt / "Lib" / "site-packages" / "cadquery").mkdir(parents=True)
+    (fake_rt / "Lib" / "site-packages" / "OCP").mkdir(parents=True)
+    ((fake_rt / "Lib" / "site-packages" / "cadquery") / "__init__.py").write_text("# stub\n", encoding="utf-8")
+    ((fake_rt / "Lib" / "site-packages" / "OCP") / "__init__.py").write_text("# stub\n", encoding="utf-8")
+    stage_full = tmp_path / "stage_full" / "AerodynamicsLab"
+    res_full = stage_standalone_package(stage_full, repo_root=REPO_ROOT, python_runtime_dir=fake_rt)
+    assert res_full["unavailable_without_external_or_bundled_python"] == []
+    assert verify_staged_package_integrity(stage_full)["integrity_ok"] is True

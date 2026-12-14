@@ -1628,8 +1628,29 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 lab::solve_unstructured_compressible_rans(cfd_mesh, v_pos, idx_copy, rcfg);
             canceled = canceled || done.updated_cache.last_unstruct_rans.canceled_by_user;
         }
+        canceled = canceled || cfd_cancel_flag.load();
+        if (canceled) {
+            done.canceled = true;
+            done.export_banner = "Conformal 3D CFD/FEA solve canceled by user.";
+            {
+                std::lock_guard<std::mutex> lk(native_solver_mutex_);
+                pending_native_solve_ = std::move(done);
+            }
+            native_solver_busy_.store(false);
+            return;
+        }
         const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
             v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
+        if (cfd_cancel_flag.load()) {
+            done.canceled = true;
+            done.export_banner = "Conformal 3D CFD/FEA solve canceled by user.";
+            {
+                std::lock_guard<std::mutex> lk(native_solver_mutex_);
+                pending_native_solve_ = std::move(done);
+            }
+            native_solver_busy_.store(false);
+            return;
+        }
         lab::ConformalFeaLoadConfig fea_cfg;
         fea_cfg.fixed_face_ids = fea_fix;
         fea_cfg.loaded_face_ids = fea_load;

@@ -3,8 +3,16 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+
+if not os.environ.get("HOME") and not os.environ.get("USERPROFILE"):
+    os.environ.setdefault(
+        "XDG_CONFIG_HOME",
+        os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir(),
+    )
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "apps/api"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas")]

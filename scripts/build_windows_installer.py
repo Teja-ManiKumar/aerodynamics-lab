@@ -12,7 +12,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api")]
 
-from desktop_worker.windows_packaging import _find_mingw_runtime_dlls, stage_standalone_package  # noqa: E402
+from desktop_worker.windows_packaging import (  # noqa: E402
+    _find_mingw_runtime_dlls,
+    stage_portable_python_runtime,
+    stage_standalone_package,
+)
 from export_sbom import build_sbom  # noqa: E402
 from package_windows_app import create_reproducible_installer_archive  # noqa: E402
 
@@ -60,9 +64,20 @@ if (Test-Path $exe) {
 """
 
 
-def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> dict[str, object]:
+def build_release_bundle(
+    output_dir: Path,
+    *,
+    zip_path: Path | None = None,
+    python_runtime_dir: Path | None = None,
+    bundle_cad_runtime: bool = False,
+) -> dict[str, object]:
     """Stage full offline payload + native .exe (if built) + installer scripts + SHA256SUMS + SBOM."""
-    summary = stage_standalone_package(output_dir, repo_root=ROOT)
+    rt_dir = python_runtime_dir
+    if bundle_cad_runtime and rt_dir is None:
+        staged_rt = Path(output_dir).resolve() / "python_runtime"
+        stage_portable_python_runtime(staged_rt)
+        rt_dir = staged_rt
+    summary = stage_standalone_package(output_dir, repo_root=ROOT, python_runtime_dir=rt_dir, bundle_sbom=False)
     bin_dir = output_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     native_exe = next(
@@ -92,15 +107,25 @@ def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> d
         encoding="utf-8",
     )
 
-    sbom = build_sbom(ROOT)
+    sbom = build_sbom(ROOT, package_dir=output_dir)
     (output_dir / "SBOM_CycloneDX.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
 
-    # Deterministic SHA256SUMS manifest across all staged files
-    checksum_lines: list[str] = []
+    # Deterministic SHA256SUMS and manifest synchronization across all staged files
+    staged_files: list[dict[str, str]] = []
     for p in sorted(output_dir.rglob("*")):
-        if p.is_file() and p.name != "SHA256SUMS.txt":
-            checksum_lines.append(f"{sha256(p.read_bytes()).hexdigest()}  {p.relative_to(output_dir).as_posix()}")
+        if p.is_file() and p.name not in ("SHA256SUMS.txt", "package_manifest.json"):
+            staged_files.append({"path": p.relative_to(output_dir).as_posix(), "sha256": sha256(p.read_bytes()).hexdigest()})
+    staged_files.sort(key=lambda item: item["path"])
+    checksum_lines = [f"{item['sha256']}  {item['path']}" for item in staged_files]
     (output_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+    manifest_path = output_dir / "package_manifest.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_data["files"] = staged_files
+    manifest_data["file_count"] = len(staged_files)
+    manifest_data["sbom_path"] = "SBOM_CycloneDX.json"
+    manifest_data["sbom_sha256"] = sbom["sbom_sha256"]
+    manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
 
     result: dict[str, object] = {
         "schema_version": "1.0",
@@ -110,7 +135,7 @@ def build_release_bundle(output_dir: Path, *, zip_path: Path | None = None) -> d
         "ps_installer": str(output_dir / "Install-AerodynamicsLab.ps1"),
         "checksum_files_count": len(checksum_lines),
         "sbom_sha256": sbom["sbom_sha256"],
-        "base_manifest_files": summary["file_count"],
+        "base_manifest_files": len(staged_files),
     }
     if zip_path is not None:
         result["installer_archive"] = create_reproducible_installer_archive(output_dir, zip_path)
@@ -121,8 +146,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("--zip", dest="zip_path", type=Path)
+    parser.add_argument("--bundle-cad-runtime", action="store_true")
+    parser.add_argument("--python-runtime", type=Path, default=None)
     args = parser.parse_args()
-    print(json.dumps(build_release_bundle(args.output_dir, zip_path=args.zip_path), indent=2))
+    print(
+        json.dumps(
+            build_release_bundle(
+                args.output_dir,
+                zip_path=args.zip_path,
+                python_runtime_dir=args.python_runtime,
+                bundle_cad_runtime=args.bundle_cad_runtime,
+            ),
+            indent=2,
+        )
+    )
     return 0
 
 

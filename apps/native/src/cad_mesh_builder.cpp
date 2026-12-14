@@ -8,6 +8,7 @@
 #include "lab/human_scale.hpp"
 #include "lab/flight_sciences_ext.hpp"
 #include "lab/controls_and_systems.hpp"
+#include "lab/engineering_document.hpp"
 #include "lab/subsystems_and_survivability.hpp"
 #include "lab/industrial_extensions.hpp"
 
@@ -2998,7 +2999,9 @@ bool write_png_rgba(const std::string &path, int width, int height, const std::v
     append_png_chunk(png, "IDAT", zlib);
     append_png_chunk(png, "IEND", {});
 
-    std::ofstream ofs(path, std::ios::binary);
+    const std::filesystem::path fs_png = lab::to_fs_path(
+        std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(path.data()), path.size())));
+    std::ofstream ofs(fs_png, std::ios::binary);
     if (!ofs) return false;
     ofs.write(reinterpret_cast<const char *>(png.data()), static_cast<std::streamsize>(png.size()));
     return static_cast<bool>(ofs);
@@ -3019,7 +3022,9 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
     const float span_max = std::max({dx, dy, dz});
     const float scale = 280.0f / span_max;
 
-    std::ofstream out(svg_path, std::ios::out | std::ios::trunc);
+    const std::filesystem::path fs_svg = lab::to_fs_path(
+        std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(svg_path.data()), svg_path.size())));
+    std::ofstream out(fs_svg, std::ios::out | std::ios::trunc);
     if (!out) return false;
     out << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"840\" viewBox=\"0 0 1200 840\">\n"
         << "  <rect width=\"1200\" height=\"840\" fill=\"#f8fafc\"/>\n"

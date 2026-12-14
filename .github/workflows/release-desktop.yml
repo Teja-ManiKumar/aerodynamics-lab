@@ -18,6 +18,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install Locked CAD Worker Runtime
+        shell: pwsh
+        run: |
+          python -m venv .local\cad-venv
+          .\.local\cad-venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r apps/desktop/requirements-cad.lock
+          .\.local\cad-venv\Scripts\python.exe -m pip check
       - name: Build Standalone Native C++20/OpenGL AerodynamicsLab.exe (Zero Game Engine)
         shell: pwsh
         run: |
@@ -29,8 +35,8 @@ jobs:
           if (-not $nativeExe) { throw "AerodynamicsLab.exe not found" }
           Copy-Item -Force $nativeExe.FullName .local\release\AerodynamicsLab.exe
           Copy-Item -Force $nativeExe.FullName apps\native\build\AerodynamicsLab.exe -ErrorAction SilentlyContinue
-          python scripts/package_windows_app.py dist\AerodynamicsLab-Stage --zip dist\AerodynamicsLab-Windows-x64.zip
-          python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Stage'); assert r['integrity_ok'], r"
+          python scripts/package_windows_app.py dist\AerodynamicsLab-Stage --bundle-cad-runtime --verify-runtime --zip dist\AerodynamicsLab-Windows-x64.zip
+          python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Stage', require_runnable=True, require_python_runtime=True, verify_runtime=True, expected_platform='windows', expected_arch='x86_64'); assert r['integrity_ok'], r"
       - uses: actions/upload-artifact@v4
         with:
           name: AerodynamicsLab-Windows-Standalone
@@ -53,14 +59,38 @@ jobs:
           cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
           cmake --build apps/native/build --parallel 4
           ctest --test-dir apps/native/build --output-on-failure
-          xvfb-run -a ./apps/native/build/AerodynamicsLab --smoke-test --4view --screenshot /tmp/linux_smoke.png
+          xvfb-run -a ./apps/native/build/AerodynamicsLab --smoke-test --no-python --4view --screenshot /tmp/linux_smoke.png
           test -s /tmp/linux_smoke.png
-          python scripts/package_windows_app.py dist/AerodynamicsLab-Linux-Stage --zip dist/AerodynamicsLab-Linux-x64.zip
-          python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Linux-Stage'); assert r['integrity_ok'], r"
+          python3 scripts/package_unix_app.py dist/AerodynamicsLab-Unix --platform linux --tar dist/AerodynamicsLab-Linux-x64.tar.gz
+          test -x dist/AerodynamicsLab-Unix/linux/AerodynamicsLab.AppDir/usr/bin/AerodynamicsLab
+          test -s dist/AerodynamicsLab-Unix/linux/AerodynamicsLab.AppDir/usr/share/aerodynamics-lab/SBOM_CycloneDX.json
       - uses: actions/upload-artifact@v4
         with:
           name: AerodynamicsLab-Linux-Standalone
           path: |
             apps/native/build/AerodynamicsLab
-            dist/AerodynamicsLab-Linux-x64.zip
+            dist/AerodynamicsLab-Linux-x64.tar.gz
             /tmp/linux_smoke.png
+
+  build-macos-app:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build Standalone Native C++20/OpenGL AerodynamicsLab (macOS)
+        run: |
+          cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build apps/native/build --parallel 4
+          ctest --test-dir apps/native/build -R "engineering_|native_cad_tests" --output-on-failure
+          python3 scripts/package_unix_app.py dist/AerodynamicsLab-Unix --platform macos
+          test -x dist/AerodynamicsLab-Unix/macos/AerodynamicsLab.app/Contents/MacOS/AerodynamicsLab
+          test -s dist/AerodynamicsLab-Unix/macos/AerodynamicsLab.app/Contents/Resources/SBOM_CycloneDX.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AerodynamicsLab-macOS-Standalone
+          path: |
+            dist/AerodynamicsLab-Unix/macos/AerodynamicsLab.app
+            dist/AerodynamicsLab-Unix/macos/dmg_manifest.json

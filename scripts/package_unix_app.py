@@ -14,6 +14,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api"), str(ROOT / "scripts")]
 
+from desktop_worker.windows_packaging import _inspect_binary_arch  # noqa: E402
 from export_sbom import build_sbom  # noqa: E402
 
 
@@ -40,6 +41,32 @@ def _copy_if_exists(src: Path, dst: Path) -> bool:
         shutil.copy2(src, dst)
         return True
     return False
+
+
+def _copy_unix_resource_tree(repo_root: Path, dest_dir: Path) -> None:
+    """Copy offline scripts, Python/engineering packages, data catalogues, and notices into a bundle resource dir."""
+    for doc_name in ("LICENSE", "NOTICE", "README.md", "docs/CAPABILITY_MATRIX.md"):
+        _copy_if_exists(repo_root / doc_name, dest_dir / Path(doc_name).name)
+    for pack in ("packages", "data", "scripts"):
+        src_p = repo_root / pack
+        if src_p.is_dir():
+            shutil.copytree(
+                src_p,
+                dest_dir / pack,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", "*.pyc", "build", "build*", ".git",
+                    "*.obj", "*.o", "*.a", "*.pdb", "*.exe", "*.zip", "*.tar.gz",
+                    "raw", "external", "local", "cache",
+                ),
+            )
+    if (repo_root / "python_runtime").is_dir():
+        shutil.copytree(
+            repo_root / "python_runtime",
+            dest_dir / "python_runtime",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
 
 
 def stage_linux_appdir(
@@ -87,30 +114,25 @@ def stage_linux_appdir(
         if _copy_if_exists(lib_cand, lib_dir / "liblab_core.so"):
             copied_bins.append(lib_cand.name)
 
-    for doc_name in ("LICENSE", "README.md", "docs/CAPABILITY_MATRIX.md"):
-        _copy_if_exists(repo_root / doc_name, share_dir / Path(doc_name).name)
-    for pack in ("packages", "data"):
-        src_p = repo_root / pack
-        if src_p.is_dir():
-            shutil.copytree(
-                src_p,
-                share_dir / pack,
-                dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns(
-                    "__pycache__", "*.pyc", "build", "build*", ".git",
-                    "*.obj", "*.o", "*.a", "*.pdb", "*.exe", "*.zip", "*.tar.gz",
-                    "raw", "external", "local", "cache",
-                ),
-            )
+    _copy_unix_resource_tree(repo_root, share_dir)
 
-    sbom = build_sbom(repo_root)
+    bin_exe = bin_dir / "AerodynamicsLab"
+    bin_info = _inspect_binary_arch(bin_exe) if bin_exe.is_file() else {"valid": False, "arch": "unknown"}
+    if bin_exe.is_file():
+        bin_exe.chmod(0o755)
+    (appdir / "AppRun").chmod(0o755)
+    sbom = build_sbom(repo_root, package_dir=appdir)
     (share_dir / "SBOM_CycloneDX.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
 
     result: dict[str, object] = {
-        "platform": "linux_x86_64",
+        "platform": "linux",
+        "arch": bin_info.get("arch", "unknown"),
         "appdir": str(appdir),
         "deb_control": str(deb_meta / "control"),
         "native_binaries_included": copied_bins,
+        "runnable_binary_bundled": bool(bin_exe.is_file() and bin_info.get("valid")),
+        "executable_permissions_ok": bool(bin_exe.is_file() and os.access(bin_exe, os.X_OK)),
+        "artifact_classification": "appdir_staging_bundle_not_compiled_appimage_or_installed_deb",
         "sbom_sha256": sbom["sbom_sha256"],
     }
     if tar_path is not None:
@@ -169,10 +191,13 @@ def stage_macos_app_bundle(
             copied_bins.append(cand.name)
             break
 
-    for doc_name in ("LICENSE", "README.md"):
-        _copy_if_exists(repo_root / doc_name, res_dir / doc_name)
+    _copy_unix_resource_tree(repo_root, res_dir)
 
-    sbom = build_sbom(repo_root)
+    mac_exe = macos_dir / "AerodynamicsLab"
+    mac_info = _inspect_binary_arch(mac_exe) if mac_exe.is_file() else {"valid": False, "arch": "unknown"}
+    if mac_exe.is_file():
+        mac_exe.chmod(0o755)
+    sbom = build_sbom(repo_root, package_dir=bundle)
     (res_dir / "SBOM_CycloneDX.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
 
     dmg_recipe = {
@@ -180,14 +205,21 @@ def stage_macos_app_bundle(
         "bundle": "AerodynamicsLab.app",
         "command": f"hdiutil create -volname AerodynamicsLab-{version} -srcfolder AerodynamicsLab.app -ov -format UDZO AerodynamicsLab-macos.dmg",
         "sbom_sha256": sbom["sbom_sha256"],
+        "signature_status": "unsigned",
+        "notarization_status": "not_notarized",
     }
     (target_dir / "dmg_manifest.json").write_text(json.dumps(dmg_recipe, indent=2) + "\n", encoding="utf-8")
     return {
-        "platform": "macos_universal",
+        "platform": "macos",
+        "arch": mac_info.get("arch", "unknown"),
         "bundle": str(bundle),
         "info_plist": str(contents / "Info.plist"),
         "dmg_manifest": str(target_dir / "dmg_manifest.json"),
         "native_binaries_included": copied_bins,
+        "runnable_binary_bundled": bool(mac_exe.is_file() and mac_info.get("valid")),
+        "executable_permissions_ok": bool(mac_exe.is_file() and os.access(mac_exe, os.X_OK)),
+        "signature_status": "unsigned",
+        "artifact_classification": "unsigned_macos_app_bundle_and_dmg_recipe",
         "sbom_sha256": sbom["sbom_sha256"],
     }
 

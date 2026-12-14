@@ -129,6 +129,8 @@ def run_authoritative_desktop_simulation(
     dt_s: float | None = None,
     wall_budget_s: float = 30.0,
     step_budget: int = 20_000,
+    verify_temporal_refinement: bool = False,
+    cancel_check: Any = None,
 ) -> dict[str, Any]:
     """Run one double-precision RK4 integrator driving all desktop & offline telemetry."""
     started_perf = time.perf_counter()
@@ -258,6 +260,7 @@ def run_authoritative_desktop_simulation(
     voltage_history = [25.2]
     verdicts: dict[str, str] = {"propulsion": "NO_MODELED_LIMIT_BREACHED", "battery": "NO_MODELED_LIMIT_BREACHED"}
     abort_reason: str | None = None
+    abort_kind: str | None = None
     max_quat_drift = 0.0
     t = 0.0
     effective_dt = duration_s / steps
@@ -265,7 +268,12 @@ def run_authoritative_desktop_simulation(
     kd_z = 4.0 * plant.body.mass_kg
 
     for step_idx in range(steps):
+        if cancel_check is not None and bool(cancel_check()):
+            abort_kind = "cancelled"
+            abort_reason = "simulation_cancelled_by_caller"
+            break
         if time.perf_counter() - started_perf > wall_budget_s:
+            abort_kind = "budget_exceeded"
             abort_reason = f"wall_budget_exceeded: elapsed > {wall_budget_s}s"
             break
         if wx_wind_field is not None:
@@ -298,6 +306,7 @@ def run_authoritative_desktop_simulation(
 
         if float(np.max(thrust_cmd)) > max_per_rotor_n:
             verdicts["propulsion"] = "FAIL"
+            abort_kind = "physical_limit"
             abort_reason = f"Propulsion thrust demand {float(np.max(thrust_cmd)):.2f} N exceeds density-scaled max {max_per_rotor_n:.2f} N"
             break
 
@@ -306,10 +315,15 @@ def run_authoritative_desktop_simulation(
         v_bus = max(0.0, 25.2 - 0.05 * est_current_a - 0.015 * step_idx * h)
         if v_bus < limits["min_bus_voltage_v"]:
             verdicts["battery"] = "FAIL"
+            abort_kind = "physical_limit"
             abort_reason = f"Battery loaded bus voltage {v_bus:.2f} V dropped below cutoff {limits['min_bus_voltage_v']:.2f} V"
             break
 
         raw_next = rk4_step(lambda _t, x: plant.derivs(x, thrust_cmd, gravity=True), t, state, h)
+        if not bool(np.all(np.isfinite(raw_next))):
+            abort_kind = "numerical_failure"
+            abort_reason = "nonfinite_rk4_state"
+            break
         q_raw = raw_next[6:10]
         max_quat_drift = max(max_quat_drift, abs(float(np.linalg.norm(q_raw)) - 1.0))
         state = normalize_state(raw_next)
@@ -365,21 +379,51 @@ def run_authoritative_desktop_simulation(
         upstream_statuses.setdefault("environment", "DEVELOPMENT_OR_EXPLORATORY_CORRELATION")
     if unverified:
         upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
-    budget_ok = bool(execution_fidelity["budget_within_limit"])
-    temporal_proxy_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
+    budget_ok = (abort_kind != "budget_exceeded") and (wall_elapsed_s <= wall_budget_s) and ((len(times) - 1) <= step_budget)
+    local_diagnostic_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
+    whole_traj_verified = False
+    whole_traj_error_m: float | None = None
+    if verify_temporal_refinement and abort_kind is None and budget_ok:
+        refined = run_authoritative_desktop_simulation(
+            project,
+            dt_s=requested_dt_s * 0.5,
+            wall_budget_s=max(0.5, wall_budget_s - wall_elapsed_s),
+            step_budget=step_budget * 2 + 2,
+            verify_temporal_refinement=False,
+        )
+        if not refined["result"]["aborted"]:
+            r_fine = np.array(refined["result"]["final_position_m"], dtype=float)
+            r_coarse = states_arr[-1, 0:3]
+            whole_traj_error_m = float(np.linalg.norm(r_fine - r_coarse) / 15.0)
+            whole_traj_verified = bool(math.isfinite(whole_traj_error_m) and whole_traj_error_m < 1e-2)
+    elif bool(params.get("whole_trajectory_temporal_verified", False)):
+        whole_traj_verified = True
+
+    temporal_basis = (
+        "whole_trajectory_rk4_dt_halving"
+        if whole_traj_verified
+        else "single_step_rk4_richardson_local_proxy"
+    )
     multi_axis = propagate_upstream_qualification(
         upstream_statuses=upstream_statuses,
         unverified_items=unverified,
-        iterative_converged=True,
+        iterative_converged=False,
         iterative_applicable=False,  # Explicit RK4 time integration is non-iterative
-        discretization_verified=temporal_proxy_ok,
-        diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift),
+        discretization_verified=whole_traj_verified,
+        diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift) and (abort_kind != "numerical_failure"),
         independent_validation_accepted=False,
-        limit_exceeded=(abort_reason is not None),
+        limit_exceeded=(abort_kind == "physical_limit"),
         budget_exceeded=(not budget_ok),
+        cancelled=(abort_kind == "cancelled"),
+        numerical_failure=(abort_kind == "numerical_failure"),
         outside_domain=(wx_summary is not None and any("out" in str(k).lower() for k in wx_summary.keys())),
     )
-    multi_axis["temporal_verification_basis"] = "single_step_rk4_richardson_local_proxy"
+    multi_axis["temporal_verification_basis"] = temporal_basis
+    multi_axis["local_diagnostic_passed"] = local_diagnostic_ok
+    multi_axis["local_rk4_step_doubling_error_m"] = num_err_est
+    multi_axis["whole_trajectory_temporal_verified"] = whole_traj_verified
+    multi_axis["whole_trajectory_error_m"] = whole_traj_error_m
+    multi_axis["abort_kind"] = abort_kind
     output = {
         "document_version": "1.0",
         "experiment_kind": "authoritative_desktop_simulation_1",

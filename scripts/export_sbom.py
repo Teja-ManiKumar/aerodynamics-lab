@@ -51,7 +51,53 @@ def _parse_npm_lock(lock_path: Path) -> list[dict[str, Any]]:
     return components
 
 
-def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
+def _scan_bundled_python_site_packages(package_dir: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Inspect actual installed distributions and compiled extensions inside bundled python_runtime."""
+    dists: list[dict[str, Any]] = []
+    exts: list[str] = []
+    rt_dir = package_dir / "python_runtime"
+    if not rt_dir.is_dir():
+        return dists, exts
+    for dist_info in sorted(rt_dir.rglob("*.dist-info")):
+        meta_path = dist_info / "METADATA"
+        if not meta_path.is_file():
+            continue
+        name = ""
+        version = ""
+        license_id = "UNKNOWN"
+        for line in meta_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line == "":
+                break
+            k, sep, v = line.partition(":")
+            if not sep:
+                continue
+            key_l = k.strip().lower()
+            val = v.strip()
+            if key_l == "name" and not name:
+                name = val
+            elif key_l == "version" and not version:
+                version = val
+            elif key_l == "license" and val and val.upper() != "UNKNOWN":
+                license_id = val
+            elif key_l == "license-expression" and val:
+                license_id = val
+        if name:
+            dists.append(
+                {
+                    "name": name,
+                    "version": version or "UNKNOWN",
+                    "ecosystem": "pypi-bundled",
+                    "license": license_id,
+                    "lock_group": "bundled_python_runtime",
+                }
+            )
+    for item in sorted(rt_dir.rglob("*")):
+        if item.is_file() and item.suffix.lower() in (".pyd", ".so", ".dll", ".dylib"):
+            exts.append(item.relative_to(package_dir).as_posix())
+    return dists, exts
+
+
+def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> dict[str, Any]:
     api_deps = _parse_pip_lock(repo_root / "apps/api/requirements.lock", "backend_api_worker")
     cad_deps = _parse_pip_lock(repo_root / "apps/desktop/requirements-cad.lock", "cad_worker")
     web_deps = _parse_npm_lock(repo_root / "apps/web/package-lock.json")
@@ -60,7 +106,7 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
         {"name": "glfw", "version": "3.4", "ecosystem": "c_cpp", "license": "Zlib", "lock_group": "native_workbench"},
         {"name": "dear-imgui", "version": "1.91-docking", "ecosystem": "c_cpp", "license": "MIT", "lock_group": "native_workbench"},
         {"name": "openmp", "version": "4.5", "ecosystem": "c_cpp", "license": "CompilerRuntime", "lock_group": "native_workbench"},
-        {"name": "occt-cadquery", "version": "7.7", "ecosystem": "c++/python-cad", "license": "LGPL-2.1", "lock_group": "cad_worker"},
+        {"name": "occt-cadquery", "version": "7.9.3", "ecosystem": "c++/python-cad", "license": "LGPL-2.1", "lock_group": "cad_worker"},
     ]
 
     license_file = repo_root / "LICENSE"
@@ -70,16 +116,37 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
     if (repo_root / "apps/desktop/bin/godot-cpp-LICENSE.txt").is_file():
         notices.append("apps/desktop/bin/godot-cpp-LICENSE.txt")
 
-    exe_p = repo_root / "apps" / "native" / "build" / "AerodynamicsLab.exe"
-    lib_p = repo_root / "apps" / "native" / "build" / "engineering_core_build" / "liblab_core.a"
     artifacts_sha256: dict[str, str] = {}
-    for bin_p in (exe_p, lib_p):
-        if bin_p.is_file():
-            artifacts_sha256[bin_p.relative_to(repo_root).as_posix()] = sha256(bin_p.read_bytes()).hexdigest()
+    bundled_runtime_dlls: list[str] = []
+    if package_dir is not None and package_dir.is_dir():
+        for cand in sorted(package_dir.iterdir()):
+            if cand.is_file() and (
+                cand.name in ("AerodynamicsLab.exe", "AerodynamicsLab") or cand.suffix.lower() in (".dll", ".so", ".dylib")
+            ):
+                rel = cand.relative_to(package_dir).as_posix()
+                artifacts_sha256[rel] = sha256(cand.read_bytes()).hexdigest()
+                if cand.suffix.lower() in (".dll", ".so", ".dylib"):
+                    bundled_runtime_dlls.append(rel)
+    else:
+        exe_p = repo_root / "apps" / "native" / "build" / "AerodynamicsLab.exe"
+        lib_p = repo_root / "apps" / "native" / "build" / "engineering_core_build" / "liblab_core.a"
+        for bin_p in (exe_p, lib_p):
+            if bin_p.is_file():
+                artifacts_sha256[bin_p.relative_to(repo_root).as_posix()] = sha256(bin_p.read_bytes()).hexdigest()
 
-    all_components = native_deps + api_deps + cad_deps + web_deps
+    bundled_py_dists, bundled_extensions = (
+        _scan_bundled_python_site_packages(package_dir) if package_dir is not None else ([], [])
+    )
+    lock_names = {d["name"].lower().replace("_", "-") for d in cad_deps}
+    bundled_names = {d["name"].lower().replace("_", "-") for d in bundled_py_dists}
+    declared_only = sorted(lock_names - bundled_names) if bundled_py_dists else sorted(lock_names)
+    extra_bundled = sorted(bundled_names - lock_names) if bundled_py_dists else []
+
+    all_components = native_deps + api_deps + cad_deps + web_deps + bundled_py_dists
     doc = {
         "bomFormat": "CycloneDX-Subset",
+        "inventory_format_note": "Custom CycloneDX-style JSON inventory reconciled against lockfiles and staged bundle; not externally CycloneDX-schema-certified.",
+        "license_policy": "Preserve UNKNOWN until verified; never invent SPDX license identifiers.",
         "specVersion": "1.5",
         "spdxVersion": "SPDX-2.3",
         "project": "Aerodynamics Lab",
@@ -88,12 +155,23 @@ def build_sbom(repo_root: Path = ROOT) -> dict[str, Any]:
         "license_sha256": sha256(license_file.read_bytes()).hexdigest() if license_file.is_file() else None,
         "notice_files": notices,
         "built_artifact_sha256": artifacts_sha256,
+        "bundled_runtime_dlls": bundled_runtime_dlls,
+        "bundled_compiled_extensions_count": len(bundled_extensions),
+        "bundled_compiled_extensions_sample": bundled_extensions[:40],
+        "reconciliation": {
+            "package_inspected": package_dir is not None,
+            "bundled_python_distributions_count": len(bundled_py_dists),
+            "declared_cad_lock_missing_from_bundle": declared_only,
+            "bundled_not_in_cad_lock": extra_bundled,
+            "build_and_web_only_groups": ["backend_api_worker", "npm"],
+        },
         "counts": {
             "total": len(all_components),
             "c_cpp_native": len(native_deps),
             "pypi_backend": len(api_deps),
             "pypi_cad": len(cad_deps),
             "npm_web": len(web_deps),
+            "pypi_bundled_runtime": len(bundled_py_dists),
             "cpp_native": 4,
         },
         "components": all_components,
