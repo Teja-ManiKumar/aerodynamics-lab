@@ -23,7 +23,179 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <thread>
+
+static void run_phase11_native_tests() {
+    const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
+    std::filesystem::remove_all(p11_suite);
+    std::filesystem::create_directories(p11_suite);
+
+    // 25a. Packaged / installed root MUST never write '.local/' inside the install directory
+    const auto pkg_dir = p11_suite / "Program Files (ReadOnlySim)" / "AerodynamicsLab";
+    std::filesystem::create_directories(pkg_dir);
+    {
+        std::ofstream pm(pkg_dir / "package_manifest.json", std::ios::trunc);
+        pm << "{\"schema_version\":\"1.0\"}\n";
+    }
+    const auto resolved_cache = lab::resolve_writable_state_dir(pkg_dir, "cache");
+    LAB_CHECK(!resolved_cache.empty());
+    LAB_CHECK(!std::filesystem::exists(pkg_dir / ".local"));
+    const std::string rc_str = resolved_cache.lexically_normal().string();
+    const std::string pkg_str = pkg_dir.lexically_normal().string();
+    LAB_CHECK(rc_str.rfind(pkg_str, 0) != 0);
+
+    // 25b. Spaces & Unicode paths for workbench state and V2 project save/reopen
+    const std::u8string u8_dir = u8"Aerospace Lab — Prototyp αβγ";
+    const std::u8string u8_proj = u8"Propulsion δ Test.v2.json";
+    const auto uni_root = p11_suite / std::filesystem::path(u8_dir);
+    const auto uni_proj = uni_root / "projects" / std::filesystem::path(u8_proj);
+    {
+        auto wb_uni = std::make_unique<aerolab::AppWorkbench>();
+        wb_uni->init_headless_for_tests(uni_root / "wb_state");
+        wb_uni->set_no_python_mode(true);
+        wb_uni->params.wingspan_m = 2.15f;
+        wb_uni->rebuild_geometry();
+        const auto sv = wb_uni->save_project_file_detailed(uni_proj);
+        LAB_CHECK(sv.status == lab::SaveStatus::CompleteSuccess);
+        const std::string h_before = wb_uni->doc_meta.engineering_input_sha256;
+        LAB_CHECK(!h_before.empty());
+        LAB_CHECK(std::filesystem::exists(lab::to_fs_path(uni_proj)));
+
+        auto wb_uni2 = std::make_unique<aerolab::AppWorkbench>();
+        wb_uni2->init_headless_for_tests(uni_root / "wb_state2");
+        wb_uni2->set_no_python_mode(true);
+        LAB_CHECK(wb_uni2->open_project_file(uni_proj));
+        LAB_CHECK(std::abs(wb_uni2->params.wingspan_m - 2.15f) < 1e-4f);
+        LAB_CHECK(wb_uni2->doc_meta.engineering_input_sha256 == h_before);
+    }
+
+    // 25c. Concurrent WorkerIPC session isolation & selective shutdown cleanup
+    const auto repo_root = aerolab::detect_repo_root();
+    std::filesystem::path tmp1;
+    std::filesystem::path tmp2;
+    {
+        aerolab::WorkerIPC ipc_1(repo_root);
+        {
+            aerolab::WorkerIPC ipc_2(repo_root);
+            LAB_CHECK(ipc_1.session_id() != ipc_2.session_id());
+            tmp1 = ipc_1.tmp_dir();
+            tmp2 = ipc_2.tmp_dir();
+            LAB_CHECK(tmp1 != tmp2);
+            LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1)));
+            LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp2)));
+        } // ipc_2 shuts down here
+        LAB_CHECK(!std::filesystem::exists(lab::to_fs_path(tmp2)));
+        LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1))); // sibling untouched!
+
+        // 25d. Invalid command & invalid zero timeout refused cleanly
+        LAB_CHECK(!ipc_1.launch_python_command("", "{}"));
+        LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResourceAdmissionRefused);
+        aerolab::WorkerJobContext zero_ctx{"p1", "r1", 1, "abc", 0};
+        LAB_CHECK(!ipc_1.launch_python_command("phase3-4-eval", "{}", "", &zero_ctx));
+        LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResourceAdmissionRefused);
+
+        // 25e. Short timeout terminates worker cleanly with TimedOut state
+        aerolab::WorkerJobContext short_ctx{"p1", "r1", 1, "abc", 80};
+        LAB_CHECK(ipc_1.launch_python_command("phase3-4-eval", "{}", "", &short_ctx));
+        while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            const auto st = ipc_1.snapshot_status();
+            LAB_CHECK(!st.last_ok);
+            LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::TimedOut);
+        }
+
+        // 25f. User cancellation terminates active worker cleanly with Cancelled state
+        aerolab::WorkerJobContext cancel_ctx{"p1", "r1", 1, "abc", 30000};
+        LAB_CHECK(ipc_1.launch_python_command("phase3-4-eval", "{}", "", &cancel_ctx));
+        for (int w = 0; w < 200; ++w) {
+            if (ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::Running) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        LAB_CHECK(ipc_1.cancel_active_job());
+        while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            const auto st = ipc_1.snapshot_status();
+            LAB_CHECK(!st.last_ok);
+            LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Cancelled);
+            LAB_CHECK(st.failure_reason == "cancelled_by_user");
+        }
+
+        // 25g. Late result from project A cannot land in project B after switch
+        aerolab::AircraftDesignParams sw_p;
+        sw_p.rotor_count = 4;
+        sw_p.active_propulsion_part_id = "motor_mn3508_kv380";
+        aerolab::DocumentIdentityMeta sw_meta;
+        sw_meta.project_id = "proj-phase11-a";
+        sw_meta.revision_id = "rev-1";
+        sw_meta.document_revision = 1;
+        ipc_1.set_active_project_context(sw_meta.project_id, sw_meta.revision_id, 1);
+        const std::string sw_payload = ipc_1.build_custom_invention_payload_json(sw_p, &sw_meta, 0.4);
+        LAB_CHECK(ipc_1.launch_python_command("invent-vehicle-sim", sw_payload));
+        ipc_1.set_active_project_context("proj-phase11-b", "rev-2", 1);
+        while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        aerolab::LiveEvidenceSummary dummy_ev;
+        LAB_CHECK(!ipc_1.poll_completed_results(dummy_ev));
+        LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResultSuperseded);
+
+        // 25h. Missing Python runtime fails loudly with Failed state
+#ifdef _WIN32
+        const wchar_t *prev_py = _wgetenv(L"LAB_PYTHON");
+        const std::wstring prev_copy = prev_py ? prev_py : L"";
+        _wputenv_s(L"LAB_PYTHON", L"Z:\\nonexistent_aerolab_py_999\\python.exe");
+#else
+        const char *prev_py = std::getenv("LAB_PYTHON");
+        const std::string prev_copy = prev_py ? prev_py : "";
+        setenv("LAB_PYTHON", "/nonexistent_aerolab_py_999/python3", 1);
+#endif
+        aerolab::WorkerJobContext miss_ctx{"proj-phase11-b", "rev-2", 1, "abc", 5000};
+        LAB_CHECK(ipc_1.launch_python_command("invent-vehicle-sim", sw_payload, "", &miss_ctx));
+        while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            const auto st = ipc_1.snapshot_status();
+            LAB_CHECK(!st.last_ok);
+            LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Failed);
+        }
+#ifdef _WIN32
+        _wputenv_s(L"LAB_PYTHON", prev_copy.c_str());
+#else
+        if (prev_copy.empty()) unsetenv("LAB_PYTHON");
+        else setenv("LAB_PYTHON", prev_copy.c_str(), 1);
+#endif
+    }
+    LAB_CHECK(!std::filesystem::exists(lab::to_fs_path(tmp1)));
+
+    // 25i. Presentation-only selection & graphics independence from scientific outputs
+    {
+        auto wb_pres = std::make_unique<aerolab::AppWorkbench>();
+        wb_pres->init_headless_for_tests(p11_suite / "wb_pres");
+        wb_pres->set_no_python_mode(true);
+        wb_pres->params.family = aerolab::VehicleFamily::FixedWing;
+        wb_pres->rebuild_geometry();
+        const std::uint64_t rb0 = wb_pres->geometry_rebuild_count;
+        const std::string r0 = wb_pres->doc_meta.revision_id;
+        const int dr0 = wb_pres->doc_meta.document_revision;
+        const double mass0 = wb_pres->evidence.total_mass_kg;
+        const double cl0 = wb_pres->cfd_fea_cache.live_vlm_polar.cl;
+        const double fos0 = wb_pres->evidence.structural_fos;
+
+        wb_pres->selected_part_idx = wb_pres->scene.assembly_parts.empty() ? -1 : 0;
+        wb_pres->shading_mode = aerolab::ShadingMode::Wireframe;
+        wb_pres->viewport_layout = aerolab::ViewportLayout::Ortho4View;
+        wb_pres->dark_canvas = true;
+        wb_pres->update_selection_presentation();
+
+        LAB_CHECK(wb_pres->geometry_rebuild_count == rb0);
+        LAB_CHECK(wb_pres->selection_update_count >= 1);
+        LAB_CHECK(wb_pres->doc_meta.revision_id == r0);
+        LAB_CHECK(wb_pres->doc_meta.document_revision == dr0);
+        LAB_CHECK(std::abs(wb_pres->evidence.total_mass_kg - mass0) < 1e-12);
+        LAB_CHECK(std::abs(wb_pres->cfd_fea_cache.live_vlm_polar.cl - cl0) < 1e-12);
+        LAB_CHECK(std::abs(wb_pres->evidence.structural_fos - fos0) < 1e-12);
+    }
+
+    std::filesystem::remove_all(p11_suite);
+}
 
 int main() {
     // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils
@@ -2593,176 +2765,7 @@ int main() {
     }
 
     // 25. Phase 11 Installed Paths, Unicode/Space Paths, Concurrent Worker Isolation, Timeout, Cancel & Superseding
-    {
-        const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
-        std::filesystem::remove_all(p11_suite);
-        std::filesystem::create_directories(p11_suite);
-
-        // 25a. Packaged / installed root MUST never write '.local/' inside the install directory
-        const auto pkg_dir = p11_suite / "Program Files (ReadOnlySim)" / "AerodynamicsLab";
-        std::filesystem::create_directories(pkg_dir);
-        {
-            std::ofstream pm(pkg_dir / "package_manifest.json", std::ios::trunc);
-            pm << "{\"schema_version\":\"1.0\"}\n";
-        }
-        const auto resolved_cache = lab::resolve_writable_state_dir(pkg_dir, "cache");
-        LAB_CHECK(!resolved_cache.empty());
-        LAB_CHECK(!std::filesystem::exists(pkg_dir / ".local"));
-        const std::string rc_str = resolved_cache.lexically_normal().string();
-        const std::string pkg_str = pkg_dir.lexically_normal().string();
-        LAB_CHECK(rc_str.rfind(pkg_str, 0) != 0);
-
-        // 25b. Spaces & Unicode paths for workbench state and V2 project save/reopen
-        const std::u8string u8_dir = u8"Aerospace Lab — Prototyp αβγ";
-        const std::u8string u8_proj = u8"Propulsion δ Test.v2.json";
-        const auto uni_root = p11_suite / std::filesystem::path(u8_dir);
-        const auto uni_proj = uni_root / "projects" / std::filesystem::path(u8_proj);
-        {
-            aerolab::AppWorkbench wb_uni;
-            wb_uni.init_headless_for_tests(uni_root / "wb_state");
-            wb_uni.set_no_python_mode(true);
-            wb_uni.params.wingspan_m = 2.15f;
-            wb_uni.rebuild_geometry();
-            const auto sv = wb_uni.save_project_file_detailed(uni_proj);
-            LAB_CHECK(sv.status == lab::SaveStatus::CompleteSuccess);
-            const std::string h_before = wb_uni.doc_meta.engineering_input_sha256;
-            LAB_CHECK(!h_before.empty());
-            LAB_CHECK(std::filesystem::exists(lab::to_fs_path(uni_proj)));
-
-            aerolab::AppWorkbench wb_uni2;
-            wb_uni2.init_headless_for_tests(uni_root / "wb_state2");
-            wb_uni2.set_no_python_mode(true);
-            LAB_CHECK(wb_uni2.open_project_file(uni_proj));
-            LAB_CHECK(std::abs(wb_uni2.params.wingspan_m - 2.15f) < 1e-4f);
-            LAB_CHECK(wb_uni2.doc_meta.engineering_input_sha256 == h_before);
-        }
-
-        // 25c. Concurrent WorkerIPC session isolation & selective shutdown cleanup
-        const auto repo_root = aerolab::detect_repo_root();
-        std::filesystem::path tmp1;
-        std::filesystem::path tmp2;
-        {
-            aerolab::WorkerIPC ipc_1(repo_root);
-            {
-                aerolab::WorkerIPC ipc_2(repo_root);
-                LAB_CHECK(ipc_1.session_id() != ipc_2.session_id());
-                tmp1 = ipc_1.tmp_dir();
-                tmp2 = ipc_2.tmp_dir();
-                LAB_CHECK(tmp1 != tmp2);
-                LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1)));
-                LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp2)));
-            } // ipc_2 shuts down here
-            LAB_CHECK(!std::filesystem::exists(lab::to_fs_path(tmp2)));
-            LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1))); // sibling untouched!
-
-            // 25d. Invalid command & invalid zero timeout refused cleanly
-            LAB_CHECK(!ipc_1.launch_python_command("", "{}"));
-            LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResourceAdmissionRefused);
-            aerolab::WorkerJobContext zero_ctx{"p1", "r1", 1, "abc", 0};
-            LAB_CHECK(!ipc_1.launch_python_command("phase3-4-eval", "{}", "", &zero_ctx));
-            LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResourceAdmissionRefused);
-
-            // 25e. Short timeout terminates worker cleanly with TimedOut state
-            aerolab::WorkerJobContext short_ctx{"p1", "r1", 1, "abc", 80};
-            LAB_CHECK(ipc_1.launch_python_command("phase3-4-eval", "{}", "", &short_ctx));
-            while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            {
-                const auto st = ipc_1.snapshot_status();
-                LAB_CHECK(!st.last_ok);
-                LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::TimedOut);
-            }
-
-            // 25f. User cancellation terminates active worker cleanly with Cancelled state
-            aerolab::WorkerJobContext cancel_ctx{"p1", "r1", 1, "abc", 30000};
-            LAB_CHECK(ipc_1.launch_python_command("phase3-4-eval", "{}", "", &cancel_ctx));
-            for (int w = 0; w < 200; ++w) {
-                if (ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::Running) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            LAB_CHECK(ipc_1.cancel_active_job());
-            while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            {
-                const auto st = ipc_1.snapshot_status();
-                LAB_CHECK(!st.last_ok);
-                LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Cancelled);
-                LAB_CHECK(st.failure_reason == "cancelled_by_user");
-            }
-
-            // 25g. Late result from project A cannot land in project B after switch
-            aerolab::AircraftDesignParams sw_p;
-            sw_p.rotor_count = 4;
-            sw_p.active_propulsion_part_id = "motor_mn3508_kv380";
-            aerolab::DocumentIdentityMeta sw_meta;
-            sw_meta.project_id = "proj-phase11-a";
-            sw_meta.revision_id = "rev-1";
-            sw_meta.document_revision = 1;
-            ipc_1.set_active_project_context(sw_meta.project_id, sw_meta.revision_id, 1);
-            const std::string sw_payload = ipc_1.build_custom_invention_payload_json(sw_p, &sw_meta, 0.4);
-            LAB_CHECK(ipc_1.launch_python_command("invent-vehicle-sim", sw_payload));
-            ipc_1.set_active_project_context("proj-phase11-b", "rev-2", 1);
-            while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            aerolab::LiveEvidenceSummary dummy_ev;
-            LAB_CHECK(!ipc_1.poll_completed_results(dummy_ev));
-            LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::ResultSuperseded);
-
-            // 25h. Missing Python runtime fails loudly with Failed state
-#ifdef _WIN32
-            const wchar_t *prev_py = _wgetenv(L"LAB_PYTHON");
-            const std::wstring prev_copy = prev_py ? prev_py : L"";
-            _wputenv_s(L"LAB_PYTHON", L"Z:\\nonexistent_aerolab_py_999\\python.exe");
-#else
-            const char *prev_py = std::getenv("LAB_PYTHON");
-            const std::string prev_copy = prev_py ? prev_py : "";
-            setenv("LAB_PYTHON", "/nonexistent_aerolab_py_999/python3", 1);
-#endif
-            aerolab::WorkerJobContext miss_ctx{"proj-phase11-b", "rev-2", 1, "abc", 5000};
-            LAB_CHECK(ipc_1.launch_python_command("invent-vehicle-sim", sw_payload, "", &miss_ctx));
-            while (ipc_1.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            {
-                const auto st = ipc_1.snapshot_status();
-                LAB_CHECK(!st.last_ok);
-                LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Failed);
-            }
-#ifdef _WIN32
-            _wputenv_s(L"LAB_PYTHON", prev_copy.c_str());
-#else
-            if (prev_copy.empty()) unsetenv("LAB_PYTHON");
-            else setenv("LAB_PYTHON", prev_copy.c_str(), 1);
-#endif
-        }
-        LAB_CHECK(!std::filesystem::exists(lab::to_fs_path(tmp1)));
-
-        // 25i. Presentation-only selection & graphics independence from scientific outputs
-        {
-            aerolab::AppWorkbench wb_pres;
-            wb_pres.init_headless_for_tests(p11_suite / "wb_pres");
-            wb_pres.set_no_python_mode(true);
-            wb_pres.params.family = aerolab::VehicleFamily::FixedWing;
-            wb_pres.rebuild_geometry();
-            const std::uint64_t rb0 = wb_pres.geometry_rebuild_count;
-            const std::string r0 = wb_pres.doc_meta.revision_id;
-            const int dr0 = wb_pres.doc_meta.document_revision;
-            const double mass0 = wb_pres.evidence.total_mass_kg;
-            const double cl0 = wb_pres.cfd_fea_cache.live_vlm_polar.cl;
-            const double fos0 = wb_pres.evidence.structural_fos;
-
-            wb_pres.selected_part_idx = wb_pres.scene.assembly_parts.empty() ? -1 : 0;
-            wb_pres.shading_mode = aerolab::ShadingMode::Wireframe;
-            wb_pres.viewport_layout = aerolab::ViewportLayout::Ortho4View;
-            wb_pres.dark_canvas = true;
-            wb_pres.update_selection_presentation();
-
-            LAB_CHECK(wb_pres.geometry_rebuild_count == rb0);
-            LAB_CHECK(wb_pres.selection_update_count >= 1);
-            LAB_CHECK(wb_pres.doc_meta.revision_id == r0);
-            LAB_CHECK(wb_pres.doc_meta.document_revision == dr0);
-            LAB_CHECK(std::abs(wb_pres.evidence.total_mass_kg - mass0) < 1e-12);
-            LAB_CHECK(std::abs(wb_pres.cfd_fea_cache.live_vlm_polar.cl - cl0) < 1e-12);
-            LAB_CHECK(std::abs(wb_pres.evidence.structural_fos - fos0) < 1e-12);
-        }
-
-        std::filesystem::remove_all(p11_suite);
-    }
+    run_phase11_native_tests();
 
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;

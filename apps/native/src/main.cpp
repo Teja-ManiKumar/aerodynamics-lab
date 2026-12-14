@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <numeric>
 #include <thread>
 #include <string>
@@ -226,7 +227,8 @@ int main(int argc, char **argv) {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    aerolab::AppWorkbench app;
+    auto app_holder = std::make_unique<aerolab::AppWorkbench>();
+    aerolab::AppWorkbench &app = *app_holder;
     if (!app.init(&gl, aerolab::detect_repo_root())) {
         std::fprintf(stderr, "Failed to initialize Aerodynamics Lab OpenGL workbench\n");
         ImGui_ImplOpenGL3_Shutdown();

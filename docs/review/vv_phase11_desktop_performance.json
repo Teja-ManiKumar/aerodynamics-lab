@@ -128,6 +128,7 @@
     "engineering_core_ctest_total": 16,
     "native_ctest_passed": 17,
     "native_ctest_total": 17,
+    "msvc_native_cad_tests_passed": true,
     "cad_venv_cad_and_assets_passed": 55,
     "cad_venv_worker_lifecycle_passed": 33,
     "host_pytest_passed": 1556,
