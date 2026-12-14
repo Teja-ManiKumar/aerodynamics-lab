@@ -1433,13 +1433,20 @@ void draw_engineering_suites_window(
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Synthesize & Fly Invention") && ipc != nullptr) {
+            if (ImGui::Button("Synthesize & Fly Preset") && ipc != nullptr) {
                 const char *p_key = (params.inventor_preset_idx == 0) ? "x65_flapless_crane" : "hybrid_quad_afc_vtol";
                 std::ostringstream js;
                 js << "{\n  \"preset\": \"" << p_key << "\",\n"
                    << "  \"duration_s\": 2.0\n}";
                 export_banner = ipc->launch_python_command("invent-vehicle-sim", js.str())
-                                    ? "Universal 6-DoF Invention Control Allocator + Flight test queued"
+                                    ? "Preset 6-DoF Invention Control Allocator + RK4 test queued"
+                                    : ipc->snapshot_status().summary_line;
+            }
+            if (ImGui::Button("Run Current Project Assembly in Invention Sim") && ipc != nullptr) {
+                export_banner = ipc->launch_python_command(
+                                    "invent-vehicle-sim",
+                                    ipc->build_custom_invention_payload_json(params, nullptr, 1.5))
+                                    ? "Custom Project Assembly Invention simulation queued"
                                     : ipc->snapshot_status().summary_line;
             }
             if (ImGui::Button("Unfold Sheet-Metal Flat Pattern (.dxf)") && ipc != nullptr) {

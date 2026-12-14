@@ -248,3 +248,78 @@ def build_fixed_wing_reference_library() -> dict[str, Any]:
         "presets": presets,
         "physical_acceptance_ready": False,
     }
+
+
+def compare_controlled_experiments(
+    baseline_run: dict[str, Any],
+    modified_run: dict[str, Any],
+    *,
+    design_edit_description: str = "",
+) -> dict[str, Any]:
+    """Compare baseline vs modified simulation outputs, detecting unrelated setting shifts."""
+    base_res = baseline_run.get("result") if isinstance(baseline_run.get("result"), dict) else baseline_run
+    mod_res = modified_run.get("result") if isinstance(modified_run.get("result"), dict) else modified_run
+
+    scalar_keys = (
+        ("max_altitude_m", "max_altitude_m"),
+        ("min_bus_voltage_v", "min_bus_voltage_v"),
+    )
+    deltas: dict[str, Any] = {}
+    for label, key in scalar_keys:
+        if key in base_res and key in mod_res and base_res[key] is not None and mod_res[key] is not None:
+            y0 = float(base_res[key])
+            y1 = float(mod_res[key])
+            dy = y1 - y0
+            rel = (dy / y0) if abs(y0) > 1e-12 else None
+            deltas[label] = {
+                "baseline": y0,
+                "modified": y1,
+                "delta": dy,
+                "relative_change": rel,
+                "relative_note": None if rel is not None else "ZERO_OR_NEAR_ZERO_BASELINE_RELATIVE_UNDEFINED",
+            }
+
+    # Audit environment, numerical solver, and qualification differences separately
+    base_proj = baseline_run.get("project") if isinstance(baseline_run.get("project"), dict) else {}
+    mod_proj = modified_run.get("project") if isinstance(modified_run.get("project"), dict) else {}
+    base_fid = baseline_run.get("execution_fidelity") or {}
+    mod_fid = modified_run.get("execution_fidelity") or {}
+    unrelated_changes: list[str] = []
+    if base_proj.get("environment") != mod_proj.get("environment"):
+        unrelated_changes.append("environment_conditions")
+    if base_fid.get("requested_dt_s") != mod_fid.get("requested_dt_s") or base_fid.get("backend_id") != mod_fid.get("backend_id"):
+        unrelated_changes.append("numerical_solver_settings")
+    if (base_proj.get("experiment") or {}).get("seed") != (mod_proj.get("experiment") or {}).get("seed"):
+        unrelated_changes.append("random_seed")
+    if baseline_run.get("model_environment") != modified_run.get("model_environment"):
+        unrelated_changes.append("model_versions")
+    if baseline_run.get("physical_validation_status") != modified_run.get("physical_validation_status"):
+        unrelated_changes.append("qualification_status")
+
+    return {
+        "schema_version": "1.0",
+        "design_edit_description": design_edit_description,
+        "baseline_project_sha256": baseline_run.get("project_sha256"),
+        "modified_project_sha256": modified_run.get("project_sha256"),
+        "metric_deltas": deltas,
+        "unrelated_settings_changed": unrelated_changes,
+        "clean_controlled_attribution": len(unrelated_changes) == 0,
+        "baseline_status": base_res.get("status"),
+        "modified_status": mod_res.get("status"),
+    }
+
+
+def append_experiment_history(
+    history: list[dict[str, Any]],
+    new_record: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Append an experiment snapshot immutably without overwriting prior records."""
+    record_copy = json.loads(json.dumps(new_record, sort_keys=True, allow_nan=False))
+    if not record_copy.get("experiment_id"):
+        record_copy["experiment_id"] = f"exp_{len(history) + 1:04d}_{_canon_hash(record_copy)[:12]}"
+    existing_ids = {r.get("experiment_id") for r in history}
+    if record_copy["experiment_id"] in existing_ids:
+        raise ValueError(f"Duplicate experiment_id {record_copy['experiment_id']!r}; refusing overwrite")
+    updated = [json.loads(json.dumps(r, sort_keys=True, allow_nan=False)) for r in history]
+    updated.append(record_copy)
+    return updated

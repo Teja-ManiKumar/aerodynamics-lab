@@ -39,6 +39,10 @@ public:
     bool consume_pending_occt_mesh(FreeformBrepCache &cache);
     bool consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache);
     const std::filesystem::path &tmp_dir() const { return tmp_dir_; }
+    std::filesystem::path last_output_path() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return last_out_file_;
+    }
 
     // Background subprocess invocation of scripts/lab_project.py
     bool launch_python_command(const std::string &cmd, const std::string &input_json, const std::string &note = "");
@@ -52,6 +56,10 @@ public:
     std::string build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const;
     std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
+    std::string build_custom_invention_payload_json(
+        const AircraftDesignParams &params,
+        const DocumentIdentityMeta *meta = nullptr,
+        double duration_s = 1.5) const;
 
     // Structured EngineeringDocumentV2 (document_version = "2.0") persistent serializer & strict validator
     static lab::json::Value capture_owned_runtime_snapshot(

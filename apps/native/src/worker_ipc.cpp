@@ -618,6 +618,92 @@ std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &pa
     return oss.str();
 }
 
+std::string WorkerIPC::build_custom_invention_payload_json(
+    const AircraftDesignParams &params,
+    const DocumentIdentityMeta *meta,
+    double duration_s) const {
+    const int nr = std::clamp(params.rotor_count, 1, 32);
+    const double fuselage_mass = std::max(0.1, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg));
+    const double payload_mass = std::max(0.0, static_cast<double>(params.payload_mass_kg));
+    const double arm_len = std::max(0.08, static_cast<double>(params.arm_length_m));
+    const double span_m = static_cast<double>(params.wingspan_m);
+    const double root_c = static_cast<double>(params.root_chord_m);
+    const double tip_c = static_cast<double>(params.tip_chord_m);
+    const double mean_c = std::max(0.04, 0.5 * (root_c + tip_c));
+    const double wing_area = std::max(0.02, span_m * mean_c);
+    const bool include_wing = (params.family == VehicleFamily::FixedWing ||
+                               params.family == VehicleFamily::VTOL ||
+                               params.family == VehicleFamily::FlyingWing ||
+                               params.family == VehicleFamily::MorphingWing ||
+                               params.family == VehicleFamily::Tailsitter ||
+                               params.family == VehicleFamily::CustomPart) &&
+                              (span_m > 0.1 && root_c > 0.02);
+    const double wing_mass = std::max(0.15, 0.35 * fuselage_mass);
+    const std::string geom_rev = (meta && !meta->revision_id.empty()) ? meta->revision_id : "rev1";
+    const std::string proj_id = (meta && !meta->project_id.empty()) ? meta->project_id : "unsaved-local-project";
+    const bool use_cruise = include_wing && (params.airspeed_m_s > 6.0f);
+    const double cruise_v = use_cruise ? static_cast<double>(params.airspeed_m_s) : 0.0;
+    const double est_weight_n = (fuselage_mass + payload_mass + (include_wing ? wing_mass : 0.0) +
+                                 nr * std::max(0.05, static_cast<double>(params.motor_mass_kg))) *
+                                9.80665;
+    const double per_rotor_max_n = std::max(25.0, (2.4 * est_weight_n) / static_cast<double>(nr));
+
+    std::ostringstream oss;
+    oss << std::setprecision(15)
+        << "{\n"
+        << "  \"name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"geometry_revision\": \"" << json_escape(geom_rev) << "\",\n"
+        << "  \"document_identity\": {\n"
+        << "    \"doc_uuid\": \"" << json_escape(proj_id) << "\",\n"
+        << "    \"project_name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "    \"geometry_revision\": \"" << json_escape(geom_rev) << "\"\n"
+        << "  },\n"
+        << "  \"experiment\": {\n"
+        << "    \"backend_id\": \"" << (meta ? json_escape(meta->experiment_backend_id) : "lab_core") << "\",\n"
+        << "    \"duration_s\": " << std::max(0.25, duration_s) << "\n"
+        << "  },\n"
+        << "  \"fuselage_mass_kg\": " << fuselage_mass << ",\n"
+        << "  \"payload_mass_kg\": " << payload_mass << ",\n"
+        << "  \"payload_pos_m\": [0.04, 0.0, -0.02],\n"
+        << "  \"airspeed_m_s\": " << cruise_v << ",\n"
+        << "  \"duration_s\": " << std::max(0.25, duration_s) << ",\n";
+
+    if (include_wing) {
+        oss << "  \"surfaces\": [\n"
+            << "    {\"id\": \"main_wing\", \"pos_m\": [-0.05, 0.0, 0.0], \"area_m2\": " << wing_area
+            << ", \"span_m\": " << span_m << ", \"mean_chord_m\": " << mean_c
+            << ", \"mass_kg\": " << wing_mass << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}\n"
+            << "  ],\n";
+    } else {
+        oss << "  \"surfaces\": [],\n";
+    }
+
+    oss << "  \"effectors\": [\n";
+    constexpr double kPiInv = 3.14159265358979323846;
+    for (int i = 0; i < nr; ++i) {
+        const double ang = (kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr);
+        const double rx = arm_len * std::cos(ang);
+        const double ry = arm_len * std::sin(ang);
+        const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+        oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
+            << rx << ", " << ry << ", 0.02], \"force_dir\": [0.0, 0.0, 1.0], \"yaw_torque_per_n\": "
+            << yaw_coeff << ", \"min_force_n\": 0.0, \"max_force_n\": " << per_rotor_max_n
+            << ", \"mass_kg\": " << std::max(0.05, static_cast<double>(params.motor_mass_kg))
+            << ", \"geometry_revision\": \"" << json_escape(geom_rev) << "\"}";
+        if (i + 1 < nr || use_cruise) oss << ",";
+        oss << "\n";
+    }
+    if (use_cruise) {
+        oss << "    {\"id\": \"cruise_pusher\", \"kind\": \"rotor\", \"pos_m\": [-0.25, 0.0, 0.0], "
+            << "\"force_dir\": [1.0, 0.0, 0.0], \"min_force_n\": 0.0, \"max_force_n\": "
+            << std::max(25.0, 0.8 * est_weight_n) << ", \"mass_kg\": 0.20, \"geometry_revision\": \""
+            << json_escape(geom_rev) << "\"}\n";
+    }
+    oss << "  ]\n"
+        << "}\n";
+    return oss.str();
+}
+
 namespace {
 
 constexpr double kPiDoc = 3.14159265358979323846;

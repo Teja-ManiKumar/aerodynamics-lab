@@ -20,6 +20,7 @@ from physics.dynamics.quaternion import normalize
 from physics.dynamics.quadrotor import MultirotorPlant, Rotor
 from physics.dynamics.rigid_body import RigidBody, make_state, normalize_state
 from physics.environment.adverse_weather import (
+    WindField,
     evaluate_icing_and_shedding,
     evaluate_rain_wet_effects,
     evaluate_spatial_turbulence,
@@ -161,32 +162,76 @@ def run_authoritative_desktop_simulation(
     base_wind = plant.wind_world.copy()
     wx_spec = params.get("adverse_weather") if isinstance(params.get("adverse_weather"), dict) else None
     wx_gusts = None
+    wx_wind_times: np.ndarray | None = None
+    wx_wind_field: WindField | None = None
+    wx_dt_s = 0.25
+    wx_end_policy = "hold_last"
     wx_mass_penalty_kg = 0.0
     wx_drag_mult = 1.0
     wx_thrust_cap_scale = 1.0
     wx_summary: dict[str, Any] | None = None
     if wx_spec is not None:
-        turb = evaluate_spatial_turbulence(
-            altitude_m=10.0,
-            mean_wind_10m_m_s=(float(base_wind[0]), float(base_wind[1]), float(base_wind[2])),
-            turbulence_intensity=float(wx_spec.get("turbulence_intensity", 0.15)),
-            seed=int(params.get("seed", project.experiment.seed)),
-            n_samples=64,
-        )
+        wx_dt_s = float(wx_spec.get("dt_s", 0.25))
+        if not math.isfinite(wx_dt_s) or wx_dt_s <= 0.0:
+            raise ValueError("adverse_weather['dt_s'] must be finite and > 0")
+        wx_end_policy = str(wx_spec.get("end_policy", "hold_last")).strip().lower()
+        if wx_end_policy not in ("hold_last", "error", "zero"):
+            raise ValueError(f"Unsupported adverse_weather end_policy {wx_end_policy!r}")
+        wf_spec = wx_spec.get("wind_field")
+        if isinstance(wf_spec, dict):
+            wx_wind_field = WindField(
+                mean_wind_ref_m_s=tuple(wf_spec.get("mean_wind_ref_m_s", (float(base_wind[0]), float(base_wind[1]), float(base_wind[2])))),  # type: ignore[arg-type]
+                ref_height_m=float(wf_spec.get("ref_height_m", 10.0)),
+                shear_exponent=float(wf_spec.get("shear_exponent", 0.0)),
+                gust_peak_m_s=tuple(wf_spec.get("gust_peak_m_s", (0.0, 0.0, 0.0))),  # type: ignore[arg-type]
+                gust_gradient_h_m=float(wf_spec.get("gust_gradient_h_m", 25.0)),
+                gust_start_s=float(wf_spec.get("gust_start_s", 0.0)),
+                gust_convect_speed_m_s=float(wf_spec.get("gust_convect_speed_m_s", 20.0)),
+                turbulence_sigma_m_s=float(wf_spec.get("turbulence_sigma_m_s", 0.0)),
+                turbulence_seed=int(wf_spec.get("turbulence_seed", params.get("seed", project.experiment.seed))),
+            )
+            turb_seed = wx_wind_field.turbulence_seed
+            clock_mode = "continuous_wind_field_position_time"
+        else:
+            raw_n_samples = wx_spec.get("n_samples")
+            wx_n_samples = int(raw_n_samples) if raw_n_samples is not None else max(64, int(math.ceil(duration_s / wx_dt_s)) + 2)
+            turb = evaluate_spatial_turbulence(
+                altitude_m=10.0,
+                mean_wind_10m_m_s=(float(base_wind[0]), float(base_wind[1]), float(base_wind[2])),
+                turbulence_intensity=float(wx_spec.get("turbulence_intensity", 0.15)),
+                seed=int(params.get("seed", project.experiment.seed)),
+                n_samples=wx_n_samples,
+                dt_s=wx_dt_s,
+            )
+            wx_gusts = np.array(turb["gust_samples_m_s"], dtype=float)
+            wx_wind_times = np.arange(len(wx_gusts), dtype=float) * wx_dt_s
+            turb_seed = int(turb["seed"])
+            clock_mode = "time_indexed_linear_interpolation"
+
         rain = evaluate_rain_wet_effects(rain_mm_h=float(wx_spec.get("rain_mm_h", 0.0)))
         icing = evaluate_icing_and_shedding(
             oat_c=float(wx_spec.get("oat_c", 15.0)),
             lwc_g_m3=float(wx_spec.get("lwc_g_m3", 0.0)),
             exposure_s=float(wx_spec.get("icing_exposure_s", 0.0)),
         )
-        wx_gusts = np.array(turb["gust_samples_m_s"], dtype=float)
         wx_mass_penalty_kg = float(icing["accreted_mass_kg"])
         wx_drag_mult = float(icing["drag_multiplier"]) * (1.0 + 2.5 * (rain["wet_cd0"] - 0.025))
         wx_thrust_cap_scale = max(0.65, rain["wet_cl_max"] / 1.45)
         if plant.drag is not None:
             plant.drag = AirframeDrag(cd_a_m2=plant.drag.cd_a_m2 * wx_drag_mult, rho_kg_m3=plant.drag.rho_kg_m3)
         plant.body = RigidBody(mass_kg=plant.body.mass_kg + wx_mass_penalty_kg, inertia_about_cog=plant.body.inertia_about_cog)
-        wx_summary = {"rain": rain, "icing": icing, "turbulence_seed": turb["seed"], "caveat_status": "SUPPORTED_WITH_CAVEATS"}
+        wx_summary = {
+            "rain": rain,
+            "icing": icing,
+            "turbulence_seed": turb_seed,
+            "wind_clock": {
+                "mode": clock_mode,
+                "weather_dt_s": wx_dt_s,
+                "flight_dt_s": requested_dt_s,
+                "end_policy": wx_end_policy,
+            },
+            "caveat_status": "SUPPORTED_WITH_CAVEATS",
+        }
         if icing.get("verdict") == "FAIL":
             unverified.append("SEVERE_ICE_ACCRETION_LIMIT")
 
@@ -222,8 +267,23 @@ def run_authoritative_desktop_simulation(
         if time.perf_counter() - started_perf > wall_budget_s:
             abort_reason = f"wall_budget_exceeded: elapsed > {wall_budget_s}s"
             break
-        if wx_gusts is not None:
-            plant.wind_world = wx_gusts[step_idx % len(wx_gusts)]
+        if wx_wind_field is not None:
+            z_eval = max(0.0, float(state[2]))
+            plant.wind_world = wx_wind_field.velocity_at(float(state[0]), float(state[1]), z_eval, t)
+        elif wx_gusts is not None and wx_wind_times is not None:
+            t_end = float(wx_wind_times[-1])
+            if t > t_end + 1e-12:
+                if wx_end_policy == "error":
+                    raise ValueError(f"Weather sample sequence ended at t={t_end}s before simulation time t={t}s")
+                elif wx_end_policy == "zero":
+                    plant.wind_world = np.zeros(3, dtype=float)
+                else:
+                    plant.wind_world = wx_gusts[-1]
+            else:
+                plant.wind_world = np.array(
+                    [float(np.interp(t, wx_wind_times, wx_gusts[:, ax])) for ax in range(3)],
+                    dtype=float,
+                )
         h = min(requested_dt_s, duration_s - t)
         effective_dt = h
         target_z = _mission_altitude_target(t, phases, initial_z)

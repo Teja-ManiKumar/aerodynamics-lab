@@ -44,7 +44,7 @@ ENDURANCE_DT_S = 30.0
 @dataclass
 class CandidateResult:
     params: dict
-    mass_kg: float
+    mass_kg: float | None
     hover_thrust_per_rotor_n: float | None
     hover_current_total_a: float | None
     hover_power_w: float | None
@@ -53,18 +53,24 @@ class CandidateResult:
     structural_margin: float | None
     feasible: bool
     flags: list[str] = field(default_factory=list)
+    candidate_status: str = "FEASIBLE"
+    endurance_censored: bool = False
+    endurance_horizon_s: float | None = None
 
     def as_row(self) -> dict:
         return {
             **self.params,
-            "mass_kg": round(self.mass_kg, 4),
+            "mass_kg": None if self.mass_kg is None else round(self.mass_kg, 4),
             "hover_thrust_per_rotor_n": None if self.hover_thrust_per_rotor_n is None else round(self.hover_thrust_per_rotor_n, 3),
             "hover_current_total_a": None if self.hover_current_total_a is None else round(self.hover_current_total_a, 3),
             "hover_power_w": None if self.hover_power_w is None else round(self.hover_power_w, 1),
             "v_bus_v": None if self.v_bus_v is None else round(self.v_bus_v, 2),
             "endurance_to_warning_s": None if self.endurance_to_warning_s is None else round(self.endurance_to_warning_s, 0),
+            "endurance_censored": self.endurance_censored,
+            "endurance_horizon_s": None if self.endurance_horizon_s is None else round(self.endurance_horizon_s, 1),
             "structural_margin": None if self.structural_margin is None else round(self.structural_margin, 2),
             "feasible": self.feasible,
+            "candidate_status": self.candidate_status,
             "flags": ";".join(self.flags),
         }
 
@@ -146,19 +152,22 @@ class FastHoverEvaluator:
         soc = soc_pct
         t = 0.0
         endurance = None
-        max_steps = int(max_endurance_hint / ENDURANCE_DT_S)
+        censored = False
+        max_steps = max(1, int(max_endurance_hint / ENDURANCE_DT_S))
         for step in range(max_steps + 1):
             # Symmetric hover gives each controller the same branch current.
             esc_issues = self.esc.check(float(currents[0]), v_bus)
             if esc_issues:
                 return {"feasible": False, "reason": ", ".join(esc_issues)}
-            if step == max_steps:
-                break
             status = self.battery.status(soc, total_current)
             if status.cutoff:
                 break
             if status.warning:
                 endurance = t
+                break
+            if step == max_steps:
+                censored = True
+                flags.append(f"endurance_censored_at_horizon: {max_endurance_hint:.1f}s")
                 break
             soc = self.battery.soc_after(soc, total_current, ENDURANCE_DT_S)
             t += ENDURANCE_DT_S
@@ -171,8 +180,6 @@ class FastHoverEvaluator:
             if soc <= 0.0:
                 break
 
-        if extrapolated:
-            flags.append("thrust_below_envelope")
         return {
             "feasible": True,
             "hover_thrust_per_rotor_n": target_unit,
@@ -181,6 +188,8 @@ class FastHoverEvaluator:
             "power_w": power_w,
             "v_bus_v": v_bus,
             "endurance_to_warning_s": endurance,
+            "endurance_censored": censored,
+            "endurance_horizon_s": float(max_endurance_hint) if censored else None,
             "flags": flags,
         }
 
@@ -281,17 +290,48 @@ def run_grid(
     results: list[CandidateResult] = []
     evaluators: dict[float, FastHoverEvaluator] = {}
     for cap in capacities:
-        bspec = battery_spec_for_capacity(battery_base, cap)
-        # One evaluator per capacity: the LUT depends only on the dataset;
-        # the battery pack differs per capacity.
-        evaluators[cap] = FastHoverEvaluator(dataset, bspec, esc_spec, units=1)
+        # Validate battery base fields and candidate capacity without aborting the sweep
+        cap_valid = isinstance(cap, (int, float)) and not isinstance(cap, bool) and np.isfinite(float(cap)) and float(cap) > 0.0
+        missing_bat_data = (battery_base.capacity_ah is None or battery_base.capacity_ah <= 0.0 or battery_base.internal_resistance_ohm is None)
+        bspec = battery_spec_for_capacity(battery_base, float(cap)) if (cap_valid and not missing_bat_data) else None
+        if bspec is not None and cap not in evaluators:
+            evaluators[cap] = FastHoverEvaluator(dataset, bspec, esc_spec, units=1)
+
         for n in rotor_counts:
             for arm in arm_lengths:
                 for payload in payloads:
-                    flags: list[str] = []
-                    d = with_rotor_layout(base_design, n, arm)
-                    d = with_payload(d, payload)
-                    # Battery part mass follows the cloned spec (consistency).
+                    cparams = {
+                        "battery_capacity_ah": cap,
+                        "rotor_count": n,
+                        "arm_length_m": arm,
+                        "payload_kg": payload,
+                    }
+                    n_valid = isinstance(n, (int, np.integer)) and not isinstance(n, bool) and int(n) >= 1
+                    arm_valid = isinstance(arm, (int, float)) and not isinstance(arm, bool) and np.isfinite(float(arm)) and float(arm) > 0.0
+                    pay_valid = isinstance(payload, (int, float)) and not isinstance(payload, bool) and np.isfinite(float(payload)) and float(payload) >= 0.0
+                    if missing_bat_data:
+                        results.append(CandidateResult(
+                            params=cparams, mass_kg=None, hover_thrust_per_rotor_n=None,
+                            hover_current_total_a=None, hover_power_w=None, v_bus_v=None,
+                            endurance_to_warning_s=None, structural_margin=None, feasible=False,
+                            flags=["missing_required_data: battery capacity_ah or internal_resistance_ohm missing"],
+                            candidate_status="UNSUPPORTED_OR_MISSING_DATA",
+                        ))
+                        continue
+                    if not (cap_valid and n_valid and arm_valid and pay_valid):
+                        results.append(CandidateResult(
+                            params=cparams, mass_kg=None, hover_thrust_per_rotor_n=None,
+                            hover_current_total_a=None, hover_power_w=None, v_bus_v=None,
+                            endurance_to_warning_s=None, structural_margin=None, feasible=False,
+                            flags=["invalid_candidate: nonpositive or nonfinite sweep parameter"],
+                            candidate_status="INVALID_CANDIDATE",
+                        ))
+                        continue
+
+                    assert bspec is not None
+                    flags: list[str] = ["estimated_battery_mass_and_r_scaling"]
+                    d = with_rotor_layout(base_design, int(n), float(arm))
+                    d = with_payload(d, float(payload))
                     bmass = bspec.mass_kg
                     if bmass is not None:
                         d = d.model_copy(update={
@@ -304,18 +344,18 @@ def run_grid(
                     mass = total_mass(d)
 
                     evaluator = evaluators[cap]
-                    evaluator.units = n
+                    evaluator.units = int(n)
                     point = evaluator.hover_point(mass, soc_pct=100.0,
                                                   max_endurance_hint=max_endurance_s)
                     if not point.get("feasible", False):
                         results.append(CandidateResult(
-                            params={"battery_capacity_ah": cap, "rotor_count": n,
-                                    "arm_length_m": arm, "payload_kg": payload},
+                            params=cparams,
                             mass_kg=mass, hover_thrust_per_rotor_n=None,
                             hover_current_total_a=None, hover_power_w=None,
                             v_bus_v=None, endurance_to_warning_s=None,
                             structural_margin=None, feasible=False,
                             flags=[f"out_of_envelope: {point.get('reason', '')}"],
+                            candidate_status="INFEASIBLE",
                         ))
                         continue
 
@@ -324,7 +364,7 @@ def run_grid(
                     struct_fail = False
                     if material is not None and base_design.frame is not None:
                         check = check_arm(
-                            point["hover_thrust_per_rotor_n"], arm,
+                            point["hover_thrust_per_rotor_n"], float(arm),
                             base_design.frame.tube_od_m, base_design.frame.tube_id_m,
                             material,
                         )
@@ -333,13 +373,26 @@ def run_grid(
                             struct_fail = True
                             flags.append(f"structure_yield: {check.message}")
 
+                    vals_finite = all(
+                        np.isfinite(float(v))
+                        for v in (mass, point["hover_thrust_per_rotor_n"], point["current_total_a"], point["power_w"], point["v_bus_v"])
+                    )
+                    if not vals_finite:
+                        results.append(CandidateResult(
+                            params=cparams, mass_kg=None, hover_thrust_per_rotor_n=None,
+                            hover_current_total_a=None, hover_power_w=None, v_bus_v=None,
+                            endurance_to_warning_s=None, structural_margin=None, feasible=False,
+                            flags=["invalid_candidate: nonfinite objective/powertrain value"],
+                            candidate_status="INVALID_CANDIDATE",
+                        ))
+                        continue
+
                     feasible = not struct_fail
+                    censored = bool(point.get("endurance_censored", False))
                     endurance = point.get("endurance_to_warning_s")
-                    if endurance is not None and endurance > max_endurance_s:
-                        endurance = max_endurance_s
+                    cstatus = "CENSORED_AT_HORIZON" if (feasible and censored) else ("FEASIBLE" if feasible else "INFEASIBLE")
                     results.append(CandidateResult(
-                        params={"battery_capacity_ah": cap, "rotor_count": n,
-                                "arm_length_m": arm, "payload_kg": payload},
+                        params=cparams,
                         mass_kg=mass,
                         hover_thrust_per_rotor_n=point["hover_thrust_per_rotor_n"],
                         hover_current_total_a=point["current_total_a"],
@@ -349,6 +402,9 @@ def run_grid(
                         structural_margin=struct_margin,
                         feasible=feasible,
                         flags=flags,
+                        candidate_status=cstatus,
+                        endurance_censored=censored,
+                        endurance_horizon_s=point.get("endurance_horizon_s"),
                     ))
     return results
 

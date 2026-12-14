@@ -271,7 +271,10 @@ CoupledEnvExperimentResult run_coupled_aircraft_environment_case(const CoupledEn
     CoupledEnvExperimentResult res;
     res.case_name = c.case_name;
     const IsaAirState isa = compute_isa_1976_state(c.altitude_m, c.temp_offset_k);
-    if (!isa.valid || c.duration_s <= 0.0 || c.lwc_g_m3 < 0.0 || c.exposure_min < 0.0) {
+    if (!isa.valid || c.duration_s <= 0.0 || c.lwc_g_m3 < 0.0 || c.exposure_min < 0.0 ||
+        c.n_segments < 1 || !std::isfinite(c.battery_capacity_ah) || c.battery_capacity_ah <= 0.0 ||
+        !std::isfinite(c.initial_soc_fraction) || c.initial_soc_fraction <= 0.0 || c.initial_soc_fraction > 1.0) {
+        res.aborted = true;
         res.error_or_reason = "INVALID_ENVIRONMENT_INPUT";
         return res;
     }
@@ -285,6 +288,7 @@ CoupledEnvExperimentResult run_coupled_aircraft_environment_case(const CoupledEn
     if (c.lwc_g_m3 > 0.0 && oat_c < 0.0 && c.exposure_min > 0.0) {
         const auto ice = solve_messinger_icing_accretion(18.0, 0.85, 0.14, oat_c, c.lwc_g_m3, 22.0, c.exposure_min);
         if (!ice.valid) {
+            res.aborted = true;
             res.error_or_reason = "ICING_MODEL_FAILURE";
             return res;
         }
@@ -292,7 +296,7 @@ CoupledEnvExperimentResult run_coupled_aircraft_environment_case(const CoupledEn
     }
     res.accreted_ice_mass_kg = accreted_mass_kg;
 
-    // 2. Coupled 6-DoF Multirotor RK4 + Electrothermal Battery across 4 time segments with 1-cos gust envelope
+    // 2. Coupled 6-DoF Multirotor RK4 + Electrothermal Battery with exact inter-segment state preservation
     CoupledMultirotorConfig fcfg;
     fcfg.mass_kg = 2.0 + accreted_mass_kg;
     const double arm_l = 0.22;
@@ -311,38 +315,91 @@ CoupledEnvExperimentResult run_coupled_aircraft_environment_case(const CoupledEn
     fcfg.initial_position_m = {0.0, 0.0, 5.0};
     fcfg.air_density_kg_m3 = isa.density_kg_m3;
     fcfg.ambient_temp_c = oat_c;
-    // Scale pack resistance modestly for cold temperature degradation when below 273.15 K
-    fcfg.battery_r0_ohm = (oat_c < 0.0) ? 0.025 * (1.0 + 0.012 * (-oat_c)) : 0.025;
+    // Preserve exact electrothermal continuity across segments
+    fcfg.battery_capacity_ah = c.battery_capacity_ah;
+    fcfg.initial_soc_fraction = c.initial_soc_fraction;
+    fcfg.initial_pack_temp_c = oat_c;
+    fcfg.initial_time_s = 0.0;
+    fcfg.initial_energy_consumed_j = 0.0;
+    fcfg.min_bus_voltage_v = c.min_bus_voltage_v;
+    fcfg.max_pack_temp_c = c.max_pack_temp_c;
+    fcfg.pack_thermal_cap_j_k = c.pack_thermal_cap_j_k;
+    fcfg.pack_thermal_cond_w_k = c.pack_thermal_cond_w_k;
+    fcfg.battery_r0_ohm = std::isfinite(c.battery_r0_ohm_override)
+        ? c.battery_r0_ohm_override
+        : ((oat_c < 0.0) ? 0.025 * (1.0 + 0.012 * (-oat_c)) : 0.025);
     fcfg.dt_s = 0.005;
 
-    // Step across 4 segments so the 1-cos gust acts cleanly across s in [0, 2H]
-    const int n_seg = 4;
+    const int n_seg = c.n_segments;
     const double seg_dt = c.duration_s / static_cast<double>(n_seg);
     double min_vbus = 1e9;
-    double sum_sq_err = 0.0;
+    double sum_sq_err_dt = 0.0;
+    double total_measured_t = 0.0;
     double max_exc = 0.0;
-    double total_energy = 0.0;
+    int total_samples = 0;
     CoupledMultirotorResult last_sim;
 
     for (int s = 0; s < n_seg; ++s) {
-        const double phase = (static_cast<double>(s) + 0.5) / static_cast<double>(n_seg);
+        const double phase = (n_seg == 1) ? 0.0 : ((static_cast<double>(s) + 0.5) / static_cast<double>(n_seg));
         const double gust_w = c.gust_peak_w_m_s * 0.5 * (1.0 - std::cos(2.0 * kPi * phase));
         fcfg.wind_world_m_s = {c.steady_wind_x_m_s, 0.0, gust_w};
         fcfg.duration_s = seg_dt;
         last_sim = run_coupled_multirotor_rk4(fcfg);
-        if (!last_sim.ok) {
-            res.error_or_reason = "FLIGHT_RK4_FAILED: " + last_sim.error_or_reason;
-            return res;
+
+        // Accumulate continuous step-by-step trajectory diagnostics up to abort/end
+        if (!last_sim.times_s.empty() && last_sim.times_s.size() == last_sim.altitudes_m.size()) {
+            const std::size_t n_pts = last_sim.times_s.size();
+            if (s == 0) {
+                const double e0 = last_sim.altitudes_m[0] - fcfg.target_altitude_m;
+                max_exc = std::max(max_exc, std::abs(e0));
+                total_samples += 1;
+            }
+            for (std::size_t k = 1; k < n_pts; ++k) {
+                const double dt_step = last_sim.times_s[k] - last_sim.times_s[k - 1];
+                const double e_prev = last_sim.altitudes_m[k - 1] - fcfg.target_altitude_m;
+                const double e_cur = last_sim.altitudes_m[k] - fcfg.target_altitude_m;
+                max_exc = std::max(max_exc, std::abs(e_cur));
+                if (dt_step > 0.0) {
+                    sum_sq_err_dt += 0.5 * (e_prev * e_prev + e_cur * e_cur) * dt_step;
+                    total_measured_t += dt_step;
+                }
+                total_samples += 1;
+            }
         }
         min_vbus = std::min(min_vbus, last_sim.min_bus_voltage_v);
-        total_energy += last_sim.energy_consumed_j;
-        const double alt_err = last_sim.final_position_m[2] - fcfg.target_altitude_m;
-        sum_sq_err += alt_err * alt_err;
-        max_exc = std::max(max_exc, std::abs(alt_err));
+
+        if (!last_sim.ok || last_sim.aborted) {
+            res.ok = false;
+            res.aborted = true;
+            res.terminated_early = true;
+            res.voltage_cutoff_triggered = last_sim.voltage_cutoff_triggered;
+            res.charge_exhausted = last_sim.charge_exhausted;
+            res.thermal_limit_exceeded = last_sim.thermal_limit_exceeded;
+            res.completed_segments = s;
+            res.sample_count = total_samples;
+            res.measurement_interval_s = total_measured_t;
+            res.final_time_s = last_sim.final_time_s;
+            res.final_altitude_m = last_sim.final_position_m[2];
+            res.max_altitude_excursion_m = max_exc;
+            res.rms_altitude_error_m = (total_measured_t > 0.0) ? std::sqrt(sum_sq_err_dt / total_measured_t) : 0.0;
+            res.min_bus_voltage_v = min_vbus;
+            res.final_pack_temp_c = last_sim.final_pack_temp_c;
+            res.final_soc_pct = last_sim.final_soc_pct;
+            res.energy_consumed_j = last_sim.energy_consumed_j;
+            res.error_or_reason = "SEGMENT_" + std::to_string(s + 1) + "_ABORTED: " + last_sim.error_or_reason;
+            return res;
+        }
+        res.completed_segments = s + 1;
+
+        // Forward complete mechanical + electrothermal + clock state into next segment
+        fcfg.initial_time_s = last_sim.final_time_s;
         fcfg.initial_position_m = last_sim.final_position_m;
         fcfg.initial_velocity_m_s = last_sim.final_velocity_m_s;
         fcfg.initial_quaternion_wxyz = last_sim.final_quaternion_wxyz;
         fcfg.initial_omega_body_rad_s = last_sim.final_omega_body_rad_s;
+        fcfg.initial_soc_fraction = last_sim.final_soc_fraction;
+        fcfg.initial_pack_temp_c = last_sim.final_pack_temp_c;
+        fcfg.initial_energy_consumed_j = last_sim.energy_consumed_j;
     }
 
     // 3. Structural rotor arm cantilever deflection + uniform thermoelastic strain (alpha_Al = 23e-6 /K from 293.15 K)
@@ -351,13 +408,16 @@ CoupledEnvExperimentResult run_coupled_aircraft_environment_case(const CoupledEn
     res.arm_tip_deflection_mm = ((thrust_per_rotor_n * std::pow(arm_l, 3.0)) / (3.0 * ei_arm_nm2)) * 1000.0;
     res.thermoelastic_strain_ppm = 23.0 * (isa.temp_k - 293.15);
 
+    res.sample_count = total_samples;
+    res.measurement_interval_s = total_measured_t;
+    res.final_time_s = last_sim.final_time_s;
     res.final_altitude_m = last_sim.final_position_m[2];
     res.max_altitude_excursion_m = max_exc;
-    res.rms_altitude_error_m = std::sqrt(sum_sq_err / static_cast<double>(n_seg));
+    res.rms_altitude_error_m = (total_measured_t > 0.0) ? std::sqrt(sum_sq_err_dt / total_measured_t) : 0.0;
     res.min_bus_voltage_v = min_vbus;
     res.final_pack_temp_c = last_sim.final_pack_temp_c;
     res.final_soc_pct = last_sim.final_soc_pct;
-    res.energy_consumed_j = total_energy;
+    res.energy_consumed_j = last_sim.energy_consumed_j;
     res.ok = true;
     return res;
 }

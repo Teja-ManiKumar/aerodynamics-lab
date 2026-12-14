@@ -2337,6 +2337,111 @@ int main() {
         lab::remove_all_long_safe(p3_root);
     }
 
+    // 9. Native Custom-Invention Project Workflow (create -> run -> modify -> compare -> save & reopen)
+    {
+        const std::filesystem::path inv_dir = std::filesystem::temp_directory_path() / "aerolab_native_invention_phase9";
+        lab::remove_all_long_safe(inv_dir);
+        std::filesystem::create_directories(inv_dir);
+
+        aerolab::AircraftDesignParams cp;
+        cp.project_name = "Custom_Civilian_Survey_VTOL";
+        cp.family = aerolab::VehicleFamily::VTOL;
+        cp.frame_mass_kg = 1.4f;
+        cp.battery_mass_kg = 0.8f;
+        cp.payload_mass_kg = 0.5f;
+        cp.motor_mass_kg = 0.12f;
+        cp.rotor_count = 4;
+        cp.arm_length_m = 0.42f;
+        cp.wingspan_m = 1.80f;
+        cp.root_chord_m = 0.24f;
+        cp.tip_chord_m = 0.16f;
+        cp.airspeed_m_s = 18.0f;
+
+        aerolab::DocumentIdentityMeta meta_v1;
+        meta_v1.project_id = "11111111-2222-4333-8444-555555555555";
+        meta_v1.revision_id = "22222222-3333-4444-8555-666666666661";
+        meta_v1.document_revision = 1;
+        meta_v1.experiment_backend_id = "lab_core";
+
+        const std::string payload_v1 = ipc.build_custom_invention_payload_json(cp, &meta_v1, 1.0);
+        LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", payload_v1));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        LAB_CHECK(ipc.snapshot_status().last_ok);
+
+        const std::string out_json_1 = [&]() {
+            const auto out_p = ipc.last_output_path();
+            if (out_p.empty() || !std::filesystem::exists(out_p)) return std::string{};
+            std::ifstream fin(out_p);
+            return std::string((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+        }();
+        const auto jv1_opt = lab::json::parse(out_json_1);
+        LAB_CHECK(jv1_opt.has_value());
+        const auto &jv1 = *jv1_opt;
+        const auto *mass1_v = jv1.find("total_mass_kg");
+        double mass_v1 = 0.0;
+        LAB_CHECK(mass1_v && mass1_v->try_double(mass_v1));
+        const auto *iv1 = jv1.find("input_valid");
+        const auto *pm1 = jv1.find("physical_model_available");
+        const auto *mf1 = jv1.find("mathematical_feasibility");
+        const auto *sq1 = jv1.find("scientific_qualification");
+        const auto *pv1 = jv1.find("independent_physical_validation");
+        LAB_CHECK(iv1 && iv1->get_bool(false));
+        LAB_CHECK(pm1 && pm1->get_bool(false));
+        LAB_CHECK(mf1 && mf1->get_bool(false));
+        LAB_CHECK(sq1 && sq1->get_string("") == "REDUCED_ORDER_UNQUALIFIED");
+        LAB_CHECK(pv1 && pv1->get_string("") == "UNVALIDATED");
+        LAB_CHECK(mass_v1 > 2.5);
+
+        // Modify payload mass by +1.5 kg -> bump revision -> compare revised experiment -> save & reopen v2 doc
+        cp.payload_mass_kg = 2.0f;
+        meta_v1.document_revision = 2;
+        meta_v1.revision_id = "22222222-3333-4444-8555-666666666662";
+        const std::string payload_v2 = ipc.build_custom_invention_payload_json(cp, &meta_v1, 1.0);
+        LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", payload_v2));
+        while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        LAB_CHECK(ipc.snapshot_status().last_ok);
+
+        const std::string out_json_2 = [&]() {
+            const auto out_p = ipc.last_output_path();
+            std::ifstream fin(out_p);
+            return std::string((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+        }();
+        const auto jv2_opt = lab::json::parse(out_json_2);
+        LAB_CHECK(jv2_opt.has_value());
+        const auto *mass2_v = jv2_opt->find("total_mass_kg");
+        double mass_v2 = 0.0;
+        LAB_CHECK(mass2_v && mass2_v->try_double(mass_v2));
+        LAB_CHECK(std::abs((mass_v2 - mass_v1) - 1.5) < 0.05);
+
+        // Attach invention experiment evidence record and verify save + reopen persistence
+        lab::DocumentEvidenceRecord inv_ev;
+        inv_ev.evidence_id = "33333333-4444-4555-8666-777777777771";
+        inv_ev.status = "CURRENT";
+        inv_ev.qualification_state = "SYNTHETIC";
+        inv_ev.solver_id = "universal_inventor_6dof_lsq_linear";
+        inv_ev.document_revision = 2;
+        inv_ev.revision_id = "22222222-3333-4444-8555-666666666662";
+        inv_ev.summary = "Custom civilian survey VTOL rev2 reduced-order bounded trim + RK4 test";
+        meta_v1.evidence_records.push_back(inv_ev);
+
+        const std::string doc_v2_json = aerolab::WorkerIPC::build_document_v2_json(cp, meta_v1);
+        const auto doc_path = inv_dir / "custom_invention.v2.json";
+        {
+            std::ofstream fout(doc_path, std::ios::binary);
+            fout << doc_v2_json;
+        }
+        aerolab::AircraftDesignParams loaded_cp;
+        aerolab::DocumentIdentityMeta loaded_meta;
+        std::string err;
+        LAB_CHECK(aerolab::WorkerIPC::load_document_v2_json(doc_v2_json, loaded_cp, loaded_meta, nullptr, nullptr, nullptr, nullptr, &err, inv_dir));
+        LAB_CHECK(std::abs(loaded_cp.payload_mass_kg - 2.0f) < 1e-4f);
+        LAB_CHECK(loaded_meta.document_revision == 2);
+        LAB_CHECK(loaded_meta.revision_id == "22222222-3333-4444-8555-666666666662");
+        LAB_CHECK(loaded_meta.evidence_records.size() == 1 &&
+                  loaded_meta.evidence_records[0].evidence_id == "33333333-4444-4555-8666-777777777771");
+        lab::remove_all_long_safe(inv_dir);
+    }
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
 }

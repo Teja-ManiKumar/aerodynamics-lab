@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,11 @@ struct CoupledMultirotorConfig {
     double rotor_current_per_n_a = 1.4;
     double dt_s = 0.005;
     double duration_s = 0.5;
+    // Continuous/resumable initial state for segmented or chained simulation
+    double initial_time_s = 0.0;
+    double initial_soc_fraction = 1.0;
+    double initial_pack_temp_c = std::numeric_limits<double>::quiet_NaN();
+    double initial_energy_consumed_j = 0.0;
 };
 
 struct CoupledMultirotorResult {
@@ -77,6 +83,7 @@ struct CoupledMultirotorResult {
     double min_bus_voltage_v = 0.0;
     double final_pack_temp_c = 25.0;
     double final_soc_pct = 100.0;
+    double final_soc_fraction = 1.0;
     double energy_consumed_j = 0.0;
     std::array<double, 3> final_position_m = {0.0, 0.0, 0.0};
     std::array<double, 3> final_velocity_m_s = {0.0, 0.0, 0.0};
@@ -89,6 +96,11 @@ struct CoupledMultirotorResult {
     std::array<double, 3> net_force_body_n = {0.0, 0.0, 0.0};
     std::array<double, 3> net_torque_body_nm = {0.0, 0.0, 0.0};
     bool saturated = false;
+    bool voltage_cutoff_triggered = false;
+    bool charge_exhausted = false;
+    bool thermal_limit_exceeded = false;
+    std::vector<double> times_s;
+    std::vector<double> altitudes_m;
 };
 
 struct FixedWingSimConfig {

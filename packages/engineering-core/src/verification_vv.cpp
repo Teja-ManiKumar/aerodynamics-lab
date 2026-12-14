@@ -5988,4 +5988,149 @@ bool export_vv_phase8_json(const std::string &out_path) {
     return static_cast<bool>(fout);
 }
 
+Phase9InventionExperimentationVvReport run_phase9_invention_experimentation_verification() {
+    Phase9InventionExperimentationVvReport rep;
+
+    // 1. Constant-wind continuous (n_segments=1) vs segmented (n_segments=4) exact electrothermal & mechanical parity
+    CoupledEnvExperimentCase c1;
+    c1.case_name = "Continuous_1Seg";
+    c1.steady_wind_x_m_s = 3.0;
+    c1.duration_s = 0.8;
+    c1.n_segments = 1;
+
+    CoupledEnvExperimentCase c4 = c1;
+    c4.case_name = "Segmented_4Seg";
+    c4.n_segments = 4;
+
+    const auto r1 = run_coupled_aircraft_environment_case(c1);
+    const auto r4 = run_coupled_aircraft_environment_case(c4);
+    rep.cont_energy_j = r1.energy_consumed_j;
+    rep.seg_energy_j = r4.energy_consumed_j;
+    rep.cont_soc_pct = r1.final_soc_pct;
+    rep.seg_soc_pct = r4.final_soc_pct;
+    rep.cont_vs_segmented_parity_ok =
+        r1.ok && r4.ok && !r1.aborted && !r4.aborted &&
+        (r1.completed_segments == 1) && (r4.completed_segments == 4) &&
+        (std::abs(r1.final_time_s - 0.8) < 1e-9) &&
+        (std::abs(r1.final_time_s - r4.final_time_s) < 1e-12) &&
+        (std::abs(r1.final_soc_pct - r4.final_soc_pct) < 1e-12) &&
+        (std::abs(r1.final_pack_temp_c - r4.final_pack_temp_c) < 1e-12) &&
+        (std::abs(r1.energy_consumed_j - r4.energy_consumed_j) < 1e-9) &&
+        (std::abs(r1.final_altitude_m - r4.final_altitude_m) < 1e-12) &&
+        (r1.sample_count == r4.sample_count) && (r1.sample_count > 100);
+
+    // 2. Early termination propagation across segments (cutoff, charge exhaustion, thermal limit)
+    CoupledEnvExperimentCase c_cut;
+    c_cut.case_name = "Early_Voltage_Cutoff";
+    c_cut.duration_s = 1.0;
+    c_cut.n_segments = 4;
+    c_cut.battery_r0_ohm_override = 0.35;
+    const auto r_cut = run_coupled_aircraft_environment_case(c_cut);
+    rep.early_voltage_cutoff_aborts_ok =
+        !r_cut.ok && r_cut.aborted && r_cut.terminated_early && r_cut.voltage_cutoff_triggered &&
+        (r_cut.completed_segments < c_cut.n_segments);
+
+    CoupledEnvExperimentCase c_exh;
+    c_exh.case_name = "Early_Charge_Exhaustion";
+    c_exh.duration_s = 2.0;
+    c_exh.n_segments = 4;
+    c_exh.battery_capacity_ah = 0.002;
+    c_exh.min_bus_voltage_v = 1.0;
+    const auto r_exh = run_coupled_aircraft_environment_case(c_exh);
+    rep.early_charge_exhaustion_aborts_ok =
+        !r_exh.ok && r_exh.aborted && r_exh.terminated_early && r_exh.charge_exhausted &&
+        (r_exh.final_soc_pct <= 1e-9) && (r_exh.final_time_s < c_exh.duration_s) &&
+        (r_exh.completed_segments < c_exh.n_segments);
+
+    CoupledEnvExperimentCase c_thm;
+    c_thm.case_name = "Early_Thermal_Limit";
+    c_thm.duration_s = 2.0;
+    c_thm.n_segments = 4;
+    c_thm.battery_r0_ohm_override = 0.25;
+    c_thm.min_bus_voltage_v = 1.0;
+    c_thm.pack_thermal_cap_j_k = 2.0;
+    c_thm.pack_thermal_cond_w_k = 0.5;
+    const auto r_thm = run_coupled_aircraft_environment_case(c_thm);
+    rep.early_thermal_limit_aborts_ok =
+        !r_thm.ok && r_thm.aborted && r_thm.terminated_early && r_thm.thermal_limit_exceeded &&
+        (r_thm.final_pack_temp_c > c_thm.max_pack_temp_c) && (r_thm.final_time_s < c_thm.duration_s) &&
+        (r_thm.completed_segments < c_thm.n_segments);
+
+    // 3. Corrected RK4-step continuous trajectory metrics across the 4-case suite
+    const auto suite = run_coupled_aircraft_environment_suite();
+    rep.gust_sample_count = suite.cases[1].sample_count;
+    rep.gust_max_exc_m = suite.cases[1].max_altitude_excursion_m;
+    rep.gust_rms_err_m = suite.cases[1].rms_altitude_error_m;
+    rep.continuous_rk4_trajectory_metrics_ok =
+        suite.valid && (suite.cases.size() == 4) &&
+        (suite.cases[1].sample_count > 100) &&
+        (std::abs(suite.cases[1].measurement_interval_s - 0.8) < 1e-6) &&
+        (suite.cases[1].max_altitude_excursion_m >= suite.cases[1].rms_altitude_error_m) &&
+        (suite.cases[1].rms_altitude_error_m > 0.0) &&
+        (suite.cases[1].sampling_method == "RK4_STEP_CONTINUOUS_INTEGRATION");
+
+    rep.all_passed = rep.cont_vs_segmented_parity_ok && rep.early_voltage_cutoff_aborts_ok &&
+                     rep.early_charge_exhaustion_aborts_ok && rep.early_thermal_limit_aborts_ok &&
+                     rep.continuous_rk4_trajectory_metrics_ok;
+
+    std::ostringstream det;
+    det << "cont_E=" << rep.cont_energy_j << " seg_E=" << rep.seg_energy_j
+        << " soc=(" << rep.cont_soc_pct << "," << rep.seg_soc_pct << ")"
+        << " gust_samples=" << rep.gust_sample_count;
+    rep.detail = det.str();
+    return rep;
+}
+
+bool export_vv_phase9_json(const std::string &out_path) {
+    const auto rep = run_phase9_invention_experimentation_verification();
+    const auto suite = run_coupled_aircraft_environment_suite();
+    std::filesystem::path p(out_path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream fout(out_path, std::ios::binary);
+    if (!fout) return false;
+    fout << "{\n"
+         << "  \"schema_version\": \"1.0\",\n"
+         << "  \"phase\": \"ORIGINAL_PHASE_9_AND_PHASE8_SAFEGUARDS\",\n"
+         << "  \"all_passed\": " << (rep.all_passed ? "true" : "false") << ",\n"
+         << "  \"notes\": {\n"
+         << "    \"preserved_phase8_json\": \"docs/review/vv_phase8_multiphysics_env.json left unmodified\",\n"
+         << "    \"structural_work_diagnostic\": \"|f^T u - u^T K u| measures structural equilibrium work consistency only unless independent fluid-interface work conservation is measured\",\n"
+         << "    \"flutter_qualification\": \"reduced-order Theodorsen flutter estimates remain scientifically unqualified\"\n"
+         << "  },\n"
+         << "  \"safeguard_checks\": {\n"
+         << "    \"cont_vs_segmented_parity_ok\": " << (rep.cont_vs_segmented_parity_ok ? "true" : "false") << ",\n"
+         << "    \"early_voltage_cutoff_aborts_ok\": " << (rep.early_voltage_cutoff_aborts_ok ? "true" : "false") << ",\n"
+         << "    \"early_charge_exhaustion_aborts_ok\": " << (rep.early_charge_exhaustion_aborts_ok ? "true" : "false") << ",\n"
+         << "    \"early_thermal_limit_aborts_ok\": " << (rep.early_thermal_limit_aborts_ok ? "true" : "false") << ",\n"
+         << "    \"continuous_rk4_trajectory_metrics_ok\": " << (rep.continuous_rk4_trajectory_metrics_ok ? "true" : "false") << "\n"
+         << "  },\n"
+         << "  \"parity_metrics\": {\n"
+         << "    \"cont_energy_j\": " << json_num_or_null(rep.cont_energy_j) << ",\n"
+         << "    \"seg_energy_j\": " << json_num_or_null(rep.seg_energy_j) << ",\n"
+         << "    \"cont_soc_pct\": " << json_num_or_null(rep.cont_soc_pct) << ",\n"
+         << "    \"seg_soc_pct\": " << json_num_or_null(rep.seg_soc_pct) << "\n"
+         << "  },\n"
+         << "  \"corrected_coupled_environmental_cases\": [\n";
+    for (std::size_t i = 0; i < suite.cases.size(); ++i) {
+        const auto &c = suite.cases[i];
+        fout << "    {\n"
+             << "      \"case_name\": \"" << c.case_name << "\",\n"
+             << "      \"ok\": " << (c.ok ? "true" : "false") << ",\n"
+             << "      \"aborted\": " << (c.aborted ? "true" : "false") << ",\n"
+             << "      \"sampling_method\": \"" << c.sampling_method << "\",\n"
+             << "      \"sample_count\": " << c.sample_count << ",\n"
+             << "      \"measurement_interval_s\": " << json_num_or_null(c.measurement_interval_s) << ",\n"
+             << "      \"final_time_s\": " << json_num_or_null(c.final_time_s) << ",\n"
+             << "      \"final_soc_pct\": " << json_num_or_null(c.final_soc_pct) << ",\n"
+             << "      \"final_pack_temp_c\": " << json_num_or_null(c.final_pack_temp_c) << ",\n"
+             << "      \"energy_consumed_j\": " << json_num_or_null(c.energy_consumed_j) << ",\n"
+             << "      \"rms_altitude_error_m\": " << json_num_or_null(c.rms_altitude_error_m) << ",\n"
+             << "      \"max_altitude_excursion_m\": " << json_num_or_null(c.max_altitude_excursion_m) << "\n"
+             << "    }" << (i + 1 < suite.cases.size() ? "," : "") << "\n";
+    }
+    fout << "  ]\n"
+         << "}\n";
+    return static_cast<bool>(fout);
+}
+
 } // namespace lab

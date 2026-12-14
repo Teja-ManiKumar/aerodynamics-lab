@@ -544,6 +544,9 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         || !std::isfinite(cfg.battery_r0_ohm) || cfg.battery_r0_ohm < 0.0
         || !std::isfinite(cfg.battery_ocv_full_v) || cfg.battery_ocv_full_v < cfg.battery_ocv_empty_v
         || !std::isfinite(cfg.pack_thermal_cap_j_k) || cfg.pack_thermal_cap_j_k <= 0.0
+        || !std::isfinite(cfg.initial_time_s) || cfg.initial_time_s < 0.0
+        || !std::isfinite(cfg.initial_soc_fraction) || cfg.initial_soc_fraction <= 0.0 || cfg.initial_soc_fraction > 1.0
+        || !std::isfinite(cfg.initial_energy_consumed_j) || cfg.initial_energy_consumed_j < 0.0
         || !all_finite(cfg.initial_position_m.data(), 3)
         || !all_finite(cfg.initial_velocity_m_s.data(), 3)
         || !all_finite(cfg.initial_omega_body_rad_s.data(), 3)
@@ -662,15 +665,28 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         + cfg.initial_omega_body_rad_s[1] * L_init_b[1]
         + cfg.initial_omega_body_rad_s[2] * L_init_b[2]);
 
-    double soc = 1.0;
-    double temp_c = cfg.ambient_temp_c;
-    double t = 0.0;
-    out.min_bus_voltage_v = cfg.battery_ocv_full_v;
+    double soc = cfg.initial_soc_fraction;
+    double temp_c = std::isfinite(cfg.initial_pack_temp_c) ? cfg.initial_pack_temp_c : cfg.ambient_temp_c;
+    if (!std::isfinite(temp_c) || temp_c > cfg.max_pack_temp_c) {
+        out.ok = false;
+        out.aborted = true;
+        out.thermal_limit_exceeded = std::isfinite(temp_c) && (temp_c > cfg.max_pack_temp_c);
+        out.error_or_reason = "Initial battery pack temperature invalid or already exceeds thermal limit";
+        return out;
+    }
+    double t_seg = 0.0;
+    double t = cfg.initial_time_s;
+    out.final_time_s = t;
+    out.energy_consumed_j = cfg.initial_energy_consumed_j;
+    const double init_ocv = cfg.battery_ocv_empty_v + (cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v) * soc;
+    out.min_bus_voltage_v = init_ocv;
     out.ok = true;
+    out.times_s.push_back(t);
+    out.altitudes_m.push_back(s[2]);
 
     std::vector<double> last_thrusts(cfg.rotors.size(), 0.0);
     for (int idx = 0; idx < steps; ++idx) {
-        const double rem = cfg.duration_s - t;
+        const double rem = cfg.duration_s - t_seg;
         if (rem <= 1e-14) break;
         const double h = std::min(cfg.dt_s, rem);
 
@@ -716,25 +732,31 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         const double i_pack = total_t * cfg.rotor_current_per_n_a;
         const double ocv = cfg.battery_ocv_empty_v + (cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v) * soc;
         const double v_bus = ocv - i_pack * cfg.battery_r0_ohm;
+        out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, v_bus);
         if (v_bus < cfg.min_bus_voltage_v) {
+            out.ok = false;
             out.aborted = true;
+            out.voltage_cutoff_triggered = true;
             out.error_or_reason = "Coupled battery bus voltage dropped below cutoff";
             break;
         }
         soc = std::max(0.0, soc - (i_pack * h) / (cfg.battery_capacity_ah * 3600.0));
         if (soc <= 0.0 && i_pack > 0.0) {
+            out.ok = false;
             out.aborted = true;
+            out.charge_exhausted = true;
             out.error_or_reason = "Battery usable charge exhausted";
             break;
         }
         const double p_heat = i_pack * i_pack * cfg.battery_r0_ohm;
         temp_c += ((p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k) * h;
         if (temp_c > cfg.max_pack_temp_c) {
+            out.ok = false;
             out.aborted = true;
+            out.thermal_limit_exceeded = true;
             out.error_or_reason = "Battery thermal limit exceeded";
             break;
         }
-        out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, v_bus);
         out.energy_consumed_j += v_bus * i_pack * h;
 
         const State k1 = derivs(s, cmds);
@@ -752,9 +774,12 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         }
         const auto qn = normalize_quat_checked({s[6], s[7], s[8], s[9]}, "coupled_step");
         s[6] = qn[0]; s[7] = qn[1]; s[8] = qn[2]; s[9] = qn[3];
-        t += h;
+        t_seg += h;
+        t = cfg.initial_time_s + t_seg;
         out.step_count += 1;
         out.final_time_s = t;
+        out.times_s.push_back(t);
+        out.altitudes_m.push_back(s[2]);
     }
 
     std::array<double, 3> fb{}, tb{};
@@ -766,6 +791,7 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
     out.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
     out.final_omega_body_rad_s = {s[10], s[11], s[12]};
     out.final_pack_temp_c = temp_c;
+    out.final_soc_fraction = soc;
     out.final_soc_pct = soc * 100.0;
     const auto L_fin_b = mat3_mul_vec(cfg.inertia_tensor_kg_m2, out.final_omega_body_rad_s);
     out.final_angular_momentum_world_nms = rotate_vector(out.final_quaternion_wxyz, L_fin_b);

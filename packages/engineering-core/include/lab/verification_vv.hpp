@@ -455,6 +455,29 @@ Phase8MultiphysicsEnvVvReport run_phase8_multiphysics_env_verification();
 // Export separate machine-readable Phase 8 verification JSON.
 bool export_vv_phase8_json(const std::string &out_path);
 
+struct Phase9InventionExperimentationVvReport {
+    bool all_passed = false;
+    bool cont_vs_segmented_parity_ok = false;
+    bool early_voltage_cutoff_aborts_ok = false;
+    bool early_charge_exhaustion_aborts_ok = false;
+    bool early_thermal_limit_aborts_ok = false;
+    bool continuous_rk4_trajectory_metrics_ok = false;
+    double cont_energy_j = 0.0;
+    double seg_energy_j = 0.0;
+    double cont_soc_pct = 0.0;
+    double seg_soc_pct = 0.0;
+    int gust_sample_count = 0;
+    double gust_max_exc_m = 0.0;
+    double gust_rms_err_m = 0.0;
+    std::string detail{};
+};
+
+// Phase 9 Narrow Phase 8 Safeguards (State Continuity, Abort Propagation & RK4 Sampling)
+Phase9InventionExperimentationVvReport run_phase9_invention_experimentation_verification();
+
+// Export separate machine-readable Phase 9 & corrected Phase 8 safeguard JSON evidence.
+bool export_vv_phase9_json(const std::string &out_path);
+
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();
 

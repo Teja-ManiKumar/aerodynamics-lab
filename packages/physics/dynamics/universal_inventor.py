@@ -1,16 +1,21 @@
-"""Universal 'Design & Invent Anything' Aircraft Composer, Arbitrary 6-DoF Control Allocator & Closed-Loop Flight Verifier."""
+"""Universal 'Design & Invent Anything' Aircraft Composer, 6-DoF Bounded Control Allocator & Reduced-Order Verifier."""
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
 import numpy as np
+from scipy.optimize import lsq_linear
 
 from physics.constants import STANDARD_GRAVITY
-from physics.dynamics.quaternion import conjugate, normalize, rotate
+from physics.dynamics.quaternion import conjugate, normalize, rotate, rotation_matrix
 from physics.dynamics.rigid_body import RigidBody, make_state, unpack_state
 from physics.integration.rk4 import rk4_step
+
+SUPPORTED_PHYSICAL_EFFECTOR_KINDS = frozenset({"rotor", "jet_engine", "afc_fluidic_slot", "control_surface"})
+MATHEMATICAL_ACTUATOR_KIND = "prescribed_actuator"
 
 STARTER_INVENTIONS: dict[str, dict[str, Any]] = {
     "x65_flapless_crane": {
@@ -50,98 +55,400 @@ STARTER_INVENTIONS: dict[str, dict[str, Any]] = {
 }
 
 
+def _failure_result(
+    *,
+    name: str,
+    status: str,
+    input_valid: bool,
+    geometry_valid: bool,
+    physical_model_available: bool,
+    surface_count: int = 0,
+    effector_count: int = 0,
+    unsupported_mechanisms: list[str] | None = None,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "solver": "Universal_Invention_6DoF_Bounded_Allocator",
+        "invention_name": name,
+        "status": status,
+        "input_valid": input_valid,
+        "geometry_valid": geometry_valid,
+        "physical_model_available": physical_model_available,
+        "mathematical_feasibility": False,
+        "numerical_execution": "NOT_EXECUTED",
+        "numerical_convergence": False,
+        "modeled_operating_limit_events": list(notes or []),
+        "scientific_qualification": "UNQUALIFIED" if physical_model_available else "UNSUPPORTED",
+        "independent_physical_validation": "UNVALIDATED",
+        "unsupported_mechanisms": list(unsupported_mechanisms or []),
+        "surface_count": surface_count,
+        "effector_count": effector_count,
+        "trim_feasible": False,
+        "invention_flyable": False,
+        "deprecated_note": "'invention_flyable' is a deprecated alias for reduced-order mathematical trim + RK4 tracking only.",
+    }
+
+
+def _parse_vec3(val: Any, field_name: str) -> np.ndarray:
+    arr = np.asarray(val, dtype=float)
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+        raise ValueError(f"{field_name} must be a finite 3-vector")
+    return arr
+
+
+def _parse_quat(val: Any, field_name: str) -> np.ndarray:
+    q = np.asarray(val, dtype=float)
+    if q.shape != (4,) or not np.all(np.isfinite(q)):
+        raise ValueError(f"{field_name} must be a finite wxyz quaternion")
+    nrm = float(np.linalg.norm(q))
+    if nrm <= 1e-12:
+        raise ValueError(f"{field_name} cannot be zero quaternion")
+    return q / nrm
+
+
+def _component_local_inertia(comp: dict[str, Any], mass_kg: float, default_gyr_r: float) -> tuple[np.ndarray, np.ndarray, str]:
+    """Return (R_body_from_local, local_I_tensor, provenance) without disguising estimates as exact CAD."""
+    q_raw = comp.get("orientation_wxyz")
+    R_mat = rotation_matrix(_parse_quat(q_raw, "orientation_wxyz")) if q_raw is not None else np.eye(3, dtype=float)
+    raw_i = comp.get("inertia_tensor_kg_m2")
+    if raw_i is not None:
+        I_loc = np.asarray(raw_i, dtype=float)
+        if I_loc.shape != (3, 3) or not np.all(np.isfinite(I_loc)) or not np.allclose(I_loc, I_loc.T, atol=1e-9):
+            raise ValueError("Component inertia_tensor_kg_m2 must be a finite symmetric 3x3 matrix")
+        if np.any(np.linalg.eigvalsh(I_loc) <= 0.0):
+            raise ValueError("Component inertia_tensor_kg_m2 must be positive definite")
+        prov = str(comp.get("mass_provenance") or "EXPLICIT_TENSOR")
+        return R_mat, I_loc, prov
+    i_sph = (2.0 / 5.0) * mass_kg * (default_gyr_r ** 2)
+    return R_mat, np.eye(3, dtype=float) * i_sph, "ESTIMATED_SPHERICAL_APPROX"
+
+
+def _solve_bounded_allocation(
+    B_alloc: np.ndarray,
+    w_target: np.ndarray,
+    u_min: np.ndarray,
+    u_max: np.ndarray,
+    moment_ref_len_m: float,
+) -> tuple[np.ndarray, bool, float, float]:
+    """Solve min ||S(B u - w_target)||_2 s.t. u_min <= u <= u_max without post-hoc clipping."""
+    scale = np.array([1.0, 1.0, 1.0, 1.0 / moment_ref_len_m, 1.0 / moment_ref_len_m, 1.0 / moment_ref_len_m], dtype=float)
+    A_s = B_alloc * scale[:, None]
+    b_s = w_target * scale
+    res = lsq_linear(A_s, b_s, bounds=(u_min, u_max), method="trf", lsmr_tol="auto")
+    u_sol = np.asarray(res.x, dtype=float)
+    wrench = B_alloc @ u_sol
+    f_res_n = float(np.linalg.norm(wrench[0:3] - w_target[0:3]))
+    m_res_nm = float(np.linalg.norm(wrench[3:6] - w_target[3:6]))
+    return u_sol, bool(res.success), f_res_n, m_res_nm
+
+
 def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
-    """Build custom multi-surface + multi-effector vehicle, compute 6-DoF B_alloc, trim & run closed-loop RK4 test."""
-    preset = str(spec.get("preset", "")).strip()
-    cfg = dict(STARTER_INVENTIONS.get(preset, {}))
-    cfg.update({k: v for k, v in spec.items() if v is not None})
+    """Compose explicit or preset concept, compute 6-DoF SE(3) inertia, bounded trim, and RK4 verification."""
+    if not isinstance(spec, dict):
+        return _failure_result(
+            name="InvalidSpec",
+            status="INVALID_INPUT_NOT_DICT",
+            input_valid=False,
+            geometry_valid=False,
+            physical_model_available=False,
+        )
 
-    name = str(cfg.get("name", "Custom_Invention"))
-    surfaces = list(cfg.get("surfaces") or STARTER_INVENTIONS["hybrid_quad_afc_vtol"]["surfaces"])
-    effectors = list(cfg.get("effectors") or STARTER_INVENTIONS["hybrid_quad_afc_vtol"]["effectors"])
-    payload_kg = max(0.0, float(cfg.get("payload_mass_kg", 1.2)))
-    fuselage_mass_kg = max(0.1, float(cfg.get("fuselage_mass_kg", 1.8)))
-    v_cruise = max(0.0, float(cfg.get("airspeed_m_s", 0.0)))
-    rho = max(0.08, float(cfg.get("air_density_kg_m3", 1.225)))
-    duration_s = max(0.5, min(10.0, float(cfg.get("duration_s", 2.0))))
-    dt_s = max(0.005, min(0.05, float(cfg.get("dt_s", 0.02))))
+    preset_raw = spec.get("preset")
+    preset = str(preset_raw).strip() if preset_raw is not None else ""
+    if preset:
+        if preset not in STARTER_INVENTIONS:
+            return _failure_result(
+                name=str(spec.get("name", f"UnknownPreset:{preset}")),
+                status=f"INVALID_UNKNOWN_PRESET:{preset}",
+                input_valid=False,
+                geometry_valid=False,
+                physical_model_available=False,
+                notes=[f"Unknown preset identifier {preset!r}; silent substitution disabled."],
+            )
+        cfg = copy.deepcopy(STARTER_INVENTIONS[preset])
+        cfg.update({k: v for k, v in spec.items() if v is not None})
+        source_mode = f"PRESET:{preset}"
+    else:
+        if "surfaces" not in spec or "effectors" not in spec or spec["surfaces"] is None or spec["effectors"] is None:
+            return _failure_result(
+                name=str(spec.get("name", "Incomplete_Custom_Invention")),
+                status="MISSING_REQUIRED_COMPONENTS",
+                input_valid=False,
+                geometry_valid=False,
+                physical_model_available=False,
+                notes=["Supply an explicit valid 'preset' or both 'surfaces' and 'effectors' lists (use [] for explicitly empty)."],
+            )
+        cfg = {k: v for k, v in spec.items() if v is not None}
+        source_mode = "EXPLICIT_CUSTOM"
 
-    # 1. Exact SE(3) Mass, CG & 3x3 Inertia Tensor Aggregation (Parallel Axis Theorem)
-    bodies: list[tuple[float, np.ndarray, float]] = [(fuselage_mass_kg, np.array([0.0, 0.0, 0.0]), 0.18)]
-    bodies.append((payload_kg, np.array(cfg.get("payload_pos_m", [0.08, 0.0, -0.02]), dtype=float), 0.06))
-    for s in surfaces:
-        m_s = max(0.02, float(s.get("mass_kg", 0.5)))
-        bodies.append((m_s, np.array(s.get("pos_m", [0.0, 0.0, 0.0]), dtype=float), max(0.05, 0.2 * float(s.get("span_m", 1.0)))))
-    for e in effectors:
-        m_e = max(0.01, float(e.get("mass_kg", 0.15)))
-        bodies.append((m_e, np.array(e.get("pos_m", [0.0, 0.0, 0.0]), dtype=float), 0.04))
+    name = str(cfg.get("name", "Custom_Invention")).strip() or "Custom_Invention"
+    raw_surfaces = cfg["surfaces"]
+    raw_effectors = cfg["effectors"]
+    if not isinstance(raw_surfaces, list) or not isinstance(raw_effectors, list):
+        return _failure_result(
+            name=name,
+            status="INVALID_COMPONENT_LIST_TYPE",
+            input_valid=False,
+            geometry_valid=False,
+            physical_model_available=False,
+        )
 
-    total_mass_kg = sum(m for m, _, _ in bodies)
-    cg_m = sum((m * pos for m, pos, _ in bodies), np.zeros(3, dtype=float)) / total_mass_kg
+    try:
+        payload_kg = float(cfg.get("payload_mass_kg", 0.0 if not preset else 1.2))
+        fuselage_mass_kg = float(cfg.get("fuselage_mass_kg", 1.8))
+        v_cruise = float(cfg.get("airspeed_m_s", 0.0))
+        rho = float(cfg.get("air_density_kg_m3", 1.225))
+        duration_s = float(cfg.get("duration_s", 2.0))
+        dt_s = float(cfg.get("dt_s", 0.02))
+        if (
+            not math.isfinite(payload_kg) or payload_kg < 0.0
+            or not math.isfinite(fuselage_mass_kg) or fuselage_mass_kg <= 0.0
+            or not math.isfinite(v_cruise) or v_cruise < 0.0
+            or not math.isfinite(rho) or rho <= 0.0
+            or not math.isfinite(duration_s) or duration_s <= 0.0 or duration_s > 60.0
+            or not math.isfinite(dt_s) or dt_s <= 0.0 or dt_s > 0.25
+        ):
+            raise ValueError("Nonfinite or nonpositive top-level vehicle/flight parameter")
+
+        payload_pos = _parse_vec3(cfg.get("payload_pos_m", [0.0, 0.0, 0.0]), "payload_pos_m")
+    except (TypeError, ValueError) as exc:
+        return _failure_result(
+            name=name,
+            status=f"INVALID_INPUT:{exc}",
+            input_valid=False,
+            geometry_valid=False,
+            physical_model_available=False,
+        )
+
+    # Validate surface & effector schemas + mechanism applicability strictly before assembly
+    unsupported_mechs: list[str] = []
+    prescribed_actuators: list[str] = []
+    prescribed_motion_nodes: list[str] = []
+    surfaces: list[dict[str, Any]] = []
+    effectors: list[dict[str, Any]] = []
+    component_identities: list[dict[str, Any]] = []
+
+    try:
+        # Track fuselage + payload
+        fus_comp = cfg.get("fuselage") if isinstance(cfg.get("fuselage"), dict) else {}
+        fus_R, fus_I, fus_prov = _component_local_inertia(fus_comp, fuselage_mass_kg, 0.18)
+        bodies: list[tuple[float, np.ndarray, np.ndarray, np.ndarray]] = [
+            (fuselage_mass_kg, _parse_vec3(fus_comp.get("pos_m", [0.0, 0.0, 0.0]), "fuselage.pos_m"), fus_R, fus_I)
+        ]
+        prov_set = {fus_prov}
+        component_identities.append({"id": "fuselage", "mass_kg": fuselage_mass_kg, "provenance": fus_prov, "geometry_revision": str(cfg.get("geometry_revision", "rev1"))})
+
+        if payload_kg > 0.0:
+            pay_R, pay_I, pay_prov = _component_local_inertia({}, payload_kg, 0.06)
+            bodies.append((payload_kg, payload_pos, pay_R, pay_I))
+            prov_set.add(pay_prov)
+            component_identities.append({"id": "payload", "mass_kg": payload_kg, "provenance": pay_prov, "geometry_revision": str(cfg.get("geometry_revision", "rev1"))})
+
+        for idx, s in enumerate(raw_surfaces):
+            if not isinstance(s, dict):
+                raise ValueError(f"surface[{idx}] must be an object")
+            sid = str(s.get("id", f"surface_{idx}")).strip()
+            if not sid:
+                raise ValueError(f"surface[{idx}] missing non-empty id")
+            m_s = float(s.get("mass_kg", 0.5))
+            area = float(s.get("area_m2", 0.3))
+            span = float(s.get("span_m", 1.0))
+            cla = float(s.get("cl_alpha", 4.5))
+            if not (math.isfinite(m_s) and m_s > 0.0 and math.isfinite(area) and area > 0.0 and math.isfinite(span) and span > 0.0 and math.isfinite(cla) and cla > 0.0):
+                raise ValueError(f"surface {sid!r} has invalid nonpositive/nonfinite mass or dimensions")
+            if "mean_chord_m" in s:
+                mc = float(s["mean_chord_m"])
+                if not math.isfinite(mc) or mc <= 0.0:
+                    raise ValueError(f"surface {sid!r} mean_chord_m must be positive")
+            pos_s = _parse_vec3(s.get("pos_m", [0.0, 0.0, 0.0]), f"surface[{sid}].pos_m")
+            R_s, I_s, prov_s = _component_local_inertia(s, m_s, max(0.05, 0.2 * span))
+            bodies.append((m_s, pos_s, R_s, I_s))
+            prov_set.add(prov_s)
+            component_identities.append({"id": sid, "kind": "lifting_surface", "mass_kg": m_s, "provenance": prov_s, "geometry_revision": str(s.get("geometry_revision", cfg.get("geometry_revision", "rev1")))})
+            surfaces.append(s)
+
+        for idx, e in enumerate(raw_effectors):
+            if not isinstance(e, dict):
+                raise ValueError(f"effector[{idx}] must be an object")
+            eid = str(e.get("id", f"effector_{idx}")).strip()
+            if not eid:
+                raise ValueError(f"effector[{idx}] missing non-empty id")
+            ekind = str(e.get("kind", "")).strip()
+            m_e = float(e.get("mass_kg", 0.15))
+            if not math.isfinite(m_e) or m_e <= 0.0:
+                raise ValueError(f"effector {eid!r} mass_kg must be positive and finite")
+            pos_e = _parse_vec3(e.get("pos_m", [0.0, 0.0, 0.0]), f"effector[{eid}].pos_m")
+            fdir = _parse_vec3(e.get("force_dir", [0.0, 0.0, 1.0]), f"effector[{eid}].force_dir")
+            if float(np.linalg.norm(fdir)) <= 1e-12:
+                raise ValueError(f"effector {eid!r} force_dir cannot be zero")
+            umax_j = float(e.get("max_force_n", 50.0))
+            umin_j = float(e.get("min_force_n", -umax_j))
+            if not (math.isfinite(umax_j) and math.isfinite(umin_j) and umax_j >= umin_j and umax_j > 0.0):
+                raise ValueError(f"effector {eid!r} invalid force limits min={umin_j}, max={umax_j}")
+            if e.get("prescribed_kinematic_motion"):
+                prescribed_motion_nodes.append(eid)
+            if ekind == MATHEMATICAL_ACTUATOR_KIND:
+                prescribed_actuators.append(eid)
+            elif ekind not in SUPPORTED_PHYSICAL_EFFECTOR_KINDS:
+                unsupported_mechs.append(f"{eid}:{ekind or 'UNSPECIFIED'}")
+            R_e, I_e, prov_e = _component_local_inertia(e, m_e, 0.04)
+            bodies.append((m_e, pos_e, R_e, I_e))
+            prov_set.add(prov_e)
+            component_identities.append({"id": eid, "kind": ekind or "UNSPECIFIED", "mass_kg": m_e, "provenance": prov_e, "geometry_revision": str(e.get("geometry_revision", cfg.get("geometry_revision", "rev1")))})
+            effectors.append(e)
+    except (TypeError, ValueError) as exc:
+        return _failure_result(
+            name=name,
+            status=f"INVALID_COMPONENT_GEOMETRY:{exc}",
+            input_valid=False,
+            geometry_valid=False,
+            physical_model_available=False,
+            surface_count=len(raw_surfaces),
+            effector_count=len(raw_effectors),
+        )
+
+    if unsupported_mechs:
+        return _failure_result(
+            name=name,
+            status="UNSUPPORTED_MECHANISM_MODEL",
+            input_valid=True,
+            geometry_valid=True,
+            physical_model_available=False,
+            surface_count=len(surfaces),
+            effector_count=len(effectors),
+            unsupported_mechanisms=unsupported_mechs,
+            notes=[f"Unsupported mechanism(s) lack validated physical force/power models: {', '.join(unsupported_mechs)}"],
+        )
+
+    # 1. Exact SE(3) Mass, CG & Parallel-Axis Tensor Aggregation
+    total_mass_kg = float(sum(m for m, _, _, _ in bodies))
+    cg_m = sum((m * pos for m, pos, _, _ in bodies), np.zeros(3, dtype=float)) / total_mass_kg
     inertia = np.zeros((3, 3), dtype=float)
-    for m, pos, r_gyr in bodies:
+    for m, pos, R_loc, I_loc in bodies:
         d = pos - cg_m
-        i_local = (2.0 / 5.0) * m * (r_gyr ** 2)
-        inertia += np.eye(3) * (i_local + m * float(np.dot(d, d))) - m * np.outer(d, d)
+        inertia += (R_loc @ I_loc @ R_loc.T) + m * (float(np.dot(d, d)) * np.eye(3, dtype=float) - np.outer(d, d))
 
-    # 2. Longitudinal Neutral Point & Static Margin across all lifting surfaces
+    mass_provenance = (
+        next(iter(prov_set)) if len(prov_set) == 1
+        else ("MIXED_EXPLICIT_AND_ESTIMATED_SPHERICAL" if "ESTIMATED_SPHERICAL_APPROX" in prov_set else "EXPLICIT_TENSOR")
+    )
+
+    if not surfaces and not effectors:
+        return {
+            **_failure_result(
+                name=name,
+                status="EMPTY_AIRCRAFT_NO_SURFACES_OR_EFFECTORS",
+                input_valid=True,
+                geometry_valid=False,
+                physical_model_available=True,
+                surface_count=0,
+                effector_count=0,
+                notes=["Explicitly empty surface and effector lists preserved without preset substitution."],
+            ),
+            "source_mode": source_mode,
+            "total_mass_kg": round(total_mass_kg, 4),
+            "cg_m": [round(float(v), 4) for v in cg_m],
+            "inertia_tensor_kg_m2": [[round(float(x), 6) for x in row] for row in inertia],
+            "inertia_diag_kg_m2": [round(float(inertia[i, i]), 4) for i in range(3)],
+            "mass_properties_provenance": mass_provenance,
+            "component_identities": component_identities,
+        }
+
+    # 2. Longitudinal Neutral Point & Static Margin across lifting surfaces (None when no wings)
     tot_s_cl = 0.0
     x_np_num = 0.0
     total_wing_area = 0.0
     for s in surfaces:
-        area = max(0.01, float(s.get("area_m2", 0.3)))
-        cla = max(0.5, float(s.get("cl_alpha", 4.5)))
+        area = float(s.get("area_m2", 0.3))
+        cla = float(s.get("cl_alpha", 4.5))
         px = float(s.get("pos_m", [0.0, 0.0, 0.0])[0])
         tot_s_cl += area * cla
         x_np_num += area * cla * px
         total_wing_area += area
-    x_np_m = x_np_num / max(1e-6, tot_s_cl)
-    ref_chord = max(0.1, float(surfaces[0].get("mean_chord_m", math.sqrt(total_wing_area / max(1, len(surfaces))) * 0.45)))
-    static_margin_pct = ((float(cg_m[0]) - x_np_m) / ref_chord) * 100.0  # +X fwd: CG forward of NP => SM > 0
+
+    if surfaces:
+        x_np_m: float | None = x_np_num / tot_s_cl
+        ref_chord: float | None = float(
+            surfaces[0].get("mean_chord_m", math.sqrt(total_wing_area / len(surfaces)) * 0.45)
+        )
+        static_margin_pct: float | None = ((float(cg_m[0]) - x_np_m) / ref_chord) * 100.0
+    else:
+        x_np_m = None
+        ref_chord = None
+        static_margin_pct = None
+
+    if not effectors:
+        return {
+            **_failure_result(
+                name=name,
+                status="NO_CONTROL_EFFECTORS",
+                input_valid=True,
+                geometry_valid=True,
+                physical_model_available=True,
+                surface_count=len(surfaces),
+                effector_count=0,
+                notes=["Explicitly empty effectors list cannot achieve powered trim or active control."],
+            ),
+            "source_mode": source_mode,
+            "total_mass_kg": round(total_mass_kg, 4),
+            "cg_m": [round(float(v), 4) for v in cg_m],
+            "inertia_tensor_kg_m2": [[round(float(x), 6) for x in row] for row in inertia],
+            "inertia_diag_kg_m2": [round(float(inertia[i, i]), 4) for i in range(3)],
+            "mass_properties_provenance": mass_provenance,
+            "neutral_point_x_m": None if x_np_m is None else round(x_np_m, 4),
+            "static_margin_pct": None if static_margin_pct is None else round(static_margin_pct, 2),
+            "component_identities": component_identities,
+        }
 
     # 3. Generalized 6-DoF Control Allocation Matrix B_alloc (6 x N) around CG
     n_eff = len(effectors)
     B_alloc = np.zeros((6, n_eff), dtype=float)
     u_min = np.zeros(n_eff, dtype=float)
     u_max = np.zeros(n_eff, dtype=float)
+    max_arm_m = 0.25
     for j, eff in enumerate(effectors):
         pos = np.array(eff.get("pos_m", [0.0, 0.0, 0.0]), dtype=float)
         fdir = np.array(eff.get("force_dir", [0.0, 0.0, 1.0]), dtype=float)
-        nrm = float(np.linalg.norm(fdir))
-        fhat = fdir / max(1e-9, nrm)
+        fhat = fdir / float(np.linalg.norm(fdir))
         r_arm = pos - cg_m
+        max_arm_m = max(max_arm_m, float(np.linalg.norm(r_arm)))
         tau = np.cross(r_arm, fhat)
         tau[2] += float(eff.get("yaw_torque_per_n", 0.0))
         B_alloc[0:3, j] = fhat
         B_alloc[3:6, j] = tau
-        umax_j = max(0.1, float(eff.get("max_force_n", 50.0)))
+        umax_j = float(eff.get("max_force_n", 50.0))
         umin_j = float(eff.get("min_force_n", -umax_j))
         u_max[j] = umax_j
         u_min[j] = umin_j
 
-    # Analyze rank & controllability across [Fz, Mx(roll), My(pitch), Mz(yaw)] and full 6-DoF
+    moment_ref_len_m = max(ref_chord if ref_chord is not None else 0.5, max_arm_m, 0.25)
     att_rows = B_alloc[[2, 3, 4, 5], :]
     rank_6dof = int(np.linalg.matrix_rank(B_alloc, tol=1e-4))
     rank_4dof = int(np.linalg.matrix_rank(att_rows, tol=1e-4))
 
-    # Damped Moore-Penrose weighted pseudoinverse + bounded saturation clipping for target hover/flight wrench
     weight_n = total_mass_kg * STANDARD_GRAVITY
     q_dyn = 0.5 * rho * v_cruise * v_cruise
-    tot_area = max(0.05, total_wing_area)
-    # In forward cruise, wing carries up to 100% of weight at nominal C_L0; excess/hover lift comes from vertical thrusters
-    aero_cl0 = min(0.85, weight_n / max(1.0, q_dyn * tot_area)) if v_cruise > 6.0 else 0.0
-    aero_lift_trim = q_dyn * tot_area * aero_cl0
-    drag_n = q_dyn * tot_area * (0.025 + 0.045 * aero_cl0 * aero_cl0)
+    if surfaces and v_cruise > 6.0 and q_dyn * total_wing_area > 1e-6:
+        aero_cl0 = min(0.85, weight_n / (q_dyn * total_wing_area))
+        aero_lift_trim = q_dyn * total_wing_area * aero_cl0
+        drag_n = q_dyn * total_wing_area * (0.025 + 0.045 * aero_cl0 * aero_cl0)
+    else:
+        aero_cl0 = 0.0
+        aero_lift_trim = 0.0
+        drag_n = 0.0
     w_target = np.array([drag_n, 0.0, max(0.0, weight_n - aero_lift_trim), 0.0, 0.0, 0.0], dtype=float)
 
-    reg = 1e-4 * np.eye(6)
-    b_pinv = B_alloc.T @ np.linalg.inv(B_alloc @ B_alloc.T + reg)
-    u_trim = np.clip(b_pinv @ w_target, u_min, u_max)
-    wrench_trim = B_alloc @ u_trim
-    trim_err_n = float(np.linalg.norm(wrench_trim - w_target))
-    trim_feasible = bool(rank_4dof >= 3 and trim_err_n < max(1.0, 0.08 * weight_n))
+    u_trim, lsq_ok, f_res_n, m_res_nm = _solve_bounded_allocation(
+        B_alloc, w_target, u_min, u_max, moment_ref_len_m
+    )
+    dimless_trim_err = math.hypot(
+        f_res_n / max(1.0, weight_n),
+        m_res_nm / max(1.0, weight_n * moment_ref_len_m),
+    )
+    trim_feasible = bool(lsq_ok and rank_4dof >= 3 and f_res_n <= max(1.0, 0.05 * weight_n) and m_res_nm <= max(0.5, 0.05 * weight_n * moment_ref_len_m))
 
-    # 4. Closed-loop 6-DoF RK4 verification flight on the synthesized vehicle (with real alpha + static margin aero)!
+    # 4. Closed-loop 6-DoF RK4 verification flight on the synthesized vehicle (bounded allocation per step)
     body = RigidBody(mass_kg=total_mass_kg, inertia_about_cog=inertia)
     state = make_state(
         r_world=np.array([0.0, 0.0, 20.0], dtype=float),
@@ -149,8 +456,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         q_bw=np.array([1.0, 0.0, 0.0, 0.0], dtype=float),
         omega_body=np.zeros(3, dtype=float),
     )
-    mean_cla = tot_s_cl / tot_area
-    dx_np = x_np_m - float(cg_m[0])
+    mean_cla = (tot_s_cl / total_wing_area) if surfaces and total_wing_area > 0.0 else 0.0
+    dx_np = (x_np_m - float(cg_m[0])) if x_np_m is not None else 0.0
     i_diag = np.maximum(0.04, np.diag(inertia))
     k_att = np.array([10.0, 10.0, 6.0]) * i_diag
     k_rate = np.array([5.5, 5.5, 3.5]) * i_diag
@@ -158,81 +465,131 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
     h_sub = dt_s / sub_steps
     steps = max(1, math.ceil(duration_s / dt_s))
     max_alt_err = 0.0
+    limit_events: list[str] = []
+    if prescribed_actuators:
+        limit_events.append(f"prescribed_mathematical_actuators:{','.join(prescribed_actuators)}")
+    if prescribed_motion_nodes:
+        limit_events.append(f"prescribed_kinematic_motion_only:{','.join(prescribed_motion_nodes)}")
+
     for idx in range(steps):
-        def _rhs(_t: float, x_cur: np.ndarray) -> np.ndarray:
-            pw_i, vw_i, qb_i, ob_i = unpack_state(x_cur)
+        pw_0, vw_0, qb_0, ob_0 = unpack_state(state)
+        h_err0 = 20.0 - float(pw_0[2])
+        vz_err0 = -float(vw_0[2])
+        theta_sp0 = max(-0.15, min(0.15, 0.025 * h_err0 + 0.015 * vz_err0)) if (surfaces and v_cruise > 6.0) else 0.0
+        fz_cmd0 = 0.0 if (surfaces and v_cruise > 6.0) else total_mass_kg * (3.2 * h_err0 + 2.4 * vz_err0)
+        q_sign0 = 1.0 if qb_0[0] >= 0.0 else -1.0
+        r_b0 = 2.0 * np.array([qb_0[1], qb_0[2], qb_0[3]], dtype=float) * q_sign0
+        r_err0 = r_b0 - np.array([0.0, -theta_sp0, 0.0], dtype=float)
+        tau_pd0 = -k_att * r_err0 - k_rate * ob_0
+        w_ctrl = w_target + np.array(
+            [2.5 * (v_cruise - float(vw_0[0])), 0.0, fz_cmd0, tau_pd0[0], tau_pd0[1], tau_pd0[2]],
+            dtype=float,
+        )
+        u_cmd, _, _, _ = _solve_bounded_allocation(B_alloc, w_ctrl, u_min, u_max, moment_ref_len_m)
+        w_act = B_alloc @ u_cmd
+
+        def _rhs(_t: float, x_cur: np.ndarray, w_step: np.ndarray = w_act) -> np.ndarray:
+            _, vw_i, qb_i, ob_i = unpack_state(x_cur)
             vb_i = rotate(conjugate(qb_i), vw_i)
             v_i = float(np.linalg.norm(vb_i))
-            h_err = 20.0 - float(pw_i[2])
-            vz_err = -float(vw_i[2])
-
-            # Forward wing-borne craft regulate altitude via pitch attitude; hover craft regulate vertical thrust directly
-            theta_sp = max(-0.15, min(0.15, 0.025 * h_err + 0.015 * vz_err)) if v_cruise > 6.0 else 0.0
-            fz_cmd = 0.0 if v_cruise > 6.0 else total_mass_kg * (3.2 * h_err + 2.4 * vz_err)
-
-            q_sign = 1.0 if qb_i[0] >= 0.0 else -1.0
-            r_b = 2.0 * np.array([qb_i[1], qb_i[2], qb_i[3]], dtype=float) * q_sign
-            # Aerospace Z-up: +theta_sp nose-up corresponds to target r_b[1] = -theta_sp
-            r_err = r_b - np.array([0.0, -theta_sp, 0.0], dtype=float)
-            tau_pd = -k_att * r_err - k_rate * ob_i
-            w_ctrl = w_target + np.array([
-                2.5 * (v_cruise - float(vw_i[0])),
-                0.0,
-                fz_cmd,
-                tau_pd[0],
-                tau_pd[1],
-                tau_pd[2],
-            ])
-            u_cmd = np.clip(b_pinv @ w_ctrl, u_min, u_max)
-            w_act = B_alloc @ u_cmd
-
-            if v_i > 2.0:
+            if surfaces and total_wing_area > 0.0 and v_i > 2.0:
                 alpha_i = math.atan2(-float(vb_i[2]), max(1.0, float(vb_i[0])))
                 alpha_lim = max(-0.28, min(0.28, alpha_i))
                 qi = 0.5 * rho * v_i * v_i
                 cl_i = max(-1.2, min(1.6, aero_cl0 + mean_cla * alpha_lim))
-                lift_i = qi * tot_area * cl_i
+                lift_i = qi * total_wing_area * cl_i
                 cd_i = 0.025 + 0.045 * cl_i * cl_i
-                drag_i = qi * tot_area * cd_i
+                drag_i = qi * total_wing_area * cd_i
                 f_aero_i = np.array([-drag_i, 0.0, lift_i], dtype=float)
                 inv_2v = 1.0 / (2.0 * max(4.0, v_i))
-                ref_span = max(0.3, float(surfaces[0].get("span_m", 1.5)))
-                m_pitch_i = -dx_np * (lift_i - aero_lift_trim) - 6.0 * qi * tot_area * (ref_chord ** 2) * inv_2v * float(ob_i[1])
+                ref_span = float(surfaces[0].get("span_m", 1.5))
+                rc = ref_chord if ref_chord is not None else 0.25
+                m_pitch_i = -dx_np * (lift_i - aero_lift_trim) - 6.0 * qi * total_wing_area * (rc ** 2) * inv_2v * float(ob_i[1])
                 t_aero_i = np.array(
                     [
-                        -0.45 * qi * tot_area * (ref_span ** 2) * inv_2v * float(ob_i[0]),
+                        -0.45 * qi * total_wing_area * (ref_span ** 2) * inv_2v * float(ob_i[0]),
                         m_pitch_i,
-                        -0.18 * qi * tot_area * (ref_span ** 2) * inv_2v * float(ob_i[2]),
+                        -0.18 * qi * total_wing_area * (ref_span ** 2) * inv_2v * float(ob_i[2]),
                     ],
                     dtype=float,
                 )
             else:
                 f_aero_i = np.zeros(3, dtype=float)
                 t_aero_i = np.zeros(3, dtype=float)
-            return body.derivs(x_cur, w_act[0:3] + f_aero_i, w_act[3:6] + t_aero_i, gravity=True)
+            return body.derivs(x_cur, w_step[0:3] + f_aero_i, w_step[3:6] + t_aero_i, gravity=True)
 
         for ss in range(sub_steps):
             state = rk4_step(_rhs, idx * dt_s + ss * h_sub, state, h_sub)
             state[6:10] = normalize(state[6:10])
+        if not np.all(np.isfinite(state)):
+            limit_events.append("NONFINITE_STATE_DURING_RK4")
+            return _failure_result(
+                name=name,
+                status="NUMERICAL_INSTABILITY_NONFINITE_STATE",
+                input_valid=True,
+                geometry_valid=True,
+                physical_model_available=True,
+                surface_count=len(surfaces),
+                effector_count=n_eff,
+                notes=limit_events,
+            )
         max_alt_err = max(max_alt_err, abs(20.0 - float(state[2])))
 
+    tracking_within_tolerance = bool(max_alt_err < 3.0)
+    verdict_breakdown = {
+        "input_valid": True,
+        "geometry_valid": True,
+        "physical_model_available": True,
+        "mathematical_feasibility": trim_feasible,
+        "numerical_execution": "COMPLETED",
+        "numerical_convergence": lsq_ok,
+        "modeled_operating_limit_events": limit_events,
+        "scientific_qualification": "REDUCED_ORDER_UNQUALIFIED",
+        "independent_physical_validation": "UNVALIDATED",
+    }
     return {
         "schema_version": "1.0",
-        "solver": "Universal_Invention_6DoF_Allocator",
+        "solver": "Universal_Invention_6DoF_Bounded_Allocator",
+        "allocation_solver": "scipy.optimize.lsq_linear_bounded",
+        "source_mode": source_mode,
         "invention_name": name,
+        "status": "COMPLETED_REDUCED_ORDER_EXPLORATION",
+        "input_valid": True,
+        "geometry_valid": True,
+        "physical_model_available": True,
+        "mathematical_feasibility": trim_feasible,
+        "numerical_execution": "COMPLETED",
+        "numerical_convergence": lsq_ok,
+        "modeled_operating_limit_events": limit_events,
+        "scientific_qualification": "REDUCED_ORDER_UNQUALIFIED",
+        "independent_physical_validation": "UNVALIDATED",
+        "verdict_breakdown": verdict_breakdown,
+        "prescribed_mathematical_actuators": prescribed_actuators,
+        "prescribed_kinematic_nodes": prescribed_motion_nodes,
+        "efficiency_or_power_inferred": len(prescribed_actuators) == 0,
+        "dynamic_controllability_established": False,
+        "physical_propulsion_validated": False,
+        "control_authority_note": "Matrix rank and static trim feasibility do not establish dynamic controllability or physical thrust availability.",
+        "mass_properties_provenance": mass_provenance,
+        "component_identities": component_identities,
         "surface_count": len(surfaces),
         "effector_count": n_eff,
-        "total_mass_kg": round(total_mass_kg, 3),
+        "total_mass_kg": round(total_mass_kg, 4),
         "cg_m": [round(float(v), 4) for v in cg_m],
+        "inertia_tensor_kg_m2": [[round(float(x), 6) for x in row] for row in inertia],
         "inertia_diag_kg_m2": [round(float(inertia[i, i]), 4) for i in range(3)],
-        "neutral_point_x_m": round(x_np_m, 4),
-        "static_margin_pct": round(static_margin_pct, 2),
+        "neutral_point_x_m": None if x_np_m is None else round(x_np_m, 4),
+        "static_margin_pct": None if static_margin_pct is None else round(static_margin_pct, 2),
         "control_rank_6dof": rank_6dof,
         "control_rank_attitude_vert": rank_4dof,
-        "trim_residual_norm": round(trim_err_n, 4),
+        "trim_force_residual_n": round(f_res_n, 4),
+        "trim_moment_residual_nm": round(m_res_nm, 4),
+        "trim_residual_dimensionless": round(dimless_trim_err, 6),
+        "trim_residual_norm": round(dimless_trim_err, 6),
         "trim_feasible": trim_feasible,
         "effector_trim_commands": [round(float(v), 3) for v in u_trim],
         "flight_max_alt_error_m": round(max_alt_err, 3),
         "final_altitude_m": round(float(state[2]), 2),
-        "invention_flyable": bool(trim_feasible and max_alt_err < 3.0),
+        "invention_flyable": bool(trim_feasible and tracking_within_tolerance),
+        "deprecated_note": "'invention_flyable' is a deprecated compatibility alias for reduced-order mathematical trim + RK4 altitude tracking only; not physical airworthiness.",
     }

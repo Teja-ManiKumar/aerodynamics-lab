@@ -59,10 +59,29 @@ struct CoupledEnvExperimentCase {
     double lwc_g_m3 = 0.0;
     double exposure_min = 0.0;
     double duration_s = 1.0;
+    // Optional continuous state/battery limits & segmentation parameters (backward compatible defaults)
+    double battery_capacity_ah = 10.0;
+    double battery_r0_ohm_override = std::numeric_limits<double>::quiet_NaN();
+    double initial_soc_fraction = 1.0;
+    double min_bus_voltage_v = 19.2;
+    double max_pack_temp_c = 65.0;
+    double pack_thermal_cap_j_k = 500.0;
+    double pack_thermal_cond_w_k = 2.5;
+    int n_segments = 4;
 };
 
 struct CoupledEnvExperimentResult {
     bool ok = false;
+    bool aborted = false;
+    bool terminated_early = false;
+    bool voltage_cutoff_triggered = false;
+    bool charge_exhausted = false;
+    bool thermal_limit_exceeded = false;
+    int completed_segments = 0;
+    int sample_count = 0;
+    double measurement_interval_s = 0.0;
+    double final_time_s = 0.0;
+    std::string sampling_method = "RK4_STEP_CONTINUOUS_INTEGRATION";
     std::string case_name;
     std::string qualification_status = "REDUCED_ORDER_COUPLED_SIMULATION_ONLY";
     std::string error_or_reason;

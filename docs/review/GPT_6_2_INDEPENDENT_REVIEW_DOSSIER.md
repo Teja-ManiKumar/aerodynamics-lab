@@ -574,6 +574,24 @@ Completed bounded Original Phase 8 review, repairs, extensions, and independent 
    - Host full `python -m pytest -v --tb=short`: **`1537 passed, 27 skipped` (`0 failures`, `1203.46s`, including `test_phase8_multiphysics_env.py`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`248.31s`)**; worker lifecycle: **`33 passed` (`96.04s`)**; `5/5` governance `--check` scripts exited `0`.
    - `P0D-010/011` icing/weather physical validation campaigns (`0/20` registry physical acceptance), mechanical ice shedding, dust wear/blockage, and Phase 9+ remain open.
 
+---
+
+## 20. Original Phase 9: Universal Invention and Experimentation (`3478de76` -> HEAD)
+
+Completed bounded Original Phase 9 review, Phase 8 continuity/abort safeguards, repairs, native workflow extension, and full verification in [`PHASE_9_UNIVERSAL_INVENTION_EXPERIMENTATION_REPORT.md`](PHASE_9_UNIVERSAL_INVENTION_EXPERIMENTATION_REPORT.md) and [`vv_phase9_invention_experimentation.json`](vv_phase9_invention_experimentation.json) while preserving Phases 1–8 baselines, frozen WP1–WP3 contracts, `vv_phase8_multiphysics_env.json` & historical `vv_*` JSONs, and Electrophysics Lab isolation unchanged:
+
+1. **Narrow Phase 8 Entry Safeguards (`flight_rk4.{hpp,cpp}`, `multiphysics_coupled.{hpp,cpp}`):**
+   - Added resumable `initial_time_s`, `initial_soc_fraction`, `initial_pack_temp_c`, and `initial_energy_consumed_j` in `CoupledMultirotorConfig`; eliminated inter-segment battery/thermal/time reset (`Continuous_1Seg` vs `Segmented_4Seg`: `538.446 J` exact parity, `diff_E < 1e-9 J`, `SOC = 99.939%`, `161` RK4 steps each).
+   - Propagated segment aborts (`voltage_cutoff_triggered`, `charge_exhausted`, `thermal_limit_exceeded`, `ok = false`) immediately (`completed_segments < n_segments`) without battery restart; replaced 4-endpoint error approximation with RK4 continuous trapezoidal `e_RMS` / `e_max` integration over declared intervals; clarified `|f^T u - u^T K u|` structural equilibrium-work scope and unqualified reduced-order flutter.
+2. **Universal Inventor, Experiment Clock/Comparisons, Bounded Sweeps & Native Workflow (`universal_inventor.py`, `desktop_runner.py`, `learning_experiments.py`, `bounded_sweep.py`, `batch.py`, `worker_ipc.{hpp,cpp}`, `engineering_suites_ui.cpp`):**
+   - Eliminated silent `hybrid_quad_afc_vtol` substitution on empty/missing inputs and rejected unknown presets fail-closed; validated nonpositive/nonfinite component properties fail-closed; aggregated full $3\times 3$ parallel-axis inertia tensors with provenance tracking; rejected unknown mechanisms cleanly and flagged `prescribed_actuator` without fabricating power/efficiency; replaced unscaled `pinv + clip` with row-scaled `scipy.optimize.lsq_linear` + separate force/moment residuals and multi-axis `verdict_breakdown`.
+   - Fixed `desktop_runner.py` modulo sample-index acceleration (`wx_gusts[step_idx % len(wx_gusts)]`) with time-interpolated `wx_dt_s` sampling, explicit `end_policy`, and continuous `WindField(x,y,z,t)` evaluation; added `compare_controlled_experiments` (zero-baseline safe relative delta + unrelated settings check) and immutable `append_experiment_history`.
+   - Enforced `bounded_sweep` / `batch` validation of unrecognized axes/constraints, per-candidate invalid/missing-data isolation, and censored horizon endurance (`endurance_censored = True`, `endurance_to_warning_s = None`); wired `build_custom_invention_payload_json` + UI button and verified the 9-step create -> run -> modify -> compare -> DocumentV2 save/reopen workflow in `native_cad_tests`.
+3. **Observed Local Receipts (`win32`, Release C++20, Python `3.11.9`):**
+   - `packages/engineering-core/build`: **`16/16 passed` (`323.30s`)**; `apps/native/build`: **`17/17 passed` (`404.99s`)**; `AerodynamicsLab.exe --smoke-test --no-python`: **`4/4` exited `0`**.
+   - Host full `python -m pytest -v --tb=short`: **`1544 passed, 27 skipped` (`0 failures`, `1216.81s`, including `test_phase9_invention_experimentation.py`)**; `.local/cad-venv` CAD & project-assets: **`55 passed` (`103.82s`)**; worker lifecycle: **`33 passed` (`59.66s`)**.
+   - Physical custom-aircraft flight validation (`0/20` registry physical acceptance) and Phase 10+ remain open.
+
 
 
 
