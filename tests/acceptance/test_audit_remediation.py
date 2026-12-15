@@ -188,6 +188,10 @@ def test_d07_wingbox_material_provenance_disclosed() -> None:
     })
     assert omitted["material_provenance_complete"] is False
     assert omitted["material_provenance_status"] == "UNVERIFIED_ESTIMATE_OMITTED_DEFAULTS"
+    assert omitted["structural_fos"] is None
+    assert omitted["structural_fos_available"] is False
+    assert omitted["authoritative_result_accepted"] is False
+    assert omitted["exploratory_default_structural_fos"] > 0.0
     assert len(omitted["material_provenance_warnings"]) == 4
 
     explicit = solve_wingbox_shell_beam_fea({
@@ -202,4 +206,7 @@ def test_d07_wingbox_material_provenance_disclosed() -> None:
     })
     assert explicit["material_provenance_complete"] is True
     assert explicit["material_provenance_status"] == "EXPLICIT_INPUTS"
+    assert explicit["structural_fos_available"] is True
+    assert explicit["authoritative_result_accepted"] is True
+    assert explicit["structural_fos"] > 0.0
     assert explicit["material_provenance_warnings"] == []

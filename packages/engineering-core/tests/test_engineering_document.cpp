@@ -383,6 +383,23 @@ int main() {
         LAB_CHECK(lab::compute_v2_engineering_input_sha256(v2) != h0);
         LAB_CHECK(v2.find("evidence_records")->as_array()->size() == 1);
         LAB_CHECK((*v2.find("evidence_records")->as_array())[0].find("status")->get_string() == "STALE");
+
+        // F1 UI01: structural_material_id, structural_youngs_modulus_pa, structural_yield_mpa strict validation
+        lab::json::Value v2_mat = *base_parsed;
+        lab::json::Value v2_mat_norm;
+        LAB_CHECK(lab::normalize_to_v2_document(v2_mat, v2_mat_norm).ok);
+        v2_mat_norm.find_mut("discipline_params")->set("structural_material_id", "alu_6061_t6");
+        v2_mat_norm.find_mut("discipline_params")->set("structural_youngs_modulus_pa", 68.9e9);
+        v2_mat_norm.find_mut("discipline_params")->set("structural_yield_mpa", 276.0);
+        lab::json::Value v2_out;
+        LAB_CHECK(lab::normalize_to_v2_document(v2_mat_norm, v2_out).ok);
+
+        lab::json::Value bad_mat = v2_mat_norm;
+        bad_mat.find_mut("discipline_params")->set("structural_youngs_modulus_pa", -1.0);
+        LAB_CHECK(!lab::normalize_to_v2_document(bad_mat, v2_out).ok);
+        bad_mat = v2_mat_norm;
+        bad_mat.find_mut("discipline_params")->set("structural_material_id", "");
+        LAB_CHECK(!lab::normalize_to_v2_document(bad_mat, v2_out).ok);
     }
 
     std::cout << "test_engineering_document: ALL PASSED\n";

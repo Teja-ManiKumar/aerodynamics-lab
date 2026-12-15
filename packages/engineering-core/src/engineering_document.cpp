@@ -2169,6 +2169,15 @@ bool validate_v2_document_strict(
             } else if (k == "redundant_fcc_channels" || k == "afc_slots" || k == "inventor_preset_idx" || k == "human_scale_mode") {
                 int iv = 0;
                 if (!v.try_int(iv)) return fail("invalid_project", "discipline_params." + k + " must be int");
+            } else if (k == "structural_material_id") {
+                if (!v.is_string() || v.get_string().empty()) {
+                    return fail("invalid_project", "discipline_params.structural_material_id must be a non-empty string");
+                }
+            } else if (k == "structural_youngs_modulus_pa" || k == "structural_yield_mpa") {
+                double d = 0.0;
+                if (!v.try_double(d) || d <= 0.0) {
+                    return fail("invalid_project", "discipline_params." + k + " must be finite and > 0");
+                }
             } else {
                 double d = 0.0;
                 if (!v.try_double(d)) return fail("invalid_project", "discipline_params." + k + " must be numeric");

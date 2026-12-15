@@ -148,6 +148,7 @@ private:
     std::uint64_t gpu_cache_hit_count_ = 0;
 
     bool has_selection_box_ = false;
+    float custom_translucent_alpha_ = 0.36f;
     std::array<float, 3> selection_center_{0.0f, 0.0f, 0.0f};
     std::array<float, 3> selection_half_ext_{0.04f, 0.04f, 0.04f};
 };

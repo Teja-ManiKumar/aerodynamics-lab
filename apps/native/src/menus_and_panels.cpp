@@ -37,28 +37,35 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
     const float input_w = std::max(84.0f, std::min(148.0f, avail_w * 0.44f));
     ImGui::SetNextItemWidth(input_w);
     float tmp = *val;
+    bool rejected_out_of_range = false;
     if (ImGui::InputFloat("##val", &tmp, step, step * 5.0f, fmt, ImGuiInputTextFlags_EnterReturnsTrue)) {
-        if (std::isfinite(tmp)) {
+        if (std::isfinite(tmp) && tmp >= min_v && tmp <= max_v) {
             if (undo_triggered && !*undo_triggered && on_before_edit) {
                 on_before_edit();
                 *undo_triggered = true;
             }
-            *val = std::clamp(tmp, min_v, max_v);
+            *val = tmp;
             changed = true;
+        } else {
+            rejected_out_of_range = true;
         }
     }
     if (!changed && ImGui::IsItemDeactivatedAfterEdit()) {
-        if (std::isfinite(tmp)) {
+        if (std::isfinite(tmp) && tmp >= min_v && tmp <= max_v) {
             if (undo_triggered && !*undo_triggered && on_before_edit) {
                 on_before_edit();
                 *undo_triggered = true;
             }
-            const float clamped = std::clamp(tmp, min_v, max_v);
-            if (clamped != *val) {
-                *val = clamped;
+            if (tmp != *val) {
+                *val = tmp;
                 changed = true;
             }
+        } else {
+            rejected_out_of_range = true;
         }
+    }
+    if (rejected_out_of_range && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Rejected invalid input (must be finite within [%.4g .. %.4g] %s)", min_v, max_v, unit_lbl);
     }
     if (unit_lbl && unit_lbl[0] != '\0') {
         ImGui::SameLine();
@@ -906,8 +913,19 @@ void AppWorkbench::draw_quick_toolstrip() {
 
     ImGui::SameLine();
     const bool dirty = has_unsaved_changes();
-    ImGui::TextColored(dirty ? ImVec4(0.80f, 0.42f, 0.04f, 1.0f) : ImVec4(0.10f, 0.52f, 0.25f, 1.0f),
-                       dirty ? "[Unsaved Rev %d]" : "[Saved Rev %d]", doc_meta.document_revision);
+    const bool never_saved = doc_meta.active_file_path.empty();
+    ImVec4 save_col = dirty ? ImVec4(0.80f, 0.42f, 0.04f, 1.0f)
+                            : (never_saved ? ImVec4(0.45f, 0.48f, 0.54f, 1.0f)
+                                           : ImVec4(0.10f, 0.52f, 0.25f, 1.0f));
+    char save_badge[64];
+    if (never_saved) {
+        std::snprintf(save_badge, sizeof(save_badge), dirty ? "[Unsaved Draft · Rev %d]" : "[Never Saved · Rev %d]",
+                      doc_meta.document_revision);
+    } else {
+        std::snprintf(save_badge, sizeof(save_badge), dirty ? "[Unsaved Edits · Rev %d]" : "[Saved · Rev %d]",
+                      doc_meta.document_revision);
+    }
+    ImGui::TextColored(save_col, "%s", save_badge);
 
     // Row 2: Focused Action Strip per Active Workbench Context
     if (ui_context == UiContextMode::Project) {
@@ -1191,15 +1209,20 @@ void AppWorkbench::draw_left_feature_tree() {
         else if (custom_part_appearance.preset_id == "titanium") ap_idx = 2;
         else if (custom_part_appearance.preset_id == "gloss_paint") ap_idx = 3;
         else if (custom_part_appearance.preset_id == "canopy_glass") ap_idx = 4;
+        bool app_changed = false;
         if (ImGui::Combo("Finish", &ap_idx, app_presets, 5)) {
             if (ap_idx == 0) { custom_part_appearance = {"anodized_alu", {0.72f,0.76f,0.82f}, 0.72f, 0.28f, 0.04f, 1.0f}; }
             else if (ap_idx == 1) { custom_part_appearance = {"matte_carbon", {0.16f,0.18f,0.22f}, 0.12f, 0.52f, 0.04f, 1.0f}; }
             else if (ap_idx == 2) { custom_part_appearance = {"titanium", {0.62f,0.60f,0.58f}, 0.85f, 0.30f, 0.04f, 1.0f}; }
             else if (ap_idx == 3) { custom_part_appearance = {"gloss_paint", {0.18f,0.44f,0.88f}, 0.05f, 0.16f, 0.04f, 1.0f}; }
             else { custom_part_appearance = {"canopy_glass", {0.20f,0.42f,0.75f}, 0.0f, 0.06f, 0.05f, 0.36f}; }
+            app_changed = true;
         }
-        ImGui::ColorEdit3("Tint", custom_part_appearance.base_color.data(), ImGuiColorEditFlags_NoInputs);
-        ImGui::SliderFloat("Rough", &custom_part_appearance.roughness, 0.04f, 0.95f, "%.2f");
+        app_changed |= ImGui::ColorEdit3("Tint", custom_part_appearance.base_color.data(), ImGuiColorEditFlags_NoInputs);
+        app_changed |= ImGui::SliderFloat("Rough", &custom_part_appearance.roughness, 0.04f, 0.95f, "%.2f");
+        if (app_changed) {
+            rebuild_geometry();
+        }
     }
 
     ImGui::Spacing();
@@ -1731,8 +1754,12 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
         if (tf.is_global_only) {
             vdl->AddText(ImVec2(bx - 4.0f, by + 2.0f), IM_COL32(180, 83, 9, 255), "Global Scalar Only");
-            char gbuf[48];
-            std::snprintf(gbuf, sizeof(gbuf), "Peak FI = %.3f", cfd_fea_cache.global_damage_fi);
+            char gbuf[64];
+            if (cfd_fea_cache.global_damage_fi > 0.0 && cfd_fea_cache.global_damage_fi < 1e-2) {
+                std::snprintf(gbuf, sizeof(gbuf), "Peak FI = %.3e", cfd_fea_cache.global_damage_fi);
+            } else {
+                std::snprintf(gbuf, sizeof(gbuf), "Peak FI = %.4g", cfd_fea_cache.global_damage_fi);
+            }
             vdl->AddText(ImVec2(bx - 4.0f, by + 20.0f), IM_COL32(15, 23, 42, 255), gbuf);
             vdl->AddText(ImVec2(bx - 4.0f, by + 38.0f), IM_COL32(100, 116, 139, 255), "No per-face map");
         } else if (!tf.available) {
@@ -1977,7 +2004,7 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextDisabled("Authoritative Structural Material (Catalog):");
             const char *mat_ids[] = {"cfrp_quasi_iso", "alu_6061_t6", "ti_6al_4v", "steel_4130", "pa12_nylon", "pla_fdg"};
             const char *mat_labels[] = {
-                "CFRP Quasi-Iso (E=45 GPa, 1600 kg/m3)",
+                "CFRP Quasi-Iso (E=45 GPa, 1550 kg/m3)",
                 "Alu 6061-T6 (E=68.9 GPa, 2700 kg/m3)",
                 "Ti-6Al-4V Grade 5 (E=113.8 GPa, 4430 kg/m3)",
                 "Steel 4130 (E=205 GPa, 7850 kg/m3)",
@@ -1995,16 +2022,23 @@ void AppWorkbench::draw_right_inspector() {
                 if (lab::lookup_structural_material(params.structural_material_id, ms)) {
                     params.structural_youngs_modulus_pa = ms.youngs_modulus_pa;
                     params.structural_yield_mpa = ms.yield_strength_pa * 1e-6;
+                    params.active_part.material_name = ms.name;
+                    if (!params.active_part.custom_density_override) {
+                        params.active_part.density_kg_m3 = static_cast<float>(ms.density_kg_m3);
+                        params.active_part.density_provenance = "material_catalog:" + ms.id;
+                    }
                     if (ms.category != "composite" && params.nonlinear_fea_mode == 2) {
                         params.nonlinear_fea_mode = 0;
                     }
                 }
                 changed = true;
             }
-            ImGui::TextDisabled("Active E=%.2f GPa | Sy=%.0f MPa (%s)",
+            ImGui::TextDisabled("Active E=%.2f GPa | Sy=%.0f MPa (%s) | Part rho=%.0f kg/m3 [%s]",
                                 params.structural_youngs_modulus_pa * 1e-9,
                                 params.structural_yield_mpa,
-                                params.structural_material_id.c_str());
+                                params.structural_material_id.c_str(),
+                                params.active_part.density_kg_m3,
+                                params.active_part.density_provenance.c_str());
 
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
@@ -2522,6 +2556,14 @@ void AppWorkbench::draw_modals() {
 
     const ImGuiIO &io = ImGui::GetIO();
     if (!io.WantTextInput) {
+        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+            if (!doc_meta.active_file_path.empty()) {
+                save_project_file_detailed(doc_meta.active_file_path);
+            } else {
+                const auto path = native_save_file_dialog("Save Aerodynamics Lab Project", "json", "project.v2.json");
+                if (!path.empty()) save_project_file_detailed(std::filesystem::path(path));
+            }
+        }
         if ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
             show_command_palette = true;
         }

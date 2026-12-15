@@ -221,6 +221,7 @@ private:
         bool canceled = false;
         bool failed = false;
         std::string export_banner;
+        std::string cfd_source_study_id;
         EmbeddedCfdFeaCache updated_cache;
         ShadingMode suggested_shading = ShadingMode::SurfaceCp;
         std::string macro_stmt;

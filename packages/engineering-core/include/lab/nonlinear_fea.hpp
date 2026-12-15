@@ -36,6 +36,8 @@ struct NonlinearFeaConfig {
     double yield_strength_mpa = 280.0;
     double hardening_modulus_mpa = 1800.0;
     double load_factor_g = 4.5;
+    double mass_kg_m3_unused_pad = 0.0;
+    double expected_assembly_mass_kg = 0.0; // Optional reference assembly mass for voxel-mass consistency audit (N08)
     double aero_lift_n = 120.0;
     double reference_temp_c = 25.0;
     double thermal_delta_c = 0.0;       // thermo-elastic DeltaT = T - T_ref

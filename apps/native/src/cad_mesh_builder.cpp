@@ -447,8 +447,11 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
 }
 
 void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
-                               const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f) {
+                               const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f,
+                               const PbrAppearance *appearance = nullptr, bool apply_translucency = false) {
     ++out.active_solid_id;
+    const std::size_t v_start_all = out.vertices.size();
+    const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
     // Use exact OCCT B-Rep mesh and authoritative volume/mass for BOTH freeform parts AND parametric OCCT presets (N03).
     if (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
@@ -458,6 +461,11 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         for (const auto &v : brep->vertices) {
             MeshVertex mv = v;
             mv.px += offset_m.x; mv.py += offset_m.y; mv.pz += offset_m.z;
+            if (appearance) {
+                mv.r = appearance->base_color[0];
+                mv.g = appearance->base_color[1];
+                mv.b = appearance->base_color[2];
+            }
             out.vertices.push_back(mv);
         }
         const std::size_t n_tris = brep->indices.size() / 3;
@@ -473,6 +481,14 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                     out.vertices[vi].r = 0.96f; out.vertices[vi].g = 0.72f; out.vertices[vi].b = 0.14f;
                 }
             }
+        }
+        if (appearance && apply_translucency && appearance->opacity < 0.98f) {
+            const std::size_t total_tris = out.indices.size() / 3;
+            out.tri_translucent_flags.resize(total_tris, 0);
+            for (std::size_t ti = tri_start_all; ti < total_tris; ++ti) {
+                out.tri_translucent_flags[ti] = 1;
+            }
+            out.custom_translucent_alpha = std::clamp(appearance->opacity, 0.08f, 0.96f);
         }
         for (const auto &ev : brep->edges) {
             out.cad_edges.push_back({ev.px + offset_m.x, ev.py + offset_m.y, ev.pz + offset_m.z, ev.r, ev.g, ev.b});
@@ -619,31 +635,23 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                 push_edge(out, b0, b1);
             }
             if (hr > 1e-4f) {
-                for (int i = 0; i < bore_segs; ++i) {
-                    const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(bore_segs);
-                    const float a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(bore_segs);
-                    const Vec3 hb0 = xform({hr * std::cos(a0), hr * std::sin(a0), z_bot});
-                    const Vec3 hb1 = xform({hr * std::cos(a1), hr * std::sin(a1), z_bot});
-                    const Vec3 ht0 = xform({hr * std::cos(a0), hr * std::sin(a0), z_top});
-                    const Vec3 ht1 = xform({hr * std::cos(a1), hr * std::sin(a1), z_top});
-                    push_quad(out, hb1, hb0, ht0, ht1, 0.56f, 0.62f, 0.70f, 0.0f, false);
-                    push_edge(out, ht0, ht1);
-                    push_edge(out, hb0, hb1);
-                }
                 for (int i = 0; i < np; ++i) {
                     const int in = (i + 1) % np;
                     const float ang0 = std::atan2(loop_2d[i].y, loop_2d[i].x);
                     const float ang1 = std::atan2(loop_2d[in].y, loop_2d[in].x);
+                    const Vec3 hb0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_bot});
+                    const Vec3 hb1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_bot});
+                    const Vec3 ht0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_top});
+                    const Vec3 ht1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_top});
+                    push_quad(out, hb1, hb0, ht0, ht1, 0.56f, 0.62f, 0.70f, 0.0f, false);
+                    push_edge(out, ht0, ht1);
+                    push_edge(out, hb0, hb1);
                     const Vec3 ot0 = xform({loop_2d[i].x, loop_2d[i].y, z_top});
                     const Vec3 ot1 = xform({loop_2d[in].x, loop_2d[in].y, z_top});
-                    const Vec3 it0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_top});
-                    const Vec3 it1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_top});
-                    push_quad(out, it0, it1, ot1, ot0, col_r, col_g, col_b, 0.0f, false);
+                    push_quad(out, ht0, ot0, ot1, ht1, col_r, col_g, col_b, 0.0f, false);
                     const Vec3 ob0 = xform({loop_2d[i].x, loop_2d[i].y, z_bot});
                     const Vec3 ob1 = xform({loop_2d[in].x, loop_2d[in].y, z_bot});
-                    const Vec3 ib0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_bot});
-                    const Vec3 ib1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_bot});
-                    push_quad(out, ob0, ob1, ib1, ib0, col_r, col_g, col_b, 0.0f, false);
+                    push_quad(out, hb1, ob1, ob0, hb0, col_r, col_g, col_b, 0.0f, false);
                 }
             } else {
                 const Vec3 ct = xform({0.0f, 0.0f, z_top});
@@ -690,6 +698,21 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                              : n_pat;
     out.custom_part_volume_m3 = unit_vol * static_cast<double>(pat_mult);
     out.custom_part_mass_kg = out.custom_part_volume_m3 * static_cast<double>(part.density_kg_m3);
+    if (appearance) {
+        for (std::size_t vi = v_start_all; vi < out.vertices.size(); ++vi) {
+            out.vertices[vi].r = appearance->base_color[0];
+            out.vertices[vi].g = appearance->base_color[1];
+            out.vertices[vi].b = appearance->base_color[2];
+        }
+        if (apply_translucency && appearance->opacity < 0.98f) {
+            const std::size_t total_tris = out.indices.size() / 3;
+            out.tri_translucent_flags.resize(total_tris, 0);
+            for (std::size_t ti = tri_start_all; ti < total_tris; ++ti) {
+                out.tri_translucent_flags[ti] = 1;
+            }
+            out.custom_translucent_alpha = std::clamp(appearance->opacity, 0.08f, 0.96f);
+        }
+    }
 }
 
 } // namespace
@@ -1009,7 +1032,7 @@ GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params, c
 
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx, const FreeformBrepCache *brep,
                                   const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading, SceneBuildPurpose purpose,
-                                  const GraphicsSettings *gfx) {
+                                  const GraphicsSettings *gfx, const PbrAppearance *custom_appearance) {
     const float tess_scale = gfx ? std::clamp(gfx->visual_tessellation_scale, 0.5f, 2.0f) : 1.0f;
     const bool allow_decorative = gfx ? gfx->enable_decorative_overlays : true;
     const bool is_analysis = (purpose == SceneBuildPurpose::Analysis);
@@ -1027,9 +1050,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     GeneratedCADScene out;
     out.geometry_version = g_scene_geometry_version.fetch_add(1, std::memory_order_relaxed);
     const auto is_sel = [&](int idx) { return idx == selected_part_idx; };
+    const bool apply_trans = !is_analysis && (shading == ShadingMode::ShadedEdges || shading == ShadingMode::ShadedOnly);
 
     if (params.family == VehicleFamily::CustomPart) {
-        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale);
+        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
         if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
             AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
                                     out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
@@ -1043,7 +1067,6 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         out.reference_area_m2 = static_cast<double>(params.active_part.width_m * params.active_part.length_m);
         out.aspect_ratio = static_cast<double>(params.active_part.length_m / std::max(0.01f, params.active_part.width_m));
-        return out;
     }
 
     const float spin = is_analysis ? 0.0f : params.spin_phase_rad;
@@ -1053,7 +1076,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                                          0.0f, 0.065f);
     const float elevon_deg = is_analysis ? 0.0f : (params.rc_roll * 18.0f + params.rc_pitch * 12.0f);
 
-    if (params.family == VehicleFamily::Multirotor) {
+    if (params.family == VehicleFamily::CustomPart) {
+        // Keep CustomPart assembly clean while running mate transforms & scientific scalar transfer below.
+    } else if (params.family == VehicleFamily::Multirotor) {
         const float fw = params.frame_width_m;
         const float hh = params.hub_height_m;
         // Upper & lower carbon fiber plates with 4 corner Aluminum standoffs + ISO 4762 bolts

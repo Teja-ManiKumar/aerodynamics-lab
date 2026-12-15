@@ -3381,7 +3381,22 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             std::isfinite(res.recomputed_final_momentum_residual) &&
                             (!res.coeffs_available || (std::isfinite(res.cl) && std::isfinite(res.cd_total))) &&
                             std::isfinite(res.lift_n) && std::isfinite(res.drag_n);
+    const bool volume_rep_ok =
+        (cfg.boundary_mode != ViscousBoundaryMode::ExternalAeroSlipFarfield) ||
+        cfg.disable_immersed_solid ||
+        !std::isfinite(res.surface_diag.cad_solid_volume_m3) ||
+        res.surface_diag.cad_solid_volume_m3 <= 1e-12 ||
+        (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.75);
+    if (!volume_rep_ok) {
+        res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
+        res.mesh_mapping_error = "SEVERE_SOLID_VOLUME_UNDERREPRESENTATION";
+        res.termination_reason = "SEVERE_SOLID_VOLUME_UNDERREPRESENTATION";
+        res.warnings.push_back(
+            "Immersed/cut-cell solid volume deviates by >75% from exact CAD solid volume (volume_error_rel=" +
+            std::to_string(res.volume_error_rel) + "); solution rejected fail-closed.");
+    }
     res.numerical_admissibility_ok = all_finite && res.axis_bounds_valid && res.mesh_mapping_verified &&
+                                     volume_rep_ok &&
                                      res.redistribution_conservation_ok &&
                                      (!closed_box || res.neumann_pressure_nullspace_handled);
     res.model_applicability_ok = res.numerical_admissibility_ok &&

@@ -49,11 +49,32 @@ class SourceInfo(BaseModel):
     )
     retrieved: str | None = Field(default=None, description="ISO date the data was captured")
     uncertainty_pct: float = Field(default=5.0, ge=0.0)
+    uncertainty_source: Literal["MEASURED", "DATASHEET", "ESTIMATED", "ASSUMED_DEFAULT"] | None = Field(
+        default=None,
+        description="Origin of uncertainty_pct; ASSUMED_DEFAULT when default fallback was used",
+    )
     estimated: bool = Field(
         default=False, description="True when the value is an estimate, not measured/sourced"
     )
     status: Literal["SOURCED", "UNVERIFIED_ESTIMATE"] | None = None
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_uncertainty_provenance(self) -> "SourceInfo":
+        if not math.isfinite(self.uncertainty_pct) or self.uncertainty_pct < 0.0:
+            raise ValueError("SourceInfo.uncertainty_pct must be finite and >= 0")
+        if self.uncertainty_source is None:
+            if "uncertainty_pct" not in self.model_fields_set:
+                object.__setattr__(self, "uncertainty_source", "ASSUMED_DEFAULT")
+            elif self.estimated or _has_estimate_hint(self.source) or _has_estimate_hint(self.notes):
+                object.__setattr__(self, "uncertainty_source", "ESTIMATED")
+            else:
+                object.__setattr__(self, "uncertainty_source", "DATASHEET")
+        return self
+
+    @property
+    def has_explicit_uncertainty(self) -> bool:
+        return "uncertainty_pct" in self.model_fields_set and self.uncertainty_source != "ASSUMED_DEFAULT"
 
     @property
     def effective_status(self) -> Literal["SOURCED", "UNVERIFIED_ESTIMATE"]:

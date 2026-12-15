@@ -19,11 +19,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_wingbox_shell_beam_fea_and_load_scaling() -> None:
-    res_1g = solve_wingbox_shell_beam_fea({"wingspan_m": 2.4, "mass_kg": 14.0, "load_factor_n": 1.0})
-    res_4g = solve_wingbox_shell_beam_fea({"wingspan_m": 2.4, "mass_kg": 14.0, "load_factor_n": 4.0})
+    mat = {"E_pa": 71.0e9, "nu": 0.33, "material_density_kg_m3": 2780.0, "yield_mpa": 310.0}
+    res_1g = solve_wingbox_shell_beam_fea({"wingspan_m": 2.4, "mass_kg": 14.0, "load_factor_n": 1.0, **mat})
+    res_4g = solve_wingbox_shell_beam_fea({"wingspan_m": 2.4, "mass_kg": 14.0, "load_factor_n": 4.0, **mat})
     assert res_1g["tip_deflection_mm"] > 0.0
     assert res_4g["tip_deflection_mm"] > 3.5 * res_1g["tip_deflection_mm"]
     assert res_4g["peak_tresca_mpa"] >= res_4g["peak_von_mises_mpa"] > 0.0
+    assert res_4g["structural_fos_available"] is True
     assert res_4g["structural_fos"] > 0.0
     assert len(res_4g["station_von_mises_mpa"]) == res_4g["n_elements"]
 

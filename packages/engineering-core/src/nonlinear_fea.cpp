@@ -198,6 +198,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             return res;
         }
         has_resolved_mat = true;
+        if (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM && resolved_mat.category != "composite") {
+            res.constitutive_applicability_status = "UNSUPPORTED_NON_COMPOSITE_MATERIAL_WITH_CDM";
+            res.termination_reason = "MATERIAL_CONSTITUTIVE_MISMATCH_METAL_WITH_COMPOSITE_CDM";
+            return res;
+        }
         if (cfg.enforce_material_temp_limits) {
             const double op_t_c = cfg.reference_temp_c + cfg.thermal_delta_c;
             std::string t_err;
@@ -364,6 +369,22 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.equilibrium.structural_mass_kg = total_mass;
     if (total_mass > 0.0) {
         res.equilibrium.center_of_mass_m = {com_num[0] / total_mass, com_num[1] / total_mass, com_num[2] / total_mass};
+    }
+    if (cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg)) {
+        res.equilibrium.expected_assembly_mass_kg = cfg.expected_assembly_mass_kg;
+        res.equilibrium.mass_discrepancy_ratio = total_mass / cfg.expected_assembly_mass_kg;
+        const bool ok_ratio =
+            std::isfinite(res.equilibrium.mass_discrepancy_ratio) &&
+            res.equilibrium.mass_discrepancy_ratio >= 0.5 &&
+            res.equilibrium.mass_discrepancy_ratio <= 2.0;
+        res.equilibrium.mass_consistency_verified = ok_ratio;
+        res.equilibrium.mass_consistency_status = ok_ratio ? "CONSISTENT" : "GROSS_MESH_MASS_MISMATCH_UNQUALIFIED";
+        if (!ok_ratio) {
+            res.warnings.push_back(
+                "Structural mesh mass (" + std::to_string(total_mass) + " kg) diverges from assembly reference mass (" +
+                std::to_string(cfg.expected_assembly_mass_kg) + " kg, ratio=" +
+                std::to_string(res.equilibrium.mass_discrepancy_ratio) + "x): self-weight/authoritative acceptance withheld.");
+        }
     }
     if (res.inverted_elements > 0 || res.min_jacobian <= 0.0) {
         res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
@@ -1745,9 +1766,9 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 res.converged && (res.clamp_activations == 0) &&
                 std::isfinite(res.max_disp_mm) && std::isfinite(res.peak_von_mises_mpa);
     res.authoritative_result_accepted =
-        res.valid && res.equilibrium.equilibrium_verified && res.model_within_applicability &&
-        !res.exploratory_unqualified_cfd_load && !res.used_synthetic_teaching_load &&
-        !res.fabricated_pressure_detected;
+        res.valid && res.equilibrium.equilibrium_verified && res.equilibrium.mass_consistency_verified &&
+        res.model_within_applicability && !res.exploratory_unqualified_cfd_load &&
+        !res.used_synthetic_teaching_load && !res.fabricated_pressure_detected;
     return res;
 }
 

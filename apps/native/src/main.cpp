@@ -39,9 +39,42 @@ static LONG WINAPI aerolab_unhandled_exception_filter(EXCEPTION_POINTERS *ep) {
         const auto pid = static_cast<unsigned long>(GetCurrentProcessId());
         const auto path = g_crash_log_dir / ("crash_pid_" + std::to_string(pid) + ".log");
         if (FILE *fp = _wfopen(path.wstring().c_str(), L"w")) {
-            std::fprintf(fp, "code=0x%08lX addr=%p pid=%lu\n",
-                         static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode),
-                         ep->ExceptionRecord->ExceptionAddress, pid);
+            const auto *er = ep->ExceptionRecord;
+            const auto mod_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+            const auto ex_addr = reinterpret_cast<std::uintptr_t>(er->ExceptionAddress);
+            const auto rel_off = (ex_addr >= mod_base) ? (ex_addr - mod_base) : 0ULL;
+            std::fprintf(fp, "code=0x%08lX addr=%p rel=0x%llX pid=%lu\n",
+                         static_cast<unsigned long>(er->ExceptionCode),
+                         er->ExceptionAddress,
+                         static_cast<unsigned long long>(rel_off),
+                         pid);
+            if (er->NumberParameters >= 2) {
+                std::fprintf(fp, "access_op=%llu fault_va=0x%llX\n",
+                             static_cast<unsigned long long>(er->ExceptionInformation[0]),
+                             static_cast<unsigned long long>(er->ExceptionInformation[1]));
+            }
+            const HWND active_hwnd = GetActiveWindow();
+            void *glfw_prop = active_hwnd ? GetPropW(active_hwnd, L"GLFW") : nullptr;
+            std::fprintf(fp, "active_hwnd=%p glfw_prop=%p\n",
+                         static_cast<void *>(active_hwnd), glfw_prop);
+#if defined(_M_X64) || defined(__x86_64__)
+            if (const auto *ctx = ep->ContextRecord) {
+                std::fprintf(fp, "rip=0x%llX rsp=0x%llX rbp=0x%llX rax=0x%llX rdi=0x%llX r12=0x%llX\n",
+                             static_cast<unsigned long long>(ctx->Rip),
+                             static_cast<unsigned long long>(ctx->Rsp),
+                             static_cast<unsigned long long>(ctx->Rbp),
+                             static_cast<unsigned long long>(ctx->Rax),
+                             static_cast<unsigned long long>(ctx->Rdi),
+                             static_cast<unsigned long long>(ctx->R12));
+            }
+#endif
+            void *frames[12]{};
+            const USHORT n_frames = CaptureStackBackTrace(0, 12, frames, nullptr);
+            for (USHORT fi = 0; fi < n_frames; ++fi) {
+                const auto faddr = reinterpret_cast<std::uintptr_t>(frames[fi]);
+                std::fprintf(fp, "frame[%u]=%p rel=0x%llX\n", fi, frames[fi],
+                             static_cast<unsigned long long>((faddr >= mod_base) ? (faddr - mod_base) : 0ULL));
+            }
             std::fclose(fp);
         }
     }
@@ -186,7 +219,43 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--airspeed") == 0 && i + 1 < argc) override_airspeed = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) preset_name = argv[++i];
         else if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_path = argv[++i];
+        else if (std::strcmp(argv[i], "--allow-multi-instance") == 0) { /* handled after profile setup */ }
     }
+    bool allow_multi_instance = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--allow-multi-instance") == 0) allow_multi_instance = true;
+    }
+
+#ifdef _WIN32
+    struct SingleInstanceGuard {
+        HANDLE handle = nullptr;
+        ~SingleInstanceGuard() {
+            if (handle) CloseHandle(handle);
+        }
+    } single_instance_guard;
+    if (!smoke_test && !benchmark_200 && !allow_multi_instance) {
+        const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
+        const std::u8string u8p = cfg_dir.lexically_normal().u8string();
+        std::uint64_t h = 14695981039346656037ULL;
+        for (unsigned char c : u8p) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        wchar_t mname[96]{};
+        std::swprintf(mname, 96, L"Local\\AerodynamicsLab_Interactive_%016llX", static_cast<unsigned long long>(h));
+        single_instance_guard.handle = CreateMutexW(nullptr, FALSE, mname);
+        if (single_instance_guard.handle != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (HWND existing = FindWindowW(nullptr, L"Aerodynamics Lab — Engineering CAD & Flight Workbench")) {
+                ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(existing);
+            }
+            std::fprintf(stderr, "Single-instance policy: Aerodynamics Lab is already active for this profile.\n");
+            return 0;
+        }
+    }
+#else
+    (void)allow_multi_instance;
+#endif
 
     if (!glfwInit()) {
         std::fprintf(stderr, "Failed to initialize GLFW\n");
@@ -244,7 +313,15 @@ int main(int argc, char **argv) {
         const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
         std::error_code ec;
         lab::create_directories_long_safe(cfg_dir, ec);
+#ifdef _WIN32
+        if (allow_multi_instance) {
+            s_ini_path = (cfg_dir / ("imgui_layout_pid_" + std::to_string(GetCurrentProcessId()) + ".ini")).string();
+        } else {
+            s_ini_path = (cfg_dir / "imgui_layout.ini").string();
+        }
+#else
         s_ini_path = (cfg_dir / "imgui_layout.ini").string();
+#endif
         io.IniFilename = s_ini_path.c_str();
     } else {
         io.IniFilename = nullptr;

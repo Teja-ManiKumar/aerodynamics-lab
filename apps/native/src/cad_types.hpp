@@ -362,7 +362,9 @@ struct CustomPartParams {
     bool revolve_360 = false;
     int circular_pattern_count = 1;
     std::string material_name = "Carbon Fiber CFRP";
-    float density_kg_m3 = 1580.0f;
+    float density_kg_m3 = 1550.0f;
+    bool custom_density_override = false;
+    std::string density_provenance = "material_catalog:cfrp_quasi_iso";
     bool freeform_mode = false;
     int picked_face_id = -1;
     WorkplaneSpec active_workplane{};
@@ -791,6 +793,7 @@ struct GeneratedCADScene {
     std::vector<std::uint32_t> tri_solid_ids;
     std::vector<std::uint32_t> tri_translucent_flags;
     std::vector<float> tri_opacity;
+    float custom_translucent_alpha = 0.36f;
     ScalarTransferFunction scalar_tf{};
 };
 

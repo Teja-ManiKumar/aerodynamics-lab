@@ -1234,6 +1234,7 @@ void ViewportGL::upload_scene(const GeneratedCADScene &scene) {
     cached_indices_ = scene.indices;
     cached_tri_solid_ids_ = scene.tri_solid_ids;
     cached_tri_translucent_flags_ = scene.tri_translucent_flags;
+    custom_translucent_alpha_ = std::clamp(scene.custom_translucent_alpha, 0.08f, 0.96f);
     rebuild_visibility_indices();
 
     upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_edges_, cap_edges_,
@@ -1665,7 +1666,7 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
             gl_->BlendFunc(gl33::GL_SRC_ALPHA_V, gl33::GL_ONE_MINUS_SRC_ALPHA_V);
             gl_->DepthMask(gl33::GL_FALSE_V);
         }
-        bind_mesh_common_uniforms(mode_i, gcfg.enable_shadows, false, gcfg.enable_transparency ? 0.36f : 1.0f);
+        bind_mesh_common_uniforms(mode_i, gcfg.enable_shadows, false, gcfg.enable_transparency ? custom_translucent_alpha_ : 1.0f);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 0);
         gl_->BindVertexArray(vao_mesh_);
         gl_->BindBuffer(gl33::GL_ELEMENT_ARRAY_BUFFER_V, ebo_trans_);

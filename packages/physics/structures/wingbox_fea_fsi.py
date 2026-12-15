@@ -302,6 +302,7 @@ def solve_wingbox_shell_beam_fea(spec: dict[str, Any]) -> dict[str, Any]:
     tip_twist_deg = math.degrees(float(u[3 * (n_nodes - 1) + 2]))
     fos = yield_mpa / max(0.05, peak_vm_mpa)
 
+    fos_complete = bool(wb["material_provenance_complete"])
     return {
         "schema_version": "1.0",
         "solver": "Timoshenko_Bredt_WingBox_ShellBeam_FEM",
@@ -315,7 +316,15 @@ def solve_wingbox_shell_beam_fea(spec: dict[str, Any]) -> dict[str, Any]:
         "peak_von_mises_mpa": round(peak_vm_mpa, 3),
         "peak_tresca_mpa": round(peak_tresca_mpa, 3),
         "peak_shear_flow_n_m": round(max(shear_flow_list) if shear_flow_list else 0.0, 1),
-        "structural_fos": round(fos, 3),
+        "structural_fos": round(fos, 3) if fos_complete else None,
+        "exploratory_default_structural_fos": round(fos, 3) if not fos_complete else None,
+        "structural_fos_available": fos_complete,
+        "structural_fos_status": (
+            "COMPUTED_EXPLICIT_MATERIAL"
+            if fos_complete
+            else "WITHHELD_UNVERIFIED_DEFAULT_MATERIAL"
+        ),
+        "authoritative_result_accepted": fos_complete,
         "material_provenance_complete": wb["material_provenance_complete"],
         "material_provenance_status": wb["material_provenance_status"],
         "material_provenance_warnings": wb["material_provenance_warnings"],

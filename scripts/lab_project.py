@@ -566,7 +566,12 @@ def main() -> int:
                     mp.write_text(
                         json.dumps({
                             "ok": False,
+                            "status": "failed",
                             "design_rev_hash": int(spec.get("design_rev_hash", 0)),
+                            "failed_feature": getattr(err, "feature_id", ""),
+                            "failed_feature_idx": getattr(err, "feature_idx", -1),
+                            "failed_op": getattr(err, "op", ""),
+                            "failed_stage": getattr(err, "stage", ""),
                             "error": str(err),
                         }),
                         encoding="utf-8",

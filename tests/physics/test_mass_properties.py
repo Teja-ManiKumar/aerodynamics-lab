@@ -124,3 +124,41 @@ def test_asymmetric_inertia_tensor_raises():
             position_m=[0, 0, 0],
             inertia_about_own_cog=np.array([[0.1, 0.01, 0], [0, 0.1, 0], [0, 0, 0.1]]),
         )
+
+
+def test_f1_analytical_solid_rotated_instances_suppressed_visibility_and_unknown():
+    """F1 Section E: 0.2x0.1x0.05 m @ 1000 kg/m3 analytical box, 90-deg rotation, suppression & visibility invariance."""
+    dx, dy, dz, rho = 0.200, 0.100, 0.050, 1000.0
+    m = dx * dy * dz * rho
+    assert m == pytest.approx(1.0, rel=1e-12)
+    i_own = box_inertia(m, dx, dy, dz)
+    assert np.allclose(np.diag(i_own), [1.0 / 960.0, 17.0 / 4800.0, 1.0 / 240.0], atol=1e-12)
+
+    q_z90 = (np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5))
+    p1 = Part(name="b1", mass_kg=m, position_m=[0.30, 0.0, 0.0], inertia_about_own_cog=i_own)
+    p2 = Part(name="b2", mass_kg=m, position_m=[-0.30, 0.40, 0.0], inertia_about_own_cog=i_own, orientation_wxyz=q_z90)
+    p_hidden = Part(name="vis_off", mass_kg=0.5, position_m=[0.0, 0.0, 0.2], inertia_about_own_cog=np.eye(3) * 0.01, visible=False)
+    p_sup = Part(name="sup", mass_kg=99.0, position_m=[2.0, 0.0, 0.0], suppressed=True)
+
+    props_vis = assemble_mass_properties([p1, p2, p_hidden, p_sup])
+    p_hidden_on = Part(name="vis_off", mass_kg=0.5, position_m=[0.0, 0.0, 0.2], inertia_about_own_cog=np.eye(3) * 0.01, visible=True)
+    props_vis_on = assemble_mass_properties([p1, p2, p_hidden_on])
+    assert props_vis.mass_kg == pytest.approx(props_vis_on.mass_kg, abs=1e-12)
+    assert np.allclose(props_vis.cog_m, props_vis_on.cog_m, atol=1e-12)
+    assert np.allclose(props_vis.inertia_about_cog, props_vis_on.inertia_about_cog, atol=1e-12)
+
+    props_2 = assemble_mass_properties([p1, p2])
+    assert props_2.mass_kg == pytest.approx(2.0, rel=1e-12)
+    assert np.allclose(props_2.cog_m, [0.0, 0.20, 0.0], atol=1e-12)
+    # p2 rotated 90 deg around Z swaps Ixx and Iyy
+    i_rot_exp = np.diag([i_own[1, 1], i_own[0, 0], i_own[2, 2]])
+    d1 = np.array([0.30, -0.20, 0.0])
+    d2 = np.array([-0.30, 0.20, 0.0])
+    i_exp = (
+        i_own + m * (np.dot(d1, d1) * np.eye(3) - np.outer(d1, d1))
+        + i_rot_exp + m * (np.dot(d2, d2) * np.eye(3) - np.outer(d2, d2))
+    )
+    assert np.allclose(props_2.inertia_about_cog, i_exp, atol=1e-12)
+
+    with pytest.raises(ValueError, match="unknown"):
+        Part(name="unk", mass_kg=0.0, position_m=[0, 0, 0], mass_known=False)

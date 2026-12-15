@@ -146,6 +146,10 @@ struct StructuralEquilibriumReport {
     double peak_vm_elem_avg_mpa = std::numeric_limits<double>::quiet_NaN();
     double peak_vm_nodal_extrap_mpa = std::numeric_limits<double>::quiet_NaN();
     bool equilibrium_verified = false;
+    double expected_assembly_mass_kg = 0.0;
+    double mass_discrepancy_ratio = 0.0;
+    bool mass_consistency_verified = true;
+    std::string mass_consistency_status = "UNCHECKED_NO_REFERENCE_MASS";
 };
 
 struct ConformalFeaLoadConfig {

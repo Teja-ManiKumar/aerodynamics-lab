@@ -657,5 +657,70 @@ int main() {
         }
     }
 
+    // F1 Section E: Analytical 0.2x0.1x0.05m box, 90-deg Z rotation, parallel-axis, suppression & unknown-mass fail-closed
+    {
+        const auto single = lab::make_rectangular_solid_mass_object(
+            "unit_box", 0.200, 0.100, 0.050, 1000.0, {0.100, 0.050, 0.025}, {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0});
+        const std::array<lab::MassObjectInput, 1> single_arr = {{single}};
+        const auto single_res = lab::combine_mass_objects(single_arr);
+        if (!single_res.valid || std::abs(single_res.mass_kg - 1.0) > 1e-12 ||
+            std::abs(single_res.center_of_mass_m[0] - 0.100) > 1e-12 ||
+            std::abs(single_res.center_of_mass_m[1] - 0.050) > 1e-12 ||
+            std::abs(single_res.center_of_mass_m[2] - 0.025) > 1e-12 ||
+            std::abs(single_res.inertia_about_cog.xx - (1.0 / 960.0)) > 1e-12 ||
+            std::abs(single_res.inertia_about_cog.yy - (17.0 / 4800.0)) > 1e-12 ||
+            std::abs(single_res.inertia_about_cog.zz - (1.0 / 240.0)) > 1e-12) {
+            std::cerr << "F1 single solid analytical mass/inertia check failed\n";
+            return 56;
+        }
+
+        const double h = std::sqrt(0.5);
+        const auto b1 = lab::make_rectangular_solid_mass_object(
+            "b1", 0.200, 0.100, 0.050, 1000.0, {0.0, 0.0, 0.0}, {0.30, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0});
+        const auto b2 = lab::make_rectangular_solid_mass_object(
+            "b2", 0.200, 0.100, 0.050, 1000.0, {0.0, 0.0, 0.0}, {-0.30, 0.40, 0.0}, {h, 0.0, 0.0, h});
+        auto b_sup = b1;
+        b_sup.id = "suppressed";
+        b_sup.mass_kg = 500.0;
+        b_sup.suppressed = true;
+        auto b_vis_off = b1;
+        b_vis_off.id = "visible_false_passive";
+        b_vis_off.mass_kg = 0.0;
+        b_vis_off.inertia_about_own_cog = {};
+        b_vis_off.visible = false;
+        const std::array<lab::MassObjectInput, 4> comb_arr = {{b1, b2, b_sup, b_vis_off}};
+        const auto comb_res = lab::combine_mass_objects(comb_arr);
+        // Expected parallel axis: cog=(0, 0.2, 0), d1=(0.3,-0.2,0), d2=(-0.3,0.2,0)
+        // d^2=0.13: shifted Ixx = I1_xx + I1_yy + 2*(0.04) ; shifted Iyy = I1_yy + I1_xx + 2*(0.09)
+        const double exp_ixx = (1.0 / 960.0) + (17.0 / 4800.0) + 2.0 * 0.04;
+        const double exp_iyy = (17.0 / 4800.0) + (1.0 / 960.0) + 2.0 * 0.09;
+        const double exp_ixy = -2.0 * (0.3 * (-0.2));
+        if (!comb_res.valid || comb_res.included_instance_count != 3 || comb_res.suppressed_instance_count != 1 ||
+            std::abs(comb_res.mass_kg - 2.0) > 1e-12 ||
+            std::abs(comb_res.center_of_mass_m[0]) > 1e-12 ||
+            std::abs(comb_res.center_of_mass_m[1] - 0.20) > 1e-12 ||
+            std::abs(comb_res.inertia_about_cog.xx - exp_ixx) > 1e-12 ||
+            std::abs(comb_res.inertia_about_cog.yy - exp_iyy) > 1e-12 ||
+            std::abs(comb_res.inertia_about_cog.xy - exp_ixy) > 1e-12) {
+            std::cerr << "F1 rotated two-instance + suppressed/visibility mass/inertia check failed\n";
+            return 57;
+        }
+
+        auto unk = b1;
+        unk.mass_known = false;
+        const std::array<lab::MassObjectInput, 1> unk_arr = {{unk}};
+        if (lab::combine_mass_objects(unk_arr).valid) {
+            std::cerr << "F1 unknown mass failed to reject cleanly\n";
+            return 58;
+        }
+        auto bad_tri = b1;
+        bad_tri.inertia_about_own_cog = {0.5, 0.5, 5.0, 0.0, 0.0, 0.0};
+        const std::array<lab::MassObjectInput, 1> bad_arr = {{bad_tri}};
+        if (lab::combine_mass_objects(bad_arr).valid) {
+            std::cerr << "F1 triangle inequality violation failed to reject cleanly\n";
+            return 59;
+        }
+    }
+
     return 0;
 }

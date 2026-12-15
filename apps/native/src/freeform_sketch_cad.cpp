@@ -43,7 +43,7 @@ WorkplaneSpec make_workplane_from_normal(int face_id, std::array<float, 3> origi
     wp.picked_face_id = face_id;
     wp.origin_m = origin;
     wp.normal = v3_norm(normal);
-    const std::array<float, 3> ref = (std::abs(wp.normal[2]) < 0.9f) ? std::array<float, 3>{0, 0, 1} : std::array<float, 3>{1, 0, 0};
+    const std::array<float, 3> ref = (std::abs(wp.normal[2]) < 0.9f) ? std::array<float, 3>{0, 0, 1} : std::array<float, 3>{0, 1, 0};
     wp.u_axis = v3_norm(v3_cross(ref, wp.normal));
     wp.v_axis = v3_norm(v3_cross(wp.normal, wp.u_axis));
     return wp;
@@ -743,7 +743,8 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
         << "  \"part_name\": \"" << part.part_name << "\",\n"
         << "  \"design_rev_hash\": " << design_rev_hash << ",\n"
         << "  \"density_kg_m3\": " << part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"builtin_material_library\",\n"
+        << "  \"density_source\": \"" << (part.custom_density_override ? "project_custom_density_override" : part.density_provenance) << "\",\n"
+        << "  \"material_name\": \"" << part.material_name << "\",\n"
         << "  \"mesh_out_path\": \"" << mesh_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\",\n"
         << "  \"features\": [\n";
@@ -928,7 +929,12 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
     const bool brep_ok = read_bool_opt("brep_check_valid", true) && read_bool_opt("is_valid", true);
     if (!ok_flag) {
         cache.failed_feature_id = read_str_field(text, "failed_feature", "");
-        return mark_failed(err_msg.empty() ? "Worker build failed" : err_msg);
+        const std::string failed_stage = read_str_field(text, "failed_stage", "");
+        std::string full_err = err_msg.empty() ? "Worker build failed" : err_msg;
+        if (!failed_stage.empty() && full_err.find(failed_stage) == std::string::npos) {
+            full_err += " [stage=" + failed_stage + "]";
+        }
+        return mark_failed(full_err);
     }
     cache.failed_feature_id.clear();
 

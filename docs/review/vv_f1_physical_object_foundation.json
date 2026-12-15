@@ -1,0 +1,203 @@
+{
+  "schema_version": "1.0",
+  "phase": "F1_UNIVERSAL_PHYSICAL_OBJECT_FOUNDATION",
+  "starting_commit": "cc7655b3aea2f7557ad6509abebfae2df2c27f7e",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49494208309",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 667.73
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 861.06,
+      "native_cad_tests_sec": 179.89
+    },
+    "python_pytest": {
+      "passed": 1618,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1625,
+      "duration": "54m24s"
+    },
+    "governance_checks": {
+      "export_contracts": "passed",
+      "reconcile_registry": "passed",
+      "check_master_plan": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --smoke-test --no-python --4view --screenshot .local/scratch/f1_custom_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733,
+      "visually_inspected": true
+    }
+  },
+  "analytical_verification": {
+    "occt_and_cpp_3d_inertia_box": {
+      "dimensions_m": [0.200, 0.100, 0.050],
+      "density_kg_m3": 1000.0,
+      "volume_m3": 0.001,
+      "mass_kg": 1.0,
+      "cog_m": [0.100, 0.050, 0.025],
+      "occt_brepgprop_vs_analytical_atol": 1e-9,
+      "cpp_mass_properties_rotated_pair_and_suppression": "passed",
+      "negative_controls": [
+        "unknown_mass_refused",
+        "inertia_triangle_inequality_refused"
+      ]
+    },
+    "workplane_right_handed_basis": {
+      "xy_normal": [0.0, 0.0, 1.0],
+      "u_axis": [1.0, 0.0, 0.0],
+      "v_axis": [0.0, 1.0, 0.0],
+      "det_uvn": 1.0
+    }
+  },
+  "remediated_items": [
+    {
+      "id": "UI01",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Added strict schema whitelisting and positive bounds for structural_material_id, structural_youngs_modulus_pa, and structural_yield_mpa across validate_v2_document_strict, DisciplineParamsV2, and WorkerIPC::load_project_v2.",
+      "files": [
+        "packages/engineering-core/src/engineering_document.cpp",
+        "packages/shared-schemas/aeroforge_schemas/document_v2.py",
+        "apps/native/src/worker_ipc.cpp"
+      ],
+      "tests": [
+        "engineering_document",
+        "native_cad_tests",
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui01_trainer_alu_6061_t6_strict_validation_and_negative_controls"
+      ]
+    },
+    {
+      "id": "UI02_S01",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Enforced interactive Win32 profile-scoped single-instance mutex bringing an existing window to the foreground, isolated per-PID ImGui ini for --allow-multi-instance, and expanded aerolab_unhandled_exception_filter diagnostics.",
+      "files": ["apps/native/src/main.cpp"]
+    },
+    {
+      "id": "UI03_43",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Bound FEA solves to explicit dispatch-time cfd_source_study_id and enforced strict physical_validation_ok gating.",
+      "files": ["apps/native/src/app_workbench.hpp", "apps/native/src/app_workbench.cpp", "apps/native/src/worker_ipc.cpp"],
+      "tests": ["native_cad_tests"]
+    },
+    {
+      "id": "UI04_UI05_UI07",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Cleared and restored per-project study_history on open_project_file, propagated engineering_input_sha256 into cfd_fea_cache and DocumentEvidenceRecord, and isolated fluid vs structural evidence fields.",
+      "files": ["apps/native/src/app_workbench.cpp", "apps/native/src/worker_ipc.cpp"],
+      "tests": ["native_cad_tests"]
+    },
+    {
+      "id": "UI06_UI10_WATERIGHT_PLATE",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed early CustomPart return blocking scientific scalar transfer (UI06), added PbrAppearance custom_part_appearance + tri_translucent_flags translucent canopy rendering (UI10), and fixed RoundedPlate inner-bore segment seam/winding so parametric bored plates build watertight.",
+      "files": [
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/cad_mesh_builder.hpp",
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/src/viewport_gl.hpp",
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/src/app_workbench.cpp"
+      ],
+      "tests": ["native_cad_tests"]
+    },
+    {
+      "id": "UI08",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Added FreeformFeatureBuildError reporting failed feature id, index, op, and stage through build_freeform_cad_model, lab_project.py freeform-cad, occt_mesh.json, and C++ FeatureNode failure display.",
+      "files": [
+        "packages/geometry/freeform_cad.py",
+        "scripts/lab_project.py",
+        "apps/native/src/freeform_sketch_cad.cpp"
+      ],
+      "tests": [
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui08_disconnected_wire_reports_structured_feature_and_stage"
+      ]
+    },
+    {
+      "id": "UI09",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Fixed XY horizontal workplane reference axis so normal +Z yields right-handed (u=+X, v=+Y, n=+Z) in C++ and Python.",
+      "files": ["apps/native/src/freeform_sketch_cad.cpp", "packages/geometry/freeform_cad.py"],
+      "tests": [
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity"
+      ]
+    },
+    {
+      "id": "UI11_UI12_UI13_51",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Formatted small global damage index with scientific notation (UI11), replaced silent out-of-range clamping with explicit invalid-entry rejection in edit_precision_float (#51), fixed never-saved vs unsaved draft indicator (UI13), and wired Ctrl+S.",
+      "files": ["apps/native/src/app_workbench.cpp", "apps/native/src/menus_and_panels.cpp"],
+      "tests": ["native_cad_tests"]
+    },
+    {
+      "id": "UI14_N05_N08_D07_23",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Aligned cfrp_quasi_iso density to 1550 kg/m3 with explicit density_provenance, refused non-composite materials under ProgressiveCompositeCDM (N05), added assembly mass discrepancy gating in FEA (N08/GAP03), added SourceInfo uncertainty provenance (#23), and withheld authoritative structural_fos when default material properties are substituted (D07).",
+      "files": [
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/src/freeform_sketch_cad.cpp",
+        "apps/native/src/worker_ipc.cpp",
+        "packages/engineering-core/include/lab/nonlinear_fea.hpp",
+        "packages/engineering-core/include/lab/conformal_volume_mesher.hpp",
+        "packages/engineering-core/src/nonlinear_fea.cpp",
+        "packages/shared-schemas/aeroforge_schemas/component.py",
+        "packages/physics/structures/wingbox_fea_fsi.py"
+      ],
+      "tests": [
+        "native_cad_tests",
+        "tests/structures/test_fea_aeroelasticity_fsi.py",
+        "tests/acceptance/test_audit_remediation.py",
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_uncertainty_and_omitted_material_fos_provenance"
+      ]
+    },
+    {
+      "id": "N02_D05_N04_GAP01",
+      "classification": "REPAIR",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Removed fallback mass/thrust substitution in WorkerIPC (N02/D05) and added fail-closed SEVERE_SOLID_VOLUME_UNDERREPRESENTATION (>75% solid volume deficit) gating in viscous_3d_cfd (N04/GAP01).",
+      "files": ["apps/native/src/worker_ipc.cpp", "packages/engineering-core/src/viscous_3d_cfd.cpp"],
+      "tests": ["native_cad_tests"]
+    },
+    {
+      "id": "SECTION_E_3D_INERTIA_MASS",
+      "classification": "EXTEND",
+      "status": "FIXED_AND_VERIFIED",
+      "summary": "Implemented full 3D inertia tensor rotation (R*I*R^T), parallel-axis theorem assembly aggregation, Jacobi eigenvalue triangle-inequality validation, unknown-mass refusal, visibility invariance, and suppression exclusion in C++ and Python.",
+      "files": [
+        "packages/engineering-core/include/lab/mass_properties.hpp",
+        "packages/engineering-core/src/mass_properties.cpp",
+        "packages/physics/dynamics/mass_properties.py"
+      ],
+      "tests": [
+        "engineering_mass_properties",
+        "tests/physics/test_mass_properties.py",
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity"
+      ]
+    }
+  ]
+}

@@ -20,6 +20,27 @@ from typing import Iterable, Sequence
 import numpy as np
 
 
+def _quat_wxyz_to_rotation_matrix(q_wxyz: Sequence[float], unit_tol: float = 1e-4) -> np.ndarray:
+    """Convert active Hamilton (w, x, y, z) unit quaternion to 3x3 rotation matrix."""
+    q = np.asarray(q_wxyz, dtype=float)
+    if q.shape != (4,) or not np.all(np.isfinite(q)):
+        raise ValueError("orientation_wxyz must be a finite 4-vector (w, x, y, z)")
+    norm = float(np.linalg.norm(q))
+    if norm <= 1e-12:
+        raise ValueError("orientation_wxyz cannot be zero-norm")
+    if abs(norm - 1.0) > unit_tol:
+        raise ValueError(f"orientation_wxyz must be unit-length (|q|={norm:.6g})")
+    w, x, y, z = (q / norm).tolist()
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=float,
+    )
+
+
 @dataclass(frozen=True)
 class Part:
     """A rigid component with its own CoG located in the design frame."""
@@ -27,15 +48,24 @@ class Part:
     name: str
     mass_kg: float
     position_m: np.ndarray  # (3,) position of the part's own CoG
-    inertia_about_own_cog: np.ndarray | None = None  # (3,3), optional
+    inertia_about_own_cog: np.ndarray | None = None  # (3,3) in part local axes (rotated if orientation_wxyz set)
+    orientation_wxyz: tuple[float, float, float, float] | None = None
+    suppressed: bool = False
+    visible: bool = True
+    mass_known: bool = True
 
     def __post_init__(self) -> None:
         pos = np.asarray(self.position_m, dtype=float)
         object.__setattr__(self, "position_m", pos)
+        if not isinstance(self.mass_known, bool) or not self.mass_known:
+            if not self.suppressed:
+                raise ValueError(f"part {self.name!r}: mass is unknown (cannot substitute zero)")
         if not np.isfinite(self.mass_kg) or self.mass_kg < 0.0:
             raise ValueError(f"part {self.name!r}: mass must be finite and >= 0")
         if pos.shape != (3,) or not np.all(np.isfinite(pos)):
             raise ValueError(f"part {self.name!r}: position must be a finite 3-vector")
+        if self.orientation_wxyz is not None:
+            _ = _quat_wxyz_to_rotation_matrix(self.orientation_wxyz)
         if self.inertia_about_own_cog is not None:
             inertia = np.asarray(self.inertia_about_own_cog, dtype=float)
             if inertia.shape != (3, 3) or not np.all(np.isfinite(inertia)):
@@ -67,22 +97,31 @@ class MassProperties:
 def assemble_mass_properties(parts: Sequence[Part]) -> MassProperties:
     """Assemble total mass, CoG and inertia tensor from parts.
 
-    Inertia of each part is transferred to the assembly CoG via the parallel
-    axis theorem: I += I_own + m * (|d|^2 * E - d d^T), d = r_part - r_cog.
+    Inertia of each non-suppressed part is rotated by orientation_wxyz (if provided)
+    and transferred to the assembly CoG via the parallel axis theorem:
+    I += R I_own R^T + m * (|d|^2 * E - d d^T), d = r_part - r_cog.
+    Visibility flags never affect mass properties.
     """
     if not parts:
         raise ValueError("assembly requires at least one part")
-    total = float(sum(p.mass_kg for p in parts))
+    active = [p for p in parts if not p.suppressed]
+    if not active:
+        raise ValueError("assembly has all parts suppressed")
+    total = float(sum(p.mass_kg for p in active))
     if total <= 0.0:
         raise ValueError("assembly has zero or negative total mass")
-    cog = sum(p.mass_kg * p.position_m for p in parts) / total
+    cog = sum(p.mass_kg * p.position_m for p in active) / total
 
     inertia = np.zeros((3, 3))
-    for p in parts:
+    for p in active:
         d = p.position_m - cog
         inertia += p.mass_kg * (float(np.dot(d, d)) * np.eye(3) - np.outer(d, d))
         if p.inertia_about_own_cog is not None:
-            inertia += p.inertia_about_own_cog
+            i_own = p.inertia_about_own_cog
+            if p.orientation_wxyz is not None:
+                rot = _quat_wxyz_to_rotation_matrix(p.orientation_wxyz)
+                i_own = rot @ i_own @ rot.T
+            inertia += i_own
 
     _validate_inertia(inertia)
     return MassProperties(mass_kg=total, cog_m=cog, inertia_about_cog=inertia)

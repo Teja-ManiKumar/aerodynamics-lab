@@ -434,6 +434,9 @@ class DisciplineParamsV2(DocV2Model):
     wing_asymmetry_diff: float = 0.0
     tail_spread_pct: float = 70.0
     tail_tilt_rad: float = math.radians(5.0)
+    structural_material_id: str | None = Field(default=None, min_length=1)
+    structural_youngs_modulus_pa: float | None = Field(default=None, gt=0.0)
+    structural_yield_mpa: float | None = Field(default=None, gt=0.0)
 
 
 class WorkplaneV2(DocV2Model):

@@ -29,6 +29,7 @@
 
 static void run_audit_remediation_native_tests();
 static void run_modernization_native_tests();
+static void run_f1_foundation_native_tests();
 
 static void run_phase11_native_tests() {
     const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
@@ -2888,6 +2889,9 @@ int main() {
     // 28. Professional Interface, CAD Interaction & Graphics Modernization Tests
     run_modernization_native_tests();
 
+    // 29. Foundation F1: Universal Physical-Object Foundation & Engineering Integrity Tests
+    run_f1_foundation_native_tests();
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
 }
@@ -3037,9 +3041,27 @@ static void run_audit_remediation_native_tests() {
         LAB_CHECK(srep.valid && srep.closed && srep.degenerate_triangles == 0 &&
                   srep.duplicate_triangles == 0 && srep.open_boundary_edges == 0 && srep.nonmanifold_edges == 0);
     }
+    // Coarse grid on thin-armed Multirotor misses >75% of solid volume -> fail-closed GAP01/N04 refusal
     wb->params.viscous_cfd_res = 0;
     wb->run_viscous_3d_cfd_cpp();
     wb->wait_for_native_solver();
+    LAB_CHECK(!wb->cfd_fea_cache.has_viscous_3d);
+    LAB_CHECK(wb->export_banner.find("SEVERE_SOLID_VOLUME_UNDERREPRESENTATION") != std::string::npos);
+
+    // Geometrically resolved thick closed CustomPart -> admissible 3D viscous CFD passes cleanly
+    wb->new_project(aerolab::VehicleFamily::CustomPart);
+    wb->params.active_part.freeform_mode = false;
+    wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+    wb->params.active_part.length_m = 0.40f;
+    wb->params.active_part.width_m = 0.24f;
+    wb->params.active_part.thickness_m = 0.12f;
+    wb->params.viscous_cfd_res = 0;
+    wb->rebuild_geometry();
+    wb->run_viscous_3d_cfd_cpp();
+    wb->wait_for_native_solver();
+    if (!wb->cfd_fea_cache.has_viscous_3d) {
+        std::cerr << "CFD failed banner: " << wb->export_banner << "\n";
+    }
     LAB_CHECK(wb->cfd_fea_cache.has_viscous_3d && wb->cfd_fea_cache.n_fluid_cells > 1000);
 
     // D06 & D18: Opposing mates order-independence & duplicate mate redundant constraint count
@@ -3285,4 +3307,175 @@ static void run_modernization_native_tests() {
 
     wb->shutdown();
     std::filesystem::remove_all(mod_dir);
+}
+
+static void run_f1_foundation_native_tests() {
+    const auto f1_dir = std::filesystem::temp_directory_path() / ("aerolab_f1_" + lab::generate_uuid_v4().substr(0, 8));
+    std::filesystem::remove_all(f1_dir);
+    std::filesystem::create_directories(f1_dir);
+
+    auto wb = std::make_unique<aerolab::AppWorkbench>();
+    wb->init_headless_for_tests(f1_dir);
+    wb->set_no_python_mode(true);
+
+    // UI01 + UI13 + UI14: Unsaved new template has empty active_file_path; saving alu_6061_t6 trainer round-trips cleanly & keeps 1550 kg/m3 CFRP default
+    wb->new_project(aerolab::VehicleFamily::FixedWing);
+    LAB_CHECK(wb->doc_meta.active_file_path.empty());
+    LAB_CHECK(std::abs(wb->params.active_part.density_kg_m3 - 1550.0f) < 1e-4f);
+    wb->params.structural_material_id = "alu_6061_t6";
+    lab::StructuralMaterialSpec al_spec{};
+    LAB_CHECK(lab::lookup_structural_material("alu_6061_t6", al_spec));
+    wb->params.structural_youngs_modulus_pa = al_spec.youngs_modulus_pa;
+    wb->params.structural_yield_mpa = al_spec.yield_strength_pa * 1e-6;
+    wb->rebuild_geometry();
+    const auto trainer_path = f1_dir / "trainer_alu.v2.json";
+    LAB_CHECK(wb->save_project_file(trainer_path));
+    LAB_CHECK(!wb->doc_meta.active_file_path.empty());
+
+    auto wb_open = std::make_unique<aerolab::AppWorkbench>();
+    wb_open->init_headless_for_tests(f1_dir);
+    wb_open->set_no_python_mode(true);
+    LAB_CHECK(wb_open->open_project_file(trainer_path));
+    LAB_CHECK(wb_open->params.structural_material_id == "alu_6061_t6");
+    LAB_CHECK(std::abs(wb_open->params.structural_youngs_modulus_pa - al_spec.youngs_modulus_pa) < 1e3);
+
+    // UI09: Right-handed canonical XY workplane basis (u=+X, v=+Y, n=+Z)
+    {
+        aerolab::CustomPartParams wp_part;
+        aerolab::init_default_freeform_sketch(wp_part);
+        const auto &wp_xy = wp_part.active_workplane;
+        LAB_CHECK(std::abs(wp_xy.u_axis[0] - 1.0f) < 1e-5f && std::abs(wp_xy.u_axis[1]) < 1e-5f);
+        LAB_CHECK(std::abs(wp_xy.v_axis[1] - 1.0f) < 1e-5f && std::abs(wp_xy.v_axis[0]) < 1e-5f);
+        LAB_CHECK(std::abs(wp_xy.normal[2] - 1.0f) < 1e-5f);
+    }
+
+    // UI06 + UI10: CustomPart scalar mapping AND PbrAppearance tint + Canopy Glass translucent flags
+    {
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->rebuild_geometry();
+        const std::size_t n_tris = wb->scene.indices.size() / 3;
+        LAB_CHECK(n_tris > 0);
+        aerolab::EmbeddedCfdFeaCache cp_cache;
+        cp_cache.has_field = true;
+        cp_cache.design_rev_hash = aerolab::compute_design_revision_hash(wb->params);
+        cp_cache.panel_vm_mpa.assign(n_tris, 42.5f);
+        aerolab::PbrAppearance glass_app{"canopy_glass", {0.20f, 0.42f, 0.75f}, 0.0f, 0.06f, 0.05f, 0.36f};
+        const auto sc_stress = aerolab::build_cad_scene(
+            wb->params, -1, &wb->brep_cache, &cp_cache, aerolab::ShadingMode::StressVonMises,
+            aerolab::SceneBuildPurpose::Presentation, &wb->graphics, &glass_app);
+        LAB_CHECK(sc_stress.scalar_tf.available);
+        LAB_CHECK(!sc_stress.vertices.empty() && std::abs(sc_stress.vertices.front().cp - 42.5f) < 1e-3f);
+
+        const auto sc_glass = aerolab::build_cad_scene(
+            wb->params, -1, &wb->brep_cache, nullptr, aerolab::ShadingMode::ShadedEdges,
+            aerolab::SceneBuildPurpose::Presentation, &wb->graphics, &glass_app);
+        LAB_CHECK(sc_glass.tri_translucent_flags.size() == sc_glass.indices.size() / 3);
+        LAB_CHECK(sc_glass.tri_translucent_flags.front() == 1);
+        LAB_CHECK(std::abs(sc_glass.vertices.front().r - 0.20f) < 1e-3f);
+        LAB_CHECK(std::abs(sc_glass.custom_translucent_alpha - 0.36f) < 1e-3f);
+    }
+
+    // UI03 + UI04 + UI07 + #43: Structural run without CFD pressure must NOT credit CFD study ID; metrics isolated by discipline; study_history scoped per project
+    {
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.freeform_mode = false;
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.active_part.length_m = 0.40f;
+        wb->params.active_part.width_m = 0.24f;
+        wb->params.active_part.thickness_m = 0.12f;
+        wb->params.viscous_cfd_res = 0;
+        wb->rebuild_geometry();
+        wb->run_viscous_3d_cfd_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 1);
+        const std::string cfd_id = wb->study_history[0].study_id;
+        LAB_CHECK(wb->doc_meta.evidence_records.size() == 1);
+
+        // Increase part length -> invalidates rev1 CFD pressure -> run Nonlinear FEA (uses IntegratedForceElliptical!)
+        wb->params.active_part.length_m = 0.42f;
+        wb->rebuild_geometry();
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 2);
+        LAB_CHECK(wb->study_history[1].cfd_source_study_id.empty());
+        LAB_CHECK(!wb->cfd_fea_cache.structural_loaded_from_cfd);
+        const auto &fea_ev = wb->doc_meta.evidence_records.back();
+        LAB_CHECK(fea_ev.metrics.find("cl") == nullptr);
+        LAB_CHECK(fea_ev.metrics.find("cd") == nullptr);
+        LAB_CHECK(fea_ev.metrics.find("cfd_source_study_id") == nullptr);
+        (void)cfd_id;
+
+        // Re-running CFD after FEA must NOT retain FEA metrics in the fluid evidence record (UI07)
+        wb->run_viscous_3d_cfd_cpp();
+        wb->wait_for_native_solver();
+        const auto &cfd2_ev = wb->doc_meta.evidence_records.back();
+        LAB_CHECK(cfd2_ev.metrics.find("peak_vm_mpa") == nullptr);
+        LAB_CHECK(cfd2_ev.metrics.find("max_disp_mm") == nullptr);
+
+        // Save, open trainer (another project) -> study_history resets to trainer's history, NOT quad's! (UI04)
+        const auto study_f1 = f1_dir / "study_f1.v2.json";
+        LAB_CHECK(wb->save_project_file(study_f1));
+        LAB_CHECK(wb->open_project_file(trainer_path));
+        LAB_CHECK(wb->study_history.empty());
+        LAB_CHECK(wb->open_project_file(study_f1));
+        LAB_CHECK(wb->study_history.size() == wb->doc_meta.evidence_records.size());
+    }
+
+    // N02/D05: Zero thrust summary refused cleanly (no 0.05/0.55*lift fabricated capacity)
+    {
+        aerolab::AircraftDesignParams fw_zero;
+        fw_zero.family = aerolab::VehicleFamily::FixedWing;
+        aerolab::LiveEvidenceSummary ev_zero;
+        ev_zero.total_mass_kg = 2.0;
+        ev_zero.lift_n = 19.6133;
+        ev_zero.thrust_to_weight = 0.0;
+        wb->worker()->run_cpp_rk4_flight(fw_zero, ev_zero);
+        LAB_CHECK(!wb->worker()->snapshot_status().last_ok);
+        LAB_CHECK(!ev_zero.has_trajectory);
+    }
+
+    // N04/GAP01: Coarse thin geometry with >75% solid volume deficit must NOT report numerical_admissibility_ok or valid
+    {
+        std::vector<std::array<float, 3>> thin_v;
+        std::vector<std::uint32_t> thin_i;
+        lab::build_verification_wing_mesh(1.5, 0.25, 0.20, 0.0, 0.008, thin_v, thin_i);
+        lab::ViscousCfdConfig thin_cfg;
+        thin_cfg.boundary_mode = lab::ViscousBoundaryMode::ExternalAeroSlipFarfield;
+        thin_cfg.nx = 12; thin_cfg.ny = 10; thin_cfg.nz = 10;
+        thin_cfg.max_outer_iters = 4;
+        const auto r_thin = lab::solve_viscous_3d_cfd(thin_v, thin_i, thin_cfg);
+        if (std::isfinite(r_thin.volume_error_rel) && r_thin.volume_error_rel > 0.75) {
+            LAB_CHECK(!r_thin.numerical_admissibility_ok);
+            LAB_CHECK(!r_thin.valid);
+            LAB_CHECK(r_thin.termination_reason == "SEVERE_SOLID_VOLUME_UNDERREPRESENTATION");
+        }
+    }
+
+    // N05 & N08: Metal material_id with ProgressiveCompositeCDM refused; gross structural mesh mass discrepancy blocks authoritative acceptance
+    {
+        std::vector<std::array<float, 3>> wv;
+        std::vector<std::uint32_t> wi;
+        lab::build_verification_wing_mesh(1.2, 0.25, 0.14, 12.0, 0.12, wv, wi);
+        lab::NonlinearFeaConfig bad_cdm;
+        bad_cdm.mode = lab::NonlinearFeaMode::ProgressiveCompositeCDM;
+        bad_cdm.material_id = "alu_6061_t6";
+        bad_cdm.aero_lift_n = 150.0;
+        const auto res_n05 = lab::solve_nonlinear_fea_and_composites(wv, wi, bad_cdm);
+        LAB_CHECK(!res_n05.valid);
+        LAB_CHECK(res_n05.termination_reason == "MATERIAL_CONSTITUTIVE_MISMATCH_METAL_WITH_COMPOSITE_CDM");
+
+        lab::NonlinearFeaConfig bad_mass;
+        bad_mass.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+        bad_mass.material_id = "alu_6061_t6";
+        bad_mass.expected_assembly_mass_kg = 0.01; // gross (>2x) voxel structural mass mismatch
+        bad_mass.aero_lift_n = 150.0;
+        const auto res_n08 = lab::solve_nonlinear_fea_and_composites(wv, wi, bad_mass);
+        LAB_CHECK(res_n08.valid);
+        LAB_CHECK(!res_n08.equilibrium.mass_consistency_verified);
+        LAB_CHECK(!res_n08.authoritative_result_accepted);
+    }
+
+    wb->shutdown();
+    std::filesystem::remove_all(f1_dir);
 }

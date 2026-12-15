@@ -43,7 +43,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                                   const EmbeddedCfdFeaCache *cfd_fea = nullptr,
                                   ShadingMode shading = ShadingMode::ShadedEdges,
                                   SceneBuildPurpose purpose = SceneBuildPurpose::Presentation,
-                                  const GraphicsSettings *gfx = nullptr);
+                                  const GraphicsSettings *gfx = nullptr,
+                                  const PbrAppearance *custom_appearance = nullptr);
 
 GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params,
                                            const FreeformBrepCache *brep = nullptr);

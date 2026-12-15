@@ -5,6 +5,7 @@
 #include "lab/engineering_document.hpp"
 #include "lab/flight_rk4.hpp"
 #include "lab/peer_bundle.hpp"
+#include "lab/thermal_physics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -443,7 +444,28 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                              ? 7.4
                              : (static_cast<double>(cells) * 3.85);
     const double min_v = (summary.cutoff_voltage_v > 1.0) ? summary.cutoff_voltage_v : (static_cast<double>(cells) * 3.20);
-    const double mass_kg = std::max(0.015, summary.total_mass_kg > 0.01 ? summary.total_mass_kg : 2.5);
+    if (!std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
+        !std::isfinite(summary.thrust_to_weight) || summary.thrust_to_weight <= 0.0) {
+        summary.has_trajectory = false;
+        summary.playing = false;
+        summary.playback_time_s = 0.0f;
+        summary.duration_s = 0.0f;
+        summary.traj_t_s.clear();
+        summary.traj_pos_m.clear();
+        summary.traj_quat_wxyz.clear();
+        if (summary.validation_status != "FAIL") {
+            summary.validation_status = "UNAVAILABLE";
+        }
+        summary.status_detail =
+            "6-DoF Sim Refused: Zero or non-finite declared propulsion thrust/mass capacity (no fabricated thrust fallback).";
+        std::lock_guard lock(mu_);
+        status_.last_ok = false;
+        status_.summary_line = summary.status_detail;
+        status_.log_lines.push_back(status_.summary_line);
+        return;
+    }
+
+    const double mass_kg = summary.total_mass_kg;
 
     lab::MultirotorSimStepResult res;
     if (is_winged) {
@@ -462,9 +484,8 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
             std::max(0.005, 0.08 * mass_kg * c_mean * c_mean * 4.0),
             std::max(0.008, 0.12 * mass_kg * b * b),
         };
-        const double lift_tw = (summary.lift_n > 0.01) ? (summary.lift_n / std::max(0.05, mass_kg * 9.80665)) : 0.0;
-        const double effective_tw = std::max(0.05, std::max(summary.thrust_to_weight, 0.55 * lift_tw));
-        fw_cfg.max_thrust_n = (mass_kg * 9.80665 * effective_tw) / rho_ratio;
+        const double declared_tw = summary.thrust_to_weight;
+        fw_cfg.max_thrust_n = (mass_kg * 9.80665 * declared_tw) / rho_ratio;
         fw_cfg.air_density_kg_m3 = rho;
         fw_cfg.wind_world_m_s = {params.wind_x_m_s * gust_gain, params.wind_y_m_s * gust_gain, 0.0};
         fw_cfg.initial_airspeed_m_s = std::max(8.0, static_cast<double>(params.airspeed_m_s));
@@ -485,9 +506,9 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                            ? 2
                            : (params.family == VehicleFamily::CargoUAV ? 6 : std::clamp(params.rotor_count, 2, 32));
         cfg.air_density_kg_m3 = rho;
-        const double effective_tw = std::max(0.05, summary.thrust_to_weight);
+        const double declared_tw = summary.thrust_to_weight;
         // flight_rk4 scales max_total_thrust_n by (rho / 1.225); divide here so density is applied once cleanly.
-        cfg.max_total_thrust_n = (cfg.mass_kg * 9.80665 * effective_tw) / rho_ratio;
+        cfg.max_total_thrust_n = (cfg.mass_kg * 9.80665 * declared_tw) / rho_ratio;
         cfg.cd_a_m2 = (params.family == VehicleFamily::InsectFlapper) ? 0.003 : 0.06;
         cfg.wind_world_m_s = {params.wind_x_m_s * gust_gain, params.wind_y_m_s * gust_gain, 0.0};
         cfg.nominal_bus_voltage_v = nom_v;
@@ -735,7 +756,8 @@ std::string WorkerIPC::build_part_payload_json(const AircraftDesignParams &param
         << "  \"revolve_360\": " << (params.active_part.revolve_360 ? "true" : "false") << ",\n"
         << "  \"circular_pattern_count\": " << params.active_part.circular_pattern_count << ",\n"
         << "  \"density_kg_m3\": " << params.active_part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"builtin_material_library\",\n"
+        << "  \"density_source\": \"" << json_escape(params.active_part.custom_density_override ? "project_custom_density_override" : params.active_part.density_provenance) << "\",\n"
+        << "  \"material_id\": \"" << json_escape(params.structural_material_id) << "\",\n"
         << "  \"airfoil_code\": \"" << json_escape(params.airfoil_code) << "\",\n"
         << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\"\n"
         << "}\n";
@@ -2527,6 +2549,11 @@ bool WorkerIPC::load_document_v2_json(
         read_f_rad2deg(*dp, "tail_tilt_rad", cand.tail_tilt_deg);
         if (const auto *smid = dp->find("structural_material_id"); smid && smid->is_string() && !smid->get_string().empty()) {
             cand.structural_material_id = smid->get_string();
+            lab::StructuralMaterialSpec ms{};
+            if (lab::lookup_structural_material(cand.structural_material_id, ms)) {
+                cand.structural_youngs_modulus_pa = ms.youngs_modulus_pa;
+                cand.structural_yield_mpa = ms.yield_strength_pa * 1e-6;
+            }
         }
         if (const auto *sy = dp->find("structural_youngs_modulus_pa")) {
             double v = 0.0;
@@ -3360,6 +3387,7 @@ bool WorkerIPC::consume_pending_occt_mesh(FreeformBrepCache &cache) {
 
 bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {
     if (!pending_cfd_fea_.exchange(false)) return false;
+    WorkerJobContext ctx_snap;
     {
         std::lock_guard lock(mu_);
         if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
@@ -3368,8 +3396,15 @@ bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
+        ctx_snap = last_result_ctx_;
     }
-    return load_embedded_cfd_fea_json(tmp_dir_ / "cfd_fea_field.json", cache);
+    if (!load_embedded_cfd_fea_json(tmp_dir_ / "cfd_fea_field.json", cache)) {
+        return false;
+    }
+    if (!ctx_snap.project_id.empty()) cache.project_id = ctx_snap.project_id;
+    if (!ctx_snap.input_sha256.empty()) cache.engineering_input_sha256 = ctx_snap.input_sha256;
+    if (ctx_snap.document_revision > 0) cache.document_revision = ctx_snap.document_revision;
+    return true;
 }
 
 bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {

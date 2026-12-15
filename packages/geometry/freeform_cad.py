@@ -38,13 +38,13 @@ def normalize_workplane(wp: dict[str, Any] | None) -> tuple[np.ndarray, np.ndarr
     if preset == "YZ":
         return origin, np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])
     n = _norm3(np.array(wp.get("normal", [0.0, 0.0, 1.0]), dtype=float))
+    default_ref = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
     if "u_axis" in wp:
         u = np.array(wp["u_axis"], dtype=float)
         u = u - float(np.dot(u, n)) * n
-        u = _norm3(u) if np.linalg.norm(u) > 1e-8 else _norm3(np.cross(np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([1.0, 0.0, 0.0]), n))
+        u = _norm3(u) if np.linalg.norm(u) > 1e-8 else _norm3(np.cross(default_ref, n))
     else:
-        ref = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-        u = _norm3(np.cross(ref, n))
+        u = _norm3(np.cross(default_ref, n))
     v = _norm3(np.cross(n, u))
     return origin, u, v, n
 
@@ -663,15 +663,18 @@ def _sketch_wire_cq(cq, solved_entities: list[dict[str, Any]], workplane: dict[s
             else:
                 edges.append(cq.Edge.makeSpline(pts))
 
-    wires = cq.Wire.assembleEdges(edges) if len(edges) > 1 else edges[0]
-    if isinstance(wires, list):
-        wire = wires[0]
-    elif isinstance(wires, cq.Edge):
-        wire = cq.Wire.assembleEdges([wires])
-    else:
-        wire = wires
+    try:
+        wires = cq.Wire.assembleEdges(edges) if len(edges) > 1 else edges[0]
+        if isinstance(wires, list):
+            wire = wires[0]
+        elif isinstance(wires, cq.Edge):
+            wire = cq.Wire.assembleEdges([wires])
+        else:
+            wire = wires
+    except Exception as exc:
+        raise ValueError(f"[stage=wire_assembly] Disconnected or degenerate sketch wire: {exc}") from exc
     if not wire.IsClosed():
-        raise ValueError("Sketch profile must form a closed loop before 3D extrude/revolve/loft")
+        raise ValueError("[stage=wire_assembly] Sketch profile must form a closed loop before 3D extrude/revolve/loft")
     return wire, origin_m, u_ax, v_ax, normal_ax
 
 
@@ -1137,6 +1140,18 @@ def import_iges_shape(iges_path: Path) -> dict[str, Any]:
     }
 
 
+class FreeformFeatureBuildError(ValueError):
+    """Structured OCCT feature build error identifying feature index, ID, operation, and stage."""
+
+    def __init__(self, feature_idx: int, feature_id: str, op: str, stage: str, detail: str) -> None:
+        super().__init__(f"Feature #{feature_idx} ({feature_id}, {op}, stage={stage}): {detail}")
+        self.feature_idx = feature_idx
+        self.feature_id = feature_id
+        self.op = op
+        self.stage = stage
+        self.detail = detail
+
+
 def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = None) -> dict[str, Any]:
     """Execute constrained 2D sketches + full OCCT B-rep/surfacing/sheet-metal/weldment operations with topological naming."""
     import cadquery as cq
@@ -1195,31 +1210,42 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
 
     for f_idx, feat in enumerate(features):
         op = str(feat.get("op", "extrude_boss")).lower()
+        feat_id = str(feat.get("id") or f"feat_{f_idx}")
         history_builder: Any | None = None
 
         if op in {"extrude_boss", "extrude_cut", "revolve"}:
-            sk_spec = feat.get("sketch") or spec.get("sketch")
-            if not sk_spec:
-                raise ValueError(f"Feature #{f_idx} ({op}) missing sketch definition")
-            solved = solve_freeform_sketch(sk_spec)
-            if not solved["converged"]:
-                raise ValueError(f"Sketch constraints failed to converge in feature #{f_idx} (max residual={solved['max_residual']:.3e})")
-            last_sketch_solved = solved
-            wp, topo_status = _resolve_face_plane(
-                feat.get("workplane") or sk_spec.get("workplane"),
-                cached_faces,
-                topo_history=topo_history,
-            )
-            if feat.get("workplane") or sk_spec.get("workplane"):
-                toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
-            wire, origin_m, u_ax, v_ax, n_ax = _sketch_wire_cq(cq, solved["entities"], wp)
-            face = cq.Face.makeFromWires(wire)
+            stage = "sketch_constraints"
+            try:
+                sk_spec = feat.get("sketch") or spec.get("sketch")
+                if not sk_spec:
+                    raise ValueError(f"Feature #{f_idx} ({op}) missing sketch definition")
+                solved = solve_freeform_sketch(sk_spec)
+                if not solved["converged"]:
+                    raise ValueError(f"Sketch constraints failed to converge in feature #{f_idx} (max residual={solved['max_residual']:.3e})")
+                last_sketch_solved = solved
+                stage = "workplane_resolution"
+                wp, topo_status = _resolve_face_plane(
+                    feat.get("workplane") or sk_spec.get("workplane"),
+                    cached_faces,
+                    topo_history=topo_history,
+                )
+                if feat.get("workplane") or sk_spec.get("workplane"):
+                    toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
+                stage = "wire_assembly"
+                wire, origin_m, u_ax, v_ax, n_ax = _sketch_wire_cq(cq, solved["entities"], wp)
+                stage = "face_construction"
+                face = cq.Face.makeFromWires(wire)
+            except FreeformFeatureBuildError:
+                raise
+            except Exception as exc:
+                raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, str(exc)) from exc
 
             if op in {"extrude_boss", "extrude_cut"}:
                 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+                stage = "extrude_prism"
                 depth_m = float(feat.get("depth_m", 0.02))
                 if depth_m <= 1e-5:
-                    raise ValueError(f"{op} depth_m must be > 0.01 mm")
+                    raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"{op} depth_m must be > 0.01 mm")
                 dir_sign = -1.0 if op == "extrude_cut" else 1.0
                 if bool(feat.get("flip_direction", False)):
                     dir_sign *= -1.0
@@ -1234,22 +1260,24 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                     prism = cq.Shape.cast(maker.Shape())
                     history_builder = maker
                 if op == "extrude_boss":
+                    stage = "boolean_fuse"
                     if solid is None:
                         solid = prism
                     else:
                         fuser = BRepAlgoAPI_Fuse(solid.wrapped, prism.wrapped)
                         fuser.Build()
                         if not fuser.IsDone():
-                            raise ValueError(f"Open CASCADE Boolean fuse failed in feature #{f_idx}")
+                            raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean fuse failed in feature #{f_idx}")
                         solid = cq.Shape.cast(fuser.Shape())
                         history_builder = fuser
                 else:
+                    stage = "boolean_cut"
                     if solid is None:
-                        raise ValueError("extrude_cut requires an existing base solid body")
+                        raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, "extrude_cut requires an existing base solid body")
                     cutter = BRepAlgoAPI_Cut(solid.wrapped, prism.wrapped)
                     cutter.Build()
                     if not cutter.IsDone():
-                        raise ValueError(f"Open CASCADE Boolean cut failed in feature #{f_idx}")
+                        raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean cut failed in feature #{f_idx}")
                     solid = cq.Shape.cast(cutter.Shape())
                     history_builder = cutter
                 feature_log.append(f"{op}:{depth_m*1000:.1f}mm")
