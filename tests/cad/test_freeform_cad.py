@@ -10,7 +10,12 @@ import sys
 
 import pytest
 
-from geometry.freeform_cad import build_freeform_cad_model, solve_freeform_sketch
+from geometry.freeform_cad import (
+    FreeformFeatureBuildError,
+    build_freeform_cad_model,
+    normalize_workplane,
+    solve_freeform_sketch,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -709,6 +714,65 @@ def test_d03_slot_plate_and_s03_direct_push_pull_normal_inference(tmp_path: Path
                 },
             ],
         })
+
+
+def test_f1_ui08_stage_error_and_ui09_xy_workplane_parity(tmp_path: Path) -> None:
+    _o, u, v, n = normalize_workplane({"normal": [0.0, 0.0, 1.0]})
+    assert u.tolist() == pytest.approx([1.0, 0.0, 0.0])
+    assert v.tolist() == pytest.approx([0.0, 1.0, 0.0])
+    assert n.tolist() == pytest.approx([0.0, 0.0, 1.0])
+    res = build_freeform_cad_model(
+        {
+            "part_name": "Ui09Plate",
+            "density_kg_m3": 1000.0,
+            "density_source": "analytical_verification_fixture",
+            "features": [
+                {
+                    "id": "plate",
+                    "op": "extrude_boss",
+                    "depth_m": 0.050,
+                    "sketch": {
+                        "workplane": {"kind": "XY", "normal": [0.0, 0.0, 1.0]},
+                        "entities": [
+                            {"id": "e1", "kind": "line", "p0": [0.0, 0.0], "p1": [0.200, 0.0]},
+                            {"id": "e2", "kind": "line", "p0": [0.200, 0.0], "p1": [0.200, 0.100]},
+                            {"id": "e3", "kind": "line", "p0": [0.200, 0.100], "p1": [0.0, 0.100]},
+                            {"id": "e4", "kind": "line", "p0": [0.0, 0.100], "p1": [0.0, 0.0]},
+                        ],
+                        "constraints": [],
+                    },
+                }
+            ],
+        },
+        export_dir=tmp_path / "exports",
+    )
+    assert res["mass_kg"] == pytest.approx(1.0, rel=1e-9)
+    with pytest.raises(FreeformFeatureBuildError) as exc_info:
+        build_freeform_cad_model(
+            {
+                "part_name": "BrokenWire",
+                "density_kg_m3": 1550.0,
+                "density_source": "material_catalog:cfrp_quasi_iso",
+                "features": [
+                    {
+                        "id": "open_wire_feat",
+                        "op": "extrude_boss",
+                        "depth_m": 0.02,
+                        "sketch": {
+                            "entities": [
+                                {"id": "l1", "kind": "line", "p0": [0.0, 0.0], "p1": [0.05, 0.0]},
+                                {"id": "l2", "kind": "line", "p0": [0.08, 0.02], "p1": [0.10, 0.06]},
+                            ],
+                            "constraints": [],
+                        },
+                    }
+                ],
+            },
+            export_dir=tmp_path / "err_exports",
+        )
+    assert exc_info.value.feature_id == "open_wire_feat"
+    assert exc_info.value.stage == "wire_assembly"
+
 
 
 

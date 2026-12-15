@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from aeroforge_schemas.component import SourceInfo
-from aeroforge_schemas.document_v2 import EngineeringDocumentV2
+from aeroforge_schemas.document_v2 import DocumentMetadataV2, EngineeringDocumentV2
 from geometry.freeform_cad import (
     FreeformFeatureBuildError,
     build_freeform_cad_model,
@@ -26,15 +26,22 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_f1_ui01_trainer_alu_6061_t6_strict_validation_and_negative_controls() -> None:
+    base_doc = EngineeringDocumentV2(
+        metadata=DocumentMetadataV2(
+            project_id="00000000-0000-4000-8000-000000000002",
+            name="F1 Trainer UI01",
+        )
+    )
+    doc_dict = base_doc.model_dump(mode="json")
+    doc_dict["discipline_params"]["structural_material_id"] = "alu_6061_t6"
+    doc_dict["discipline_params"]["structural_youngs_modulus_pa"] = 68.9e9
+    doc_dict["discipline_params"]["structural_yield_mpa"] = 276.0
+
     trainer_path = REPO_ROOT / ".local" / "results" / "ui-a460" / "projects" / "trainer.json"
     if trainer_path.is_file():
-        doc_dict = json.loads(trainer_path.read_text(encoding="utf-8"))
-    else:
-        fixture = REPO_ROOT / "tests" / "fixtures" / "phase2_documents" / "native_fixed_wing.json"
-        doc_dict = json.loads(fixture.read_text(encoding="utf-8"))
-        doc_dict["discipline_params"]["structural_material_id"] = "alu_6061_t6"
-        doc_dict["discipline_params"]["structural_youngs_modulus_pa"] = 68.9e9
-        doc_dict["discipline_params"]["structural_yield_mpa"] = 276.0
+        trainer_doc = json.loads(trainer_path.read_text(encoding="utf-8"))
+        validated_trainer = EngineeringDocumentV2.model_validate(trainer_doc)
+        assert validated_trainer.discipline_params.structural_material_id == "alu_6061_t6"
 
     validated = EngineeringDocumentV2.model_validate(doc_dict)
     assert validated.discipline_params.structural_material_id == "alu_6061_t6"
@@ -51,12 +58,16 @@ def test_f1_ui01_trainer_alu_6061_t6_strict_validation_and_negative_controls() -
         EngineeringDocumentV2.model_validate(bad_empty)
 
 
-def test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity(tmp_path: Path) -> None:
+def test_f1_ui09_xy_workplane_right_handed() -> None:
     origin, u, v, n = normalize_workplane({"normal": [0.0, 0.0, 1.0]})
     assert np.allclose(origin, [0.0, 0.0, 0.0], atol=1e-12)
     assert np.allclose(u, [1.0, 0.0, 0.0], atol=1e-12)
     assert np.allclose(v, [0.0, 1.0, 0.0], atol=1e-12)
     assert np.allclose(n, [0.0, 0.0, 1.0], atol=1e-12)
+
+
+def test_f1_ui09_occt_box_inertia_parity(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
 
     # Asymmetric rectangular plate (0.200 m along X, 0.100 m along Y, 0.050 m along Z), density=1000 kg/m3
     spec = {
@@ -102,6 +113,7 @@ def test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity(tmp_path:
 
 
 def test_f1_ui08_disconnected_wire_reports_structured_feature_and_stage(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
     bad_spec = {
         "part_name": "BrokenCutPart",
         "density_kg_m3": 1550.0,

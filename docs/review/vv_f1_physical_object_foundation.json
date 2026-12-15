@@ -141,7 +141,9 @@
       "summary": "Fixed XY horizontal workplane reference axis so normal +Z yields right-handed (u=+X, v=+Y, n=+Z) in C++ and Python.",
       "files": ["apps/native/src/freeform_sketch_cad.cpp", "packages/geometry/freeform_cad.py"],
       "tests": [
-        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity"
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_xy_workplane_right_handed",
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_occt_box_inertia_parity",
+        "tests/cad/test_freeform_cad.py::test_f1_ui08_stage_error_and_ui09_xy_workplane_parity"
       ]
     },
     {
@@ -196,7 +198,7 @@
       "tests": [
         "engineering_mass_properties",
         "tests/physics/test_mass_properties.py",
-        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_xy_workplane_right_handed_and_occt_box_inertia_parity"
+        "tests/acceptance/test_f1_physical_object_foundation.py::test_f1_ui09_occt_box_inertia_parity"
       ]
     }
   ]
