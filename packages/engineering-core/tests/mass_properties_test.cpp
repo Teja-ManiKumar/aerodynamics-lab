@@ -722,5 +722,150 @@ int main() {
         }
     }
 
+    // F2 Section E/F: Rigid-body full-tensor RK4, constrained multibody KKT, & mechanical mates invariants
+    {
+        constexpr double kPi = 3.14159265358979323846;
+        // 1. Force through CoG -> exact linear motion, zero rotation
+        auto obj = lab::make_rectangular_solid_mass_object("rb", 0.4, 0.2, 0.1, 250.0); // m = 2.0 kg
+        const std::array<lab::MassObjectInput, 1> arr = {{obj}};
+        const auto mp = lab::combine_mass_objects(arr);
+        lab::RigidBodyDynamicsConfig rcfg;
+        rcfg.mass_props = mp;
+        rcfg.dt_s = 0.002;
+        rcfg.duration_s = 0.5;
+        rcfg.applied_loads = {{
+            {6.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0},
+            true,
+            lab::ForceFrame::World
+        }};
+        const auto rlin = lab::integrate_rigid_body_rk4(rcfg);
+        if (!rlin.ok ||
+            std::abs(rlin.final_cog_position_world_m[0] - (0.5 * 3.0 * 0.25)) > 1e-10 ||
+            std::abs(rlin.final_vel_world_m_s[0] - 1.5) > 1e-10 ||
+            std::abs(rlin.final_omega_body_rad_s[2]) > 1e-12 ||
+            rlin.work_energy_balance_err_j > 1e-9) {
+            std::cerr << "F2 CoG-line force rigid-body fixture failed\n";
+            return 60;
+        }
+
+        // 2. Offset force r_P=(0, 0.25, 0) body-relative, F_W=(10, 0, 0) -> pure spin & work-energy match
+        lab::RigidBodyDynamicsConfig roff = rcfg;
+        roff.applied_loads = {{
+            {10.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0},
+            {0.0, 0.25, 0.0},
+            true,
+            lab::ForceFrame::World
+        }};
+        const auto res_off = lab::integrate_rigid_body_rk4(roff);
+        if (!res_off.ok ||
+            std::abs(res_off.final_vel_world_m_s[0] - 2.5) > 1e-10 ||
+            std::abs(res_off.final_omega_body_rad_s[2]) < 1.0 ||
+            res_off.work_energy_balance_err_j > 1e-6 ||
+            res_off.max_quat_norm_drift > 1e-6) {
+            std::cerr << "F2 offset force rigid-body fixture failed (werr=" << res_off.work_energy_balance_err_j << ")\n";
+            return 61;
+        }
+
+        // 3. Asymmetric off-diagonal inertia tensor (rotated 35 deg around (1,1,0)) torque-free Poinsot tumble
+        const double th = 35.0 * kPi / 180.0;
+        const double inv_r2 = 1.0 / std::sqrt(2.0);
+        const lab::QuaternionWxyz q_rot{
+            std::cos(0.5 * th), inv_r2 * std::sin(0.5 * th), inv_r2 * std::sin(0.5 * th), 0.0};
+        auto mp_skew = mp;
+        mp_skew.inertia_about_cog = lab::rotate_inertia_tensor_wxyz({0.03, 0.05, 0.07, 0.0, 0.0, 0.0}, q_rot);
+        if (std::abs(mp_skew.inertia_about_cog.xy) < 1e-4 && std::abs(mp_skew.inertia_about_cog.xz) < 1e-4) {
+            std::cerr << "F2 off-diagonal inertia test setup failed\n";
+            return 62;
+        }
+        lab::RigidBodyDynamicsConfig rfree;
+        rfree.mass_props = mp_skew;
+        rfree.initial_omega_body_rad_s = {0.6, 3.8, 0.9};
+        rfree.dt_s = 0.001;
+        rfree.duration_s = 1.5;
+        const auto rtumble = lab::integrate_rigid_body_rk4(rfree);
+        const double h_err = std::sqrt(
+            std::pow(rtumble.final_angular_momentum_world_nms[0] - rtumble.initial_angular_momentum_world_nms[0], 2) +
+            std::pow(rtumble.final_angular_momentum_world_nms[1] - rtumble.initial_angular_momentum_world_nms[1], 2) +
+            std::pow(rtumble.final_angular_momentum_world_nms[2] - rtumble.initial_angular_momentum_world_nms[2], 2));
+        if (!rtumble.ok || h_err > 1e-7 ||
+            std::abs(rtumble.final_kinetic_energy_j - rtumble.initial_kinetic_energy_j) > 1e-7) {
+            std::cerr << "F2 torque-free asymmetric 3x3 tensor conservation failed (h_err=" << h_err << ")\n";
+            return 63;
+        }
+
+        // Refuse missing mass
+        auto bad_rb = rcfg;
+        bad_rb.mass_props.all_masses_known = false;
+        if (lab::integrate_rigid_body_rk4(bad_rb).ok) {
+            std::cerr << "F2 rigid-body solver failed to reject unknown mass\n";
+            return 64;
+        }
+
+        // 4. Constrained multibody KKT pendulum at bottom (0, -L) moving with vx=3.0 m/s
+        const double m_p = 2.0, L = 1.0, g = 9.80665, v0 = 3.0;
+        lab::ConstrainedMultibodyStepInput mb;
+        mb.n_dof = 2;
+        mb.n_constraints = 1;
+        mb.mass_matrix_rowmajor = {m_p, 0.0, 0.0, m_p};
+        mb.jacobian_rowmajor = {0.0, -2.0 * L};
+        mb.generalized_forces = {0.0, -m_p * g};
+        mb.jdot_times_v = {2.0 * v0 * v0}; // Jdot*v = 2*(vx^2 + vy^2)
+        mb.current_vel = {v0, 0.0};
+        const auto kkt_res = lab::solve_constrained_multibody_step(mb);
+        const double T_exact = m_p * g + m_p * v0 * v0 / L;
+        const double T_kkt = -2.0 * L * kkt_res.lambda[0];
+        if (!kkt_res.ok || std::abs(T_kkt - T_exact) > 1e-10 ||
+            std::abs(kkt_res.qddot[1] - (v0 * v0 / L)) > 1e-10 ||
+            kkt_res.max_kkt_residual > 1e-11 ||
+            kkt_res.max_accel_constraint_residual > 1e-11 ||
+            std::abs(kkt_res.constraint_virtual_power_w) > 1e-12) {
+            std::cerr << "F2 KKT pendulum tension fixture failed\n";
+            return 65;
+        }
+
+        auto mb_sing = mb;
+        mb_sing.n_constraints = 2;
+        mb_sing.jacobian_rowmajor = {0.0, 1.0, 0.0, 2.0};
+        mb_sing.jdot_times_v = {0.0, 0.0};
+        const auto kkt_sing = lab::solve_constrained_multibody_step(mb_sing);
+        if (kkt_sing.ok || !kkt_sing.redundant_or_singular_constraints) {
+            std::cerr << "F2 KKT redundant constraint detection failed\n";
+            return 66;
+        }
+
+        // 5. Mechanical mates: unconstrained body = 6 DoF, scale invariance (0.001x, 1x, 1000x), honest kinematic status
+        lab::RigidBodyNode b_free; b_free.id = "free1"; b_free.grounded = false;
+        const auto sol_free = lab::solve_mechanical_mates({b_free}, {});
+        if (sol_free.independent_dof != 6 || sol_free.disconnected_free_dof != 6 || sol_free.mechanism_dof != 0) {
+            std::cerr << "F2 unconstrained body DoF check failed (got " << sol_free.independent_dof << ")\n";
+            return 67;
+        }
+        lab::RigidBodyNode b_gnd; b_gnd.id = "gnd"; b_gnd.grounded = true;
+        if (lab::solve_mechanical_mates({b_gnd}, {}).independent_dof != 0) {
+            std::cerr << "F2 grounded body DoF check failed\n";
+            return 68;
+        }
+        for (double s : {1e-3, 1.0, 1e3}) {
+            lab::RigidBodyNode base; base.id = "base"; base.grounded = true; base.half_extents_m = {0.1*s, 0.1*s, 0.05*s};
+            lab::RigidBodyNode link1; link1.id = "link1"; link1.grounded = false; link1.half_extents_m = {0.2*s, 0.05*s, 0.02*s};
+            lab::MechanicalMateSpec rev;
+            rev.id = "m_rev"; rev.kind = lab::MateKind::Revolute;
+            rev.parent_body = "base"; rev.child_body = "link1";
+            rev.anchor_parent_m = {0.5 * s, 0.0, 0.0};
+            rev.anchor_child_m = {-0.25 * s, 0.0, 0.0};
+            const auto ms = lab::solve_mechanical_mates({base, link1, b_free}, {rev});
+            if (ms.mechanism_dof != 1 || ms.disconnected_free_dof != 6 || ms.independent_dof != 7 ||
+                ms.mate_states.empty() || ms.mate_states[0].reaction_loads_available ||
+                ms.mate_states[0].reaction_model_status != "UNAVAILABLE_KINEMATIC_ONLY" ||
+                !std::isnan(ms.mate_states[0].reaction_force_n)) {
+                std::cerr << "F2 scaled mate invariance / reaction status failed at scale " << s << "\n";
+                return 69;
+            }
+        }
+    }
+
     return 0;
 }

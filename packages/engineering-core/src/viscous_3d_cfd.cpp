@@ -526,6 +526,17 @@ ViscousCfdResult solve_viscous_3d_cfd(
     ConformalCfdMesh cut_cmesh;
     int solid_cnt = 0;
 
+    if (!cfg.disable_immersed_solid && n_tris == 0 &&
+        cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) {
+        res.valid = false;
+        res.numerical_admissibility_ok = false;
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
+        res.mesh_mapping_error = "MISSING_IMMERSED_SOLID_GEOMETRY";
+        res.termination_reason = "MISSING_IMMERSED_SOLID_GEOMETRY";
+        res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
+        return res;
+    }
+
     if (cfg.disable_immersed_solid || n_tris == 0) {
         res.mesh_status = MeshStatus::OK;
         res.mesh_type_label = "Structured_Tensor_FVM_DomainOnly";
@@ -571,6 +582,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.represented_solid_volume_m3 = cut_cmesh.represented_solid_volume_m3;
         res.represented_fluid_volume_m3 = cut_cmesh.represented_fluid_volume_m3;
         res.represented_wall_area_m2 = cut_cmesh.represented_wall_area_m2;
+        res.subcell_solid_volume_m3 = cut_cmesh.subcell_solid_volume_m3;
+        res.total_component_count = cut_cmesh.total_component_count;
+        res.unresolved_component_count = cut_cmesh.unresolved_component_count;
         res.volume_error_rel = cut_cmesh.volume_error_rel;
         res.area_error_rel = cut_cmesh.area_error_rel;
         res.max_closure_error = cut_cmesh.max_closure_error;
@@ -3381,13 +3395,26 @@ ViscousCfdResult solve_viscous_3d_cfd(
                             std::isfinite(res.recomputed_final_momentum_residual) &&
                             (!res.coeffs_available || (std::isfinite(res.cl) && std::isfinite(res.cd_total))) &&
                             std::isfinite(res.lift_n) && std::isfinite(res.drag_n);
+    const bool require_immersed_ref =
+        (cfg.boundary_mode == ViscousBoundaryMode::ExternalAeroSlipFarfield) && !cfg.disable_immersed_solid;
+    const bool valid_solid_ref =
+        !require_immersed_ref ||
+        (std::isfinite(res.surface_diag.cad_solid_volume_m3) && res.surface_diag.cad_solid_volume_m3 > 1e-12);
     const bool volume_rep_ok =
-        (cfg.boundary_mode != ViscousBoundaryMode::ExternalAeroSlipFarfield) ||
-        cfg.disable_immersed_solid ||
-        !std::isfinite(res.surface_diag.cad_solid_volume_m3) ||
-        res.surface_diag.cad_solid_volume_m3 <= 1e-12 ||
-        (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.75);
-    if (!volume_rep_ok) {
+        !require_immersed_ref ||
+        (valid_solid_ref && std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.75);
+    res.gross_volume_guard_passed = volume_rep_ok;
+    res.domain_geometry_resolved =
+        !require_immersed_ref ||
+        (volume_rep_ok && std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 &&
+         res.unresolved_component_count == 0);
+    if (!valid_solid_ref) {
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
+        res.mesh_mapping_error = "MISSING_OR_INVALID_REFERENCE_SOLID_VOLUME";
+        res.termination_reason = "MISSING_OR_INVALID_REFERENCE_SOLID_VOLUME";
+        res.warnings.push_back(
+            "Immersed-solid external flow requires finite positive reference solid volume; solution rejected fail-closed.");
+    } else if (!volume_rep_ok) {
         res.mesh_status = MeshStatus::GEOMETRY_UNRESOLVED;
         res.mesh_mapping_error = "SEVERE_SOLID_VOLUME_UNDERREPRESENTATION";
         res.termination_reason = "SEVERE_SOLID_VOLUME_UNDERREPRESENTATION";

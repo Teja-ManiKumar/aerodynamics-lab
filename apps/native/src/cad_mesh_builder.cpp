@@ -3140,10 +3140,15 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
     summary.mates_swept_interference = msol.swept_interference;
     summary.mates_summary = msol.summary;
-    summary.mates_min_fos = 50.0;
+    double mn_fos = std::numeric_limits<double>::infinity();
+    bool any_fos = false;
     for (const auto &ms : msol.mate_states) {
-        summary.mates_min_fos = std::min(summary.mates_min_fos, ms.joint_fos);
+        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
+            mn_fos = std::min(mn_fos, ms.joint_fos);
+            any_fos = true;
+        }
     }
+    summary.mates_min_fos = any_fos ? mn_fos : std::numeric_limits<double>::quiet_NaN();
 
     lab::FastenerHarnessParams fh;
     fh.screw_size_idx = params.screw_size_idx;

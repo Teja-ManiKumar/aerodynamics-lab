@@ -106,34 +106,80 @@ def _quat_angle_error_deg(qa: list[float], qb: list[float]) -> float:
     return math.degrees(2.0 * math.acos(dot))
 
 
-def _matrix_numerical_rank(rows: list[list[float]], n_cols: int, tol: float = 1e-8) -> int:
+def _matrix_numerical_rank_scaled(
+    rows: list[list[float]],
+    n_cols: int,
+    l_char: float = 1.0,
+    rtol: float = 1e-10,
+) -> tuple[int, bool, float]:
+    """Scale-invariant rank via column-pivoted QR / SVD with characteristic length L_char."""
     if not rows or n_cols <= 0:
-        return 0
-    mat = [list(r) for r in rows]
-    m = len(mat)
+        return 0, False, 0.0
+    scale = l_char if (math.isfinite(l_char) and l_char > 1e-15) else 1.0
+    scaled_rows: list[list[float]] = []
+    for r in rows:
+        is_pure_ang = all(abs(r[k]) == 0.0 for k in range(n_cols) if (k % 6) < 3)
+        row_fac = scale if is_pure_ang else 1.0
+        srow = []
+        for k in range(n_cols):
+            val = float(r[k]) * row_fac
+            if (k % 6) >= 3:
+                val /= scale
+            srow.append(val)
+        scaled_rows.append(srow)
+
+    # Column-pivoted Householder / modified Gram-Schmidt QR (scale-invariant)
+    m = len(scaled_rows)
+    # Transpose to work column-wise cleanly
+    cols = [[scaled_rows[i][j] for i in range(m)] for j in range(n_cols)]
+    max_col_sq = max((sum(v * v for v in c) for c in cols), default=0.0)
+    max_s = math.sqrt(max_col_sq)
+    if not math.isfinite(max_s) or max_s <= 0.0:
+        return 0, False, 0.0
+
+    r_diag: list[float] = []
     rank = 0
-    r = 0
-    for c in range(n_cols):
-        if r >= m:
+    near_singular = False
+    tol = max_s * max(m, n_cols) * rtol
+    near_tol = max_s * 1e-5
+    used = [False] * n_cols
+    q_vecs: list[list[float]] = []
+
+    for _ in range(min(m, n_cols)):
+        best_j = -1
+        best_sq = -1.0
+        for j in range(n_cols):
+            if used[j]:
+                continue
+            sq = sum(v * v for v in cols[j])
+            if sq > best_sq:
+                best_sq = sq
+                best_j = j
+        if best_j < 0:
             break
-        piv = max(range(r, m), key=lambda i: abs(mat[i][c]))
-        if abs(mat[piv][c]) <= tol:
-            continue
-        mat[r], mat[piv] = mat[piv], mat[r]
-        inv_p = 1.0 / mat[r][c]
-        for j in range(c, n_cols):
-            mat[r][j] *= inv_p
-        for i in range(m):
-            if i == r:
-                continue
-            fac = mat[i][c]
-            if abs(fac) <= tol:
-                continue
-            for j in range(c, n_cols):
-                mat[i][j] -= fac * mat[r][j]
+        norm_j = math.sqrt(best_sq)
+        if not math.isfinite(norm_j) or norm_j <= tol:
+            if norm_j > max_s * 1e-14:
+                near_singular = True
+            break
+        if norm_j < near_tol:
+            near_singular = True
+        r_diag.append(norm_j)
+        used[best_j] = True
+        qk = [v / norm_j for v in cols[best_j]]
+        q_vecs.append(qk)
         rank += 1
-        r += 1
-    return rank
+        # Orthogonalize remaining columns (double CGS for numerical accuracy)
+        for j in range(n_cols):
+            if used[j]:
+                continue
+            for _pass in range(2):
+                dot = sum(qk[i] * cols[j][i] for i in range(m))
+                for i in range(m):
+                    cols[j][i] -= dot * qk[i]
+
+    min_piv = r_diag[-1] if r_diag else 0.0
+    return rank, near_singular, min_piv
 
 
 def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
@@ -321,8 +367,17 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
             if bid in body_map and not body_map[bid].get("grounded", False) and bid not in seen_conn:
                 seen_conn.add(bid)
                 connected_free_bodies.append(bid)
-    col_map = {bid: i * 6 for i, bid in enumerate(connected_free_bodies)}
-    n_cols = len(connected_free_bodies) * 6
+    # Include all non-grounded bodies (including unconstrained free rigid bodies with 6 DoF)
+    unconstrained_free_bodies = [
+        str(b["id"])
+        for b in bodies
+        if not b.get("grounded", False) and str(b["id"]) not in seen_conn
+    ]
+    all_free_bodies = connected_free_bodies + unconstrained_free_bodies
+    col_map = {bid: i * 6 for i, bid in enumerate(all_free_bodies)}
+    n_cols = len(all_free_bodies) * 6
+    n_connected_cols = len(connected_free_bodies) * 6
+    disconnected_free_dof = len(unconstrained_free_bodies) * 6
     jac_rows: list[list[float]] = []
 
     def _add_body_twist_row(p_id: str, c_id: str, row_p: list[float], row_c: list[float]) -> None:
@@ -365,17 +420,17 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
         adj.add((p_id, c_id))
         adj.add((c_id, p_id))
         nominal_dof_sum += _DOF_MAP.get(kind, 0)
-        cmass = float(body_map.get(c_id, {}).get("mass_kg", 0.25))
-        cap = float(m.get("load_capacity_n", 475.0))
-        rforce = max(0.2, cmass * 9.80665 * load_scale * (1.35 if kind == "gear" else 1.0))
         mate_states.append({
             "mate_id": mid,
             "kind": kind,
             "effective_drive": round(eff_drive.get(mid, 0.0), 6),
             "effective_secondary": round(eff_sec.get(mid, 0.0), 6),
             "limit_violated": bool(violated.get(mid, False)),
-            "reaction_force_n": round(rforce, 3),
-            "joint_fos": round(cap / max(0.1, rforce), 2),
+            "reaction_loads_available": False,
+            "reaction_model_status": "UNAVAILABLE_KINEMATIC_ONLY",
+            "reaction_force_n": None,
+            "reaction_torque_nm": None,
+            "joint_fos": None,
         })
         if p_id in poses and c_id in poses:
             pp = poses[p_id]
@@ -459,8 +514,23 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
                             for k in range(3): row[cpi + 3 + k] += pr * c_ax_w[k]
                     jac_rows.append(row)
 
-    jac_rank = _matrix_numerical_rank(jac_rows, n_cols)
-    independent_dof = max(0, n_cols - jac_rank)
+    l_char = 0.0
+    for b in bodies:
+        bid = str(b["id"])
+        wp = poses.get(bid, {}).get("world_pos_m", [0.0, 0.0, 0.0])
+        l_char = max(l_char, math.sqrt(sum(c * c for c in wp)))
+        he = b.get("half_extents_m", [0.0, 0.0, 0.0])
+        l_char = max(l_char, math.sqrt(sum(float(c) * float(c) for c in he)))
+    for m in active_mates_list:
+        for k in ("anchor_parent_m", "anchor_child_m"):
+            a = [float(x) for x in m.get(k, [0.0, 0.0, 0.0])]
+            l_char = max(l_char, math.sqrt(sum(c * c for c in a)))
+    if l_char <= 1e-15:
+        l_char = 1.0
+
+    jac_rank, near_singular, min_piv = _matrix_numerical_rank_scaled(jac_rows, n_cols, l_char)
+    mechanism_dof = max(0, n_connected_cols - jac_rank)
+    independent_dof = mechanism_dof + disconnected_free_dof
     redundant_constraints = max(0, len(jac_rows) - jac_rank)
     free_dof = independent_dof
 
@@ -506,7 +576,12 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
         "valid": (len(inconsistent_mate_ids) == 0 and (len(disconnected_bodies) == 0 or not mates)),
         "total_free_dof": free_dof,
         "independent_dof": independent_dof,
+        "mechanism_dof": mechanism_dof,
+        "disconnected_free_dof": disconnected_free_dof,
         "redundant_constraints": redundant_constraints,
+        "near_singular_constraint": near_singular,
+        "characteristic_scale_m": l_char,
+        "min_singular_pivot": min_piv,
         "nominal_joint_axis_sum": nominal_dof_sum,
         "active_mates": len(mate_states),
         "max_loop_error_mm": round(max_loop_error_mm, 4),

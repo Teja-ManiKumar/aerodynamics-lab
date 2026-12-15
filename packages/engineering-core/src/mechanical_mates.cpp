@@ -1,7 +1,9 @@
 #include "lab/mechanical_mates.hpp"
+#include "lab/units_and_sparse.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -113,35 +115,43 @@ void orthonormal_basis_from_axis(const std::array<double, 3> &ax_in,
     v = norm3(cross3(a, u));
 }
 
-int matrix_numerical_rank(std::vector<std::vector<double>> mat, int n_cols, double tol = 1e-8) {
-    if (mat.empty() || n_cols <= 0) return 0;
-    const int m = static_cast<int>(mat.size());
+struct JacobianRankMetrics {
     int rank = 0;
-    int r = 0;
-    for (int c = 0; c < n_cols && r < m; ++c) {
-        int piv = r;
-        double best = std::abs(mat[r][c]);
-        for (int i = r + 1; i < m; ++i) {
-            const double val = std::abs(mat[i][c]);
-            if (val > best) {
-                best = val;
-                piv = i;
+    bool near_singular = false;
+    double min_pivot = 0.0;
+};
+
+JacobianRankMetrics matrix_numerical_rank_scaled(
+    const std::vector<std::vector<double>> &mat, int n_cols, double l_char, double rtol = 1e-10) {
+    JacobianRankMetrics out;
+    const int m = static_cast<int>(mat.size());
+    if (m <= 0 || n_cols <= 0) return out;
+    const double scale = (std::isfinite(l_char) && l_char > 1e-15) ? l_char : 1.0;
+
+    std::vector<double> scaled_flat(static_cast<std::size_t>(m * n_cols), 0.0);
+    for (int i = 0; i < m; ++i) {
+        bool is_pure_ang = true;
+        for (int k = 0; k < n_cols; ++k) {
+            if ((k % 6) < 3 && std::abs(mat[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)]) > 0.0) {
+                is_pure_ang = false;
+                break;
             }
         }
-        if (best <= tol) continue;
-        if (piv != r) std::swap(mat[r], mat[piv]);
-        const double inv_p = 1.0 / mat[r][c];
-        for (int j = c; j < n_cols; ++j) mat[r][j] *= inv_p;
-        for (int i = 0; i < m; ++i) {
-            if (i == r) continue;
-            const double fac = mat[i][c];
-            if (std::abs(fac) <= tol) continue;
-            for (int j = c; j < n_cols; ++j) mat[i][j] -= fac * mat[r][j];
+        const double row_fac = is_pure_ang ? scale : 1.0;
+        for (int k = 0; k < n_cols; ++k) {
+            double val = mat[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)] * row_fac;
+            if ((k % 6) >= 3) val /= scale;
+            scaled_flat[static_cast<std::size_t>(i * n_cols + k)] = val;
         }
-        ++rank;
-        ++r;
     }
-    return rank;
+
+    const auto qr = compute_column_pivoted_qr_rank_nullspace(m, n_cols, scaled_flat, rtol);
+    out.rank = qr.rank;
+    out.near_singular = qr.near_singular;
+    if (!qr.r_diag_abs.empty() && qr.rank > 0) {
+        out.min_pivot = qr.r_diag_abs[static_cast<std::size_t>(qr.rank - 1)];
+    }
+    return out;
 }
 
 int free_dof_for_mate(MateKind kind) {
@@ -396,6 +406,15 @@ MechanicalMatesSolution run_fk_pass(
             }
         }
     }
+    const int connected_free_cols = n_cols;
+    // Include ALL non-grounded unconstrained bodies (each carries 6 free rigid-body DoFs)
+    for (const auto &b : bodies) {
+        if (!b.grounded && !col_map.contains(b.id)) {
+            col_map[b.id] = n_cols;
+            n_cols += 6;
+        }
+    }
+    const int disconnected_free_dof = std::max(0, n_cols - connected_free_cols);
     std::vector<std::vector<double>> jac_rows;
     auto add_body_twist_row = [&](const std::string &p_id, const std::string &c_id,
                                   const std::array<double, 6> &rp, const std::array<double, 6> &rc) {
@@ -540,13 +559,13 @@ MechanicalMatesSolution run_fk_pass(
             st.joint_world_axis = norm3(quat_rot(pp.quat_wxyz, m.axis_local));
         }
 
-        const double base_load_n = std::max(0.2, child_mass * kGravity * std::max(0.5, external_load_scale));
-        const double lever = std::sqrt(m.anchor_child_m[0] * m.anchor_child_m[0] +
-                                       m.anchor_child_m[1] * m.anchor_child_m[1] +
-                                       m.anchor_child_m[2] * m.anchor_child_m[2]);
-        st.reaction_force_n = base_load_n * (m.kind == MateKind::Gear ? 1.35 : 1.0);
-        st.reaction_torque_nm = base_load_n * std::max(0.03, lever);
-        st.joint_fos = std::max(0.05, m.load_capacity_n / std::max(0.1, st.reaction_force_n));
+        st.reaction_loads_available = false;
+        st.reaction_model_status = "UNAVAILABLE_KINEMATIC_ONLY";
+        st.reaction_force_n = std::numeric_limits<double>::quiet_NaN();
+        st.reaction_torque_nm = std::numeric_limits<double>::quiet_NaN();
+        st.joint_fos = std::numeric_limits<double>::quiet_NaN();
+        (void)child_mass;
+        (void)external_load_scale;
         sol.mate_states.push_back(std::move(st));
     }
 
@@ -573,9 +592,29 @@ MechanicalMatesSolution run_fk_pass(
         }
     }
 
+    double l_char = 0.0;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto &wp = sol.body_poses[i].world_pos_m;
+        l_char = std::max(l_char, std::sqrt(wp[0] * wp[0] + wp[1] * wp[1] + wp[2] * wp[2]));
+        const auto &he = bodies[i].half_extents_m;
+        l_char = std::max(l_char, std::sqrt(he[0] * he[0] + he[1] * he[1] + he[2] * he[2]));
+    }
+    for (const auto &m : mates) {
+        if (m.suppressed) continue;
+        l_char = std::max(l_char, std::sqrt(m.anchor_parent_m[0]*m.anchor_parent_m[0] + m.anchor_parent_m[1]*m.anchor_parent_m[1] + m.anchor_parent_m[2]*m.anchor_parent_m[2]));
+        l_char = std::max(l_char, std::sqrt(m.anchor_child_m[0]*m.anchor_child_m[0] + m.anchor_child_m[1]*m.anchor_child_m[1] + m.anchor_child_m[2]*m.anchor_child_m[2]));
+    }
+    if (l_char <= 1e-15) l_char = 1.0;
+
     const int n_jac_rows = static_cast<int>(jac_rows.size());
-    const int jac_rank = matrix_numerical_rank(std::move(jac_rows), n_cols);
-    sol.independent_dof = std::max(0, n_cols - jac_rank);
+    const auto rank_res = matrix_numerical_rank_scaled(jac_rows, n_cols, l_char);
+    const int jac_rank = rank_res.rank;
+    sol.characteristic_scale_m = l_char;
+    sol.near_singular_constraint = rank_res.near_singular;
+    sol.min_singular_pivot = rank_res.min_pivot;
+    sol.mechanism_dof = std::max(0, connected_free_cols - jac_rank);
+    sol.disconnected_free_dof = disconnected_free_dof;
+    sol.independent_dof = sol.mechanism_dof + sol.disconnected_free_dof;
     sol.redundant_constraints = std::max(0, n_jac_rows - jac_rank);
     sol.total_free_dof = sol.independent_dof;
 

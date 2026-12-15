@@ -32,6 +32,57 @@ inline Vec3d cross3(const Vec3d &a, const Vec3d &b) {
 }
 inline double len3(const Vec3d &a) { return std::sqrt(dot3(a, a)); }
 
+// Error-free double-double arithmetic for portable exact-filtered Shewchuk orient3d_robust predicate.
+struct DDVal {
+    double hi = 0.0;
+    double lo = 0.0;
+};
+
+inline DDVal two_sum(double a, double b) noexcept {
+    const double s = a + b;
+    const double b_virt = s - a;
+    const double a_virt = s - b_virt;
+    const double b_err = b - b_virt;
+    const double a_err = a - a_virt;
+    return {s, a_err + b_err};
+}
+
+inline DDVal two_prod(double a, double b) noexcept {
+    const double p = a * b;
+    const double err = std::fma(a, b, -p);
+    return {p, err};
+}
+
+inline DDVal dd_add(DDVal x, DDVal y) noexcept {
+    const DDVal s = two_sum(x.hi, y.hi);
+    const DDVal t = two_sum(x.lo, y.lo);
+    const double c = s.lo + t.hi;
+    const DDVal v = two_sum(s.hi, c);
+    const double w = t.lo + v.lo;
+    return two_sum(v.hi, w);
+}
+
+inline DDVal dd_sub(DDVal x, DDVal y) noexcept {
+    return dd_add(x, {-y.hi, -y.lo});
+}
+
+inline DDVal dd_mul(DDVal x, DDVal y) noexcept {
+    const DDVal p = two_prod(x.hi, y.hi);
+    const double t = p.lo + (x.hi * y.lo + x.lo * y.hi);
+    return two_sum(p.hi, t);
+}
+
+double orient3d_det_dd(const Vec3d &a, const Vec3d &b, const Vec3d &c, const Vec3d &d) noexcept {
+    const DDVal adx = two_sum(a.x, -d.x), ady = two_sum(a.y, -d.y), adz = two_sum(a.z, -d.z);
+    const DDVal bdx = two_sum(b.x, -d.x), bdy = two_sum(b.y, -d.y), bdz = two_sum(b.z, -d.z);
+    const DDVal cdx = two_sum(c.x, -d.x), cdy = two_sum(c.y, -d.y), cdz = two_sum(c.z, -d.z);
+    const DDVal bdy_cdz = dd_sub(dd_mul(bdy, cdz), dd_mul(bdz, cdy));
+    const DDVal cdy_adz = dd_sub(dd_mul(cdy, adz), dd_mul(cdz, ady));
+    const DDVal ady_bdz = dd_sub(dd_mul(ady, bdz), dd_mul(adz, bdy));
+    const DDVal det = dd_add(dd_mul(adx, bdy_cdz), dd_add(dd_mul(bdx, cdy_adz), dd_mul(cdx, ady_bdz)));
+    return det.hi + det.lo;
+}
+
 Vec3d closest_point_on_tri(const Vec3d &p, const Vec3d &a, const Vec3d &b, const Vec3d &c) {
     const Vec3d ab = b - a, ac = c - a, ap = p - a;
     const double d1 = dot3(ab, ap), d2 = dot3(ac, ap);
@@ -70,9 +121,23 @@ double solid_angle_tri(const Vec3d &p, const Vec3d &a, const Vec3d &b, const Vec
 }
 
 struct TriSurfaceHelper {
+    struct ComponentShell {
+        int id = 0;
+        Vec3d bmin{1e30, 1e30, 1e30};
+        Vec3d bmax{-1e30, -1e30, -1e30};
+        double signed_vol = 0.0;
+        double area = 0.0;
+        bool closed = false;
+        bool manifold = false;
+        bool is_cavity = false;
+        std::vector<int> tri_ids;
+    };
+
     std::vector<Vec3d> v;
     std::vector<std::array<std::uint32_t, 3>> tris;
     std::vector<int> face_ids;
+    std::vector<int> tri_comp_id;
+    std::vector<ComponentShell> components;
     SpatialBVH bvh;
     Vec3d bmin{1e9, 1e9, 1e9};
     Vec3d bmax{-1e9, -1e9, -1e9};
@@ -91,8 +156,10 @@ struct TriSurfaceHelper {
         const std::size_t n_tris = indices.size() / 3;
         tris.resize(n_tris);
         face_ids.resize(n_tris, 0);
+        tri_comp_id.assign(n_tris, -1);
         std::vector<AabbItem> items;
         items.reserve(n_tris);
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<int>> edge_to_tris;
         for (std::size_t t = 0; t < n_tris; ++t) {
             const std::uint32_t i0 = indices[3 * t], i1 = indices[3 * t + 1], i2 = indices[3 * t + 2];
             if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size()) return false;
@@ -106,17 +173,121 @@ struct TriSurfaceHelper {
                 it.bmax[a] = std::max({x0, x1, x2}) + 1e-5f;
             }
             items.push_back(it);
+            const std::uint32_t cyc[3]{i0, i1, i2};
+            for (int e = 0; e < 3; ++e) {
+                const auto eu = cyc[e], ev = cyc[(e + 1) % 3];
+                edge_to_tris[{std::min(eu, ev), std::max(eu, ev)}].push_back(static_cast<int>(t));
+            }
         }
         bvh.build(std::move(items));
+
+        // Decompose edge-connected topological components (handles assemblies, cavities, overlapping solids).
+        components.clear();
+        std::vector<int> q;
+        for (int t = 0; t < static_cast<int>(n_tris); ++t) {
+            if (tri_comp_id[t] >= 0) continue;
+            ComponentShell cs;
+            cs.id = static_cast<int>(components.size());
+            q.clear();
+            q.push_back(t);
+            tri_comp_id[t] = cs.id;
+            std::size_t qh = 0;
+            while (qh < q.size()) {
+                const int cur = q[qh++];
+                cs.tri_ids.push_back(cur);
+                for (std::uint32_t vid : tris[cur]) {
+                    cs.bmin.x = std::min(cs.bmin.x, v[vid].x); cs.bmax.x = std::max(cs.bmax.x, v[vid].x);
+                    cs.bmin.y = std::min(cs.bmin.y, v[vid].y); cs.bmax.y = std::max(cs.bmax.y, v[vid].y);
+                    cs.bmin.z = std::min(cs.bmin.z, v[vid].z); cs.bmax.z = std::max(cs.bmax.z, v[vid].z);
+                }
+                const std::uint32_t cyc[3]{tris[cur][0], tris[cur][1], tris[cur][2]};
+                for (int e = 0; e < 3; ++e) {
+                    const auto key = std::make_pair(std::min(cyc[e], cyc[(e + 1) % 3]), std::max(cyc[e], cyc[(e + 1) % 3]));
+                    auto it = edge_to_tris.find(key);
+                    if (it == edge_to_tris.end()) continue;
+                    for (int nb : it->second) {
+                        if (tri_comp_id[nb] < 0) {
+                            tri_comp_id[nb] = cs.id;
+                            q.push_back(nb);
+                        }
+                    }
+                }
+            }
+            Vec3d cref{0.0, 0.0, 0.0};
+            for (int tid : cs.tri_ids) cref = cref + (1.0 / 3.0) * (v[tris[tid][0]] + v[tris[tid][1]] + v[tris[tid][2]]);
+            cref = (1.0 / std::max<std::size_t>(1, cs.tri_ids.size())) * cref;
+            double v6 = 0.0, ar = 0.0;
+            int open_e = 0, nonm_e = 0;
+            std::map<std::pair<std::uint32_t, std::uint32_t>, int> ecnt;
+            for (int tid : cs.tri_ids) {
+                const auto &tr = tris[tid];
+                const Vec3d &a = v[tr[0]], &b = v[tr[1]], &c = v[tr[2]];
+                ar += 0.5 * len3(cross3(b - a, c - a));
+                v6 += dot3(a - cref, cross3(b - cref, c - cref));
+                for (int e = 0; e < 3; ++e) ++ecnt[{std::min(tr[e], tr[(e + 1) % 3]), std::max(tr[e], tr[(e + 1) % 3])}];
+            }
+            for (const auto &kv : ecnt) {
+                if (kv.second == 1) ++open_e;
+                else if (kv.second > 2) ++nonm_e;
+            }
+            cs.signed_vol = v6 / 6.0;
+            cs.area = ar;
+            cs.closed = (open_e == 0) && (cs.tri_ids.size() >= 4);
+            cs.manifold = (open_e == 0) && (nonm_e == 0);
+            components.push_back(std::move(cs));
+        }
+
+        // Identify valid nested cavities (negative signed volume strictly enclosed inside a positive-volume component).
+        for (std::size_t k = 0; k < components.size(); ++k) {
+            if (!components[k].closed || components[k].signed_vol >= -1e-14) continue;
+            const Vec3d probe = v[tris[components[k].tri_ids[0]][0]];
+            for (std::size_t j = 0; j < components.size(); ++j) {
+                if (j == k || !components[j].closed || components[j].signed_vol <= 1e-14) continue;
+                if (winding_number_comp(static_cast<int>(j), probe) >= 0.5) {
+                    components[k].is_cavity = true;
+                    break;
+                }
+            }
+        }
         return !tris.empty();
+    }
+
+    double winding_number_comp(int comp_id, const Vec3d &p) const {
+        if (comp_id < 0 || comp_id >= static_cast<int>(components.size())) return 0.0;
+        const auto &cs = components[comp_id];
+        if (p.x < cs.bmin.x - 1e-9 || p.x > cs.bmax.x + 1e-9 ||
+            p.y < cs.bmin.y - 1e-9 || p.y > cs.bmax.y + 1e-9 ||
+            p.z < cs.bmin.z - 1e-9 || p.z > cs.bmax.z + 1e-9) {
+            return 0.0;
+        }
+        double sum = 0.0;
+        for (int tid : cs.tri_ids) {
+            const auto &tri = tris[tid];
+            sum += solid_angle_tri(p, v[tri[0]], v[tri[1]], v[tri[2]]);
+        }
+        return sum / (4.0 * std::numbers::pi_v<double>);
+    }
+
+    bool point_in_union(const Vec3d &p) const {
+        bool in_outer = false;
+        bool in_cavity = false;
+        for (std::size_t k = 0; k < components.size(); ++k) {
+            const double w = winding_number_comp(static_cast<int>(k), p);
+            if (components[k].is_cavity) {
+                if (std::abs(w) >= 0.5) in_cavity = true;
+            } else {
+                if (w >= 0.5 || (components.size() == 1 && std::abs(w) >= 0.5)) in_outer = true;
+            }
+        }
+        return in_outer && !in_cavity;
     }
 
     double winding_number(const Vec3d &p) const {
         double sum = 0.0;
-        for (const auto &tri : tris) {
-            sum += solid_angle_tri(p, v[tri[0]], v[tri[1]], v[tri[2]]);
+        for (std::size_t k = 0; k < components.size(); ++k) {
+            sum += winding_number_comp(static_cast<int>(k), p);
         }
-        return sum / (4.0 * std::numbers::pi_v<double>);
+        return sum;
     }
 
     std::pair<double, int> unsigned_distance_and_face(const Vec3d &p, Vec3d *out_closest = nullptr) const {
@@ -290,6 +461,27 @@ const char *mesh_status_name(MeshStatus s) {
     return "UNKNOWN";
 }
 
+double orient3d_robust(
+    const std::array<double, 3> &a,
+    const std::array<double, 3> &b,
+    const std::array<double, 3> &c,
+    const std::array<double, 3> &d) {
+    const double adx = a[0] - d[0], ady = a[1] - d[1], adz = a[2] - d[2];
+    const double bdx = b[0] - d[0], bdy = b[1] - d[1], bdz = b[2] - d[2];
+    const double cdx = c[0] - d[0], cdy = c[1] - d[1], cdz = c[2] - d[2];
+    const double bdy_cdz = bdy * cdz, cdy_bdz = cdy * bdz;
+    const double cdy_adz = cdy * adz, ady_cdz = ady * cdz;
+    const double ady_bdz = ady * bdz, bdy_adz = bdy * adz;
+    const double det = adx * (bdy_cdz - cdy_bdz) + bdx * (cdy_adz - ady_cdz) + cdx * (ady_bdz - bdy_adz);
+    const double permanent = (std::abs(bdy_cdz) + std::abs(cdy_bdz)) * std::abs(adx) +
+                             (std::abs(cdy_adz) + std::abs(ady_cdz)) * std::abs(bdx) +
+                             (std::abs(ady_bdz) + std::abs(bdy_adz)) * std::abs(cdx);
+    constexpr double kEps = std::numeric_limits<double>::epsilon() * 0.5;
+    const double errbound = (7.0 + 56.0 * kEps) * kEps * permanent;
+    if (std::abs(det) > errbound) return det;
+    return orient3d_det_dd({a[0], a[1], a[2]}, {b[0], b[1], b[2]}, {c[0], c[1], c[2]}, {d[0], d[1], d[2]});
+}
+
 SurfaceIntegrityReport validate_cad_surface_integrity(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
@@ -391,6 +583,27 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
     }
 
     if (check_self_intersections && !bvh_items.empty()) {
+        std::vector<int> uf(nv);
+        for (std::size_t i = 0; i < nv; ++i) uf[i] = static_cast<int>(i);
+        auto uf_find = [&](int x) {
+            while (uf[static_cast<std::size_t>(x)] != x) {
+                uf[static_cast<std::size_t>(x)] = uf[static_cast<std::size_t>(uf[static_cast<std::size_t>(x)])];
+                x = uf[static_cast<std::size_t>(x)];
+            }
+            return x;
+        };
+        auto uf_unite = [&](int a, int b) {
+            const int ra = uf_find(a), rb = uf_find(b);
+            if (ra != rb) uf[static_cast<std::size_t>(rb)] = ra;
+        };
+        for (std::size_t t = 0; t < nt; ++t) {
+            const int a = static_cast<int>(indices[3 * t]);
+            const int b = static_cast<int>(indices[3 * t + 1]);
+            const int c = static_cast<int>(indices[3 * t + 2]);
+            uf_unite(a, b);
+            uf_unite(b, c);
+        }
+
         SpatialBVH sbvh;
         sbvh.build(std::move(bvh_items));
         const auto pairs = sbvh.find_all_overlapping_pairs();
@@ -402,6 +615,9 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
                 for (int j = 0; j < 3; ++j)
                     if (va[i] == vb[j]) shared = true;
             if (shared) continue;
+            // Cross-component intersection is a valid multi-body overlap (evaluated by union CSG);
+            // only intra-component self-intersection invalidates a shell's surface topology.
+            if (uf_find(static_cast<int>(va[0])) != uf_find(static_cast<int>(vb[0]))) continue;
             const Vec3d a0{verts[va[0]][0], verts[va[0]][1], verts[va[0]][2]};
             const Vec3d b0{verts[va[1]][0], verts[va[1]][1], verts[va[1]][2]};
             const Vec3d c0{verts[va[2]][0], verts[va[2]][1], verts[va[2]][2]};
@@ -415,11 +631,145 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
         }
     }
 
+    rep.per_component_signed_volume_sum_m3 = vol6_sum / 6.0;
     rep.cad_surface_area_m2 = area_sum;
-    rep.cad_solid_volume_m3 = vol6_sum / 6.0;
+    rep.cad_solid_volume_m3 = rep.per_component_signed_volume_sum_m3;
+    rep.union_surface_area_m2 = area_sum;
+    rep.union_solid_volume_m3 = rep.per_component_signed_volume_sum_m3;
     rep.closed = (rep.open_boundary_edges == 0) && (rep.triangle_count >= 4);
     rep.manifold = !rep.has_nonmanifold_edges && (rep.open_boundary_edges == 0);
-    rep.inward_winding = (rep.cad_solid_volume_m3 < -1e-14);
+
+    bool any_bad_isolated_component = false;
+    TriSurfaceHelper helper;
+    if (helper.init(verts, indices, {})) {
+        rep.component_count = static_cast<int>(helper.components.size());
+        rep.component_volumes_m3.reserve(helper.components.size());
+        for (const auto &cs : helper.components) {
+            rep.component_volumes_m3.push_back(cs.signed_vol);
+            if (cs.closed && cs.manifold) {
+                if (cs.is_cavity) {
+                    ++rep.nested_cavity_count;
+                    ++rep.closed_valid_components;
+                } else if (cs.signed_vol > 1e-14) {
+                    ++rep.closed_valid_components;
+                } else {
+                    any_bad_isolated_component = true;
+                }
+            }
+        }
+        // Detect cross-component spatial overlap across valid closed shells.
+        if (helper.components.size() > 1) {
+            for (std::size_t a = 0; a < helper.components.size() && !rep.has_overlapping_components; ++a) {
+                const auto &ca = helper.components[a];
+                for (std::size_t b = a + 1; b < helper.components.size(); ++b) {
+                    const auto &cb = helper.components[b];
+                    if (ca.bmax.x < cb.bmin.x - 1e-7 || cb.bmax.x < ca.bmin.x - 1e-7 ||
+                        ca.bmax.y < cb.bmin.y - 1e-7 || cb.bmax.y < ca.bmin.y - 1e-7 ||
+                        ca.bmax.z < cb.bmin.z - 1e-7 || cb.bmax.z < ca.bmin.z - 1e-7) {
+                        continue;
+                    }
+                    if (ca.is_cavity || cb.is_cavity) continue;
+                    // Check if any vertex or triangle centroid of ca lies inside cb or vice versa (or faces touch/cross).
+                    for (int tid : ca.tri_ids) {
+                        const auto &tr = helper.tris[tid];
+                        const Vec3d ctr = (1.0 / 3.0) * (helper.v[tr[0]] + helper.v[tr[1]] + helper.v[tr[2]]);
+                        if (helper.winding_number_comp(static_cast<int>(b), ctr) >= 0.5 ||
+                            helper.winding_number_comp(static_cast<int>(b), helper.v[tr[0]]) >= 0.5) {
+                            rep.has_overlapping_components = true;
+                            break;
+                        }
+                    }
+                    if (!rep.has_overlapping_components) {
+                        for (int tid : cb.tri_ids) {
+                            const auto &tr = helper.tris[tid];
+                            const Vec3d ctr = (1.0 / 3.0) * (helper.v[tr[0]] + helper.v[tr[1]] + helper.v[tr[2]]);
+                            if (helper.winding_number_comp(static_cast<int>(a), ctr) >= 0.5 ||
+                                helper.winding_number_comp(static_cast<int>(a), helper.v[tr[0]]) >= 0.5) {
+                                rep.has_overlapping_components = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (rep.has_overlapping_components) break;
+                }
+            }
+        }
+        // When components overlap, compute union exterior surface area & union volume via unburied sub-triangle quadrature.
+        if (rep.has_overlapping_components && rep.closed && rep.manifold && !any_bad_isolated_component) {
+            constexpr int kSub = 8;
+            double ext_area = 0.0;
+            double union_vol6 = 0.0;
+            const double inv_s = 1.0 / static_cast<double>(kSub);
+            const double w_sub = 1.0 / static_cast<double>(kSub * kSub);
+            for (std::size_t k = 0; k < helper.components.size(); ++k) {
+                const auto &ck = helper.components[k];
+                if (ck.is_cavity) continue;
+                std::vector<int> aabb_overlaps;
+                for (std::size_t j = 0; j < helper.components.size(); ++j) {
+                    if (j == k) continue;
+                    const auto &cj = helper.components[j];
+                    if (ck.bmax.x < cj.bmin.x - 1e-7 || cj.bmax.x < ck.bmin.x - 1e-7 ||
+                        ck.bmax.y < cj.bmin.y - 1e-7 || cj.bmax.y < ck.bmin.y - 1e-7 ||
+                        ck.bmax.z < cj.bmin.z - 1e-7 || cj.bmax.z < ck.bmin.z - 1e-7) continue;
+                    aabb_overlaps.push_back(static_cast<int>(j));
+                }
+                for (int tid : ck.tri_ids) {
+                    const auto &tr = helper.tris[tid];
+                    const Vec3d &ta = helper.v[tr[0]], &tb = helper.v[tr[1]], &tc = helper.v[tr[2]];
+                    const Vec3d cr = cross3(tb - ta, tc - ta);
+                    const double tri_a = 0.5 * len3(cr);
+                    if (tri_a <= 1e-16) continue;
+                    const Vec3d n_hat = (0.5 / tri_a) * cr;
+                    if (aabb_overlaps.empty()) {
+                        ext_area += tri_a;
+                        union_vol6 += dot3(ta - ref, cross3(tb - ref, tc - ref));
+                        continue;
+                    }
+                    for (int iu = 0; iu < kSub; ++iu) {
+                        for (int iv = 0; iv < kSub - iu; ++iv) {
+                            // Evaluate both upward and downward sub-triangles in uniform barycentric grid (kSub^2 total sub-tris).
+                            auto eval_sub_pt = [&](const Vec3d &qp, double sub_frac) {
+                                bool buried = false;
+                                for (int cid_j : aabb_overlaps) {
+                                    const double wj = helper.winding_number_comp(cid_j, qp);
+                                    if (wj >= 0.75) {
+                                        buried = true;
+                                        break;
+                                    }
+                                    if (wj >= 0.25 && cid_j < static_cast<int>(k)) {
+                                        // Coplanar boundary on earlier component already owns shared exterior face patch.
+                                        buried = true;
+                                        break;
+                                    }
+                                }
+                                if (!buried) {
+                                    const double da = tri_a * sub_frac;
+                                    ext_area += da;
+                                    union_vol6 += 2.0 * da * dot3(qp - ref, n_hat);
+                                }
+                            };
+                            const double u0 = (iu + 1.0 / 3.0) * inv_s;
+                            const double v0 = (iv + 1.0 / 3.0) * inv_s;
+                            const double w0 = 1.0 - u0 - v0;
+                            eval_sub_pt(w0 * ta + u0 * tb + v0 * tc, w_sub);
+                            if (iu + iv + 1 < kSub) {
+                                const double u1 = (iu + 2.0 / 3.0) * inv_s;
+                                const double v1 = (iv + 2.0 / 3.0) * inv_s;
+                                const double w1 = 1.0 - u1 - v1;
+                                eval_sub_pt(w1 * ta + u1 * tb + v1 * tc, w_sub);
+                            }
+                        }
+                    }
+                }
+            }
+            rep.union_surface_area_m2 = ext_area;
+            rep.union_solid_volume_m3 = union_vol6 / 6.0;
+            rep.cad_surface_area_m2 = rep.union_surface_area_m2;
+            rep.cad_solid_volume_m3 = rep.union_solid_volume_m3;
+        }
+    }
+
+    rep.inward_winding = any_bad_isolated_component || (rep.cad_solid_volume_m3 < -1e-14);
     rep.consistent_orientation = (rep.orientation_mismatches == 0) && !rep.inward_winding;
 
     rep.valid = !rep.has_nonfinite_coords && !rep.has_invalid_indices &&
@@ -627,7 +977,7 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
         }
     }
 
-    // Active hexahedral elements via winding-number inside check (threshold > 0.35 handles minor gaps)
+    // Active hexahedral elements via strict union interior quadrature (removes exterior air dilation)
     std::vector<uint8_t> active(nx * ny * nz, 0);
     auto cid = [&](int i, int j, int k) -> int { return (i * ny + j) * nz + k; };
 #ifdef _OPENMP
@@ -636,10 +986,23 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
     for (int i = 0; i < nx; ++i) {
         for (int j = 0; j < ny; ++j) {
             for (int k = 0; k < nz; ++k) {
-                const Vec3d c{surf.bmin.x + (i + 0.5) * dx, surf.bmin.y + (j + 0.5) * dy, surf.bmin.z + (k + 0.5) * dz};
-                const double wn = std::abs(surf.winding_number(c));
-                const auto [udist, _] = surf.unsigned_distance_and_face(c);
-                if (wn > 0.40 || udist < 0.35 * std::min({dx, dy, dz})) {
+                const double x0 = surf.bmin.x + i * dx;
+                const double y0 = surf.bmin.y + j * dy;
+                const double z0 = surf.bmin.z + k * dz;
+                const Vec3d c{x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz};
+                if (surf.point_in_union(c)) {
+                    active[cid(i, j, k)] = 1;
+                    continue;
+                }
+                int in_sub = 0;
+                for (double ox : {0.25, 0.75}) {
+                    for (double oy : {0.25, 0.75}) {
+                        for (double oz : {0.25, 0.75}) {
+                            if (surf.point_in_union({x0 + ox * dx, y0 + oy * dy, z0 + oz * dz})) ++in_sub;
+                        }
+                    }
+                }
+                if (in_sub >= 4) {
                     active[cid(i, j, k)] = 1;
                 }
             }
@@ -703,21 +1066,9 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
         }
     }
 
-    // Snap exposed boundary vertices gently within snap_tol so element Jacobians stay strictly positive
-    for (std::size_t gn = 0; gn < grid_pts.size(); ++gn) {
-        if (!on_boundary[gn] || remap[gn] < 0) continue;
-        Vec3d cp{};
-        const auto [dist, _] = surf.unsigned_distance_and_face(grid_pts[gn], &cp);
-        if (dist <= snap_tol && dist > 1e-10) {
-            const Vec3d delta = cp - grid_pts[gn];
-            const Vec3d snapped = grid_pts[gn] + 0.55 * delta;
-            res.nodes_m[remap[gn]] = {snapped.x, snapped.y, snapped.z};
-            ++res.snapped_surface_nodes;
-        }
-    }
-
-    // Build H8 elements and inspect signed Jacobians across center + all 2x2x2 Gauss points
+    // Build candidate H8 elements before snapping so each vertex snap can be verified against adjacent Jacobians.
     std::vector<std::array<int, 8>> cand_elems;
+    std::vector<std::vector<int>> node_to_cand_elems(res.nodes_m.size());
     for (int i = 0; i < nx; ++i) {
         for (int j = 0; j < ny; ++j) {
             for (int k = 0; k < nz; ++k) {
@@ -728,7 +1079,38 @@ ConformalFeaMesh generate_conformal_solid_fea_mesh(
                     remap[gnode(i, j, k + 1)], remap[gnode(i + 1, j, k + 1)],
                     remap[gnode(i + 1, j + 1, k + 1)], remap[gnode(i, j + 1, k + 1)],
                 };
+                const int el_idx = static_cast<int>(cand_elems.size());
                 cand_elems.push_back(el);
+                for (int nid_loc : el) node_to_cand_elems[nid_loc].push_back(el_idx);
+            }
+        }
+    }
+
+    // Snap exposed boundary vertices gently toward nearest CAD surface while preserving strict positive element Jacobians
+    for (std::size_t gn = 0; gn < grid_pts.size(); ++gn) {
+        if (!on_boundary[gn] || remap[gn] < 0) continue;
+        Vec3d cp{};
+        const auto [dist, _] = surf.unsigned_distance_and_face(grid_pts[gn], &cp);
+        if (dist <= snap_tol && dist > 1e-10) {
+            const int node_id = remap[gn];
+            const std::array<double, 3> prev_pt = res.nodes_m[node_id];
+            const Vec3d delta = cp - grid_pts[gn];
+            const Vec3d snapped = grid_pts[gn] + 0.55 * delta;
+            res.nodes_m[node_id] = {snapped.x, snapped.y, snapped.z};
+            bool all_pos = true;
+            for (int el_idx : node_to_cand_elems[node_id]) {
+                std::array<std::array<double, 3>, 8> x{};
+                for (int a = 0; a < 8; ++a) x[a] = res.nodes_m[cand_elems[el_idx][a]];
+                double ev = 0.0;
+                if (compute_hex_gauss_min_jacobian(x, ev) <= 1e-14 || ev <= 0.0) {
+                    all_pos = false;
+                    break;
+                }
+            }
+            if (all_pos) {
+                ++res.snapped_surface_nodes;
+            } else {
+                res.nodes_m[node_id] = prev_pt;
             }
         }
     }
@@ -1029,9 +1411,28 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
         return res;
     }
 
+    res.requested_nx = cfg.nx;
+    res.requested_ny = cfg.ny;
+    res.requested_nz = cfg.nz;
     const int nx = std::clamp(cfg.nx, 8, 96);
     const int ny = std::clamp(cfg.ny, 6, 64);
     const int nz = std::clamp(cfg.nz, 6, 64);
+    res.resolution_clamped = (nx != cfg.nx || ny != cfg.ny || nz != cfg.nz);
+    if (res.resolution_clamped && !cfg.allow_grid_clamping) {
+        res.valid = false;
+        res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+        res.status_detail = "REQUESTED_RESOLUTION_EXCEEDS_SOLVER_BUDGET";
+        return res;
+    }
+    const std::size_t cell_count_chk = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nz);
+    const std::size_t node_count_chk = static_cast<std::size_t>(nx + 1) * static_cast<std::size_t>(ny + 1) * static_cast<std::size_t>(nz + 1);
+    if (cell_count_chk > 524288ULL || node_count_chk > 600000ULL) {
+        res.valid = false;
+        res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+        res.status_detail = "MESH_CELL_BUDGET_OR_MEMORY_LIMIT_EXCEEDED";
+        return res;
+    }
+    res.estimated_memory_bytes = node_count_chk * 48ULL + cell_count_chk * 256ULL;
     const double char_len = std::max({0.05, surf.bmax.x - surf.bmin.x, surf.bmax.y - surf.bmin.y, surf.bmax.z - surf.bmin.z});
 
     Vec3d dom_min{}, dom_max{};
@@ -1049,15 +1450,40 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                                  (cfg.custom_x_coords_m.size() == static_cast<std::size_t>(nx + 1)) &&
                                  (cfg.custom_y_coords_m.size() == static_cast<std::size_t>(ny + 1)) &&
                                  (cfg.custom_z_coords_m.size() == static_cast<std::size_t>(nz + 1));
-    const std::vector<double> xs = has_custom_axes
-                                       ? cfg.custom_x_coords_m
-                                       : make_stretched_axis(dom_min.x, surf.bmin.x, surf.bmax.x, dom_max.x, nx, cfg.cluster_to_body);
-    const std::vector<double> ys = has_custom_axes
-                                       ? cfg.custom_y_coords_m
-                                       : make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
-    const std::vector<double> zs = has_custom_axes
-                                       ? cfg.custom_z_coords_m
-                                       : make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
+    auto align_thin_span = [](std::vector<double> ax, double bmin_a, double bmax_a) {
+        if (ax.size() < 6 || !(bmax_a > bmin_a)) return ax;
+        const double span_b = bmax_a - bmin_a;
+        const double span_dom = ax.back() - ax.front();
+        if (span_b <= 0.0 || span_b >= 0.35 * span_dom) return ax;
+        // Ensure at least two interior planes bracket thin geometry cleanly when adaptive thin alignment is requested.
+        const double c_mid = 0.5 * (bmin_a + bmax_a);
+        const std::size_t mid_i = ax.size() / 2;
+        if (mid_i >= 2 && mid_i + 2 < ax.size()) {
+            const double half_b = std::max(0.25 * span_b, 1e-5);
+            const double left_lo = ax[mid_i - 2];
+            const double right_hi = ax[mid_i + 2];
+            if (left_lo < c_mid - half_b && right_hi > c_mid + half_b) {
+                ax[mid_i - 1] = c_mid - half_b;
+                ax[mid_i] = c_mid;
+                ax[mid_i + 1] = c_mid + half_b;
+            }
+        }
+        return ax;
+    };
+    std::vector<double> xs = has_custom_axes
+                                 ? cfg.custom_x_coords_m
+                                 : make_stretched_axis(dom_min.x, surf.bmin.x, surf.bmax.x, dom_max.x, nx, cfg.cluster_to_body);
+    std::vector<double> ys = has_custom_axes
+                                 ? cfg.custom_y_coords_m
+                                 : make_stretched_axis(dom_min.y, surf.bmin.y, surf.bmax.y, dom_max.y, ny, cfg.cluster_to_body);
+    std::vector<double> zs = has_custom_axes
+                                 ? cfg.custom_z_coords_m
+                                 : make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
+    if (!has_custom_axes && cfg.align_axes_to_thin_features) {
+        xs = align_thin_span(std::move(xs), surf.bmin.x, surf.bmax.x);
+        ys = align_thin_span(std::move(ys), surf.bmin.y, surf.bmax.y);
+        zs = align_thin_span(std::move(zs), surf.bmin.z, surf.bmax.z);
+    }
 
     res.nx = nx; res.ny = ny; res.nz = nz;
     res.x_coords_m = xs; res.y_coords_m = ys; res.z_coords_m = zs;
@@ -1227,9 +1653,9 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
             return std::max(1e-6, std::sqrt(dxo * dxo + dyo * dyo + dzo * dzo));
         }
         const auto [udist, _] = surf.unsigned_distance_and_face(p);
-        const double wn = std::abs(surf.winding_number(p));
+        const bool in_solid = surf.point_in_union(p);
         const double eps_surf = 1e-8 * min_h;
-        if (udist <= eps_surf || wn >= 0.5) {
+        if (udist <= eps_surf || in_solid) {
             return -std::max(eps_surf, udist);
         }
         return udist;
@@ -1272,11 +1698,76 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     }
 #endif
 
+    res.total_component_count = static_cast<int>(surf.components.size());
+    std::vector<int> comp_inside_nodes(surf.components.size(), 0);
+    for (std::size_t ck = 0; ck < surf.components.size(); ++ck) {
+        const auto &cs = surf.components[ck];
+        if (cs.is_cavity) {
+            comp_inside_nodes[ck] = 1;
+            continue;
+        }
+        for (int i = 1; i < nx; ++i) {
+            if (xs[i] < cs.bmin.x || xs[i] > cs.bmax.x) continue;
+            for (int j = 1; j < ny; ++j) {
+                if (ys[j] < cs.bmin.y || ys[j] > cs.bmax.y) continue;
+                for (int k = 1; k < nz; ++k) {
+                    if (zs[k] < cs.bmin.z || zs[k] > cs.bmax.z) continue;
+                    if (surf.winding_number_comp(static_cast<int>(ck), {xs[i], ys[j], zs[k]}) >= 0.5) {
+                        ++comp_inside_nodes[ck];
+                    }
+                }
+            }
+        }
+        if (comp_inside_nodes[ck] == 0) {
+            res.unresolved_component_ids.push_back(static_cast<int>(ck));
+        }
+    }
+    res.unresolved_component_count = static_cast<int>(res.unresolved_component_ids.size());
+
+    // Sub-cell 3x3x3 union occupancy audit across cells overlapping solid AABB (prevents silent blind omission of thin geometry)
+    double sub_solid_vol = 0.0;
+    for (int i = 0; i < nx; ++i) {
+        if (xs[i + 1] < surf.bmin.x || xs[i] > surf.bmax.x) continue;
+        const double dxi = xs[i + 1] - xs[i];
+        for (int j = 0; j < ny; ++j) {
+            if (ys[j + 1] < surf.bmin.y || ys[j] > surf.bmax.y) continue;
+            const double dyj = ys[j + 1] - ys[j];
+            for (int k = 0; k < nz; ++k) {
+                if (zs[k + 1] < surf.bmin.z || zs[k] > surf.bmax.z) continue;
+                const double dzk = zs[k + 1] - zs[k];
+                int hits = 0;
+                for (int sx = 0; sx < 3; ++sx) {
+                    const double px = xs[i] + ((sx + 0.5) / 3.0) * dxi;
+                    for (int sy = 0; sy < 3; ++sy) {
+                        const double py = ys[j] + ((sy + 0.5) / 3.0) * dyj;
+                        for (int sz = 0; sz < 3; ++sz) {
+                            const double pz = zs[k] + ((sz + 0.5) / 3.0) * dzk;
+                            if (surf.point_in_union({px, py, pz})) ++hits;
+                        }
+                    }
+                }
+                if (hits > 0) sub_solid_vol += (dxi * dyj * dzk) * (static_cast<double>(hits) / 27.0);
+            }
+        }
+    }
+    res.subcell_solid_volume_m3 = sub_solid_vol;
+
     if (inside_nodes == 0) {
         res.valid = false;
         res.watertight_sealed = false;
         res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
-        res.status_detail = "GEOMETRY_UNRESOLVED_ZERO_INTERIOR_GRID_NODES";
+        res.status_detail = (sub_solid_vol > 0.0)
+                                ? "GEOMETRY_UNRESOLVED_THIN_OR_SUBGRID_SOLID"
+                                : "GEOMETRY_UNRESOLVED_ZERO_INTERIOR_GRID_NODES";
+        return res;
+    }
+    if (cfg.reject_unresolved_components && res.unresolved_component_count > 0) {
+        res.valid = false;
+        res.watertight_sealed = false;
+        res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+        res.status_detail = "UNRESOLVED_COMPONENTS_IN_CUTCELL_GRID (" +
+                            std::to_string(res.unresolved_component_count) + "/" +
+                            std::to_string(res.total_component_count) + ")";
         return res;
     }
 

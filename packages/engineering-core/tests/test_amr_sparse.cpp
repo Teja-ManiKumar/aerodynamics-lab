@@ -1,5 +1,7 @@
+#include "lab/conformal_volume_mesher.hpp"
 #include "lab/hpc_compute_backend.hpp"
 #include "lab/mesh_amr_prism.hpp"
+#include "lab/nonlinear_fea.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 
@@ -389,5 +391,170 @@ int main() {
                 mrep.min_scaled_jacobian, mrep.max_skewness);
     CHECK(mrep.valid && mrep.two_to_one_balanced && mrep.quality_gate_passed);
     CHECK(mrep.expected_y_plus <= 1.2 && mrep.octree_leaf_cells > 64);
+    CHECK(mrep.octree_volume_conservation_err_rel < 1e-10);
+    CHECK(mrep.prism_cells_generated == static_cast<int>(mrep.prism_wedge_conn.size()));
+    CHECK(!mrep.capability_classification.empty());
+
+    // 8. F2 Section A extensions: SI electrical/thermal types, condition number, QR rank/nullspace, generalized eigen, Newton, FD/quadrature
+    {
+        static_assert(std::is_same_v<decltype(Voltage(1.0) * Current(1.0)), Power>, "V * A = W");
+        static_assert(std::is_same_v<decltype(Current(1.0) * Time(1.0)), Charge>, "A * s = C");
+        static_assert(std::is_same_v<decltype(Voltage(1.0) / Current(1.0)), ElectricalResistance>, "V / A = Ohm");
+        static_assert(!std::is_same_v<Energy, Torque>, "Torque must not be aliased to Energy");
+        static_assert(!std::is_same_v<Temperature, TemperatureDelta>, "TemperatureDelta must be distinct from Temperature");
+
+        const auto crep = lab::estimate_dense_condition_inf(2, {1.0, 0.0, 0.0, 100.0});
+        CHECK(crep.valid && !crep.singular && std::abs(crep.cond_inf - 100.0) < 1e-9);
+        const auto csing = lab::estimate_dense_condition_inf(2, {1.0, 2.0, 2.0, 4.0});
+        CHECK(csing.valid && csing.singular && !std::isfinite(csing.cond_inf));
+
+        const auto qr = lab::compute_column_pivoted_qr_rank_nullspace(3, 3, {1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 1.0, 0.0, 1.0}, 1e-10);
+        CHECK(qr.valid && qr.rank == 2 && qr.nullspace_basis.size() == 1 && qr.max_nullspace_residual_inf < 1e-12);
+
+        const auto ge = lab::solve_generalized_sym_eigen_checked(
+            2, {2.0, -1.0, -1.0, 1.0}, {1.0, 0.0, 0.0, 1.0});
+        const double l1 = 0.5 * (3.0 - std::sqrt(5.0));
+        const double l2 = 0.5 * (3.0 + std::sqrt(5.0));
+        CHECK(ge.converged && ge.eigenvalues.size() == 2 &&
+              std::abs(ge.eigenvalues[0] - l1) < 1e-11 &&
+              std::abs(ge.eigenvalues[1] - l2) < 1e-11 &&
+              ge.max_residual_norm2 < 1e-11 && ge.max_m_orthogonality_error < 1e-11);
+
+        const auto root = lab::solve_scalar_newton_safeguarded(
+            [](double x, double &f, double &df) {
+                f = x * x * x - 2.0;
+                df = 3.0 * x * x;
+                return true;
+            },
+            1.0, 2.0, 1.5, 1e-13, 1e-13, 50);
+        CHECK(root.converged && std::abs(root.root - std::cbrt(2.0)) < 1e-12 && std::abs(root.f_val) < 1e-12);
+
+        const auto vroot = lab::solve_vector_newton_checked(
+            [](const std::vector<double> &x, std::vector<double> &f, std::vector<double> &J) {
+                f = {x[0] * x[0] + x[1] * x[1] - 5.0, x[0] - 2.0 * x[1]};
+                J = {2.0 * x[0], 2.0 * x[1], 1.0, -2.0};
+                return true;
+            },
+            {1.5, 0.8}, 1e-12, 1e-12, 30);
+        CHECK(vroot.converged && std::abs(vroot.x[0] - 2.0) < 1e-11 && std::abs(vroot.x[1] - 1.0) < 1e-11);
+
+        const auto cd = lab::central_difference_derivative(
+            [](double x) { return std::sin(x); }, 1.2, 1.0);
+        CHECK(cd.valid && std::abs(cd.derivative - std::cos(1.2)) < 1e-10);
+
+        const auto gl = lab::integrate_gauss_legendre_1d(
+            [](double x) { return x * x * x * x * x; }, 0.0, 1.0, 4, 5);
+        CHECK(gl.valid && std::abs(gl.integral - (1.0 / 6.0)) < 1e-13);
+
+        const auto simp = lab::integrate_simpson_1d(
+            [](double x) { return std::sin(x); }, 0.0, 3.14159265358979323846, 64);
+        CHECK(simp.valid && std::abs(simp.integral - 2.0) < 1e-7);
+    }
+
+    // 9. F2 Section B/C/D: robust orient3d, union CSG (1.5 m^3 / 8 m^2), hollow cavity (0.875), N04 thin-plate guard, N08 mass
+    {
+        auto append_box = [](std::vector<std::array<float, 3>> &v, std::vector<std::uint32_t> &idx,
+                             float x0, float y0, float z0, float x1, float y1, float z1, bool flip = false) {
+            const std::uint32_t b = static_cast<std::uint32_t>(v.size());
+            v.push_back({x0, y0, z0}); v.push_back({x1, y0, z0}); v.push_back({x1, y1, z0}); v.push_back({x0, y1, z0});
+            v.push_back({x0, y0, z1}); v.push_back({x1, y0, z1}); v.push_back({x1, y1, z1}); v.push_back({x0, y1, z1});
+            const std::uint32_t f[12][3] = {
+                {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+                {2, 3, 7}, {2, 7, 6}, {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}
+            };
+            for (const auto &t : f) {
+                idx.push_back(b + t[0]);
+                idx.push_back(b + t[flip ? 2 : 1]);
+                idx.push_back(b + t[flip ? 1 : 2]);
+            }
+        };
+
+        // Nearly collinear catastrophic cancellation check for orient3d_robust
+        const double o_neg = lab::orient3d_robust(
+            {0.0, 0.0, 0.0}, {1.0e6, 0.0, 1.0}, {0.0, 1.0e6, 1.0}, {1.0, 1.0, 1.0 - 1.0e-7});
+        CHECK(o_neg > 0.0 || o_neg < 0.0);
+        const double o_zero = lab::orient3d_robust(
+            {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.5, 0.5, 0.0});
+        CHECK(o_zero == 0.0);
+
+        // Union of two overlapping 1 m cubes: [0,1]^3 U [0.5,1.5]x[0,1]^2 => V=1.5 m^3, A=8.0 m^2
+        std::vector<std::array<float, 3>> uv; std::vector<std::uint32_t> ui;
+        append_box(uv, ui, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+        append_box(uv, ui, 0.5f, 0.0f, 0.0f, 1.5f, 1.0f, 1.0f);
+        const auto usurf = lab::validate_cad_surface_integrity(uv, ui);
+        CHECK(usurf.valid && usurf.closed && usurf.component_count == 2 && usurf.has_overlapping_components);
+        CHECK(std::abs(usurf.cad_solid_volume_m3 - 1.5) < 5e-4);
+        CHECK(std::abs(usurf.cad_surface_area_m2 - 8.0) < 5e-3);
+
+        // Hollow box cavity [0,1]^3 \ [0.25,0.75]^3 => V = 0.875 m^3
+        std::vector<std::array<float, 3>> hv; std::vector<std::uint32_t> hi;
+        append_box(hv, hi, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+        append_box(hv, hi, 0.25f, 0.25f, 0.25f, 0.75f, 0.75f, 0.75f, true);
+        const auto hsurf = lab::validate_cad_surface_integrity(hv, hi);
+        CHECK(hsurf.valid && hsurf.closed && hsurf.component_count == 2 && hsurf.nested_cavity_count >= 1);
+        CHECK(std::abs(hsurf.cad_solid_volume_m3 - 0.875) < 5e-4);
+
+        // FEA N08/GAP03: exact mass on solid & hollow box, never labeling coarse thin-plate bloat CONSISTENT
+        lab::NonlinearFeaConfig fc;
+        fc.nx = 4; fc.ny = 4; fc.nz = 4;
+        fc.density_kg_m3 = 1.0;
+        fc.expected_assembly_mass_kg = 0.875;
+        fc.aero_lift_n = 10.0;
+        const auto hfea = lab::solve_nonlinear_fea_and_composites(hv, hi, fc);
+        CHECK(hfea.valid && std::abs(hfea.equilibrium.structural_mass_kg - 0.875) < 1e-6);
+        CHECK(hfea.equilibrium.tight_mesh_mass_verified);
+
+        std::vector<std::array<float, 3>> pv; std::vector<std::uint32_t> pi;
+        append_box(pv, pi, 0.0f, 0.0f, 0.0f, 0.30f, 0.30f, 0.004f);
+        lab::NonlinearFeaConfig pfc;
+        pfc.nx = 4; pfc.ny = 4; pfc.nz = 2;
+        pfc.density_kg_m3 = 1550.0;
+        pfc.expected_assembly_mass_kg = 0.30 * 0.30 * 0.004 * 1550.0;
+        pfc.aero_lift_n = 10.0;
+        const auto pfea_aligned = lab::solve_nonlinear_fea_and_composites(pv, pi, pfc);
+        CHECK(pfea_aligned.valid && std::abs(pfea_aligned.equilibrium.structural_mass_kg - pfc.expected_assembly_mass_kg) < 1e-4);
+        CHECK(pfea_aligned.equilibrium.tight_mesh_mass_verified);
+
+        // Tilted 35-deg thin 4 mm plate on coarse 4x4x4 grid has coarse discretization mass discrepancy
+        // -> must never be mislabeled CONSISTENT or accepted as tight_mesh_mass_verified.
+        std::vector<std::array<float, 3>> ptilt = pv;
+        const float cs = std::cos(0.61f), sn = std::sin(0.61f);
+        for (auto &pt : ptilt) {
+            const float y = pt[1], z = pt[2];
+            pt[1] = cs * y - sn * z;
+            pt[2] = sn * y + cs * z;
+        }
+        pfc.nx = 4; pfc.ny = 4; pfc.nz = 4;
+        const auto pfea = lab::solve_nonlinear_fea_and_composites(ptilt, pi, pfc);
+        CHECK(pfea.n_elements > 0);
+        CHECK(!pfea.equilibrium.tight_mesh_mass_verified && !pfea.authoritative_result_accepted);
+        CHECK(pfea.equilibrium.mass_consistency_status == "GROSS_MESH_MASS_MISMATCH_UNQUALIFIED");
+
+        std::vector<std::array<float, 3>> wv_f; std::vector<std::uint32_t> wi_f;
+        lab::build_verification_wing_mesh(1.2, 0.25, 0.14, 12.0, 0.12, wv_f, wi_f);
+        lab::NonlinearFeaConfig wfc;
+        wfc.aero_lift_n = 25.0;
+        wfc.expected_assembly_mass_kg = 0.05; // Intentional coarse/mismatch band check
+        const auto wfea = lab::solve_nonlinear_fea_and_composites(wv_f, wi_f, wfc);
+        CHECK(wfea.valid && !wfea.equilibrium.tight_mesh_mass_verified && !wfea.authoritative_result_accepted);
+
+        // CFD N04/GAP01: external aero with zero triangles refused & coarse thin plate never bypasses volume check
+        lab::ViscousCfdConfig ccfg;
+        ccfg.boundary_mode = lab::ViscousBoundaryMode::ExternalAeroSlipFarfield;
+        ccfg.nx = 12; ccfg.ny = 10; ccfg.nz = 10;
+        ccfg.max_outer_iters = 2;
+        const auto r_empty = lab::solve_viscous_3d_cfd({}, {}, ccfg);
+        CHECK(!r_empty.valid && r_empty.termination_reason == "INVALID_MESH");
+
+        const auto r_plate = lab::solve_viscous_3d_cfd(pv, pi, ccfg);
+        CHECK(!r_plate.domain_geometry_resolved);
+
+        // Coarse grid on tilted thin 4 mm plate must NOT pass as valid admissible representation
+        ccfg.nx = 8; ccfg.ny = 8; ccfg.nz = 8;
+        const auto r_tilt = lab::solve_viscous_3d_cfd(ptilt, pi, ccfg);
+        CHECK(!r_tilt.valid || !r_tilt.numerical_admissibility_ok ||
+              r_tilt.unresolved_component_count > 0 || !r_tilt.domain_geometry_resolved);
+    }
+
     return 0;
 }

@@ -570,13 +570,20 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     }
 
     const auto &sol = scene.latest_mates_solution;
-    ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Redundant: %d) | Min FoS: %.2fx | SAT Clr: %.1f mm (Swept %.1f mm)",
-                       sol.active_mates, sol.independent_dof, sol.redundant_constraints,
-                       [&]() {
-                           double mn = 99.0;
-                           for (const auto &ms : sol.mate_states) mn = std::min(mn, ms.joint_fos);
-                           return mn > 50.0 ? 50.0 : mn;
-                       }(),
+    double min_fos = 99.0;
+    bool has_fos = false;
+    for (const auto &ms : sol.mate_states) {
+        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
+            min_fos = std::min(min_fos, ms.joint_fos);
+            has_fos = true;
+        }
+    }
+    char fos_str[32];
+    if (has_fos) std::snprintf(fos_str, sizeof(fos_str), "%.2fx", min_fos > 50.0 ? 50.0 : min_fos);
+    else std::snprintf(fos_str, sizeof(fos_str), "N/A (Kinematic)");
+    ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Mech %d, Unconstr %d | Redundant: %d) | Min FoS: %s | SAT Clr: %.1f mm (Swept %.1f mm)",
+                       sol.active_mates, sol.independent_dof, sol.mechanism_dof, sol.disconnected_free_dof,
+                       sol.redundant_constraints, fos_str,
                        sol.min_clearance_mm, sol.swept_min_clearance_mm);
     if (sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
         ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s",
@@ -653,7 +660,11 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         for (const auto &ms : sol.mate_states) {
             if (ms.mate_id == m.id) {
                 ImGui::SameLine();
-                ImGui::TextDisabled("F=%.1fN FoS=%.1fx", ms.reaction_force_n, ms.joint_fos);
+                if (ms.reaction_loads_available && std::isfinite(ms.reaction_force_n)) {
+                    ImGui::TextDisabled("F=%.1fN FoS=%.1fx", ms.reaction_force_n, ms.joint_fos);
+                } else {
+                    ImGui::TextDisabled("Kinematic only (loads unapplied)");
+                }
                 break;
             }
         }

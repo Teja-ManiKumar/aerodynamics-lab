@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace lab {
@@ -26,10 +27,16 @@ struct AmrPrismReport {
     double boundary_layer_thickness_m = 0.0;
     int octree_leaf_cells = 0;
     int refined_wall_cells = 0;
-    int prism_cells_generated = 0;
+    int prism_cells_generated = 0;        // strictly count of validated volumetric VTK_WEDGE elements with Jacobian > 0
+    int planned_prism_cell_estimate = 0;  // planning-level n_tris * n_layers (never conflated with actual generated cells)
+    int inverted_prism_cells = 0;
+    bool actual_prisms_valid = false;
+    double prism_min_jacobian = 0.0;
+    double octree_volume_conservation_err_rel = 0.0;
     bool two_to_one_balanced = true;
+    std::string capability_classification = "UNINITIALIZED";
 
-    // Automated mesh quality gate metrics
+    // Measured mesh quality gate metrics
     double min_scaled_jacobian = 1.0;
     double max_skewness = 0.0;
     double max_non_orthogonality_deg = 0.0;
@@ -37,6 +44,8 @@ struct AmrPrismReport {
 
     std::vector<std::array<float, 3>> leaf_centers;
     std::vector<float> leaf_sizes;
+    std::vector<std::array<float, 3>> prism_nodes_m;
+    std::vector<std::array<std::uint32_t, 6>> prism_wedge_conn;
 };
 
 // Estimate turbulent flat-plate y+ scaling, build 2:1 balanced octree + near-wall prism layers, and run quality gates.

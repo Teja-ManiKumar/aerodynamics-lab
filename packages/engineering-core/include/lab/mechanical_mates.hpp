@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -71,9 +72,11 @@ struct SolvedMateState {
     double effective_drive = 0.0;
     double effective_secondary = 0.0;
     bool limit_violated = false;
-    double reaction_force_n = 0.0;
-    double reaction_torque_nm = 0.0;
-    double joint_fos = 5.0;
+    bool reaction_loads_available = false;
+    std::string reaction_model_status = "UNAVAILABLE_KINEMATIC_ONLY";
+    double reaction_force_n = std::numeric_limits<double>::quiet_NaN();
+    double reaction_torque_nm = std::numeric_limits<double>::quiet_NaN();
+    double joint_fos = std::numeric_limits<double>::quiet_NaN();
     int free_dof = 0;
     std::array<double, 3> joint_world_pos_m{0.0, 0.0, 0.0};
     std::array<double, 3> joint_world_axis{0.0, 0.0, 1.0};
@@ -83,7 +86,12 @@ struct MechanicalMatesSolution {
     bool valid = false;
     int total_free_dof = 0;
     int independent_dof = 0;
+    int mechanism_dof = 0;
+    int disconnected_free_dof = 0;
     int redundant_constraints = 0;
+    bool near_singular_constraint = false;
+    double characteristic_scale_m = 1.0;
+    double min_singular_pivot = 0.0;
     int nominal_joint_axis_sum = 0;
     int active_mates = 0;
     double max_loop_error_mm = 0.0;

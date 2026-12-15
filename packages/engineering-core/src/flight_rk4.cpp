@@ -1,4 +1,5 @@
 #include "lab/flight_rk4.hpp"
+#include "lab/units_and_sparse.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -799,6 +800,418 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         out.final_omega_body_rad_s[0] * L_fin_b[0]
         + out.final_omega_body_rad_s[1] * L_fin_b[1]
         + out.final_omega_body_rad_s[2] * L_fin_b[2]);
+    return out;
+}
+
+RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &cfg) {
+    RigidBodyDynamicsResult res;
+    if (!cfg.mass_props.valid || !cfg.mass_props.all_masses_known || !cfg.mass_props.all_inertias_known
+        || !std::isfinite(cfg.mass_props.mass_kg) || cfg.mass_props.mass_kg <= 0.0) {
+        res.error_or_reason = "MISSING_OR_INVALID_MASS_PROPERTIES";
+        return res;
+    }
+    std::string inertia_reason;
+    if (!validate_inertia_tensor_about_cog(cfg.mass_props.inertia_about_cog, nullptr, &inertia_reason)) {
+        res.error_or_reason = inertia_reason.empty() ? "INVALID_INERTIA_TENSOR" : inertia_reason;
+        return res;
+    }
+    if (!all_finite(cfg.initial_cog_position_world_m.data(), 3)
+        || !all_finite(cfg.initial_vel_world_m_s.data(), 3)
+        || !all_finite(cfg.initial_omega_body_rad_s.data(), 3)
+        || !std::isfinite(cfg.dt_s) || cfg.dt_s <= 0.0
+        || !std::isfinite(cfg.duration_s) || cfg.duration_s < 0.0
+        || !std::isfinite(cfg.gravity_m_s2) || cfg.gravity_m_s2 < 0.0) {
+        res.error_or_reason = "INVALID_OR_NONFINITE_RIGID_BODY_CONFIG";
+        return res;
+    }
+    for (const auto &ld : cfg.applied_loads) {
+        if (!all_finite(ld.force_n.data(), 3) || !all_finite(ld.pure_torque_nm.data(), 3)
+            || !all_finite(ld.application_point_m.data(), 3)) {
+            res.error_or_reason = "NONFINITE_APPLIED_LOAD";
+            return res;
+        }
+    }
+    std::array<double, 4> q0{};
+    try {
+        q0 = normalize_quat_checked(cfg.initial_quaternion_wxyz, "integrate_rigid_body_rk4");
+    } catch (const std::exception &ex) {
+        res.error_or_reason = ex.what();
+        return res;
+    }
+
+    const double mass = cfg.mass_props.mass_kg;
+    const Matrix3 I_mat = cfg.mass_props.inertia_about_cog.to_matrix();
+    std::vector<double> I_flat(9, 0.0);
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) I_flat[static_cast<std::size_t>(r * 3 + c)] = I_mat[r][c];
+    }
+
+    auto cross3 = [](const std::array<double, 3> &a, const std::array<double, 3> &b) -> std::array<double, 3> {
+        return {
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        };
+    };
+
+    auto mat3_vec = [&](const Matrix3 &M, const std::array<double, 3> &v) -> std::array<double, 3> {
+        return {
+            M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2],
+            M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2],
+            M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2],
+        };
+    };
+
+    // State vector: r_w(3), v_w(3), q_wxyz(4), omega_b(3), W_ext(1)
+    using RbState = std::array<double, 14>;
+    auto eval_wrench = [&](const std::array<double, 3> &x_c,
+                           const std::array<double, 4> &q_raw,
+                           std::array<double, 3> &f_nongrav_w,
+                           std::array<double, 3> &f_total_w,
+                           std::array<double, 3> &tau_b) {
+        const double qn = std::sqrt(q_raw[0]*q_raw[0] + q_raw[1]*q_raw[1] + q_raw[2]*q_raw[2] + q_raw[3]*q_raw[3]);
+        const std::array<double, 4> q = (qn > 1e-12)
+            ? std::array<double, 4>{q_raw[0]/qn, q_raw[1]/qn, q_raw[2]/qn, q_raw[3]/qn}
+            : std::array<double, 4>{1.0, 0.0, 0.0, 0.0};
+        f_nongrav_w = {0.0, 0.0, 0.0};
+        tau_b = {0.0, 0.0, 0.0};
+        for (const auto &ld : cfg.applied_loads) {
+            if (ld.frame == ForceFrame::World) {
+                const auto &f_w = ld.force_n;
+                const std::array<double, 3> r_w = ld.point_is_relative_to_cog
+                    ? rotate_vector(q, ld.application_point_m)
+                    : std::array<double, 3>{
+                        ld.application_point_m[0] - x_c[0],
+                        ld.application_point_m[1] - x_c[1],
+                        ld.application_point_m[2] - x_c[2]};
+                const auto r_x_f = cross3(r_w, f_w);
+                const std::array<double, 3> tau_w{
+                    r_x_f[0] + ld.pure_torque_nm[0],
+                    r_x_f[1] + ld.pure_torque_nm[1],
+                    r_x_f[2] + ld.pure_torque_nm[2]};
+                const auto tau_loc = rotate_vector_inv(q, tau_w);
+                for (int c = 0; c < 3; ++c) {
+                    f_nongrav_w[c] += f_w[c];
+                    tau_b[c] += tau_loc[c];
+                }
+            } else {
+                const auto &f_b = ld.force_n;
+                const std::array<double, 3> r_b = ld.point_is_relative_to_cog
+                    ? ld.application_point_m
+                    : std::array<double, 3>{
+                        ld.application_point_m[0] - cfg.mass_props.center_of_mass_m[0],
+                        ld.application_point_m[1] - cfg.mass_props.center_of_mass_m[1],
+                        ld.application_point_m[2] - cfg.mass_props.center_of_mass_m[2]};
+                const auto r_x_f = cross3(r_b, f_b);
+                const auto f_w = rotate_vector(q, f_b);
+                for (int c = 0; c < 3; ++c) {
+                    f_nongrav_w[c] += f_w[c];
+                    tau_b[c] += r_x_f[c] + ld.pure_torque_nm[c];
+                }
+            }
+        }
+        f_total_w = f_nongrav_w;
+        if (cfg.enable_gravity) {
+            f_total_w[2] -= mass * cfg.gravity_m_s2;
+        }
+    };
+
+    auto eval_derivs = [&](const RbState &st, bool &ok_flag) -> RbState {
+        std::array<double, 3> f_ng_w{}, f_tot_w{}, tau_b{};
+        const std::array<double, 3> x_c{st[0], st[1], st[2]};
+        const std::array<double, 3> v_w{st[3], st[4], st[5]};
+        const std::array<double, 4> q{st[6], st[7], st[8], st[9]};
+        const std::array<double, 3> om{st[10], st[11], st[12]};
+        eval_wrench(x_c, q, f_ng_w, f_tot_w, tau_b);
+
+        const auto Iw = mat3_vec(I_mat, om);
+        const auto w_x_Iw = cross3(om, Iw);
+        std::vector<double> rhs{
+            tau_b[0] - w_x_Iw[0],
+            tau_b[1] - w_x_Iw[1],
+            tau_b[2] - w_x_Iw[2],
+        };
+        std::vector<double> alpha;
+        std::string why;
+        if (!solve_dense_linear_checked(3, I_flat, rhs, alpha, nullptr, &why) || alpha.size() != 3) {
+            ok_flag = false;
+            return {};
+        }
+
+        const double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+        const double ox = om[0], oy = om[1], oz = om[2];
+        const double qnorm = std::sqrt(qw*qw + qx*qx + qy*qy + qz*qz);
+        const double inv_qn = (qnorm > 1e-12) ? (1.0 / qnorm) : 1.0;
+        const double nqw = qw * inv_qn, nqx = qx * inv_qn, nqy = qy * inv_qn, nqz = qz * inv_qn;
+        const double dqw = 0.5 * (-nqx * ox - nqy * oy - nqz * oz);
+        const double dqx = 0.5 * (nqw * ox + nqy * oz - nqz * oy);
+        const double dqy = 0.5 * (nqw * oy - nqx * oz + nqz * ox);
+        const double dqz = 0.5 * (nqw * oz + nqx * oy - nqy * ox);
+
+        const double p_ext =
+            f_ng_w[0] * v_w[0] + f_ng_w[1] * v_w[1] + f_ng_w[2] * v_w[2]
+            + tau_b[0] * om[0] + tau_b[1] * om[1] + tau_b[2] * om[2];
+
+        return {
+            v_w[0], v_w[1], v_w[2],
+            f_tot_w[0] / mass, f_tot_w[1] / mass, f_tot_w[2] / mass,
+            dqw, dqx, dqy, dqz,
+            alpha[0], alpha[1], alpha[2],
+            p_ext
+        };
+    };
+
+    RbState s{
+        cfg.initial_cog_position_world_m[0], cfg.initial_cog_position_world_m[1], cfg.initial_cog_position_world_m[2],
+        cfg.initial_vel_world_m_s[0], cfg.initial_vel_world_m_s[1], cfg.initial_vel_world_m_s[2],
+        q0[0], q0[1], q0[2], q0[3],
+        cfg.initial_omega_body_rad_s[0], cfg.initial_omega_body_rad_s[1], cfg.initial_omega_body_rad_s[2],
+        0.0
+    };
+
+    const auto L0_b = mat3_vec(I_mat, cfg.initial_omega_body_rad_s);
+    res.initial_linear_momentum_world_ns = {
+        mass * cfg.initial_vel_world_m_s[0],
+        mass * cfg.initial_vel_world_m_s[1],
+        mass * cfg.initial_vel_world_m_s[2]};
+    res.initial_angular_momentum_world_nms = rotate_vector(q0, L0_b);
+    const double v0_sq = cfg.initial_vel_world_m_s[0]*cfg.initial_vel_world_m_s[0]
+                       + cfg.initial_vel_world_m_s[1]*cfg.initial_vel_world_m_s[1]
+                       + cfg.initial_vel_world_m_s[2]*cfg.initial_vel_world_m_s[2];
+    const double rot_ke0 = 0.5 * (
+        cfg.initial_omega_body_rad_s[0] * L0_b[0]
+        + cfg.initial_omega_body_rad_s[1] * L0_b[1]
+        + cfg.initial_omega_body_rad_s[2] * L0_b[2]);
+    res.initial_kinetic_energy_j = 0.5 * mass * v0_sq + rot_ke0;
+    res.initial_potential_energy_j = cfg.enable_gravity ? (mass * cfg.gravity_m_s2 * cfg.initial_cog_position_world_m[2]) : 0.0;
+    res.initial_total_mechanical_energy_j = res.initial_kinetic_energy_j + res.initial_potential_energy_j;
+
+    const int n_steps = (cfg.duration_s <= 0.0) ? 0 : std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    if (n_steps > 200000) {
+        res.error_or_reason = "REQUESTED_STEPS_EXCEED_200000_LIMIT";
+        return res;
+    }
+
+    double t = 0.0;
+    for (int step = 0; step < n_steps; ++step) {
+        const double h = std::min(cfg.dt_s, std::max(0.0, cfg.duration_s - t));
+        if (h <= 0.0) break;
+        bool deriv_ok = true;
+        const RbState k1 = eval_derivs(s, deriv_ok);
+        if (!deriv_ok) { res.error_or_reason = "SINGULAR_INERTIA_SOLVE"; return res; }
+        RbState s2{}; for (std::size_t i = 0; i < 14; ++i) s2[i] = s[i] + 0.5 * h * k1[i];
+        const RbState k2 = eval_derivs(s2, deriv_ok);
+        if (!deriv_ok) { res.error_or_reason = "SINGULAR_INERTIA_SOLVE"; return res; }
+        RbState s3{}; for (std::size_t i = 0; i < 14; ++i) s3[i] = s[i] + 0.5 * h * k2[i];
+        const RbState k3 = eval_derivs(s3, deriv_ok);
+        if (!deriv_ok) { res.error_or_reason = "SINGULAR_INERTIA_SOLVE"; return res; }
+        RbState s4{}; for (std::size_t i = 0; i < 14; ++i) s4[i] = s[i] + h * k3[i];
+        const RbState k4 = eval_derivs(s4, deriv_ok);
+        if (!deriv_ok) { res.error_or_reason = "SINGULAR_INERTIA_SOLVE"; return res; }
+
+        for (std::size_t i = 0; i < 14; ++i) {
+            s[i] += (h / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        }
+        if (!all_finite(s.data(), 14)) {
+            res.error_or_reason = "NONFINITE_RIGID_BODY_STATE";
+            return res;
+        }
+        const double qnorm = std::sqrt(s[6]*s[6] + s[7]*s[7] + s[8]*s[8] + s[9]*s[9]);
+        if (!std::isfinite(qnorm) || qnorm <= 1e-12) {
+            res.error_or_reason = "ZERO_NORM_QUATERNION";
+            return res;
+        }
+        res.max_quat_norm_drift = std::max(res.max_quat_norm_drift, std::abs(qnorm - 1.0));
+        s[6] /= qnorm; s[7] /= qnorm; s[8] /= qnorm; s[9] /= qnorm;
+        t += h;
+        res.step_count += 1;
+    }
+
+    res.ok = true;
+    res.error_or_reason = "INTEGRATED_SUCCESSFULLY";
+    res.final_time_s = t;
+    res.final_cog_position_world_m = {s[0], s[1], s[2]};
+    res.final_vel_world_m_s = {s[3], s[4], s[5]};
+    res.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
+    res.final_omega_body_rad_s = {s[10], s[11], s[12]};
+    res.cumulative_external_work_j = s[13];
+
+    bool final_ok = true;
+    const RbState d_fin = eval_derivs(s, final_ok);
+    std::array<double, 3> f_ng{}, f_tot{}, tau_fin{};
+    eval_wrench(res.final_cog_position_world_m, res.final_quaternion_wxyz, f_ng, f_tot, tau_fin);
+    res.net_force_world_n = f_tot;
+    res.net_torque_about_cog_body_nm = tau_fin;
+    if (final_ok) {
+        res.final_accel_world_m_s2 = {d_fin[3], d_fin[4], d_fin[5]};
+        res.final_alpha_body_rad_s2 = {d_fin[10], d_fin[11], d_fin[12]};
+    }
+
+    const auto L_fin_b = mat3_vec(I_mat, res.final_omega_body_rad_s);
+    res.final_linear_momentum_world_ns = {
+        mass * res.final_vel_world_m_s[0],
+        mass * res.final_vel_world_m_s[1],
+        mass * res.final_vel_world_m_s[2]};
+    res.final_angular_momentum_world_nms = rotate_vector(res.final_quaternion_wxyz, L_fin_b);
+    const double vf_sq = res.final_vel_world_m_s[0]*res.final_vel_world_m_s[0]
+                       + res.final_vel_world_m_s[1]*res.final_vel_world_m_s[1]
+                       + res.final_vel_world_m_s[2]*res.final_vel_world_m_s[2];
+    const double rot_kef = 0.5 * (
+        res.final_omega_body_rad_s[0] * L_fin_b[0]
+        + res.final_omega_body_rad_s[1] * L_fin_b[1]
+        + res.final_omega_body_rad_s[2] * L_fin_b[2]);
+    res.final_kinetic_energy_j = 0.5 * mass * vf_sq + rot_kef;
+    res.final_potential_energy_j = cfg.enable_gravity ? (mass * cfg.gravity_m_s2 * res.final_cog_position_world_m[2]) : 0.0;
+    res.final_total_mechanical_energy_j = res.final_kinetic_energy_j + res.final_potential_energy_j;
+    res.work_energy_balance_err_j = std::abs(
+        (res.final_total_mechanical_energy_j - res.initial_total_mechanical_energy_j) - res.cumulative_external_work_j);
+    return res;
+}
+
+ConstrainedMultibodyStepResult solve_constrained_multibody_step(const ConstrainedMultibodyStepInput &in) {
+    ConstrainedMultibodyStepResult out;
+    if (in.n_dof <= 0 || in.n_constraints < 0
+        || static_cast<int>(in.mass_matrix_rowmajor.size()) != in.n_dof * in.n_dof
+        || static_cast<int>(in.jacobian_rowmajor.size()) != in.n_constraints * in.n_dof
+        || static_cast<int>(in.generalized_forces.size()) != in.n_dof) {
+        out.error_or_status = "INVALID_MULTIBODY_DIMENSIONS";
+        return out;
+    }
+    if (!in.jdot_times_v.empty() && static_cast<int>(in.jdot_times_v.size()) != in.n_constraints) {
+        out.error_or_status = "INVALID_JDOT_V_SIZE";
+        return out;
+    }
+    if (!in.constraint_g.empty() && static_cast<int>(in.constraint_g.size()) != in.n_constraints) {
+        out.error_or_status = "INVALID_CONSTRAINT_G_SIZE";
+        return out;
+    }
+    if (!in.current_vel.empty() && static_cast<int>(in.current_vel.size()) != in.n_dof) {
+        out.error_or_status = "INVALID_VELOCITY_SIZE";
+        return out;
+    }
+    for (double v : in.mass_matrix_rowmajor) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_MASS_MATRIX"; return out; }
+    for (double v : in.jacobian_rowmajor) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_JACOBIAN"; return out; }
+    for (double v : in.generalized_forces) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_FORCES"; return out; }
+    for (double v : in.jdot_times_v) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_JDOT_V"; return out; }
+    for (double v : in.constraint_g) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_CONSTRAINT_G"; return out; }
+    for (double v : in.current_vel) if (!std::isfinite(v)) { out.error_or_status = "NONFINITE_VELOCITY"; return out; }
+
+    // Validate symmetry and positive diagonal of generalized mass matrix M
+    double m_scale = 0.0;
+    for (int i = 0; i < in.n_dof; ++i) {
+        const double diag = in.mass_matrix_rowmajor[static_cast<std::size_t>(i * in.n_dof + i)];
+        if (diag <= 0.0) {
+            out.error_or_status = "NONPOSITIVE_MASS_MATRIX_DIAGONAL";
+            return out;
+        }
+        m_scale = std::max(m_scale, diag);
+    }
+    for (int i = 0; i < in.n_dof; ++i) {
+        for (int j = i + 1; j < in.n_dof; ++j) {
+            const double a = in.mass_matrix_rowmajor[static_cast<std::size_t>(i * in.n_dof + j)];
+            const double b = in.mass_matrix_rowmajor[static_cast<std::size_t>(j * in.n_dof + i)];
+            if (std::abs(a - b) > 1e-10 * m_scale) {
+                out.error_or_status = "NONSYMMETRIC_MASS_MATRIX";
+                return out;
+            }
+        }
+    }
+
+    const int n = in.n_dof;
+    const int m = in.n_constraints;
+    if (m > 0) {
+        const auto qr = compute_column_pivoted_qr_rank_nullspace(m, n, in.jacobian_rowmajor, 1e-11);
+        out.constraint_rank = qr.rank;
+        if (!qr.valid || qr.rank < m) {
+            out.redundant_or_singular_constraints = true;
+            out.error_or_status = (qr.rank < m) ? "REDUNDANT_OR_SINGULAR_CONSTRAINTS" : "JACOBIAN_RANK_CHECK_FAILED";
+            return out;
+        }
+    }
+
+    const int dim = n + m;
+    std::vector<double> kkt(static_cast<std::size_t>(dim * dim), 0.0);
+    std::vector<double> rhs(static_cast<std::size_t>(dim), 0.0);
+    std::vector<double> rhs_c(static_cast<std::size_t>(m), 0.0);
+    for (int i = 0; i < n; ++i) {
+        rhs[static_cast<std::size_t>(i)] = in.generalized_forces[static_cast<std::size_t>(i)];
+        for (int j = 0; j < n; ++j) {
+            kkt[static_cast<std::size_t>(i * dim + j)] = in.mass_matrix_rowmajor[static_cast<std::size_t>(i * n + j)];
+        }
+    }
+    for (int ci = 0; ci < m; ++ci) {
+        double jv = 0.0;
+        for (int j = 0; j < n; ++j) {
+            const double J_ij = in.jacobian_rowmajor[static_cast<std::size_t>(ci * n + j)];
+            kkt[static_cast<std::size_t>(j * dim + (n + ci))] = -J_ij; // -J^T block
+            kkt[static_cast<std::size_t>((n + ci) * dim + j)] = J_ij;  // J block
+            if (!in.current_vel.empty()) jv += J_ij * in.current_vel[static_cast<std::size_t>(j)];
+        }
+        out.max_constraint_vel_norm_inf = std::max(out.max_constraint_vel_norm_inf, std::abs(jv));
+        const double jd_v = in.jdot_times_v.empty() ? 0.0 : in.jdot_times_v[static_cast<std::size_t>(ci)];
+        const double g_val = in.constraint_g.empty() ? 0.0 : in.constraint_g[static_cast<std::size_t>(ci)];
+        const double target = -(jd_v + in.baumgarte_kd * jv + in.baumgarte_kp * g_val);
+        rhs_c[static_cast<std::size_t>(ci)] = target;
+        rhs[static_cast<std::size_t>(n + ci)] = target;
+    }
+
+    if (dim <= 48) {
+        const auto cond = estimate_dense_condition_inf(dim, kkt);
+        if (cond.valid) out.kkt_condition_inf = cond.cond_inf;
+    }
+
+    std::vector<double> sol;
+    std::string why;
+    if (!solve_dense_linear_checked(dim, kkt, rhs, sol, nullptr, &why) || static_cast<int>(sol.size()) != dim) {
+        out.redundant_or_singular_constraints = true;
+        out.error_or_status = why.empty() ? "SINGULAR_KKT_SYSTEM" : why;
+        return out;
+    }
+
+    out.qddot.assign(sol.begin(), sol.begin() + n);
+    out.lambda.assign(sol.begin() + n, sol.end());
+
+    // Recompute actual residuals from first principles (no solver-reported trust alone)
+    for (int i = 0; i < n; ++i) {
+        double lhs = 0.0;
+        for (int j = 0; j < n; ++j) lhs += in.mass_matrix_rowmajor[static_cast<std::size_t>(i * n + j)] * out.qddot[static_cast<std::size_t>(j)];
+        for (int ci = 0; ci < m; ++ci) lhs -= in.jacobian_rowmajor[static_cast<std::size_t>(ci * n + i)] * out.lambda[static_cast<std::size_t>(ci)];
+        out.max_kkt_residual = std::max(out.max_kkt_residual, std::abs(lhs - in.generalized_forces[static_cast<std::size_t>(i)]));
+    }
+    for (int ci = 0; ci < m; ++ci) {
+        double jqdd = 0.0;
+        double jv = 0.0;
+        for (int j = 0; j < n; ++j) {
+            const double J_ij = in.jacobian_rowmajor[static_cast<std::size_t>(ci * n + j)];
+            jqdd += J_ij * out.qddot[static_cast<std::size_t>(j)];
+            if (!in.current_vel.empty()) jv += J_ij * in.current_vel[static_cast<std::size_t>(j)];
+        }
+        out.max_accel_constraint_residual = std::max(out.max_accel_constraint_residual, std::abs(jqdd - rhs_c[static_cast<std::size_t>(ci)]));
+        out.constraint_virtual_power_w += out.lambda[static_cast<std::size_t>(ci)] * jv;
+    }
+
+    for (const auto &fc : in.friction_checks) {
+        if (fc.normal_multiplier_index < 0 || fc.normal_multiplier_index >= m || fc.mu_static < 0.0) {
+            out.contact_static_sticking.push_back(false);
+            out.contact_slip_exceeded.push_back(true);
+            continue;
+        }
+        const double lam_n = out.lambda[static_cast<std::size_t>(fc.normal_multiplier_index)];
+        double tan2 = 0.0;
+        for (int ti : fc.tangential_multiplier_indices) {
+            if (ti >= 0 && ti < m) {
+                const double lt = out.lambda[static_cast<std::size_t>(ti)];
+                tan2 += lt * lt;
+            }
+        }
+        const double lam_t = std::sqrt(tan2);
+        const bool stick = (lam_n > 0.0) && (lam_t <= fc.mu_static * lam_n + 1e-12);
+        out.contact_static_sticking.push_back(stick);
+        out.contact_slip_exceeded.push_back(!stick);
+    }
+
+    out.ok = true;
+    out.error_or_status = "SOLVED_CONSTRAINED_MULTIBODY_KKT";
     return out;
 }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lab/mass_properties.hpp"
+
 #include <array>
 #include <limits>
 #include <string>
@@ -174,5 +176,108 @@ FixedWingAeroEval evaluate_fixed_wing_aero_frd(
     double da_rad,
     double dr_rad,
     double thrust_n);
+
+enum class ForceFrame {
+    World = 0,
+    Body = 1,
+};
+
+struct AppliedForcePoint {
+    std::array<double, 3> force_n = {0.0, 0.0, 0.0};
+    std::array<double, 3> pure_torque_nm = {0.0, 0.0, 0.0};
+    // If point_is_relative_to_cog=true, expressed directly as (r_P - r_C) in `frame`.
+    // If false and ForceFrame::World, treated as world position r_P so moment arm is (r_P - x_C_world).
+    // If false and ForceFrame::Body, treated as body-frame coordinates relative to body origin
+    // so moment arm is (r_P_body - mass_props.center_of_mass_m).
+    std::array<double, 3> application_point_m = {0.0, 0.0, 0.0};
+    bool point_is_relative_to_cog = true;
+    ForceFrame frame = ForceFrame::World;
+};
+
+struct RigidBodyDynamicsConfig {
+    AssemblyMassProperties mass_props{};
+    std::array<double, 3> initial_cog_position_world_m = {0.0, 0.0, 0.0};
+    std::array<double, 3> initial_vel_world_m_s = {0.0, 0.0, 0.0};
+    std::array<double, 4> initial_quaternion_wxyz = {1.0, 0.0, 0.0, 0.0}; // Active Hamilton wxyz
+    std::array<double, 3> initial_omega_body_rad_s = {0.0, 0.0, 0.0};
+    std::vector<AppliedForcePoint> applied_loads;
+    bool enable_gravity = false;
+    double gravity_m_s2 = 9.80665;
+    double dt_s = 0.002;
+    double duration_s = 1.0;
+};
+
+struct RigidBodyDynamicsResult {
+    bool ok = false;
+    std::string error_or_reason;
+    int step_count = 0;
+    double final_time_s = 0.0;
+    std::array<double, 3> final_cog_position_world_m = {0.0, 0.0, 0.0};
+    std::array<double, 3> final_vel_world_m_s = {0.0, 0.0, 0.0};
+    std::array<double, 4> final_quaternion_wxyz = {1.0, 0.0, 0.0, 0.0};
+    std::array<double, 3> final_omega_body_rad_s = {0.0, 0.0, 0.0};
+    std::array<double, 3> initial_linear_momentum_world_ns = {0.0, 0.0, 0.0};
+    std::array<double, 3> final_linear_momentum_world_ns = {0.0, 0.0, 0.0};
+    std::array<double, 3> initial_angular_momentum_world_nms = {0.0, 0.0, 0.0};
+    std::array<double, 3> final_angular_momentum_world_nms = {0.0, 0.0, 0.0};
+    double initial_kinetic_energy_j = 0.0;
+    double final_kinetic_energy_j = 0.0;
+    double initial_potential_energy_j = 0.0;
+    double final_potential_energy_j = 0.0;
+    double initial_total_mechanical_energy_j = 0.0;
+    double final_total_mechanical_energy_j = 0.0;
+    double cumulative_external_work_j = 0.0;
+    double work_energy_balance_err_j = 0.0;
+    std::array<double, 3> net_force_world_n = {0.0, 0.0, 0.0};
+    std::array<double, 3> net_torque_about_cog_body_nm = {0.0, 0.0, 0.0};
+    std::array<double, 3> final_accel_world_m_s2 = {0.0, 0.0, 0.0};
+    std::array<double, 3> final_alpha_body_rad_s2 = {0.0, 0.0, 0.0};
+    double max_quat_norm_drift = 0.0;
+};
+
+struct FrictionContactCheck {
+    int normal_multiplier_index = -1;
+    std::vector<int> tangential_multiplier_indices;
+    double mu_static = 0.0;
+    double mu_kinetic = 0.0;
+};
+
+struct ConstrainedMultibodyStepInput {
+    int n_dof = 0;
+    int n_constraints = 0;
+    std::vector<double> mass_matrix_rowmajor;   // n_dof x n_dof SPD
+    std::vector<double> jacobian_rowmajor;      // n_constraints x n_dof
+    std::vector<double> generalized_forces;     // n_dof
+    std::vector<double> jdot_times_v;           // n_constraints (optional, default 0)
+    std::vector<double> constraint_g;           // n_constraints (optional position error)
+    std::vector<double> current_vel;            // n_dof (optional generalized velocity v)
+    double baumgarte_kp = 0.0;
+    double baumgarte_kd = 0.0;
+    std::vector<FrictionContactCheck> friction_checks;
+};
+
+struct ConstrainedMultibodyStepResult {
+    bool ok = false;
+    bool redundant_or_singular_constraints = false;
+    std::string error_or_status;
+    int constraint_rank = 0;
+    std::vector<double> qddot;
+    std::vector<double> lambda;
+    double max_accel_constraint_residual = 0.0;
+    double max_kkt_residual = 0.0;
+    double max_constraint_vel_norm_inf = 0.0;
+    double constraint_virtual_power_w = 0.0;
+    double kkt_condition_inf = 0.0;
+    std::vector<bool> contact_static_sticking;
+    std::vector<bool> contact_slip_exceeded;
+};
+
+// Integrate unconstrained 6-DoF rigid body with full 3x3 inertia tensor, offset point forces,
+// active Hamilton wxyz kinematics, and conservation / work-energy ledger.
+RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &cfg);
+
+// Solve equality-constrained multibody DAE acceleration + Lagrange multipliers:
+// [M, -J^T; J, 0] * [qddot; lambda] = [f; -(Jdot*v + kd*(J*v) + kp*g)].
+ConstrainedMultibodyStepResult solve_constrained_multibody_step(const ConstrainedMultibodyStepInput &in);
 
 } // namespace lab

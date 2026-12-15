@@ -213,7 +213,14 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         }
     }
 
-    // 1. Discretize geometry AABB & select active hex elements from closed surface / proximity
+    // 1. Validate surface topology & discretize active hexahedral elements via strict solid interior occupancy
+    const SurfaceIntegrityReport surf_info = validate_cad_surface_integrity(verts, indices, {}, false);
+    if (surf_info.has_nonfinite_coords || surf_info.has_invalid_indices) {
+        res.nonfinite_detected = surf_info.has_nonfinite_coords;
+        res.termination_reason = surf_info.detail.empty() ? "INVALID_SURFACE" : surf_info.detail;
+        return res;
+    }
+
     std::array<double, 3> bmin{1e30, 1e30, 1e30}, bmax{-1e30, -1e30, -1e30};
     for (const auto &v : verts) {
         for (int a = 0; a < 3; ++a) {
@@ -234,7 +241,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     const double dx = ext[0] / nx, dy = ext[1] / ny, dz = ext[2] / nz;
 
     std::vector<uint8_t> elem_active(nx * ny * nz, 0);
-    const double pad_r = 0.65 * std::sqrt(dx * dx + dy * dy + dz * dz);
     const std::size_t n_tris = indices.size() / 3;
     std::vector<std::array<double, 3>> tri_ctrs(n_tris), tri_nrms(n_tris);
     std::vector<double> tri_area(n_tris, 0.0);
@@ -250,17 +256,164 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         const double dl = std::sqrt(cx * cx + cy * cy + cz * cz);
         tri_area[t] = 0.5 * dl;
         tri_nrms[t] = (dl > 1e-14) ? std::array<double, 3>{cx / dl, cy / dl, cz / dl} : std::array<double, 3>{0, 0, 0};
+    }
 
-        const int ix0 = std::clamp(static_cast<int>(std::floor((std::min({p0[0], p1[0], p2[0]}) - pad_r - bmin[0]) / dx)), 0, nx - 1);
-        const int ix1 = std::clamp(static_cast<int>(std::floor((std::max({p0[0], p1[0], p2[0]}) + pad_r - bmin[0]) / dx)), 0, nx - 1);
-        const int iy0 = std::clamp(static_cast<int>(std::floor((std::min({p0[1], p1[1], p2[1]}) - pad_r - bmin[1]) / dy)), 0, ny - 1);
-        const int iy1 = std::clamp(static_cast<int>(std::floor((std::max({p0[1], p1[1], p2[1]}) + pad_r - bmin[1]) / dy)), 0, ny - 1);
-        const int iz0 = std::clamp(static_cast<int>(std::floor((std::min({p0[2], p1[2], p2[2]}) - pad_r - bmin[2]) / dz)), 0, nz - 1);
-        const int iz1 = std::clamp(static_cast<int>(std::floor((std::max({p0[2], p1[2], p2[2]}) + pad_r - bmin[2]) / dz)), 0, nz - 1);
-        for (int ix = ix0; ix <= ix1; ++ix)
-            for (int iy = iy0; iy <= iy1; ++iy)
-                for (int iz = iz0; iz <= iz1; ++iz)
-                    elem_active[(ix * ny + iy) * nz + iz] = 1;
+    auto point_winding = [&](const std::array<double, 3> &p) -> double {
+        double sum = 0.0;
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &a = verts[indices[3 * t]];
+            const auto &b = verts[indices[3 * t + 1]];
+            const auto &c = verts[indices[3 * t + 2]];
+            const double pax = a[0] - p[0], pay = a[1] - p[1], paz = a[2] - p[2];
+            const double pbx = b[0] - p[0], pby = b[1] - p[1], pbz = b[2] - p[2];
+            const double pcx = c[0] - p[0], pcy = c[1] - p[1], pcz = c[2] - p[2];
+            const double la = std::sqrt(pax * pax + pay * pay + paz * paz);
+            const double lb = std::sqrt(pbx * pbx + pby * pby + pbz * pbz);
+            const double lc = std::sqrt(pcx * pcx + pcy * pcy + pcz * pcz);
+            if (la < 1e-12 || lb < 1e-12 || lc < 1e-12) continue;
+            const double crx = pby * pcz - pbz * pcy;
+            const double cry = pbz * pcx - pbx * pcz;
+            const double crz = pbx * pcy - pby * pcx;
+            const double det = pax * crx + pay * cry + paz * crz;
+            const double dab = pax * pbx + pay * pby + paz * pbz;
+            const double dbc = pbx * pcx + pby * pcy + pbz * pcz;
+            const double dca = pcx * pax + pcy * pay + pcz * paz;
+            const double den = la * lb * lc + dab * lc + dbc * la + dca * lb;
+            sum += 2.0 * std::atan2(det, den);
+        }
+        return sum / (4.0 * 3.14159265358979323846);
+    };
+
+    auto tri_intersects_shrunk_box = [](const std::array<float, 3> &a,
+                                        const std::array<float, 3> &b,
+                                        const std::array<float, 3> &c,
+                                        const std::array<double, 3> &bcenter,
+                                        const std::array<double, 3> &half_ext) -> bool {
+        const double v0[3] = {a[0] - bcenter[0], a[1] - bcenter[1], a[2] - bcenter[2]};
+        const double v1[3] = {b[0] - bcenter[0], b[1] - bcenter[1], b[2] - bcenter[2]};
+        const double v2[3] = {c[0] - bcenter[0], c[1] - bcenter[1], c[2] - bcenter[2]};
+        for (int axis = 0; axis < 3; ++axis) {
+            const double mn = std::min({v0[axis], v1[axis], v2[axis]});
+            const double mx = std::max({v0[axis], v1[axis], v2[axis]});
+            if (mn >= half_ext[axis] || mx <= -half_ext[axis]) return false;
+        }
+        const double e0[3] = {v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]};
+        const double e1[3] = {v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2]};
+        const double e2[3] = {v0[0] - v2[0], v0[1] - v2[1], v0[2] - v2[2]};
+        const double nrm[3] = {
+            e0[1] * (v2[2] - v0[2]) - e0[2] * (v2[1] - v0[1]),
+            e0[2] * (v2[0] - v0[0]) - e0[0] * (v2[2] - v0[2]),
+            e0[0] * (v2[1] - v0[1]) - e0[1] * (v2[0] - v0[0]),
+        };
+        const double d_nrm = nrm[0] * v0[0] + nrm[1] * v0[1] + nrm[2] * v0[2];
+        const double r_nrm = half_ext[0] * std::abs(nrm[0]) + half_ext[1] * std::abs(nrm[1]) + half_ext[2] * std::abs(nrm[2]);
+        if (std::abs(d_nrm) >= r_nrm) return false;
+        const double *edges[3] = {e0, e1, e2};
+        for (const double *e : edges) {
+            // 9 cross-product separating axes e x {ex, ey, ez}
+            const double ax = std::abs(e[0]), ay = std::abs(e[1]), az = std::abs(e[2]);
+            { // e x ex = (0, -ez, ey)
+                const double p0 = -e[2] * v0[1] + e[1] * v0[2];
+                const double p1 = -e[2] * v1[1] + e[1] * v1[2];
+                const double p2 = -e[2] * v2[1] + e[1] * v2[2];
+                const double rad = az * half_ext[1] + ay * half_ext[2];
+                if (std::min({p0, p1, p2}) >= rad || std::max({p0, p1, p2}) <= -rad) return false;
+            }
+            { // e x ey = (ez, 0, -ex)
+                const double p0 = e[2] * v0[0] - e[0] * v0[2];
+                const double p1 = e[2] * v1[0] - e[0] * v1[2];
+                const double p2 = e[2] * v2[0] - e[0] * v2[2];
+                const double rad = az * half_ext[0] + ax * half_ext[2];
+                if (std::min({p0, p1, p2}) >= rad || std::max({p0, p1, p2}) <= -rad) return false;
+            }
+            { // e x ez = (-ey, ex, 0)
+                const double p0 = -e[1] * v0[0] + e[0] * v0[1];
+                const double p1 = -e[1] * v1[0] + e[0] * v1[1];
+                const double p2 = -e[1] * v2[0] + e[0] * v2[1];
+                const double rad = ay * half_ext[0] + ax * half_ext[1];
+                if (std::min({p0, p1, p2}) >= rad || std::max({p0, p1, p2}) <= -rad) return false;
+            }
+        }
+        return true;
+    };
+
+    bool used_thin_envelope_fallback = false;
+    const std::array<double, 3> half_shrunk{
+        dx * (0.5 - 1e-5), dy * (0.5 - 1e-5), dz * (0.5 - 1e-5)};
+    if (surf_info.closed && surf_info.cad_solid_volume_m3 > 1e-14) {
+        // Strict closed-solid interior occupancy + zero-padding strict-interior SAT surface crossing.
+        for (int ix = 0; ix < nx; ++ix) {
+            for (int iy = 0; iy < ny; ++iy) {
+                for (int iz = 0; iz < nz; ++iz) {
+                    const double x0 = bmin[0] + ix * dx;
+                    const double y0 = bmin[1] + iy * dy;
+                    const double z0 = bmin[2] + iz * dz;
+                    if (std::abs(point_winding({x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz})) >= 0.5) {
+                        elem_active[(ix * ny + iy) * nz + iz] = 1;
+                        continue;
+                    }
+                    int in_cnt = 0;
+                    for (double ox : {0.25, 0.75}) {
+                        for (double oy : {0.25, 0.75}) {
+                            for (double oz : {0.25, 0.75}) {
+                                if (std::abs(point_winding({x0 + ox * dx, y0 + oy * dy, z0 + oz * dz})) >= 0.5) {
+                                    ++in_cnt;
+                                }
+                            }
+                        }
+                    }
+                    if (in_cnt >= 2) {
+                        elem_active[(ix * ny + iy) * nz + iz] = 1;
+                    }
+                }
+            }
+        }
+        // Check thin solid features strictly passing through shrunk cell interiors (never padding into exterior air/cavities)
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &p0 = verts[indices[3 * t]];
+            const auto &p1 = verts[indices[3 * t + 1]];
+            const auto &p2 = verts[indices[3 * t + 2]];
+            const int ix0 = std::clamp(static_cast<int>(std::floor((std::min({p0[0], p1[0], p2[0]}) - bmin[0]) / dx)), 0, nx - 1);
+            const int ix1 = std::clamp(static_cast<int>(std::floor((std::max({p0[0], p1[0], p2[0]}) - bmin[0]) / dx)), 0, nx - 1);
+            const int iy0 = std::clamp(static_cast<int>(std::floor((std::min({p0[1], p1[1], p2[1]}) - bmin[1]) / dy)), 0, ny - 1);
+            const int iy1 = std::clamp(static_cast<int>(std::floor((std::max({p0[1], p1[1], p2[1]}) - bmin[1]) / dy)), 0, ny - 1);
+            const int iz0 = std::clamp(static_cast<int>(std::floor((std::min({p0[2], p1[2], p2[2]}) - bmin[2]) / dz)), 0, nz - 1);
+            const int iz1 = std::clamp(static_cast<int>(std::floor((std::max({p0[2], p1[2], p2[2]}) - bmin[2]) / dz)), 0, nz - 1);
+            for (int ix = ix0; ix <= ix1; ++ix) {
+                for (int iy = iy0; iy <= iy1; ++iy) {
+                    for (int iz = iz0; iz <= iz1; ++iz) {
+                        if (elem_active[(ix * ny + iy) * nz + iz]) continue;
+                        const std::array<double, 3> bc{
+                            bmin[0] + (ix + 0.5) * dx,
+                            bmin[1] + (iy + 0.5) * dy,
+                            bmin[2] + (iz + 0.5) * dz};
+                        if (tri_intersects_shrunk_box(p0, p1, p2, bc, half_shrunk)) {
+                            elem_active[(ix * ny + iy) * nz + iz] = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (std::count(elem_active.begin(), elem_active.end(), 1) == 0) {
+        // Zero-padding surface-intersection occupancy ONLY for open/sub-voxel thin shells; never claims tight mass match.
+        used_thin_envelope_fallback = true;
+        const double tight_eps = 1e-9;
+        for (std::size_t t = 0; t < n_tris; ++t) {
+            const auto &p0 = verts[indices[3 * t]];
+            const auto &p1 = verts[indices[3 * t + 1]];
+            const auto &p2 = verts[indices[3 * t + 2]];
+            const int ix0 = std::clamp(static_cast<int>(std::floor((std::min({p0[0], p1[0], p2[0]}) - tight_eps - bmin[0]) / dx)), 0, nx - 1);
+            const int ix1 = std::clamp(static_cast<int>(std::floor((std::max({p0[0], p1[0], p2[0]}) + tight_eps - bmin[0]) / dx)), 0, nx - 1);
+            const int iy0 = std::clamp(static_cast<int>(std::floor((std::min({p0[1], p1[1], p2[1]}) - tight_eps - bmin[1]) / dy)), 0, ny - 1);
+            const int iy1 = std::clamp(static_cast<int>(std::floor((std::max({p0[1], p1[1], p2[1]}) + tight_eps - bmin[1]) / dy)), 0, ny - 1);
+            const int iz0 = std::clamp(static_cast<int>(std::floor((std::min({p0[2], p1[2], p2[2]}) - tight_eps - bmin[2]) / dz)), 0, nz - 1);
+            const int iz1 = std::clamp(static_cast<int>(std::floor((std::max({p0[2], p1[2], p2[2]}) + tight_eps - bmin[2]) / dz)), 0, nz - 1);
+            for (int ix = ix0; ix <= ix1; ++ix)
+                for (int iy = iy0; iy <= iy1; ++iy)
+                    for (int iz = iz0; iz <= iz1; ++iz)
+                        elem_active[(ix * ny + iy) * nz + iz] = 1;
+        }
     }
 
     const int n_nx = nx + 1, n_ny = ny + 1, n_nz = nz + 1;
@@ -343,9 +496,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
     double min_jac = std::numeric_limits<double>::max();
     double total_mass = 0.0;
+    double total_mesh_vol = 0.0;
     std::array<double, 3> com_num{0.0, 0.0, 0.0};
     std::vector<std::vector<int>> elem_conn_list;
     elem_conn_list.reserve(elems.size());
+    res.equilibrium.element_region_ids.assign(elems.size(), cfg.material_id.empty() ? "homogeneous_solid_region" : cfg.material_id);
     for (auto &he : elems) {
         std::array<std::array<double, 3>, 8> xn{};
         std::vector<int> conn_v(8);
@@ -362,28 +517,52 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         }
         he.vol_m3 = evol;
         he.mass_kg = cfg.density_kg_m3 * evol;
+        total_mesh_vol += evol;
         total_mass += he.mass_kg;
         for (int c = 0; c < 3; ++c) com_num[c] += he.mass_kg * he.center[c];
     }
     res.min_jacobian = std::isfinite(min_jac) && res.n_elements > 0 ? min_jac : 0.0;
+    res.equilibrium.geometry_solid_volume_m3 = surf_info.closed ? surf_info.cad_solid_volume_m3 : 0.0;
+    res.equilibrium.geometry_solid_mass_kg = res.equilibrium.geometry_solid_volume_m3 * cfg.density_kg_m3;
+    res.equilibrium.mesh_integrated_volume_m3 = total_mesh_vol;
+    res.equilibrium.mesh_integrated_mass_kg = total_mass;
     res.equilibrium.structural_mass_kg = total_mass;
     if (total_mass > 0.0) {
         res.equilibrium.center_of_mass_m = {com_num[0] / total_mass, com_num[1] / total_mass, com_num[2] / total_mass};
     }
-    if (cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg)) {
-        res.equilibrium.expected_assembly_mass_kg = cfg.expected_assembly_mass_kg;
-        res.equilibrium.mass_discrepancy_ratio = total_mass / cfg.expected_assembly_mass_kg;
-        const bool ok_ratio =
+    const double audit_ref_mass = (cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg))
+                                      ? cfg.expected_assembly_mass_kg
+                                      : (res.equilibrium.geometry_solid_mass_kg > 0.0 ? res.equilibrium.geometry_solid_mass_kg : 0.0);
+    if (audit_ref_mass > 0.0 && std::isfinite(audit_ref_mass)) {
+        res.equilibrium.expected_assembly_mass_kg = audit_ref_mass;
+        res.equilibrium.mass_discrepancy_ratio = total_mass / audit_ref_mass;
+        const bool gross_ok =
             std::isfinite(res.equilibrium.mass_discrepancy_ratio) &&
             res.equilibrium.mass_discrepancy_ratio >= 0.5 &&
             res.equilibrium.mass_discrepancy_ratio <= 2.0;
-        res.equilibrium.mass_consistency_verified = ok_ratio;
-        res.equilibrium.mass_consistency_status = ok_ratio ? "CONSISTENT" : "GROSS_MESH_MASS_MISMATCH_UNQUALIFIED";
-        if (!ok_ratio) {
+        const bool tight_ok =
+            !used_thin_envelope_fallback &&
+            std::isfinite(res.equilibrium.mass_discrepancy_ratio) &&
+            res.equilibrium.mass_discrepancy_ratio >= 0.95 &&
+            res.equilibrium.mass_discrepancy_ratio <= 1.05;
+        res.equilibrium.gross_mass_band_passed = gross_ok;
+        res.equilibrium.tight_mesh_mass_verified = tight_ok;
+        res.equilibrium.mass_consistency_verified = tight_ok;
+        if (tight_ok) {
+            res.equilibrium.mass_consistency_status = "MESH_MASS_VERIFIED_WITHIN_5PCT";
+        } else if (gross_ok) {
+            res.equilibrium.mass_consistency_status = used_thin_envelope_fallback
+                ? "UNRESOLVED_THIN_SHELL_ENVELOPE_GROSS_2X_ONLY"
+                : "GROSS_SCREENING_ONLY_WITHIN_2X_BAND";
+        } else {
+            res.equilibrium.mass_consistency_status = "GROSS_MESH_MASS_MISMATCH_UNQUALIFIED";
+        }
+        if (!tight_ok) {
             res.warnings.push_back(
-                "Structural mesh mass (" + std::to_string(total_mass) + " kg) diverges from assembly reference mass (" +
-                std::to_string(cfg.expected_assembly_mass_kg) + " kg, ratio=" +
-                std::to_string(res.equilibrium.mass_discrepancy_ratio) + "x): self-weight/authoritative acceptance withheld.");
+                "Structural mesh integrated mass (" + std::to_string(total_mass) + " kg) diverges from reference (" +
+                std::to_string(audit_ref_mass) + " kg, ratio=" +
+                std::to_string(res.equilibrium.mass_discrepancy_ratio) + "x; status=" +
+                res.equilibrium.mass_consistency_status + "): authoritative structural acceptance withheld.");
         }
     }
     if (res.inverted_elements > 0 || res.min_jacobian <= 0.0) {

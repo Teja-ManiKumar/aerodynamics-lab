@@ -41,10 +41,25 @@ struct SurfaceIntegrityReport {
     int degenerate_triangles = 0;
     int duplicate_triangles = 0;
     int self_intersections = 0;
+    int component_count = 0;
+    int closed_valid_components = 0;
+    int nested_cavity_count = 0;
+    bool has_overlapping_components = false;
     double cad_surface_area_m2 = 0.0;
-    double cad_solid_volume_m3 = 0.0; // signed volume with centroid shift
+    double cad_solid_volume_m3 = 0.0; // union solid volume (or net cavity-subtracted signed volume)
+    double per_component_signed_volume_sum_m3 = 0.0;
+    double union_solid_volume_m3 = 0.0;
+    double union_surface_area_m2 = 0.0;
+    std::vector<double> component_volumes_m3{};
     std::string detail{};
 };
+
+// Error-free-transformation double-double adaptive 3D orientation predicate: positive iff d lies below oriented plane (a,b,c).
+double orient3d_robust(
+    const std::array<double, 3> &a,
+    const std::array<double, 3> &b,
+    const std::array<double, 3> &c,
+    const std::array<double, 3> &d);
 
 struct CutCellMeshConfig {
     int nx = 22;
@@ -64,6 +79,9 @@ struct CutCellMeshConfig {
     bool allow_overlapping_multi_part = false;
     bool reject_split_cell_fragments = true;
     double tiny_cell_vol_frac_threshold = 0.25;
+    bool allow_grid_clamping = true;
+    bool reject_unresolved_components = false;
+    bool align_axes_to_thin_features = false;
     bool use_custom_axis_coords = false;
     std::vector<double> custom_x_coords_m{};
     std::vector<double> custom_y_coords_m{};
@@ -149,7 +167,15 @@ struct StructuralEquilibriumReport {
     double expected_assembly_mass_kg = 0.0;
     double mass_discrepancy_ratio = 0.0;
     bool mass_consistency_verified = true;
+    bool gross_mass_band_passed = true;
+    bool tight_mesh_mass_verified = false;
+    double geometry_solid_volume_m3 = 0.0;
+    double mesh_integrated_volume_m3 = 0.0;
+    double geometry_solid_mass_kg = 0.0;
+    double mesh_integrated_mass_kg = 0.0;
+    double lumped_nonstructural_mass_kg = 0.0;
     std::string mass_consistency_status = "UNCHECKED_NO_REFERENCE_MASS";
+    std::vector<std::string> element_region_ids{};
 };
 
 struct ConformalFeaLoadConfig {
@@ -279,6 +305,15 @@ struct ConformalCfdMesh {
     double bg_total_vol_m3 = 0.0;
     bool solid_contained_in_domain = false;
     int split_cell_fragments_detected = 0;
+    int requested_nx = 0;
+    int requested_ny = 0;
+    int requested_nz = 0;
+    bool resolution_clamped = false;
+    std::size_t estimated_memory_bytes = 0;
+    int total_component_count = 0;
+    int unresolved_component_count = 0;
+    double subcell_solid_volume_m3 = 0.0;
+    std::vector<int> unresolved_component_ids{};
     std::vector<std::array<int, 3>> cell_grid_ijk;
 };
 

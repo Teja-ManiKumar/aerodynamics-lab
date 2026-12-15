@@ -1,0 +1,105 @@
+{
+  "schema_version": "1.0",
+  "phase": "F2_MATHEMATICAL_MECHANICAL_COMPUTATIONAL_FOUNDATIONS",
+  "starting_commit": "908050b029350cc6a389f9e7c57c3e7f20b82e72",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49550195023",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 393.08,
+      "engineering_mass_properties_sec": 1.31,
+      "engineering_mms_vv_sec": 379.31,
+      "engineering_amr_sparse_sec": 0.70
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 482.70,
+      "native_cad_tests_sec": 95.65
+    },
+    "python_pytest": {
+      "passed": 1624,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1631,
+      "duration": "27m54s"
+    },
+    "governance_checks": {
+      "export_contracts": "passed",
+      "reconcile_registry": "passed",
+      "check_master_plan": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f2_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "N04_GAP01_cfd_solid_volume_representation": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Separated per-component vs CSG union solid volume and unburied surface area in validate_cad_surface_integrity; distinguished intra-component self-intersections from cross-component union overlaps; eliminated <= 1e-12/nonfinite cad_solid_volume_m3 volume_rep_ok bypasses in viscous_3d_cfd.cpp; added requested vs effective resolution tracking, explicit unresolved component reporting, and thin-feature axis alignment in build_cutcell_cfd_mesh."
+    },
+    "N08_GAP03_structural_mass_discrepancy": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed 0.65*diag triangle-AABB air dilation in nonlinear_fea.cpp and 0.35*min(dx,dy,dz) exterior air activation in generate_conformal_solid_fea_mesh; replaced with closed-solid winding + zero-pad shrunk-box SAT surface crossing and Jacobian-guarded vertex snapping; added tiered mass_consistency_status separating MESH_MASS_VERIFIED_WITHIN_5PCT, GROSS_SCREENING_ONLY_WITHIN_2X_BAND, UNRESOLVED_THIN_SHELL_ENVELOPE_GROSS_2X_ONLY, and GROSS_MESH_MASS_MISMATCH_UNQUALIFIED."
+    },
+    "D06_D18_mechanical_constraints_and_mobility": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Included all non-grounded unconstrained bodies (6 DoF each) in col_map across C++ mechanical_mates.cpp and Python mechanical_mates.py; replaced unscaled Gaussian rank with characteristic-length equilibrated column-pivoted QR rank (scale-invariant across 1e-3..1e3); eliminated fabricated bearing reaction heuristics in favor of UNAVAILABLE_KINEMATIC_ONLY status when dynamic equilibrium loads are absent."
+    },
+    "amr_prism_element_accounting": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Separated planned_prism_cell_estimate from validated 6-node VTK_WEDGE prism_cells_generated (checking 3-tet signed volumes); measured actual octree face non-orthogonality and relative volume conservation (< 1e-10); reported explicit capability_classification."
+    }
+  },
+  "analytical_verification": {
+    "section_a_mathematics": {
+      "si_electrical_thermal_quantities": "passed_compile_time_static_assert",
+      "condition_number_inf": "passed_well_conditioned_100_and_singular_detection",
+      "column_pivoted_qr_rank_nullspace": "passed_rank2_nullspace_res_lt_1e-12",
+      "generalized_sym_eigen": "passed_exact_2x2_res_lt_1e-11",
+      "newton_scalar_and_vector": "passed_cbrt2_and_circle_line_lt_1e-11",
+      "central_diff_gauss_legendre_simpson": "passed_cos_x5_sin_pi"
+    },
+    "section_b_c_geometry_and_meshing": {
+      "orient3d_robust_near_collinear_and_coplanar": "passed",
+      "overlapping_boxes_union": {
+        "union_volume_m3": 1.5,
+        "union_surface_area_m2": 8.0,
+        "component_count": 2,
+        "has_overlapping_components": true,
+        "valid": true
+      },
+      "hollow_box_cavity": {
+        "volume_m3": 0.875,
+        "component_count": 2,
+        "nested_cavity_count": 1
+      },
+      "thin_plate_4mm_aligned_and_tilted_cfd": "passed_refusal_on_underresolved_coarse_tilted_plate"
+    },
+    "section_d_structural_occupancy_and_mass": {
+      "hollow_box_fea_mass_kg": 0.875,
+      "aligned_4mm_plate_exact_mass": "MESH_MASS_VERIFIED_WITHIN_5PCT",
+      "tilted_4mm_plate_coarse_grid": "GROSS_MESH_MASS_MISMATCH_UNQUALIFIED",
+      "phase6a_structural_negative_tests": "14/14"
+    },
+    "section_e_f_rigid_and_multibody_mechanics": {
+      "cog_line_force_rk4": "passed_exact_kinematics_zero_spin",
+      "offset_force_rk4_work_energy": "passed_work_energy_err_lt_1e-6",
+      "rotated_asymmetric_3x3_inertia_tumble": "passed_H_world_and_KE_conserved_lt_1e-7",
+      "kkt_pendulum_centripetal_tension_and_redundant_refusal": "passed_res_lt_1e-11",
+      "unconstrained_body_6dof_and_scaled_qr_invariance": "passed_1e-3_to_1e3_cpp_and_python"
+    }
+  }
+}

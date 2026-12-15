@@ -311,6 +311,11 @@ struct ViscousCfdResult {
     double represented_solid_volume_m3 = 0.0;
     double represented_fluid_volume_m3 = 0.0;
     double represented_wall_area_m2 = 0.0;
+    double subcell_solid_volume_m3 = 0.0;
+    int total_component_count = 0;
+    int unresolved_component_count = 0;
+    bool gross_volume_guard_passed = false;
+    bool domain_geometry_resolved = false;
     double volume_error_rel = std::numeric_limits<double>::quiet_NaN();
     double area_error_rel = std::numeric_limits<double>::quiet_NaN();
     double max_closure_error = 0.0;

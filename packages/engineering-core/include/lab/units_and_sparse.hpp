@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -9,8 +11,8 @@
 namespace lab {
 namespace units {
 
-// Compile-time SI dimensional quantity: [kg^M * m^L * s^T * K^K].
-template <int M, int L, int T, int K = 0>
+// Compile-time SI dimensional quantity: [kg^M * m^L * s^T * K^K * A^I].
+template <int M, int L, int T, int K = 0, int I = 0>
 struct Quantity {
     double value = 0.0;
 
@@ -23,26 +25,26 @@ struct Quantity {
     constexpr Quantity operator*(double s) const { return Quantity(value * s); }
     constexpr Quantity operator/(double s) const { return Quantity(value / s); }
 
-    template <int M2, int L2, int T2, int K2>
-    constexpr Quantity<M + M2, L + L2, T + T2, K + K2> operator*(Quantity<M2, L2, T2, K2> rhs) const {
-        return Quantity<M + M2, L + L2, T + T2, K + K2>(value * rhs.value);
+    template <int M2, int L2, int T2, int K2, int I2>
+    constexpr Quantity<M + M2, L + L2, T + T2, K + K2, I + I2> operator*(Quantity<M2, L2, T2, K2, I2> rhs) const {
+        return Quantity<M + M2, L + L2, T + T2, K + K2, I + I2>(value * rhs.value);
     }
 
-    template <int M2, int L2, int T2, int K2>
-    constexpr Quantity<M - M2, L - L2, T - T2, K - K2> operator/(Quantity<M2, L2, T2, K2> rhs) const {
-        return Quantity<M - M2, L - L2, T - T2, K - K2>(value / rhs.value);
+    template <int M2, int L2, int T2, int K2, int I2>
+    constexpr Quantity<M - M2, L - L2, T - T2, K - K2, I - I2> operator/(Quantity<M2, L2, T2, K2, I2> rhs) const {
+        return Quantity<M - M2, L - L2, T - T2, K - K2, I - I2>(value / rhs.value);
     }
 
     constexpr bool operator<(Quantity rhs) const { return value < rhs.value; }
     constexpr bool operator>(Quantity rhs) const { return value > rhs.value; }
     constexpr bool operator<=(Quantity rhs) const { return value <= rhs.value; }
     constexpr bool operator>=(Quantity rhs) const { return value >= rhs.value; }
-    double si() const noexcept { return value; }
+    constexpr double si() const noexcept { return value; }
 };
 
-template <int M, int L, int T, int K>
-constexpr Quantity<M, L, T, K> operator*(double s, Quantity<M, L, T, K> q) {
-    return Quantity<M, L, T, K>(s * q.value);
+template <int M, int L, int T, int K, int I>
+constexpr Quantity<M, L, T, K, I> operator*(double s, Quantity<M, L, T, K, I> q) {
+    return Quantity<M, L, T, K, I>(s * q.value);
 }
 
 using Dimensionless = Quantity<0, 0, 0, 0>;
@@ -62,12 +64,64 @@ using KinematicViscosity = Quantity<0, 2, -1, 0>;
 using Energy = Quantity<1, 2, -2, 0>;
 using HeatFlux = Quantity<1, 0, -3, 0>;
 using Power = Quantity<1, 2, -3, 0>;
+using Current = Quantity<0, 0, 0, 0, 1>;
+using Charge = Quantity<0, 0, 1, 0, 1>;
+using Voltage = Quantity<1, 2, -3, 0, -1>;
+using ElectricalResistance = Quantity<1, 2, -3, 0, -2>;
+using Capacitance = Quantity<-1, -2, 4, 0, 2>;
+using Inductance = Quantity<1, 2, -2, 0, -2>;
+using ThermalConductivity = Quantity<1, 1, -3, -1, 0>;
+
+// Semantic distinctions for quantities sharing identical base exponents (Torque != Energy; AbsoluteTemperature != TemperatureDelta).
+struct Torque {
+    double value = 0.0;
+    constexpr Torque() = default;
+    constexpr explicit Torque(double nm_val) : value(nm_val) {}
+    constexpr Torque operator+(Torque rhs) const { return Torque(value + rhs.value); }
+    constexpr Torque operator-(Torque rhs) const { return Torque(value - rhs.value); }
+    constexpr Torque operator-() const { return Torque(-value); }
+    constexpr Torque operator*(double s) const { return Torque(value * s); }
+    constexpr Torque operator/(double s) const { return Torque(value / s); }
+    constexpr Power power_at_omega(double rad_per_s) const { return Power(value * rad_per_s); }
+    constexpr double si() const noexcept { return value; }
+};
+inline constexpr Torque newton_meters(double nm) { return Torque(nm); }
+inline constexpr Torque torque_from_force_arm(Force f, Length lever) { return Torque(f.si() * lever.si()); }
+
+struct TemperatureDelta {
+    double value = 0.0;
+    constexpr TemperatureDelta() = default;
+    constexpr explicit TemperatureDelta(double d_k) : value(d_k) {}
+    constexpr TemperatureDelta operator+(TemperatureDelta rhs) const { return TemperatureDelta(value + rhs.value); }
+    constexpr TemperatureDelta operator-(TemperatureDelta rhs) const { return TemperatureDelta(value - rhs.value); }
+    constexpr TemperatureDelta operator*(double s) const { return TemperatureDelta(value * s); }
+    constexpr double si() const noexcept { return value; }
+};
+
+struct AbsoluteTemperature {
+    double kelvin_val = 288.15;
+    constexpr AbsoluteTemperature() = default;
+    constexpr explicit AbsoluteTemperature(double k) : kelvin_val(k) {}
+    constexpr AbsoluteTemperature operator+(TemperatureDelta dt) const { return AbsoluteTemperature(kelvin_val + dt.si()); }
+    constexpr AbsoluteTemperature operator-(TemperatureDelta dt) const { return AbsoluteTemperature(kelvin_val - dt.si()); }
+    constexpr TemperatureDelta operator-(AbsoluteTemperature rhs) const { return TemperatureDelta(kelvin_val - rhs.kelvin_val); }
+    constexpr double si() const noexcept { return kelvin_val; }
+};
+inline constexpr TemperatureDelta kelvin_delta(double dk) { return TemperatureDelta(dk); }
+inline constexpr AbsoluteTemperature absolute_kelvin(double k) { return AbsoluteTemperature(k); }
 
 inline constexpr Length meters(double v) { return Length(v); }
 inline constexpr Length millimeters(double mm) { return Length(mm * 1e-3); }
 inline constexpr Mass kilograms(double kg) { return Mass(kg); }
 inline constexpr Time seconds(double s) { return Time(s); }
 inline constexpr Temperature kelvin(double k) { return Temperature(k); }
+inline constexpr Current amperes(double a) { return Current(a); }
+inline constexpr Charge coulombs(double c) { return Charge(c); }
+inline constexpr Voltage volts(double v) { return Voltage(v); }
+inline constexpr ElectricalResistance ohms(double r) { return ElectricalResistance(r); }
+inline constexpr Capacitance farads(double c) { return Capacitance(c); }
+inline constexpr Inductance henries(double h) { return Inductance(h); }
+inline constexpr ThermalConductivity watts_per_m_k(double k) { return ThermalConductivity(k); }
 inline constexpr Velocity m_per_s(double v) { return Velocity(v); }
 inline constexpr Force newtons(double n) { return Force(n); }
 inline constexpr Pressure pascals(double pa) { return Pressure(pa); }
@@ -278,6 +332,126 @@ SymEigenReport solve_dense_sym_jacobi_checked(
     const std::vector<double> &a_sym,
     int max_sweeps = 60,
     double rel_tol = 1e-12);
+
+struct DenseConditionReport {
+    bool valid = false;
+    bool singular = false;
+    double norm_inf = 0.0;
+    double inv_norm_inf = 0.0;
+    double cond_inf = std::numeric_limits<double>::infinity();
+    std::string detail{};
+};
+
+DenseConditionReport estimate_dense_condition_inf(int n, const std::vector<double> &a);
+
+struct RankNullspaceReport {
+    bool valid = false;
+    bool near_singular = false;
+    int rows = 0;
+    int cols = 0;
+    int rank = 0;
+    double effective_tol = 0.0;
+    double max_diag_abs = 0.0;
+    double min_nonzero_diag_abs = 0.0;
+    double max_nullspace_residual_inf = 0.0;
+    std::vector<double> r_diag_abs;
+    std::vector<int> col_perm;
+    std::vector<std::vector<double>> nullspace_basis;
+    std::string detail{};
+};
+
+RankNullspaceReport compute_column_pivoted_qr_rank_nullspace(
+    int m,
+    int n,
+    const std::vector<double> &a_row_major,
+    double rtol = 1e-10,
+    double atol = 0.0);
+
+struct GeneralizedSymEigenReport {
+    bool converged = false;
+    int n = 0;
+    std::vector<double> eigenvalues;
+    std::vector<std::vector<double>> eigenvectors;
+    double max_residual_norm2 = 0.0;
+    double max_m_orthogonality_error = 0.0;
+    std::string termination_reason = "not_run";
+};
+
+GeneralizedSymEigenReport solve_generalized_sym_eigen_checked(
+    int n,
+    const std::vector<double> &k_sym,
+    const std::vector<double> &m_sym,
+    int max_sweeps = 60,
+    double rel_tol = 1e-12);
+
+struct ScalarRootReport {
+    bool converged = false;
+    bool bracketed = false;
+    double root = 0.0;
+    double f_val = 0.0;
+    double last_step = 0.0;
+    int iterations = 0;
+    std::string termination_reason = "not_run";
+};
+
+ScalarRootReport solve_scalar_newton_safeguarded(
+    const std::function<bool(double, double &, double &)> &fn,
+    double x_min,
+    double x_max,
+    double x0,
+    double f_tol = 1e-12,
+    double x_tol = 1e-12,
+    int max_iters = 100);
+
+struct VectorNewtonReport {
+    bool converged = false;
+    int iterations = 0;
+    std::vector<double> x;
+    double residual_norm2 = 0.0;
+    double last_step_norm2 = 0.0;
+    std::string termination_reason = "not_run";
+};
+
+VectorNewtonReport solve_vector_newton_checked(
+    const std::function<bool(const std::vector<double> &, std::vector<double> &, std::vector<double> &)> &fn_jac,
+    std::vector<double> x0,
+    double f_tol = 1e-11,
+    double x_tol = 1e-12,
+    int max_iters = 60);
+
+struct CentralDiffReport {
+    bool valid = false;
+    double derivative = 0.0;
+    double step_h = 0.0;
+    std::string detail{};
+};
+
+CentralDiffReport central_difference_derivative(
+    const std::function<double(double)> &f,
+    double x,
+    double scale_ref = 1.0);
+
+struct QuadratureResult {
+    bool valid = false;
+    double integral = 0.0;
+    double error_estimate = 0.0;
+    int evaluations = 0;
+    std::string method{};
+    std::string detail{};
+};
+
+QuadratureResult integrate_gauss_legendre_1d(
+    const std::function<double(double)> &f,
+    double a,
+    double b,
+    int panels = 1,
+    int order = 5);
+
+QuadratureResult integrate_simpson_1d(
+    const std::function<double(double)> &f,
+    double a,
+    double b,
+    int subintervals = 16);
 
 // Directly apply the fixed linear SPD multilevel preconditioner used by solve_cg_amg (for symmetry/positivity tests).
 bool apply_cg_amg_preconditioner(
