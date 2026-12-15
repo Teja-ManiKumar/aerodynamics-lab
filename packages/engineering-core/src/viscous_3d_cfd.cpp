@@ -325,6 +325,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.executed_closure = "RANS_KW_SST";
         res.turbulence_model_label = "Menter_SST_2003_WallFunc";
         res.turbulence_equation_status = "Solved_Menter_SST_2003";
+        res.turbulence_caveat = "Screening_SST2003_With_SpaldingWallFunc_SubjectToGridResolution";
         res.eddy_viscosity_enabled = true;
         res.wall_treatment_label = "Spalding_Wall_Function";
         res.wall_function_active = true;
@@ -336,6 +337,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.executed_closure = "DDES_SST";
         res.turbulence_model_label = "Menter_SST_2003_DDES";
         res.turbulence_equation_status = "Solved_DDES_SST_2003";
+        res.turbulence_caveat = "Unqualified_Screening_Hybrid_DDES_DependsOnSpanwiseAndWakeGrid";
         res.eddy_viscosity_enabled = true;
         res.wall_treatment_label = "Spalding_Wall_Function_DDES";
         res.wall_function_active = true;
@@ -347,6 +349,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.executed_closure = "LES_Smagorinsky";
         res.turbulence_model_label = "Smagorinsky_SGS_VanDriest";
         res.turbulence_equation_status = "Algebraic_Smagorinsky_SGS";
+        res.turbulence_caveat = "Unqualified_Algebraic_Smagorinsky_NotWallResolvedLES";
         res.eddy_viscosity_enabled = true;
         res.wall_treatment_label = "VanDriest_Damped_Direct";
         res.wall_function_active = true;
@@ -566,6 +569,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         ccfg.farfield_riemann_all_sides = (cfg.boundary_mode == ViscousBoundaryMode::BoxDirichletFarfield ||
                                            cfg.boundary_mode == ViscousBoundaryMode::HydrostaticClosedBox);
         ccfg.flow_from_pos_x = true;
+        ccfg.tri_solid_ids = cfg.tri_solid_ids;
         cut_cmesh = build_cutcell_cfd_mesh(verts, indices, {}, ccfg);
         res.mesh_status = cut_cmesh.mesh_status;
         res.surface_diag = cut_cmesh.surface_diag;
@@ -582,9 +586,12 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.represented_solid_volume_m3 = cut_cmesh.represented_solid_volume_m3;
         res.represented_fluid_volume_m3 = cut_cmesh.represented_fluid_volume_m3;
         res.represented_wall_area_m2 = cut_cmesh.represented_wall_area_m2;
+        res.discretized_cutcell_solid_volume_m3 = cut_cmesh.discretized_cutcell_solid_volume_m3;
         res.subcell_solid_volume_m3 = cut_cmesh.subcell_solid_volume_m3;
         res.total_component_count = cut_cmesh.total_component_count;
         res.unresolved_component_count = cut_cmesh.unresolved_component_count;
+        res.source_solid_ids = cut_cmesh.component_solid_ids;
+        res.geometry_accuracy_status = cut_cmesh.geometry_accuracy_status;
         res.volume_error_rel = cut_cmesh.volume_error_rel;
         res.area_error_rel = cut_cmesh.area_error_rel;
         res.max_closure_error = cut_cmesh.max_closure_error;
@@ -1097,8 +1104,8 @@ ViscousCfdResult solve_viscous_3d_cfd(
     constexpr double kSstSigW1 = 0.50, kSstSigW2 = 0.856;
     constexpr double kSstBeta1 = 0.075, kSstBeta2 = 0.0828, kSstBetaStar = 0.09;
     constexpr double kSstKappa = 0.41, kSstA1 = 0.31;
-    constexpr double kSstGamma1 = kSstBeta1 / kSstBetaStar - kSstSigW1 * kSstKappa * kSstKappa / 0.3;
-    constexpr double kSstGamma2 = kSstBeta2 / kSstBetaStar - kSstSigW2 * kSstKappa * kSstKappa / 0.3;
+    constexpr double kSstGamma1 = 5.0 / 9.0;
+    constexpr double kSstGamma2 = 0.44;
 
     const bool is_transient = (cfg.closure == ViscousClosureMode::DDES_SST ||
                                cfg.closure == ViscousClosureMode::LES_Smagorinsky);
@@ -2318,8 +2325,12 @@ ViscousCfdResult solve_viscous_3d_cfd(
 
                             double l_turb = std::sqrt(kc) / (kSstBetaStar * oc);
                             if (cfg.closure == ViscousClosureMode::DDES_SST) {
-                                const double rd = (mut[id] / rho_f[id] + nu) /
-                                                  std::max(1e-9, std::sqrt(dudx*dudx + dvdy*dvdy + dwdz*dwdz + 1e-6) * kSstKappa * kSstKappa * yw * yw);
+                                const double rd = compute_ddes_delay_rd(
+                                    mut[id] / rho_f[id], nu,
+                                    dudx, dudy, dudz,
+                                    dvdx, dvdy, dvdz,
+                                    dwdx, dwdy, dwdz,
+                                    yw, kSstKappa);
                                 const double fd = 1.0 - std::tanh(std::pow(8.0 * rd, 3.0));
                                 l_turb = l_turb - fd * std::max(0.0, l_turb - 0.65 * delta_les);
                             }
@@ -3191,7 +3202,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
         }
         const double total_t = n_steps * cfg.dt_s;
         const double f_shed = (zero_cross * 0.5) / std::max(1e-4, total_t);
-        res.strouhal_estimate = (f_shed > 0.0) ? (f_shed * l_ref / V_inf) : (0.198 * (1.0 - 19.7 / std::max(50.0, res.reynolds)));
+        res.strouhal_estimate = (V_inf > 1e-9 && f_shed > 0.0)
+                                    ? (f_shed * l_ref / V_inf)
+                                    : ((res.reynolds > 1.0) ? (0.198 * (1.0 - 19.7 / std::max(50.0, res.reynolds))) : 0.0);
     }
 
     // 6. Peak Mach + Q-Criterion Vortex Cores + Surface Triangle Field Sampling
@@ -3408,6 +3421,14 @@ ViscousCfdResult solve_viscous_3d_cfd(
         !require_immersed_ref ||
         (volume_rep_ok && std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 &&
          res.unresolved_component_count == 0);
+    const bool unresolved_comp_fail = require_immersed_ref && (res.unresolved_component_count > 0);
+    if (res.geometry_accuracy_status == "UNINITIALIZED") {
+        res.geometry_accuracy_status = !require_immersed_ref
+                                           ? "NOT_APPLICABLE"
+                                           : (res.domain_geometry_resolved
+                                                  ? "DOMAIN_RESOLVED"
+                                                  : (volume_rep_ok ? "COARSE_SCREENING_WITHIN_GROSS_GUARD" : "UNRESOLVED"));
+    }
     if (!valid_solid_ref) {
         res.mesh_status = MeshStatus::INVALID_SURFACE;
         res.mesh_mapping_error = "MISSING_OR_INVALID_REFERENCE_SOLID_VOLUME";
@@ -3421,9 +3442,19 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.warnings.push_back(
             "Immersed/cut-cell solid volume deviates by >75% from exact CAD solid volume (volume_error_rel=" +
             std::to_string(res.volume_error_rel) + "); solution rejected fail-closed.");
+    } else if (unresolved_comp_fail) {
+        res.mesh_status = MeshStatus::INSUFFICIENT_MESH_RESOLUTION;
+        res.mesh_mapping_error = "UNRESOLVED_SUBGRID_COMPONENT";
+        res.termination_reason = "UNRESOLVED_SUBGRID_COMPONENT";
+        res.warnings.push_back(
+            "One or more closed components have zero resolved interior grid nodes; solution rejected fail-closed.");
+    } else if (!res.domain_geometry_resolved && require_immersed_ref) {
+        res.warnings.push_back(
+            "Coarse screening within 75% volume guard (volume_error_rel=" + std::to_string(res.volume_error_rel) +
+            "); not domain-resolved (<15% error required).");
     }
     res.numerical_admissibility_ok = all_finite && res.axis_bounds_valid && res.mesh_mapping_verified &&
-                                     volume_rep_ok &&
+                                     volume_rep_ok && !unresolved_comp_fail &&
                                      res.redistribution_conservation_ok &&
                                      (!closed_box || res.neumann_pressure_nullspace_handled);
     res.model_applicability_ok = res.numerical_admissibility_ok &&

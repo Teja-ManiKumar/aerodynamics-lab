@@ -235,8 +235,11 @@ def run_authoritative_desktop_simulation(
             },
             "caveat_status": "SUPPORTED_WITH_CAVEATS",
         }
-        if icing.get("verdict") == "FAIL":
-            unverified.append("SEVERE_ICE_ACCRETION_LIMIT")
+        if icing.get("threshold_exceeded") or icing.get("verdict") in (
+            "FAIL",
+            "HEURISTIC_MASS_THRESHOLD_EXCEEDED_SCREENING_ONLY",
+        ):
+            unverified.append("SEVERE_ICE_ACCRETION_SCREENING_THRESHOLD_EXCEEDED")
 
     rho_scale = (plant.drag.rho_kg_m3 / SEA_LEVEL_AIR_DENSITY) if plant.drag is not None else 1.0
     seed = int(mission.get("seed", project.experiment.seed) if mission else project.experiment.seed)

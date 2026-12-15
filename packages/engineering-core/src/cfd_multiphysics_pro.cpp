@@ -568,13 +568,16 @@ FwhAcousticsResult solve_fwh_acoustic_propagation_3d(
     double rotor_rpm,
     int n_blades,
     double total_thrust_n,
-    std::array<double, 3> observer_m) {
+    std::array<double, 3> observer_m,
+    double temperature_k) {
     FwhAcousticsResult res;
     if (verts.empty() || indices.size() < 3) return res;
 
     const std::size_t n_tris = indices.size() / 3;
     res.surface_tris_integrated = static_cast<int>(n_tris);
-    const double c0 = 340.3;
+    constexpr double kGammaAir = 1.4;
+    constexpr double kRAirJPerKgK = 287.052874;
+    const double c0 = std::sqrt(kGammaAir * kRAirJPerKgK * std::max(150.0, temperature_k));
     const double omega = (rotor_rpm * 2.0 * kPi) / 60.0;
     res.bpf_hz = (rotor_rpm / 60.0) * std::max(1, n_blades);
     const int n_t = 96;

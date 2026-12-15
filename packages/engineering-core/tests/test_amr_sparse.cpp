@@ -1,8 +1,12 @@
+#include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/hpc_compute_backend.hpp"
+#include "lab/live_aero_vlm_cad.hpp"
 #include "lab/mesh_amr_prism.hpp"
 #include "lab/nonlinear_fea.hpp"
+#include "lab/solver_upgrades_g04_g30.hpp"
 #include "lab/units_and_sparse.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 
 #include <cassert>
@@ -554,6 +558,191 @@ int main() {
         const auto r_tilt = lab::solve_viscous_3d_cfd(ptilt, pi, ccfg);
         CHECK(!r_tilt.valid || !r_tilt.numerical_admissibility_ok ||
               r_tilt.unresolved_component_count > 0 || !r_tilt.domain_geometry_resolved);
+    }
+
+    // 10. F3 Fluid Mechanics & Aerodynamics Foundation Verification
+    {
+        auto append_box = [](std::vector<std::array<float, 3>> &vv,
+                             std::vector<std::uint32_t> &ii,
+                             std::vector<int> &sids,
+                             double x0, double x1, double y0, double y1, double z0, double z1,
+                             int sid, double yaw_rad = 0.0) {
+            const std::uint32_t base = static_cast<std::uint32_t>(vv.size());
+            const double cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
+            const double cs = std::cos(yaw_rad), sn = std::sin(yaw_rad);
+            auto addp = [&](double x, double y, double z) {
+                const double dx = x - cx, dy = y - cy;
+                vv.push_back({static_cast<float>(cx + cs * dx - sn * dy),
+                              static_cast<float>(cy + sn * dx + cs * dy),
+                              static_cast<float>(z)});
+            };
+            addp(x0, y0, z0); addp(x1, y0, z0); addp(x1, y1, z0); addp(x0, y1, z0);
+            addp(x0, y0, z1); addp(x1, y0, z1); addp(x1, y1, z1); addp(x0, y1, z1);
+            const std::uint32_t tris[12][3] = {
+                {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5},
+                {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}
+            };
+            for (const auto &t : tris) {
+                ii.push_back(base + t[0]);
+                ii.push_back(base + t[1]);
+                ii.push_back(base + t[2]);
+                sids.push_back(sid);
+            }
+        };
+
+        // (a) Overlapping shifted & rotated solids: quadrature convergence + honest approximation classification + solid IDs
+        std::vector<std::array<float, 3>> ov_v;
+        std::vector<std::uint32_t> ov_i;
+        std::vector<int> ov_sids;
+        append_box(ov_v, ov_i, ov_sids, 0.0, 0.4, -0.2, 0.2, -0.1, 0.1, 101, 0.0);
+        append_box(ov_v, ov_i, ov_sids, 0.2, 0.6, -0.15, 0.25, -0.1, 0.1, 202, 0.35);
+        const auto s_n8 = lab::validate_cad_surface_integrity(ov_v, ov_i, {}, false, 8, ov_sids);
+        const auto s_n16 = lab::validate_cad_surface_integrity(ov_v, ov_i, {}, false, 16, ov_sids);
+        const auto s_n32 = lab::validate_cad_surface_integrity(ov_v, ov_i, {}, false, 32, ov_sids);
+        CHECK(s_n8.valid && s_n8.has_overlapping_components);
+        CHECK(s_n8.union_approximation_method == "EXPOSED_SUBTRI_QUADRATURE_APPROXIMATION" && s_n8.union_subdivision_n == 8);
+        CHECK(s_n32.union_subdivision_n == 32);
+        CHECK(s_n8.component_solid_ids.size() == 2 && s_n8.component_solid_ids[0] == 101 && s_n8.component_solid_ids[1] == 202);
+        std::printf("F3_UNION_CONV n8=%.6f n16=%.6f n32=%.6f\n",
+                    s_n8.union_solid_volume_m3, s_n16.union_solid_volume_m3, s_n32.union_solid_volume_m3);
+        CHECK(std::abs(s_n32.union_solid_volume_m3 - s_n16.union_solid_volume_m3) < 0.002);
+        CHECK(std::abs(s_n32.union_surface_area_m2 - s_n16.union_surface_area_m2) < 0.015);
+
+        // (b) Real prism scaled Jacobian (< 1.0 on convex curved sphere) + standalone prism extrusion honesty
+        std::vector<std::array<float, 3>> sp_v;
+        std::vector<std::uint32_t> sp_i;
+        const double R_sp = 0.25;
+        const int n_lon_sp = 16, n_lat_sp = 8;
+        const double pi_sp = 3.14159265358979323846;
+        sp_v.push_back({0.0f, 0.0f, static_cast<float>(R_sp)});
+        for (int ii = 1; ii < n_lat_sp; ++ii) {
+            const double phi = pi_sp * ii / n_lat_sp;
+            const double z = R_sp * std::cos(phi), rp = R_sp * std::sin(phi);
+            for (int jj = 0; jj < n_lon_sp; ++jj) {
+                const double th = 2.0 * pi_sp * jj / n_lon_sp;
+                sp_v.push_back({static_cast<float>(rp * std::cos(th)), static_cast<float>(rp * std::sin(th)), static_cast<float>(z)});
+            }
+        }
+        sp_v.push_back({0.0f, 0.0f, static_cast<float>(-R_sp)});
+        const int bot_sp = static_cast<int>(sp_v.size()) - 1;
+        for (int jj = 0; jj < n_lon_sp; ++jj) sp_i.insert(sp_i.end(), {0u, static_cast<uint32_t>(1 + jj), static_cast<uint32_t>(1 + (jj + 1) % n_lon_sp)});
+        for (int ii = 0; ii < n_lat_sp - 2; ++ii) {
+            const int r0 = 1 + ii * n_lon_sp, r1 = 1 + (ii + 1) * n_lon_sp;
+            for (int jj = 0; jj < n_lon_sp; ++jj) {
+                const int jn = (jj + 1) % n_lon_sp;
+                sp_i.insert(sp_i.end(), {uint32_t(r0 + jj), uint32_t(r1 + jj), uint32_t(r1 + jn), uint32_t(r0 + jj), uint32_t(r1 + jn), uint32_t(r0 + jn)});
+            }
+        }
+        const int rl_sp = 1 + (n_lat_sp - 2) * n_lon_sp;
+        for (int jj = 0; jj < n_lon_sp; ++jj) sp_i.insert(sp_i.end(), {uint32_t(rl_sp + jj), static_cast<uint32_t>(bot_sp), uint32_t(rl_sp + (jj + 1) % n_lon_sp)});
+
+        lab::AmrPrismConfig pcfg;
+        pcfg.reynolds = 2.0e6;
+        pcfg.ref_chord_m = 0.50;
+        pcfg.prism_layers = 4;
+        const auto prep = lab::generate_wall_prism_octree_mesh(sp_v, sp_i, pcfg);
+        std::printf("F3_PRISM_SPHERE valid=%d prisms=%d inv=%d pjac=%.4f overlap=%d\n",
+                    prep.actual_prisms_valid ? 1 : 0, prep.prism_cells_generated,
+                    prep.inverted_prism_cells, prep.prism_min_jacobian,
+                    prep.prism_self_overlaps_detected ? 1 : 0);
+        CHECK(prep.valid && prep.actual_prisms_valid && prep.prism_cells_generated > 0);
+        CHECK(prep.prism_min_jacobian > 0.0 && prep.prism_min_jacobian < 0.9999);
+        CHECK(prep.standalone_surface_extrusion_only);
+        CHECK(prep.capability_classification == "STANDALONE_SURFACE_PRISM_EXTRUSION_WITH_OCTREE");
+
+        // (c) Cut-cell discretized solid volume vs subcell occupancy & solid ID propagation
+        lab::CutCellMeshConfig cut_cfg;
+        cut_cfg.nx = 18; cut_cfg.ny = 14; cut_cfg.nz = 14;
+        cut_cfg.tri_solid_ids = ov_sids;
+        const auto cmesh_ov = lab::build_cutcell_cfd_mesh(ov_v, ov_i, {}, cut_cfg);
+        CHECK(cmesh_ov.valid && cmesh_ov.discretized_cutcell_solid_volume_m3 > 0.0);
+        CHECK(std::abs(cmesh_ov.discretized_cutcell_solid_volume_m3 - cmesh_ov.represented_solid_volume_m3) < 1e-12);
+        CHECK(cmesh_ov.component_solid_ids.size() == 2 && cmesh_ov.component_solid_ids[0] == 101 && cmesh_ov.component_solid_ids[1] == 202);
+        CHECK(!cmesh_ov.geometry_accuracy_status.empty() && cmesh_ov.geometry_accuracy_status != "UNINITIALIZED");
+
+        // (d) Stationary zero-airspeed closed box hydrostatic buoyancy (F_z = rho * g * V_solid)
+        std::vector<std::array<float, 3>> box_v;
+        std::vector<std::uint32_t> box_i;
+        std::vector<int> box_sids;
+        append_box(box_v, box_i, box_sids, 0.35, 0.65, 0.35, 0.65, 0.35, 0.65, 77, 0.0);
+        lab::ViscousCfdConfig hs_cfg;
+        hs_cfg.closure = lab::ViscousClosureMode::Laminar;
+        hs_cfg.boundary_mode = lab::ViscousBoundaryMode::HydrostaticClosedBox;
+        hs_cfg.custom_domain_bounds = true;
+        hs_cfg.custom_dom_min_m = {0.0, 0.0, 0.0};
+        hs_cfg.custom_dom_max_m = {1.0, 1.0, 1.0};
+        hs_cfg.nx = 14; hs_cfg.ny = 14; hs_cfg.nz = 14;
+        hs_cfg.max_outer_iters = 60;
+        hs_cfg.airspeed_m_s = 0.0;
+        hs_cfg.air_density_kg_m3 = 1.2;
+        hs_cfg.body_force_z_n_m3 = -1.2 * 9.81;
+        hs_cfg.hydrostatic_ref_point_m = {0.5, 0.5, 0.5};
+        hs_cfg.hydrostatic_ref_p_pa = 101325.0;
+        hs_cfg.tri_solid_ids = box_sids;
+        const auto r_hs = lab::solve_viscous_3d_cfd(box_v, box_i, hs_cfg);
+        CHECK(r_hs.valid && r_hs.reynolds == 0.0 && !r_hs.coeffs_available);
+        CHECK(std::isfinite(r_hs.lift_n) && r_hs.lift_n > 0.0 && r_hs.lift_n < 1.0);
+        CHECK(r_hs.source_solid_ids.size() == 1 && r_hs.source_solid_ids[0] == 77);
+
+        // (e) DDES 9-component Frobenius shielding r_d does not collapse in pure shear (du/dy = 100, diag = 0)
+        const double rd_shear = lab::compute_ddes_delay_rd(
+            1.5e-4, 1.5e-5,
+            0.0, 100.0, 0.0,
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            0.01);
+        // Expected: (1.65e-4) / (100 * 0.41^2 * 0.01^2) = 1.65e-4 / 1.681e-3 ~ 0.09815
+        CHECK(std::abs(rd_shear - (1.65e-4 / (100.0 * 0.41 * 0.41 * 1e-4))) < 1e-6);
+
+        // (f) Compressible RANS reports true unclamped y+ (> 500 allowed on coarse high-Re grid)
+        lab::CutCellMeshConfig coarse_cut;
+        coarse_cut.nx = 8; coarse_cut.ny = 6; coarse_cut.nz = 6;
+        const auto cmesh_coarse = lab::build_cutcell_cfd_mesh(box_v, box_i, {}, coarse_cut);
+        CHECK(cmesh_coarse.valid);
+        lab::UnstructuredCompRansConfig r_yp_cfg;
+        r_yp_cfg.mach_freestream = 0.65;
+        r_yp_cfg.static_pressure_pa = 2.0e6; // high density -> high Re_cell -> y+ > 500
+        r_yp_cfg.static_temp_k = 288.15;
+        r_yp_cfg.max_iters = 6;
+        const auto r_yp = lab::solve_unstructured_compressible_rans(cmesh_coarse, box_v, box_i, r_yp_cfg);
+        CHECK(r_yp.wall_y_plus_unclamped && r_yp.wall_y_plus_available && r_yp.wall_y_plus_max > 500.0);
+
+        // (g) Transition correlation scope + VLM / FW-H thermodynamic sound speed sqrt(gamma * R * T)
+        const auto tr_f3 = lab::solve_gamma_retheta_transition(3.0e6, 1.0, 80);
+        CHECK(tr_f3.valid && tr_f3.coupling_classification == "1D_BOUNDARY_LAYER_CORRELATION_NOT_COUPLED_TO_3D_RANS");
+
+        lab::LiveVlmWingSpec ws_cold, ws_hot;
+        ws_cold.airspeed_m_s = 140.0;
+        ws_cold.temperature_k = 220.0;
+        ws_hot = ws_cold;
+        ws_hot.temperature_k = 320.0;
+        const auto pol_cold = lab::solve_vlm_live_polar(ws_cold);
+        const auto pol_hot = lab::solve_vlm_live_polar(ws_hot);
+        CHECK(pol_cold.valid && pol_hot.valid);
+        CHECK(std::abs(pol_cold.sound_speed_m_s - std::sqrt(1.4 * 287.052874 * 220.0)) < 1e-6);
+        CHECK(std::abs(pol_hot.sound_speed_m_s - std::sqrt(1.4 * 287.052874 * 320.0)) < 1e-6);
+        CHECK(pol_cold.cl > pol_hot.cl); // Higher Mach at cold T increases Prandtl-Glauert lift slope
+        CHECK(pol_hot.cd_inviscid_trefftz > 0.0 && pol_hot.cd_empirical_profile > 0.0);
+
+        const auto fwh_cold = lab::solve_fwh_acoustic_propagation_3d(box_v, box_i, 4800.0, 2, 18.0, {0.0, 0.0, 15.0}, 220.0);
+        const auto fwh_hot = lab::solve_fwh_acoustic_propagation_3d(box_v, box_i, 4800.0, 2, 18.0, {0.0, 0.0, 15.0}, 320.0);
+        CHECK(fwh_cold.valid && fwh_hot.valid && std::abs(fwh_cold.oaspl_dba - fwh_hot.oaspl_dba) > 0.01);
+
+        // (h) Arbitrary non-aircraft passive body (tilted plate/slab) yields antisymmetric lift purely from flow physics
+        lab::ViscousCfdConfig slab_cfg;
+        slab_cfg.closure = lab::ViscousClosureMode::Laminar;
+        slab_cfg.boundary_mode = lab::ViscousBoundaryMode::ExternalAeroSlipFarfield;
+        slab_cfg.nx = 18; slab_cfg.ny = 12; slab_cfg.nz = 14;
+        slab_cfg.max_outer_iters = 45;
+        slab_cfg.airspeed_m_s = 12.0;
+        slab_cfg.alpha_deg = 8.0;
+        slab_cfg.ref_area_m2 = 0.09;
+        const auto r_slab_pos = lab::solve_viscous_3d_cfd(box_v, box_i, slab_cfg);
+        slab_cfg.alpha_deg = -8.0;
+        const auto r_slab_neg = lab::solve_viscous_3d_cfd(box_v, box_i, slab_cfg);
+        CHECK(r_slab_pos.valid && r_slab_neg.valid && slab_cfg.rotor_disks.empty()); // zero artificial thrust
+        CHECK(r_slab_pos.lift_n > 0.05 && r_slab_neg.lift_n < -0.05 && std::abs(r_slab_pos.lift_n + r_slab_neg.lift_n) < 0.05);
     }
 
     return 0;

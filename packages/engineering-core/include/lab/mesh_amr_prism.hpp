@@ -31,10 +31,13 @@ struct AmrPrismReport {
     int planned_prism_cell_estimate = 0;  // planning-level n_tris * n_layers (never conflated with actual generated cells)
     int inverted_prism_cells = 0;
     bool actual_prisms_valid = false;
+    bool prism_self_overlaps_detected = false;
+    bool standalone_surface_extrusion_only = true;
     double prism_min_jacobian = 0.0;
     double octree_volume_conservation_err_rel = 0.0;
     bool two_to_one_balanced = true;
     std::string capability_classification = "UNINITIALIZED";
+    std::string prism_jacobian_note{};
 
     // Measured mesh quality gate metrics
     double min_scaled_jacobian = 1.0;

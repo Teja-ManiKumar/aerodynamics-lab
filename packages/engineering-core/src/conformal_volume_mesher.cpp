@@ -486,7 +486,9 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
     const std::vector<int> & /*tri_face_ids*/,
-    bool check_self_intersections) {
+    bool check_self_intersections,
+    int union_subdivision_n,
+    const std::vector<int> &tri_solid_ids) {
     SurfaceIntegrityReport rep;
     rep.vertex_count = static_cast<int>(verts.size());
     rep.triangle_count = static_cast<int>(indices.size() / 3);
@@ -644,8 +646,20 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
     if (helper.init(verts, indices, {})) {
         rep.component_count = static_cast<int>(helper.components.size());
         rep.component_volumes_m3.reserve(helper.components.size());
+        rep.component_solid_ids.reserve(helper.components.size());
+        const bool have_solid_ids = (tri_solid_ids.size() == nt);
         for (const auto &cs : helper.components) {
             rep.component_volumes_m3.push_back(cs.signed_vol);
+            int sid_comp = -1;
+            if (have_solid_ids) {
+                for (int tid : cs.tri_ids) {
+                    if (tid >= 0 && static_cast<std::size_t>(tid) < tri_solid_ids.size() && tri_solid_ids[tid] >= 0) {
+                        sid_comp = tri_solid_ids[tid];
+                        break;
+                    }
+                }
+            }
+            rep.component_solid_ids.push_back(sid_comp);
             if (cs.closed && cs.manifold) {
                 if (cs.is_cavity) {
                     ++rep.nested_cavity_count;
@@ -694,9 +708,16 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
                 }
             }
         }
-        // When components overlap, compute union exterior surface area & union volume via unburied sub-triangle quadrature.
+        rep.union_approximation_method =
+            (rep.component_count <= 1 && !rep.has_self_intersections)
+                ? "SINGLE_COMPONENT_EXACT_DIVERGENCE"
+                : "DISJOINT_COMPONENTS_SUMMED";
+        rep.union_subdivision_n = 0;
+        // When components overlap, approximate union exterior surface area & union volume via unburied sub-triangle quadrature (not an exact B-Rep boolean).
         if (rep.has_overlapping_components && rep.closed && rep.manifold && !any_bad_isolated_component) {
-            constexpr int kSub = 8;
+            const int kSub = std::clamp(union_subdivision_n, 4, 32);
+            rep.union_approximation_method = "EXPOSED_SUBTRI_QUADRATURE_APPROXIMATION";
+            rep.union_subdivision_n = kSub;
             double ext_area = 0.0;
             double union_vol6 = 0.0;
             const double inv_s = 1.0 / static_cast<double>(kSub);
@@ -1391,7 +1412,9 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     res.estimated_y_plus = std::numeric_limits<double>::quiet_NaN();
     res.prism_bl_cells = 0;
 
-    res.surface_diag = validate_cad_surface_integrity(verts, indices, tri_face_ids, !cfg.allow_overlapping_multi_part);
+    res.surface_diag = validate_cad_surface_integrity(
+        verts, indices, tri_face_ids, !cfg.allow_overlapping_multi_part,
+        cfg.union_subdivision_n, cfg.tri_solid_ids);
     const bool allow_overlap_ok = cfg.allow_overlapping_multi_part &&
                                   !res.surface_diag.has_nonfinite_coords &&
                                   !res.surface_diag.has_invalid_indices &&
@@ -1699,6 +1722,10 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
 #endif
 
     res.total_component_count = static_cast<int>(surf.components.size());
+    res.component_solid_ids = res.surface_diag.component_solid_ids;
+    if (res.component_solid_ids.size() != surf.components.size()) {
+        res.component_solid_ids.assign(surf.components.size(), -1);
+    }
     std::vector<int> comp_inside_nodes(surf.components.size(), 0);
     for (std::size_t ck = 0; ck < surf.components.size(); ++ck) {
         const auto &cs = surf.components[ck];
@@ -2269,6 +2296,7 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
 
     res.represented_fluid_volume_m3 = sum_fluid_vol;
     res.represented_solid_volume_m3 = std::max(0.0, total_box_vol - sum_fluid_vol);
+    res.discretized_cutcell_solid_volume_m3 = res.represented_solid_volume_m3;
     res.represented_wall_area_m2 = sum_wall_area;
     if (res.surface_diag.cad_solid_volume_m3 > 1e-14) {
         res.volume_error_rel = std::abs(res.represented_solid_volume_m3 - res.surface_diag.cad_solid_volume_m3) /
@@ -2277,6 +2305,13 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     if (res.surface_diag.cad_surface_area_m2 > 1e-14) {
         res.area_error_rel = std::abs(res.represented_wall_area_m2 - res.surface_diag.cad_surface_area_m2) /
                              res.surface_diag.cad_surface_area_m2;
+    }
+    if (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 && res.unresolved_component_count == 0) {
+        res.geometry_accuracy_status = "DOMAIN_RESOLVED";
+    } else if (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.75) {
+        res.geometry_accuracy_status = "COARSE_SCREENING_WITHIN_GROSS_GUARD";
+    } else {
+        res.geometry_accuracy_status = "UNRESOLVED";
     }
     if (wall_surf_samples > 0) {
         res.max_surface_deviation_m = max_surf_dev;

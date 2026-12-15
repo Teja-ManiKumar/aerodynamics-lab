@@ -52,6 +52,9 @@ TransitionTransportResult solve_gamma_retheta_transition(double reynolds_l, doub
     res.transition_x_c = x_tr;
     res.gamma_te = gam.back();
     res.cf_mean = sum_cf / std::max(1, n - 1);
+    res.coupling_classification = "1D_BOUNDARY_LAYER_CORRELATION_NOT_COUPLED_TO_3D_RANS";
+    res.model_scope_note =
+        "Standalone 1D zero-pressure-gradient Langtry-Menter correlation along s/c; not coupled to 3D RANS/SST.";
     res.valid = true;
     return res;
 }

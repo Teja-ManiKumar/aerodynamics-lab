@@ -28,6 +28,7 @@ class AtmosphereState:
     relative_humidity: float = 0.0
     vapor_pressure_pa: float = 0.0
     pressure_profile_note: str = "HYDROSTATIC_ISA_1976"
+    speed_of_sound_model: str = "IDEAL_DRY_AIR_GAMMA_1_4"
 
 
 def geometric_to_geopotential_m(geometric_alt_m: float) -> float:
@@ -126,6 +127,11 @@ def isa_atmosphere_1976(
         if abs(temperature_offset_k) > 0.0
         else "HYDROSTATIC_ISA_1976"
     )
+    sound_model = (
+        "DRY_AIR_APPROXIMATION_HUMIDITY_EXCLUDED"
+        if relative_humidity > 0.0
+        else "IDEAL_DRY_AIR_GAMMA_1_4"
+    )
     return AtmosphereState(
         altitude_m=float(altitude_m),
         geopotential_altitude_m=h,
@@ -139,4 +145,5 @@ def isa_atmosphere_1976(
         relative_humidity=float(relative_humidity),
         vapor_pressure_pa=pv,
         pressure_profile_note=profile_note,
+        speed_of_sound_model=sound_model,
     )

@@ -14,6 +14,9 @@ struct TransitionTransportResult {
     double re_theta_onset = 0.0;
     double gamma_te = 0.0;
     double cf_mean = 0.0;
+    std::string coupling_classification = "1D_BOUNDARY_LAYER_CORRELATION_NOT_COUPLED_TO_3D_RANS";
+    std::string model_scope_note =
+        "Standalone 1D zero-pressure-gradient Langtry-Menter Re_theta correlation; not coupled to 3D Navier-Stokes.";
 };
 
 struct Naca0012PolarResult {

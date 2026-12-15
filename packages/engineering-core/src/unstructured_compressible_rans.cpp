@@ -165,7 +165,8 @@ WallShearEstimate spalding_wall_function(double rho, double mu, double u_tan, do
     }
     out.u_tau = utau;
     out.tau_w = rho * utau * utau;
-    out.y_plus = std::clamp(rho * utau * y / std::max(1e-9, mu), 0.05, 500.0);
+    // Report physical unclamped y+ = rho * u_tau * y / mu so coarse boundary meshes remain transparent.
+    out.y_plus = rho * utau * y / std::max(1e-12, mu);
     // Menter blended omega_wall combining viscous omega_vis and log-layer omega_log
     const double omega_vis = 6.0 * (mu / rho) / (0.075 * y * y);
     const double omega_log = utau / (0.3 * kappa * y);

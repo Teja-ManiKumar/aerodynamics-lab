@@ -126,6 +126,28 @@ class WindField:
 
         return u_total
 
+    def relative_velocity_at_point(
+        self,
+        *,
+        point_world_m: tuple[float, float, float] | np.ndarray,
+        cog_world_m: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0),
+        body_vel_world_m_s: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0),
+        body_omega_world_rad_s: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0),
+        t_s: float = 0.0,
+    ) -> np.ndarray:
+        """Compute local air-relative velocity u_rel = u_air(r_P, t) - (v_C + omega x (r_P - r_C))."""
+        rp = np.asarray(point_world_m, dtype=float)
+        rc = np.asarray(cog_world_m, dtype=float)
+        vc = np.asarray(body_vel_world_m_s, dtype=float)
+        om = np.asarray(body_omega_world_rad_s, dtype=float)
+        if rp.shape != (3,) or rc.shape != (3,) or vc.shape != (3,) or om.shape != (3,):
+            raise ValueError("All kinematic vectors must be shape-(3,) 3D world vectors")
+        if not (np.all(np.isfinite(rp)) and np.all(np.isfinite(rc)) and np.all(np.isfinite(vc)) and np.all(np.isfinite(om))):
+            raise ValueError("All kinematic vectors must be finite")
+        u_air = self.velocity_at(float(rp[0]), float(rp[1]), float(rp[2]), float(t_s))
+        v_point = vc + np.cross(om, rp - rc)
+        return u_air - v_point
+
 
 def evaluate_spatial_turbulence(
     *,
@@ -233,10 +255,11 @@ def evaluate_rain_wet_effects(
         "rain_mm_h": float(rain_mm_h),
         "liquid_water_content_g_m3": float(lwc_g_m3),
         "droplet_size_dist_supported": False,
+        "droplet_distribution_model": "NONE_UNIFORM_MARSHALL_PALMER_BULK_SCREENING_ONLY",
         "wet_cl_max": float(cl_max_wet),
         "wet_cd0": float(cd0_wet),
         "status": "SUPPORTED_WITH_CAVEATS",
-        "caveat": "Empirically bounded wet-airfoil screening degradation; not resolved multiphase CFD.",
+        "caveat": "Empirically bounded wet-airfoil screening degradation using bulk LWC (Marshall-Palmer drop spectrum not resolved); not multiphase CFD.",
     }
 
 
@@ -339,9 +362,13 @@ def evaluate_icing_and_shedding(
             "melt_mass_kg": 0.0,
             "accreted_mass_kg": 0.0,
             "drag_multiplier": 1.0,
+            "drag_model_authority": "UNQUALIFIED_EMPIRICAL_MASS_SCALING",
+            "threshold_exceeded": False,
             "melt_event": False,
             "mechanical_shedding_supported": False,
             "shedding_event": None,
+            "verdict": "NO_MODELED_LIMIT_BREACHED",
+            "physical_validation_status": "UNVALIDATED",
         }
 
     f_freeze = float(freezing_fraction) if freezing_fraction is not None else min(1.0, max(0.05, -oat_c / 8.0))
@@ -366,7 +393,12 @@ def evaluate_icing_and_shedding(
         if (aircraft_mass_kg is not None and float(aircraft_mass_kg) > 0.0)
         else 0.12
     )
-    verdict = "FAIL" if net_mass_kg > max_allowable_ice_kg else "NO_MODELED_LIMIT_BREACHED"
+    threshold_exceeded = bool(net_mass_kg > max_allowable_ice_kg)
+    verdict = (
+        "HEURISTIC_MASS_THRESHOLD_EXCEEDED_SCREENING_ONLY"
+        if threshold_exceeded
+        else "NO_MODELED_LIMIT_BREACHED"
+    )
     return {
         "schema_version": "1.0",
         "icing_active": True,
@@ -381,6 +413,8 @@ def evaluate_icing_and_shedding(
         "accreted_mass_kg": float(net_mass_kg),
         "max_allowable_ice_kg": round(max_allowable_ice_kg, 4),
         "drag_multiplier": float(drag_mult),
+        "drag_model_authority": "UNQUALIFIED_EMPIRICAL_MASS_SCALING",
+        "threshold_exceeded": threshold_exceeded,
         "melt_event": bool(melt_kg > 0.0),
         "melt_model_note": "IDEAL_HEATER_ONLY_LATENT_HEAT_UPPER_BOUND_334000_J_KG",
         "mechanical_shedding_supported": False,

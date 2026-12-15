@@ -17,6 +17,7 @@ struct LiveVlmWingSpec {
     double camber_pct = 2.0;
     double airspeed_m_s = 25.0;
     double rho_kg_m3 = 1.225;
+    double temperature_k = 288.15;
     double alpha_deg = 4.0;
     double cg_x_frac = 0.28;
     int n_span = 14;
@@ -34,6 +35,11 @@ struct LivePolarResult {
     double cm_cg = 0.0;
     double oswald_e = 0.85;
     double static_margin_pct = 10.0;
+    double sound_speed_m_s = 0.0;
+    double cd_inviscid_trefftz = 0.0;
+    double cd_empirical_profile = 0.0;
+    std::string inviscid_model_label = "3D_Prandtl_Weissinger_Horseshoe_VLM";
+    std::string viscous_stall_caveat = "Empirical_Kirchhoff_Stall_Past13Deg_And_Assumed_Cd0_014";
     std::vector<double> span_y_m;
     std::vector<double> span_cl;
     std::vector<float> alpha_sweep_deg;

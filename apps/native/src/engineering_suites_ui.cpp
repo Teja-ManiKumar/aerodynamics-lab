@@ -629,8 +629,10 @@ void draw_engineering_suites_window(
             static lab::RainflowFatigueResult g30_res{};
             static lab::CoupledFsiThermalResult live_fsi_res{};
             if (ImGui::Button("Run Live Transition, Shock, Buckling, Fatigue & 2-Way FSI")) {
+                const double t_amb_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
+                const double a_amb = std::sqrt(1.4 * 287.052874 * t_amb_k);
                 const double re_live = std::clamp(1.225 * std::max(2.0, static_cast<double>(params.airspeed_m_s)) * std::max(0.05, static_cast<double>(params.root_chord_m)) / 1.81e-5, 5.0e4, 2.5e7);
-                const double mach_live = std::clamp(std::max(10.0, static_cast<double>(params.airspeed_m_s)) / 340.3, 0.08, 4.5);
+                const double mach_live = std::clamp(std::max(10.0, static_cast<double>(params.airspeed_m_s)) / a_amb, 0.08, 4.5);
                 const double wedge_deg = std::clamp(std::abs(static_cast<double>(params.alpha_deg)) + 8.0, 2.0, 25.0);
                 g04_res = lab::solve_gamma_retheta_transition(re_live, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
                 g05_res = lab::validate_naca0012_stall_polar();
@@ -663,7 +665,7 @@ void draw_engineering_suites_window(
                 live_fsi_res = lab::solve_coupled_fsi_thermal_mission(fcfg);
             }
             if (g04_res.valid) {
-                ImGui::Text("G04 gamma-Re_theta: x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f (beta=%.2f deg)",
+                ImGui::Text("G04 1D BL gamma-Re_theta (not 3D-coupled): x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f (beta=%.2f deg)",
                             g04_res.transition_x_c, g05_res.linear_rmse, g06_res.sod_rho_l1_error, g06_res.oblique_beta_analytic_deg);
                 ImGui::Text("G26 Mortar dF=%.2e N | G29 EigenBuckle err=%.3f%% | G30 Rainflow=%d cyc (Life=%.0f flts)",
                             g26_res.force_conservation_err_n, g29_res.buckling_rel_error_pct,
@@ -831,7 +833,8 @@ void draw_engineering_suites_window(
                                              ": " + fmesh.status_detail + ")";
                     } else {
                         lab::UnstructuredCompRansConfig urcfg;
-                        urcfg.mach_freestream = std::max(0.05, static_cast<double>(params.airspeed_m_s) / 340.3);
+                        const double a_amb = std::sqrt(1.4 * 287.052874 * t_ambient_k);
+                        urcfg.mach_freestream = std::max(0.0, static_cast<double>(params.airspeed_m_s) / a_amb);
                         urcfg.alpha_deg = static_cast<double>(params.alpha_deg);
                         urcfg.static_temp_k = t_ambient_k;
                         urcfg.ref_area_m2 = (scene.reference_area_m2 > 1e-6) ? scene.reference_area_m2 : 0.0;

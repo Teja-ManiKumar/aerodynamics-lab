@@ -162,7 +162,12 @@ LivePolarResult solve_vlm_live_polar(const LiveVlmWingSpec &spec) {
     const double sweep_rad = spec.sweep_deg * kPi / 180.0;
     const double dih_rad = spec.dihedral_deg * kPi / 180.0;
     const double twist_rad = spec.twist_tip_deg * kPi / 180.0;
-    const double mach = std::clamp(spec.airspeed_m_s / 340.3, 0.0, 0.85);
+    constexpr double kGammaAir = 1.4;
+    constexpr double kRAirJPerKgK = 287.052874;
+    const double t_k = std::max(150.0, spec.temperature_k);
+    const double a_inf = std::sqrt(kGammaAir * kRAirJPerKgK * t_k);
+    res.sound_speed_m_s = a_inf;
+    const double mach = std::clamp(std::max(0.0, spec.airspeed_m_s) / a_inf, 0.0, 0.85);
     const double beta_pg = std::sqrt(std::max(0.15, 1.0 - mach * mach));
 
     struct Panel {
@@ -279,6 +284,11 @@ LivePolarResult solve_vlm_live_polar(const LiveVlmWingSpec &spec) {
         !eval_alpha(spec.alpha_deg, res.cl, res.cd_induced, res.cd_total, res.cm_cg, res.oswald_e, &res.span_cl)) {
         return res;
     }
+    res.cd_inviscid_trefftz = res.cd_induced;
+    res.cd_empirical_profile = std::max(0.0, res.cd_total - res.cd_induced);
+    res.inviscid_model_label = "3D_Prandtl_Weissinger_Horseshoe_VLM_PG";
+    res.viscous_stall_caveat =
+        "Separates inviscid Trefftz induced drag (cd_inviscid_trefftz) from assumed empirical profile Cd0=0.014 and post-13deg stall blend.";
     const double dcl = cl_p - res.cl;
     const double dcm = cm_p - res.cm_cg;
     res.static_margin_pct = (std::abs(dcl) > 1e-6) ? (-100.0 * (dcm / dcl)) : 0.0;

@@ -2,7 +2,9 @@
 
 #include "lab/conformal_volume_mesher.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -96,6 +98,7 @@ struct ViscousCfdConfig {
     std::vector<double> custom_x_coords_m{};
     std::vector<double> custom_y_coords_m{};
     std::vector<double> custom_z_coords_m{};
+    std::vector<int> tri_solid_ids{};
     std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
     std::array<double, 3> hydrostatic_ref_point_m{0.0, 0.0, 0.0};
     double hydrostatic_ref_p_pa = 0.0;
@@ -246,6 +249,7 @@ struct ViscousCfdResult {
     std::string executed_closure = "Unspecified";
     std::string turbulence_model_label = "Unspecified";
     std::string turbulence_equation_status = "Unspecified";
+    std::string turbulence_caveat{};
     bool eddy_viscosity_enabled = false;
     double molecular_viscosity_pa_s = std::numeric_limits<double>::quiet_NaN();
     std::string effective_viscosity_model = "Unspecified";
@@ -311,9 +315,12 @@ struct ViscousCfdResult {
     double represented_solid_volume_m3 = 0.0;
     double represented_fluid_volume_m3 = 0.0;
     double represented_wall_area_m2 = 0.0;
+    double discretized_cutcell_solid_volume_m3 = 0.0;
     double subcell_solid_volume_m3 = 0.0;
     int total_component_count = 0;
     int unresolved_component_count = 0;
+    std::vector<int> source_solid_ids{};
+    std::string geometry_accuracy_status = "UNINITIALIZED";
     bool gross_volume_guard_passed = false;
     bool domain_geometry_resolved = false;
     double volume_error_rel = std::numeric_limits<double>::quiet_NaN();
@@ -542,6 +549,25 @@ struct PressureCorrectionPairCheck {
 PressureCorrectionPairCheck evaluate_production_pressure_correction_pair(
     double phi_star_m3_s,
     double d_f_m3_pa_s);
+
+/// Shared DDES shielding delay parameter r_d using the full 9-component Frobenius velocity-gradient norm.
+inline double compute_ddes_delay_rd(
+    double mut_kinematic_m2_s,
+    double nu_m2_s,
+    double dudx, double dudy, double dudz,
+    double dvdx, double dvdy, double dvdz,
+    double dwdx, double dwdy, double dwdz,
+    double wall_dist_m,
+    double kappa = 0.41) {
+    const double grad_u_frob2 =
+        dudx * dudx + dudy * dudy + dudz * dudz +
+        dvdx * dvdx + dvdy * dvdy + dvdz * dvdz +
+        dwdx * dwdx + dwdy * dwdy + dwdz * dwdz;
+    const double grad_u_norm = std::sqrt(grad_u_frob2 + 1e-12);
+    const double yw = std::max(1e-7, wall_dist_m);
+    return (std::max(0.0, mut_kinematic_m2_s) + std::max(0.0, nu_m2_s)) /
+           std::max(1e-9, grad_u_norm * kappa * kappa * yw * yw);
+}
 
 // Solve 3D finite-volume immersed-boundary Navier-Stokes (SIMPLE/RANS k-omega SST / DDES / LES + CHT).
 ViscousCfdResult solve_viscous_3d_cfd(

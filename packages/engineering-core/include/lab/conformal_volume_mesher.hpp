@@ -50,6 +50,9 @@ struct SurfaceIntegrityReport {
     double per_component_signed_volume_sum_m3 = 0.0;
     double union_solid_volume_m3 = 0.0;
     double union_surface_area_m2 = 0.0;
+    std::string union_approximation_method = "NONE";
+    int union_subdivision_n = 0;
+    std::vector<int> component_solid_ids{};
     std::vector<double> component_volumes_m3{};
     std::string detail{};
 };
@@ -82,6 +85,8 @@ struct CutCellMeshConfig {
     bool allow_grid_clamping = true;
     bool reject_unresolved_components = false;
     bool align_axes_to_thin_features = false;
+    int union_subdivision_n = 8;
+    std::vector<int> tri_solid_ids{};
     bool use_custom_axis_coords = false;
     std::vector<double> custom_x_coords_m{};
     std::vector<double> custom_y_coords_m{};
@@ -312,7 +317,10 @@ struct ConformalCfdMesh {
     std::size_t estimated_memory_bytes = 0;
     int total_component_count = 0;
     int unresolved_component_count = 0;
+    double discretized_cutcell_solid_volume_m3 = 0.0;
     double subcell_solid_volume_m3 = 0.0;
+    std::string geometry_accuracy_status = "UNINITIALIZED";
+    std::vector<int> component_solid_ids{};
     std::vector<int> unresolved_component_ids{};
     std::vector<std::array<int, 3>> cell_grid_ijk;
 };
@@ -368,7 +376,9 @@ SurfaceIntegrityReport validate_cad_surface_integrity(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
     const std::vector<int> &tri_face_ids = {},
-    bool check_self_intersections = true);
+    bool check_self_intersections = true,
+    int union_subdivision_n = 8,
+    const std::vector<int> &tri_solid_ids = {});
 
 // Validate unstructured mesh connectivity, face closure error, positive signed volumes, and owner/neighbor consistency.
 bool validate_cfd_mesh_connectivity(ConformalCfdMesh &mesh, double closure_tol = 1e-9);

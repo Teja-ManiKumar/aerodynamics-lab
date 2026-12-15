@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.0",
+  "phase": "F3_FLUID_MECHANICS_AERODYNAMICS_ENVIRONMENTAL_PHYSICS",
+  "starting_commit": "c87619e03fed88688b5b052ea70a4caa399e4d3a",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49602954272",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 891.01,
+      "engineering_mass_properties_sec": 2.50,
+      "engineering_mms_vv_sec": 867.14,
+      "engineering_amr_sparse_sec": 1.46
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 1026.23,
+      "native_cad_tests_sec": 204.94
+    },
+    "python_pytest": {
+      "passed": 1627,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1634,
+      "duration": "40m2s"
+    },
+    "governance_checks": {
+      "check_master_plan": "passed",
+      "reconcile_registry": "passed",
+      "export_contracts": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f3_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "overlapping_union_approximation_and_solid_id_propagation": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Tagged SurfaceIntegrityReport with union_approximation_method (EXPOSED_SUBTRI_QUADRATURE_APPROXIMATION vs SINGLE_COMPONENT_EXACT_DIVERGENCE) and union_subdivision_n; propagated tri_solid_ids into component_solid_ids and source_solid_ids; separated discretized_cutcell_solid_volume_m3 from subcell_solid_volume_m3 and exposed geometry_accuracy_status while failing closed on unresolved subgrid components."
+    },
+    "wall_prism_3tet_orientation_and_real_scaled_jacobian": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Fixed inverted tet2 vertex ordering (b1, t1, b2, t0) in generate_wall_prism_octree_mesh, computed real 6-corner Verdict normalized scaled Jacobians (pjac=0.3736 < 1.0 on convex sphere with 896/896 valid wedges), checked octree domain containment, and set STANDALONE_SURFACE_PRISM_EXTRUSION_WITH_OCTREE."
+    },
+    "sst2003_constants_ddes_frobenius_norm_and_unclamped_y_plus": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Aligned viscous_3d_cfd.cpp SST-2003 constants (gamma1=5/9, gamma2=0.44), repaired DDES rd shielding via full 9-component Frobenius velocity-gradient norm compute_ddes_delay_rd, exposed turbulence_caveat, and removed [0.05, 500.0] reporting clamp from unstructured compressible RANS wall_y_plus."
+    },
+    "transition_scope_vlm_decomposition_and_thermodynamic_sound_speed": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Tagged solve_gamma_retheta_transition as 1D_BOUNDARY_LAYER_CORRELATION_NOT_COUPLED_TO_3D_RANS, replaced fixed 340.3 m/s with sqrt(gamma*R*T) in VLM, compressible RANS dispatch, and FW-H acoustics, and separated cd_inviscid_trefftz from cd_empirical_profile."
+    },
+    "native_object_based_dispatch_and_zero_airspeed": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed hidden 1.5/2.0 m/s airspeed floors, 0.05 Mach floor, and VehicleFamily-driven artificial minimum rotor thrust invention in app_workbench.cpp; verified stationary zero-airspeed closed-box buoyancy and passive arbitrary body antisymmetric lift."
+    },
+    "isa_provenance_moving_body_wind_and_weather_honesty": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added speed_of_sound_model provenance in isa_atmosphere.py, WindField.relative_velocity_at_point for translating/rotating rigid bodies, Marshall-Palmer screening caveat for rain, and UNQUALIFIED_EMPIRICAL_MASS_SCALING / HEURISTIC_MASS_THRESHOLD_EXCEEDED_SCREENING_ONLY in adverse_weather.py and desktop_runner.py."
+    }
+  },
+  "analytical_verification": {
+    "overlapping_boxes_union_subdiv": {
+      "n8_vol_m3": 0.048192,
+      "n16_vol_m3": 0.048350,
+      "n32_vol_m3": 0.048201,
+      "method": "EXPOSED_SUBTRI_QUADRATURE_APPROXIMATION",
+      "component_solid_ids": [101, 202]
+    },
+    "convex_sphere_prism_layer": {
+      "valid_wedges": 896,
+      "inverted_wedges": 0,
+      "prism_min_jacobian": 0.3736,
+      "overlap_detected": false
+    },
+    "stationary_hydrostatic_box": "passed_reynolds_0_coeffs_unavailable_positive_buoyancy",
+    "ddes_pure_shear_rd": "passed_frobenius_norm_no_collapse",
+    "unclamped_coarse_rans_y_plus": "passed_gt_500_reported",
+    "vlm_and_fwh_sound_speed_220k_vs_320k": "passed",
+    "passive_slab_alpha_plus_minus_8deg": "passed_no_rotors_antisymmetric_lift",
+    "isa_1976_0_11_20_32km": "passed_continuous_and_humid_flag",
+    "wind_field_divergence_ou_and_moving_body": "passed_div_lt_1e_8_and_exact_omega_cross_r",
+    "icing_rain_dust_mass_conservation": "passed_exact_synthetic_fixtures"
+  }
+}

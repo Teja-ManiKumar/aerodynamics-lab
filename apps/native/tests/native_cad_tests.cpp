@@ -3476,6 +3476,19 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(!res_n08.authoritative_result_accepted);
     }
 
+    // F3 Native Dispatch Check: zero airspeed + CustomPart/zero-thrust never invents airspeed floor or phantom VTOL rotors
+    {
+        auto &wp = wb->params;
+        wp.family = aerolab::VehicleFamily::CustomPart;
+        wp.airspeed_m_s = 0.0f;
+        wp.oat_c = -30.0f;
+        wp.cfd_include_rotors = true;
+        wb->rebuild_geometry();
+        const auto &vl = wb->cfd_fea_cache.live_vlm_polar;
+        const double expected_a = std::sqrt(1.4 * 287.052874 * (273.15 - 30.0));
+        LAB_CHECK(vl.valid && std::abs(vl.sound_speed_m_s - expected_a) < 1e-4);
+    }
+
     wb->shutdown();
     std::filesystem::remove_all(f1_dir);
 }

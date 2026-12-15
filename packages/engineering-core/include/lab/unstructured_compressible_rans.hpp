@@ -193,6 +193,7 @@ struct UnstructuredCompRansResult {
     double peak_temp_k = 0.0;
     double mean_cf = 0.0;
     bool wall_y_plus_available = false;
+    bool wall_y_plus_unclamped = true;
     double wall_y_plus_min = std::numeric_limits<double>::quiet_NaN();
     double wall_y_plus_mean = std::numeric_limits<double>::quiet_NaN();
     double wall_y_plus_max = std::numeric_limits<double>::quiet_NaN();

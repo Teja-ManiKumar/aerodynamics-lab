@@ -367,7 +367,8 @@ void draw_live_polar_and_convergence_window(
     ws.sweep_deg = params.sweep_deg;
     ws.dihedral_deg = params.dihedral_deg;
     ws.twist_tip_deg = params.twist_tip_deg;
-    ws.airspeed_m_s = params.airspeed_m_s;
+    ws.airspeed_m_s = std::max(0.0f, params.airspeed_m_s);
+    ws.temperature_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
     ws.alpha_deg = params.alpha_deg;
     cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
 

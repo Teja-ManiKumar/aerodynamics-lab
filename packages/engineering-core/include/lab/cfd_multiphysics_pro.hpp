@@ -149,7 +149,8 @@ FwhAcousticsResult solve_fwh_acoustic_propagation_3d(
     double rotor_rpm = 4800.0,
     int n_blades = 2,
     double total_thrust_n = 18.0,
-    std::array<double, 3> observer_m = {0.0, 0.0, 15.0});
+    std::array<double, 3> observer_m = {0.0, 0.0, 15.0},
+    double temperature_k = 288.15);
 FwhAcousticsResult solve_fwh_acoustic_propagation(double rotor_rpm = 4800.0, int n_blades = 2, double thrust_n = 18.0, double mic_dist_m = 15.0);
 
 // In-Situ Zero-Copy Green-Gauss Derived Field Pipeline over Arbitrary FVM Mesh

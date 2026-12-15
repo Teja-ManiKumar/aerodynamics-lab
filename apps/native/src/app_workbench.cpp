@@ -1185,7 +1185,8 @@ void AppWorkbench::rebuild_geometry() {
         ws.tip_chord_m = std::max(0.04, static_cast<double>(params.tip_chord_m));
         ws.sweep_deg = static_cast<double>(params.sweep_deg);
         ws.alpha_deg = static_cast<double>(params.alpha_deg);
-        ws.airspeed_m_s = std::max(2.0, static_cast<double>(params.airspeed_m_s));
+        ws.airspeed_m_s = std::max(0.0, static_cast<double>(params.airspeed_m_s));
+        ws.temperature_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
         cfd_fea_cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
     }
     boundary_dirty = true;
@@ -1431,7 +1432,11 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     cfg.enable_cut_cell_redistribution = false; // steady solver uses consistent fluid-volume balance + implicit preconditioner only
     cfg.enable_transient_cut_cell_redistribution = true;
     cfg.allow_overlapping_multi_part = surf_chk.valid && surf_chk.closed && !surf_chk.has_degenerate_tris;
-    cfg.airspeed_m_s = std::max(1.5, static_cast<double>(params.airspeed_m_s));
+    cfg.tri_solid_ids.reserve(analysis_scene.tri_solid_ids.size());
+    for (const auto sid : analysis_scene.tri_solid_ids) {
+        cfg.tri_solid_ids.push_back(static_cast<int>(sid));
+    }
+    cfg.airspeed_m_s = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     cfg.alpha_deg = static_cast<double>(params.alpha_deg);
     cfg.air_density_kg_m3 = std::max(0.05, evidence.air_density_kg_m3);
     cfg.temperature_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
@@ -1445,27 +1450,59 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     // Decouple physical solver slice diagnostics from viewport section-cut presentation state.
     cfg.slice_axis = 1;
     cfg.slice_norm = 0.5;
-    if (params.cfd_include_rotors && params.family == VehicleFamily::VTOL) {
-        const auto ducts = compute_vtol_duct_mounts(params);
-        const int nr = std::max(1, static_cast<int>(ducts.size()));
-        const double total_thrust_n = std::max(4.0, evidence.total_mass_kg * 9.81 * std::max(0.5, evidence.thrust_to_weight));
-        for (const auto &d : ducts) {
+    // Object-based actuator-disk coupling: use explicit authored rotor specifications or powered rotor geometry with positive thrust;
+    // never invent artificial actuator thrust from vehicle category alone or when powered thrust is zero.
+    if (params.cfd_include_rotors && doc_meta.legacy_rotors.is_array() && !doc_meta.legacy_rotors.as_array()->empty()) {
+        for (const auto &r_item : *doc_meta.legacy_rotors.as_array()) {
+            const auto *ro = r_item.as_object();
+            if (!ro) continue;
+            double thr = 0.0;
+            if (const auto *tv = r_item.find("thrust_n")) tv->try_double(thr);
+            if (thr <= 0.0 || !std::isfinite(thr)) continue;
             lab::RotorActuatorDisk rd;
-            rd.center_m = {d.center_m[0], d.center_m[1], d.center_m[2]};
-            rd.axis = {d.thrust_dir[0], d.thrust_dir[1], d.thrust_dir[2]};
-            rd.radius_m = std::max(0.04, 0.5 * static_cast<double>(d.rotor_diameter_m));
-            rd.thrust_n = total_thrust_n / static_cast<double>(nr);
+            if (const auto *cv = r_item.find("center_m"); cv && cv->as_array() && cv->as_array()->size() == 3) {
+                for (int k = 0; k < 3; ++k) (*cv->as_array())[k].try_double(rd.center_m[k]);
+            }
+            if (const auto *av = r_item.find("axis"); av && av->as_array() && av->as_array()->size() == 3) {
+                for (int k = 0; k < 3; ++k) (*av->as_array())[k].try_double(rd.axis[k]);
+            }
+            double diam = 0.38;
+            if (const auto *dv = r_item.find("diameter_m"); dv && dv->try_double(diam)) {
+                // use authored diameter
+            } else if (const auto *rv = r_item.find("radius_m")) {
+                double rad_v = 0.19;
+                if (rv->try_double(rad_v)) diam = 2.0 * rad_v;
+            }
+            rd.radius_m = std::max(0.02, 0.5 * diam);
+            rd.thrust_n = thr;
             cfg.rotor_disks.push_back(rd);
         }
-    } else if (params.cfd_include_rotors && params.family == VehicleFamily::Multirotor) {
-        const int nr = std::clamp(params.rotor_count, 1, 8);
-        for (int i = 0; i < nr; ++i) {
-            const float ang = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(nr);
-            lab::RotorActuatorDisk rd;
-            rd.center_m = {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.04};
-            rd.radius_m = std::max(0.04, 0.5 * params.prop_diameter_m);
-            rd.thrust_n = std::max(2.0, (evidence.total_mass_kg * 9.81 * evidence.thrust_to_weight) / nr);
-            cfg.rotor_disks.push_back(rd);
+    } else if (params.cfd_include_rotors && params.family != VehicleFamily::CustomPart &&
+               params.rotor_rpm > 0.0f && evidence.thrust_to_weight > 0.0 && evidence.total_mass_kg > 0.0) {
+        const double total_thrust_n = evidence.total_mass_kg * 9.81 * evidence.thrust_to_weight;
+        if (params.family == VehicleFamily::VTOL) {
+            const auto ducts = compute_vtol_duct_mounts(params);
+            const int nr = static_cast<int>(ducts.size());
+            if (nr > 0 && total_thrust_n > 0.0) {
+                for (const auto &d : ducts) {
+                    lab::RotorActuatorDisk rd;
+                    rd.center_m = {d.center_m[0], d.center_m[1], d.center_m[2]};
+                    rd.axis = {d.thrust_dir[0], d.thrust_dir[1], d.thrust_dir[2]};
+                    rd.radius_m = std::max(0.04, 0.5 * static_cast<double>(d.rotor_diameter_m));
+                    rd.thrust_n = total_thrust_n / static_cast<double>(nr);
+                    cfg.rotor_disks.push_back(rd);
+                }
+            }
+        } else if (params.family == VehicleFamily::Multirotor && params.rotor_count > 0 && params.prop_diameter_m > 0.0f) {
+            const int nr = std::clamp(params.rotor_count, 1, 8);
+            for (int i = 0; i < nr; ++i) {
+                const float ang = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(nr);
+                lab::RotorActuatorDisk rd;
+                rd.center_m = {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.04};
+                rd.radius_m = std::max(0.04, 0.5 * params.prop_diameter_m);
+                rd.thrust_n = total_thrust_n / static_cast<double>(nr);
+                cfg.rotor_disks.push_back(rd);
+            }
         }
     }
 
@@ -1796,7 +1833,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     auto cfd_out = params.cfd_outlet_face_ids;
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
-    const double airspeed = std::max(2.0, static_cast<double>(params.airspeed_m_s));
+    const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
+    const double ambient_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
     const double alpha_deg = static_cast<double>(params.alpha_deg);
     const double ref_area_snap = (analysis_scene.reference_area_m2 > 1e-6) ? analysis_scene.reference_area_m2 : 0.0;
     const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
@@ -1821,7 +1859,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
                                           cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
-                                          fea_nx, fea_ny, fea_nz, airspeed, air_density_snap, alpha_deg,
+                                          fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, doc_rev_snap, mat_key_snap,
@@ -1866,7 +1904,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             lab::UnstructuredCompRansConfig rcfg;
             rcfg.linear_solver = lab::RansLinearSolver::BlockLusgs;
             rcfg.max_iters = 24;
-            rcfg.mach_freestream = std::max(0.05, airspeed / 340.3);
+            rcfg.static_temp_k = ambient_temp_k;
+            const double a_inf = std::sqrt(1.4 * 287.052874 * ambient_temp_k);
+            rcfg.mach_freestream = std::max(0.0, airspeed / a_inf);
             rcfg.alpha_deg = alpha_deg;
             rcfg.ref_area_m2 = ref_area_snap;
             rcfg.chord_ref_m = chord_ref_snap;
