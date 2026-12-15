@@ -1492,7 +1492,17 @@ int main() {
 
         const auto repo = aerolab::detect_repo_root();
         aerolab::WorkerIPC ipc(repo);
-        LAB_CHECK(std::filesystem::exists(repo / ".local" / "logs" / "aerolab.log"));
+        bool has_pid_log = false;
+        if (std::filesystem::exists(repo / ".local" / "logs")) {
+            for (const auto &ent : std::filesystem::directory_iterator(repo / ".local" / "logs")) {
+                const auto fn = ent.path().filename().string();
+                if (fn.rfind("aerolab_", 0) == 0 && fn.size() > 12 && fn.compare(fn.size() - 4, 4, ".log") == 0) {
+                    has_pid_log = true;
+                    break;
+                }
+            }
+        }
+        LAB_CHECK(has_pid_log);
         LAB_CHECK(ipc.launch_python_command("viscous-3d-cfd", "{\"airspeed_m_s\": 45.0, \"alpha_deg\": 4.0, \"closure\": \"RANS_KW_SST\"}"));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         LAB_CHECK(ipc.snapshot_status().last_ok);

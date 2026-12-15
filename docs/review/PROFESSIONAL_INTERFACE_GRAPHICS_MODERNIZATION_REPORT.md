@@ -91,7 +91,7 @@ Measured in visible OpenGL + DWM-paced window mode on local Windows host:
 All suites below executed sequentially after the final source/test edits:
 
 1. **Core C++ Test Suite (`ctest --test-dir packages/engineering-core/build --output-on-failure`):** `16/16` passed (`100%`, `336.71 sec`).
-2. **Native CAD & Engineering Test Suite (`ctest --test-dir apps/native/build --output-on-failure`):** `17/17` passed (`100%`, `427.21 sec`), including `native_cad_tests` (`97.33 sec`) covering `N01`, `N03`, `N05`, `N07`, `N10`, chordal tessellation, graphics isolation, unsaved guard, picking & measurement regressions.
+2. **Native CAD & Engineering Test Suite (`ctest --test-dir apps/native/build --output-on-failure`):** `17/17` passed (`100%`, `788.28 sec`), including `native_cad_tests` (`168.95 sec`, verified without stale `.local/logs/aerolab.log` using per-PID `aerolab_<pid>.log` isolation) covering `N01`, `N03`, `N05`, `N07`, `N10`, chordal tessellation, graphics isolation, unsaved guard, picking & measurement regressions.
 3. **Full Python Test Suite (`.\.local\cad-venv\Scripts\python.exe -m pytest -q`):** `1615 passed`, `11 skipped`, `0 failed` (`27m21s`).
 4. **Repository Governance Checks:**
    - `python scripts/export_contracts.py --check` -> Passed (`WP1-WP3 schemas, capabilities and prospective policy lock match`).
