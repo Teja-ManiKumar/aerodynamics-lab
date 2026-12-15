@@ -721,6 +721,7 @@ def test_f1_ui08_stage_error_and_ui09_xy_workplane_parity(tmp_path: Path) -> Non
     assert u.tolist() == pytest.approx([1.0, 0.0, 0.0])
     assert v.tolist() == pytest.approx([0.0, 1.0, 0.0])
     assert n.tolist() == pytest.approx([0.0, 0.0, 1.0])
+    pytest.importorskip("cadquery")
     res = build_freeform_cad_model(
         {
             "part_name": "Ui09Plate",
