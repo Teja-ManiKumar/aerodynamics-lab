@@ -10,6 +10,7 @@
 #include "worker_ipc.hpp"
 #include "lab/ecosystem_bridges.hpp"
 #include "lab/nonlinear_fea.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/cfd_multiphysics_pro.hpp"
@@ -27,6 +28,7 @@
 #include <thread>
 
 static void run_audit_remediation_native_tests();
+static void run_modernization_native_tests();
 
 static void run_phase11_native_tests() {
     const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
@@ -2873,6 +2875,9 @@ int main() {
     // 27. Independent Audit Remediation (D01-D19, S02, Section 30 Presentation Invariance)
     run_audit_remediation_native_tests();
 
+    // 28. Professional Interface, CAD Interaction & Graphics Modernization Tests
+    run_modernization_native_tests();
+
     std::cout << "native_cad_tests: ALL PASSED\n";
     return 0;
 }
@@ -3097,4 +3102,177 @@ static void run_audit_remediation_native_tests() {
 
     wb->shutdown();
     std::filesystem::remove_all(audit_dir);
+}
+
+static void run_modernization_native_tests() {
+    const auto mod_dir = std::filesystem::temp_directory_path() / ("aerolab_mod_" + lab::generate_uuid_v4().substr(0, 8));
+    std::filesystem::remove_all(mod_dir);
+    std::filesystem::create_directories(mod_dir);
+
+    auto wb = std::make_unique<aerolab::AppWorkbench>();
+    wb->init_headless_for_tests(mod_dir / "wb_state");
+    wb->set_no_python_mode(true);
+
+    // N05: Authoritative CFRP default matches catalog lookup (45 GPa, 500 MPa)
+    LAB_CHECK(wb->params.structural_material_id == "cfrp_quasi_iso");
+    LAB_CHECK(std::abs(wb->params.structural_youngs_modulus_pa - 45.0e9) < 1e3);
+    LAB_CHECK(std::abs(wb->params.structural_yield_mpa - 500.0) < 1e-3);
+    {
+        lab::StructuralMaterialSpec ms{};
+        LAB_CHECK(lab::lookup_structural_material("cfrp_quasi_iso", ms));
+        LAB_CHECK(std::abs(ms.youngs_modulus_pa - wb->params.structural_youngs_modulus_pa) < 1e3);
+    }
+
+    // N01: FixedWing & Airliner tailplane presentation rc_pitch MUST NOT mutate analysis_scene
+    wb->new_project(aerolab::VehicleFamily::FixedWing);
+    wb->params.rc_pitch = 0.0f;
+    wb->rebuild_geometry();
+    const std::string fw_sha_0 = wb->analysis_scene.analysis_mesh_sha256;
+    wb->params.rc_pitch = 0.9f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == fw_sha_0);
+
+    wb->new_project(aerolab::VehicleFamily::Airliner);
+    wb->params.rc_pitch = 0.0f;
+    wb->rebuild_geometry();
+    const std::string al_sha_0 = wb->analysis_scene.analysis_mesh_sha256;
+    wb->params.rc_pitch = -0.8f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == al_sha_0);
+
+    // N03: Non-freeform CustomPart (RoundedPlate 453x145x12 mm) uses exact procedural stadium + consumes OCCT B-Rep when present
+    wb->new_project(aerolab::VehicleFamily::CustomPart);
+    wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+    wb->params.active_part.freeform_mode = false;
+    wb->params.active_part.length_m = 0.453f;
+    wb->params.active_part.width_m = 0.145f;
+    wb->params.active_part.thickness_m = 0.012f;
+    wb->params.active_part.hole_radius_m = 0.014f;
+    wb->rebuild_geometry();
+    {
+        float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f, max_z = -1e9f;
+        for (const auto &v : wb->analysis_scene.vertices) {
+            min_x = std::min(min_x, v.px); max_x = std::max(max_x, v.px);
+            min_y = std::min(min_y, v.py); max_y = std::max(max_y, v.py);
+            min_z = std::min(min_z, v.pz); max_z = std::max(max_z, v.pz);
+        }
+        LAB_CHECK(std::abs((max_x - min_x) - 0.453f) < 0.002f);
+        LAB_CHECK(std::abs((max_y - min_y) - 0.145f) < 0.002f);
+        LAB_CHECK(std::abs((max_z - min_z) - 0.012f) < 0.001f);
+        LAB_CHECK(std::abs(wb->analysis_scene.custom_part_volume_m3 - 7.316e-4) < 2.5e-5);
+    }
+    {
+        // Now inject an exact OCCT B-Rep result even though freeform_mode == false
+        const auto rev = aerolab::compute_design_revision_hash(wb->params);
+        wb->brep_cache.has_occt_mesh = true;
+        wb->brep_cache.occt_exact_brep = true;
+        wb->brep_cache.design_rev_hash = rev;
+        wb->brep_cache.validity_status = aerolab::GeometryValidityStatus::ValidAuthoritative;
+        wb->brep_cache.volume_m3 = 0.00073166321;
+        wb->brep_cache.mass_kg = 1.156028;
+        wb->brep_cache.vertices = wb->analysis_scene.vertices;
+        wb->brep_cache.indices = wb->analysis_scene.indices;
+        wb->brep_cache.tri_face_ids = wb->analysis_scene.tri_face_ids;
+        wb->rebuild_geometry();
+        LAB_CHECK(std::abs(wb->analysis_scene.custom_part_mass_kg - 1.156028) < 1e-6);
+        LAB_CHECK(!wb->scene.assembly_parts.empty());
+        LAB_CHECK(wb->scene.assembly_parts[0].validity == aerolab::ComponentValidityKind::ExactBrep);
+    }
+
+    // N10: VTOL duct mount coordinates & tilt vectors reflect actual VTOL geometry
+    {
+        aerolab::AircraftDesignParams vp;
+        vp.family = aerolab::VehicleFamily::VTOL;
+        vp.wingspan_m = 1.80f;
+        vp.prop_diameter_m = 0.36f;
+        vp.vtol_tilt_deg = 0.0f;
+        const auto ducts_hover = aerolab::compute_vtol_duct_mounts(vp);
+        LAB_CHECK(ducts_hover.size() == 4);
+        for (const auto &d : ducts_hover) {
+            LAB_CHECK(std::abs(d.thrust_dir[2] - 1.0f) < 1e-4f);
+            LAB_CHECK(std::abs(d.center_m[1]) > 0.25f);
+        }
+        vp.vtol_tilt_deg = 90.0f;
+        const auto ducts_cruise = aerolab::compute_vtol_duct_mounts(vp);
+        for (const auto &d : ducts_cruise) {
+            if (d.is_front) {
+                LAB_CHECK(std::abs(d.thrust_dir[0] - 1.0f) < 1e-4f);
+                LAB_CHECK(std::abs(d.thrust_dir[2]) < 1e-4f);
+            } else {
+                LAB_CHECK(std::abs(d.thrust_dir[2] - 1.0f) < 1e-4f);
+                LAB_CHECK(std::abs(d.thrust_dir[0]) < 1e-4f);
+            }
+        }
+    }
+
+    // N07: Unified ScalarTransferFunction, VTOL y+ auto range (not 0-120), global Damage FI suppression, and colormap LUT
+    {
+        aerolab::EmbeddedCfdFeaCache sc_cache;
+        sc_cache.has_field = true;
+        sc_cache.has_viscous_3d = true;
+        sc_cache.has_nonlinear_fea = true;
+        sc_cache.panel_y_plus = {2.4f, 18.0f, 74.5f};
+        const auto tf_yp = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::ViscousYPlusThermal, wb->params, &sc_cache);
+        LAB_CHECK(tf_yp.available && !tf_yp.is_global_only);
+        LAB_CHECK(std::abs(tf_yp.disp_min - 2.4f) < 1e-4f && std::abs(tf_yp.disp_max - 74.5f) < 1e-4f);
+
+        sc_cache.panel_damage_fi = {0.31f, 0.31f, 0.31f, 0.31f};
+        sc_cache.global_damage_fi = 0.31;
+        const auto tf_dmg = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::PlasticCompositeDamage, wb->params, &sc_cache);
+        LAB_CHECK(tf_dmg.is_global_only && !tf_dmg.available);
+
+        for (auto cm : {aerolab::ColormapPreset::ParaViewCoolWarm, aerolab::ColormapPreset::Viridis,
+                        aerolab::ColormapPreset::Plasma, aerolab::ColormapPreset::Turbo}) {
+            const auto c0 = aerolab::eval_scientific_colormap(cm, 0.0f);
+            const auto c1 = aerolab::eval_scientific_colormap(cm, 1.0f);
+            for (int ch = 0; ch < 3; ++ch) {
+                LAB_CHECK(std::isfinite(c0[ch]) && c0[ch] >= 0.0f && c0[ch] <= 1.0f);
+                LAB_CHECK(std::isfinite(c1[ch]) && c1[ch] >= 0.0f && c1[ch] <= 1.0f);
+            }
+            LAB_CHECK(std::abs(c0[0] - c1[0]) + std::abs(c0[1] - c1[1]) + std::abs(c0[2] - c1[2]) > 0.2f);
+        }
+    }
+
+    // Chordal circle tessellation scales adaptively with radius & quality
+    LAB_CHECK(aerolab::compute_chordal_circle_segments(0.01f, 0.0005f, 1.0f) >= 12);
+    LAB_CHECK(aerolab::compute_chordal_circle_segments(0.80f, 0.0005f, 1.0f) >
+              aerolab::compute_chordal_circle_segments(0.01f, 0.0005f, 1.0f));
+
+    // Graphics Quality Preset + Projection + Hidden Solids MUST NEVER mutate engineering SHA or physics
+    wb->new_project(aerolab::VehicleFamily::Multirotor);
+    wb->rebuild_geometry();
+    const std::string inv_eng_sha = wb->doc_meta.engineering_input_sha256;
+    const std::string inv_mesh_sha = wb->analysis_scene.analysis_mesh_sha256;
+    const double inv_mass = wb->evidence.total_mass_kg;
+
+    wb->apply_graphics_preset(aerolab::GraphicsQualityPreset::Low);
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == inv_eng_sha);
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == inv_mesh_sha);
+    LAB_CHECK(std::abs(wb->evidence.total_mass_kg - inv_mass) < 1e-12);
+
+    wb->apply_graphics_preset(aerolab::GraphicsQualityPreset::High);
+    wb->graphics.perspective_projection = false;
+    wb->graphics.colormap = aerolab::ColormapPreset::Viridis;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == inv_eng_sha);
+    LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == inv_mesh_sha);
+    LAB_CHECK(std::abs(wb->evidence.total_mass_kg - inv_mass) < 1e-12);
+
+    // Unsaved changes guard, Fit Camera, Ray Pick & 2-point Measurement
+    const auto p_file = mod_dir / "guard_test.v2.json";
+    LAB_CHECK(wb->save_project_file(p_file));
+    LAB_CHECK(!wb->has_unsaved_changes());
+    wb->params.wingspan_m += 0.25f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->has_unsaved_changes());
+
+    wb->fit_camera_to_selection_or_scene(false);
+    wb->execute_viewport_pick(0.50f, 0.50f, true);
+    wb->execute_viewport_pick(0.55f, 0.52f, true);
+    LAB_CHECK(wb->measure_ui.has_p0);
+
+    wb->shutdown();
+    std::filesystem::remove_all(mod_dir);
 }

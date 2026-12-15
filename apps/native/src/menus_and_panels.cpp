@@ -8,16 +8,112 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <numbers>
+#include <sstream>
 
 namespace aerolab {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
+
+bool edit_precision_float(const char *label, float *val, float min_v, float max_v,
+                          float step, const char *unit_lbl, const char *fmt,
+                          const char *prov_badge, float reset_val, bool *undo_triggered = nullptr,
+                          const std::function<void()> &on_before_edit = nullptr) {
+    ImGui::PushID(label);
+    bool changed = false;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("[%s]", prov_badge);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Source provenance: %s | Range: [%.4g .. %.4g] %s", prov_badge, min_v, max_v, unit_lbl);
+    }
+    ImGui::SameLine();
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float input_w = std::max(84.0f, std::min(148.0f, avail_w * 0.44f));
+    ImGui::SetNextItemWidth(input_w);
+    float tmp = *val;
+    if (ImGui::InputFloat("##val", &tmp, step, step * 5.0f, fmt, ImGuiInputTextFlags_EnterReturnsTrue)) {
+        if (std::isfinite(tmp)) {
+            if (undo_triggered && !*undo_triggered && on_before_edit) {
+                on_before_edit();
+                *undo_triggered = true;
+            }
+            *val = std::clamp(tmp, min_v, max_v);
+            changed = true;
+        }
+    }
+    if (!changed && ImGui::IsItemDeactivatedAfterEdit()) {
+        if (std::isfinite(tmp)) {
+            if (undo_triggered && !*undo_triggered && on_before_edit) {
+                on_before_edit();
+                *undo_triggered = true;
+            }
+            const float clamped = std::clamp(tmp, min_v, max_v);
+            if (clamped != *val) {
+                *val = clamped;
+                changed = true;
+            }
+        }
+    }
+    if (unit_lbl && unit_lbl[0] != '\0') {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", unit_lbl);
+    }
+    if (std::abs(*val - reset_val) > std::max(1e-5f, 1e-4f * std::abs(reset_val))) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("R")) {
+            if (undo_triggered && !*undo_triggered && on_before_edit) {
+                on_before_edit();
+                *undo_triggered = true;
+            }
+            *val = std::clamp(reset_val, min_v, max_v);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Reset %s to %.4g %s", label, reset_val, unit_lbl);
+        }
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+    ImGui::PopID();
+    return changed;
+}
+
+bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
+                        const char *unit_lbl, const char *prov_badge, int reset_val) {
+    ImGui::PushID(label);
+    bool changed = false;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("[%s]", prov_badge);
+    ImGui::SameLine();
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(84.0f, std::min(130.0f, avail_w * 0.40f)));
+    int tmp = *val;
+    if (ImGui::InputInt("##ival", &tmp, 1, 2)) {
+        *val = std::clamp(tmp, min_v, max_v);
+        changed = (*val != tmp || true);
+    }
+    if (unit_lbl && unit_lbl[0] != '\0') {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", unit_lbl);
+    }
+    if (*val != reset_val) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("R")) {
+            *val = std::clamp(reset_val, min_v, max_v);
+            changed = true;
+        }
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+    ImGui::PopID();
+    return changed;
+}
 
 void draw_polar_plot(const LiveEvidenceSummary &ev) {
     if (ev.rocket_traj_t_s.size() >= 2) {
@@ -146,16 +242,20 @@ bool draw_interactive_2d_sketch_canvas(CustomPartParams &part) {
     return modified;
 }
 
-void draw_view_cube_and_triad(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size,
-                              CameraOrbitState &cam, ViewportLayout layout) {
+bool draw_view_cube_and_triad(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size,
+                              CameraOrbitState &cam, ViewportLayout layout,
+                              GraphicsSettings &gfx, bool &measure_active,
+                              bool &fit_requested, bool &toggle_4view_req) {
+    bool consumed_click = false;
+
     // 1. Bottom-left RGB Axis Triad
     const ImVec2 origin(vp_pos.x + 42.0f, vp_pos.y + vp_size.y - 42.0f);
     const float yaw = cam.yaw_deg * kPi / 180.0f;
     const float pitch = cam.pitch_deg * kPi / 180.0f;
-    auto proj_dir = [&](float dx, float dy, float dz) -> ImVec2 {
+    auto proj_dir = [&](float dx, float dy, float dz, float scale = 28.0f) -> ImVec2 {
         const float cx = -std::sin(yaw) * dx + std::cos(yaw) * dy;
         const float cy = -std::sin(pitch) * (std::cos(yaw) * dx + std::sin(yaw) * dy) + std::cos(pitch) * dz;
-        return ImVec2(origin.x + cx * 28.0f, origin.y - cy * 28.0f);
+        return ImVec2(origin.x + cx * scale, origin.y - cy * scale);
     };
     const ImVec2 ax = proj_dir(1, 0, 0);
     const ImVec2 ay = proj_dir(0, 1, 0);
@@ -179,26 +279,105 @@ void draw_view_cube_and_triad(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size,
         dl->AddText(ImVec2(mx + 10, my + 8), IM_COL32(45, 55, 72, 255), "3D ISO");
     }
 
-    // 3. Top-right ViewCube control strip
-    const ImVec2 vc_pos(vp_pos.x + vp_size.x - 166.0f, vp_pos.y + 12.0f);
-    dl->AddRectFilled(vc_pos, ImVec2(vc_pos.x + 154.0f, vc_pos.y + 30.0f), IM_COL32(255, 255, 255, 232), 5.0f);
-    dl->AddRect(vc_pos, ImVec2(vc_pos.x + 154.0f, vc_pos.y + 30.0f), IM_COL32(192, 203, 218, 255), 5.0f);
+    // 3. Top-right Interactive 3D View Cube + Projection / Fit / Measure Bar
+    const float panel_w = 212.0f;
+    const float panel_h = 98.0f;
+    const ImVec2 vc_pos(vp_pos.x + vp_size.x - panel_w - 10.0f, vp_pos.y + 10.0f);
+    dl->AddRectFilled(vc_pos, ImVec2(vc_pos.x + panel_w, vc_pos.y + panel_h), IM_COL32(252, 253, 255, 236), 6.0f);
+    dl->AddRect(vc_pos, ImVec2(vc_pos.x + panel_w, vc_pos.y + panel_h), IM_COL32(185, 198, 214, 255), 6.0f);
 
-    const char *labels[4] = {"Top", "Front", "Side", "Iso"};
-    const float yaws[4] = {0.0f, 0.0f, 90.0f, 42.0f};
-    const float pitches[4] = {84.0f, 2.0f, 2.0f, 28.0f};
-    for (int i = 0; i < 4; ++i) {
-        const ImVec2 b0(vc_pos.x + 5.0f + i * 37.0f, vc_pos.y + 4.0f);
-        const ImVec2 b1(b0.x + 33.0f, b0.y + 22.0f);
-        const ImVec2 mp = ImGui::GetIO().MousePos;
-        const bool hovered = mp.x >= b0.x && mp.x <= b1.x && mp.y >= b0.y && mp.y <= b1.y;
-        dl->AddRectFilled(b0, b1, hovered ? IM_COL32(219, 234, 254, 255) : IM_COL32(241, 245, 249, 255), 3.0f);
-        dl->AddText(ImVec2(b0.x + 4.0f, b0.y + 4.0f), IM_COL32(30, 41, 59, 255), labels[i]);
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            cam.yaw_deg = yaws[i];
-            cam.pitch_deg = pitches[i];
+    // 3D Live Wireframe View Cube on left side of widget
+    const ImVec2 cube_c(vc_pos.x + 34.0f, vc_pos.y + 36.0f);
+    auto cube_pt = [&](float x, float y, float z) -> ImVec2 {
+        const float cx = -std::sin(yaw) * x + std::cos(yaw) * y;
+        const float cy = -std::sin(pitch) * (std::cos(yaw) * x + std::sin(yaw) * y) + std::cos(pitch) * z;
+        return ImVec2(cube_c.x + cx * 18.0f, cube_c.y - cy * 18.0f);
+    };
+    const ImVec2 cv[8] = {
+        cube_pt(-1,-1,-1), cube_pt(1,-1,-1), cube_pt(1,1,-1), cube_pt(-1,1,-1),
+        cube_pt(-1,-1, 1), cube_pt(1,-1, 1), cube_pt(1,1, 1), cube_pt(-1,1, 1),
+    };
+    const int c_edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+    for (int e = 0; e < 12; ++e) {
+        const bool top_face = (e >= 4 && e < 8);
+        dl->AddLine(cv[c_edges[e][0]], cv[c_edges[e][1]],
+                    top_face ? IM_COL32(37, 99, 235, 220) : IM_COL32(71, 85, 105, 200), top_face ? 1.8f : 1.3f);
+    }
+    const ImVec2 z_lbl = cube_pt(0, 0, 1.35f);
+    dl->AddText(ImVec2(z_lbl.x - 4.0f, z_lbl.y - 6.0f), IM_COL32(37, 99, 235, 255), "Z");
+
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    auto hit_btn = [&](ImVec2 b0, ImVec2 b1, const char *lbl, bool active) -> bool {
+        const bool hov = mp.x >= b0.x && mp.x <= b1.x && mp.y >= b0.y && mp.y <= b1.y;
+        const ImU32 bg = active ? IM_COL32(37, 99, 235, 255) : (hov ? IM_COL32(219, 234, 254, 255) : IM_COL32(238, 242, 247, 255));
+        const ImU32 fg = active ? IM_COL32(255, 255, 255, 255) : IM_COL32(30, 41, 59, 255);
+        dl->AddRectFilled(b0, b1, bg, 3.0f);
+        dl->AddText(ImVec2(b0.x + 5.0f, b0.y + 3.0f), fg, lbl);
+        if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            consumed_click = true;
+            return true;
+        }
+        return false;
+    };
+
+    const float fx = vc_pos.x + 68.0f;
+    const float fy = vc_pos.y + 6.0f;
+    struct ViewPreset { const char *lbl; float yaw; float pitch; };
+    const ViewPreset vps[6] = {
+        {"Top",   0.0f,  86.0f}, {"Front", 0.0f,  2.0f},  {"Iso",  42.0f, 28.0f},
+        {"Side", 90.0f,  2.0f},  {"Back", 180.0f, 2.0f},  {"Bot",   0.0f,-84.0f},
+    };
+    for (int i = 0; i < 6; ++i) {
+        const int col = i % 3;
+        const int row = i / 3;
+        const ImVec2 b0(fx + col * 46.0f, fy + row * 24.0f);
+        const ImVec2 b1(b0.x + 42.0f, b0.y + 20.0f);
+        const bool near_v = (std::abs(cam.yaw_deg - vps[i].yaw) < 2.0f && std::abs(cam.pitch_deg - vps[i].pitch) < 2.0f);
+        if (hit_btn(b0, b1, vps[i].lbl, near_v)) {
+            cam.yaw_deg = vps[i].yaw;
+            cam.pitch_deg = vps[i].pitch;
         }
     }
+
+    const float by = vc_pos.y + 56.0f;
+    if (hit_btn(ImVec2(vc_pos.x + 8.0f, by), ImVec2(vc_pos.x + 62.0f, by + 20.0f),
+                gfx.perspective_projection ? "Persp" : "Ortho", !gfx.perspective_projection)) {
+        gfx.perspective_projection = !gfx.perspective_projection;
+    }
+    if (hit_btn(ImVec2(vc_pos.x + 66.0f, by), ImVec2(vc_pos.x + 106.0f, by + 20.0f), "Fit", false)) {
+        fit_requested = true;
+    }
+    if (hit_btn(ImVec2(vc_pos.x + 110.0f, by), ImVec2(vc_pos.x + 162.0f, by + 20.0f), "Meas", measure_active)) {
+        measure_active = !measure_active;
+    }
+    if (hit_btn(ImVec2(vc_pos.x + 166.0f, by), ImVec2(vc_pos.x + 204.0f, by + 20.0f),
+                layout == ViewportLayout::Single3D ? "4V" : "1V", layout == ViewportLayout::Ortho4View)) {
+        toggle_4view_req = true;
+    }
+    dl->AddText(ImVec2(vc_pos.x + 10.0f, vc_pos.y + 80.0f), IM_COL32(100, 116, 139, 255),
+                measure_active ? "Click 2 pts in 3D to measure" : "Click part to select | F=Fit");
+
+    if (mp.x >= vc_pos.x && mp.x <= vc_pos.x + panel_w &&
+        mp.y >= vc_pos.y && mp.y <= vc_pos.y + panel_h &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        consumed_click = true;
+    }
+    return consumed_click;
+}
+
+std::string short_sha(const std::string &s) {
+    return (s.size() > 10) ? s.substr(0, 10) : (s.empty() ? std::string("-") : s);
+}
+
+const char *validity_badge_text(ComponentValidityKind vk) {
+    switch (vk) {
+    case ComponentValidityKind::ExactBrep: return "B-Rep";
+    case ComponentValidityKind::ProceduralParametric: return "Param";
+    case ComponentValidityKind::ImportedMesh: return "Mesh";
+    case ComponentValidityKind::DecorativeOverlay: return "Decor";
+    case ComponentValidityKind::Suppressed: return "Supp";
+    }
+    return "Param";
 }
 
 } // namespace
@@ -207,28 +386,29 @@ void AppWorkbench::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
 
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New Multirotor")) new_project(VehicleFamily::Multirotor);
-        if (ImGui::MenuItem("New Fixed-Wing Airplane")) new_project(VehicleFamily::FixedWing);
-        if (ImGui::MenuItem("New Helicopter")) new_project(VehicleFamily::Helicopter);
-        if (ImGui::MenuItem("New VTOL Tiltrotor")) new_project(VehicleFamily::VTOL);
-        if (ImGui::MenuItem("New Twin-Float Seaplane")) new_project(VehicleFamily::Seaplane);
-        if (ImGui::MenuItem("New Swept Jet Aircraft")) new_project(VehicleFamily::Jet);
-        if (ImGui::MenuItem("New Insect Micro-Flapper MAV")) new_project(VehicleFamily::InsectFlapper);
-        if (ImGui::MenuItem("New Morphing-Wing Flyer (PigeonBot)")) new_project(VehicleFamily::MorphingWing);
-        if (ImGui::MenuItem("New Cargo Slung-Load Hex (Carrier)")) new_project(VehicleFamily::CargoUAV);
-        if (ImGui::MenuItem("New VTOL Tailsitter (dRehmFlight)")) new_project(VehicleFamily::Tailsitter);
-        if (ImGui::MenuItem("New Swept Flying Wing (Project-Air)")) new_project(VehicleFamily::FlyingWing);
-        if (ImGui::MenuItem("New 2-Stage Rocket / Hypersonic (Phase 4)")) new_project(VehicleFamily::RocketSpacecraft);
-        if (ImGui::MenuItem("New Transonic Airliner (NASA CRM)")) new_project(VehicleFamily::Airliner);
-        if (ImGui::MenuItem("New Custom Part Sketch")) new_project(VehicleFamily::CustomPart);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Open Project (.json)...")) {
-            const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
-            if (!path.empty()) {
-                open_project_file(std::filesystem::path(path));
-            }
+        if (ImGui::MenuItem("New Project (Templates)...", "Ctrl+N")) show_new_project_modal = true;
+        if (ImGui::BeginMenu("New From Vehicle Template")) {
+            if (ImGui::MenuItem("Multirotor")) request_new_project(VehicleFamily::Multirotor);
+            if (ImGui::MenuItem("Fixed-Wing Airplane")) request_new_project(VehicleFamily::FixedWing);
+            if (ImGui::MenuItem("Helicopter")) request_new_project(VehicleFamily::Helicopter);
+            if (ImGui::MenuItem("VTOL Tiltrotor")) request_new_project(VehicleFamily::VTOL);
+            if (ImGui::MenuItem("Twin-Float Seaplane")) request_new_project(VehicleFamily::Seaplane);
+            if (ImGui::MenuItem("Swept Jet Aircraft")) request_new_project(VehicleFamily::Jet);
+            if (ImGui::MenuItem("Insect Micro-Flapper MAV")) request_new_project(VehicleFamily::InsectFlapper);
+            if (ImGui::MenuItem("Morphing-Wing Flyer (PigeonBot)")) request_new_project(VehicleFamily::MorphingWing);
+            if (ImGui::MenuItem("Cargo Slung-Load Hex (Carrier)")) request_new_project(VehicleFamily::CargoUAV);
+            if (ImGui::MenuItem("VTOL Tailsitter (dRehmFlight)")) request_new_project(VehicleFamily::Tailsitter);
+            if (ImGui::MenuItem("Swept Flying Wing (Project-Air)")) request_new_project(VehicleFamily::FlyingWing);
+            if (ImGui::MenuItem("2-Stage Rocket / Hypersonic (Phase 4)")) request_new_project(VehicleFamily::RocketSpacecraft);
+            if (ImGui::MenuItem("Transonic Airliner (NASA CRM)")) request_new_project(VehicleFamily::Airliner);
+            if (ImGui::MenuItem("Blank / Custom Part Sketch")) request_new_project(VehicleFamily::CustomPart);
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Save Project")) {
+        ImGui::Separator();
+        if (ImGui::MenuItem("Open Project (.json)...", "Ctrl+O")) {
+            request_open_project_dialog();
+        }
+        if (ImGui::MenuItem("Save Project", "Ctrl+S")) {
             if (!doc_meta.active_file_path.empty()) {
                 save_project_file(std::filesystem::path(doc_meta.active_file_path));
             } else {
@@ -272,9 +452,13 @@ void AppWorkbench::draw_menu_bar() {
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Build Exact Part STEP/STL/DXF (OCCT Worker)")) {
-            ipc_->launch_python_command("build-custom-part",
-                                        ipc_->build_part_payload_json(params, ipc_->exports_dir()));
-            show_part_export_modal = true;
+            if (params.family == VehicleFamily::CustomPart && params.active_part.freeform_mode) {
+                trigger_freeform_occt_build();
+            } else {
+                ipc_->launch_python_command("build-custom-part",
+                                            ipc_->build_part_payload_json(params, ipc_->exports_dir()));
+                show_part_export_modal = true;
+            }
         }
         if (ImGui::MenuItem("Export 2D Wing Drawing (SVG / DXF)")) {
             ipc_->launch_python_command("export-drawing",
@@ -343,7 +527,7 @@ void AppWorkbench::draw_menu_bar() {
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {
-            request_app_exit = true;
+            request_app_exit_guarded();
         }
         ImGui::EndMenu();
     }
@@ -352,6 +536,9 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !undo_stack_.empty())) undo();
         if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !redo_stack_.empty())) redo();
         ImGui::Separator();
+        if (ImGui::MenuItem("Fit Selection or Scene", "F")) {
+            fit_camera_to_selection_or_scene(selected_part_idx >= 0);
+        }
         if (ImGui::MenuItem("Reset Camera View")) {
             camera = CameraOrbitState{};
         }
@@ -359,17 +546,27 @@ void AppWorkbench::draw_menu_bar() {
     }
 
     if (ImGui::BeginMenu("View")) {
-        if (ImGui::MenuItem("Single 3D Perspective", nullptr, viewport_layout == ViewportLayout::Single3D))
+        if (ImGui::MenuItem("Single 3D Viewport", nullptr, viewport_layout == ViewportLayout::Single3D))
             viewport_layout = ViewportLayout::Single3D;
         if (ImGui::MenuItem("4-Quadrant Engineering View (Top/Side/Front/Iso)", nullptr, viewport_layout == ViewportLayout::Ortho4View))
             viewport_layout = ViewportLayout::Ortho4View;
+        if (ImGui::MenuItem("Perspective Projection", nullptr, graphics.perspective_projection))
+            graphics.perspective_projection = true;
+        if (ImGui::MenuItem("Orthographic Projection", nullptr, !graphics.perspective_projection))
+            graphics.perspective_projection = false;
         ImGui::Separator();
-        if (ImGui::MenuItem("Shaded + CAD Edges", nullptr, shading_mode == ShadingMode::ShadedEdges))
+        if (ImGui::MenuItem("Shaded + CAD Edges", nullptr, shading_mode == ShadingMode::ShadedEdges)) {
             shading_mode = ShadingMode::ShadedEdges;
-        if (ImGui::MenuItem("Shaded Smooth", nullptr, shading_mode == ShadingMode::ShadedOnly))
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("Shaded Smooth", nullptr, shading_mode == ShadingMode::ShadedOnly)) {
             shading_mode = ShadingMode::ShadedOnly;
-        if (ImGui::MenuItem("Wireframe", nullptr, shading_mode == ShadingMode::Wireframe))
+            rebuild_geometry();
+        }
+        if (ImGui::MenuItem("Wireframe", nullptr, shading_mode == ShadingMode::Wireframe)) {
             shading_mode = ShadingMode::Wireframe;
+            rebuild_geometry();
+        }
         if (ImGui::MenuItem("Aerodynamic Cp Contour", nullptr, shading_mode == ShadingMode::SurfaceCp)) {
             shading_mode = ShadingMode::SurfaceCp;
             rebuild_geometry();
@@ -398,12 +595,26 @@ void AppWorkbench::draw_menu_bar() {
             switch_family(VehicleFamily::Benchmark2000);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Section / Cut View (3D Clip Plane)", nullptr, section_cut.enabled)) {
+        if (ImGui::MenuItem("Graphics & Rendering Settings...", nullptr)) {
+            show_graphics_settings_modal = true;
+        }
+        if (ImGui::BeginMenu("Graphics Quality Preset")) {
+            if (ImGui::MenuItem("Low (No MSAA, No SSAO)", nullptr, graphics.preset == GraphicsQualityPreset::Low))
+                apply_graphics_preset(GraphicsQualityPreset::Low);
+            if (ImGui::MenuItem("Medium (2x MSAA, Shadows)", nullptr, graphics.preset == GraphicsQualityPreset::Medium))
+                apply_graphics_preset(GraphicsQualityPreset::Medium);
+            if (ImGui::MenuItem("High (4x MSAA, SSAO, Shadows)", nullptr, graphics.preset == GraphicsQualityPreset::High))
+                apply_graphics_preset(GraphicsQualityPreset::High);
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Section / Cut View (3D Clip Plane)", key_cut_view.c_str(), section_cut.enabled)) {
             section_cut.enabled = !section_cut.enabled;
             if (section_cut.enabled) recenter_section_cut();
         }
         ImGui::MenuItem("Flip Section Cut Side", nullptr, &section_cut.flip, section_cut.enabled);
         ImGui::MenuItem("Show Section Plane Frame", nullptr, &section_cut.show_plane_guide, section_cut.enabled);
+        ImGui::MenuItem("Show Solid Section Hatch Caps", nullptr, &graphics.enable_section_caps, section_cut.enabled);
         ImGui::Separator();
         ImGui::MenuItem("Show Vortex & 3D CFD Streamlines", nullptr, &params.show_streamlines);
         ImGui::MenuItem("Show Vortex Wake Lines", nullptr, &show_wake);
@@ -415,6 +626,9 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Display Units: Aviation Imperial (ft / kts / lbf)", nullptr, params.unit_system == DisplayUnitSystem::AviationImperial)) {
             params.unit_system = DisplayUnitSystem::AviationImperial;
+        }
+        if (ImGui::MenuItem("Reset Docking Window Layout")) {
+            reset_dock_layout_requested = true;
         }
         ImGui::EndMenu();
     }
@@ -439,18 +653,21 @@ void AppWorkbench::draw_menu_bar() {
         ImGui::Separator();
         if (ImGui::MenuItem("New Rounded Plate / Arm Sketch")) {
             push_undo_snapshot();
+            params.active_part.freeform_mode = false;
             params.active_part.sketch_kind = SketchShapeKind::RoundedPlate;
             params.active_part.revolve_360 = false;
             switch_family(VehicleFamily::CustomPart);
         }
         if (ImGui::MenuItem("New Ducted Shroud / Ring Sketch")) {
             push_undo_snapshot();
+            params.active_part.freeform_mode = false;
             params.active_part.sketch_kind = SketchShapeKind::RingDuct;
             params.active_part.revolve_360 = false;
             switch_family(VehicleFamily::CustomPart);
         }
         if (ImGui::MenuItem("New NACA Airfoil Rib Sketch")) {
             push_undo_snapshot();
+            params.active_part.freeform_mode = false;
             params.active_part.sketch_kind = SketchShapeKind::AirfoilSection;
             params.active_part.revolve_360 = false;
             switch_family(VehicleFamily::CustomPart);
@@ -458,12 +675,14 @@ void AppWorkbench::draw_menu_bar() {
         ImGui::Separator();
         if (ImGui::MenuItem("New Custom Propeller Blade")) {
             push_undo_snapshot();
+            params.active_part.freeform_mode = false;
             params.active_part.sketch_kind = SketchShapeKind::CustomPropeller;
             params.active_part.revolve_360 = false;
             switch_family(VehicleFamily::CustomPart);
         }
         if (ImGui::MenuItem("New Custom Body Shell")) {
             push_undo_snapshot();
+            params.active_part.freeform_mode = false;
             params.active_part.sketch_kind = SketchShapeKind::CustomBodyShell;
             params.active_part.revolve_360 = false;
             switch_family(VehicleFamily::CustomPart);
@@ -494,6 +713,9 @@ void AppWorkbench::draw_menu_bar() {
             params.active_part.circular_pattern_count = 4;
             rebuild_geometry();
         }
+        if (ImGui::MenuItem("Measure Distance & Angle (2 Points)", nullptr, measure_ui.active)) {
+            measure_ui.active = !measure_ui.active;
+        }
         ImGui::EndMenu();
     }
 
@@ -502,17 +724,23 @@ void AppWorkbench::draw_menu_bar() {
             shading_mode = ShadingMode::SurfaceCp;
             rebuild_geometry();
         }
-        if (ImGui::MenuItem("Run Embedded 3D CFD/FEA Mesher & Solver")) {
+        if (ImGui::MenuItem("Run Python VLM + Wingbox Screening")) {
             trigger_embedded_cfd_fea_solve();
+        }
+        if (ImGui::MenuItem("Run Native 3D Viscous CFD (C++20)", key_viscous_cfd.c_str())) {
+            run_viscous_3d_cfd_cpp();
+        }
+        if (ImGui::MenuItem("Run Native Nonlinear C3D8 FEA (C++20)", key_nl_fea.c_str())) {
+            run_nonlinear_fea_cpp();
+        }
+        if (ImGui::MenuItem("Run Conformal 3D Coupled CFD/FEA (C++20)")) {
+            run_conformal_3d_arbitrary_solve_cpp();
         }
         if (ImGui::MenuItem("Run Lifting-Line / Fixed-Wing Solver (Python)")) {
             ipc_->launch_python_command("fixed-wing-sim", ipc_->build_project_payload_json(params));
         }
         if (ImGui::MenuItem("Evaluate Assembly Layout & BOM")) {
             ipc_->launch_python_command("layout-bom", ipc_->build_project_payload_json(params));
-        }
-        if (ImGui::MenuItem("Export OpenFOAM + CalculiX CFD/FEA Deck")) {
-            trigger_embedded_cfd_fea_solve();
         }
         if (ImGui::MenuItem("Run Multiphysics Audit (Acoustics / VRS / Cav / RCS)")) {
             ipc_->launch_python_command("multiphysics-audit", ipc_->build_project_payload_json(params));
@@ -614,6 +842,7 @@ void AppWorkbench::draw_menu_bar() {
     }
 
     if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("Command Palette", "Ctrl+K")) show_command_palette = true;
         if (ImGui::MenuItem("About Aerodynamics Lab")) show_about_modal = true;
         ImGui::EndMenu();
     }
@@ -622,137 +851,204 @@ void AppWorkbench::draw_menu_bar() {
 }
 
 void AppWorkbench::draw_quick_toolstrip() {
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
-    if (ImGui::Button("Multirotor")) switch_family(VehicleFamily::Multirotor);
-    ImGui::SameLine();
-    if (ImGui::Button("Fixed-Wing")) switch_family(VehicleFamily::FixedWing);
-    ImGui::SameLine();
-    if (ImGui::Button("Helicopter")) switch_family(VehicleFamily::Helicopter);
-    ImGui::SameLine();
-    if (ImGui::Button("VTOL")) switch_family(VehicleFamily::VTOL);
-    ImGui::SameLine();
-    if (ImGui::Button("Seaplane")) switch_family(VehicleFamily::Seaplane);
-    ImGui::SameLine();
-    if (ImGui::Button("Jet")) switch_family(VehicleFamily::Jet);
-    ImGui::SameLine();
-    if (ImGui::Button("Insect MAV")) switch_family(VehicleFamily::InsectFlapper);
-    ImGui::SameLine();
-    if (ImGui::Button("Morph Wing")) switch_family(VehicleFamily::MorphingWing);
-    ImGui::SameLine();
-    if (ImGui::Button("Cargo")) switch_family(VehicleFamily::CargoUAV);
-    ImGui::SameLine();
-    if (ImGui::Button("Tailsitter")) switch_family(VehicleFamily::Tailsitter);
-    ImGui::SameLine();
-    if (ImGui::Button("FlyWing")) switch_family(VehicleFamily::FlyingWing);
-    ImGui::SameLine();
-    if (ImGui::Button("Rocket")) switch_family(VehicleFamily::RocketSpacecraft);
-    ImGui::SameLine();
-    if (ImGui::Button("Airliner")) switch_family(VehicleFamily::Airliner);
-    ImGui::SameLine();
-    if (ImGui::Button("Human Scale")) switch_family(VehicleFamily::HumanScale);
-    ImGui::SameLine();
-    if (ImGui::Button("Part Designer")) switch_family(VehicleFamily::CustomPart);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
 
-    // Row 2: CAD Assembly, Motion, Multiphysics & Solver Tools
-    if (ImGui::Button(freeform_ui.open_window ? "Sketcher: ON" : "Sketch 2D/OCCT")) {
-        freeform_ui.open_window = !freeform_ui.open_window;
-        init_default_freeform_sketch(params.active_part);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(freeform_ui.pick_face_mode ? "Pick Face: ON" : "Pick Face")) {
-        freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(freeform_ui.canvas_3d_sketch_mode ? "3D Sketch: ON" : "3D Sketch")) {
-        freeform_ui.canvas_3d_sketch_mode = !freeform_ui.canvas_3d_sketch_mode;
-        if (freeform_ui.canvas_3d_sketch_mode) {
-            init_default_freeform_sketch(params.active_part);
-            if (freeform_ui.active_tool == SketchTool::SelectDrag) freeform_ui.active_tool = SketchTool::DrawLine;
+    // Row 1: Primary Professional CAD Workbench Context Switcher
+    const struct { const char *lbl; UiContextMode mode; const char *focus_win; } contexts[] = {
+        {"Project",     UiContextMode::Project,     "Parameters & Evidence"},
+        {"Design",      UiContextMode::Design,      "Parameters & Evidence"},
+        {"Assembly",    UiContextMode::Assembly,    "Parameters & Evidence"},
+        {"Simulation",  UiContextMode::Simulation,  "Simulation Setup"},
+        {"Results",     UiContextMode::Results,     "Results & Lineage"},
+        {"Experiments", UiContextMode::Experiments, "Results & Lineage"},
+    };
+    for (int i = 0; i < 6; ++i) {
+        if (i > 0) ImGui::SameLine();
+        const bool active = (ui_context == contexts[i].mode);
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.38f, 0.90f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         }
+        if (ImGui::Button(contexts[i].lbl)) {
+            ui_context = contexts[i].mode;
+            ImGui::SetWindowFocus(contexts[i].focus_win);
+        }
+        if (active) ImGui::PopStyleColor(2);
     }
-    ImGui::SameLine();
-    const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load", "CFD Inlet", "CFD Outlet"};
-    ImGui::SetNextItemWidth(92.0f);
-    ImGui::Combo("##PickAction", &params.pick_face_action, pick_acts, 5);
-    ImGui::SameLine();
-    if (ImGui::Button(params.explode_factor > 0.1f ? "Assemble" : "Explode")) {
-        params.explode_factor = (params.explode_factor > 0.1f) ? 0.0f : 1.0f;
-        rebuild_geometry();
+
+    ImGui::SameLine(0.0f, 16.0f);
+    static const char *kTemplateNames[] = {
+        "Multirotor", "Fixed-Wing", "Helicopter", "VTOL Tiltrotor", "Custom Part", "Bench-200",
+        "Seaplane", "Swept Jet", "Insect MAV", "Morph Wing", "Cargo UAV", "Tailsitter",
+        "Flying Wing", "Rocket", "Airliner", "Human Scale", "Bench-2000"
+    };
+    int fam_i = std::clamp(static_cast<int>(params.family), 0, 16);
+    ImGui::SetNextItemWidth(135.0f);
+    if (ImGui::Combo("##VehicleTemplate", &fam_i, kTemplateNames, 17)) {
+        switch_family(static_cast<VehicleFamily>(fam_i));
     }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch active aircraft or part family (preserves project identity)");
+
     ImGui::SameLine();
-    if (ImGui::Button(section_cut.enabled ? "Cut View: ON" : "Cut View")) {
-        section_cut.enabled = !section_cut.enabled;
-        if (section_cut.enabled) recenter_section_cut();
+    if (ImGui::Button("Cmd Palette (Ctrl+K)")) show_command_palette = true;
+
+    ImGui::SameLine();
+    const char *q_lbl = (graphics.preset == GraphicsQualityPreset::Low)
+                            ? "Gfx: Low"
+                            : ((graphics.preset == GraphicsQualityPreset::Medium)
+                                   ? "Gfx: Med"
+                                   : ((graphics.preset == GraphicsQualityPreset::High) ? "Gfx: High" : "Gfx: Custom"));
+    if (ImGui::Button(q_lbl)) show_graphics_settings_modal = true;
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Configure MSAA, SSAO, Shadows, Colormap & Projection (Presentation only)");
     }
+
     ImGui::SameLine();
-    if (ImGui::Button(params.motion_study_active ? "Motion: ON" : "Motion")) {
-        params.motion_study_active = !params.motion_study_active;
+    const bool dirty = has_unsaved_changes();
+    ImGui::TextColored(dirty ? ImVec4(0.80f, 0.42f, 0.04f, 1.0f) : ImVec4(0.10f, 0.52f, 0.25f, 1.0f),
+                       dirty ? "[Unsaved Rev %d]" : "[Saved Rev %d]", doc_meta.document_revision);
+
+    // Row 2: Focused Action Strip per Active Workbench Context
+    if (ui_context == UiContextMode::Project) {
+        if (ImGui::Button("New Project...")) show_new_project_modal = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Open...")) request_open_project_dialog();
+        ImGui::SameLine();
+        if (ImGui::Button("Save")) {
+            if (!doc_meta.active_file_path.empty()) save_project_file(doc_meta.active_file_path);
+            else {
+                const auto path = native_save_file_dialog("project.v2.json", "JSON Project", "json");
+                if (!path.empty()) save_project_file(std::filesystem::path(path));
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save Version")) save_version_snapshot("Manual snapshot");
+        ImGui::SameLine();
+        if (ImGui::Button("Reset Dock Layout")) reset_dock_layout_requested = true;
+    } else if (ui_context == UiContextMode::Design) {
+        if (ImGui::Button(freeform_ui.open_window ? "Sketch Studio: ON" : "Sketch Studio")) {
+            freeform_ui.open_window = !freeform_ui.open_window;
+            init_default_freeform_sketch(params.active_part);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(freeform_ui.pick_face_mode ? "Pick Face: ON" : "Pick Face")) {
+            freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(freeform_ui.canvas_3d_sketch_mode ? "3D Sketch: ON" : "3D Sketch")) {
+            freeform_ui.canvas_3d_sketch_mode = !freeform_ui.canvas_3d_sketch_mode;
+            if (freeform_ui.canvas_3d_sketch_mode) {
+                init_default_freeform_sketch(params.active_part);
+                if (freeform_ui.active_tool == SketchTool::SelectDrag) freeform_ui.active_tool = SketchTool::DrawLine;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(measure_ui.active ? "Measure: ON" : "Measure")) {
+            measure_ui.active = !measure_ui.active;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(section_cut.enabled ? "Section Cut: ON" : "Section Cut")) {
+            section_cut.enabled = !section_cut.enabled;
+            if (section_cut.enabled) recenter_section_cut();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Build OCCT B-Rep")) trigger_freeform_occt_build();
+        ImGui::SameLine();
+        if (ImGui::Button(shading_mode == ShadingMode::ZebraStripes ? "Zebra: ON" : "Zebra")) {
+            shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
+            rebuild_geometry();
+        }
+    } else if (ui_context == UiContextMode::Assembly) {
+        if (ImGui::Button(lib_mates_ui.open_library_window ? "Library: ON" : "Part Library (170)")) {
+            lib_mates_ui.open_library_window = !lib_mates_ui.open_library_window;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(lib_mates_ui.open_mates_window ? "Mates: ON" : "Mechanical Mates")) {
+            lib_mates_ui.open_mates_window = !lib_mates_ui.open_mates_window;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(params.explode_factor > 0.1f ? "Assemble" : "Explode (Presentation)")) {
+            params.explode_factor = (params.explode_factor > 0.1f) ? 0.0f : 1.0f;
+            rebuild_geometry();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(params.motion_study_active ? "Motion: ON" : "Kinematics Study")) {
+            params.motion_study_active = !params.motion_study_active;
+        }
+        ImGui::SameLine();
+        if (!hidden_solid_ids.empty() || isolated_solid_idx >= 0) {
+            if (ImGui::Button("Show All Bodies")) {
+                hidden_solid_ids.clear();
+                isolated_solid_idx = -1;
+                if (viewport_) viewport_->set_hidden_solids(hidden_solid_ids);
+            }
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Fit Selected (F)")) fit_camera_to_selection_or_scene(selected_part_idx >= 0);
+    } else if (ui_context == UiContextMode::Simulation) {
+        if (ImGui::Button("Python VLM + Wingbox")) trigger_embedded_cfd_fea_solve();
+        ImGui::SameLine();
+        if (ImGui::Button("Native 3D Viscous CFD")) run_viscous_3d_cfd_cpp();
+        ImGui::SameLine();
+        if (ImGui::Button("Native Nonlinear FEA")) run_nonlinear_fea_cpp();
+        ImGui::SameLine();
+        if (ImGui::Button("Conformal 3D Coupled")) run_conformal_3d_arbitrary_solve_cpp();
+        ImGui::SameLine();
+        if (ImGui::Button("6-DoF RK4 Flight")) {
+            ipc_->run_cpp_rk4_multirotor(params, evidence);
+            if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
+        }
+        ImGui::SameLine();
+        const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load", "CFD Inlet", "CFD Outlet"};
+        ImGui::SetNextItemWidth(98.0f);
+        ImGui::Combo("##PickBC", &params.pick_face_action, pick_acts, 5);
+    } else if (ui_context == UiContextMode::Results) {
+        const struct { const char *lbl; ShadingMode m; } s_modes[] = {
+            {"Shaded", ShadingMode::ShadedEdges},
+            {"Cp", ShadingMode::SurfaceCp},
+            {"VM Stress", ShadingMode::StressVonMises},
+            {"y+", ShadingMode::ViscousYPlusThermal},
+            {"Damage", ShadingMode::PlasticCompositeDamage},
+            {"Curv", ShadingMode::SurfaceCurvature},
+        };
+        for (int i = 0; i < 6; ++i) {
+            if (i > 0) ImGui::SameLine();
+            const bool act = (shading_mode == s_modes[i].m);
+            if (act) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.38f, 0.90f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            }
+            if (ImGui::Button(s_modes[i].lbl)) {
+                shading_mode = s_modes[i].m;
+                rebuild_geometry();
+            }
+            if (act) ImGui::PopStyleColor(2);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(section_cut.enabled ? "Section: ON" : "Section Cut")) {
+            section_cut.enabled = !section_cut.enabled;
+            if (section_cut.enabled) recenter_section_cut();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(viewport_layout == ViewportLayout::Single3D ? "4-View" : "Single 3D")) {
+            viewport_layout = (viewport_layout == ViewportLayout::Single3D) ? ViewportLayout::Ortho4View : ViewportLayout::Single3D;
+        }
+    } else {
+        if (ImGui::Button("Stress Boundary Search")) {
+            show_boundary_search_window = !show_boundary_search_window;
+            if (show_boundary_search_window) boundary_dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Failure Atlas")) show_failure_atlas_modal = true;
+        ImGui::SameLine();
+        if (ImGui::Button("V&V Suite")) { params.show_engineering_suites = true; params.suites_active_tab = 3; }
+        ImGui::SameLine();
+        if (ImGui::Button(params.show_rc_hud ? "RC HUD: ON" : "RC Stick")) params.show_rc_hud = !params.show_rc_hud;
+        ImGui::SameLine();
+        if (ImGui::Button(params.open_unified_workflow ? "Workflow: ON" : "CAE Workflow")) params.open_unified_workflow = !params.open_unified_workflow;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Failure Atlas")) show_failure_atlas_modal = true;
-    ImGui::SameLine();
-    if (ImGui::Button(show_boundary_search_window ? "Stress Search: ON" : "Stress Search")) {
-        show_boundary_search_window = !show_boundary_search_window;
-        if (show_boundary_search_window) boundary_dirty = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(params.show_rc_hud ? "RC HUD: ON" : "RC Stick")) {
-        params.show_rc_hud = !params.show_rc_hud;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(viewport_layout == ViewportLayout::Single3D ? "4-View" : "Single 3D")) {
-        viewport_layout = (viewport_layout == ViewportLayout::Single3D) ? ViewportLayout::Ortho4View : ViewportLayout::Single3D;
-    }
-    ImGui::SameLine();
-    const char *shade_lbl = (shading_mode == ShadingMode::SurfaceCp) ? "Stress FEA" : (shading_mode == ShadingMode::StressVonMises ? "CAD Edges" : "Cp Map");
-    if (ImGui::Button(shade_lbl)) {
-        shading_mode = (shading_mode == ShadingMode::SurfaceCp) ? ShadingMode::StressVonMises
-                                                                 : (shading_mode == ShadingMode::StressVonMises ? ShadingMode::ShadedEdges : ShadingMode::SurfaceCp);
-        rebuild_geometry();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Run 3D CFD/FEA")) {
-        trigger_embedded_cfd_fea_solve();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Viscous 3D")) {
-        run_viscous_3d_cfd_cpp();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("NL FEA")) {
-        run_nonlinear_fea_cpp();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(shading_mode == ShadingMode::ZebraStripes ? "Zebra: ON" : "Zebra")) {
-        shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
-        rebuild_geometry();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Run 6-DoF")) {
-        ipc_->run_cpp_rk4_multirotor(params, evidence);
-        if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(lib_mates_ui.open_library_window ? "Library: ON" : "Library (170)")) {
-        lib_mates_ui.open_library_window = !lib_mates_ui.open_library_window;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(lib_mates_ui.open_mates_window ? "Mates: ON" : "Mates")) {
-        lib_mates_ui.open_mates_window = !lib_mates_ui.open_mates_window;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(params.show_engineering_suites ? "Suites: ON" : "Eng Suites")) {
-        params.show_engineering_suites = !params.show_engineering_suites;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(params.show_pfd_hud ? "HUD: ON" : "PFD HUD")) {
-        params.show_pfd_hud = !params.show_pfd_hud;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Reset")) {
-        camera = CameraOrbitState{};
-    }
+
     ImGui::PopStyleVar(2);
     ImGui::Separator();
 }
@@ -764,23 +1060,51 @@ void AppWorkbench::draw_left_feature_tree() {
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
     }
-    ImGui::Text("Project: %s", params.project_name.c_str());
+    ImGui::Text("%s", params.project_name.c_str());
+    ImGui::TextDisabled("ID %s | Rev %d | Eng %s",
+                        doc_meta.project_id.empty() ? "-" : doc_meta.project_id.substr(0, 8).c_str(),
+                        doc_meta.document_revision,
+                        short_sha(doc_meta.engineering_input_sha256).c_str());
     ImGui::Separator();
 
-    if (ImGui::CollapsingHeader("Feature History", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!last_failed_feature_id.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.16f, 0.16f, 1.0f));
+        ImGui::TextWrapped("FAILED FEATURE [%s]: %s", last_failed_feature_id.c_str(), last_failed_feature_msg.c_str());
+        ImGui::PopStyleColor();
+        if (brep_cache.last_valid_available) {
+            ImGui::TextDisabled("Retaining last valid B-Rep (historical study fallback).");
+        }
+        ImGui::Separator();
+    }
+
+    if (ImGui::CollapsingHeader("Parametric Feature Timeline", ImGuiTreeNodeFlags_DefaultOpen)) {
         for (std::size_t i = 0; i < feature_tree.size(); ++i) {
             auto &node = feature_tree[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::BulletText("[%s] %s", node.kind.c_str(), node.label.c_str());
+            const bool is_fail = node.failed || (!last_failed_feature_id.empty() && node.id == last_failed_feature_id);
+            if (is_fail) {
+                ImGui::TextColored(ImVec4(0.84f, 0.16f, 0.16f, 1.0f), "[FAIL %s] %s", node.kind.c_str(), node.label.c_str());
+                if (ImGui::IsItemHovered() && !node.error_detail.empty()) {
+                    ImGui::SetTooltip("%s", node.error_detail.c_str());
+                }
+            } else if (node.suppressed) {
+                ImGui::TextDisabled("[SUPP %s] %s", node.kind.c_str(), node.label.c_str());
+            } else {
+                ImGui::BulletText("[%s] %s", node.kind.c_str(), node.label.c_str());
+            }
             ImGui::PopID();
         }
+        ImGui::BeginDisabled(undo_stack_.empty());
         if (ImGui::Button("Undo", ImVec2(64, 0))) undo();
+        ImGui::EndDisabled();
         ImGui::SameLine();
+        ImGui::BeginDisabled(redo_stack_.empty());
         if (ImGui::Button("Redo", ImVec2(64, 0))) redo();
+        ImGui::EndDisabled();
     }
 
     ImGui::Spacing();
-    if (ImGui::CollapsingHeader("Assembly Components", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Bodies & Assembly Occurrences", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (!scene.instances.empty()) {
             ImGui::TextDisabled("GPU-Instanced: %zu | BVH Overlaps: %d", scene.instances.size(), scene.bvh_overlap_pairs);
         }
@@ -792,8 +1116,9 @@ void AppWorkbench::draw_left_feature_tree() {
                 while (clipper.Step()) {
                     for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
                         const auto &part = scene.assembly_parts[i];
-                        char label[160];
-                        std::snprintf(label, sizeof(label), "%s  (%.3f kg)##p%d", part.name.c_str(), part.mass_kg, i);
+                        char label[176];
+                        std::snprintf(label, sizeof(label), "[%s] %s (%.3f kg)##p%d",
+                                      validity_badge_text(part.validity), part.name.c_str(), part.mass_kg, i);
                         if (ImGui::Selectable(label, selected_part_idx == i)) {
                             selected_part_idx = (selected_part_idx == i) ? -1 : i;
                             update_selection_presentation();
@@ -805,21 +1130,76 @@ void AppWorkbench::draw_left_feature_tree() {
         } else {
             for (int i = 0; i < n_parts; ++i) {
                 const auto &part = scene.assembly_parts[i];
-                const ImVec4 badge = part.is_custom_part
-                                         ? ImVec4(0.14f, 0.65f, 0.38f, 1.0f)
-                                         : (i % 3 == 0 ? ImVec4(0.18f, 0.44f, 0.86f, 1.0f)
-                                                       : (i % 3 == 1 ? ImVec4(0.88f, 0.56f, 0.14f, 1.0f)
-                                                                     : ImVec4(0.42f, 0.48f, 0.58f, 1.0f)));
+                ImGui::PushID(1000 + i);
+                const bool is_hidden = (part.solid_id != 0 && hidden_solid_ids.count(part.solid_id) != 0);
+                if (part.solid_id != 0) {
+                    if (ImGui::SmallButton(is_hidden ? "Off" : "On")) {
+                        if (is_hidden) hidden_solid_ids.erase(part.solid_id);
+                        else hidden_solid_ids.insert(part.solid_id);
+                        if (viewport_) viewport_->set_hidden_solids(hidden_solid_ids);
+                    }
+                    ImGui::SameLine();
+                }
+                const ImVec4 badge = (part.validity == ComponentValidityKind::ExactBrep)
+                                         ? ImVec4(0.10f, 0.58f, 0.34f, 1.0f)
+                                         : (part.validity == ComponentValidityKind::DecorativeOverlay
+                                                ? ImVec4(0.75f, 0.45f, 0.12f, 1.0f)
+                                                : ImVec4(0.18f, 0.44f, 0.86f, 1.0f));
                 ImGui::ColorButton("##p_swatch", badge, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10.0f, 10.0f));
                 ImGui::SameLine();
-                char label[160];
-                std::snprintf(label, sizeof(label), "%s  (%.3f kg)", part.name.c_str(), part.mass_kg);
+                char label[176];
+                std::snprintf(label, sizeof(label), "[%s] %s (%.3f kg)",
+                              validity_badge_text(part.validity), part.name.c_str(), part.mass_kg);
                 if (ImGui::Selectable(label, selected_part_idx == i)) {
                     selected_part_idx = (selected_part_idx == i) ? -1 : i;
                     update_selection_presentation();
                 }
+                if (ImGui::BeginPopupContextItem()) {
+                    if (ImGui::MenuItem("Fit Camera to Body")) {
+                        selected_part_idx = i;
+                        update_selection_presentation();
+                        fit_camera_to_selection_or_scene(true);
+                    }
+                    if (part.solid_id != 0 && ImGui::MenuItem(isolated_solid_idx == i ? "Show All Bodies" : "Isolate Body")) {
+                        if (isolated_solid_idx == i) {
+                            hidden_solid_ids.clear();
+                            isolated_solid_idx = -1;
+                        } else {
+                            hidden_solid_ids.clear();
+                            for (const auto &other : scene.assembly_parts) {
+                                if (other.solid_id != 0 && other.solid_id != part.solid_id) {
+                                    hidden_solid_ids.insert(other.solid_id);
+                                }
+                            }
+                            isolated_solid_idx = i;
+                        }
+                        if (viewport_) viewport_->set_hidden_solids(hidden_solid_ids);
+                    }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
             }
         }
+    }
+
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Visual Appearances (Display Only)")) {
+        ImGui::TextDisabled("Separates surface finish from structural E/nu.");
+        const char *app_presets[] = {"Anodized Aluminum", "Matte Carbon", "Titanium Satin", "Gloss Paint", "Canopy Glass"};
+        int ap_idx = 0;
+        if (custom_part_appearance.preset_id == "matte_carbon") ap_idx = 1;
+        else if (custom_part_appearance.preset_id == "titanium") ap_idx = 2;
+        else if (custom_part_appearance.preset_id == "gloss_paint") ap_idx = 3;
+        else if (custom_part_appearance.preset_id == "canopy_glass") ap_idx = 4;
+        if (ImGui::Combo("Finish", &ap_idx, app_presets, 5)) {
+            if (ap_idx == 0) { custom_part_appearance = {"anodized_alu", {0.72f,0.76f,0.82f}, 0.72f, 0.28f, 0.04f, 1.0f}; }
+            else if (ap_idx == 1) { custom_part_appearance = {"matte_carbon", {0.16f,0.18f,0.22f}, 0.12f, 0.52f, 0.04f, 1.0f}; }
+            else if (ap_idx == 2) { custom_part_appearance = {"titanium", {0.62f,0.60f,0.58f}, 0.85f, 0.30f, 0.04f, 1.0f}; }
+            else if (ap_idx == 3) { custom_part_appearance = {"gloss_paint", {0.18f,0.44f,0.88f}, 0.05f, 0.16f, 0.04f, 1.0f}; }
+            else { custom_part_appearance = {"canopy_glass", {0.20f,0.42f,0.75f}, 0.0f, 0.06f, 0.05f, 0.36f}; }
+        }
+        ImGui::ColorEdit3("Tint", custom_part_appearance.base_color.data(), ImGuiColorEditFlags_NoInputs);
+        ImGui::SliderFloat("Rough", &custom_part_appearance.roughness, 0.04f, 0.95f, "%.2f");
     }
 
     ImGui::Spacing();
@@ -899,12 +1279,14 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             const int a = static_cast<int>(section_cut.axis);
             const float span = std::max(0.05f, bmax[a] - bmin[a]);
             const float pad = 0.05f * span;
-            ImGui::SetNextItemWidth(std::max(110.0f, std::min(220.0f, ImGui::GetContentRegionAvail().x - 245.0f)));
+            ImGui::SetNextItemWidth(std::max(100.0f, std::min(190.0f, ImGui::GetContentRegionAvail().x - 280.0f)));
             ImGui::SliderFloat("##cut_offset", &section_cut.offset_m, bmin[a] - pad, bmax[a] + pad, "%.3f m");
             ImGui::SameLine();
             ImGui::Checkbox("Flip", &section_cut.flip);
             ImGui::SameLine();
             ImGui::Checkbox("Frame", &section_cut.show_plane_guide);
+            ImGui::SameLine();
+            ImGui::Checkbox("Caps", &graphics.enable_section_caps);
             ImGui::SameLine();
             if (ImGui::Button("Center")) recenter_section_cut();
             ImGui::SameLine();
@@ -924,22 +1306,35 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         static_cast<float>(evidence.center_of_mass_m[1]) + params.transform_offset_m[1],
         static_cast<float>(evidence.center_of_mass_m[2]) + params.transform_offset_m[2],
     };
+    viewport_->set_hidden_solids(hidden_solid_ids);
     viewport_->render(last_vp_w_, last_vp_h_, camera, viewport_layout, shading_mode, dark_canvas,
                       show_wake, show_cog, evidence.center_of_mass_m, v_pos, v_quat,
                       cfd_fea_cache.has_field, section_cut,
                       params.show_isosurface, params.show_velocity_vectors,
-                      params.show_transform_gizmo, gizmo_anchor, params.gizmo_axis);
+                      params.show_transform_gizmo, gizmo_anchor, params.gizmo_axis,
+                      &graphics, &scene.scalar_tf);
 
     const ImVec2 vp_pos = ImGui::GetCursorScreenPos();
     const ImVec2 vp_size(static_cast<float>(last_vp_w_), static_cast<float>(last_vp_h_));
     ImGui::Image(static_cast<ImTextureID>(viewport_->texture_id()), vp_size, ImVec2(0, 1), ImVec2(1, 0));
+    const bool vp_hovered = ImGui::IsItemHovered();
+
+    bool fit_req = false;
+    bool toggle_4v_req = false;
+    const bool vc_consumed = draw_view_cube_and_triad(
+        ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout, graphics,
+        measure_ui.active, fit_req, toggle_4v_req);
+    if (fit_req) fit_camera_to_selection_or_scene(selected_part_idx >= 0);
+    if (toggle_4v_req) {
+        viewport_layout = (viewport_layout == ViewportLayout::Single3D) ? ViewportLayout::Ortho4View : ViewportLayout::Single3D;
+    }
 
     static int dragging_gizmo_ax = -1;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         dragging_gizmo_ax = -1;
     }
 
-    if (ImGui::IsItemHovered()) {
+    if (vp_hovered) {
         const ImGuiIO &io = ImGui::GetIO();
         if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
             if (io.KeyShift) redo();
@@ -950,15 +1345,15 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             export_banner = "Redo applied (Ctrl+Y)";
         }
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
-            std::array<float, 3> bmin{}, bmax{};
-            viewport_->scene_bounds(bmin, bmax);
-            camera.target_m = {0.5f * (bmin[0] + bmax[0]), 0.5f * (bmin[1] + bmax[1]), 0.5f * (bmin[2] + bmax[2])};
-            const float dx = bmax[0] - bmin[0], dy = bmax[1] - bmin[1], dz = bmax[2] - bmin[2];
-            const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
-            camera.distance_m = std::clamp(std::max(0.45f, diag * 1.45f), 0.35f, 14.0f);
-            export_banner = "Framed camera onto scene bounds (F).";
+            fit_camera_to_selection_or_scene(selected_part_idx >= 0);
         }
-        if (freeform_ui.canvas_3d_sketch_mode) {
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
+            measure_ui.active = !measure_ui.active;
+        }
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+            graphics.perspective_projection = !graphics.perspective_projection;
+        }
+        if (!vc_consumed && freeform_ui.canvas_3d_sketch_mode) {
             const float yaw_r = camera.yaw_deg * kPi / 180.0f;
             const float pit_r = std::clamp(camera.pitch_deg, -85.0f, 85.0f) * kPi / 180.0f;
             const std::array<float, 3> eye{
@@ -1058,7 +1453,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 }
             }
         }
-        if ((freeform_ui.pick_face_mode || io.KeyCtrl) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (!vc_consumed && (freeform_ui.pick_face_mode || io.KeyCtrl) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const auto hit = pick_face_under_cursor(
                 scene, brep_cache, camera, viewport_layout, last_vp_w_, last_vp_h_,
                 io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y);
@@ -1091,7 +1486,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 freeform_ui.pick_face_mode = false;
                 rebuild_geometry();
             }
-        } else if (params.show_transform_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        } else if (!vc_consumed && params.show_transform_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const int ax = pick_gizmo_axis_under_cursor(
                 camera, viewport_layout, last_vp_w_, last_vp_h_,
                 io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y, gizmo_anchor);
@@ -1104,7 +1499,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             }
         }
 
-        if (dragging_gizmo_ax >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        if (!vc_consumed && dragging_gizmo_ax >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
             const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
             if (dragging_gizmo_ax == 2 && params.active_part.freeform_mode && !params.active_part.freeform_features.empty()) {
                 auto &ft = params.active_part.freeform_features.back();
@@ -1115,7 +1510,16 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 params.transform_offset_m[dragging_gizmo_ax] =
                     std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
             }
-        } else {
+        } else if (!vc_consumed) {
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                io.MouseDragMaxDistanceSqr[0] < 16.0f &&
+                !freeform_ui.pick_face_mode && !io.KeyCtrl && !freeform_ui.canvas_3d_sketch_mode &&
+                viewport_layout == ViewportLayout::Single3D) {
+                const float u_n = (io.MousePos.x - vp_pos.x) / std::max(1.0f, vp_size.x);
+                const float v_n = (io.MousePos.y - vp_pos.y) / std::max(1.0f, vp_size.y);
+                execute_viewport_pick(u_n, v_n, measure_ui.active);
+            }
+
             const bool drag_l = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
             const bool drag_r = ImGui::IsMouseDragging(ImGuiMouseButton_Right);
             const bool drag_m = ImGui::IsMouseDragging(ImGuiMouseButton_Middle);
@@ -1158,7 +1562,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             }
             if (do_orbit) {
                 camera.yaw_deg -= io.MouseDelta.x * 0.45f;
-                camera.pitch_deg = std::clamp(camera.pitch_deg + io.MouseDelta.y * 0.40f, -82.0f, 82.0f);
+                camera.pitch_deg = std::clamp(camera.pitch_deg + io.MouseDelta.y * 0.40f, -85.0f, 85.0f);
             } else if (do_pan) {
                 const float yaw_r = camera.yaw_deg * kPi / 180.0f;
                 const float scale = 0.0022f * camera.distance_m;
@@ -1166,48 +1570,83 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 camera.target_m[1] += (std::cos(yaw_r) * io.MouseDelta.x) * scale;
                 camera.target_m[2] += io.MouseDelta.y * scale;
             } else if (do_zoom_drag) {
-                camera.distance_m = std::clamp(camera.distance_m * (1.0f + io.MouseDelta.y * 0.008f), 0.35f, 14.0f);
+                camera.distance_m = std::clamp(camera.distance_m * (1.0f + io.MouseDelta.y * 0.008f), 0.18f, 14.0f);
             }
         }
         if (io.MouseWheel != 0.0f) {
-            camera.distance_m = std::clamp(camera.distance_m * std::pow(0.90f, io.MouseWheel), 0.35f, 14.0f);
+            camera.distance_m = std::clamp(camera.distance_m * std::pow(0.90f, io.MouseWheel), 0.18f, 14.0f);
         }
         if (io.KeyAlt && cfd_fea_cache.has_field) {
             const auto h_probe = pick_face_under_cursor(
                 scene, brep_cache, camera, viewport_layout, last_vp_w_, last_vp_h_,
                 io.MousePos.x - vp_pos.x, io.MousePos.y - vp_pos.y);
             if (h_probe.hit) {
+                float local_val = std::numeric_limits<float>::quiet_NaN();
+                float best_d2 = 1e30f;
+                for (const auto &v : scene.vertices) {
+                    const float d2 = (v.px - h_probe.hit_pos_m[0]) * (v.px - h_probe.hit_pos_m[0]) +
+                                     (v.py - h_probe.hit_pos_m[1]) * (v.py - h_probe.hit_pos_m[1]) +
+                                     (v.pz - h_probe.hit_pos_m[2]) * (v.pz - h_probe.hit_pos_m[2]);
+                    if (d2 < best_d2) { best_d2 = d2; local_val = v.cp; }
+                }
                 ImGui::BeginTooltip();
                 ImGui::Text("Field Probe | Face #%d | XYZ=(%.3f, %.3f, %.3f) m",
                             h_probe.face_id, h_probe.hit_pos_m[0], h_probe.hit_pos_m[1], h_probe.hit_pos_m[2]);
-                char cl_s[24] = "N/A", cd_s[24] = "N/A";
-                if (std::isfinite(cfd_fea_cache.integrated_cl)) std::snprintf(cl_s, sizeof(cl_s), "%.3f", cfd_fea_cache.integrated_cl);
-                if (std::isfinite(cfd_fea_cache.integrated_cd)) std::snprintf(cd_s, sizeof(cd_s), "%.4f", cfd_fea_cache.integrated_cd);
-                ImGui::Text("CL=%s CD=%s Cp_min=%.2f | VM_max=%.1f MPa Disp=%.2f mm",
-                            cl_s, cd_s, cfd_fea_cache.peak_suction_cp,
-                            cfd_fea_cache.peak_vm_mpa, cfd_fea_cache.max_disp_mm);
+                if (scene.scalar_tf.is_global_only) {
+                    ImGui::Text("%s: Global Summary = %.4g (local contour N/A)",
+                                scene.scalar_tf.field_label.c_str(), cfd_fea_cache.global_damage_fi);
+                } else if (std::isfinite(local_val) && scene.scalar_tf.available) {
+                    const float t_n = (local_val - scene.scalar_tf.disp_min) /
+                                      std::max(1e-8f, scene.scalar_tf.disp_max - scene.scalar_tf.disp_min);
+                    const auto rgb = eval_scientific_colormap(scene.scalar_tf.preset, t_n);
+                    ImGui::ColorButton("##probe_sw", ImVec4(rgb[0], rgb[1], rgb[2], 1.0f), ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+                    ImGui::SameLine();
+                    ImGui::Text("%s = %.4g %s%s", scene.scalar_tf.field_label.c_str(), local_val,
+                                scene.scalar_tf.units_label.c_str(),
+                                (local_val < scene.scalar_tf.disp_min || local_val > scene.scalar_tf.disp_max) ? " [CLAMPED]" : "");
+                } else {
+                    ImGui::TextDisabled("%s: Unmeasured / NaN", scene.scalar_tf.field_label.c_str());
+                }
                 ImGui::EndTooltip();
             }
         }
     }
 
-    draw_view_cube_and_triad(ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout);
+    // Measurement overlay
+    if (measure_ui.active && measure_ui.has_p0 && viewport_layout == ViewportLayout::Single3D) {
+        ImDrawList *vdl = ImGui::GetWindowDrawList();
+        const Mat4 vp_mat = mat4_mul(
+            build_camera_proj(last_vp_w_, last_vp_h_, camera, graphics.perspective_projection),
+            build_camera_view(camera));
+        auto proj_w = [&](const std::array<float, 3> &wp) -> ImVec2 {
+            const float cx = vp_mat.m[0]*wp[0] + vp_mat.m[4]*wp[1] + vp_mat.m[8]*wp[2] + vp_mat.m[12];
+            const float cy = vp_mat.m[1]*wp[0] + vp_mat.m[5]*wp[1] + vp_mat.m[9]*wp[2] + vp_mat.m[13];
+            const float cw = std::max(1e-4f, vp_mat.m[3]*wp[0] + vp_mat.m[7]*wp[1] + vp_mat.m[11]*wp[2] + vp_mat.m[15]);
+            return ImVec2(vp_pos.x + 0.5f * (cx / cw + 1.0f) * vp_size.x, vp_pos.y + 0.5f * (1.0f - cy / cw) * vp_size.y);
+        };
+        const ImVec2 s0 = proj_w(measure_ui.p0);
+        vdl->AddCircleFilled(s0, 5.5f, IM_COL32(234, 88, 12, 255));
+        if (measure_ui.has_p1) {
+            const ImVec2 s1 = proj_w(measure_ui.p1);
+            vdl->AddLine(s0, s1, IM_COL32(234, 88, 12, 255), 2.4f);
+            vdl->AddCircleFilled(s1, 5.5f, IM_COL32(234, 88, 12, 255));
+            const ImVec2 mid(0.5f * (s0.x + s1.x), 0.5f * (s0.y + s1.y));
+            char mbuf[64];
+            std::snprintf(mbuf, sizeof(mbuf), "%.2f mm | %.1f deg", measure_ui.last_distance_m * 1000.0f, measure_ui.last_angle_deg);
+            vdl->AddRectFilled(ImVec2(mid.x + 6.0f, mid.y - 20.0f), ImVec2(mid.x + 148.0f, mid.y), IM_COL32(15, 23, 42, 230), 4.0f);
+            vdl->AddText(ImVec2(mid.x + 12.0f, mid.y - 17.0f), IM_COL32(255, 255, 255, 255), mbuf);
+        }
+    }
+
     draw_pfd_hud_overlay(params, evidence, vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
 
     if (freeform_ui.canvas_3d_sketch_mode) {
         ImDrawList *vdl = ImGui::GetWindowDrawList();
-        const float yaw_r = camera.yaw_deg * kPi / 180.0f;
-        const float pit_r = std::clamp(camera.pitch_deg, -85.0f, 85.0f) * kPi / 180.0f;
-        const std::array<float, 3> eye{
-            camera.target_m[0] + camera.distance_m * std::cos(pit_r) * std::cos(yaw_r),
-            camera.target_m[1] + camera.distance_m * std::cos(pit_r) * std::sin(yaw_r),
-            camera.target_m[2] + camera.distance_m * std::sin(pit_r),
-        };
         const float sub_w = (viewport_layout == ViewportLayout::Single3D) ? vp_size.x : 0.5f * vp_size.x;
         const float sub_h = (viewport_layout == ViewportLayout::Single3D) ? vp_size.y : 0.5f * vp_size.y;
         const Mat4 vp_mat = mat4_mul(
-            mat4_perspective(42.0f * kPi / 180.0f, sub_w / std::max(1.0f, sub_h), 0.04f, 80.0f),
-            mat4_look_at(eye, camera.target_m, {0.0f, 0.0f, 1.0f}));
+            build_camera_proj(static_cast<int>(sub_w), static_cast<int>(sub_h), camera, graphics.perspective_projection),
+            build_camera_view(camera));
         const auto &wp = params.active_part.active_workplane;
         auto wp_to_screen = [&](float u, float v) -> ImVec2 {
             const float wx = wp.origin_m[0] + u * wp.u_axis[0] + v * wp.v_axis[0];
@@ -1273,61 +1712,63 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         }
     }
 
-    // Compact CAE Scalar Colorbar Legend when contour or iso-surface visualization is active
+    // Unified Authoritative Scientific Scalar Colorbar (exact LUT parity with ViewportGL shader)
     if (shading_mode == ShadingMode::SurfaceCp || shading_mode == ShadingMode::StressVonMises ||
         shading_mode == ShadingMode::ViscousYPlusThermal || shading_mode == ShadingMode::PlasticCompositeDamage ||
-        params.show_isosurface) {
+        shading_mode == ShadingMode::SurfaceCurvature || params.show_isosurface) {
         ImDrawList *vdl = ImGui::GetWindowDrawList();
-        const float bx = vp_pos.x + vp_size.x - 92.0f;
-        const float by = vp_pos.y + 115.0f;
-        const float bw = 14.0f, bh = 130.0f;
-        vdl->AddRectFilled(ImVec2(bx - 10.0f, by - 22.0f), ImVec2(bx + 82.0f, by + bh + 22.0f), IM_COL32(250, 252, 255, 220), 6.0f);
-        const int bands = 16;
-        for (int b = 0; b < bands; ++b) {
-            const float t0 = 1.0f - static_cast<float>(b) / bands;
-            const float t1 = 1.0f - static_cast<float>(b + 1) / bands;
-            const ImU32 col = IM_COL32(
-                static_cast<int>(255.0f * std::clamp(1.6f * t0, 0.1f, 0.95f)),
-                static_cast<int>(255.0f * std::clamp(1.0f - std::abs(t0 - 0.5f) * 1.6f, 0.15f, 0.92f)),
-                static_cast<int>(255.0f * std::clamp(1.6f * (1.0f - t0), 0.1f, 0.95f)),
-                255);
-            vdl->AddRectFilled(ImVec2(bx, by + (1.0f - t0) * bh), ImVec2(bx + bw, by + (1.0f - t1) * bh + 0.5f), col);
-        }
-        vdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(30, 41, 59, 255));
-        const char *hdr = "Scalar Cp";
-        float vmin = params.scalar_range_min;
-        float vmax = params.scalar_range_max;
-        if (shading_mode == ShadingMode::StressVonMises) {
-            hdr = "VM (MPa)";
-            vmin = 0.0f;
-            vmax = static_cast<float>(std::max(1e-4, cfd_fea_cache.peak_vm_mpa));
-        } else if (shading_mode == ShadingMode::PlasticCompositeDamage) {
-            hdr = "Damage FI";
-            vmin = 0.0f;
-            vmax = 1.0f;
-        } else if (shading_mode == ShadingMode::ViscousYPlusThermal) {
-            hdr = "Wall y+ (-)";
-            vmin = 0.0f;
-            vmax = 120.0f;
-        } else if (shading_mode == ShadingMode::SurfaceCurvature) {
-            hdr = "Curv H";
-        }
-        auto fmt_legend = [](char *buf, std::size_t cap, float val) {
-            const float av = std::abs(val);
-            if (av > 0.0f && av < 0.01f) {
-                std::snprintf(buf, cap, "%.2e", val);
-            } else {
-                std::snprintf(buf, cap, "%.2f", val);
+        const auto &tf = scene.scalar_tf;
+        const float bx = vp_pos.x + vp_size.x - 146.0f;
+        const float by = vp_pos.y + 132.0f;
+        const float bw = 16.0f, bh = 148.0f;
+        const float box_h = tf.is_global_only ? 72.0f : (bh + 56.0f);
+        vdl->AddRectFilled(ImVec2(bx - 10.0f, by - 26.0f), ImVec2(bx + 136.0f, by + box_h), IM_COL32(252, 253, 255, 236), 6.0f);
+        vdl->AddRect(ImVec2(bx - 10.0f, by - 26.0f), ImVec2(bx + 136.0f, by + box_h), IM_COL32(185, 198, 214, 255), 6.0f);
+
+        char hdr_buf[64];
+        std::snprintf(hdr_buf, sizeof(hdr_buf), "%s (%s)", tf.field_label.c_str(), tf.units_label.c_str());
+        vdl->AddText(ImVec2(bx - 4.0f, by - 20.0f), IM_COL32(15, 23, 42, 255), hdr_buf);
+
+        if (tf.is_global_only) {
+            vdl->AddText(ImVec2(bx - 4.0f, by + 2.0f), IM_COL32(180, 83, 9, 255), "Global Scalar Only");
+            char gbuf[48];
+            std::snprintf(gbuf, sizeof(gbuf), "Peak FI = %.3f", cfd_fea_cache.global_damage_fi);
+            vdl->AddText(ImVec2(bx - 4.0f, by + 20.0f), IM_COL32(15, 23, 42, 255), gbuf);
+            vdl->AddText(ImVec2(bx - 4.0f, by + 38.0f), IM_COL32(100, 116, 139, 255), "No per-face map");
+        } else if (!tf.available) {
+            vdl->AddText(ImVec2(bx - 4.0f, by + 4.0f), IM_COL32(100, 116, 139, 255), "Field Not Solved");
+        } else {
+            const int bands = 32;
+            for (int b = 0; b < bands; ++b) {
+                const float t0 = 1.0f - static_cast<float>(b) / bands;
+                const float t1 = 1.0f - static_cast<float>(b + 1) / bands;
+                const auto rgb = eval_scientific_colormap(tf.preset, 0.5f * (t0 + t1));
+                const ImU32 col = IM_COL32(
+                    static_cast<int>(std::clamp(rgb[0], 0.0f, 1.0f) * 255.0f),
+                    static_cast<int>(std::clamp(rgb[1], 0.0f, 1.0f) * 255.0f),
+                    static_cast<int>(std::clamp(rgb[2], 0.0f, 1.0f) * 255.0f),
+                    255);
+                vdl->AddRectFilled(ImVec2(bx, by + (1.0f - t0) * bh), ImVec2(bx + bw, by + (1.0f - t1) * bh + 0.5f), col);
             }
-        };
-        char s_max[24], s_mid[24], s_min[24];
-        fmt_legend(s_max, sizeof(s_max), vmax);
-        fmt_legend(s_mid, sizeof(s_mid), 0.5f * (vmax + vmin));
-        fmt_legend(s_min, sizeof(s_min), vmin);
-        vdl->AddText(ImVec2(bx - 4.0f, by - 18.0f), IM_COL32(15, 23, 42, 255), hdr);
-        vdl->AddText(ImVec2(bx + bw + 6.0f, by - 4.0f), IM_COL32(15, 23, 42, 255), s_max);
-        vdl->AddText(ImVec2(bx + bw + 6.0f, by + 0.5f * bh - 6.0f), IM_COL32(15, 23, 42, 255), s_mid);
-        vdl->AddText(ImVec2(bx + bw + 6.0f, by + bh - 10.0f), IM_COL32(15, 23, 42, 255), s_min);
+            vdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(30, 41, 59, 255));
+
+            auto fmt_legend = [](char *buf, std::size_t cap, float val) {
+                const float av = std::abs(val);
+                if (av > 0.0f && av < 0.01f) std::snprintf(buf, cap, "%.2e", val);
+                else std::snprintf(buf, cap, "%.2f", val);
+            };
+            char s_max[24], s_mid[24], s_min[24], s_stat[48];
+            fmt_legend(s_max, sizeof(s_max), tf.disp_max);
+            fmt_legend(s_mid, sizeof(s_mid), 0.5f * (tf.disp_max + tf.disp_min));
+            fmt_legend(s_min, sizeof(s_min), tf.disp_min);
+            vdl->AddText(ImVec2(bx + bw + 6.0f, by - 4.0f), IM_COL32(15, 23, 42, 255), s_max);
+            vdl->AddText(ImVec2(bx + bw + 6.0f, by + 0.5f * bh - 6.0f), IM_COL32(15, 23, 42, 255), s_mid);
+            vdl->AddText(ImVec2(bx + bw + 6.0f, by + bh - 10.0f), IM_COL32(15, 23, 42, 255), s_min);
+            std::snprintf(s_stat, sizeof(s_stat), "NaN:%d Clp:%d", tf.nan_count, tf.below_min_count + tf.above_max_count);
+            vdl->AddText(ImVec2(bx - 4.0f, by + bh + 6.0f), IM_COL32(71, 85, 105, 255), s_stat);
+            vdl->AddText(ImVec2(bx - 4.0f, by + bh + 22.0f), IM_COL32(100, 116, 139, 255),
+                         tf.unlit_scientific ? "Unlit LUT | Alt=Probe" : "Lit LUT | Alt=Probe");
+        }
     }
 
     if (evidence.has_trajectory) {
@@ -1359,88 +1800,105 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 void AppWorkbench::draw_right_inspector() {
     ImGui::Begin("Parameters & Evidence");
 
+    if (selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
+        const auto &sel = scene.assembly_parts[selected_part_idx];
+        ImGui::TextColored(ImVec4(0.14f, 0.38f, 0.90f, 1.0f), "Selected Body: %s", sel.name.c_str());
+        ImGui::TextDisabled("Category: %s | Validity: %s | Mass: %.4f kg",
+                            sel.category.c_str(), sel.provenance.c_str(), sel.mass_kg);
+        ImGui::Text("Center: (%.3f, %.3f, %.3f) m | Half-Ext: (%.3f, %.3f, %.3f) m",
+                    sel.position_m[0], sel.position_m[1], sel.position_m[2],
+                    sel.half_extents_m[0], sel.half_extents_m[1], sel.half_extents_m[2]);
+        if (ImGui::SmallButton("Fit Selected")) fit_camera_to_selection_or_scene(true);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear Selection")) { selected_part_idx = -1; update_selection_presentation(); }
+        ImGui::Separator();
+    }
+
     bool changed = false;
-    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
-    if (ImGui::CollapsingHeader("Live Design Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
+    bool undo_done = false;
+    auto before_edit = [this]() { push_undo_snapshot(); };
+
+    if (ImGui::CollapsingHeader("Precision Design Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (params.family == VehicleFamily::Multirotor) {
-            changed |= ImGui::SliderInt("Rotors (1-32)", &params.rotor_count, 1, 32);
-            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.025f, 5.00f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.030f, 3.50f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Blade Pitch (deg)", &params.prop_pitch_deg, 4.0f, 36.0f, "%.1f");
-            changed |= ImGui::SliderInt("Prop Blades", &params.prop_blades, 2, 6);
+            changed |= edit_precision_int("Rotors", &params.rotor_count, 1, 32, "ea", "User", 4);
+            changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.025f, 5.00f, 0.01f, "m", "%.3f", "User", 0.25f, &undo_done, before_edit);
+            changed |= edit_precision_float("Prop Diameter", &params.prop_diameter_m, 0.030f, 3.50f, 0.01f, "m", "%.3f", "User", 0.254f, &undo_done, before_edit);
+            changed |= edit_precision_float("Blade Pitch", &params.prop_pitch_deg, 4.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 14.0f, &undo_done, before_edit);
+            changed |= edit_precision_int("Prop Blades", &params.prop_blades, 2, 6, "ea", "User", 2);
         } else if (params.family == VehicleFamily::CargoUAV) {
-            changed |= ImGui::SliderFloat("Arm Length (m)", &params.arm_length_m, 0.12f, 4.00f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Cargo Mass (kg)", &params.cargo_mass_kg, 0.0f, 500.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Cable Length (m)", &params.cable_length_m, 0.10f, 15.00f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.12f, 4.00f, 0.02f, "m", "%.3f", "User", 0.45f, &undo_done, before_edit);
+            changed |= edit_precision_float("Cargo Mass", &params.cargo_mass_kg, 0.0f, 500.0f, 0.25f, "kg", "%.2f", "User", 2.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Cable Length", &params.cable_length_m, 0.10f, 15.00f, 0.1f, "m", "%.2f", "User", 1.2f, &undo_done, before_edit);
             changed |= ImGui::Checkbox("Release Slung Parcel", &params.payload_released);
         } else if (params.family == VehicleFamily::Tailsitter) {
-            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.15f, 12.00f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Transition Pitch (deg)", &params.transition_pitch_deg, 0.0f, 90.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Duct Area Ratio", &params.duct_area_ratio, 1.0f, 1.80f, "%.2f");
-            changed |= ImGui::SliderFloat("Prop Diameter (m)", &params.prop_diameter_m, 0.05f, 2.50f, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= edit_precision_float("Wingspan", &params.wingspan_m, 0.15f, 12.00f, 0.05f, "m", "%.2f", "User", 1.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Transition Pitch", &params.transition_pitch_deg, 0.0f, 90.0f, 2.0f, "deg", "%.0f", "User", 85.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Duct Area Ratio", &params.duct_area_ratio, 1.0f, 1.80f, 0.02f, "-", "%.2f", "User", 1.15f, &undo_done, before_edit);
+            changed |= edit_precision_float("Prop Diameter", &params.prop_diameter_m, 0.05f, 2.50f, 0.01f, "m", "%.3f", "User", 0.22f, &undo_done, before_edit);
         } else if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::VTOL ||
                    params.family == VehicleFamily::Seaplane || params.family == VehicleFamily::Jet ||
                    params.family == VehicleFamily::FlyingWing || params.family == VehicleFamily::Airliner) {
-            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.08f, 65.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Root Chord (m)", &params.root_chord_m, 0.015f, 12.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Tip Chord (m)", &params.tip_chord_m, 0.008f, 9.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Sweep (deg)", &params.sweep_deg, -20.0f, 60.0f, "%.1f");
-            changed |= ImGui::SliderFloat("Dihedral (deg)", &params.dihedral_deg, -10.0f, 20.0f, "%.1f");
-            changed |= ImGui::SliderFloat("Washout Twist (deg)", &params.twist_tip_deg, -8.0f, 6.0f, "%.1f");
+            changed |= edit_precision_float("Wingspan", &params.wingspan_m, 0.08f, 65.0f, 0.05f, "m", "%.2f", "User", 1.40f, &undo_done, before_edit);
+            changed |= edit_precision_float("Root Chord", &params.root_chord_m, 0.015f, 12.0f, 0.01f, "m", "%.3f", "User", 0.26f, &undo_done, before_edit);
+            changed |= edit_precision_float("Tip Chord", &params.tip_chord_m, 0.008f, 9.0f, 0.01f, "m", "%.3f", "User", 0.16f, &undo_done, before_edit);
+            changed |= edit_precision_float("Sweep", &params.sweep_deg, -20.0f, 60.0f, 1.0f, "deg", "%.1f", "User", 8.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Dihedral", &params.dihedral_deg, -10.0f, 20.0f, 0.5f, "deg", "%.1f", "User", 3.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Washout Twist", &params.twist_tip_deg, -8.0f, 6.0f, 0.5f, "deg", "%.1f", "User", -2.0f, &undo_done, before_edit);
             if (params.family == VehicleFamily::VTOL) {
-                changed |= ImGui::SliderFloat("Rotor Tilt (deg)", &params.vtol_tilt_deg, 0.0f, 90.0f, "%.0f");
+                changed |= edit_precision_float("Rotor Tilt", &params.vtol_tilt_deg, 0.0f, 90.0f, 2.0f, "deg", "%.0f", "User", 0.0f, &undo_done, before_edit);
             }
             if (params.family == VehicleFamily::Seaplane) {
-                changed |= ImGui::SliderFloat("Float Beam (m)", &params.float_beam_m, 0.06f, 0.30f, "%.3f");
-                changed |= ImGui::SliderFloat("Deadrise (deg)", &params.float_deadrise_deg, 8.0f, 30.0f, "%.0f");
-                changed |= ImGui::SliderFloat("Water Chop (m)", &params.water_chop_m, 0.0f, 0.20f, "%.3f");
+                changed |= edit_precision_float("Float Beam", &params.float_beam_m, 0.06f, 0.30f, 0.01f, "m", "%.3f", "User", 0.12f, &undo_done, before_edit);
+                changed |= edit_precision_float("Deadrise", &params.float_deadrise_deg, 8.0f, 30.0f, 1.0f, "deg", "%.0f", "User", 18.0f, &undo_done, before_edit);
+                changed |= edit_precision_float("Water Chop", &params.water_chop_m, 0.0f, 0.20f, 0.01f, "m", "%.3f", "User", 0.0f, &undo_done, before_edit);
             }
             if (params.family == VehicleFamily::Jet) {
-                changed |= ImGui::SliderFloat("Jet Throt (%)", &params.jet_throttle_pct, 20.0f, 105.0f, "%.0f");
+                changed |= edit_precision_float("Jet Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 85.0f, &undo_done, before_edit);
                 changed |= ImGui::Checkbox("Afterburner (1.55x Wet)", &params.jet_afterburner);
                 changed |= ImGui::Checkbox("Ramjet / Scramjet M2-6", &params.jet_ramjet);
-                changed |= ImGui::SliderFloat("Wing t/c", &params.wing_tc_ratio, 0.04f, 0.16f, "%.3f");
-                changed |= ImGui::SliderFloat("Intake Area (m2)", &params.intake_area_m2, 0.0010f, 0.0100f, "%.4f");
-                changed |= ImGui::SliderFloat("Nozzle Ae/At", &params.nozzle_area_ratio, 0.75f, 2.00f, "%.2f");
-                changed |= ImGui::SliderFloat("Fuel Mass (kg)", &params.fuel_mass_kg, 0.10f, 4.00f, "%.2f");
+                changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.04f, 0.16f, 0.005f, "-", "%.3f", "User", 0.08f, &undo_done, before_edit);
+                changed |= edit_precision_float("Intake Area", &params.intake_area_m2, 0.0010f, 0.0100f, 0.0005f, "m2", "%.4f", "User", 0.0035f, &undo_done, before_edit);
+                changed |= edit_precision_float("Nozzle Ae/At", &params.nozzle_area_ratio, 0.75f, 2.00f, 0.05f, "-", "%.2f", "User", 1.10f, &undo_done, before_edit);
+                changed |= edit_precision_float("Fuel Mass", &params.fuel_mass_kg, 0.10f, 4.00f, 0.10f, "kg", "%.2f", "User", 1.20f, &undo_done, before_edit);
             } else if (params.family == VehicleFamily::Airliner) {
-                changed |= ImGui::SliderFloat("Cruise Throt (%)", &params.jet_throttle_pct, 20.0f, 105.0f, "%.0f");
-                changed |= ImGui::SliderFloat("Wing t/c", &params.wing_tc_ratio, 0.07f, 0.14f, "%.3f");
+                changed |= edit_precision_float("Cruise Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 82.0f, &undo_done, before_edit);
+                changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.07f, 0.14f, 0.005f, "-", "%.3f", "User", 0.11f, &undo_done, before_edit);
             }
             const char *airfoils[] = {"2412", "0012", "4412", "23012", "6412"};
+            ImGui::TextDisabled("NACA Section:");
             for (int a = 0; a < 5; ++a) {
-                if (a > 0) ImGui::SameLine();
+                ImGui::SameLine();
                 if (ImGui::SmallButton(airfoils[a])) {
                     params.airfoil_code = airfoils[a];
                     changed = true;
                 }
             }
         } else if (params.family == VehicleFamily::InsectFlapper) {
-            changed |= ImGui::SliderFloat("Span (m)", &params.wingspan_m, 0.08f, 0.45f, "%.3f");
-            changed |= ImGui::SliderFloat("Flap Freq (Hz)", &params.flap_freq_hz, 8.0f, 160.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Stroke Amp (deg)", &params.stroke_amp_deg, 25.0f, 90.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Morph Tuck (%)", &params.morph_tuck_pct, 0.0f, 80.0f, "%.0f");
-            changed |= ImGui::Checkbox("Animate Wingbeat", &params.animate_flapping);
+            changed |= edit_precision_float("Span", &params.wingspan_m, 0.08f, 0.45f, 0.01f, "m", "%.3f", "User", 0.18f, &undo_done, before_edit);
+            changed |= edit_precision_float("Flap Freq", &params.flap_freq_hz, 8.0f, 160.0f, 2.0f, "Hz", "%.0f", "User", 42.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Stroke Amp", &params.stroke_amp_deg, 25.0f, 90.0f, 2.0f, "deg", "%.0f", "User", 60.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Morph Tuck", &params.morph_tuck_pct, 0.0f, 80.0f, 5.0f, "%", "%.0f", "User", 0.0f, &undo_done, before_edit);
+            changed |= ImGui::Checkbox("Animate Wingbeat (Presentation)", &params.animate_flapping);
         } else if (params.family == VehicleFamily::MorphingWing) {
-            changed |= ImGui::SliderFloat("Wingspan (m)", &params.wingspan_m, 0.60f, 2.40f, "%.2f");
-            changed |= ImGui::SliderFloat("Morph Tuck (%)", &params.morph_tuck_pct, 0.0f, 80.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Wing Asym Roll", &params.wing_asymmetry_diff, -0.45f, 0.45f, "%.2f");
-            changed |= ImGui::SliderFloat("Tail Spread (%)", &params.tail_spread_pct, 0.0f, 100.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Tail Tilt (deg)", &params.tail_tilt_deg, -25.0f, 25.0f, "%.1f");
+            changed |= edit_precision_float("Wingspan", &params.wingspan_m, 0.60f, 2.40f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
+            changed |= edit_precision_float("Morph Tuck", &params.morph_tuck_pct, 0.0f, 80.0f, 5.0f, "%", "%.0f", "User", 0.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Wing Asym Roll", &params.wing_asymmetry_diff, -0.45f, 0.45f, 0.05f, "-", "%.2f", "User", 0.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Tail Spread", &params.tail_spread_pct, 0.0f, 100.0f, 5.0f, "%", "%.0f", "User", 45.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Tail Tilt", &params.tail_tilt_deg, -25.0f, 25.0f, 1.0f, "deg", "%.1f", "User", 0.0f, &undo_done, before_edit);
         } else if (params.family == VehicleFamily::Helicopter) {
-            changed |= ImGui::SliderFloat("Main Rotor Dia (m)", &params.main_rotor_diameter_m, 0.18f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Tail Boom (m)", &params.tail_boom_length_m, 0.12f, 12.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderInt("Main Blades", &params.prop_blades, 2, 6);
+            changed |= edit_precision_float("Main Rotor Dia", &params.main_rotor_diameter_m, 0.18f, 16.0f, 0.05f, "m", "%.2f", "User", 1.40f, &undo_done, before_edit);
+            changed |= edit_precision_float("Tail Boom", &params.tail_boom_length_m, 0.12f, 12.0f, 0.05f, "m", "%.2f", "User", 0.78f, &undo_done, before_edit);
+            changed |= edit_precision_int("Main Blades", &params.prop_blades, 2, 6, "ea", "User", 2);
         } else if (params.family == VehicleFamily::HumanScale) {
             const char *hs_modes[] = {"Human-Scale eVTOL (N-1 + BRS)", "Daedalus HPA (Winged Cruise)", "Bio-Human Flapping (Hover Refusal)"};
             changed |= ImGui::Combo("Phase 2 Study Mode", &params.human_scale_mode, hs_modes, 3);
-            changed |= ImGui::SliderFloat("Pilot Assumed (kg)", &params.pilot_mass_kg, 40.0f, 135.0f, "%.1f");
-            changed |= ImGui::SliderInt("Redundant Rotors", &params.rotor_count, 4, 32);
-            changed |= ImGui::SliderFloat("Arm Radius (m)", &params.arm_length_m, 0.85f, 4.50f, "%.2f");
-            changed |= ImGui::SliderFloat("Rotor Dia (m)", &params.prop_diameter_m, 0.45f, 3.00f, "%.2f");
-            changed |= ImGui::SliderFloat("BRS Canopy (m2)", &params.brs_canopy_area_m2, 20.0f, 250.0f, "%.1f");
-            changed |= ImGui::SliderFloat("BRS Deploy Alt (m)", &params.brs_deploy_alt_m, 15.0f, 250.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Seat Crush Stroke (m)", &params.seat_stroke_m, 0.05f, 0.55f, "%.2f");
+            changed |= edit_precision_float("Pilot Assumed", &params.pilot_mass_kg, 40.0f, 135.0f, 1.0f, "kg", "%.1f", "Est", 78.0f, &undo_done, before_edit);
+            changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8);
+            changed |= edit_precision_float("Arm Radius", &params.arm_length_m, 0.85f, 4.50f, 0.10f, "m", "%.2f", "User", 1.85f, &undo_done, before_edit);
+            changed |= edit_precision_float("Rotor Dia", &params.prop_diameter_m, 0.45f, 3.00f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
+            changed |= edit_precision_float("BRS Canopy", &params.brs_canopy_area_m2, 20.0f, 250.0f, 2.0f, "m2", "%.1f", "User", 65.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("BRS Deploy Alt", &params.brs_deploy_alt_m, 15.0f, 250.0f, 5.0f, "m", "%.0f", "User", 45.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Seat Crush", &params.seat_stroke_m, 0.05f, 0.55f, 0.02f, "m", "%.2f", "User", 0.25f, &undo_done, before_edit);
         }
 
         if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
@@ -1448,7 +1906,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= draw_interactive_2d_sketch_canvas(params.active_part);
             ImGui::Text("Custom Part Sketch & Solid Feature:");
             const char *kinds[] = {"Rounded Arm/Plate", "Ring Duct", "NACA Airfoil Rib",
-                                   "Hex Mount",         "Custom Propeller", "Custom Body Shell", "Freeform OCCT B-Rep"};
+                                   "Hex Mount", "Custom Propeller", "Custom Body Shell", "Freeform OCCT B-Rep"};
             int k = static_cast<int>(params.active_part.sketch_kind);
             if (ImGui::Combo("Sketch Profile", &k, kinds, 7)) {
                 params.active_part.sketch_kind = static_cast<SketchShapeKind>(k);
@@ -1460,15 +1918,16 @@ void AppWorkbench::draw_right_inspector() {
                 freeform_ui.open_window = true;
                 init_default_freeform_sketch(params.active_part);
             }
-            if (ImGui::Button("Build OCCT Solid (STEP/STL/B-Rep)")) {
+            ImGui::SameLine();
+            if (ImGui::Button("Build OCCT Solid")) {
                 trigger_freeform_occt_build();
             }
-            changed |= ImGui::SliderFloat("Part Length (m)", &params.active_part.length_m, 0.04f, 0.60f, "%.3f");
-            changed |= ImGui::SliderFloat("Part Width (m)", &params.active_part.width_m, 0.015f, 0.25f, "%.3f");
-            changed |= ImGui::SliderFloat("Thickness (m)", &params.active_part.thickness_m, 0.004f, 0.08f, "%.3f");
-            changed |= ImGui::SliderFloat("Cut Hole R (m)", &params.active_part.hole_radius_m, 0.0f, 0.06f, "%.3f");
+            changed |= edit_precision_float("Part Length", &params.active_part.length_m, 0.04f, 0.60f, 0.005f, "m", "%.4f", "User", 0.22f, &undo_done, before_edit);
+            changed |= edit_precision_float("Part Width", &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", 0.06f, &undo_done, before_edit);
+            changed |= edit_precision_float("Thickness", &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", 0.012f, &undo_done, before_edit);
+            changed |= edit_precision_float("Cut Hole R", &params.active_part.hole_radius_m, 0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.014f, &undo_done, before_edit);
             changed |= ImGui::Checkbox("360 deg Revolve", &params.active_part.revolve_360);
-            changed |= ImGui::SliderInt("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8);
+            changed |= edit_precision_int("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8, "x", "User", 1);
             if (params.family == VehicleFamily::CustomPart && ImGui::Button("Test Part in Multirotor Sim")) {
                 push_undo_snapshot();
                 params.attach_custom_part = true;
@@ -1504,32 +1963,30 @@ void AppWorkbench::draw_right_inspector() {
                 }
                 changed = true;
             }
-            changed |= ImGui::SliderFloat("Frame Mass (kg)", &params.frame_mass_kg, 0.005f, 25000.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Motor Mass (kg)", &params.motor_mass_kg, 0.001f, 500.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Battery Mass (kg)", &params.battery_mass_kg, 0.002f, 5000.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Payload Mass (kg)", &params.payload_mass_kg, 0.0f, 50000.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat("Alpha (deg)", &params.alpha_deg, -10.0f, 22.0f, "%.1f");
+            changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);
+            changed |= edit_precision_float("Motor Mass", &params.motor_mass_kg, 0.001f, 500.0f, 0.02f, "kg", "%.3f", "Cat", 0.35f, &undo_done, before_edit);
+            changed |= edit_precision_float("Battery Mass", &params.battery_mass_kg, 0.002f, 5000.0f, 0.05f, "kg", "%.3f", "Cat", 1.55f, &undo_done, before_edit);
+            changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 0.0f, 50000.0f, 0.05f, "kg", "%.2f", "User", 0.50f, &undo_done, before_edit);
+            changed |= edit_precision_float("Alpha", &params.alpha_deg, -10.0f, 22.0f, 0.5f, "deg", "%.1f", "User", 4.0f, &undo_done, before_edit);
             const float max_spd = (params.family == VehicleFamily::Jet)
                                       ? (params.jet_ramjet ? 2800.0f : 850.0f)
                                       : (params.family == VehicleFamily::Airliner ? 420.0f : 120.0f);
-            changed |= ImGui::SliderFloat("Airspeed (m/s)", &params.airspeed_m_s, 0.5f, max_spd, "%.1f", ImGuiSliderFlags_Logarithmic);
+            changed |= edit_precision_float("Airspeed", &params.airspeed_m_s, 0.5f, max_spd, 1.0f, "m/s", "%.1f", "User", 15.0f, &undo_done, before_edit);
+
             ImGui::Separator();
-            ImGui::TextDisabled("Airframe Structural Material (FEA):");
+            ImGui::TextDisabled("Authoritative Structural Material (Catalog):");
             const char *mat_ids[] = {"cfrp_quasi_iso", "alu_6061_t6", "ti_6al_4v", "steel_4130", "pa12_nylon", "pla_fdg"};
             const char *mat_labels[] = {
-                "CFRP Quasi-Iso (E=45 GPa)",
-                "Alu 6061-T6 (E=68.9 GPa)",
-                "Ti-6Al-4V Grade 5 (E=113.8 GPa)",
-                "Steel 4130 (E=205 GPa)",
-                "Nylon PA12 (E=1.65 GPa)",
-                "PLA Polymer (E=3.5 GPa)"
+                "CFRP Quasi-Iso (E=45 GPa, 1600 kg/m3)",
+                "Alu 6061-T6 (E=68.9 GPa, 2700 kg/m3)",
+                "Ti-6Al-4V Grade 5 (E=113.8 GPa, 4430 kg/m3)",
+                "Steel 4130 (E=205 GPa, 7850 kg/m3)",
+                "Nylon PA12 (E=1.65 GPa, 1010 kg/m3)",
+                "PLA Polymer (E=3.5 GPa, 1240 kg/m3)"
             };
             int mat_idx = 0;
             for (int mi = 0; mi < 6; ++mi) {
-                if (params.structural_material_id == mat_ids[mi]) {
-                    mat_idx = mi;
-                    break;
-                }
+                if (params.structural_material_id == mat_ids[mi]) { mat_idx = mi; break; }
             }
             if (ImGui::Combo("Airframe Material", &mat_idx, mat_labels, 6)) {
                 push_undo_snapshot();
@@ -1539,31 +1996,35 @@ void AppWorkbench::draw_right_inspector() {
                     params.structural_youngs_modulus_pa = ms.youngs_modulus_pa;
                     params.structural_yield_mpa = ms.yield_strength_pa * 1e-6;
                     if (ms.category != "composite" && params.nonlinear_fea_mode == 2) {
-                        params.nonlinear_fea_mode = 0; // Switch from composite CDM to isotropic TotalLagrangian for metals/polymers
+                        params.nonlinear_fea_mode = 0;
                     }
                 }
                 changed = true;
             }
+            ImGui::TextDisabled("Active E=%.2f GPa | Sy=%.0f MPa (%s)",
+                                params.structural_youngs_modulus_pa * 1e-9,
+                                params.structural_yield_mpa,
+                                params.structural_material_id.c_str());
+
             ImGui::Separator();
-            ImGui::TextDisabled("Standards Fasteners & Harness BOM (Bolts/Screws only):");
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
             changed |= ImGui::Combo("Joint Screw", &params.screw_size_idx, screw_sizes, 6);
             changed |= ImGui::Checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
-            changed |= ImGui::SliderInt("Power Wire (AWG)", &params.wire_awg, 10, 22);
-            changed |= ImGui::SliderFloat("Exploded View", &params.explode_factor, 0.0f, 1.5f, "%.2f");
-            changed |= ImGui::SliderFloat("RF Range (km)", &params.rf_distance_km, 0.2f, 25.0f, "%.1f");
+            changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14);
+            ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
+            changed |= edit_precision_float("RF Range", &params.rf_distance_km, 0.2f, 25.0f, 0.5f, "km", "%.1f", "User", 2.0f, &undo_done, before_edit);
             changed |= ImGui::Checkbox("Stealth RCS Shaping", &params.stealth_shaping);
         }
         if (params.family == VehicleFamily::Helicopter) {
-            changed |= ImGui::SliderFloat("Descent Rate (m/s)", &params.heli_descent_m_s, -10.0f, 5.0f, "%.1f");
+            changed |= edit_precision_float("Descent Rate", &params.heli_descent_m_s, -10.0f, 5.0f, 0.2f, "m/s", "%.1f", "User", 0.0f, &undo_done, before_edit);
         } else if (params.family == VehicleFamily::RocketSpacecraft) {
             changed |= ImGui::Checkbox("Saturn V 3-Stage AS-506", &params.rocket_saturn_v_preset);
-            changed |= ImGui::SliderFloat("Payload Mass (kg)", &params.payload_mass_kg, 50.0f, 50000.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Stage 1 Prop (kg)", &params.rocket_stage1_prop_kg, 2000.0f, 35000.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Thrust (kN)", &params.rocket_thrust_kn, 150.0f, 750.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Nose Heatshield R (m)", &params.rocket_nose_radius_m, 0.15f, 1.60f, "%.2f");
-            changed |= ImGui::SliderFloat("Re-entry (km/s)", &params.reentry_speed_km_s, 2.0f, 11.2f, "%.2f");
-            changed |= ImGui::SliderFloat("Exploded View", &params.explode_factor, 0.0f, 1.5f, "%.2f");
+            changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 50.0f, 50000.0f, 50.0f, "kg", "%.0f", "User", 500.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Stage 1 Prop", &params.rocket_stage1_prop_kg, 2000.0f, 35000.0f, 250.0f, "kg", "%.0f", "User", 12000.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
+            changed |= edit_precision_float("Nose Heatshield R", &params.rocket_nose_radius_m, 0.15f, 1.60f, 0.05f, "m", "%.2f", "User", 0.45f, &undo_done, before_edit);
+            changed |= edit_precision_float("Re-entry", &params.reentry_speed_km_s, 2.0f, 11.2f, 0.2f, "km/s", "%.2f", "User", 7.8f, &undo_done, before_edit);
+            ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
         }
     }
 
@@ -1626,115 +2087,16 @@ void AppWorkbench::draw_right_inspector() {
         if (params.family != VehicleFamily::RocketSpacecraft) {
             ImGui::Text("CL: %.2f | CD: %.3f | L/D: %.1f", evidence.cl, evidence.cd, evidence.lift_to_drag);
         }
-        auto fmt_sci = [](char *buf, std::size_t cap, double val) {
-            const double av = std::abs(val);
-            if (av > 0.0 && av < 0.01) {
-                std::snprintf(buf, cap, "%.3e", val);
-            } else if (av < 10.0) {
-                std::snprintf(buf, cap, "%.3f", val);
-            } else {
-                std::snprintf(buf, cap, "%.1f", val);
-            }
-        };
-        if (evidence.cfd_fea_solved) {
-            char vm_s[24], disp_s[24];
-            fmt_sci(vm_s, sizeof(vm_s), evidence.fem_peak_vm_mpa);
-            fmt_sci(disp_s, sizeof(disp_s), evidence.fem_max_disp_mm);
-            ImGui::TextWrapped("%s / %s: %d fluid, %d solid | VM: %s MPa | %s mm",
-                               evidence.active_cfd_solver_method.c_str(),
-                               evidence.active_struct_solver_method.c_str(),
-                               evidence.cfd_fluid_cells, evidence.fem_solid_elems, vm_s, disp_s);
-        }
-        if (evidence.mates_active_count > 0 || evidence.library_parts_count > 0) {
-            ImGui::TextWrapped("Library: %d parts (%.3f kg) | %s",
-                               evidence.library_parts_count, evidence.library_parts_mass_kg,
-                               evidence.mates_summary.c_str());
-        }
         draw_polar_plot(evidence);
     }
 
     ImGui::Spacing();
-    if (ImGui::CollapsingHeader("Virtual vs Real Evidence", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const ImVec4 badge_col = (evidence.validation_status == "FAIL")
-                                     ? ImVec4(0.82f, 0.16f, 0.16f, 1.0f)
-                                     : ((evidence.validation_status == "UNVALIDATED_CUSTOM" || evidence.validation_status == "OUT_OF_ENVELOPE")
-                                            ? ImVec4(0.75f, 0.45f, 0.08f, 1.0f)
-                                            : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
-        ImGui::TextColored(badge_col, "Overall Evidence Status: %s", evidence.validation_status.c_str());
-        const char *phys_ev_label = (evidence.validation_status == "DEVELOPMENT")
-            ? "DEVELOPMENT COMPARISON ONLY (not confirmatory)"
-            : ((evidence.validation_status == "OUT_OF_ENVELOPE")
-                   ? "OUTSIDE MODEL DOMAIN"
-                   : "UNVALIDATED (synthetic / exploratory)");
-        const char *decision_label = (evidence.validation_status == "FAIL")
-            ? "MODELLED LIMIT EXCEEDED"
-            : ((evidence.validation_status == "OUT_OF_ENVELOPE") ? "INCONCLUSIVE / UNSUPPORTED" : "EXPLORATORY ONLY");
-        ImGui::TextWrapped("Physical Evidence: %s | Decision: %s", phys_ev_label, decision_label);
-
-        char ready_buf[72];
-        std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
-                      evidence.monte_carlo_passed, evidence.monte_carlo_trials, evidence.predicted_readiness_pct);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
-                              evidence.predicted_readiness_pct >= 75.0
-                                  ? ImVec4(0.13f, 0.62f, 0.32f, 1.0f)
-                                  : (evidence.predicted_readiness_pct > 0.0 ? ImVec4(0.85f, 0.55f, 0.10f, 1.0f) : ImVec4(0.82f, 0.16f, 0.16f, 1.0f)));
-        ImGui::ProgressBar(static_cast<float>(evidence.predicted_readiness_pct / 100.0), ImVec2(-1.0f, 18.0f), ready_buf);
-        ImGui::PopStyleColor();
-        ImGui::TextDisabled("Static margins only (not calibrated mission probability)");
-        if (evidence.monte_carlo_passed < evidence.monte_carlo_trials && evidence.monte_carlo_limiter != "None") {
-            ImGui::TextColored(ImVec4(0.85f, 0.55f, 0.10f, 1.0f), "Margin Limiting Gate: %s", evidence.monte_carlo_limiter.c_str());
-        }
-
-        if (evidence.benchmark_match_pct >= 0.0) {
-            char bench_buf[72];
-            std::snprintf(bench_buf, sizeof(bench_buf), "Static Asset Ref (DEV, uncalibrated): %.1f%%", evidence.benchmark_match_pct);
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.15f, 0.39f, 0.92f, 1.0f));
-            ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
-            ImGui::PopStyleColor();
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.75f, 0.45f, 0.08f, 1.0f));
-            ImGui::TextWrapped("Baseline Ref: N/A (%s)", evidence.benchmark_source_tag.c_str());
-            ImGui::PopStyleColor();
-        }
-        ImGui::TextWrapped("%s", evidence.status_detail.c_str());
-        if (ImGui::Button("Progressive Boundary Search (Modes 1-5)")) {
-            show_boundary_search_window = true;
-            boundary_dirty = true;
-        }
-    }
-
-    ImGui::Spacing();
-    if (ImGui::CollapsingHeader("Sensitivity (+/-2% Error Impact)")) {
-        ImGui::Text("Mass +2%%      -> +%.1f%% Power", evidence.sens_mass_pct);
-        ImGui::Text("Prop Eff -2%%  -> +%.1f%% Power", evidence.sens_prop_pct);
-        ImGui::Text("Wind Gust     -> +%.1f%% Drag/Tilt", evidence.sens_wind_pct);
-        ImGui::Text("Pack R0 +2%%   -> +%.2f%% V-Sag Loss", evidence.sens_batt_r0_pct);
-    }
-
-    ImGui::Spacing();
-    if (ImGui::CollapsingHeader("Lab Bench Calibration (Override)")) {
-        changed |= ImGui::Checkbox("Use Measured Hardware Data", &params.use_bench_calibration);
-        if (params.use_bench_calibration) {
-            ImGui::TextColored(ImVec4(0.10f, 0.50f, 0.25f, 1.0f), "Measured Overrides Active (0=model)");
-            changed |= ImGui::InputFloat("Scale Mass (kg)", &params.cal_measured_mass_kg, 0.05f, 0.5f, "%.3f");
-            changed |= ImGui::InputFloat("Bench Thrust (N)", &params.cal_measured_max_thrust_n, 0.5f, 5.0f, "%.2f");
-            changed |= ImGui::InputFloat("IR Meter R0 (Ohm)", &params.cal_measured_r0_ohm, 0.002f, 0.01f, "%.3f");
-            changed |= ImGui::InputFloat("Hover Current (A)", &params.cal_measured_hover_a, 0.5f, 2.0f, "%.1f");
-        }
-    }
-
-    ImGui::Spacing();
-    if (ImGui::CollapsingHeader("What-If Stress & Overload")) {
+    if (ImGui::CollapsingHeader("What-If Environment & Propulsion Inputs")) {
         if (ImGui::SmallButton("Nominal")) {
             push_undo_snapshot();
             switch_family(params.family);
-            params.rain_mm_h = 0.0f;
-            params.oat_c = 25.0f;
-            params.wind_x_m_s = 0.0f;
-            params.wind_y_m_s = 0.0f;
-            params.turbulence_pct = 10.0f;
-            params.mfg_tolerance_pct = 5.0f;
-            params.altitude_asl_m = 0.0f;
+            params.rain_mm_h = 0.0f; params.oat_c = 25.0f; params.wind_x_m_s = 0.0f; params.wind_y_m_s = 0.0f;
+            params.turbulence_pct = 10.0f; params.mfg_tolerance_pct = 5.0f; params.altitude_asl_m = 0.0f;
             params.motor_cooling_grade = 1;
             changed = true;
         }
@@ -1745,41 +2107,9 @@ void AppWorkbench::draw_right_inspector() {
             changed = true;
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Overspeed")) {
-            push_undo_snapshot();
-            if (params.family == VehicleFamily::InsectFlapper) {
-                params.flap_freq_hz = 160.0f;
-            } else if (params.family == VehicleFamily::Jet) {
-                params.airspeed_m_s = 325.0f;
-                params.jet_throttle_pct = 105.0f;
-            } else if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Seaplane ||
-                       params.family == VehicleFamily::MorphingWing) {
-                params.airspeed_m_s = 68.0f;
-                params.rotor_rpm = 13500.0f;
-            } else {
-                params.rotor_rpm = 13500.0f;
-            }
-            changed = true;
-        }
-        if (ImGui::SmallButton("Weak Pack")) {
-            push_undo_snapshot();
-            params.battery_r0_ohm = 0.24f;
-            changed = true;
-        }
-        ImGui::SameLine();
         if (ImGui::SmallButton("Storm Wind")) {
             push_undo_snapshot();
-            params.wind_x_m_s = 14.0f;
-            params.wind_y_m_s = 6.0f;
-            params.turbulence_pct = 35.0f;
-            params.rain_mm_h = 25.0f;
-            changed = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Bad Tolerance")) {
-            push_undo_snapshot();
-            params.mfg_tolerance_pct = 20.0f;
-            params.motor_cooling_grade = 0;
+            params.wind_x_m_s = 14.0f; params.wind_y_m_s = 6.0f; params.turbulence_pct = 35.0f; params.rain_mm_h = 25.0f;
             changed = true;
         }
         ImGui::SameLine();
@@ -1787,34 +2117,278 @@ void AppWorkbench::draw_right_inspector() {
             show_boundary_search_window = true;
             boundary_dirty = true;
         }
-        changed |= ImGui::SliderFloat("Wind X (m/s)", &params.wind_x_m_s, -25.0f, 25.0f, "%.1f");
-        changed |= ImGui::SliderFloat("Wind Y (m/s)", &params.wind_y_m_s, -25.0f, 25.0f, "%.1f");
-        changed |= ImGui::SliderFloat("Gust/Turb (%)", &params.turbulence_pct, 0.0f, 50.0f, "%.0f");
-        changed |= ImGui::SliderFloat("Mfg Tol (%)", &params.mfg_tolerance_pct, 0.0f, 25.0f, "%.0f");
+        changed |= edit_precision_float("Wind X", &params.wind_x_m_s, -25.0f, 25.0f, 0.5f, "m/s", "%.1f", "User", 0.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("Wind Y", &params.wind_y_m_s, -25.0f, 25.0f, 0.5f, "m/s", "%.1f", "User", 0.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("Gust/Turb", &params.turbulence_pct, 0.0f, 50.0f, 2.0f, "%", "%.0f", "User", 10.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("Mfg Tol", &params.mfg_tolerance_pct, 0.0f, 25.0f, 1.0f, "%", "%.0f", "User", 5.0f, &undo_done, before_edit);
         const float max_alt = (params.family == VehicleFamily::Jet || params.family == VehicleFamily::Airliner ||
-                               params.family == VehicleFamily::RocketSpacecraft)
-                                  ? 35000.0f
-                                  : 4000.0f;
-        changed |= ImGui::SliderFloat("Alt ASL (m)", &params.altitude_asl_m, 0.0f, max_alt, "%.0f");
+                               params.family == VehicleFamily::RocketSpacecraft) ? 35000.0f : 4000.0f;
+        changed |= edit_precision_float("Alt ASL", &params.altitude_asl_m, 0.0f, max_alt, 50.0f, "m", "%.0f", "User", 0.0f, &undo_done, before_edit);
         const char *cooling_grades[] = {"Poor", "Medium", "Good"};
         changed |= ImGui::Combo("Motor Cooling", &params.motor_cooling_grade, cooling_grades, 3);
-        changed |= ImGui::SliderFloat("Rotor RPM", &params.rotor_rpm, 800.0f, 16000.0f, "%.0f");
-        changed |= ImGui::SliderInt("Cells (S)", &params.battery_cells_s, 1, 12);
-        changed |= ImGui::SliderFloat("Cap (Ah)", &params.battery_capacity_ah, 0.2f, 30.0f, "%.2f");
-        changed |= ImGui::SliderFloat("R0 (Ohm)", &params.battery_r0_ohm, 0.008f, 0.300f, "%.3f");
-        changed |= ImGui::SliderFloat("Rain mm/h", &params.rain_mm_h, 0.0f, 80.0f, "%.0f");
-        changed |= ImGui::SliderFloat("Temp (C)", &params.oat_c, -20.0f, 45.0f, "%.0f");
+        changed |= edit_precision_float("Rotor RPM", &params.rotor_rpm, 800.0f, 16000.0f, 100.0f, "RPM", "%.0f", "User", 5400.0f, &undo_done, before_edit);
+        changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", "Cat", 6);
+        changed |= edit_precision_float("Cap", &params.battery_capacity_ah, 0.2f, 30.0f, 0.2f, "Ah", "%.2f", "Cat", 10.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("Pack R0", &params.battery_r0_ohm, 0.008f, 0.300f, 0.002f, "Ohm", "%.3f", "Cat", 0.025f, &undo_done, before_edit);
+        changed |= edit_precision_float("Rain", &params.rain_mm_h, 0.0f, 80.0f, 5.0f, "mm/h", "%.0f", "User", 0.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("OAT", &params.oat_c, -20.0f, 45.0f, 1.0f, "C", "%.0f", "User", 25.0f, &undo_done, before_edit);
     }
-    ImGui::PopItemWidth();
 
     if (changed) {
         rebuild_geometry();
     }
+    ImGui::End();
+}
 
+void AppWorkbench::draw_simulation_panel() {
+    ImGui::Begin("Simulation Setup");
+    ImGui::Text("Authoritative Analysis Mesh & Pre-Flight Checks");
+    ImGui::TextDisabled("Analysis SHA: %s | Engineering SHA: %s",
+                        short_sha(analysis_scene.analysis_mesh_sha256).c_str(),
+                        short_sha(doc_meta.engineering_input_sha256).c_str());
+
+    const bool geom_ready = (!params.active_part.freeform_mode && !scene.has_approximate_preview_geometry) || brep_cache.occt_exact_brep;
+    ImGui::TextColored(geom_ready ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
+                       "1. Geometry Authority: %s",
+                       geom_ready ? "Authoritative Assembled CAD Ready" : "Preview Only (Build OCCT B-Rep first)");
+    ImGui::TextColored(params.structural_youngs_modulus_pa > 1e5 ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
+                       "2. Structural Material: %s (E=%.2f GPa)",
+                       params.structural_material_id.c_str(), params.structural_youngs_modulus_pa * 1e-9);
+    ImGui::TextColored(ImVec4(0.10f, 0.42f, 0.80f, 1.0f),
+                       "3. Explode/Display Isolation: Active (solve uses assembled analysis_scene)");
+    ImGui::Separator();
+
+    bool sim_changed = false;
+    const char *closures[] = {"Laminar", "RANS k-omega SST", "DDES SST (Transient)", "LES Smagorinsky"};
+    sim_changed |= ImGui::Combo("CFD Turbulence Closure", &params.viscous_cfd_closure, closures, 4);
+    const char *tiers[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
+    sim_changed |= ImGui::Combo("CFD Mesh Resolution", &params.viscous_cfd_res, tiers, 3);
+    sim_changed |= ImGui::Checkbox("Include Rotor Actuator Disks", &params.cfd_include_rotors);
+    const char *fea_modes[] = {"Total Lagrangian (Isotropic)", "J2 Elasto-Plasticity", "Progressive Composite CDM"};
+    sim_changed |= ImGui::Combo("Nonlinear FEA Law", &params.nonlinear_fea_mode, fea_modes, 3);
+    ImGui::Separator();
+
+    ImGui::TextDisabled("Select Exact Solver Workflow (No Mislabeling):");
+    const bool busy = is_native_solver_busy();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Run Python VLM + Wingbox Screening", ImVec2(-1.0f, 0.0f))) trigger_embedded_cfd_fea_solve();
+    if (ImGui::Button("Run Native 3D Viscous CFD (C++20 Cut-Cell FVM)", ImVec2(-1.0f, 0.0f))) run_viscous_3d_cfd_cpp();
+    if (ImGui::Button("Run Native Nonlinear C3D8 FEA (C++20)", ImVec2(-1.0f, 0.0f))) run_nonlinear_fea_cpp();
+    if (ImGui::Button("Run Conformal 3D Coupled CFD + FEA", ImVec2(-1.0f, 0.0f))) run_conformal_3d_arbitrary_solve_cpp();
+    ImGui::EndDisabled();
+    if (busy) {
+        ImGui::ProgressBar(cfd_fea_cache.cfd_progress_frac, ImVec2(-1.0f, 16.0f));
+        if (ImGui::Button("Cancel Running Native Solver", ImVec2(-1.0f, 0.0f))) cfd_cancel_flag.store(true);
+    }
+
+    if (sim_changed) rebuild_geometry();
+    ImGui::End();
+}
+
+void AppWorkbench::draw_results_panel() {
+    ImGui::Begin("Results & Lineage");
+
+    ImGui::Text("Colormap & Range Presentation Controls");
+    const char *cmaps[] = {"ParaView Cool-Warm", "Viridis", "Plasma", "Turbo"};
+    int cm_i = static_cast<int>(graphics.colormap);
+    if (ImGui::Combo("Colormap LUT", &cm_i, cmaps, 4)) {
+        graphics.colormap = static_cast<ColormapPreset>(cm_i);
+        rebuild_geometry();
+    }
+    if (ImGui::Checkbox("Unlit Scientific Coloring", &graphics.unlit_scientific)) rebuild_geometry();
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Lock Manual Range", &params.lock_scalar_range)) rebuild_geometry();
+    if (params.lock_scalar_range) {
+        if (ImGui::DragFloatRange2("Disp Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -5.0f, 1000.0f, "%.2f", "%.2f")) {
+            rebuild_geometry();
+        }
+    }
+    if (cfd_fea_cache.has_field) {
+        ImGui::TextWrapped("Active CFD: %s | Structural: %s | Load Source: %s",
+                           cfd_fea_cache.aero_solver_label.c_str(),
+                           cfd_fea_cache.structural_solver_label.c_str(),
+                           cfd_fea_cache.structural_loaded_from_cfd ? "Coupled CFD Pressure" : "Analytical / Elliptical");
+        if (!cfd_fea_cache.cfd_source_study_id.empty()) {
+            ImGui::TextDisabled("Coupled from CFD Study: %s", short_sha(cfd_fea_cache.cfd_source_study_id).c_str());
+        }
+    }
+    ImGui::Separator();
+
+    if (ImGui::CollapsingHeader("Study Run History & Lineage", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (study_history.empty()) {
+            ImGui::TextDisabled("No CFD or FEA studies executed in this project session yet.");
+        } else if (ImGui::BeginTable("##study_lineage_tbl", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Study");
+            ImGui::TableSetupColumn("Solver");
+            ImGui::TableSetupColumn("Rev");
+            ImGui::TableSetupColumn("Status");
+            ImGui::TableSetupColumn("Lineage");
+            ImGui::TableHeadersRow();
+            for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
+                const bool current = (it->engineering_input_sha256 == doc_meta.engineering_input_sha256);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(it->kind.c_str());
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(it->solver_label.c_str());
+                ImGui::TableNextColumn(); ImGui::Text("r%d", it->document_revision);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(current ? ImVec4(0.10f, 0.55f, 0.25f, 1.0f) : ImVec4(0.76f, 0.45f, 0.06f, 1.0f),
+                                   current ? (it->converged ? "CURRENT" : "NON-CONV") : "STALE");
+                ImGui::TableNextColumn();
+                if (!it->cfd_source_study_id.empty()) {
+                    ImGui::Text("CFD->%s", short_sha(it->cfd_source_study_id).c_str());
+                } else {
+                    ImGui::Text("%s", short_sha(it->study_id).c_str());
+                }
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Virtual vs Real Evidence", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const ImVec4 badge_col = (evidence.validation_status == "FAIL")
+                                     ? ImVec4(0.82f, 0.16f, 0.16f, 1.0f)
+                                     : ((evidence.validation_status == "UNVALIDATED_CUSTOM" || evidence.validation_status == "OUT_OF_ENVELOPE")
+                                            ? ImVec4(0.75f, 0.45f, 0.08f, 1.0f)
+                                            : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
+        ImGui::TextColored(badge_col, "Overall Evidence Status: %s", evidence.validation_status.c_str());
+        char ready_buf[72];
+        std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
+                      evidence.monte_carlo_passed, evidence.monte_carlo_trials, evidence.predicted_readiness_pct);
+        ImGui::ProgressBar(static_cast<float>(evidence.predicted_readiness_pct / 100.0), ImVec2(-1.0f, 18.0f), ready_buf);
+        if (evidence.benchmark_match_pct >= 0.0) {
+            char bench_buf[72];
+            std::snprintf(bench_buf, sizeof(bench_buf), "Static Asset Ref (DEV, uncalibrated): %.1f%%", evidence.benchmark_match_pct);
+            ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
+        }
+        ImGui::TextWrapped("%s", evidence.status_detail.c_str());
+        if (ImGui::Button("Run Boundary Search (Modes 1-5)")) {
+            show_boundary_search_window = true;
+            boundary_dirty = true;
+        }
+    }
     ImGui::End();
 }
 
 void AppWorkbench::draw_modals() {
+    if (show_new_project_modal) {
+        ImGui::OpenPopup("New Project & Template Picker");
+        show_new_project_modal = false;
+    }
+    if (ImGui::BeginPopupModal("New Project & Template Picker", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Select starting configuration for your Aerodynamics Lab project:");
+        ImGui::Separator();
+        const struct { const char *name; const char *desc; VehicleFamily fam; } cards[] = {
+            {"Quadcopter Multirotor",   "Parametric X-frame arms, BEMT rotors & 2-RC battery", VehicleFamily::Multirotor},
+            {"Fixed-Wing Aircraft",     "NACA wing loft, Prandtl LLT & tail surfaces",       VehicleFamily::FixedWing},
+            {"Tiltrotor VTOL",          "Twin/quad tilting ducts with hover-to-cruise",      VehicleFamily::VTOL},
+            {"Transonic Swept Jet",     "Turbofan / afterburner wave-drag & Mach envelope",  VehicleFamily::Jet},
+            {"Blank / Custom OCCT Part","Parametric & freeform B-Rep part designer studio",  VehicleFamily::CustomPart},
+        };
+        for (int i = 0; i < 5; ++i) {
+            ImGui::PushID(i);
+            if (ImGui::Button(cards[i].name, ImVec2(220.0f, 0.0f))) {
+                request_new_project(cards[i].fam);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", cards[i].desc);
+            ImGui::PopID();
+        }
+        ImGui::Separator();
+        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    if (show_unsaved_guard_modal) {
+        ImGui::OpenPopup("Unsaved Changes Guard");
+        show_unsaved_guard_modal = false;
+    }
+    if (ImGui::BeginPopupModal("Unsaved Changes Guard", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Current project has unsaved design or study changes.");
+        ImGui::TextDisabled("Save before switching or exiting to avoid losing your revision.");
+        ImGui::Separator();
+        auto finish_pending = [&]() {
+            if (pending_lifecycle_action == PendingLifecycleAction::NewProject) {
+                new_project(pending_new_family);
+            } else if (pending_lifecycle_action == PendingLifecycleAction::OpenProject) {
+                const auto p = native_open_file_dialog("Aerodynamics Lab Project", "json");
+                if (!p.empty()) open_project_file(std::filesystem::path(p));
+            } else if (pending_lifecycle_action == PendingLifecycleAction::ExitApp) {
+                request_app_exit = true;
+            }
+            pending_lifecycle_action = PendingLifecycleAction::None;
+        };
+        if (ImGui::Button("Save & Continue")) {
+            bool saved = false;
+            if (!doc_meta.active_file_path.empty()) saved = save_project_file(doc_meta.active_file_path);
+            else {
+                const auto path = native_save_file_dialog("project.v2.json", "JSON Project", "json");
+                if (!path.empty()) saved = save_project_file(std::filesystem::path(path));
+            }
+            if (saved) finish_pending();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard Changes")) {
+            finish_pending();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            pending_lifecycle_action = PendingLifecycleAction::None;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (show_graphics_settings_modal) {
+        ImGui::OpenPopup("Graphics & Rendering Settings");
+        show_graphics_settings_modal = false;
+    }
+    if (ImGui::BeginPopupModal("Graphics & Rendering Settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Presentation Quality & Scientific Display Controls");
+        ImGui::TextDisabled("Guaranteed isolated: Graphics settings never alter analysis geometry or physics.");
+        ImGui::Separator();
+        if (ImGui::Button("Low Preset")) apply_graphics_preset(GraphicsQualityPreset::Low);
+        ImGui::SameLine();
+        if (ImGui::Button("Medium Preset")) apply_graphics_preset(GraphicsQualityPreset::Medium);
+        ImGui::SameLine();
+        if (ImGui::Button("High Preset")) apply_graphics_preset(GraphicsQualityPreset::High);
+
+        bool gmod = false;
+        const int msaa_opts[3] = {0, 2, 4};
+        const char *msaa_names[3] = {"Off (0x)", "2x MSAA", "4x MSAA"};
+        int cur_msaa = (graphics.msaa_samples >= 4) ? 2 : (graphics.msaa_samples >= 2 ? 1 : 0);
+        if (ImGui::Combo("Antialiasing", &cur_msaa, msaa_names, 3)) {
+            graphics.msaa_samples = msaa_opts[cur_msaa];
+            graphics.preset = GraphicsQualityPreset::Custom;
+        }
+        if (viewport_) {
+            ImGui::TextDisabled("Driver active MSAA: %dx | SSAO active: %s",
+                                viewport_->actual_msaa_samples(),
+                                viewport_->ssao_active() ? "Yes" : "No");
+        }
+        if (ImGui::Checkbox("Screen-Space Ambient Occlusion (SSAO)", &graphics.enable_ssao)) gmod = true;
+        if (graphics.enable_ssao) {
+            ImGui::SliderFloat("SSAO Radius (m)", &graphics.ssao_radius_m, 0.015f, 0.25f, "%.3f");
+            ImGui::SliderFloat("SSAO Strength", &graphics.ssao_strength, 0.1f, 0.9f, "%.2f");
+        }
+        if (ImGui::Checkbox("Directional PCF Shadows", &graphics.enable_shadows)) gmod = true;
+        if (ImGui::Checkbox("Studio Floor Reflections", &graphics.enable_reflections)) gmod = true;
+        if (ImGui::Checkbox("Alpha-Blended Transparency", &graphics.enable_transparency)) gmod = true;
+        if (ImGui::Checkbox("Section-Cut Cross-Section Hatch Caps", &graphics.enable_section_caps)) gmod = true;
+        ImGui::Checkbox("Perspective Projection (Off = Orthographic)", &graphics.perspective_projection);
+        if (ImGui::SliderFloat("Visual Tessellation Scale (Display Only)", &graphics.visual_tessellation_scale, 0.5f, 2.0f, "%.2f")) {
+            graphics.preset = GraphicsQualityPreset::Custom;
+            rebuild_geometry();
+        }
+        if (gmod) graphics.preset = GraphicsQualityPreset::Custom;
+        ImGui::Separator();
+        if (ImGui::Button("Close", ImVec2(110.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
     if (show_verification_modal) {
         ImGui::OpenPopup("Verification & Benchmark Scorecard");
         show_verification_modal = false;
@@ -1893,89 +2467,59 @@ void AppWorkbench::draw_modals() {
         ImGui::Separator();
         if (ImGui::Button("1. Jet Choked Intake + EGT Melt")) {
             switch_family(VehicleFamily::Jet);
-            params.intake_area_m2 = 0.0012f;
-            params.jet_throttle_pct = 104.0f;
-            params.motor_cooling_grade = 0;
-            params.oat_c = 42.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.intake_area_m2 = 0.0012f; params.jet_throttle_pct = 104.0f; params.motor_cooling_grade = 0; params.oat_c = 42.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("2. Jet Supersonic Wave Drag & Mach Cone (M~1.42)")) {
             switch_family(VehicleFamily::Jet);
-            params.hardware_catalog_idx = 5;
-            params.airspeed_m_s = 485.0f;
-            params.jet_throttle_pct = 100.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.hardware_catalog_idx = 5; params.airspeed_m_s = 485.0f; params.jet_throttle_pct = 100.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("3. Cargo Slung-Load Over-Blowback & Overload")) {
             switch_family(VehicleFamily::CargoUAV);
-            params.cargo_mass_kg = 7.5f;
-            params.airspeed_m_s = 25.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.cargo_mass_kg = 7.5f; params.airspeed_m_s = 25.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("4. Flying Wing Low-Sweep Pitch Tumble")) {
             switch_family(VehicleFamily::FlyingWing);
             params.sweep_deg = 6.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("5. Tailsitter Transition Stall")) {
             switch_family(VehicleFamily::Tailsitter);
-            params.rotor_rpm = 1900.0f;
-            params.airspeed_m_s = 2.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.rotor_rpm = 1900.0f; params.airspeed_m_s = 2.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("6. Multirotor Tip Clash + M2 Bolt Shear + 22AWG Burn")) {
             switch_family(VehicleFamily::Multirotor);
-            params.arm_length_m = 0.14f;
-            params.prop_diameter_m = 0.50f;
-            params.screw_size_idx = 0;
-            params.wire_awg = 22;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.arm_length_m = 0.14f; params.prop_diameter_m = 0.50f; params.screw_size_idx = 0; params.wire_awg = 22;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("7. Seaplane Choppy-Water Hump Lock")) {
             switch_family(VehicleFamily::Seaplane);
-            params.rotor_rpm = 1800.0f;
-            params.water_chop_m = 0.18f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.rotor_rpm = 1800.0f; params.water_chop_m = 0.18f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("8. Helicopter Vortex Ring State (VRS Descent)")) {
             switch_family(VehicleFamily::Helicopter);
-            params.rotor_rpm = 1450.0f;
-            params.airspeed_m_s = 1.2f;
-            params.heli_descent_m_s = -2.1f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.rotor_rpm = 1450.0f; params.airspeed_m_s = 1.2f; params.heli_descent_m_s = -2.1f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("9. X-15A-2 Mach 6.7 Skin Thermal Burn (>1100C)")) {
             switch_family(VehicleFamily::Jet);
-            params.hardware_catalog_idx = 5;
-            params.jet_afterburner = true;
-            params.jet_ramjet = true;
-            params.altitude_asl_m = 31120.0f;
-            params.airspeed_m_s = 2020.0f;
-            params.jet_throttle_pct = 100.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.hardware_catalog_idx = 5; params.jet_afterburner = true; params.jet_ramjet = true;
+            params.altitude_asl_m = 31120.0f; params.airspeed_m_s = 2020.0f; params.jet_throttle_pct = 100.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("10. Rocket Launch Pad Underweight / Wind-Shear Abort")) {
             switch_family(VehicleFamily::RocketSpacecraft);
-            params.rocket_thrust_kn = 180.0f;
-            params.wind_x_m_s = 22.0f;
-            params.turbulence_pct = 45.0f;
-            rebuild_geometry();
-            ImGui::CloseCurrentPopup();
+            params.rocket_thrust_kn = 180.0f; params.wind_x_m_s = 22.0f; params.turbulence_pct = 45.0f;
+            rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
-    // Global CAD Command Palette + Configurable Keymap (Ctrl+K, F2/F3/F4/F6)
     const ImGuiIO &io = ImGui::GetIO();
     if (!io.WantTextInput) {
         if ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
@@ -2007,7 +2551,8 @@ void AppWorkbench::draw_modals() {
         show_command_palette = false;
     }
     if (ImGui::BeginPopupModal("Command Palette & Keymap", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::InputTextWithHint("##cmd_search", "Search command (CFD, FEA, Zebra, V&V, AMR, Cut, PDM)...", palette_query, sizeof(palette_query));
+        ImGui::InputTextWithHint("##cmd_search", "Search command (CFD, FEA, Measure, Fit, Graphics, Zebra, V&V, Cut)...",
+                                 palette_query, sizeof(palette_query));
         ImGui::Separator();
         std::string q_low = palette_query;
         for (char &ch : q_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -2017,12 +2562,36 @@ void AppWorkbench::draw_modals() {
             for (char &ch : l_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             return l_low.find(q_low) != std::string::npos;
         };
+        if (match_cmd("New Project (Templates)") && ImGui::Selectable("New Project (Templates)...")) {
+            show_new_project_modal = true;
+            ImGui::CloseCurrentPopup();
+        }
         if (match_cmd("Solve 3D Viscous Navier-Stokes CFD") && ImGui::Selectable("Solve 3D Viscous Navier-Stokes CFD")) {
             run_viscous_3d_cfd_cpp();
             ImGui::CloseCurrentPopup();
         }
         if (match_cmd("Run Nonlinear Composite & Impact FEA") && ImGui::Selectable("Run Nonlinear Composite & Impact FEA")) {
             run_nonlinear_fea_cpp();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Run Conformal 3D Coupled CFD/FEA") && ImGui::Selectable("Run Conformal 3D Coupled CFD/FEA")) {
+            run_conformal_3d_arbitrary_solve_cpp();
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Fit Selection or Scene (F)") && ImGui::Selectable("Fit Selection or Scene (F)")) {
+            fit_camera_to_selection_or_scene(selected_part_idx >= 0);
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Measure 3D Distance & Angle (M)") && ImGui::Selectable("Measure 3D Distance & Angle (M)")) {
+            measure_ui.active = !measure_ui.active;
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Graphics & Rendering Settings") && ImGui::Selectable("Graphics & Rendering Settings")) {
+            show_graphics_settings_modal = true;
+            ImGui::CloseCurrentPopup();
+        }
+        if (match_cmd("Reset Docking Layout") && ImGui::Selectable("Reset Docking Layout")) {
+            reset_dock_layout_requested = true;
             ImGui::CloseCurrentPopup();
         }
         if (match_cmd("Open MMS / GCI / AMR / Adjoint V&V Suite") && ImGui::Selectable("Open MMS / GCI / AMR / Adjoint V&V Suite")) {

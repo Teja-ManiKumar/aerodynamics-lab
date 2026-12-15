@@ -46,6 +46,13 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     load_or_init_keymap();
     apply_light_cad_theme();
     rebuild_geometry();
+    {
+        const std::string txt = WorkerIPC::build_document_v2_json(
+            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
+            last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
+        }
+    }
     return true;
 }
 
@@ -219,6 +226,10 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     brep_cache = FreeformBrepCache{};
     selected_part_idx = -1;
     evidence.playing = false;
+    last_failed_feature_id.clear();
+    last_failed_feature_msg.clear();
+    export_banner.clear();
+    measure_ui = MeasurementToolState{};
     evidence.playback_time_s = 0.0f;
     evidence.has_trajectory = false;
     evidence.traj_t_s.clear();
@@ -338,12 +349,23 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     doc_meta.document_revision = 1;
     last_autosaved_rev_ = 0;
     last_autosaved_doc_sha_.clear();
+    last_saved_doc_sha_.clear();
+    study_history.clear();
+    hidden_solid_ids.clear();
+    isolated_solid_idx = -1;
     if (ipc_) {
         ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
     }
     switch_family(family);
     undo_stack_.clear();
     redo_stack_.clear();
+    {
+        const std::string txt = WorkerIPC::build_document_v2_json(
+            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
+            last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
+        }
+    }
     export_banner = "Created new project (" + doc_meta.project_id.substr(0, 8) + ")";
     return true;
 }
@@ -391,6 +413,15 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
     rebuild_geometry();
+    if (!loaded_meta.loaded_target_jcs_sha256.empty()) {
+        last_saved_doc_sha_ = loaded_meta.loaded_target_jcs_sha256;
+    } else {
+        const std::string txt = WorkerIPC::build_document_v2_json(
+            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
+            last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
+        }
+    }
     export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
     return true;
 }
@@ -498,6 +529,7 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     doc_meta.recovery_generation = new_gen;
     last_autosaved_rev_ = compute_design_revision_hash(params);
     last_autosaved_doc_sha_ = doc_sha;
+    last_saved_doc_sha_ = doc_sha;
     out.status = lab::SaveStatus::CompleteSuccess;
     out.recovery_snapshot_saved = true;
     out.detail = "Main document, assets, and recovery snapshot verified";
@@ -1117,10 +1149,12 @@ void AppWorkbench::rebuild_geometry() {
             }
         }
     }
-    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode);
+    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
+                            SceneBuildPurpose::Presentation, &graphics);
     const auto t_up0 = std::chrono::steady_clock::now();
     if (viewport_) {
         viewport_->upload_scene(scene);
+        viewport_->set_hidden_solids(hidden_solid_ids);
         if (params.show_isosurface && cfd_fea_cache.has_field) {
             build_volume_marching_tets_isosurface(scene, params, cfd_fea_cache, viewport_.get());
         }
@@ -1208,8 +1242,8 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     const std::string payload = build_embedded_cfd_fea_payload_json(
         params, analysis_scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json", emb_dir);
     WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
-    if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running 3D panel CFD + C3D8 FEM...", &ctx)) {
-        export_banner = "Running 3D Mesher + FVM/FEM Solver...";
+    if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running Python VLM + Wingbox Screening...", &ctx)) {
+        export_banner = "Running Python VLM + Wingbox Screening...";
     }
 }
 
@@ -1286,6 +1320,38 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         if (cfd_fea_cache.peak_vm_mpa > 0.0) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
         if (cfd_fea_cache.max_disp_mm > 0.0) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
         ev.metrics = std::move(m);
+        {
+            StudyLineageRecord rec;
+            rec.study_id = ev.evidence_id;
+            rec.kind = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
+                           ? "Viscous 3D CFD"
+                           : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
+                                  ? "Nonlinear C3D8 FEA"
+                                  : "Conformal 3D Coupled");
+            rec.solver_label = (done.kind == PendingNativeSolve::Kind::NonlinearFea)
+                                   ? cfd_fea_cache.structural_solver_label
+                                   : cfd_fea_cache.aero_solver_label;
+            rec.engineering_input_sha256 = ev.engineering_input_sha256;
+            rec.analysis_mesh_sha256 = done.analysis_mesh_sha256;
+            rec.document_revision = doc_meta.document_revision;
+            if (done.kind == PendingNativeSolve::Kind::NonlinearFea) {
+                rec.converged = cfd_fea_cache.nonlinear_res.valid && cfd_fea_cache.nonlinear_res.converged;
+                for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
+                    if (it->kind.find("CFD") != std::string::npos || it->kind.find("VLM") != std::string::npos) {
+                        rec.cfd_source_study_id = it->study_id;
+                        break;
+                    }
+                }
+            } else {
+                rec.converged = cfd_fea_cache.viscous_res.converged || cfd_fea_cache.last_unstruct_rans.converged;
+            }
+            cfd_fea_cache.active_study_id = rec.study_id;
+            cfd_fea_cache.cfd_source_study_id = rec.cfd_source_study_id;
+            cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();
+            rec.accepted = false;
+            rec.summary = done.export_banner;
+            study_history.push_back(std::move(rec));
+        }
         doc_meta.evidence_records.push_back(std::move(ev));
     }
     if (!done.macro_stmt.empty()) {
@@ -1351,7 +1417,19 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     // Decouple physical solver slice diagnostics from viewport section-cut presentation state.
     cfg.slice_axis = 1;
     cfg.slice_norm = 0.5;
-    if (params.cfd_include_rotors && (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::VTOL)) {
+    if (params.cfd_include_rotors && params.family == VehicleFamily::VTOL) {
+        const auto ducts = compute_vtol_duct_mounts(params);
+        const int nr = std::max(1, static_cast<int>(ducts.size()));
+        const double total_thrust_n = std::max(4.0, evidence.total_mass_kg * 9.81 * std::max(0.5, evidence.thrust_to_weight));
+        for (const auto &d : ducts) {
+            lab::RotorActuatorDisk rd;
+            rd.center_m = {d.center_m[0], d.center_m[1], d.center_m[2]};
+            rd.axis = {d.thrust_dir[0], d.thrust_dir[1], d.thrust_dir[2]};
+            rd.radius_m = std::max(0.04, 0.5 * static_cast<double>(d.rotor_diameter_m));
+            rd.thrust_n = total_thrust_n / static_cast<double>(nr);
+            cfg.rotor_disks.push_back(rd);
+        }
+    } else if (params.cfd_include_rotors && params.family == VehicleFamily::Multirotor) {
         const int nr = std::clamp(params.rotor_count, 1, 8);
         for (int i = 0; i < nr; ++i) {
             const float ang = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(nr);
@@ -1955,6 +2033,13 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
             brep_cache.status_summary = "Discarded stale OCCT build (design edited before build finished)";
             export_banner = brep_cache.status_summary;
         } else {
+            if (!brep_cache.failed_feature_id.empty()) {
+                last_failed_feature_id = brep_cache.failed_feature_id;
+                last_failed_feature_msg = brep_cache.status_summary;
+            } else if (brep_cache.occt_exact_brep) {
+                last_failed_feature_id.clear();
+                last_failed_feature_msg.clear();
+            }
             export_banner = brep_cache.status_summary;
         }
         rebuild_geometry();
@@ -1976,6 +2061,18 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
             if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
                 shading_mode = ShadingMode::SurfaceCp;
             }
+            StudyLineageRecord rec;
+            rec.study_id = lab::generate_uuid_v4();
+            rec.kind = "Python VLM+FEA Screening";
+            rec.solver_label = cfd_fea_cache.aero_solver_label;
+            rec.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
+            rec.analysis_mesh_sha256 = cfd_fea_cache.analysis_mesh_sha256;
+            rec.document_revision = doc_meta.document_revision;
+            rec.converged = cfd_fea_cache.has_field;
+            rec.accepted = false;
+            cfd_fea_cache.active_study_id = rec.study_id;
+            rec.summary = cfd_fea_cache.status_summary;
+            study_history.push_back(std::move(rec));
         }
         rebuild_geometry();
     }
@@ -2023,7 +2120,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
                 params.rc_pitch = std::cos(params.motion_study_time_s * 1.9f) * 0.6f;
             }
         }
-        scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode);
+        scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
+                            SceneBuildPurpose::Presentation, &graphics);
         if (viewport_) {
             viewport_->upload_scene(scene);
         }
@@ -2049,8 +2147,9 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
 
     const ImGuiID dockspace_id = ImGui::GetID("AerolabMainDockspace");
     static bool layout_initialized = false;
-    if (!layout_initialized) {
+    if (!layout_initialized || reset_dock_layout_requested) {
         layout_initialized = true;
+        reset_dock_layout_requested = false;
         ImGui::DockBuilderRemoveNode(dockspace_id);
         ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodeSize(dockspace_id, vp->WorkSize);
@@ -2062,6 +2161,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         ImGui::DockBuilderDockWindow("Model & Feature Tree", dock_left);
         ImGui::DockBuilderDockWindow("3D CAD Viewport", dock_main);
         ImGui::DockBuilderDockWindow("Parameters & Evidence", dock_right);
+        ImGui::DockBuilderDockWindow("Simulation Setup", dock_right);
+        ImGui::DockBuilderDockWindow("Results & Lineage", dock_right);
         ImGui::DockBuilderFinish(dockspace_id);
     }
     ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_NoCloseButton);
@@ -2070,6 +2171,27 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     draw_left_feature_tree();
     draw_center_viewport(dt_s);
     draw_right_inspector();
+    draw_simulation_panel();
+    draw_results_panel();
+    {
+        static bool first_focus = true;
+        static UiContextMode prev_ctx = UiContextMode::Design;
+        static int settle_focus = 0;
+        if (first_focus || ui_context != prev_ctx) {
+            first_focus = false;
+            prev_ctx = ui_context;
+            settle_focus = 2;
+        }
+        if (settle_focus > 0) {
+            --settle_focus;
+            const char *tgt = (ui_context == UiContextMode::Simulation)
+                                  ? "Simulation Setup"
+                                  : ((ui_context == UiContextMode::Results || ui_context == UiContextMode::Experiments)
+                                         ? "Results & Lineage"
+                                         : "Parameters & Evidence");
+            ImGui::SetWindowFocus(tgt);
+        }
+    }
     if (params.show_rc_hud) {
         draw_rc_hud();
     }
@@ -2194,6 +2316,247 @@ bool AppWorkbench::export_viewport_png(const std::string &path) {
     std::vector<std::uint8_t> rgba;
     if (!viewport_ || !viewport_->read_fbo_rgba(last_vp_w_, last_vp_h_, rgba)) return false;
     return write_png_rgba(path, last_vp_w_, last_vp_h_, rgba);
+}
+
+bool AppWorkbench::has_unsaved_changes() const {
+    if (!last_saved_doc_sha_.empty()) {
+        const std::string cur_txt = WorkerIPC::build_document_v2_json(
+            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+        if (const auto parsed = lab::json::parse(cur_txt); parsed.has_value()) {
+            return lab::json::jcs_sha256_hex(*parsed) != last_saved_doc_sha_;
+        }
+    }
+    return !undo_stack_.empty();
+}
+
+void AppWorkbench::request_new_project(VehicleFamily family) {
+    if (has_unsaved_changes()) {
+        pending_lifecycle_action = PendingLifecycleAction::NewProject;
+        pending_new_family = family;
+        show_unsaved_guard_modal = true;
+    } else {
+        new_project(family);
+    }
+}
+
+void AppWorkbench::request_open_project_dialog() {
+    if (has_unsaved_changes()) {
+        pending_lifecycle_action = PendingLifecycleAction::OpenProject;
+        show_unsaved_guard_modal = true;
+    } else {
+        const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
+        if (!path.empty()) {
+            open_project_file(std::filesystem::path(path));
+        }
+    }
+}
+
+void AppWorkbench::request_app_exit_guarded() {
+    if (has_unsaved_changes()) {
+        pending_lifecycle_action = PendingLifecycleAction::ExitApp;
+        show_unsaved_guard_modal = true;
+    } else {
+        request_app_exit = true;
+    }
+}
+
+void AppWorkbench::apply_graphics_preset(GraphicsQualityPreset preset) {
+    graphics.preset = preset;
+    if (preset == GraphicsQualityPreset::Low) {
+        graphics.msaa_samples = 0;
+        graphics.enable_shadows = false;
+        graphics.enable_ssao = false;
+        graphics.enable_reflections = false;
+        graphics.enable_transparency = true;
+        graphics.enable_section_caps = false;
+        graphics.visual_tessellation_scale = 0.70f;
+    } else if (preset == GraphicsQualityPreset::Medium) {
+        graphics.msaa_samples = 2;
+        graphics.enable_shadows = true;
+        graphics.enable_ssao = false;
+        graphics.enable_reflections = true;
+        graphics.enable_transparency = true;
+        graphics.enable_section_caps = true;
+        graphics.visual_tessellation_scale = 1.0f;
+    } else if (preset == GraphicsQualityPreset::High) {
+        graphics.msaa_samples = 4;
+        graphics.enable_shadows = true;
+        graphics.enable_ssao = true;
+        graphics.ssao_radius_m = 0.06f;
+        graphics.ssao_strength = 0.48f;
+        graphics.enable_reflections = true;
+        graphics.enable_transparency = true;
+        graphics.enable_section_caps = true;
+        graphics.visual_tessellation_scale = 1.25f;
+    }
+    rebuild_geometry();
+    const char *plbl = (preset == GraphicsQualityPreset::Low) ? "Low" : ((preset == GraphicsQualityPreset::Medium) ? "Medium" : ((preset == GraphicsQualityPreset::High) ? "High" : "Custom"));
+    export_banner = std::string("Graphics Quality: ") + plbl + " (Presentation-only; engineering inputs unchanged)";
+}
+
+void AppWorkbench::fit_camera_to_selection_or_scene(bool selected_only) {
+    if (selected_only && selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
+        const auto &part = scene.assembly_parts[selected_part_idx];
+        camera.target_m = {
+            static_cast<float>(part.position_m[0]),
+            static_cast<float>(part.position_m[1]),
+            static_cast<float>(part.position_m[2]),
+        };
+        const float diag = 2.0f * std::sqrt(part.half_extents_m[0] * part.half_extents_m[0] +
+                                            part.half_extents_m[1] * part.half_extents_m[1] +
+                                            part.half_extents_m[2] * part.half_extents_m[2]);
+        camera.distance_m = std::clamp(std::max(0.25f, diag * 2.1f), 0.18f, 14.0f);
+        export_banner = "Fitted camera to selected body: " + part.name;
+        return;
+    }
+    std::array<float, 3> bmin{0.0f, 0.0f, 0.0f}, bmax{0.0f, 0.0f, 0.0f};
+    if (!scene.vertices.empty()) {
+        bmin = {scene.vertices[0].px, scene.vertices[0].py, scene.vertices[0].pz};
+        bmax = bmin;
+        for (const auto &v : scene.vertices) {
+            bmin[0] = std::min(bmin[0], v.px); bmin[1] = std::min(bmin[1], v.py); bmin[2] = std::min(bmin[2], v.pz);
+            bmax[0] = std::max(bmax[0], v.px); bmax[1] = std::max(bmax[1], v.py); bmax[2] = std::max(bmax[2], v.pz);
+        }
+    } else if (viewport_) {
+        viewport_->scene_bounds(bmin, bmax);
+    }
+    camera.target_m = {0.5f * (bmin[0] + bmax[0]), 0.5f * (bmin[1] + bmax[1]), 0.5f * (bmin[2] + bmax[2])};
+    const float dx = bmax[0] - bmin[0], dy = bmax[1] - bmin[1], dz = bmax[2] - bmin[2];
+    const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    camera.distance_m = std::clamp(std::max(0.35f, diag * 1.45f), 0.25f, 14.0f);
+    export_banner = "Fitted camera to scene bounds (F)";
+}
+
+void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_measure_click) {
+    if (scene.vertices.empty() || scene.indices.size() < 3) return;
+    const int w = std::max(64, last_vp_w_);
+    const int h = std::max(64, last_vp_h_);
+    const Mat4 proj = build_camera_proj(w, h, camera, graphics.perspective_projection);
+    const Mat4 view = build_camera_view(camera);
+    const Mat4 inv_vp = mat4_inverse(mat4_mul(proj, view));
+
+    const float ndc_x = 2.0f * u_norm - 1.0f;
+    const float ndc_y = 1.0f - 2.0f * v_norm;
+    auto unproj = [&](float ndc_z) -> std::array<float, 3> {
+        const float cx = inv_vp.m[0]*ndc_x + inv_vp.m[4]*ndc_y + inv_vp.m[8]*ndc_z + inv_vp.m[12];
+        const float cy = inv_vp.m[1]*ndc_x + inv_vp.m[5]*ndc_y + inv_vp.m[9]*ndc_z + inv_vp.m[13];
+        const float cz = inv_vp.m[2]*ndc_x + inv_vp.m[6]*ndc_y + inv_vp.m[10]*ndc_z + inv_vp.m[14];
+        const float cw = inv_vp.m[3]*ndc_x + inv_vp.m[7]*ndc_y + inv_vp.m[11]*ndc_z + inv_vp.m[15];
+        const float iw = (std::abs(cw) > 1e-6f) ? (1.0f / cw) : 1.0f;
+        return {cx * iw, cy * iw, cz * iw};
+    };
+    const auto p_near = unproj(-1.0f);
+    const auto p_far = unproj(1.0f);
+    const float ddx = p_far[0] - p_near[0], ddy = p_far[1] - p_near[1], ddz = p_far[2] - p_near[2];
+    const float dlen = std::max(1e-6f, std::sqrt(ddx*ddx + ddy*ddy + ddz*ddz));
+    const std::array<float, 3> ro = p_near;
+    const std::array<float, 3> rd = {ddx / dlen, ddy / dlen, ddz / dlen};
+
+    const std::size_t n_tris = scene.indices.size() / 3;
+    const auto cut_plane = section_cut.plane_equation();
+    float best_t = 1e30f;
+    int best_tri = -1;
+    std::array<float, 3> best_pos{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> best_n{0.0f, 0.0f, 1.0f};
+
+    for (std::size_t ti = 0; ti < n_tris; ++ti) {
+        if (!hidden_solid_ids.empty() && ti < scene.tri_solid_ids.size() &&
+            hidden_solid_ids.count(scene.tri_solid_ids[ti]) != 0) {
+            continue;
+        }
+        const auto &a = scene.vertices[scene.indices[3 * ti + 0]];
+        const auto &b = scene.vertices[scene.indices[3 * ti + 1]];
+        const auto &c = scene.vertices[scene.indices[3 * ti + 2]];
+        const float e1x = b.px - a.px, e1y = b.py - a.py, e1z = b.pz - a.pz;
+        const float e2x = c.px - a.px, e2y = c.py - a.py, e2z = c.pz - a.pz;
+        const float px = rd[1]*e2z - rd[2]*e2y;
+        const float py = rd[2]*e2x - rd[0]*e2z;
+        const float pz = rd[0]*e2y - rd[1]*e2x;
+        const float det = e1x*px + e1y*py + e1z*pz;
+        if (std::abs(det) < 1e-8f) continue;
+        const float inv_det = 1.0f / det;
+        const float tx = ro[0] - a.px, ty = ro[1] - a.py, tz = ro[2] - a.pz;
+        const float u = (tx*px + ty*py + tz*pz) * inv_det;
+        if (u < 0.0f || u > 1.0f) continue;
+        const float qx = ty*e1z - tz*e1y;
+        const float qy = tz*e1x - tx*e1z;
+        const float qz = tx*e1y - ty*e1x;
+        const float v = (rd[0]*qx + rd[1]*qy + rd[2]*qz) * inv_det;
+        if (v < 0.0f || u + v > 1.0f) continue;
+        const float t = (e2x*qx + e2y*qy + e2z*qz) * inv_det;
+        if (t <= 0.0f || t >= best_t) continue;
+        const std::array<float, 3> hp{ro[0] + t*rd[0], ro[1] + t*rd[1], ro[2] + t*rd[2]};
+        if (section_cut.enabled &&
+            (hp[0]*cut_plane[0] + hp[1]*cut_plane[1] + hp[2]*cut_plane[2] + cut_plane[3]) < 0.0f) {
+            continue;
+        }
+        best_t = t;
+        best_tri = static_cast<int>(ti);
+        best_pos = hp;
+        const float nx = e1y*e2z - e1z*e2y, ny = e1z*e2x - e1x*e2z, nz = e1x*e2y - e1y*e2x;
+        const float nl = std::max(1e-6f, std::sqrt(nx*nx + ny*ny + nz*nz));
+        best_n = {nx / nl, ny / nl, nz / nl};
+    }
+
+    if (best_tri < 0) return;
+    const int fid = (static_cast<std::size_t>(best_tri) < scene.tri_face_ids.size()) ? scene.tri_face_ids[best_tri] : -1;
+    const std::uint32_t sid = (static_cast<std::size_t>(best_tri) < scene.tri_solid_ids.size()) ? scene.tri_solid_ids[best_tri] : 0u;
+
+    if (is_measure_click) {
+        if (!measure_ui.has_p0 || (measure_ui.has_p0 && measure_ui.has_p1)) {
+            measure_ui.p0 = best_pos;
+            measure_ui.n0 = best_n;
+            measure_ui.face0 = fid;
+            measure_ui.has_p0 = true;
+            measure_ui.has_p1 = false;
+            export_banner = "Measure Point 1 set (Face #" + std::to_string(fid) + ") - click second point.";
+        } else {
+            measure_ui.p1 = best_pos;
+            measure_ui.n1 = best_n;
+            measure_ui.face1 = fid;
+            measure_ui.has_p1 = true;
+            const float dx = measure_ui.p1[0] - measure_ui.p0[0];
+            const float dy = measure_ui.p1[1] - measure_ui.p0[1];
+            const float dz = measure_ui.p1[2] - measure_ui.p0[2];
+            measure_ui.last_distance_m = std::sqrt(dx*dx + dy*dy + dz*dz);
+            const float dprod = std::clamp(
+                std::abs(measure_ui.n0[0]*measure_ui.n1[0] + measure_ui.n0[1]*measure_ui.n1[1] + measure_ui.n0[2]*measure_ui.n1[2]),
+                0.0f, 1.0f);
+            measure_ui.last_angle_deg = std::acos(dprod) * 180.0f / 3.14159265f;
+            char mbuf[128];
+            std::snprintf(mbuf, sizeof(mbuf), "Measured: %.2f mm (Angle: %.1f deg)",
+                          measure_ui.last_distance_m * 1000.0f, measure_ui.last_angle_deg);
+            export_banner = mbuf;
+        }
+        return;
+    }
+
+    picked_tri_idx = best_tri;
+    picked_face_id_view = fid;
+    picked_solid_id_view = sid;
+    if (sid != 0u) {
+        for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
+            if (scene.assembly_parts[i].solid_id == sid) {
+                selected_part_idx = i;
+                break;
+            }
+        }
+    } else if (!scene.assembly_parts.empty()) {
+        int best_part = -1;
+        float best_d2 = 1e30f;
+        for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
+            const auto &pm = scene.assembly_parts[i].position_m;
+            const float d2 = (static_cast<float>(pm[0]) - best_pos[0]) * (static_cast<float>(pm[0]) - best_pos[0]) +
+                             (static_cast<float>(pm[1]) - best_pos[1]) * (static_cast<float>(pm[1]) - best_pos[1]) +
+                             (static_cast<float>(pm[2]) - best_pos[2]) * (static_cast<float>(pm[2]) - best_pos[2]);
+            if (d2 < best_d2) { best_d2 = d2; best_part = i; }
+        }
+        if (best_part >= 0) selected_part_idx = best_part;
+    }
+    update_selection_presentation();
+    if (selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
+        export_banner = "Selected " + scene.assembly_parts[selected_part_idx].name + " (Face #" + std::to_string(fid) + ")";
+    }
 }
 
 } // namespace aerolab

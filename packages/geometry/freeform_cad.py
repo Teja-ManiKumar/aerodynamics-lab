@@ -1467,10 +1467,17 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
             offset_m = float(feat.get("distance_m", feat.get("depth_m", 0.015)))
             if not math.isfinite(offset_m) or abs(offset_m) < 1e-5:
                 raise ValueError("direct_push_pull distance_m must be finite and non-zero")
-            wp, topo_status = _resolve_face_plane(feat.get("workplane"), cached_faces)
+            raw_wp = feat.get("workplane") or {}
+            has_explicit_face = ("face_id" in raw_wp) or bool(str(raw_wp.get("face_topo_id", "")).strip())
+            raw_dir = raw_wp.get("normal") if "normal" in raw_wp else raw_wp.get("direction")
+            wp, topo_status = _resolve_face_plane(raw_wp, cached_faces)
             if feat.get("workplane"):
                 toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
-            fid = int((wp or {}).get("resolved_face_id", (feat.get("workplane") or {}).get("face_id", 0)))
+            if not has_explicit_face and raw_dir is not None:
+                raise ValueError("direct_push_pull requires target face_id or face_topo_id when direction/normal is given")
+            fid = int((wp or {}).get("resolved_face_id", raw_wp.get("face_id", 0 if not raw_wp else -1)))
+            if fid < 0 and has_explicit_face and "face_id" in raw_wp:
+                fid = int(raw_wp["face_id"])
             f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
             all_faces = []
             while f_exp.More():
@@ -1492,9 +1499,12 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 if face_n_mag > 1e-12
                 else np.array([0.0, 0.0, 1.0], dtype=float)
             )
-            explicit_normal = (wp or {}).get("normal") if (wp and "normal" in wp) else None
-            if explicit_normal is not None:
-                n_dir = _norm3(np.array(explicit_normal, dtype=float))
+            if raw_dir is not None:
+                if not isinstance(raw_dir, (list, tuple)) or len(raw_dir) != 3:
+                    raise ValueError(f"direct_push_pull direction/normal must be a 3-element vector (got {raw_dir!r})")
+                if any(isinstance(c, bool) or not math.isfinite(float(c)) for c in raw_dir):
+                    raise ValueError(f"direct_push_pull direction/normal contains non-finite values: {raw_dir!r}")
+                n_dir = _norm3(np.array([float(c) for c in raw_dir], dtype=float))
                 if abs(float(np.dot(n_dir, geom_normal))) < 0.05:
                     raise ValueError(
                         f"direct_push_pull direction {n_dir.tolist()} is nearly tangent to target face {fid} "

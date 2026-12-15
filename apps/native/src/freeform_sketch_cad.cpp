@@ -927,8 +927,10 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
     const bool ok_flag = read_bool_opt("ok", true) && (read_str_field(text, "status", "") != "failed");
     const bool brep_ok = read_bool_opt("brep_check_valid", true) && read_bool_opt("is_valid", true);
     if (!ok_flag) {
+        cache.failed_feature_id = read_str_field(text, "failed_feature", "");
         return mark_failed(err_msg.empty() ? "Worker build failed" : err_msg);
     }
+    cache.failed_feature_id.clear();
 
     const auto v_nums = parse_number_array_section(text, "vertices");
     const auto i_nums = parse_number_array_section(text, "indices");
@@ -1018,6 +1020,7 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
     cache.validity_status = valid_brep ? GeometryValidityStatus::ValidAuthoritative : GeometryValidityStatus::Failed;
     cache.failure_reason = valid_brep ? "" : "BRepCheck invalid or non-positive volume";
     if (valid_brep) {
+        cache.last_valid_rev_hash = cache.design_rev_hash;
         cache.last_valid_available = true;
         cache.last_valid_vertices = cache.vertices;
         cache.last_valid_indices = cache.indices;
@@ -1412,10 +1415,10 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     const double bulk_e_pa = (params.structural_youngs_modulus_pa > 0.0 && std::isfinite(params.structural_youngs_modulus_pa))
                                  ? params.structural_youngs_modulus_pa
-                                 : 42.0e9;
+                                 : 45.0e9;
     const double bulk_yield_mpa = (params.structural_yield_mpa > 0.0 && std::isfinite(params.structural_yield_mpa))
                                       ? params.structural_yield_mpa
-                                      : (params.family == VehicleFamily::CustomPart ? 275.0 : 240.0);
+                                      : (params.family == VehicleFamily::CustomPart ? 275.0 : 500.0);
     const std::string bulk_mat_id = !params.structural_material_id.empty() ? params.structural_material_id : "cfrp_quasi_iso";
     std::ostringstream oss;
     oss << "{\n"

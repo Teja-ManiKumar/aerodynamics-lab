@@ -19,13 +19,31 @@ enum class SceneBuildPurpose {
     Analysis = 1,
 };
 
+struct VtolDuctMount {
+    std::array<float, 3> center_m{0.0f, 0.0f, 0.05f};
+    float rotor_diameter_m = 0.381f;
+    float tilt_deg = 0.0f;
+    std::array<float, 3> thrust_dir{0.0f, 0.0f, 1.0f};
+    bool is_front = true;
+};
+
+int compute_chordal_circle_segments(float radius_m, float max_sag_m = 0.0005f, float quality_scale = 1.0f,
+                                    int min_segs = 12, int max_segs = 96);
+
+std::vector<VtolDuctMount> compute_vtol_duct_mounts(const AircraftDesignParams &params);
+
+ScalarTransferFunction compute_scalar_transfer_function(
+    ShadingMode shading, const AircraftDesignParams &params, const EmbeddedCfdFeaCache *cfd_fea,
+    const GraphicsSettings *gfx = nullptr);
+
 std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, int n_per_surface = 22);
 
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx = -1,
                                   const FreeformBrepCache *brep = nullptr,
                                   const EmbeddedCfdFeaCache *cfd_fea = nullptr,
                                   ShadingMode shading = ShadingMode::ShadedEdges,
-                                  SceneBuildPurpose purpose = SceneBuildPurpose::Presentation);
+                                  SceneBuildPurpose purpose = SceneBuildPurpose::Presentation,
+                                  const GraphicsSettings *gfx = nullptr);
 
 GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params,
                                            const FreeformBrepCache *brep = nullptr);

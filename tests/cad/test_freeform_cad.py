@@ -684,5 +684,31 @@ def test_d03_slot_plate_and_s03_direct_push_pull_normal_inference(tmp_path: Path
             ],
         })
 
+    # S03 extra: explicit tangent/bad direction with face_topo_id must be rejected cleanly
+    with pytest.raises(ValueError, match="tangent"):
+        build_freeform_cad_model({
+            **box_spec,
+            "features": [
+                box_spec["features"][0],
+                {
+                    "op": "direct_push_pull",
+                    "distance_m": 0.010,
+                    "workplane": {"face_topo_id": top_f["topo_id"], "normal": [1.0, 0.0, 0.0]},
+                },
+            ],
+        })
+    with pytest.raises(ValueError, match="face_id or face_topo_id"):
+        build_freeform_cad_model({
+            **box_spec,
+            "features": [
+                box_spec["features"][0],
+                {
+                    "op": "direct_push_pull",
+                    "distance_m": 0.010,
+                    "workplane": {"normal": [0.0, 0.0, 1.0]},
+                },
+            ],
+        })
+
 
 

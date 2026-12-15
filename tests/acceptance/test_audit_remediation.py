@@ -177,3 +177,29 @@ def test_d18_duplicate_mates_do_not_inflate_free_dof() -> None:
     assert s1["total_free_dof"] == 1
     assert s2["total_free_dof"] == 1
     assert s2["redundant_constraints"] == 5
+
+
+def test_d07_wingbox_material_provenance_disclosed() -> None:
+    omitted = solve_wingbox_shell_beam_fea({
+        "wingspan_m": 2.0,
+        "root_chord_m": 0.30,
+        "tip_chord_m": 0.16,
+        "mass_kg": 8.0,
+    })
+    assert omitted["material_provenance_complete"] is False
+    assert omitted["material_provenance_status"] == "UNVERIFIED_ESTIMATE_OMITTED_DEFAULTS"
+    assert len(omitted["material_provenance_warnings"]) == 4
+
+    explicit = solve_wingbox_shell_beam_fea({
+        "wingspan_m": 2.0,
+        "root_chord_m": 0.30,
+        "tip_chord_m": 0.16,
+        "mass_kg": 8.0,
+        "E_pa": 45.0e9,
+        "nu": 0.31,
+        "material_density_kg_m3": 1600.0,
+        "yield_mpa": 500.0,
+    })
+    assert explicit["material_provenance_complete"] is True
+    assert explicit["material_provenance_status"] == "EXPLICIT_INPUTS"
+    assert explicit["material_provenance_warnings"] == []

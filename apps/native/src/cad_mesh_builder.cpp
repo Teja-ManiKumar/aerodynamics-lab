@@ -447,11 +447,13 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
 }
 
 void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
-                               const FreeformBrepCache *brep = nullptr) {
+                               const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f) {
     ++out.active_solid_id;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
-    if (is_freeform && brep && brep->has_occt_mesh && brep->occt_exact_brep &&
-        brep->validity_status == GeometryValidityStatus::ValidAuthoritative) {
+    // Use exact OCCT B-Rep mesh and authoritative volume/mass for BOTH freeform parts AND parametric OCCT presets (N03).
+    if (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+        brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
+        !brep->vertices.empty() && !brep->indices.empty()) {
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
         for (const auto &v : brep->vertices) {
             MeshVertex mv = v;
@@ -582,6 +584,93 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             push_edge(out, p0t, p1t);
         }
         unit_vol = kPi * (r_out * r_out - r_in * r_in) * (l * 0.5f);
+    } else if (part.sketch_kind == SketchShapeKind::RoundedPlate && !part.revolve_360) {
+        // Exact stadium / rounded-rectangle slot profile of total length l, width w, thickness t, center bore hr.
+        const float r_end = 0.5f * w;
+        const float flat_half = std::max(0.0f, 0.5f * l - r_end);
+        const float hr = std::clamp(part.hole_radius_m, 0.0f, 0.85f * r_end);
+        const int arc_segs = std::max(8, compute_chordal_circle_segments(r_end, 0.0004f, tess_scale, 16, 64) / 2);
+        const int bore_segs = compute_chordal_circle_segments(std::max(0.004f, hr), 0.0003f, tess_scale, 16, 48);
+        for (int k = 0; k < n_pat; ++k) {
+            const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
+            const auto xform = [&](Vec3 q) -> Vec3 { return offset_m + rotate_z(q, yaw); };
+            std::vector<Vec3> loop_2d;
+            loop_2d.reserve(static_cast<std::size_t>(2 * (arc_segs + 1)));
+            for (int i = 0; i <= arc_segs; ++i) {
+                const float a = -0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
+                loop_2d.push_back({flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
+            }
+            for (int i = 0; i <= arc_segs; ++i) {
+                const float a = 0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
+                loop_2d.push_back({-flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
+            }
+            const int np = static_cast<int>(loop_2d.size());
+            const float z_bot = 0.0f;
+            const float z_top = t;
+            const float col_r = 0.72f, col_g = 0.77f, col_b = 0.84f;
+            for (int i = 0; i < np; ++i) {
+                const int in = (i + 1) % np;
+                const Vec3 b0 = xform({loop_2d[i].x, loop_2d[i].y, z_bot});
+                const Vec3 b1 = xform({loop_2d[in].x, loop_2d[in].y, z_bot});
+                const Vec3 t0 = xform({loop_2d[i].x, loop_2d[i].y, z_top});
+                const Vec3 t1 = xform({loop_2d[in].x, loop_2d[in].y, z_top});
+                push_quad(out, b0, b1, t1, t0, col_r, col_g, col_b, 0.0f, false);
+                push_edge(out, t0, t1);
+                push_edge(out, b0, b1);
+            }
+            if (hr > 1e-4f) {
+                for (int i = 0; i < bore_segs; ++i) {
+                    const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(bore_segs);
+                    const float a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(bore_segs);
+                    const Vec3 hb0 = xform({hr * std::cos(a0), hr * std::sin(a0), z_bot});
+                    const Vec3 hb1 = xform({hr * std::cos(a1), hr * std::sin(a1), z_bot});
+                    const Vec3 ht0 = xform({hr * std::cos(a0), hr * std::sin(a0), z_top});
+                    const Vec3 ht1 = xform({hr * std::cos(a1), hr * std::sin(a1), z_top});
+                    push_quad(out, hb1, hb0, ht0, ht1, 0.56f, 0.62f, 0.70f, 0.0f, false);
+                    push_edge(out, ht0, ht1);
+                    push_edge(out, hb0, hb1);
+                }
+                for (int i = 0; i < np; ++i) {
+                    const int in = (i + 1) % np;
+                    const float ang0 = std::atan2(loop_2d[i].y, loop_2d[i].x);
+                    const float ang1 = std::atan2(loop_2d[in].y, loop_2d[in].x);
+                    const Vec3 ot0 = xform({loop_2d[i].x, loop_2d[i].y, z_top});
+                    const Vec3 ot1 = xform({loop_2d[in].x, loop_2d[in].y, z_top});
+                    const Vec3 it0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_top});
+                    const Vec3 it1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_top});
+                    push_quad(out, it0, it1, ot1, ot0, col_r, col_g, col_b, 0.0f, false);
+                    const Vec3 ob0 = xform({loop_2d[i].x, loop_2d[i].y, z_bot});
+                    const Vec3 ob1 = xform({loop_2d[in].x, loop_2d[in].y, z_bot});
+                    const Vec3 ib0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_bot});
+                    const Vec3 ib1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_bot});
+                    push_quad(out, ob0, ob1, ib1, ib0, col_r, col_g, col_b, 0.0f, false);
+                }
+            } else {
+                const Vec3 ct = xform({0.0f, 0.0f, z_top});
+                const Vec3 cb = xform({0.0f, 0.0f, z_bot});
+                const auto vct = static_cast<std::uint32_t>(out.vertices.size());
+                out.vertices.push_back({ct.x, ct.y, ct.z, 0.0f, 0.0f, 1.0f, col_r, col_g, col_b, 0.0f});
+                out.vertices.push_back({cb.x, cb.y, cb.z, 0.0f, 0.0f, -1.0f, col_r, col_g, col_b, 0.0f});
+                for (int i = 0; i < np; ++i) {
+                    const int in = (i + 1) % np;
+                    const Vec3 ot0 = xform({loop_2d[i].x, loop_2d[i].y, z_top});
+                    const Vec3 ot1 = xform({loop_2d[in].x, loop_2d[in].y, z_top});
+                    const auto vt = static_cast<std::uint32_t>(out.vertices.size());
+                    out.vertices.push_back({ot0.x, ot0.y, ot0.z, 0.0f, 0.0f, 1.0f, col_r, col_g, col_b, 0.0f});
+                    out.vertices.push_back({ot1.x, ot1.y, ot1.z, 0.0f, 0.0f, 1.0f, col_r, col_g, col_b, 0.0f});
+                    push_tri_idx(out, vct, vt, vt + 1);
+                    const Vec3 ob0 = xform({loop_2d[i].x, loop_2d[i].y, z_bot});
+                    const Vec3 ob1 = xform({loop_2d[in].x, loop_2d[in].y, z_bot});
+                    const auto vb = static_cast<std::uint32_t>(out.vertices.size());
+                    out.vertices.push_back({ob1.x, ob1.y, ob1.z, 0.0f, 0.0f, -1.0f, col_r, col_g, col_b, 0.0f});
+                    out.vertices.push_back({ob0.x, ob0.y, ob0.z, 0.0f, 0.0f, -1.0f, col_r, col_g, col_b, 0.0f});
+                    push_tri_idx(out, vct + 1, vb, vb + 1);
+                }
+            }
+        }
+        const double area_outer = (static_cast<double>(2.0f * flat_half) * w) + (kPi * r_end * r_end);
+        const double area_hole = kPi * static_cast<double>(hr) * static_cast<double>(hr);
+        unit_vol = std::max(1e-7, (area_outer - area_hole) * static_cast<double>(t));
     } else {
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
@@ -764,15 +853,165 @@ static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
 
 static std::atomic<std::uint64_t> g_scene_geometry_version{1};
 
+int compute_chordal_circle_segments(float radius_m, float max_sag_m, float quality_scale,
+                                    int min_segs, int max_segs) {
+    const float r = std::max(1e-4f, radius_m);
+    const float s = std::clamp(max_sag_m / std::clamp(quality_scale, 0.4f, 2.5f), 1e-5f, 0.4f * r);
+    const float cos_half = std::clamp(1.0f - s / r, -0.9999f, 0.9999f);
+    const float theta = 2.0f * std::acos(cos_half);
+    const int n = (theta > 1e-4f) ? static_cast<int>(std::ceil((2.0f * kPi) / theta)) : min_segs;
+    return std::clamp(n, min_segs, max_segs);
+}
+
+std::vector<VtolDuctMount> compute_vtol_duct_mounts(const AircraftDesignParams &params) {
+    std::vector<VtolDuctMount> mounts;
+    const float tilt_rad = params.vtol_tilt_deg * kPi / 180.0f;
+    const float y_off = params.wingspan_m * 0.42f;
+    const float rot_d = params.prop_diameter_m;
+    const std::array<float, 3> front_dir{std::sin(tilt_rad), 0.0f, std::cos(tilt_rad)};
+    mounts.push_back({{0.26f, -y_off, 0.05f}, rot_d, params.vtol_tilt_deg, front_dir, true});
+    mounts.push_back({{0.26f, +y_off, 0.05f}, rot_d, params.vtol_tilt_deg, front_dir, true});
+    mounts.push_back({{-0.18f, -y_off, 0.05f}, rot_d, 0.0f, {0.0f, 0.0f, 1.0f}, false});
+    mounts.push_back({{-0.18f, +y_off, 0.05f}, rot_d, 0.0f, {0.0f, 0.0f, 1.0f}, false});
+    return mounts;
+}
+
+ScalarTransferFunction compute_scalar_transfer_function(
+    ShadingMode shading, const AircraftDesignParams &params, const EmbeddedCfdFeaCache *cfd_fea,
+    const GraphicsSettings *gfx) {
+    ScalarTransferFunction tf;
+    tf.unlit_scientific = gfx ? gfx->unlit_scientific : true;
+    tf.preset = gfx ? gfx->colormap : ColormapPreset::ParaViewCoolWarm;
+    if (shading == ShadingMode::SurfaceCp || params.show_isosurface) {
+        tf.field = ScalarFieldId::Cp;
+        tf.field_label = "Pressure Cp";
+        tf.units_label = "-";
+        tf.data_min = -1.2f;
+        tf.data_max = 1.0f;
+        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_cp.empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->panel_cp) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
+        }
+    } else if (shading == ShadingMode::StressVonMises) {
+        tf.field = ScalarFieldId::StressVonMises;
+        tf.field_label = "Von Mises";
+        tf.units_label = "MPa";
+        tf.data_min = 0.0f;
+        tf.data_max = 1.0f;
+        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_vm_mpa.empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->panel_vm_mpa) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
+        } else {
+            tf.available = false;
+            tf.status_note = "Stress field not solved yet";
+        }
+    } else if (shading == ShadingMode::ViscousYPlusThermal) {
+        tf.field = ScalarFieldId::WallYPlus;
+        tf.field_label = "Wall y+";
+        tf.units_label = "-";
+        tf.data_min = 0.0f;
+        tf.data_max = 120.0f;
+        if (cfd_fea && cfd_fea->has_viscous_3d && !cfd_fea->panel_y_plus.empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->panel_y_plus) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) {
+                tf.data_min = mn;
+                tf.data_max = std::max(mn + 1e-4f, mx);
+                tf.available = true;
+            }
+        } else {
+            tf.available = false;
+            tf.status_note = "Run Viscous 3D CFD for y+";
+        }
+    } else if (shading == ShadingMode::PlasticCompositeDamage) {
+        tf.field = ScalarFieldId::PlasticStrain;
+        tf.field_label = "Damage FI / EqP";
+        tf.units_label = "-";
+        tf.data_min = 0.0f;
+        tf.data_max = 1.0f;
+        if (cfd_fea && cfd_fea->has_nonlinear_fea && !cfd_fea->panel_damage_fi.empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->panel_damage_fi) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) {
+                if (std::abs(mx - mn) <= 1e-9f * std::max(1.0f, std::abs(mx))) {
+                    tf.field = ScalarFieldId::DamageGlobalSummary;
+                    tf.is_global_only = true;
+                    tf.available = false;
+                    tf.data_min = mn;
+                    tf.data_max = mx;
+                    tf.status_note = "Global ply summary only (uniform across surface; not local field)";
+                } else {
+                    tf.data_min = mn;
+                    tf.data_max = mx;
+                    tf.available = true;
+                }
+            }
+        } else {
+            tf.available = false;
+            tf.status_note = "Run Nonlinear FEA for Damage/PEEQ";
+        }
+    } else if (shading == ShadingMode::SurfaceCurvature) {
+        tf.field = ScalarFieldId::CurvatureH;
+        tf.field_label = "Mean Curv H";
+        tf.units_label = "1/m";
+        tf.data_min = -1.5f;
+        tf.data_max = 1.5f;
+        tf.available = true;
+    }
+    if (params.lock_scalar_range) {
+        tf.disp_min = params.scalar_range_min;
+        tf.disp_max = std::max(params.scalar_range_min + 1e-6f, params.scalar_range_max);
+    } else {
+        tf.disp_min = tf.data_min;
+        tf.disp_max = (std::abs(tf.data_max - tf.data_min) < 1e-9f) ? (tf.data_min + 1.0f) : tf.data_max;
+    }
+    if (cfd_fea && cfd_fea->has_field) {
+        const std::vector<float> *arr = nullptr;
+        if (tf.field == ScalarFieldId::Cp) arr = &cfd_fea->panel_cp;
+        else if (tf.field == ScalarFieldId::StressVonMises) arr = &cfd_fea->panel_vm_mpa;
+        else if (tf.field == ScalarFieldId::WallYPlus) arr = &cfd_fea->panel_y_plus;
+        else if (tf.field == ScalarFieldId::PlasticStrain) arr = &cfd_fea->panel_damage_fi;
+        if (arr) {
+            for (float v : *arr) {
+                if (!std::isfinite(v)) continue;
+                if (v < tf.disp_min) ++tf.below_min_count;
+                if (v > tf.disp_max) ++tf.above_max_count;
+            }
+        }
+    }
+    return tf;
+}
+
 GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params, const FreeformBrepCache *brep) {
     GeneratedCADScene s = build_cad_scene(
-        params, -1, brep, nullptr, ShadingMode::ShadedEdges, SceneBuildPurpose::Analysis);
+        params, -1, brep, nullptr, ShadingMode::ShadedEdges, SceneBuildPurpose::Analysis, nullptr);
     weld_scene_vertices_for_analysis(s);
     return s;
 }
 
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx, const FreeformBrepCache *brep,
-                                  const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading, SceneBuildPurpose purpose) {
+                                  const EmbeddedCfdFeaCache *cfd_fea, ShadingMode shading, SceneBuildPurpose purpose,
+                                  const GraphicsSettings *gfx) {
+    const float tess_scale = gfx ? std::clamp(gfx->visual_tessellation_scale, 0.5f, 2.0f) : 1.0f;
+    const bool allow_decorative = gfx ? gfx->enable_decorative_overlays : true;
     const bool is_analysis = (purpose == SceneBuildPurpose::Analysis);
     if (is_analysis) {
         selected_part_idx = -1;
@@ -790,10 +1029,17 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     const auto is_sel = [&](int idx) { return idx == selected_part_idx; };
 
     if (params.family == VehicleFamily::CustomPart) {
-        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep);
+        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale);
         if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
-            out.assembly_parts.push_back({params.active_part.part_name, params.active_part.material_name,
-                                          out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true});
+            AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
+                                    out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
+            cps.solid_id = out.active_solid_id;
+            cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep)
+                               ? ComponentValidityKind::ExactBrep
+                               : ComponentValidityKind::ProceduralParametric;
+            cps.provenance = (cps.validity == ComponentValidityKind::ExactBrep) ? "OCCT_BREP_EXACT" : "PARAMETRIC_PREVIEW";
+            cps.half_extents_m = {params.active_part.length_m * 0.5f, params.active_part.width_m * 0.5f, params.active_part.thickness_m * 0.5f};
+            out.assembly_parts.push_back(std::move(cps));
         }
         out.reference_area_m2 = static_cast<double>(params.active_part.width_m * params.active_part.length_m);
         out.aspect_ratio = static_cast<double>(params.active_part.length_m / std::max(0.01f, params.active_part.width_m));
@@ -896,7 +1142,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         // Horizontal tailplane + vertical fin
         add_lofted_wing(out, {-params.fuselage_length_m * 0.42f - 0.24f * explode, 0.0f, params.fuselage_radius_m * 0.2f},
                         params.wingspan_m * 0.36f, params.root_chord_m * 0.55f, params.tip_chord_m * 0.55f,
-                        8.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false, 0.0f, params.rc_pitch * 15.0f);
+                        8.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false, 0.0f, is_analysis ? 0.0f : (params.rc_pitch * 15.0f));
         add_oriented_box(out, {-params.fuselage_length_m * 0.44f - 0.24f * explode, 0.0f, params.fuselage_radius_m * 1.45f + 0.14f * explode},
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.16f}, 0.0f, 0.72f, 0.77f, 0.83f);
         add_twisted_propeller(out, {params.fuselage_length_m * 0.51f + 0.22f * explode, 0.0f, 0.0f},
@@ -1257,7 +1503,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         // Swept tailplane + vertical fin
         add_lofted_wing(out, {-params.fuselage_length_m * 0.44f - 0.20f * explode, 0.0f, params.fuselage_radius_m * 0.22f},
                         params.wingspan_m * 0.34f, params.root_chord_m * 0.48f, params.tip_chord_m * 0.55f,
-                        32.0f, 3.0f, 0.0f, "0012", 0.74f, 0.78f, 0.84f, false, 0.0f, params.rc_pitch * 12.0f);
+                        32.0f, 3.0f, 0.0f, "0012", 0.74f, 0.78f, 0.84f, false, 0.0f, is_analysis ? 0.0f : (params.rc_pitch * 12.0f));
         add_oriented_box(out, {-params.fuselage_length_m * 0.45f - 0.20f * explode, 0.0f, params.fuselage_radius_m * 1.45f + 0.12f * explode},
                          {params.root_chord_m * 0.62f, 0.018f, params.wingspan_m * 0.15f}, 0.0f, 0.18f, 0.44f, 0.78f);
         // Twin underwing high-bypass turbofan nacelles + pylons attached cleanly to swept wing
@@ -1485,7 +1731,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     }
 
     // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing (presentation overlay)
-    if (!is_analysis && params.show_class_a_gordon) {
+    if (!is_analysis && allow_decorative && params.show_class_a_gordon) {
         const auto gordon = lab::build_class_a_gordon_patch(
             std::max(0.45, static_cast<double>(params.fuselage_length_m) * 0.72),
             std::max(0.14, static_cast<double>(params.fuselage_radius_m) * 2.2),
@@ -1509,37 +1755,45 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
 
     // Apply embedded 3D VLM / Viscous 3D CFD & Nonlinear/C3D8I FEM contours when revision hash matches
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
+    if (!is_analysis) {
+        out.scalar_tf = compute_scalar_transfer_function(shading, params, cfd_fea, gfx);
+    }
     if (!is_analysis && cfd_fea &&
         (cfd_fea->has_field || cfd_fea->has_viscous_3d || cfd_fea->has_nonlinear_fea) &&
         cfd_fea->design_rev_hash == cur_rev) {
         const std::size_t n_tris = out.indices.size() / 3;
         if (!out.vertices.empty()) {
-            std::vector<float> accum(out.vertices.size(), 0.0f);
+            const float kNaNf = std::numeric_limits<float>::quiet_NaN();
+            for (auto &v : out.vertices) {
+                v.cp = kNaNf;
+            }
+            std::vector<double> accum(out.vertices.size(), 0.0);
             std::vector<int> counts(out.vertices.size(), 0);
-            const float inv_peak_vm = (cfd_fea->peak_vm_mpa > 1e-4) ? static_cast<float>(1.0 / cfd_fea->peak_vm_mpa) : 0.0f;
             for (std::size_t t = 0; t < n_tris; ++t) {
-                float scalar = (t < cfd_fea->panel_cp.size()) ? cfd_fea->panel_cp[t] : 0.0f;
-                if (shading == ShadingMode::StressVonMises && t < cfd_fea->panel_vm_mpa.size()) {
-                    const float norm_vm = std::clamp(cfd_fea->panel_vm_mpa[t] * inv_peak_vm, 0.0f, 1.0f);
-                    scalar = -1.35f + norm_vm * 2.15f;
-                } else if (shading == ShadingMode::PlasticCompositeDamage && t < cfd_fea->panel_damage_fi.size()) {
-                    const float norm_d = std::clamp(cfd_fea->panel_damage_fi[t], 0.0f, 1.0f);
-                    scalar = -1.35f + norm_d * 2.15f;
-                } else if (shading == ShadingMode::ViscousYPlusThermal && t < cfd_fea->panel_y_plus.size()) {
-                    const float norm_y = std::clamp(cfd_fea->panel_y_plus[t] / 120.0f, 0.0f, 1.0f);
-                    scalar = -1.35f + norm_y * 2.15f;
+                float scalar = kNaNf;
+                if (shading == ShadingMode::StressVonMises) {
+                    if (t < cfd_fea->panel_vm_mpa.size()) scalar = cfd_fea->panel_vm_mpa[t];
+                } else if (shading == ShadingMode::PlasticCompositeDamage) {
+                    if (t < cfd_fea->panel_damage_fi.size() && !out.scalar_tf.is_global_only) {
+                        scalar = cfd_fea->panel_damage_fi[t];
+                    }
+                } else if (shading == ShadingMode::ViscousYPlusThermal) {
+                    if (t < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[t];
+                } else {
+                    if (t < cfd_fea->panel_cp.size()) scalar = cfd_fea->panel_cp[t];
                 }
+                if (!std::isfinite(scalar)) continue;
                 for (int k = 0; k < 3; ++k) {
                     const std::uint32_t vi = out.indices[3 * t + k];
                     if (vi < out.vertices.size()) {
-                        accum[vi] += scalar;
+                        accum[vi] += static_cast<double>(scalar);
                         counts[vi] += 1;
                     }
                 }
             }
             for (std::size_t vi = 0; vi < out.vertices.size(); ++vi) {
                 if (counts[vi] > 0) {
-                    out.vertices[vi].cp = accum[vi] / static_cast<float>(counts[vi]);
+                    out.vertices[vi].cp = static_cast<float>(accum[vi] / static_cast<double>(counts[vi]));
                 }
             }
         }
@@ -1605,7 +1859,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     }
 
     // Visual Toroidal Tip Loop, Ion EHD Grid, or Cyclorotor Pitching Drum Overlay (Presentation-only)
-    if (!is_analysis) {
+    if (!is_analysis && allow_decorative) {
         if (params.toroidal_prop_enabled) {
             const int nr = std::clamp(params.rotor_count, 1, 12);
             const float r_tor = std::max(0.06f, params.prop_diameter_m * 0.48f);
@@ -1626,20 +1880,38 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
-    // Smooth shared-vertex normals on curved surfaces while preserving sharp >= 44 deg mechanical edges
+    // Smooth shared-vertex normals ONLY within matching solid & face topology (no cross-part 0.25 mm merging)
     if (!out.vertices.empty()) {
-        auto hash_pos = [](const MeshVertex &v) -> std::uint64_t {
-            const auto qx = static_cast<std::int64_t>(std::llround(v.px * 4000.0f));
-            const auto qy = static_cast<std::int64_t>(std::llround(v.py * 4000.0f));
-            const auto qz = static_cast<std::int64_t>(std::llround(v.pz * 4000.0f));
+        std::vector<std::uint32_t> vert_solid(out.vertices.size(), 0u);
+        std::vector<int> vert_face(out.vertices.size(), -1);
+        const std::size_t nt_sm = out.indices.size() / 3;
+        for (std::size_t t = 0; t < nt_sm; ++t) {
+            const std::uint32_t sid = (t < out.tri_solid_ids.size()) ? out.tri_solid_ids[t] : 0u;
+            const int fid = (t < out.tri_face_ids.size()) ? out.tri_face_ids[t] : -1;
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t vi = out.indices[3 * t + k];
+                if (vi < out.vertices.size()) {
+                    vert_solid[vi] = sid;
+                    if (vert_face[vi] < 0) vert_face[vi] = fid;
+                }
+            }
+        }
+        auto hash_pos = [&](std::size_t vi) -> std::uint64_t {
+            const MeshVertex &v = out.vertices[vi];
+            const auto qx = static_cast<std::int64_t>(std::llround(v.px * 100000.0f));
+            const auto qy = static_cast<std::int64_t>(std::llround(v.py * 100000.0f));
+            const auto qz = static_cast<std::int64_t>(std::llround(v.pz * 100000.0f));
+            const std::uint64_t fid_tag = static_cast<std::uint64_t>(vert_face[vi] + 1) * 911382323ULL;
+            const std::uint64_t sid_tag = static_cast<std::uint64_t>(vert_solid[vi]) * 2654435761ULL;
             return (static_cast<std::uint64_t>(qx) * 73856093ULL) ^
                    (static_cast<std::uint64_t>(qy) * 19349663ULL) ^
-                   (static_cast<std::uint64_t>(qz) * 83492791ULL);
+                   (static_cast<std::uint64_t>(qz) * 83492791ULL) ^
+                   sid_tag ^ fid_tag;
         };
         std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets;
         buckets.reserve(out.vertices.size());
         for (std::size_t i = 0; i < out.vertices.size(); ++i) {
-            buckets[hash_pos(out.vertices[i])].push_back(i);
+            buckets[hash_pos(i)].push_back(i);
         }
         std::vector<Vec3> orig_n(out.vertices.size());
         for (std::size_t i = 0; i < out.vertices.size(); ++i) {
@@ -1650,7 +1922,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             for (std::size_t a : idxs) {
                 Vec3 acc = orig_n[a];
                 for (std::size_t b : idxs) {
-                    if (a == b) continue;
+                    if (a == b || vert_solid[a] != vert_solid[b]) continue;
                     const float d = orig_n[a].x * orig_n[b].x + orig_n[a].y * orig_n[b].y + orig_n[a].z * orig_n[b].z;
                     if (d > 0.72f) {
                         acc.x += orig_n[b].x;
@@ -1671,8 +1943,23 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         vpos.reserve(out.vertices.size());
         for (const auto &v : out.vertices) vpos.push_back({v.px, v.py, v.pz});
         const auto h_vals = lab::compute_mesh_mean_curvature(vpos, out.indices);
+        float cmin = std::numeric_limits<float>::infinity();
+        float cmax = -std::numeric_limits<float>::infinity();
         for (std::size_t vi = 0; vi < out.vertices.size(); ++vi) {
-            out.vertices[vi].cp = std::clamp(0.14f * h_vals[vi] - 0.30f, -1.4f, 0.8f);
+            const float hv = 0.14f * h_vals[vi];
+            out.vertices[vi].cp = hv;
+            if (std::isfinite(hv)) {
+                cmin = std::min(cmin, hv);
+                cmax = std::max(cmax, hv);
+            }
+        }
+        if (std::isfinite(cmin) && std::isfinite(cmax)) {
+            out.scalar_tf.data_min = cmin;
+            out.scalar_tf.data_max = cmax;
+            if (!params.lock_scalar_range) {
+                out.scalar_tf.disp_min = cmin;
+                out.scalar_tf.disp_max = (std::abs(cmax - cmin) < 1e-6f) ? (cmin + 1.0f) : cmax;
+            }
         }
     }
 
@@ -2783,8 +3070,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
         } else if (cfd_fea->last_unstruct_rans.valid) {
             summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
-        } else {
+        } else if (cfd_fea->n_aero_panels > 0 || !cfd_fea->panel_cp.empty()) {
             summary.active_cfd_solver_method = "3D VLM + BL/Wave";
+        } else {
+            summary.active_cfd_solver_method = "Not Solved (Structural-Only)";
         }
         if (!cfd_fea->structural_solver_label.empty()) {
             summary.active_struct_solver_method = cfd_fea->structural_solver_label;

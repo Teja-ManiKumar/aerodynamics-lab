@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -67,6 +68,63 @@ public:
     bool show_wake = true;
     bool show_cog = true;
     int selected_part_idx = -1;
+    int picked_tri_idx = -1;
+    int picked_face_id_view = -1;
+    std::uint32_t picked_solid_id_view = 0;
+
+    UiContextMode ui_context = UiContextMode::Design;
+    GraphicsSettings graphics{};
+    PbrAppearance custom_part_appearance{};
+    std::set<std::uint32_t> hidden_solid_ids;
+    int isolated_solid_idx = -1;
+
+    struct StudyLineageRecord {
+        std::string study_id;
+        std::string kind;
+        std::string solver_label;
+        std::string engineering_input_sha256;
+        std::string analysis_mesh_sha256;
+        std::string cfd_source_study_id;
+        int document_revision = 1;
+        bool converged = false;
+        bool accepted = false;
+        std::string summary;
+    };
+    std::vector<StudyLineageRecord> study_history;
+
+    struct MeasurementToolState {
+        bool active = false;
+        bool has_p0 = false;
+        bool has_p1 = false;
+        std::array<float, 3> p0{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> p1{0.0f, 0.0f, 0.0f};
+        int face0 = -1;
+        int face1 = -1;
+        std::array<float, 3> n0{0.0f, 0.0f, 1.0f};
+        std::array<float, 3> n1{0.0f, 0.0f, 1.0f};
+        float last_distance_m = 0.0f;
+        float last_angle_deg = 0.0f;
+    };
+    MeasurementToolState measure_ui{};
+
+    bool show_new_project_modal = false;
+    bool show_unsaved_guard_modal = false;
+    bool show_graphics_settings_modal = false;
+    bool reset_dock_layout_requested = false;
+    enum class PendingLifecycleAction { None = 0, NewProject = 1, OpenProject = 2, ExitApp = 3 };
+    PendingLifecycleAction pending_lifecycle_action = PendingLifecycleAction::None;
+    VehicleFamily pending_new_family = VehicleFamily::Multirotor;
+
+    bool has_unsaved_changes() const;
+    void request_new_project(VehicleFamily family);
+    void request_open_project_dialog();
+    void request_app_exit_guarded();
+    void apply_graphics_preset(GraphicsQualityPreset preset);
+    void fit_camera_to_selection_or_scene(bool selected_only = false);
+    void execute_viewport_pick(float u_norm, float v_norm, bool is_measure_click);
+
+    std::string last_failed_feature_id;
+    std::string last_failed_feature_msg;
 
     CameraOrbitState camera;
     SectionCutState section_cut;
@@ -130,10 +188,13 @@ private:
     void draw_left_feature_tree();
     void draw_center_viewport(float dt_s);
     void draw_right_inspector();
+    void draw_simulation_panel();
+    void draw_results_panel();
     void draw_rc_hud();
     void draw_modals();
     void sync_feature_tree();
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
+    std::string last_saved_doc_sha_;
 
     gl33::Dispatch *gl_ = nullptr;
     std::filesystem::path repo_root_;

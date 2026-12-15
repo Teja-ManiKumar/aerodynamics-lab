@@ -34,6 +34,16 @@ def _wingbox_geometry_and_matrices(spec: dict[str, Any]) -> dict[str, Any]:
     """Assemble Timoshenko bending + Bredt closed-cell torsion FEM stiffness, mass & geometric stiffness."""
     if not isinstance(spec, dict) or not spec:
         raise ValueError("wingbox FEA specification must not be empty; provide geometry and material properties")
+    omitted_defaults: list[str] = []
+    if "E_pa" not in spec:
+        omitted_defaults.append("E_pa defaulted to 7.1e10 Pa (synthetic Al-7075 baseline)")
+    if "nu" not in spec:
+        omitted_defaults.append("nu defaulted to 0.33")
+    if "material_density_kg_m3" not in spec:
+        omitted_defaults.append("material_density_kg_m3 defaulted to 2780.0 kg/m3")
+    if "yield_mpa" not in spec:
+        omitted_defaults.append("yield_mpa defaulted to 310.0 MPa")
+
     span_m = _require_pos_finite(spec, "wingspan_m", 2.4)
     half_span = 0.5 * span_m
     c_root = _require_pos_finite(spec, "root_chord_m", 0.34)
@@ -210,6 +220,11 @@ def _wingbox_geometry_and_matrices(spec: dict[str, Any]) -> dict[str, Any]:
         "nu": nu,
         "rho_mat": rho_mat,
         "yield_mpa": yield_mpa,
+        "material_provenance_complete": len(omitted_defaults) == 0,
+        "material_provenance_status": (
+            "EXPLICIT_INPUTS" if not omitted_defaults else "UNVERIFIED_ESTIMATE_OMITTED_DEFAULTS"
+        ),
+        "material_provenance_warnings": omitted_defaults,
         "elem_props": elem_props,
     }
 
@@ -301,6 +316,9 @@ def solve_wingbox_shell_beam_fea(spec: dict[str, Any]) -> dict[str, Any]:
         "peak_tresca_mpa": round(peak_tresca_mpa, 3),
         "peak_shear_flow_n_m": round(max(shear_flow_list) if shear_flow_list else 0.0, 1),
         "structural_fos": round(fos, 3),
+        "material_provenance_complete": wb["material_provenance_complete"],
+        "material_provenance_status": wb["material_provenance_status"],
+        "material_provenance_warnings": wb["material_provenance_warnings"],
         "station_von_mises_mpa": [round(v, 3) for v in vm_list],
         "max_skin_compressive_mpa": round(max_comp_skin_stress_pa * 1e-6, 3),
     }

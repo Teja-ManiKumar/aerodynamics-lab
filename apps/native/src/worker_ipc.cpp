@@ -370,9 +370,15 @@ void WorkerIPC::append_log(const std::string &line) {
     }
     std::error_code ec;
     lab::create_directories_long_safe(log_dir_, ec);
-    const auto log_path = log_dir_ / "aerolab.log";
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+    const std::string pid_suffix = std::to_string(pid);
+    const auto log_path = log_dir_ / ("aerolab_" + pid_suffix + ".log");
     if (std::filesystem::exists(log_path, ec) && std::filesystem::file_size(log_path, ec) > 262144) {
-        std::filesystem::rename(log_path, log_dir_ / "aerolab.log.1", ec);
+        std::filesystem::rename(log_path, log_dir_ / ("aerolab_" + pid_suffix + ".log.1"), ec);
     }
     std::ofstream lfs(lab::to_fs_path(log_path), std::ios::app);
     if (lfs.is_open()) {
@@ -3536,6 +3542,7 @@ std::string native_open_file_dialog(const char *filter_desc, const char *ext) {
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
@@ -3564,6 +3571,7 @@ std::string native_save_file_dialog(const char *default_name, const char *filter
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;

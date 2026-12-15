@@ -283,17 +283,26 @@ void draw_unified_workflow_panel(
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
-    if (ImGui::SliderInt("Transient", &params.transient_frame_idx, 0, 11, "Step %d/11")) {
-        const float phase = static_cast<float>(params.transient_frame_idx) * 0.5236f;
-        for (std::size_t i = 0; i < scene.vertices.size(); ++i) {
-            const float x = scene.vertices[i].px;
-            scene.vertices[i].cp = std::clamp(
-                scene.vertices[i].cp + 0.08f * std::sin(8.0f * x - phase),
-                params.scalar_range_min,
-                params.scalar_range_max);
+    if (!cache.transient_cp_frames.empty()) {
+        const int max_fr = static_cast<int>(cache.transient_cp_frames.size()) - 1;
+        params.transient_frame_idx = std::clamp(params.transient_frame_idx, 0, max_fr);
+        if (ImGui::SliderInt("Transient", &params.transient_frame_idx, 0, max_fr, "Frame %d")) {
+            const auto &frame_cp = cache.transient_cp_frames[static_cast<std::size_t>(params.transient_frame_idx)];
+            const std::size_t n_copy = std::min(frame_cp.size(), scene.vertices.size());
+            for (std::size_t i = 0; i < n_copy; ++i) {
+                scene.vertices[i].cp = frame_cp[i];
+            }
+            if (viewport) viewport->upload_scene(scene);
+            if (params.show_isosurface) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
         }
-        if (viewport) viewport->upload_scene(scene);
-        if (params.show_isosurface) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
+    } else {
+        ImGui::BeginDisabled(true);
+        int dummy_step = 0;
+        ImGui::SliderInt("Transient", &dummy_step, 0, 0, "No Transient Data");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Run a transient DDES/LES CFD solve to inspect time-series frames (synthetic oscillation removed).");
+        }
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Export .pvd")) {

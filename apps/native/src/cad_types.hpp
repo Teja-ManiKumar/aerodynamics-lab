@@ -61,6 +61,93 @@ enum class ShadingMode {
     ViscousYPlusThermal = 8,
 };
 
+enum class UiContextMode {
+    Project = 0,
+    Design = 1,
+    Assembly = 2,
+    Simulation = 3,
+    Results = 4,
+    Experiments = 5,
+};
+
+enum class GraphicsQualityPreset {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Custom = 3,
+};
+
+enum class ColormapPreset {
+    ParaViewCoolWarm = 0,
+    Viridis = 1,
+    Plasma = 2,
+    Turbo = 3,
+};
+
+enum class ScalarFieldId {
+    None = 0,
+    Cp = 1,
+    StressVonMises = 2,
+    WallYPlus = 3,
+    CurvatureH = 4,
+    PlasticStrain = 5,
+    DamageGlobalSummary = 6,
+};
+
+enum class ComponentValidityKind {
+    ExactBrep = 0,
+    ProceduralParametric = 1,
+    ImportedMesh = 2,
+    DecorativeOverlay = 3,
+    Suppressed = 4,
+};
+
+struct PbrAppearance {
+    std::string preset_id = "anodized_alu";
+    std::array<float, 3> base_color{0.72f, 0.76f, 0.82f}; // sRGB 0..1 UI tint
+    float metalness = 0.35f;
+    float roughness = 0.38f;
+    float f0 = 0.04f;
+    float opacity = 1.0f;
+};
+
+struct GraphicsSettings {
+    GraphicsQualityPreset preset = GraphicsQualityPreset::High;
+    bool enable_shadows = true;
+    int msaa_samples = 4; // 0, 2, 4
+    bool enable_ssao = true;
+    float ssao_radius_m = 0.06f;
+    float ssao_strength = 0.48f;
+    bool enable_reflections = true;
+    bool enable_transparency = true;
+    bool enable_section_caps = true;
+    bool enable_decorative_overlays = true;
+    float visual_tessellation_scale = 1.0f; // presentation-only multiplier [0.5..2.0], NEVER affects analysis
+    bool perspective_projection = true;
+    ColormapPreset colormap = ColormapPreset::ParaViewCoolWarm;
+    bool unlit_scientific = true;
+    bool auto_scalar_range = true;
+};
+
+struct ScalarTransferFunction {
+    ScalarFieldId field = ScalarFieldId::None;
+    ColormapPreset preset = ColormapPreset::ParaViewCoolWarm;
+    float data_min = -1.2f;
+    float data_max = 1.0f;
+    float disp_min = -1.2f;
+    float disp_max = 1.0f;
+    int valid_count = 0;
+    int nan_count = 0;
+    int below_min_count = 0;
+    int above_max_count = 0;
+    bool available = false;
+    bool is_global_only = false;
+    bool unlit_scientific = true;
+    std::string field_label = "Cp";
+    std::string units_label = "-";
+    std::string status_note;
+};
+
 enum class DisplayUnitSystem {
     MetricSI = 0,
     AviationImperial = 1,
@@ -461,8 +548,8 @@ struct AircraftDesignParams {
 
     // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
     std::string structural_material_id = "cfrp_quasi_iso";
-    double structural_youngs_modulus_pa = 42.0e9;
-    double structural_yield_mpa = 240.0;
+    double structural_youngs_modulus_pa = 45.0e9;
+    double structural_yield_mpa = 500.0;
     int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
     int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (32x18x14), 2=Fine (44x24x18)
     int viscous_cfd_max_iters = 420;
@@ -537,6 +624,8 @@ struct FeatureNode {
     std::string label;
     std::string kind; // "Sketch", "Extrude", "Revolve", "WingLoft", "RotorArray", "PartSwap", "Fuselage"
     bool suppressed = false;
+    bool failed = false;
+    std::string error_detail;
 };
 
 struct AssemblyPartSummary {
@@ -546,6 +635,12 @@ struct AssemblyPartSummary {
     std::array<double, 3> position_m{0.0, 0.0, 0.0};
     bool is_custom_part = false;
     std::array<float, 3> half_extents_m{0.03f, 0.03f, 0.03f};
+    std::uint32_t solid_id = 0;
+    bool visible = true;
+    bool suppressed = false;
+    ComponentValidityKind validity = ComponentValidityKind::ProceduralParametric;
+    std::string provenance = "PARAMETRIC";
+    PbrAppearance appearance{};
 };
 
 struct MeshVertex {
@@ -586,6 +681,8 @@ struct FreeformBrepCache {
     std::array<double, 3> cog_m{0.0, 0.0, 0.0};
     std::string status_summary = "No OCCT B-rep build yet";
     std::string failure_reason;
+    std::string failed_feature_id;
+    std::uint64_t last_valid_rev_hash = 0;
     bool healing_applied = false;
     std::string healing_disclosure;
     std::vector<std::string> ambiguous_topo_refs;
@@ -613,6 +710,9 @@ struct EmbeddedCfdFeaCache {
     std::string request_sha256;
     std::string result_sha256;
     std::string analysis_mesh_sha256;
+    std::string active_study_id;
+    std::string cfd_source_study_id;
+    bool structural_loaded_from_cfd = false;
     std::string aero_solver_label;
     std::string structural_solver_label;
     std::string structural_material_id;
@@ -629,6 +729,9 @@ struct EmbeddedCfdFeaCache {
     double peak_vm_mpa = 0.0;
     double max_disp_mm = 0.0;
     double structural_fos = 5.0;
+    double min_y_plus_val = 0.0;
+    double max_y_plus_val = 0.0;
+    double global_damage_fi = 0.0;
     std::vector<float> panel_cp;
     std::vector<float> panel_vm_mpa;
     std::vector<float> panel_cf;
@@ -686,6 +789,9 @@ struct GeneratedCADScene {
     std::string analysis_mesh_sha256;
     std::uint32_t active_solid_id = 0;
     std::vector<std::uint32_t> tri_solid_ids;
+    std::vector<std::uint32_t> tri_translucent_flags;
+    std::vector<float> tri_opacity;
+    ScalarTransferFunction scalar_tf{};
 };
 
 struct CameraOrbitState {

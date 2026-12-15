@@ -29,6 +29,24 @@
 #include <dwmapi.h>
 #include <psapi.h>
 #include <shellapi.h>
+
+static std::filesystem::path g_crash_log_dir;
+
+static LONG WINAPI aerolab_unhandled_exception_filter(EXCEPTION_POINTERS *ep) {
+    if (ep && ep->ExceptionRecord && !g_crash_log_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(g_crash_log_dir, ec);
+        const auto pid = static_cast<unsigned long>(GetCurrentProcessId());
+        const auto path = g_crash_log_dir / ("crash_pid_" + std::to_string(pid) + ".log");
+        if (FILE *fp = _wfopen(path.wstring().c_str(), L"w")) {
+            std::fprintf(fp, "code=0x%08lX addr=%p pid=%lu\n",
+                         static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode),
+                         ep->ExceptionRecord->ExceptionAddress, pid);
+            std::fclose(fp);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 #endif
 
 static void pace_compositor_frame(std::chrono::steady_clock::time_point frame_start) {
@@ -48,6 +66,9 @@ static std::filesystem::path utf8_path(const std::string &s) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(aerolab_unhandled_exception_filter);
+#endif
 #ifdef _WIN32
     std::vector<std::string> utf8_arg_storage;
     std::vector<char *> utf8_argv;
@@ -101,6 +122,12 @@ int main(int argc, char **argv) {
     bool opt_icing_demo = false;
     bool no_python_mode = false;
     bool boundary_search_demo = false;
+    bool cli_ortho = false;
+    int cli_graphics_quality = -1; // -1=default High, 0=Low, 1=Medium, 2=High
+    int cli_ui_context = -1;
+    int cli_colormap = -1;
+    bool cli_damage_view = false;
+    bool cli_yplus_view = false;
     float override_airspeed = -1.0f;
     float override_explode = -1.0f;
     std::string preset_name;
@@ -139,6 +166,21 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--opt-icing") == 0) { opt_icing_demo = true; open_suites = true; }
         else if (std::strcmp(argv[i], "--no-python") == 0) no_python_mode = true;
         else if (std::strcmp(argv[i], "--boundary-search") == 0) boundary_search_demo = true;
+        else if (std::strcmp(argv[i], "--ortho") == 0) cli_ortho = true;
+        else if (std::strcmp(argv[i], "--damage") == 0) cli_damage_view = true;
+        else if (std::strcmp(argv[i], "--yplus") == 0) cli_yplus_view = true;
+        else if (std::strcmp(argv[i], "--graphics-quality=low") == 0) cli_graphics_quality = 0;
+        else if (std::strcmp(argv[i], "--graphics-quality=medium") == 0) cli_graphics_quality = 1;
+        else if (std::strcmp(argv[i], "--graphics-quality=high") == 0) cli_graphics_quality = 2;
+        else if (std::strcmp(argv[i], "--context=project") == 0) cli_ui_context = 0;
+        else if (std::strcmp(argv[i], "--context=design") == 0) cli_ui_context = 1;
+        else if (std::strcmp(argv[i], "--context=assembly") == 0) cli_ui_context = 2;
+        else if (std::strcmp(argv[i], "--context=simulation") == 0) cli_ui_context = 3;
+        else if (std::strcmp(argv[i], "--context=results") == 0) cli_ui_context = 4;
+        else if (std::strcmp(argv[i], "--colormap=coolwarm") == 0) cli_colormap = 0;
+        else if (std::strcmp(argv[i], "--colormap=viridis") == 0) cli_colormap = 1;
+        else if (std::strcmp(argv[i], "--colormap=plasma") == 0) cli_colormap = 2;
+        else if (std::strcmp(argv[i], "--colormap=turbo") == 0) cli_colormap = 3;
         else if (std::strcmp(argv[i], "--explode") == 0 && i + 1 < argc) override_explode = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--rc-hud") == 0) open_rc_hud = true;
         else if (std::strcmp(argv[i], "--airspeed") == 0 && i + 1 < argc) override_airspeed = static_cast<float>(std::atof(argv[++i]));
@@ -197,7 +239,16 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.IniFilename = nullptr; // deterministic docked CAD layout on launch
+    static std::string s_ini_path;
+    if (!smoke_test && !benchmark_200) {
+        const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
+        std::error_code ec;
+        lab::create_directories_long_safe(cfg_dir, ec);
+        s_ini_path = (cfg_dir / "imgui_layout.ini").string();
+        io.IniFilename = s_ini_path.c_str();
+    } else {
+        io.IniFilename = nullptr;
+    }
 
     float dpi_x = 1.0f, dpi_y = 1.0f;
     glfwGetWindowContentScale(window, &dpi_x, &dpi_y);
@@ -229,7 +280,11 @@ int main(int argc, char **argv) {
 
     auto app_holder = std::make_unique<aerolab::AppWorkbench>();
     aerolab::AppWorkbench &app = *app_holder;
-    if (!app.init(&gl, aerolab::detect_repo_root())) {
+    const auto repo_root = aerolab::detect_repo_root();
+#ifdef _WIN32
+    g_crash_log_dir = lab::resolve_writable_state_dir(repo_root, "logs");
+#endif
+    if (!app.init(&gl, repo_root)) {
         std::fprintf(stderr, "Failed to initialize Aerodynamics Lab OpenGL workbench\n");
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
@@ -455,11 +510,6 @@ int main(int argc, char **argv) {
         app.camera.distance_m = 0.34f;
         app.rebuild_geometry();
     }
-    if (stress_view) {
-        app.shading_mode = aerolab::ShadingMode::StressVonMises;
-    } else if (cp_view) {
-        app.shading_mode = aerolab::ShadingMode::SurfaceCp;
-    }
     if (cfd_fea_demo) {
         app.trigger_embedded_cfd_fea_solve();
         while (app.worker() && app.worker()->is_busy()) {
@@ -467,6 +517,17 @@ int main(int argc, char **argv) {
         }
         if (app.worker() && app.worker()->consume_pending_cfd_fea(app.cfd_fea_cache)) {
             app.export_banner = app.cfd_fea_cache.status_summary;
+            aerolab::AppWorkbench::StudyLineageRecord rec;
+            rec.study_id = lab::generate_uuid_v4();
+            rec.kind = "Python VLM+FEA Screening";
+            rec.solver_label = app.cfd_fea_cache.aero_solver_label;
+            rec.engineering_input_sha256 = app.cfd_fea_cache.engineering_input_sha256;
+            rec.analysis_mesh_sha256 = app.cfd_fea_cache.analysis_mesh_sha256;
+            rec.document_revision = app.doc_meta.document_revision;
+            rec.converged = app.cfd_fea_cache.has_field;
+            rec.accepted = false;
+            rec.summary = app.cfd_fea_cache.status_summary;
+            app.study_history.push_back(std::move(rec));
         }
         app.rebuild_geometry();
     }
@@ -529,6 +590,31 @@ int main(int argc, char **argv) {
     } else if (curvature_view) {
         app.shading_mode = aerolab::ShadingMode::SurfaceCurvature;
         app.rebuild_geometry();
+    } else if (stress_view) {
+        app.shading_mode = aerolab::ShadingMode::StressVonMises;
+        app.rebuild_geometry();
+    } else if (cp_view) {
+        app.shading_mode = aerolab::ShadingMode::SurfaceCp;
+        app.rebuild_geometry();
+    } else if (cli_damage_view) {
+        app.shading_mode = aerolab::ShadingMode::PlasticCompositeDamage;
+        app.rebuild_geometry();
+    } else if (cli_yplus_view) {
+        app.shading_mode = aerolab::ShadingMode::ViscousYPlusThermal;
+        app.rebuild_geometry();
+    }
+    if (cli_graphics_quality >= 0) {
+        app.apply_graphics_preset(static_cast<aerolab::GraphicsQualityPreset>(cli_graphics_quality));
+    }
+    if (cli_ortho) {
+        app.graphics.perspective_projection = false;
+    }
+    if (cli_ui_context >= 0) {
+        app.ui_context = static_cast<aerolab::UiContextMode>(cli_ui_context);
+    }
+    if (cli_colormap >= 0) {
+        app.graphics.colormap = static_cast<aerolab::ColormapPreset>(cli_colormap);
+        app.rebuild_geometry();
     }
     if (open_suites) {
         app.params.show_engineering_suites = true;
@@ -547,7 +633,15 @@ int main(int argc, char **argv) {
     int frames = 0;
     bool exit_ok = true;
 
-    while (!glfwWindowShouldClose(window) && !app.request_app_exit) {
+    while (!app.request_app_exit) {
+        if (glfwWindowShouldClose(window)) {
+            if (!smoke_test && !benchmark_200 && app.has_unsaved_changes()) {
+                glfwSetWindowShouldClose(window, GLFW_FALSE);
+                app.request_app_exit_guarded();
+            } else {
+                break;
+            }
+        }
         glfwPollEvents();
         if (app.params.use_usb_joystick && glfwJoystickPresent(GLFW_JOYSTICK_1)) {
             int count = 0;
