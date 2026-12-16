@@ -1276,6 +1276,18 @@ int main() {
             tcfg.dt_s = 0.01; tcfg.duration_s = 0.25;
             const auto tres = lab::run_coupled_multirotor_rk4(tcfg);
             CHECK(tres.ok && tres.positions_m.size() == tres.times_s.size() && tres.quaternions_wxyz.size() == tres.times_s.size());
+            CHECK(tres.times_s.size() == static_cast<std::size_t>(tres.step_count) + 1);
+            CHECK(tres.velocities_m_s.size() == tres.times_s.size() && tres.omegas_body_rad_s.size() == tres.times_s.size());
+            CHECK(tres.soc_fractions.size() == tres.times_s.size() && tres.pack_temperatures_c.size() == tres.times_s.size());
+            CHECK(tres.cumulative_energy_j.size() == tres.times_s.size());
+            CHECK(tres.soc_fractions.front() == tcfg.initial_soc_fraction && tres.soc_fractions.back() == tres.final_soc_fraction);
+            CHECK(tres.pack_temperatures_c.back() == tres.final_pack_temp_c && tres.cumulative_energy_j.back() == tres.energy_consumed_j);
+            CHECK(tres.cumulative_energy_j.front() == tcfg.initial_energy_consumed_j);
+            CHECK(tres.velocities_m_s.back() == tres.final_velocity_m_s && tres.omegas_body_rad_s.back() == tres.final_omega_body_rad_s);
+            auto excessive = tcfg;
+            excessive.dt_s = 1e-20;
+            const auto over = lab::run_coupled_multirotor_rk4(excessive);
+            CHECK(!over.ok && over.aborted && over.times_s.empty() && over.error_or_reason.find("50000") != std::string::npos);
             CHECK(std::abs(tres.positions_m.front()[0] - 0.0) < 1e-12 && std::abs(tres.positions_m.front()[1] - 0.0) < 1e-12);
             CHECK(std::abs(tres.positions_m.back()[0] - tres.positions_m.front()[0]) > 1e-4);
             CHECK(std::abs(tres.positions_m.back()[1] - tres.positions_m.front()[1]) > 1e-4);

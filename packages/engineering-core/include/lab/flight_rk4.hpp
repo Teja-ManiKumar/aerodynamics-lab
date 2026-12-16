@@ -110,6 +110,9 @@ struct CoupledMultirotorResult {
     std::vector<std::array<double, 3>> velocities_m_s;
     std::vector<std::array<double, 4>> quaternions_wxyz;
     std::vector<std::array<double, 3>> omegas_body_rad_s;
+    std::vector<double> soc_fractions;
+    std::vector<double> pack_temperatures_c;
+    std::vector<double> cumulative_energy_j;
 };
 
 struct FixedWingSimConfig {
@@ -170,6 +173,8 @@ struct MultirotorSimStepResult {
     std::vector<double> times_s;
     std::vector<std::array<double, 3>> positions_m;
     std::vector<std::array<double, 4>> quaternions_wxyz;
+    std::vector<std::array<double, 3>> velocities_m_s;
+    std::vector<std::array<double, 3>> omegas_body_rad_s;
 };
 
 MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg);
@@ -240,6 +245,12 @@ struct RigidBodyDynamicsResult {
     std::array<double, 3> final_accel_world_m_s2 = {0.0, 0.0, 0.0};
     std::array<double, 3> final_alpha_body_rad_s2 = {0.0, 0.0, 0.0};
     double max_quat_norm_drift = 0.0;
+    std::vector<double> times_s;
+    std::vector<std::array<double, 3>> positions_m;
+    std::vector<std::array<double, 4>> quaternions_wxyz;
+    std::vector<std::array<double, 3>> velocities_m_s;
+    std::vector<std::array<double, 3>> omegas_body_rad_s;
+    std::vector<double> external_work_j;
 };
 
 struct FrictionContactCheck {

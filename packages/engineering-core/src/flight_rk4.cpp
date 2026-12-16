@@ -13,6 +13,22 @@ constexpr double kGravity = 9.80665;
 constexpr double kPi = 3.14159265358979323846;
 using State = std::array<double, 13>; // r_w(3), v_w(3), q_bw(4 wxyz), omega_b(3)
 
+template<class Result, class StateVector>
+void record_motion(Result &res, double time, const StateVector &s) {
+    res.times_s.push_back(time);
+    res.positions_m.push_back({s[0], s[1], s[2]});
+    res.velocities_m_s.push_back({s[3], s[4], s[5]});
+    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    res.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+}
+
+int step_count_or_overflow(double duration, double dt, int limit) {
+    if (duration == 0.0) return 0;
+    const double count = std::ceil(duration / dt - 1e-12);
+    if (!std::isfinite(count) || count > limit) return limit + 1;
+    return std::max(1, static_cast<int>(count));
+}
+
 bool all_finite(const double *p, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(p[i])) return false;
@@ -192,7 +208,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         throw std::invalid_argument("Requested RK4 steps exceed 50000 step mobile/desktop safety cap");
     }
@@ -201,9 +217,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
     res.ok = true;
     res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_CURRENT_AND_LINEAR_VOLTAGE_RAMP";
     State s = {0.0, 0.0, cfg.initial_altitude_m, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    res.times_s.push_back(0.0);
-    res.positions_m.push_back({s[0], s[1], s[2]});
-    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    record_motion(res, 0.0, s);
     res.max_altitude_m = s[2];
     res.min_bus_voltage_v = cfg.nominal_bus_voltage_v;
 
@@ -238,9 +252,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
         res.step_count += 1;
         res.final_time_s = t;
         res.max_altitude_m = std::max(res.max_altitude_m, s[2]);
-        res.times_s.push_back(t);
-        res.positions_m.push_back({s[0], s[1], s[2]});
-        res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+        record_motion(res, t, s);
     }
     res.final_position_m = {s[0], s[1], s[2]};
     res.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
@@ -424,7 +436,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         throw std::invalid_argument("Requested RK4 steps exceed 50000 step desktop safety cap");
     }
@@ -444,9 +456,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     MultirotorSimStepResult res;
     res.ok = true;
     res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_WING_6DOF_LINEAR_VOLTAGE_RAMP";
-    res.times_s.push_back(0.0);
-    res.positions_m.push_back({s[0], s[1], s[2]});
-    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    record_motion(res, 0.0, s);
     res.max_altitude_m = s[2];
     res.min_bus_voltage_v = cfg.nominal_bus_voltage_v;
 
@@ -523,9 +533,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         res.step_count += 1;
         res.final_time_s = t;
         res.max_altitude_m = std::max(res.max_altitude_m, s[2]);
-        res.times_s.push_back(t);
-        res.positions_m.push_back({s[0], s[1], s[2]});
-        res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+        record_motion(res, t, s);
     }
     res.final_position_m = {s[0], s[1], s[2]};
     res.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
@@ -586,7 +594,7 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         out.aborted = true;
         out.error_or_reason = "Step budget exceeds 50000 steps";
@@ -682,12 +690,11 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
     const double init_ocv = cfg.battery_ocv_empty_v + (cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v) * soc;
     out.min_bus_voltage_v = init_ocv;
     out.ok = true;
-    out.times_s.push_back(t);
+    record_motion(out, t, s);
     out.altitudes_m.push_back(s[2]);
-    out.positions_m.push_back({s[0], s[1], s[2]});
-    out.velocities_m_s.push_back({s[3], s[4], s[5]});
-    out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
-    out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+    out.soc_fractions.push_back(soc);
+    out.pack_temperatures_c.push_back(temp_c);
+    out.cumulative_energy_j.push_back(out.energy_consumed_j);
 
     std::vector<double> last_thrusts(cfg.rotors.size(), 0.0);
     for (int idx = 0; idx < steps; ++idx) {
@@ -806,12 +813,11 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             t = cfg.initial_time_s + t_seg;
             out.step_count += 1;
             out.final_time_s = t;
-            out.times_s.push_back(t);
+            record_motion(out, t, s);
             out.altitudes_m.push_back(s[2]);
-            out.positions_m.push_back({s[0], s[1], s[2]});
-            out.velocities_m_s.push_back({s[3], s[4], s[5]});
-            out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
-            out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+            out.soc_fractions.push_back(soc);
+            out.pack_temperatures_c.push_back(temp_c);
+            out.cumulative_energy_j.push_back(out.energy_consumed_j);
         }
         if (vcut_first) {
             out.ok = false;
@@ -1045,13 +1051,15 @@ RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &
     res.initial_potential_energy_j = cfg.enable_gravity ? (mass * cfg.gravity_m_s2 * cfg.initial_cog_position_world_m[2]) : 0.0;
     res.initial_total_mechanical_energy_j = res.initial_kinetic_energy_j + res.initial_potential_energy_j;
 
-    const int n_steps = (cfg.duration_s <= 0.0) ? 0 : std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int n_steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 200000);
     if (n_steps > 200000) {
         res.error_or_reason = "REQUESTED_STEPS_EXCEED_200000_LIMIT";
         return res;
     }
 
     double t = 0.0;
+    record_motion(res, t, s);
+    res.external_work_j.push_back(s[13]);
     for (int step = 0; step < n_steps; ++step) {
         const double h = std::min(cfg.dt_s, std::max(0.0, cfg.duration_s - t));
         if (h <= 0.0) break;
@@ -1084,6 +1092,8 @@ RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &
         s[6] /= qnorm; s[7] /= qnorm; s[8] /= qnorm; s[9] /= qnorm;
         t += h;
         res.step_count += 1;
+        record_motion(res, t, s);
+        res.external_work_j.push_back(s[13]);
     }
 
     res.ok = true;
