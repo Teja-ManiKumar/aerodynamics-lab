@@ -160,8 +160,11 @@ def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
             "external_reviewer_signoff": "Flight Test Authority #2026-01",
         }
     )
-    assert signed["verdict"] == "PASS_PHYSICALLY_VERIFIED_WITH_SIGNOFF"
-    assert signed["physical_validation_accepted"] is True
+    # F7 security hardening (§49-57): a caller string alone without authenticated custody/prereg/calibration cannot authorize physical acceptance
+    assert signed["verdict"] == "COMPARISON_WITHIN_TOLERANCE_UNAUTHENTICATED_EXTERNAL_EVIDENCE"
+    assert signed["numerical_comparison_passed"] is True
+    assert signed["physical_validation_accepted"] is False
+    assert any("UNAUTHENTICATED_SOFTWARE_GATE" in b for b in signed["blockers"])
 
 
 def test_staged_package_sha256sums_and_tamper_detection(tmp_path: Path) -> None:

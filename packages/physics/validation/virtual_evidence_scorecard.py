@@ -57,8 +57,23 @@ def compute_virtual_evidence_scorecard(
         overall_status = "INCONCLUSIVE"
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "vehicle_family": vehicle_family,
+        "no_universal_confidence_score": True,
+        "verification_axis": {
+            "cpp_python_mass_rel_diff": mass_rel_diff,
+            "implementation_parity_pass": numerical_parity_pass,
+            "note": "C++/Python agreement is cross-implementation verification only, not physical validation.",
+        },
+        "validation_axis": {
+            "pinned_benchmark_status": "DEVELOPMENT",
+            "independent_validation_accepted": False,
+            "external_campaigns_accepted": "0/20",
+        },
+        "applicability_axis": {
+            "envelope_failures": envelope_failures,
+            "custom_modification_present": has_custom_modified_part,
+        },
         "numerical_verification": {
             "cpp_python_mass_rel_diff": mass_rel_diff,
             "parity_pass": numerical_parity_pass,

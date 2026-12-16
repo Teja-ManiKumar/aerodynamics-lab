@@ -603,6 +603,7 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
             bond_delta = dbond;
         };
 
+        bool interval_accepted = true;
         if (!cfg.implicit_coupling) {
             // Explicit Jacobi macro-step holding start-of-interval temperatures over H
             double ta_n = ta, tb_n = tb, db = 0.0;
@@ -625,29 +626,49 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
                 ta = ta_next;
                 tb = tb_next;
                 int_pa_plus_pb = ck_bond + db;
-                if (err <= cfg.tol_temp_k) {
+                if (std::isfinite(err) && err <= cfg.tol_temp_k) {
                     step_conv = true;
                     break;
                 }
             }
-            res.converged = res.converged && step_conv;
+            if (!step_conv) {
+                // Failed coupling interval: restore complete last accepted checkpoint, do NOT advance time or commit samples (§13)
+                ta = ck_ta;
+                tb = ck_tb;
+                int_pa_plus_pb = ck_bond;
+                ++res.rejected_unconverged_intervals;
+                res.converged = false;
+                res.terminated_early = true;
+                res.termination_reason = "IMPLICIT_COUPLING_NOT_CONVERGED_ROLLED_BACK";
+                interval_accepted = false;
+                break;
+            }
         }
 
-        t += H;
-        ++res.accepted_steps;
-        res.accepted_times_s.push_back(t);
-        res.accepted_temp_a_k.push_back(ta);
-        res.accepted_temp_b_k.push_back(tb);
+        if (interval_accepted) {
+            t += H;
+            ++res.accepted_steps;
+            res.accepted_times_s.push_back(t);
+            res.accepted_temp_a_k.push_back(ta);
+            res.accepted_temp_b_k.push_back(tb);
+        }
     }
 
+    if (!res.terminated_early) {
+        res.termination_reason = cfg.implicit_coupling ? "IMPLICIT_COUPLING_CONVERGED" : "EXPLICIT_COUPLING_COMPLETED";
+    }
     res.final_time_s = t;
     res.final_temp_a_k = ta;
     res.final_temp_b_k = tb;
-    res.max_state_err_k = std::max(std::abs(ta - res.analytical_temp_a_k), std::abs(tb - res.analytical_temp_b_k));
+    const double decay_t = std::exp(-tau_rate * res.final_time_s);
+    const double dt_t_exact = dt_diff * decay_t;
+    const double ta_exact_at_t = res.analytical_eq_temp_k + (cap_b / (cap_a + cap_b)) * dt_t_exact;
+    const double tb_exact_at_t = res.analytical_eq_temp_k - (cap_a / (cap_a + cap_b)) * dt_t_exact;
+    res.max_state_err_k = std::max(std::abs(ta - ta_exact_at_t), std::abs(tb - tb_exact_at_t));
     const double e_final = cap_a * ta + cap_b * tb;
     res.total_energy_balance_err_j = std::abs(e_final - e_initial);
     res.interface_power_bond_residual_j = std::abs(int_pa_plus_pb);
-    res.valid = std::isfinite(ta) && std::isfinite(tb) && res.accepted_steps > 0;
+    res.valid = std::isfinite(ta) && std::isfinite(tb) && (res.accepted_steps > 0 || res.rejected_unconverged_intervals > 0);
     return res;
 }
 

@@ -165,8 +165,11 @@ struct TwoBodyThermalConfig {
 struct TwoBodyThermalResult {
     bool valid = false;
     bool converged = false;
+    bool terminated_early = false;
+    std::string termination_reason = "NOT_RUN";
     int accepted_steps = 0;
     int rejected_rollbacks = 0;
+    int rejected_unconverged_intervals = 0;
     double final_time_s = 0.0;
     double final_temp_a_k = 0.0;
     double final_temp_b_k = 0.0;

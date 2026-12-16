@@ -32,7 +32,9 @@ struct MmsOrderReport {
     bool valid = false;
     bool passed = false;
     bool scalar_linear_solver_only = false;
+    bool observed_order_indeterminate = false;
     std::string equation_family;
+    std::string observed_order_note{};
     double observed_order_l2 = 0.0;
     double theoretical_order = 2.0;
     std::vector<MmsGridLevel> levels;
@@ -493,6 +495,38 @@ Phase10ScientificEvidenceVvReport run_phase10_scientific_evidence_verification()
 
 // Export separate machine-readable Phase 10 scientific evidence JSON.
 bool export_vv_phase10_json(const std::string &out_path);
+
+// Evaluates a 3-grid spatial refinement & GCI study with strict admissibility guards (§25-27).
+GciStudyReport evaluate_spatial_gci_study(
+    const std::string &name,
+    double q_coarse,
+    double q_med,
+    double q_fine,
+    double r21,
+    double r32,
+    bool iterative_converged = true,
+    double ref_val = std::numeric_limits<double>::quiet_NaN(),
+    double max_err_pct = 15.0);
+
+struct Phase7CredibilityUncertaintyVvReport {
+    bool all_passed = false;
+    bool gci_quadratic_fixture_ok = false;
+    bool gci_negative_cases_ok = false;
+    bool channel_measured_order_ok = false;
+    bool failed_coupling_rollback_ok = false;
+    bool n04_quad_cfd_reconciliation_ok = false;
+    bool n08_quad_fea_mass_reconciliation_ok = false;
+    double fixture_p_obs = 0.0;
+    double fixture_phi_ext = 0.0;
+    double fixture_gci_pct = 0.0;
+    double n04_cad_vol_m3 = 0.0;
+    double n04_cfd_rep_vol_m3 = 0.0;
+    double n08_cad_mass_kg = 0.0;
+    double n08_fea_mesh_mass_kg = 0.0;
+    std::string detail{};
+};
+
+Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verification();
 
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();

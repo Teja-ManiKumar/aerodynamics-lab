@@ -114,6 +114,11 @@ int main(int argc, char **argv) {
         std::printf("PHASE9 passed=%d %s\n", p9.all_passed ? 1 : 0, p9.detail.c_str());
         return p9.all_passed ? 0 : 1;
     }
+    if (argc >= 2 && std::string(argv[1]) == "--f7-fast") {
+        const auto f7 = lab::run_phase7_credibility_uncertainty_verification();
+        std::printf("F7_VV passed=%d %s\n", f7.all_passed ? 1 : 0, f7.detail.c_str());
+        return f7.all_passed ? 0 : 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "--diag-fast") {
         const auto fc = lab::run_force_and_channel_verification();
         const auto cc = lab::run_cutcell_operator_and_refinement_verification();
@@ -474,5 +479,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(p9.all_passed);
     const auto p10 = lab::run_phase10_scientific_evidence_verification();
     LAB_CHECK(p10.all_passed);
+    const auto f7 = lab::run_phase7_credibility_uncertainty_verification();
+    LAB_CHECK(f7.all_passed);
     return 0;
 }

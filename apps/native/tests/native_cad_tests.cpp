@@ -3630,6 +3630,66 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->study_history.size() > old_study_cnt);
     }
 
+    // F7 Material Fallback Honesty, Result Digest v3 & Study Isolation (§12, §15-16)
+    {
+        // 1. Unresolved structural material fails closed without substituting CFRP constants (§12)
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "nonexistent_alloy_f7";
+        wb->params.nonlinear_fea_mode = 0;
+        wb->rebuild_geometry();
+        LAB_CHECK(!wb->analysis_scene.all_solid_materials_resolved);
+        LAB_CHECK(wb->analysis_scene.has_unrecognized_material_fallback);
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(!wb->cfd_fea_cache.has_nonlinear_fea);
+
+        // 2. Study isolation: structural solve -> fluid-only solve clears stale structural fields;
+        //    uncoupled structural solve clears stale fluid fields (§16)
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "alu_6061_t6";
+        wb->params.nonlinear_fea_mode = 0;
+        wb->params.fea_load_factor_g = 3.0f;
+        wb->rebuild_geometry();
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+        LAB_CHECK(!wb->cfd_fea_cache.panel_vm_mpa.empty());
+        const std::string fea_hash_a = wb->cfd_fea_cache.result_sha256;
+        LAB_CHECK(!fea_hash_a.empty());
+
+        // Repeat identical solve produces identical deterministic content hash
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.result_sha256 == fea_hash_a);
+
+        // Fluid-only solve clears prior structural fields & sets fluid digest
+        wb->params.viscous_cfd_res = 0;
+        wb->params.viscous_cfd_max_iters = 40;
+        wb->rebuild_geometry();
+        wb->run_viscous_3d_cfd_cpp();
+        wb->wait_for_native_solver();
+        if (wb->cfd_fea_cache.has_viscous_3d) {
+            LAB_CHECK(!wb->cfd_fea_cache.has_nonlinear_fea);
+            LAB_CHECK(wb->cfd_fea_cache.panel_vm_mpa.empty());
+            LAB_CHECK(wb->cfd_fea_cache.result_sha256 != fea_hash_a);
+        } else {
+            LAB_CHECK(wb->cfd_fea_cache.panel_vm_mpa.empty());
+            LAB_CHECK(wb->cfd_fea_cache.result_sha256.empty());
+        }
+
+        // Uncoupled structural solve with lift=0, aero_panel empty must not inherit fluid arrays
+        wb->evidence.lift_n = 0.0;
+        wb->cfd_fea_cache.has_viscous_3d = false;
+        wb->cfd_fea_cache.panel_cp.clear();
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+        LAB_CHECK(wb->cfd_fea_cache.panel_cp.empty());
+        LAB_CHECK(!wb->cfd_fea_cache.structural_loaded_from_cfd);
+    }
+
     wb->shutdown();
     std::filesystem::remove_all(f1_dir);
 }

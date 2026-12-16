@@ -66,14 +66,24 @@ class EngineeringDecisionStatus(str, Enum):
     OUTSIDE_MODEL_DOMAIN = "outside_applicable_model_domain"
 
 
+_QUALIFIED_UPSTREAM_TAGS = frozenset(
+    {
+        "QUALIFIED",
+        "ACCEPTED_WITHIN_DOMAIN",
+        "SUPPORTED_WITHIN_DOMAIN",
+        "ACCEPTED_WITHIN_REGISTERED_ENVELOPE",
+    }
+)
+
+
 def propagate_upstream_qualification(
     *,
     upstream_statuses: dict[str, str] | None = None,
     unverified_items: list[str] | None = None,
-    iterative_converged: bool = True,
+    iterative_converged: bool | None = None,
     iterative_applicable: bool = True,
-    discretization_verified: bool = True,
-    diagnostics_available: bool = True,
+    discretization_verified: bool | None = None,
+    diagnostics_available: bool | None = None,
     independent_validation_accepted: bool = False,
     limit_exceeded: bool = False,
     budget_exceeded: bool = False,
@@ -83,25 +93,33 @@ def propagate_upstream_qualification(
     outside_domain: bool = False,
     unsupported_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Propagate upstream evidence/provenance constraints without contradictory promotion."""
+    """Propagate upstream evidence/provenance constraints fail-closed without contradictory promotion.
+
+    Omitted diagnostic evidence (`None`) is treated as unavailable/unknown rather than verified (`§65`),
+    and unrecognized upstream status tags fail closed via strict allowlist (`§66`).
+    """
     upstream = dict(upstream_statuses or {})
     limitations: list[str] = []
     has_unqualified_upstream = False
     for discipline, tag in upstream.items():
         up_norm = str(tag).strip().upper()
-        if any(k in up_norm for k in ("UNQUALIFIED", "UNVALIDATED", "UNVERIFIED", "DEVELOPMENT", "EXPLORATORY", "OPEN", "INCOMPLETE", "UNSUPPORTED", "OUTSIDE")):
+        if up_norm not in _QUALIFIED_UPSTREAM_TAGS:
             has_unqualified_upstream = True
             limitations.append(f"upstream:{discipline}={tag}")
     if unverified_items:
         has_unqualified_upstream = True
         limitations.extend(f"unverified:{item}" for item in unverified_items)
 
+    diag_present = diagnostics_available is True
+    iter_conv_ok = (not iterative_applicable) or (iterative_converged is True)
+    disc_ok = discretization_verified is True
+
     def _compute_numerical_status() -> NumericalStatus:
-        if numerical_failure or not diagnostics_available:
+        if numerical_failure or not diag_present:
             return NumericalStatus.DIAGNOSTIC_UNAVAILABLE
-        if iterative_applicable and not iterative_converged:
+        if iterative_applicable and iterative_converged is not True:
             return NumericalStatus.NOT_CONVERGED
-        if not discretization_verified:
+        if not disc_ok:
             return NumericalStatus.TEMPORAL_INCOMPLETE if not iterative_applicable else NumericalStatus.SPATIAL_INCOMPLETE
         if not iterative_applicable:
             return NumericalStatus.ITERATIVE_NOT_APPLICABLE
@@ -109,12 +127,7 @@ def propagate_upstream_qualification(
 
     in_domain_supported = not bool(unsupported_reason) and not bool(outside_domain)
     execution_ok = not bool(budget_exceeded) and not bool(cancelled) and not bool(numerical_failure) and not bool(invalid_input)
-    numerical_ok = (
-        diagnostics_available
-        and (iterative_converged or not iterative_applicable)
-        and discretization_verified
-        and execution_ok
-    )
+    numerical_ok = diag_present and iter_conv_ok and disc_ok and execution_ok
     model_validated = bool(independent_validation_accepted and not has_unqualified_upstream and in_domain_supported and numerical_ok)
 
     if unsupported_reason:
@@ -137,13 +150,13 @@ def propagate_upstream_qualification(
         limitations.append("numerical_failure_not_aircraft_failure")
     elif cancelled:
         impl = ImplementationStatus.EXECUTION_FAILED
-        num = NumericalStatus.TEMPORAL_INCOMPLETE if diagnostics_available else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        num = NumericalStatus.TEMPORAL_INCOMPLETE if diag_present else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
         phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
         dec = EngineeringDecisionStatus.INCONCLUSIVE
         limitations.append("execution_cancelled_by_user")
     elif budget_exceeded and not limit_exceeded:
         impl = ImplementationStatus.EXECUTION_FAILED
-        num = NumericalStatus.TEMPORAL_INCOMPLETE if diagnostics_available else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
+        num = NumericalStatus.TEMPORAL_INCOMPLETE if diag_present else NumericalStatus.DIAGNOSTIC_UNAVAILABLE
         phys = PhysicalEvidenceStatus.DEVELOPMENT_COMPARISON if upstream else PhysicalEvidenceStatus.VALIDATION_INCOMPLETE
         dec = EngineeringDecisionStatus.INCONCLUSIVE
         limitations.append("computational_budget_terminated_not_aircraft_failure")

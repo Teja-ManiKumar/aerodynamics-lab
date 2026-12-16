@@ -15,6 +15,7 @@
 #include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/verification_vv.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 
 #include <cassert>
@@ -1374,6 +1375,37 @@ int main() {
 
             const auto em0 = lab::solve_3d_motor_em_losses(68.0, 0.0, 420.0);
             CHECK(em0.valid && em0.peak_b_tesla == 0.0 && em0.total_em_loss_w == 0.0);
+        }
+    }
+
+    // 14. F7 Credibility, Failed-Coupling Rollback & GCI Safeguards (§13, §27)
+    {
+        // Failed implicit coupling interval restores last accepted physical state without advancing time (§13)
+        {
+            lab::TwoBodyThermalConfig ok_cfg;
+            ok_cfg.cap_a_j_k = 100.0; ok_cfg.cap_b_j_k = 200.0;
+            ok_cfg.initial_temp_a_k = 330.0; ok_cfg.initial_temp_b_k = 300.0;
+            ok_cfg.conductance_w_k = 20.0; ok_cfg.duration_s = 1.0; ok_cfg.macro_interval_h_s = 0.5;
+            ok_cfg.substeps_per_macro = 2; ok_cfg.implicit_coupling = true;
+            ok_cfg.max_implicit_iters = 1; ok_cfg.tol_temp_k = 1e-12;
+            const auto f_res = lab::solve_two_body_thermal_coupling(ok_cfg);
+            CHECK(f_res.valid && !f_res.converged && f_res.terminated_early);
+            CHECK(f_res.rejected_unconverged_intervals == 1 && f_res.accepted_steps == 0);
+            CHECK(std::abs(f_res.final_time_s) < 1e-12);
+            CHECK(std::abs(f_res.final_temp_a_k - 330.0) < 1e-12);
+            CHECK(std::abs(f_res.final_temp_b_k - 300.0) < 1e-12);
+            CHECK(f_res.accepted_times_s.size() == 1);
+        }
+        // Synthetic quadratic GCI fixture (§27): phi(h) = 2 + 3*h^2 -> p=2, phi_ext=2, GCI~2.8625954%
+        {
+            const auto gf = lab::evaluate_spatial_gci_study("F7_GCI", 2.75, 2.1875, 2.046875, 2.0, 2.0, true, 2.0, 15.0);
+            CHECK(gf.valid && gf.monotone_convergent && gf.solver_gci_valid);
+            CHECK(std::abs(gf.observed_order_p - 2.0) < 1e-8);
+            CHECK(std::abs(gf.extrapolated_value - 2.0) < 1e-8);
+            CHECK(std::abs(gf.gci_fine_pct - 2.862595419847328) < 1e-7);
+
+            const auto g_bad = lab::evaluate_spatial_gci_study("F7_Osc", 2.2, 1.9, 2.1, 2.0, 2.0);
+            CHECK(!g_bad.solver_gci_valid && !g_bad.passed);
         }
     }
 

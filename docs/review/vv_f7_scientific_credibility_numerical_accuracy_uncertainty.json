@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "phase": "F7_SCIENTIFIC_CREDIBILITY_NUMERICAL_ACCURACY_UNCERTAINTY",
+  "starting_commit": "3142b8ae8317bfa6e146c7253970f792f756ea31",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49763085700",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "registered_external_sources": 70,
+    "historical_development_campaigns": 20,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 934.51,
+      "engineering_mms_vv_sec": 902.80,
+      "engineering_amr_sparse_sec": 2.01
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 1110.51,
+      "native_cad_tests_sec": 202.02,
+      "engineering_mms_vv_sec": 872.82
+    },
+    "python_pytest": {
+      "passed": 1640,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1647,
+      "duration": "36m27s"
+    },
+    "governance_checks": {
+      "check_master_plan": "passed",
+      "reconcile_registry": "passed",
+      "export_contracts": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f7_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "material_mapping_fallback_honesty": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added material_resolved, material_provenance, all_solid_materials_resolved, and has_unrecognized_material_fallback in cad_types.hpp/cad_mesh_builder.cpp; unresolved lookups and untagged assembly solids fail closed without CFRP fabrication."
+    },
+    "failed_coupling_interval_rollback": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Repaired solve_two_body_thermal_coupling in multiphysics_coupled.cpp to restore start-of-interval checkpoints, avoid advancing time or appending uncommitted states, and record rejected_unconverged_intervals."
+    },
+    "study_isolation_and_digest_v3": {
+      "status": "REPAIRED_AND_EXTENDED",
+      "summary": "Cleared stale cross-discipline arrays across fluid-only, uncoupled structural, and failed native studies in app_workbench.cpp, and upgraded result_sha256 to digest_version=3 binding units, mesh/input SHAs, upstream IDs, termination, and active spatial arrays."
+    },
+    "measured_order_gci_and_element_label_honesty": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed hardcoded observed_order_l2=2.0 in Couette/Poiseuille verification, exposed evaluate_spatial_gci_study with strict admissibility guards, relabeled Q1 C3D8 accurately instead of C3D8I, and reconciled N04/GAP01 and N08/GAP03 root causes."
+    },
+    "gum_uncertainty_physical_evidence_and_credibility_gates": {
+      "status": "REPAIRED_AND_EXTENDED",
+      "summary": "Added GUM correlated linear covariance and variance sensitivity propagation in uq.py, removed auto-accepting CSV defaults and blocked software-only physical promotion in physical_evidence_pipeline.py, fixed constant R^2 to None, and hardened propagate_upstream_qualification with None defaults and strict upstream allowlist."
+    }
+  },
+  "analytical_verification": {
+    "gci_quadratic_fixture": {
+      "p_obs": 2.0,
+      "extrapolated_phi": 2.0,
+      "gci_fine_pct": 2.862595419847328,
+      "negative_cases_rejected": true
+    },
+    "failed_coupling_rollback": {
+      "rejected_unconverged_intervals": 1,
+      "accepted_steps": 0,
+      "final_time_s": 0.0,
+      "final_temp_a_k": 330.0,
+      "final_temp_b_k": 300.0
+    },
+    "n04_and_n08_sparse_quad_reconciliation": {
+      "n04_cad_vol_m3": 0.00170333,
+      "n04_cfd_rep_vol_m3": 0.000690556,
+      "n08_cad_mass_kg": 2.635,
+      "n08_fea_mesh_mass_kg": 9.92
+    },
+    "uq_and_validation_math_fixtures": {
+      "linear_correlated_y_mean": 32.0,
+      "linear_correlated_y_var": 1.96,
+      "linear_correlated_y_std": 1.4,
+      "sobol_additive_s1": 0.25,
+      "sobol_additive_s2": 0.75,
+      "outcome_conditional_70_80": 0.875,
+      "asme_vv20_comparison_e": 0.20,
+      "asme_vv20_u_val": 0.229128784747792
+    }
+  }
+}

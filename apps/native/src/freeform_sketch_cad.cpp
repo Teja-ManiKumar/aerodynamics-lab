@@ -1488,7 +1488,7 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     cache.result_sha256 = read_str_field(text, "result_sha256", "");
     cache.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(cache.n_aero_panels) + " panels; " +
                               std::to_string(cache.n_fluid_cells) + " viz cells)";
-    cache.structural_solver_label = "C3D8I FEM (" + std::to_string(cache.n_solid_elems) + " hex)";
+    cache.structural_solver_label = "C3D8 FEM (" + std::to_string(cache.n_solid_elems) + " hex)";
     cache.design_rev_hash = 0;
     {
         const auto kp = text.find("\"design_rev_hash\"");
@@ -1554,7 +1554,7 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     cache.has_viscous_3d = false;
     cache.has_nonlinear_fea = false;
     cache.status_summary = "3D VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                           std::to_string(cache.n_fluid_cells) + " viz cells) + C3D8I FEM (" +
+                           std::to_string(cache.n_fluid_cells) + " viz cells) + C3D8 FEM (" +
                            std::to_string(cache.n_solid_elems) + " hex) Solved";
     return true;
 }

@@ -2484,7 +2484,7 @@ void AppWorkbench::draw_modals() {
         ImGui::Text("Copyright 2026 Teja-ManiKumar | License: Elastic License 2.0 (ELv2)");
         ImGui::Spacing();
         ImGui::Text("Stack: C++20 + OpenGL 3.3 Core + Dear ImGui Docking (MIT) + GLFW 3.4 (zlib/libpng) + lab_core");
-        ImGui::Text("Capabilities: Parametric & OCCT CAD, Live 3D Section Cut, C3D8I FEA, Fluid-Mesh CFD, 6-DoF RK4");
+        ImGui::Text("Capabilities: Parametric & OCCT CAD, Live 3D Section Cut, C3D8 FEA, Fluid-Mesh CFD, 6-DoF RK4");
         ImGui::TextDisabled("See LICENSE and NOTICE for bundled software and public dataset attributions.");
         ImGui::Spacing();
         if (ImGui::Button("Close", ImVec2(110.0f, 0.0f))) ImGui::CloseCurrentPopup();

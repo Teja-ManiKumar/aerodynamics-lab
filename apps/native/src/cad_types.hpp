@@ -781,6 +781,8 @@ struct SolidRegionMeta {
     double poisson_ratio = 0.30;
     double thermal_expansion_per_k = 4.0e-6;
     bool participate_structural = true;
+    std::string material_provenance = "EXPLICIT_AUTHORED_MATERIAL";
+    bool material_resolved = true;
 };
 
 struct InstanceXform {
@@ -815,6 +817,8 @@ struct GeneratedCADScene {
     std::uint32_t active_solid_id = 0;
     std::vector<std::uint32_t> tri_solid_ids;
     std::vector<SolidRegionMeta> solid_regions;
+    bool all_solid_materials_resolved = true;
+    bool has_unrecognized_material_fallback = false;
     std::vector<RotorOccurrenceSpec> installed_rotors;
     std::vector<std::uint32_t> tri_translucent_flags;
     std::vector<float> tri_opacity;

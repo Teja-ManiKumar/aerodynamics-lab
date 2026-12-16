@@ -318,3 +318,212 @@ def monte_carlo_endurance(
         sensitivities=sens,
         notes=notes,
     )
+
+
+@dataclass(frozen=True)
+class UncertaintyQuantity:
+    """Explicit uncertainty provenance contract (§38)."""
+
+    quantity: str
+    units: str
+    reference_value: float
+    distribution_kind: str  # "normal" | "uniform" | "interval" | "correlated_normal"
+    distribution_params: dict[str, float]
+    source: str
+    applicability: str
+    correlation_assumptions: str
+    data_quality: str
+    provenance_kind: str  # "measured" | "estimated" | "synthetic"
+    epistemic_only: bool = False
+
+
+def validate_covariance_matrix(cov: np.ndarray | list[list[float]], expected_dim: int) -> np.ndarray:
+    """Validate finiteness, square shape, symmetry, and positive semidefiniteness (§40)."""
+    mat = np.asarray(cov, dtype=float)
+    if mat.ndim != 2 or mat.shape != (expected_dim, expected_dim):
+        raise ValueError(f"Covariance matrix must have shape ({expected_dim}, {expected_dim}), got {mat.shape}")
+    if not np.all(np.isfinite(mat)):
+        raise ValueError("Covariance matrix contains nonfinite entries")
+    scale = max(1.0, float(np.max(np.abs(np.diag(mat)))) if expected_dim > 0 else 1.0)
+    if not np.allclose(mat, mat.T, atol=1e-12 * scale, rtol=1e-12):
+        raise ValueError("Covariance matrix is not symmetric")
+    sym = 0.5 * (mat + mat.T)
+    eigs = np.linalg.eigvalsh(sym)
+    if np.min(eigs) < -1e-11 * scale:
+        raise ValueError(f"Covariance matrix is not positive semidefinite (min eig={float(np.min(eigs)):.3e})")
+    return sym
+
+
+def propagate_linear_covariance_uncertainty(
+    mean_x: np.ndarray | list[float],
+    cov_x: np.ndarray | list[list[float]],
+    y_fn: Callable[[np.ndarray], np.ndarray | float],
+    *,
+    jacobian: np.ndarray | list[list[float]] | None = None,
+    fd_step: float = 1e-6,
+) -> dict[str, Any]:
+    """First-order GUM (JCGM 100 / NIST TN 1297) linear covariance propagation Sigma_y = J Sigma_x J^T (§40-42)."""
+    x0 = np.asarray(mean_x, dtype=float).reshape(-1)
+    d = len(x0)
+    if d < 1 or not np.all(np.isfinite(x0)):
+        raise ValueError("mean_x must be non-empty and finite")
+    if fd_step <= 0.0 or not math.isfinite(fd_step):
+        raise ValueError("fd_step must be positive and finite")
+    sym_cov = validate_covariance_matrix(cov_x, d)
+
+    y0 = np.atleast_1d(np.asarray(y_fn(x0), dtype=float)).reshape(-1)
+    m = len(y0)
+    if m < 1 or not np.all(np.isfinite(y0)):
+        raise ValueError("Model evaluation at nominal mean_x produced nonfinite output")
+
+    if jacobian is not None:
+        J = np.asarray(jacobian, dtype=float)
+        if J.shape != (m, d) or not np.all(np.isfinite(J)):
+            raise ValueError(f"Provided Jacobian must be finite with shape ({m}, {d})")
+    else:
+        J = np.zeros((m, d), dtype=float)
+        for j in range(d):
+            h = fd_step * max(1.0, abs(float(x0[j])))
+            xp = x0.copy()
+            xm = x0.copy()
+            xp[j] += h
+            xm[j] -= h
+            yp = np.atleast_1d(np.asarray(y_fn(xp), dtype=float)).reshape(-1)
+            ym = np.atleast_1d(np.asarray(y_fn(xm), dtype=float)).reshape(-1)
+            if yp.shape != (m,) or ym.shape != (m,) or not (np.all(np.isfinite(yp)) and np.all(np.isfinite(ym))):
+                raise ValueError(f"Central difference sensitivity failed at input index {j}")
+            J[:, j] = (yp - ym) / (2.0 * h)
+
+    cov_y = J @ sym_cov @ J.T
+    cov_y = 0.5 * (cov_y + cov_y.T)
+    diag_y = np.maximum(0.0, np.diag(cov_y))
+    std_y = np.sqrt(diag_y)
+    return {
+        "method": "FIRST_ORDER_GUM_JCGM_100",
+        "mean_y": y0.tolist(),
+        "cov_y": cov_y.tolist(),
+        "std_y": std_y.tolist(),
+        "jacobian": J.tolist(),
+        "linearization_warning": "First-order linearization only; invalid across discontinuities or vanishing local derivatives.",
+    }
+
+
+def summarize_outcome_accounting(n_success: int, n_failed: int, n_unresolved: int) -> dict[str, Any]:
+    """Explicit conditional rate and unresolved bounds without equating bounds to confidence intervals (§45)."""
+    if min(n_success, n_failed, n_unresolved) < 0:
+        raise ValueError("Outcome counts must be non-negative")
+    n_req = n_success + n_failed + n_unresolved
+    n_res = n_success + n_failed
+    cond = (n_success / n_res) if n_res > 0 else None
+    se_cond = math.sqrt(cond * (1.0 - cond) / n_res) if (cond is not None and n_res > 0) else None
+    return {
+        "n_requested": n_req,
+        "n_resolved": n_res,
+        "n_success": n_success,
+        "n_failed": n_failed,
+        "n_unresolved": n_unresolved,
+        "conditional_success_fraction": cond,
+        "bernoulli_standard_error_conditional": se_cond,
+        "unresolved_lower_bound": (n_success / n_req) if n_req > 0 else None,
+        "unresolved_upper_bound": ((n_success + n_unresolved) / n_req) if n_req > 0 else None,
+        "interpretation": "OUTCOME_ACCOUNTING_BOUNDS_NOT_CONFIDENCE_INTERVAL_OR_PHYSICAL_RELIABILITY",
+    }
+
+
+def compute_independent_variance_sensitivities(
+    means: np.ndarray | list[float],
+    stds: np.ndarray | list[float],
+    y_scalar_fn: Callable[[np.ndarray], float],
+    *,
+    is_correlated: bool = False,
+    n_samples: int = 4096,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """First-order variance-based sensitivity indices for independent Gaussian inputs (§43)."""
+    if is_correlated:
+        raise ValueError("Independent Sobol variance indices are inapplicable to correlated inputs without covariance-aware decomposition")
+    m_arr = np.asarray(means, dtype=float).reshape(-1)
+    s_arr = np.asarray(stds, dtype=float).reshape(-1)
+    if len(m_arr) != len(s_arr) or np.any(s_arr < 0.0) or not (np.all(np.isfinite(m_arr)) and np.all(np.isfinite(s_arr))):
+        raise ValueError("means and non-negative stds must align and be finite")
+    rng = np.random.default_rng(seed)
+    d = len(m_arr)
+    A = rng.normal(m_arr, s_arr, size=(n_samples, d))
+    B = rng.normal(m_arr, s_arr, size=(n_samples, d))
+    yA = np.array([float(y_scalar_fn(row)) for row in A], dtype=float)
+    yB = np.array([float(y_scalar_fn(row)) for row in B], dtype=float)
+    var_y = float(np.var(np.concatenate([yA, yB])))
+    s1: list[float | None] = []
+    if var_y <= 1e-15 or not math.isfinite(var_y):
+        s1 = [None for _ in range(d)]
+    else:
+        for i in range(d):
+            ABi = A.copy()
+            ABi[:, i] = B[:, i]
+            yABi = np.array([float(y_scalar_fn(row)) for row in ABi], dtype=float)
+            v_i = float(np.mean(yB * (yABi - yA)))
+            s1.append(max(0.0, min(1.0, v_i / var_y)))
+    return {
+        "rng": "numpy.random.PCG64",
+        "seed": seed,
+        "n_samples": n_samples,
+        "mean_y": float(np.mean(yA)),
+        "var_y": var_y,
+        "first_order_indices": s1,
+        "independent_inputs_assumed": True,
+    }
+
+
+def compute_validation_comparison_metrics(
+    predicted: np.ndarray | list[float],
+    measured: np.ndarray | list[float],
+    *,
+    u_num: float = 0.0,
+    u_input: float = 0.0,
+    u_meas: float = 0.0,
+    cov_matrix: np.ndarray | list[list[float]] | None = None,
+    q_pred_wxyz: list[float] | np.ndarray | None = None,
+    q_meas_wxyz: list[float] | np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Compute ASME V&V 20 comparison error E = S - D, u_val, multivariate d^2, and shortest quaternion angle (§58-64)."""
+    for nm, uv in (("u_num", u_num), ("u_input", u_input), ("u_meas", u_meas)):
+        if not math.isfinite(float(uv)) or float(uv) < 0.0:
+            raise ValueError(f"{nm} must be finite and non-negative")
+    s_arr = np.asarray(predicted, dtype=float).reshape(-1)
+    d_arr = np.asarray(measured, dtype=float).reshape(-1)
+    if s_arr.shape != d_arr.shape or s_arr.size == 0 or not (np.all(np.isfinite(s_arr)) and np.all(np.isfinite(d_arr))):
+        raise ValueError("predicted and measured must match in shape, be non-empty, and be finite")
+
+    e_vec = s_arr - d_arr
+    u_val = math.sqrt(float(u_num) ** 2 + float(u_input) ** 2 + float(u_meas) ** 2)
+    mahalanobis_d2: float | None = None
+    if cov_matrix is not None:
+        cov = validate_covariance_matrix(cov_matrix, len(e_vec))
+        cond = float(np.linalg.cond(cov))
+        if not math.isfinite(cond) or cond > 1e10:
+            raise ValueError(f"Singular or poorly conditioned validation covariance matrix (cond={cond:.3e})")
+        mahalanobis_d2 = float(e_vec @ np.linalg.solve(cov, e_vec))
+
+    quat_angle_rad: float | None = None
+    quat_angle_deg: float | None = None
+    if q_pred_wxyz is not None and q_meas_wxyz is not None:
+        q1 = np.asarray(q_pred_wxyz, dtype=float).reshape(4)
+        q2 = np.asarray(q_meas_wxyz, dtype=float).reshape(4)
+        n1, n2 = float(np.linalg.norm(q1)), float(np.linalg.norm(q2))
+        if n1 <= 1e-12 or n2 <= 1e-12 or not (np.all(np.isfinite(q1)) and np.all(np.isfinite(q2))):
+            raise ValueError("Quaternions must be non-zero and finite")
+        dot = min(1.0, max(0.0, abs(float(np.dot(q1 / n1, q2 / n2)))))
+        quat_angle_rad = 2.0 * math.acos(dot)
+        quat_angle_deg = math.degrees(quat_angle_rad)
+
+    return {
+        "comparison_errors": e_vec.tolist(),
+        "mae": float(np.mean(np.abs(e_vec))),
+        "rmse": float(np.sqrt(np.mean(e_vec * e_vec))),
+        "bias": float(np.mean(e_vec)),
+        "u_val": u_val,
+        "mahalanobis_d2": mahalanobis_d2,
+        "quaternion_geodesic_rad": quat_angle_rad,
+        "quaternion_geodesic_deg": quat_angle_deg,
+        "physical_validation_accepted": False,
+    }

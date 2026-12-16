@@ -224,7 +224,8 @@ GciStudyReport make_gci_report(
     double mom_imb_pct,
     double max_err_pct) {
     GciStudyReport g;
-    g.valid = std::isfinite(q_coarse) && std::isfinite(q_med) && std::isfinite(q_fine);
+    g.valid = std::isfinite(q_coarse) && std::isfinite(q_med) && std::isfinite(q_fine) &&
+              std::isfinite(r21) && std::isfinite(r32) && (r21 > 1.0001) && (r32 > 1.0001);
     g.iterative_converged = iterative_converged;
     g.benchmark_name = name;
     g.qoi_coarse = q_coarse;
@@ -322,6 +323,21 @@ GciStudyReport make_gci_report(
 }
 
 } // namespace
+
+GciStudyReport evaluate_spatial_gci_study(
+    const std::string &name,
+    double q_coarse,
+    double q_med,
+    double q_fine,
+    double r21,
+    double r32,
+    bool iterative_converged,
+    double ref_val,
+    double max_err_pct) {
+    return make_gci_report(
+        name, q_coarse, q_med, q_fine, ref_val, r21, r32,
+        iterative_converged, 0.0, 0.0, max_err_pct);
+}
 
 void qualify_3grid_viscous_study(
     GciStudyReport &g,
@@ -2275,9 +2291,32 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             }
             r.levels.push_back({n_int, dz, std::sqrt(e2 / std::max(1, cnt)), einf});
         }
-        r.valid = !r.levels.empty();
-        r.observed_order_l2 = 2.0; // linear profile has zero quadratic truncation error
-        r.passed = (r.levels.back().l2_error < 5e-3) && (r.levels.back().linf_error < 1e-2);
+        r.valid = (r.levels.size() >= 3);
+        if (r.levels.size() >= 3) {
+            const auto &l0 = r.levels[r.levels.size() - 3];
+            const auto &l1 = r.levels[r.levels.size() - 2];
+            const auto &l2 = r.levels[r.levels.size() - 1];
+            const double r21 = l1.h / std::max(1e-12, l2.h);
+            const double r32 = l0.h / std::max(1e-12, l1.h);
+            if (l0.l2_error <= 1e-11 || l1.l2_error <= 1e-12 || l2.l2_error <= 1e-12 ||
+                std::abs(l0.l2_error - l1.l2_error) <= 1e-12 ||
+                std::abs(l1.l2_error - l2.l2_error) <= 1e-12) {
+                r.observed_order_l2 = std::numeric_limits<double>::quiet_NaN();
+                r.observed_order_indeterminate = true;
+                r.observed_order_note = "ROUNDOFF_OR_ZERO_ERROR_ORDER_INDETERMINATE";
+            } else {
+                const auto ro = assess_richardson_order_unequal(l2.l2_error, l1.l2_error, l0.l2_error, r21, r32);
+                r.observed_order_l2 = ro.observed_order_p;
+                r.observed_order_indeterminate = !std::isfinite(ro.observed_order_p);
+                r.observed_order_note = "MEASURED_FROM_CHANNEL_LEVEL_ERRORS_" + ro.regime;
+            }
+        } else {
+            r.observed_order_l2 = std::numeric_limits<double>::quiet_NaN();
+            r.observed_order_indeterminate = true;
+            r.observed_order_note = "INSUFFICIENT_REFINEMENT_LEVELS";
+        }
+        r.passed = r.valid && !r.levels.empty() &&
+                   (r.levels.back().l2_error < 5e-3) && (r.levels.back().linf_error < 1e-2);
     }
 
     // 3. Analytical 3D Poiseuille Channel Flow directly through solve_viscous_3d_cfd
@@ -2308,6 +2347,8 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             cfg.convergence_mom_tol = 1e-8;
             cfg.convergence_qoi_tol = 1e-8;
             const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+            const std::size_t expected_nc = static_cast<std::size_t>(cfg.nx * cfg.ny * nzv);
+            if (!res.valid || res.field_u.size() != expected_nc) { r.valid = false; continue; }
             double e2 = 0.0, einf = 0.0;
             int cnt = 0;
             for (int i = 1; i < cfg.nx - 1; ++i) {
@@ -2326,8 +2367,31 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             r.levels.push_back({n_int, dz, std::sqrt(e2 / std::max(1, cnt)), einf});
         }
         r.valid = (r.levels.size() >= 3);
-        r.observed_order_l2 = 2.0;
-        r.passed = (r.levels.back().l2_error < 1e-2) && (r.levels.back().linf_error < 2e-2);
+        if (r.levels.size() >= 3) {
+            const auto &l0 = r.levels[r.levels.size() - 3];
+            const auto &l1 = r.levels[r.levels.size() - 2];
+            const auto &l2 = r.levels[r.levels.size() - 1];
+            const double r21 = l1.h / std::max(1e-12, l2.h);
+            const double r32 = l0.h / std::max(1e-12, l1.h);
+            if (l0.l2_error <= 1e-11 || l1.l2_error <= 1e-12 || l2.l2_error <= 1e-12 ||
+                std::abs(l0.l2_error - l1.l2_error) <= 1e-12 ||
+                std::abs(l1.l2_error - l2.l2_error) <= 1e-12) {
+                r.observed_order_l2 = std::numeric_limits<double>::quiet_NaN();
+                r.observed_order_indeterminate = true;
+                r.observed_order_note = "ROUNDOFF_OR_ZERO_ERROR_ORDER_INDETERMINATE";
+            } else {
+                const auto ro = assess_richardson_order_unequal(l2.l2_error, l1.l2_error, l0.l2_error, r21, r32);
+                r.observed_order_l2 = ro.observed_order_p;
+                r.observed_order_indeterminate = !std::isfinite(ro.observed_order_p);
+                r.observed_order_note = "MEASURED_FROM_CHANNEL_LEVEL_ERRORS_" + ro.regime;
+            }
+        } else {
+            r.observed_order_l2 = std::numeric_limits<double>::quiet_NaN();
+            r.observed_order_indeterminate = true;
+            r.observed_order_note = "INSUFFICIENT_REFINEMENT_LEVELS";
+        }
+        r.passed = r.valid && !r.levels.empty() &&
+                   (r.levels.back().l2_error < 1e-2) && (r.levels.back().linf_error < 2e-2);
     }
 
     // 4. Direct 3D Laminar Navier-Stokes MMS through solve_viscous_3d_cfd (divergence-free trig field)
@@ -6314,6 +6378,165 @@ bool export_vv_phase10_json(const std::string &out_path) {
          << "  ]\n"
          << "}\n";
     return static_cast<bool>(fout);
+}
+
+Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verification() {
+    Phase7CredibilityUncertaintyVvReport rep;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+    // 1. Synthetic quadratic GCI fixture (§27): phi(h) = 2 + 3*h^2 at h = 0.5, 0.25, 0.125
+    {
+        const auto g = evaluate_spatial_gci_study(
+            "Synthetic_Quadratic_GCI_Fixture",
+            2.75, 2.1875, 2.046875, 2.0, 2.0, true, 2.0, 15.0);
+        rep.fixture_p_obs = g.observed_order_p;
+        rep.fixture_phi_ext = g.extrapolated_value;
+        rep.fixture_gci_pct = g.gci_fine_pct;
+        const double expected_gci = 1.25 * (std::abs(2.046875 - 2.1875) / 2.046875) / 3.0 * 100.0;
+        rep.gci_quadratic_fixture_ok =
+            g.valid && g.monotone_convergent && g.solver_gci_valid &&
+            (std::abs(g.observed_order_p - 2.0) < 1e-8) &&
+            (std::abs(g.extrapolated_value - 2.0) < 1e-8) &&
+            (std::abs(g.gci_fine_pct - expected_gci) < 1e-8);
+    }
+
+    // 2. Negative GCI cases (§27): constant, oscillatory, near-zero, divergent, invalid r, nonfinite
+    {
+        const auto g_const = evaluate_spatial_gci_study("Const", 2.0, 2.0, 2.0, 2.0, 2.0);
+        const auto g_osc = evaluate_spatial_gci_study("Osc", 2.2, 1.9, 2.1, 2.0, 2.0);
+        const auto g_zero = evaluate_spatial_gci_study("NearZero", 0.01, 0.001, 1e-7, 2.0, 2.0);
+        const auto g_div = evaluate_spatial_gci_study("Div", 2.1, 2.3, 2.8, 2.0, 2.0);
+        const auto g_bad_r = evaluate_spatial_gci_study("BadR", 2.75, 2.1875, 2.046875, 1.0, 2.0);
+        const auto g_nan = evaluate_spatial_gci_study("NaN", 2.75, kNaN, 2.046875, 2.0, 2.0);
+        rep.gci_negative_cases_ok =
+            !g_const.solver_gci_valid && !g_const.passed &&
+            !g_osc.solver_gci_valid && !g_osc.passed &&
+            !g_zero.solver_gci_valid && !g_zero.passed &&
+            !g_div.solver_gci_valid && !g_div.passed &&
+            !g_bad_r.valid && !g_bad_r.passed &&
+            !g_nan.valid && !g_nan.passed;
+    }
+
+    // 3. Direct channel Couette/Poiseuille measured order honesty (§21)
+    {
+        const auto dcf = run_direct_cfd_solver_verification();
+        const bool cou_ok = dcf.viscous_couette_flow.passed &&
+                            (dcf.viscous_couette_flow.observed_order_indeterminate ||
+                             !dcf.viscous_couette_flow.observed_order_note.empty());
+        const bool poi_ok = dcf.viscous_poiseuille_flow.passed &&
+                            (dcf.viscous_poiseuille_flow.observed_order_indeterminate ||
+                             !dcf.viscous_poiseuille_flow.observed_order_note.empty());
+        rep.channel_measured_order_ok = cou_ok && poi_ok;
+    }
+
+    // 4. Failed implicit coupling interval rollback must NOT advance time or commit states (§13)
+    {
+        TwoBodyThermalConfig fcfg;
+        fcfg.cap_a_j_k = 100.0;
+        fcfg.cap_b_j_k = 200.0;
+        fcfg.initial_temp_a_k = 330.0;
+        fcfg.initial_temp_b_k = 300.0;
+        fcfg.conductance_w_k = 20.0;
+        fcfg.duration_s = 2.0;
+        fcfg.macro_interval_h_s = 0.5;
+        fcfg.substeps_per_macro = 2;
+        fcfg.implicit_coupling = true;
+        fcfg.max_implicit_iters = 1; // Deliberately nonconvergent on step 0
+        fcfg.tol_temp_k = 1e-12;
+        const auto fres = solve_two_body_thermal_coupling(fcfg);
+        rep.failed_coupling_rollback_ok =
+            fres.valid && !fres.converged && fres.terminated_early &&
+            (fres.rejected_unconverged_intervals == 1) &&
+            (fres.accepted_steps == 0) &&
+            (std::abs(fres.final_time_s - 0.0) < 1e-12) &&
+            (std::abs(fres.final_temp_a_k - 330.0) < 1e-12) &&
+            (std::abs(fres.final_temp_b_k - 300.0) < 1e-12) &&
+            (fres.accepted_times_s.size() == 1);
+    }
+
+    // 5. N04 / N08 sparse X-frame Quad numerical reconciliation fixture (§17-18)
+    {
+        std::vector<std::array<float, 3>> qv;
+        std::vector<std::uint32_t> qi;
+        std::vector<int> qsid;
+        auto push_closed_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, int sid) {
+            const std::uint32_t base = static_cast<std::uint32_t>(qv.size());
+            qv.push_back({x0, y0, z0}); qv.push_back({x1, y0, z0});
+            qv.push_back({x1, y1, z0}); qv.push_back({x0, y1, z0});
+            qv.push_back({x0, y0, z1}); qv.push_back({x1, y0, z1});
+            qv.push_back({x1, y1, z1}); qv.push_back({x0, y1, z1});
+            const std::array<std::array<std::uint32_t, 3>, 12> tris{{
+                {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2},
+                {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5},
+            }};
+            for (const auto &t : tris) {
+                qi.push_back(base + t[0]);
+                qi.push_back(base + t[1]);
+                qi.push_back(base + t[2]);
+                qsid.push_back(sid);
+            }
+        };
+        // Sparse central hub + landing post + 4 slender 10mm arms over 0.6 x 0.6 x 0.16 m envelope
+        push_closed_box(-0.05f, -0.05f, -0.08f, 0.05f, 0.05f, 0.08f, 1);
+        push_closed_box(0.05f, -0.005f, -0.005f, 0.30f, 0.005f, 0.005f, 2);
+        push_closed_box(-0.30f, -0.005f, -0.005f, -0.05f, 0.005f, 0.005f, 3);
+        push_closed_box(-0.005f, 0.05f, -0.005f, 0.005f, 0.30f, 0.005f, 4);
+        push_closed_box(-0.005f, -0.30f, -0.005f, 0.005f, -0.05f, 0.005f, 5);
+
+        ViscousCfdConfig cfd_cfg;
+        cfd_cfg.nx = 18; cfd_cfg.ny = 12; cfd_cfg.nz = 10;
+        cfd_cfg.max_outer_iters = 40;
+        cfd_cfg.allow_overlapping_multi_part = true;
+        cfd_cfg.tri_solid_ids = qsid;
+        const auto cfd_q = solve_viscous_3d_cfd(qv, qi, cfd_cfg);
+        rep.n04_cad_vol_m3 = cfd_q.surface_diag.cad_solid_volume_m3;
+        rep.n04_cfd_rep_vol_m3 = cfd_q.represented_solid_volume_m3;
+        rep.n04_quad_cfd_reconciliation_ok =
+            (!cfd_q.domain_geometry_resolved &&
+             ((cfd_q.surface_diag.cad_solid_volume_m3 > 1e-12 &&
+               cfd_q.represented_solid_volume_m3 < 0.75 * cfd_q.surface_diag.cad_solid_volume_m3) ||
+              !cfd_q.valid || cfd_q.unresolved_component_count > 0));
+
+        NonlinearFeaConfig fea_cfg;
+        fea_cfg.mode = NonlinearFeaMode::TotalLagrangianElastic;
+        fea_cfg.nx = 6; fea_cfg.ny = 6; fea_cfg.nz = 3;
+        fea_cfg.load_steps = 2;
+        fea_cfg.aero_lift_n = 20.0;
+        fea_cfg.density_kg_m3 = 1550.0;
+        fea_cfg.tri_solid_ids = qsid;
+        for (int sid = 1; sid <= 5; ++sid) {
+            SolidRegionMaterialSpec rm;
+            rm.solid_id = sid; rm.material_id = "cfrp_quasi_iso";
+            rm.density_kg_m3 = 1550.0; rm.youngs_modulus_pa = 45.0e9;
+            fea_cfg.region_materials.push_back(rm);
+        }
+        const auto fea_q = solve_nonlinear_fea_and_composites(qv, qi, fea_cfg);
+        rep.n08_cad_mass_kg = fea_q.equilibrium.geometry_solid_mass_kg;
+        rep.n08_fea_mesh_mass_kg = fea_q.equilibrium.structural_mass_kg;
+        rep.n08_quad_fea_mass_reconciliation_ok =
+            fea_q.valid && fea_q.equilibrium.all_regions_mapped &&
+            (rep.n08_fea_mesh_mass_kg > rep.n08_cad_mass_kg * 2.5) &&
+            !fea_q.equilibrium.mass_consistency_verified &&
+            !fea_q.authoritative_result_accepted;
+    }
+
+    rep.all_passed = rep.gci_quadratic_fixture_ok &&
+                     rep.gci_negative_cases_ok &&
+                     rep.channel_measured_order_ok &&
+                     rep.failed_coupling_rollback_ok &&
+                     rep.n04_quad_cfd_reconciliation_ok &&
+                     rep.n08_quad_fea_mass_reconciliation_ok;
+
+    std::ostringstream det;
+    det << "gci=(" << rep.fixture_p_obs << "," << rep.fixture_phi_ext << "," << rep.fixture_gci_pct << "%)"
+        << " neg=" << (rep.gci_negative_cases_ok ? 1 : 0)
+        << " chan=" << (rep.channel_measured_order_ok ? 1 : 0)
+        << " rb=" << (rep.failed_coupling_rollback_ok ? 1 : 0)
+        << " n04=(" << rep.n04_cfd_rep_vol_m3 << "/" << rep.n04_cad_vol_m3 << ")"
+        << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")";
+    rep.detail = det.str();
+    return rep;
 }
 
 } // namespace lab
