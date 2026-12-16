@@ -4607,7 +4607,16 @@ StructuralPhase6aVvReport run_structural_phase6a_verification() {
         const auto rh = solve_fea_on_conformal_mesh_ext(m, cfg_het);
         const double exact_het_mass = 0.5 * L * W * H * (2700.0 + 7850.0);
         const double exact_het_com_x = L * (2700.0 * 0.25 + 7850.0 * 0.75) / (2700.0 + 7850.0);
+        // One tapered brick, h(x) = H (1 + x/L). Its mass centroid
+        // differs from the arithmetic mean of the corner positions.
+        auto taper = build_structured_hex_box_mesh(L, W, H, 1, 1, 1);
+        const double z0 = taper.nodes_m[taper.hex_elements.front()[0]][2];
+        for (auto &p : taper.nodes_m) p[2] += (p[2] - z0) * p[0] / L;
+        const auto rt = solve_fea_on_conformal_mesh_ext(taper, cfg_g);
         rep.gravity_rotation_hetero_ok =
+            rt.valid && std::abs(rt.equilibrium.structural_mass_kg - 1.5 * exact_mass) < 1e-8 &&
+            std::abs(rt.equilibrium.center_of_mass_m[0] - 5.0 * L / 9.0) < 1e-10 &&
+            std::abs(rt.equilibrium.center_of_mass_m[2] - z0 - 7.0 * H / 9.0) < 1e-10 &&
             rg.valid && rg.converged && rg.equilibrium.equilibrium_verified &&
             rep.gravity_mass_err_kg < 1e-10 && rep.gravity_reaction_err_n < 1e-8 &&
             std::abs(rg.equilibrium.center_of_mass_m[0] - 0.5 * L) < 1e-10 &&
@@ -4780,6 +4789,17 @@ StructuralPhase6aVvReport run_structural_phase6a_verification() {
             std::swap(minv.hex_elements[0][1], minv.hex_elements[0][3]);
             const auto r = solve_fea_on_conformal_mesh_ext(minv, base_cfg);
             rep.neg_inverted_hex_rejected = (!r.valid && !r.converged && r.inverted_elements > 0 && r.min_jacobian < 0.0);
+            // A folded corner can have positive determinants at every Gauss point.
+            auto folded = build_structured_hex_box_mesh(0.18, 0.082, 0.018, 1, 1, 1);
+            const auto &hex = folded.hex_elements.front();
+            for (int k = 0; k < 3; ++k) {
+                const double low = folded.nodes_m[hex[0]][k];
+                auto &high = folded.nodes_m[hex[6]][k];
+                high = low + 0.58 * (high - low);
+            }
+            const auto corner = solve_fea_on_conformal_mesh_ext(folded, base_cfg);
+            rep.neg_inverted_hex_rejected &= !corner.valid && !corner.converged &&
+                corner.inverted_elements > 0 && corner.min_jacobian < 0;
         }
         // N4: Degenerate zero-volume geometry
         {

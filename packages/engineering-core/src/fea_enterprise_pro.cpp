@@ -191,6 +191,60 @@ bool compute_quad8_shell_ke(
     return true;
 }
 
+// det(J) of a trilinear map is at most quadratic in each coordinate.
+// Test its tensor Bernstein bounds (Johnen, Weill & Remacle, 2017).
+// Mixed bounds require subdivision. Uncertain cells fail closed.
+using JacobianNet = std::array<double, 27>;
+bool positive_jacobian_net(const JacobianNet &b, int depth) {
+    if (*std::min_element(b.begin(), b.end()) > 1e-18) return true;
+    for (int corner : {0, 2, 6, 8, 18, 20, 24, 26})
+        if (b[corner] <= 1e-18) return false;
+    if (depth == 12) return false;
+    const int step = std::array{1, 3, 9}[depth % 3];
+    JacobianNet lo{}, hi{};
+    for (int i = 0; i < 27; ++i) {
+        if ((i / step) % 3 != 0) continue;
+        const int j = i + step, k = j + step;
+        lo[i] = b[i];
+        lo[j] = (b[i] + b[j]) * 0.5;
+        hi[j] = (b[j] + b[k]) * 0.5;
+        hi[k] = b[k];
+        lo[k] = hi[i] = (lo[j] + hi[j]) * 0.5;
+    }
+    return positive_jacobian_net(lo, depth + 1) && positive_jacobian_net(hi, depth + 1);
+}
+
+bool positive_hex_mapping(const std::array<std::array<double, 3>, 8> &x,
+                          const double signs[8][3], double *min_jac) {
+    JacobianNet net{};
+    for (int i = 0; i < 27; ++i) {
+        const int q[3]{i % 3 - 1, (i / 3) % 3 - 1, i / 9 - 1};
+        double j[3][3]{};
+        for (int n = 1; n < 8; ++n) {
+            for (int a = 0; a < 3; ++a) {
+                const int b = (a+1)%3, c = (a+2)%3;
+                const double dn = 0.125 * signs[n][a] * (1 + signs[n][b]*q[b]) * (1 + signs[n][c]*q[c]);
+                for (int r = 0; r < 3; ++r) j[r][a] += (x[n][r] - x[0][r]) * dn;
+            }
+        }
+        net[i] = j[0][0]*(j[1][1]*j[2][2] - j[1][2]*j[2][1])
+               - j[0][1]*(j[1][0]*j[2][2] - j[1][2]*j[2][0])
+               + j[0][2]*(j[1][0]*j[2][1] - j[1][1]*j[2][0]);
+        if (!std::isfinite(net[i])) return false;
+    }
+    const double least = *std::min_element(net.begin(), net.end());
+    if (least <= 1e-18) {
+        if (min_jac) *min_jac = least;
+        return false;
+    }
+    // Convert point samples at the two ends and midpoint to controls.
+    for (int step : {1, 3, 9})
+        for (int i = 0; i < 27; ++i)
+            if ((i / step) % 3 == 1)
+                net[i] = 2*net[i] - 0.5*(net[i-step] + net[i+step]);
+    return positive_jacobian_net(net, 0);
+}
+
 // Compute Taylor (1976) C3D8I 8-node hexahedral stiffness matrix (with optional 9-DOF incompatible
 // bubble modes statically condensed using centroid-Jacobian modification for exact patch test),
 // lumped mass, and optionally X_cond = K_aa^{-1} * K_au for exact internal strain/stress recovery.
@@ -204,8 +258,7 @@ bool compute_h8_c3d8i_operators(
     double me_lumped[24],
     double (*out_X_cond)[24] = nullptr,
     double *out_min_jac = nullptr) {
-    double D[6][6];
-    isotropic_dmat(E, nu, D);
+    if (out_min_jac) *out_min_jac = 0.0;
     for (int i = 0; i < 24; ++i) {
         me_lumped[i] = 0.0;
         for (int j = 0; j < 24; ++j) ke[i][j] = 0.0;
@@ -221,7 +274,11 @@ bool compute_h8_c3d8i_operators(
         {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
     };
 
-    // Check centroid Jacobian J0 validity after evaluating Gauss-point Jacobians so min_jac reports any negative Gauss point first.
+    std::string material_error;
+    if (!validate_isotropic_elastic_material(E, nu, rho, material_error) ||
+        !positive_hex_mapping(xn, sn, out_min_jac)) return false;
+    double D[6][6];
+    isotropic_dmat(E, nu, D);
     double J0[3][3]{};
     for (int a = 0; a < 8; ++a) {
         const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
@@ -251,7 +308,7 @@ bool compute_h8_c3d8i_operators(
 
     double K_ua[24][9]{};
     double K_aa[9][9]{};
-    double tot_vol = 0.0;
+    double node_mass[8]{};
     double min_jac = std::numeric_limits<double>::max();
     for (int ix = 0; ix < 2; ++ix) {
         for (int iy = 0; iy < 2; ++iy) {
@@ -284,7 +341,11 @@ bool compute_h8_c3d8i_operators(
                     return false;
                 }
                 const double dj = detJ;
-                tot_vol += dj;
+                // Row sums of the consistent mass matrix. Equal eighths
+                // preserve the first moment only for constant det(J).
+                for (int a = 0; a < 8; ++a)
+                    node_mass[a] += rho * dj * 0.125 * (1 + sn[a][0]*xi) *
+                                    (1 + sn[a][1]*eta) * (1 + sn[a][2]*zeta);
 
                 double invJ[3][3];
                 invJ[0][0] = (J[1][1] * J[2][2] - J[1][2] * J[2][1]) / dj;
@@ -396,7 +457,11 @@ bool compute_h8_c3d8i_operators(
                 for (int j = 0; j < 24; ++j) X[r][j] -= f * X[col][j];
             }
         }
-        if (solved9) {
+        if (!solved9) {
+            for (int i = 0; i < 24; ++i) std::fill_n(ke[i], 24, 0.0);
+            return false;
+        }
+        {
             for (int i = 0; i < 24; ++i)
                 for (int j = i; j < 24; ++j) {
                     double red = 0.0;
@@ -412,8 +477,7 @@ bool compute_h8_c3d8i_operators(
         }
     }
 
-    const double node_m = rho * tot_vol / 8.0;
-    for (int i = 0; i < 24; ++i) me_lumped[i] = node_m;
+    for (int i = 0; i < 24; ++i) me_lumped[i] = node_mass[i / 3];
     if (out_min_jac) *out_min_jac = min_jac;
     return true;
 }
@@ -1097,10 +1161,6 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     std::vector<double> f_ext(ndof, 0.0);
 
     const double gp2[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
-    const double sn[8][3] = {
-        {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
-        {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
-    };
 
     for (int ei = 0; ei < ne; ++ei) {
         const auto &el = mesh.hex_elements[ei];
@@ -1143,37 +1203,14 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
                         k_vals.push_back(ke[3 * a + r][3 * b + c]);
                     }
 
-        // Exact Gauss-integrated mass, center of mass & consistent body force f_body = int_Omega N^T rho b dV
-        const bool has_body = (norm3_arr(cfg.body_accel_m_s2) > 0.0);
-        for (int ix = 0; ix < 2; ++ix) {
-            for (int iy = 0; iy < 2; ++iy) {
-                for (int iz = 0; iz < 2; ++iz) {
-                    const double xi = gp2[ix], eta = gp2[iy], zeta = gp2[iz];
-                    double dN[8][3], J[3][3]{};
-                    double N[8]{}, x_gp[3]{};
-                    for (int a = 0; a < 8; ++a) {
-                        const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
-                        N[a] = 0.125 * (1.0 + sx * xi) * (1.0 + sy * eta) * (1.0 + sz * zeta);
-                        dN[a][0] = 0.125 * sx * (1.0 + sy * eta) * (1.0 + sz * zeta);
-                        dN[a][1] = 0.125 * sy * (1.0 + sx * xi) * (1.0 + sz * zeta);
-                        dN[a][2] = 0.125 * sz * (1.0 + sx * xi) * (1.0 + sy * eta);
-                        for (int r = 0; r < 3; ++r) {
-                            x_gp[r] += N[a] * xn[a][r];
-                            for (int c = 0; c < 3; ++c) J[r][c] += xn[a][r] * dN[a][c];
-                        }
-                    }
-                    const double dj = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) -
-                                      J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
-                                      J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
-                    const double dm = rhoi * dj;
-                    total_mass += dm;
-                    for (int r = 0; r < 3; ++r) com_num[r] += dm * x_gp[r];
-                    if (has_body) {
-                        for (int a = 0; a < 8; ++a) {
-                            for (int c = 0; c < 3; ++c) f_ext[3 * el[a] + c] += N[a] * dm * cfg.body_accel_m_s2[c];
-                        }
-                    }
-                }
+        // The row sum is integral(N_a rho dV). Isoparametric interpolation
+        // gives the same first moment and constant-acceleration body load.
+        for (int a = 0; a < 8; ++a) {
+            const double dm = me[3*a];
+            total_mass += dm;
+            for (int r = 0; r < 3; ++r) {
+                com_num[r] += dm * xn[a][r];
+                f_ext[3 * el[a] + r] += dm * cfg.body_accel_m_s2[r];
             }
         }
     }
