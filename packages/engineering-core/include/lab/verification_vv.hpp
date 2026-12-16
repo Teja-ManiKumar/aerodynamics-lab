@@ -538,6 +538,9 @@ struct PhaseF8VerificationReport {
     int domain_shapes_passed = 0;
     int domain_shapes_total = 10;
     bool thin_xframe_aligned_resolved_ok = false;
+    double frame_volume_m3 = 0.0;
+    double frame_wall_area_m2 = 0.0;
+    bool frame_flow_converged = false;
     bool coarse_xframe_unaligned_fails_closed_ok = false;
     bool c3d8i_cantilever_2pct_ok = false;
     double c3d8i_cantilever_fine_err_pct = 0.0;

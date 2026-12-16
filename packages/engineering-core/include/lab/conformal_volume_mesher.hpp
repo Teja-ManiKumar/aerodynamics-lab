@@ -289,6 +289,7 @@ struct ConformalCfdMesh {
     double mean_closure_error = 0.0;
     int inverted_or_degenerate_cells = 0;
     bool connectivity_valid = false;
+    int fluid_region_count = 0; // connected components via positive-area internal faces
     std::string connectivity_error{};
 
     std::vector<std::array<float, 3>> nodes_m;

@@ -262,7 +262,11 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const ViscousCfdConfig &cfg) {
     const auto t_solve_start = std::chrono::steady_clock::now();
     ViscousCfdResult res;
-    if (!cfg.disable_immersed_solid && (verts.empty() || indices.size() < 6)) {
+    // Axis alignment reads triangle vertices before surface classification.
+    if ((!cfg.disable_immersed_solid && (verts.empty() || indices.size() < 6)) ||
+        indices.size() % 3 != 0 ||
+        std::any_of(indices.begin(), indices.end(), [&](auto index) { return index >= verts.size(); })) {
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
         res.termination_reason = "INVALID_MESH";
         return res;
     }
@@ -607,14 +611,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         cut_cmesh = build_cutcell_cfd_mesh(verts, indices, {}, ccfg);
         res.mesh_status = cut_cmesh.mesh_status;
         res.surface_diag = cut_cmesh.surface_diag;
-        if (!cut_cmesh.valid || cut_cmesh.mesh_status != MeshStatus::OK) {
-            res.valid = false;
-            res.mesh_mapping_error = cut_cmesh.status_detail;
-            res.termination_reason = std::string(mesh_status_name(cut_cmesh.mesh_status)) +
-                                     (cut_cmesh.status_detail.empty() ? "" : (":" + cut_cmesh.status_detail));
-            res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
-            return res;
-        }
+        // Retain domain diagnostics on rejection without claiming that a flow field exists.
         res.cut_cells = cut_cmesh.cut_cells;
         res.actual_bl_prism_cells = cut_cmesh.prism_bl_cells;
         res.represented_solid_volume_m3 = cut_cmesh.represented_solid_volume_m3;
@@ -624,11 +621,21 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.subcell_solid_volume_m3 = cut_cmesh.subcell_solid_volume_m3;
         res.total_component_count = cut_cmesh.total_component_count;
         res.unresolved_component_count = cut_cmesh.unresolved_component_count;
+        res.fluid_region_count = cut_cmesh.fluid_region_count;
         res.source_solid_ids = cut_cmesh.component_solid_ids;
         res.geometry_accuracy_status = cut_cmesh.geometry_accuracy_status;
         res.volume_error_rel = cut_cmesh.volume_error_rel;
         res.area_error_rel = cut_cmesh.area_error_rel;
         res.max_closure_error = cut_cmesh.max_closure_error;
+
+        if (!cut_cmesh.valid || cut_cmesh.mesh_status != MeshStatus::OK) {
+            res.valid = false;
+            res.mesh_mapping_error = cut_cmesh.status_detail;
+            res.termination_reason = std::string(mesh_status_name(cut_cmesh.mesh_status)) +
+                                     (cut_cmesh.status_detail.empty() ? "" : (":" + cut_cmesh.status_detail));
+            res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
+            return res;
+        }
 
         std::fill(solid.begin(), solid.end(), 1);
         std::fill(alpha_cell.begin(), alpha_cell.end(), 0.0);
@@ -3454,7 +3461,10 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.domain_geometry_resolved =
         !require_immersed_ref ||
         (volume_rep_ok && std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 &&
-         res.unresolved_component_count == 0);
+         res.unresolved_component_count == 0 && res.axis_bounds_valid && res.mesh_mapping_verified &&
+         res.solid_contained_in_domain && res.area_error_rel <= 0.15 &&
+         (!cut_cmesh.is_cut_cell_mesh || (res.fluid_region_count == 1 &&
+          cut_cmesh.split_cell_fragments_detected == 0 && cut_cmesh.connectivity_valid)));
     const bool unresolved_comp_fail = require_immersed_ref && (res.unresolved_component_count > 0);
     if (res.geometry_accuracy_status == "UNINITIALIZED") {
         res.geometry_accuracy_status = !require_immersed_ref

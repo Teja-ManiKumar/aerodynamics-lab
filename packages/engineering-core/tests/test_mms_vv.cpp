@@ -60,6 +60,12 @@ static bool verify_phase5_conservative_telescoping_and_gauge() {
 }
 
 int main(int argc, char **argv) {
+    {
+        lab::ViscousCfdConfig cfg;
+        cfg.align_axes_to_thin_features = true;
+        const auto bad = lab::solve_viscous_3d_cfd({{0.f, 0.f, 0.f}}, {0, 0, 0, 0, 0, 1}, cfg);
+        LAB_CHECK(!bad.valid && !bad.coeffs_available && bad.mesh_status == lab::MeshStatus::INVALID_SURFACE);
+    }
     if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
         return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
     }

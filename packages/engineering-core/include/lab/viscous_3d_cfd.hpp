@@ -320,6 +320,7 @@ struct ViscousCfdResult {
     double subcell_solid_volume_m3 = 0.0;
     int total_component_count = 0;
     int unresolved_component_count = 0;
+    int fluid_region_count = 0;
     std::vector<int> source_solid_ids{};
     std::string geometry_accuracy_status = "UNINITIALIZED";
     bool gross_volume_guard_passed = false;
@@ -355,7 +356,7 @@ struct ViscousCfdResult {
     double reynolds = 0.0;
     double mach_inf = 0.0;
     double peak_local_mach = 0.0;
-    bool coeffs_available = true;
+    bool coeffs_available = false;
     double cl = 0.0;
     double cd_total = 0.0;
     double cd_pressure = 0.0;

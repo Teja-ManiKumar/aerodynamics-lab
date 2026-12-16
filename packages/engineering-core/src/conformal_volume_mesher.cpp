@@ -8,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <sstream>
 #include <tuple>
 #include <unordered_map>
@@ -831,6 +832,7 @@ bool validate_cfd_mesh_connectivity(ConformalCfdMesh &mesh, double closure_tol) 
     const int nf = static_cast<int>(mesh.faces.size());
     const int nv = static_cast<int>(mesh.nodes_m.size());
     mesh.connectivity_valid = false;
+    mesh.fluid_region_count = 0;
     mesh.connectivity_error.clear();
     if (nc <= 0 || nf <= 0 || nv <= 0) {
         mesh.connectivity_error = "EMPTY_MESH";
@@ -958,6 +960,25 @@ bool validate_cfd_mesh_connectivity(ConformalCfdMesh &mesh, double closure_tol) 
     if (max_cerr > closure_tol) {
         mesh.connectivity_error = "CELL_CLOSURE_ERROR_EXCEEDED_TOLERANCE";
         return false;
+    }
+    // Closed cell geometry alone cannot detect isolated pockets of fluid.
+    std::vector<int> parent(nc);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto root = [&](int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    mesh.fluid_region_count = nc;
+    for (const auto& f : mesh.faces) {
+        if (f.neighbor < 0) continue;
+        const int a = root(f.owner), b = root(f.neighbor);
+        if (a != b) {
+            parent[b] = a;
+            --mesh.fluid_region_count;
+        }
     }
     mesh.connectivity_valid = true;
     return true;
@@ -1409,6 +1430,54 @@ void align_axis_coords_to_thin_spans(
     if (ax.size() < 6 || component_spans_m.empty()) return;
     const double dom_span = ax.back() - ax.front();
     if (!std::isfinite(dom_span) || dom_span <= 0.0) return;
+
+    // Nesting and shared centres (e.g. a hub with crossing arms) cannot
+    // be represented by locking a different triplet per component. Bracket
+    // each distinct transition on both sides when the node budget allows.
+    std::vector<double> bounds;
+    for (const auto& span : component_spans_m) {
+        if (span[0] > ax.front() && span[1] < ax.back() && span[0] < span[1]) {
+            bounds.push_back(span[0]);
+            bounds.push_back(span[1]);
+        }
+    }
+    std::sort(bounds.begin(), bounds.end());
+    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+    if (bounds.size() > 2 && 2 * bounds.size() + 2 <= ax.size()) {
+        std::vector<double> nodes{ax.front()};
+        for (std::size_t i = 0; i < bounds.size(); ++i) {
+            const double left = i ? bounds[i - 1] : ax.front();
+            const double right = i + 1 < bounds.size() ? bounds[i + 1] : ax.back();
+            // Place a pair inside each adjacent interval. Keep at
+            // least three quarters of each interval between the pairs,
+            // and shrink the bracket as the axis is refined.
+            const double budget_fraction = double(2 * bounds.size() + 1) / double(ax.size() - 2);
+            const double d = 0.125 * budget_fraction * std::min(bounds[i] - left, right - bounds[i]);
+            if (d < dom_span * 1e-6) { nodes.clear(); break; }
+            nodes.push_back(bounds[i] - d);
+            nodes.push_back(bounds[i] + d);
+        }
+        if (!nodes.empty()) {
+            nodes.push_back(ax.back());
+            while (nodes.size() < ax.size()) {
+                std::size_t split = 1;
+                double widest = 0;
+                for (std::size_t k = 1; k < nodes.size(); ++k) {
+                    const auto edge = std::upper_bound(bounds.begin(), bounds.end(), nodes[k - 1]);
+                    if (edge != bounds.end() && *edge < nodes[k]) continue;
+                    const bool farfield = nodes[k] < bounds.front() || nodes[k - 1] > bounds.back();
+                    // Concentrate refinements near the body. Let far-field
+                    // spacing grow to four times the local spacing.
+                    const double weight = farfield ? 0.25 : 1.0;
+                    const double gap = (nodes[k] - nodes[k - 1]) * weight;
+                    if (gap > widest) { widest = gap; split = k; }
+                }
+                nodes.insert(nodes.begin() + split, (nodes[split - 1] + nodes[split]) * 0.5);
+            }
+            ax.swap(nodes);
+            return;
+        }
+    }
 
     struct ThinCandidate {
         double c_mid = 0.0;
@@ -2373,13 +2442,6 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
         res.area_error_rel = std::abs(res.represented_wall_area_m2 - res.surface_diag.cad_surface_area_m2) /
                              res.surface_diag.cad_surface_area_m2;
     }
-    if (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 && res.unresolved_component_count == 0) {
-        res.geometry_accuracy_status = "DOMAIN_RESOLVED";
-    } else if (std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.75) {
-        res.geometry_accuracy_status = "COARSE_SCREENING_WITHIN_GROSS_GUARD";
-    } else {
-        res.geometry_accuracy_status = "UNRESOLVED";
-    }
     if (wall_surf_samples > 0) {
         res.max_surface_deviation_m = max_surf_dev;
         res.mean_surface_deviation_m = sum_surf_dev / wall_surf_samples;
@@ -2408,6 +2470,15 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
     res.max_skewness = 0.0;
     res.watertight_sealed = res.connectivity_valid && !res.cells.empty() && (res.wall_faces > 0);
     res.valid = res.watertight_sealed;
+    if (res.valid && res.axis_bounds_valid && res.solid_contained_in_domain &&
+        res.fluid_region_count == 1 && res.volume_error_rel <= 0.15 && res.area_error_rel <= 0.15 &&
+        res.unresolved_component_count == 0 && res.split_cell_fragments_detected == 0) {
+        res.geometry_accuracy_status = "DOMAIN_RESOLVED";
+    } else if (res.valid && res.volume_error_rel <= 0.75) {
+        res.geometry_accuracy_status = "COARSE_SCREENING_WITHIN_GROSS_GUARD";
+    } else {
+        res.geometry_accuracy_status = "UNRESOLVED";
+    }
     res.mesh_status = res.valid ? MeshStatus::OK : MeshStatus::GEOMETRY_UNRESOLVED;
     res.status_detail = res.valid ? "OK" : res.connectivity_error;
     return res;

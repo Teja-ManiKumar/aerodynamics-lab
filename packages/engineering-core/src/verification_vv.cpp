@@ -6590,6 +6590,27 @@ PhaseF8VerificationReport run_phase_f8_verification() {
 
     // 2. 10 Domain Shapes + Thin X-frame Adaptive Alignment vs Coarse Fail-Closed
     std::string failed_shapes;
+    // Use the same geometry criteria as qualify_3grid_viscous_study.
+    // The reference for a faceted input is its measured triangle boundary,
+    // with an additional independent analytic check for primitive shapes.
+    auto represents = [](const auto& mesh, int parts, double volume, double area) {
+        const auto matches = [](double got, double expected) {
+            return std::isfinite(got) && expected > 0 && std::abs(got - expected) <= 0.10 * expected;
+        };
+        return mesh.valid && mesh.mesh_status == MeshStatus::OK && mesh.cut_cells > 0 &&
+               mesh.axis_bounds_valid && mesh.solid_contained_in_domain && mesh.fluid_region_count == 1 &&
+               mesh.total_component_count == parts && mesh.unresolved_component_count == 0 &&
+               mesh.geometry_accuracy_status == "DOMAIN_RESOLVED" && mesh.max_closure_error <= 1e-9 &&
+               mesh.volume_error_rel <= 0.10 && mesh.area_error_rel <= 0.10 &&
+               matches(mesh.represented_solid_volume_m3, volume) && matches(mesh.represented_wall_area_m2, area);
+    };
+    auto mesh_ok = [&](const ConformalCfdMesh& mesh, int parts, double volume, double area) {
+        return represents(mesh, parts, volume, area) && mesh.connectivity_valid && mesh.watertight_sealed &&
+               mesh.min_cell_volume_m3 > 0.0 && mesh.inverted_or_degenerate_cells == 0 &&
+               mesh.cell_vol_frac.size() == mesh.cells.size() &&
+               std::all_of(mesh.cell_vol_frac.begin(), mesh.cell_vol_frac.end(),
+                           [](double f) { return f > 0.0 && f <= 1.0; });
+    };
     {
         int passed = 0;
         // Shape 1: Unit box
@@ -6598,7 +6619,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, nullptr, -0.2f, -0.1f, -0.1f, 0.2f, 0.1f, 0.1f, 1);
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.cluster_to_body = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, 0.016, 0.4)) ++passed;
             else failed_shapes += "1,";
         }
         // Shape 2: Overlapping 2-box assembly
@@ -6608,7 +6629,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, &sids,  0.0f, -0.1f, -0.1f, 0.4f, 0.1f, 0.1f, 2);
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.allow_overlapping_multi_part = true; c.tri_solid_ids = sids;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.006) ++passed;
+            if (mesh_ok(cm, 2, 0.024, 0.56)) ++passed;
             else failed_shapes += "2,";
         }
         // Shape 3: Cylinder/fuselage along X
@@ -6630,7 +6651,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             }
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, kPi * 0.08 * 0.08 * 0.6, 2 * kPi * 0.08 * 0.68)) ++passed;
             else failed_shapes += "3,";
         }
         // Shape 4: Sphere
@@ -6659,7 +6680,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {uint32_t(rl + jj), bot, uint32_t(rl + (jj + 1) % n_lon)});
             CutCellMeshConfig c; c.nx = 14; c.ny = 12; c.nz = 12;
             const auto cm = build_cutcell_cfd_mesh(sv, si, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, 4 * kPi * R * R * R / 3, 4 * kPi * R * R)) ++passed;
             else failed_shapes += "4,";
         }
         // Shape 5: Thin flat plate with align_axes_to_thin_features
@@ -6668,7 +6689,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, nullptr, -0.2f, -0.2f, -0.004f, 0.2f, 0.2f, 0.004f, 1);
             CutCellMeshConfig c; c.nx = 14; c.ny = 14; c.nz = 10; c.align_axes_to_thin_features = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            if (mesh_ok(cm, 1, 0.00128, 0.3328)) ++passed;
             else failed_shapes += "5,";
         }
         // Shape 6: Closed NACA 0012 wing
@@ -6677,7 +6698,18 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             build_nasa_tmr_naca0012_wing_mesh(0.8, 0.25, 16, 8, v, idx);
             CutCellMeshConfig c; c.nx = 16; c.ny = 12; c.nz = 10; c.align_axes_to_thin_features = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            // Integrate the original closed profile in XZ, independently of
+            // 3D triangle orientation, then extrude over the declared span.
+            double section = 0.0, perimeter = 0.0;
+            for (int i = 0; i < 32; ++i) {
+                const auto& a = v[i];
+                const auto& b = v[(i+1) % 32];
+                section += 0.5 * (a[0]*b[2] - b[0]*a[2]);
+                perimeter += std::hypot(a[0]-b[0], a[2]-b[2]);
+            }
+            const double wing_volume = std::abs(section) * 0.8;
+            const double wing_area = 2 * std::abs(section) + 0.8 * perimeter;
+            if (mesh_ok(cm, 1, wing_volume, wing_area)) ++passed;
             else failed_shapes += "6,";
         }
         // Shape 7: Annular toroidal duct
@@ -6704,7 +6736,18 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             const auto cm_coarse = build_cutcell_cfd_mesh(v, idx, {}, c_coarse);
             CutCellMeshConfig c; c.nx = 18; c.ny = 28; c.nz = 28;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (!cm_coarse.valid && cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            // The 16 x 10 faceted torus already loses about 9% of the smooth
+            // volume. Test the original mesh against its actual polyhedron
+            // and require the refined mesh to meet the smooth reference too.
+            const double faceted_volume = 0.5 * nv * rm * rm * std::sin(2 * kPi / nv)
+                                         * nu * Rm * std::sin(2 * kPi / nu);
+            const double area = 4 * kPi * kPi * Rm * rm;
+            c.nx *= 2; c.ny *= 2; c.nz *= 2;
+            const auto fine = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (!cm_coarse.valid && cm_coarse.mesh_status != MeshStatus::OK &&
+                mesh_ok(cm, 1, faceted_volume, area) &&
+                mesh_ok(fine, 1, 2 * kPi * kPi * Rm * rm * rm, area) &&
+                fine.volume_error_rel < cm.volume_error_rel) ++passed;
             else failed_shapes += "7(" + cm.status_detail + "),";
         }
         // Shape 8: Multi-fin rocket/body overlapping assembly
@@ -6715,7 +6758,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, &sids, -0.32f, -0.14f, -0.005f, -0.15f, -0.04f, 0.005f, 3);
             CutCellMeshConfig c; c.nx = 16; c.ny = 14; c.nz = 12; c.allow_overlapping_multi_part = true; c.align_axes_to_thin_features = true; c.tri_solid_ids = sids;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            if (mesh_ok(cm, 3, 0.00482, 0.3088)) ++passed;
             else failed_shapes += "8,";
         }
         // Shape 9: Hollow open-top container shell -> fail-closed INVALID_SURFACE
@@ -6744,8 +6787,12 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             c_aligned.tri_solid_ids = qsid;
             const auto r_aligned = solve_viscous_3d_cfd(qv, qi, c_aligned);
             rep.thin_xframe_aligned_resolved_ok =
-                r_aligned.valid && (r_aligned.cut_cells > 0) &&
-                (r_aligned.represented_solid_volume_m3 > 0.0005);
+                represents(r_aligned, 5, 0.00097664, 0.102752) &&
+                r_aligned.domain_geometry_resolved && r_aligned.mesh_mapping_verified &&
+                r_aligned.numerical_admissibility_ok && r_aligned.effective_volume_consistent;
+            rep.frame_volume_m3 = r_aligned.represented_solid_volume_m3;
+            rep.frame_wall_area_m2 = r_aligned.represented_wall_area_m2;
+            rep.frame_flow_converged = r_aligned.converged;
 
             ViscousCfdConfig c_coarse;
             c_coarse.nx = 8; c_coarse.ny = 8; c_coarse.nz = 6;
@@ -6845,6 +6892,8 @@ PhaseF8VerificationReport run_phase_f8_verification() {
 
     std::ostringstream det;
     det << "union=(" << rep.two_box_union_vol_m3 << "m3/" << rep.two_box_union_area_m2 << "m2)"
+        << " frame_geometry=(" << rep.frame_volume_m3 << "m3/" << rep.frame_wall_area_m2
+        << "m2) frame_flow_converged=" << rep.frame_flow_converged
         << " shapes=" << rep.domain_shapes_passed << "/" << rep.domain_shapes_total
         << (failed_shapes.empty() ? "" : (" fail[" + failed_shapes + "]"))
         << " c3d8i_cant=" << rep.c3d8i_cantilever_fine_err_pct << "%"
