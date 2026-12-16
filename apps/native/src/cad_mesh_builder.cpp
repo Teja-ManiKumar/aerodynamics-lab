@@ -454,6 +454,13 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
+    if (const char* error = part.stadium_error()) {
+        out.custom_part_validity = GeometryValidityStatus::Failed;
+        out.custom_part_validity_reason = error;
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        return;
+    }
     // Use exact OCCT B-Rep mesh and authoritative volume/mass for BOTH freeform parts AND parametric OCCT presets (N03).
     if (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
         brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
@@ -550,9 +557,16 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         return;
     }
     const int n_pat = std::max(1, part.circular_pattern_count);
-    const float w = std::max(0.01f, part.width_m);
-    const float l = std::max(0.02f, part.length_m);
-    const float t = std::max(0.003f, part.thickness_m);
+    if (part.is_stadium() && n_pat > 1) {
+        // These copies rotate about a common centre and necessarily overlap.
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+        out.custom_part_validity_reason = "Overlapping plate pattern, no union volume or solver mesh";
+    }
+    const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
+    const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
+    const float t = part.is_stadium() ? part.thickness_m : std::max(0.003f, part.thickness_m);
     double unit_vol = 0.0;
 
     if (part.sketch_kind == SketchShapeKind::CustomPropeller) {
@@ -605,21 +619,30 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         // Exact stadium / rounded-rectangle slot profile of total length l, width w, thickness t, center bore hr.
         const float r_end = 0.5f * w;
         const float flat_half = std::max(0.0f, 0.5f * l - r_end);
-        const float hr = std::clamp(part.hole_radius_m, 0.0f, 0.85f * r_end);
-        const int arc_segs = std::max(8, compute_chordal_circle_segments(r_end, 0.0004f, tess_scale, 16, 64) / 2);
-        const int bore_segs = compute_chordal_circle_segments(std::max(0.004f, hr), 0.0003f, tess_scale, 16, 48);
+        const float hr = part.hole_radius_m;
+        // Include both longitudinal extrema. Radial projection of the long
+        // straight edges alone leaves two large, flat chords across the bore.
+        const int arc_segs = 2 * ((compute_chordal_circle_segments(r_end, 0.0001f, tess_scale, 48, 256) + 3) / 4);
+        const float half_angle = std::atan2(flat_half, r_end);
+        const int side_segs = hr > 0 ? std::max(1, static_cast<int>(std::ceil(2 * half_angle * arc_segs / kPi))) : 1;
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
             const auto xform = [&](Vec3 q) -> Vec3 { return offset_m + rotate_z(q, yaw); };
             std::vector<Vec3> loop_2d;
-            loop_2d.reserve(static_cast<std::size_t>(2 * (arc_segs + 1)));
-            for (int i = 0; i <= arc_segs; ++i) {
-                const float a = -0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
-                loop_2d.push_back({flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
-            }
-            for (int i = 0; i <= arc_segs; ++i) {
-                const float a = 0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
-                loop_2d.push_back({-flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
+            loop_2d.reserve(2 * (arc_segs + side_segs));
+            for (float sign : {1.0f, -1.0f}) {
+                for (int i = 0; i < arc_segs; ++i) {
+                    const float a = kPi * (static_cast<float>(i) / arc_segs - 0.5f);
+                    const float x = i == 0 ? flat_half : flat_half + r_end * std::cos(a);
+                    loop_2d.push_back({sign * x, sign * r_end * std::sin(a), 0.0f});
+                }
+                if (flat_half > 0) {
+                    for (int i = 0; i < side_segs; ++i) {
+                        const float a = half_angle * (1 - 2.0f * i / side_segs);
+                        const float x = i == 0 ? flat_half : r_end * std::tan(a);
+                        loop_2d.push_back({sign * x, sign * r_end, 0.0f});
+                    }
+                }
             }
             const int np = static_cast<int>(loop_2d.size());
             const float z_bot = 0.0f;
@@ -635,7 +658,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                 push_edge(out, t0, t1);
                 push_edge(out, b0, b1);
             }
-            if (hr > 1e-4f) {
+            if (hr > 0) {
                 for (int i = 0; i < np; ++i) {
                     const int in = (i + 1) % np;
                     const float ang0 = std::atan2(loop_2d[i].y, loop_2d[i].x);
@@ -679,7 +702,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         }
         const double area_outer = (static_cast<double>(2.0f * flat_half) * w) + (kPi * r_end * r_end);
         const double area_hole = kPi * static_cast<double>(hr) * static_cast<double>(hr);
-        unit_vol = std::max(1e-7, (area_outer - area_hole) * static_cast<double>(t));
+        unit_vol = (area_outer - area_hole) * static_cast<double>(t);
     } else {
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);

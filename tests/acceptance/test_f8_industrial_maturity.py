@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from math import pi
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,8 @@ def test_f8_occt_rounded_plate_exact_volume_mass_and_bounds(tmp_path: Path) -> N
     """Section 51: Exact OCCT B-Rep RoundedPlate (453x145x12 mm, r=8 mm, rho=1580 kg/m3) volume/mass oracle."""
     r = 0.008
     t = 0.012
-    expected_v = (0.453 * 0.145 - 3.141592653589793 * r * r) * t
+    length, width = 0.453, 0.145
+    expected_v = ((length - width) * width + pi * (width / 2) ** 2 - pi * r**2) * t
     recipe = CustomPartRecipe(
         part_name="F8RoundedPlate",
         sketch_kind="rounded_plate",
@@ -70,8 +72,51 @@ def test_f8_occt_rounded_plate_exact_volume_mass_and_bounds(tmp_path: Path) -> N
     )
     out = build_custom_part(recipe, export_dir=tmp_path)
     assert out["mass_kg"] == pytest.approx(expected_v * 1580.0, rel=1e-7)
+    assert out["volume_m3"] == pytest.approx(expected_v, rel=1e-7)
 
+    import ezdxf
+
+    drawing = ezdxf.readfile(out["exports"]["dxf"])
+    assert drawing.units == ezdxf.units.MM
+    arcs = drawing.modelspace().query("ARC")
+    assert sorted(arc.dxf.center.x for arc in arcs) == pytest.approx([-154, 154])
+    assert [arc.dxf.radius for arc in arcs] == pytest.approx([72.5, 72.5])
+    (bore,) = drawing.modelspace().query("CIRCLE")
+    assert tuple(bore.dxf.center) == pytest.approx((0, 0, 0))
+    assert bore.dxf.radius == pytest.approx(8)
+
+    cq = pytest.importorskip("cadquery")
+    assert out["occt_exact_brep"]
+    shape = cq.importers.importStep(out["exports"]["step"]).val()
+    assert shape.isValid() and len(shape.Solids()) == 1
+    box = shape.BoundingBox()
+    assert (box.xlen, box.ylen, box.zlen) == pytest.approx((453, 145, 12))
+    assert shape.Volume() * 1e-9 == pytest.approx(expected_v, rel=1e-7)
+    assert shape.Center().toTuple() == pytest.approx((0, 0, 6), abs=1e-7)
+    walls = [face for face in shape.Faces() if face.geomType() == "CYLINDER"]
+    assert sorted(f.Area() for f in walls) == pytest.approx([2*pi*8*12, pi*72.5*12, pi*72.5*12])
+    for z in (0.1, 6, 11.9):
+        assert not shape.Solids()[0].isInside((0, 0, z))
+        assert shape.Solids()[0].isInside((8.1, 0, z))
+        assert not shape.Solids()[0].isInside((220, 65, z))
+
+    # Independent centroidal moments of the web and two offset semicircles
+    # less the centre bore. The recipe's longitudinal direction is X.
+    a, R = (length - width) / 2, width / 2
+    caps = pi * (R**4 - r**4) / 4
+    xx = (2*a) * width**3 / 12 + caps
+    yy = width * (2*a)**3 / 12 + caps + 8*a*R**3 / 3 + pi*a*a*R**2
+    depth = expected_v * t**2 / 12
+    expected = (xx*t + depth, yy*t + depth, (xx + yy)*t)
+    tensor = shape.matrixOfInertia(shape)
+    for i in range(3):
+        for j in range(3):
+            assert tensor[i][j] * 1e-15 == pytest.approx(expected[i] if i == j else 0, abs=1e-13)
+
+
+def test_f8_occt_rectangular_plate_with_through_bore(tmp_path: Path) -> None:
     pytest.importorskip("cadquery")
+    r, t = 0.008, 0.012
 
     # Verify build_freeform_cad_model exact B-Rep on box + circular bore using closed features
     hx, hy = 0.2265, 0.0725

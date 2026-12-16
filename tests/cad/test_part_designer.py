@@ -19,6 +19,27 @@ def test_custom_part_requires_density_provenance() -> None:
         CustomPartRecipe(part_name="Arm", density_kg_m3=1580.0, density_source="")
 
 
+@pytest.mark.parametrize("length, radius", [(0.453, 0.008), (0.145, 0), (0.145, 0.01)])
+def test_stadium_mesh_without_occt(tmp_path, monkeypatch, length, radius):
+    from ezdxf.addons.meshex import stl_readfile
+
+    monkeypatch.setitem(sys.modules, "cadquery", None)
+    recipe = CustomPartRecipe("Plate", length_m=length, width_m=0.145, hole_radius_m=radius,
+                              density_source="synthetic")
+    result = build_custom_part(recipe, tmp_path)
+    assert not result["authoritative_brep"] and result["exports"]["step"] is None
+    mesh = stl_readfile(result["exports"]["stl"]).diagnose()
+    assert mesh.is_closed_surface
+    assert mesh.volume() * 1e-9 == pytest.approx(result["volume_m3"], rel=5e-4)
+
+
+@pytest.mark.parametrize("length, radius", [(0.14, 0), (0.453, 0.0725), (0.453, 0.08)])
+def test_stadium_rejects_invalid_geometry(length, radius):
+    with pytest.raises(ValueError, match="Rounded plate"):
+        CustomPartRecipe("Plate", width_m=0.145, length_m=length, hole_radius_m=radius,
+                         density_source="synthetic")
+
+
 def test_build_custom_part_exports_dxf_and_stl_and_preserves_mass(tmp_path: Path) -> None:
     recipe = CustomPartRecipe(
         part_name="Carbon Arm V2",
@@ -37,6 +58,9 @@ def test_build_custom_part_exports_dxf_and_stl_and_preserves_mass(tmp_path: Path
     assert Path(out["exports"]["dxf"]).is_file()
     assert Path(out["exports"]["stl"]).is_file()
     assert "CircularPattern_x4" in out["feature_history"]
+    assert out["export_scope"] == "single_member"
+    assert not out["authoritative_brep"]
+    assert out["volume_m3"] == pytest.approx(4 * out["unit_volume_m3"])
 
 
 def test_swap_assembly_part_updates_total_mass_and_cog() -> None:

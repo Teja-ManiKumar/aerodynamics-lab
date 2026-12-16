@@ -1062,10 +1062,12 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     wp.preset = "XY";
     synth.active_workplane = wp;
 
-    const float w = std::max(0.01f, part.width_m);
-    const float l = std::max(0.02f, part.length_m);
-    const float t = std::max(0.003f, part.thickness_m);
-    const float hr = std::max(0.0f, std::min(part.hole_radius_m, 0.45f * std::min(w, l)));
+    if (part.stadium_error() || (part.is_stadium() && part.circular_pattern_count != 1)) return {};
+    const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
+    const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
+    const float t = part.is_stadium() ? part.thickness_m : std::max(0.003f, part.thickness_m);
+    const float hr = part.is_stadium() ? part.hole_radius_m :
+        std::max(0.0f, std::min(part.hole_radius_m, 0.45f * std::min(w, l)));
 
     FreeformCadFeature boss;
     boss.op = part.revolve_360 ? FreeformOpKind::Revolve : FreeformOpKind::ExtrudeBoss;
@@ -1076,7 +1078,8 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
         FreeformSketchEntity s;
         s.id = "slot_profile";
-        s.kind = FreeformEntityKind::Slot;
+        s.kind = l == w ? FreeformEntityKind::Circle : FreeformEntityKind::Slot;
+        s.radius = w * 0.5f;
         s.x0 = 0.0f; s.y0 = 0.0f;
         s.x1 = l; s.width_m = w;
         s.start_deg = 0.0f;
@@ -1129,7 +1132,7 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     synth.freeform_sketch = boss.sketch;
     synth.freeform_features.push_back(std::move(boss));
 
-    if (part.sketch_kind == SketchShapeKind::RingDuct || hr > 1e-4f) {
+    if (part.sketch_kind == SketchShapeKind::RingDuct || hr > (part.is_stadium() ? 0.0f : 1e-4f)) {
         const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct)
                                 ? std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w))
                                 : hr;

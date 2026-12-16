@@ -3180,7 +3180,7 @@ static void run_modernization_native_tests() {
     wb->params.active_part.length_m = 0.453f;
     wb->params.active_part.width_m = 0.145f;
     wb->params.active_part.thickness_m = 0.012f;
-    wb->params.active_part.hole_radius_m = 0.014f;
+    wb->params.active_part.hole_radius_m = 0.008f;
     wb->rebuild_geometry();
     {
         float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f, max_z = -1e9f;
@@ -3192,7 +3192,18 @@ static void run_modernization_native_tests() {
         LAB_CHECK(std::abs((max_x - min_x) - 0.453f) < 0.002f);
         LAB_CHECK(std::abs((max_y - min_y) - 0.145f) < 0.002f);
         LAB_CHECK(std::abs((max_z - min_z) - 0.012f) < 0.001f);
-        LAB_CHECK(std::abs(wb->analysis_scene.custom_part_volume_m3 - 7.316e-4) < 2.5e-5);
+        LAB_CHECK(std::abs(wb->analysis_scene.custom_part_volume_m3 - 0.0007316632134672193) < 1e-10);
+        auto changed = wb->params;
+        changed.active_part.hole_radius_m = 0.068f;
+        const auto wide = aerolab::build_cad_analysis_scene(changed);
+        double min_radius = 1.0;
+        for (const auto& v : wide.vertices)
+            min_radius = std::min(min_radius, std::hypot(double(v.px), double(v.py)));
+        LAB_CHECK(std::abs(min_radius - 0.068) < 1e-7);
+        changed.active_part.hole_radius_m = 0.080f;
+        const auto bad = aerolab::build_cad_analysis_scene(changed);
+        LAB_CHECK(!bad.has_authoritative_custom_mass && bad.has_approximate_preview_geometry);
+        LAB_CHECK(aerolab::build_part_occt_cad_payload_json(changed.active_part, {}, {}, 1).empty());
     }
     {
         // Now inject an exact OCCT B-Rep result even though freeform_mode == false

@@ -17,6 +17,7 @@
 #include "lab/engineering_document.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -370,6 +371,20 @@ struct CustomPartParams {
     WorkplaneSpec active_workplane{};
     FreeformSketchState freeform_sketch{};
     std::vector<FreeformCadFeature> freeform_features{};
+
+    bool is_stadium() const {
+        return sketch_kind == SketchShapeKind::RoundedPlate && !revolve_360;
+    }
+
+    const char* stadium_error() const {
+        if (!is_stadium()) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            width_m <= 0 || length_m < width_m || thickness_m <= 0)
+            return "Rounded plate requires positive dimensions and length >= width";
+        if (!std::isfinite(hole_radius_m) || hole_radius_m < 0 || hole_radius_m >= width_m * 0.5f)
+            return "Rounded plate requires 0 <= bore radius < half the width";
+        return nullptr;
+    }
 };
 
 struct AircraftDesignParams {

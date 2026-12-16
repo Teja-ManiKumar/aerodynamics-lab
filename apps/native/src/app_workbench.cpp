@@ -1243,6 +1243,16 @@ void AppWorkbench::trigger_freeform_occt_build() {
     std::filesystem::remove(occt_out_p, ec);
     const std::string payload = build_part_occt_cad_payload_json(
         params.active_part, occt_out_p, ipc_->exports_dir(), rev_hash);
+    if (payload.empty()) {
+        const auto error = params.active_part.stadium_error();
+        brep_cache = FreeformBrepCache{};
+        brep_cache.validity_status = GeometryValidityStatus::Failed;
+        brep_cache.last_attempted_rev_hash = rev_hash;
+        brep_cache.failure_reason = error ? error : "Overlapping plate patterns require explicit placement before exact build";
+        export_banner = "OCCT build refused: " + brep_cache.failure_reason;
+        rebuild_geometry();
+        return;
+    }
     WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
     ipc_->launch_python_command("freeform-cad", payload, "", &ctx);
 }

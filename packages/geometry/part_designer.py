@@ -45,8 +45,13 @@ class CustomPartRecipe:
                 raise ValueError(f"{label} must be finite and > 0")
         if not math.isfinite(self.hole_radius_m) or self.hole_radius_m < 0.0:
             raise ValueError("hole_radius_m must be finite and >= 0")
-        if self.circular_pattern_count < 1 or self.circular_pattern_count > 12:
+        if type(self.circular_pattern_count) is not int or not 1 <= self.circular_pattern_count <= 12:
             raise ValueError("circular_pattern_count must be between 1 and 12")
+        if self.sketch_kind == "rounded_plate" and not self.revolve_360:
+            if self.length_m < self.width_m:
+                raise ValueError("Rounded plate overall length must be at least its width")
+            if self.hole_radius_m >= self.width_m / 2:
+                raise ValueError("Rounded plate bore must be strictly inside the plate")
         if not self.density_source.strip():
             raise ValueError("Custom part mass properties refused: density_source provenance is required")
 
@@ -56,6 +61,10 @@ def _analytic_unit_volume_m3(recipe: CustomPartRecipe) -> float:
         r_out = max(0.02, 0.5 * recipe.width_m + 0.25 * recipe.length_m)
         r_in = min(recipe.hole_radius_m, 0.8 * r_out)
         return math.pi * (r_out * r_out - r_in * r_in) * recipe.thickness_m
+    if recipe.sketch_kind == "rounded_plate":
+        w = recipe.width_m
+        area = (recipe.length_m - w) * w + math.pi * ((w / 2)**2 - recipe.hole_radius_m**2)
+        return area * recipe.thickness_m
     if recipe.sketch_kind == "ring_duct":
         r_out = max(0.03, recipe.width_m)
         r_in = max(0.005, min(r_out - recipe.thickness_m, 0.9 * r_out))
@@ -77,6 +86,7 @@ def _analytic_unit_volume_m3(recipe: CustomPartRecipe) -> float:
 
 def _export_dxf_sketch(recipe: CustomPartRecipe, dxf_path: Path) -> None:
     doc = ezdxf.new("R2010")
+    doc.units = ezdxf.units.MM
     msp = doc.modelspace()
     l_mm = recipe.length_m * 1000.0
     w_mm = recipe.width_m * 1000.0
@@ -85,6 +95,17 @@ def _export_dxf_sketch(recipe: CustomPartRecipe, dxf_path: Path) -> None:
         msp.add_circle((0.0, 0.0), radius=r_out_mm)
         if recipe.hole_radius_m > 0.0:
             msp.add_circle((0.0, 0.0), radius=recipe.hole_radius_m * 1000.0)
+    elif recipe.sketch_kind == "rounded_plate":
+        a, radius = (l_mm - w_mm) / 2, w_mm / 2
+        if a == 0:
+            msp.add_circle((0, 0), radius)
+        else:
+            msp.add_line((-a, -radius), (a, -radius))
+            msp.add_arc((a, 0), radius, 270, 90)
+            msp.add_line((a, radius), (-a, radius))
+            msp.add_arc((-a, 0), radius, 90, 270)
+        if recipe.hole_radius_m:
+            msp.add_circle((0, 0), recipe.hole_radius_m * 1000)
     else:
         pts = [(0.0, -0.5 * w_mm), (l_mm, -0.5 * w_mm), (l_mm, 0.5 * w_mm), (0.0, 0.5 * w_mm)]
         msp.add_lwpolyline(pts, close=True)
@@ -92,6 +113,43 @@ def _export_dxf_sketch(recipe: CustomPartRecipe, dxf_path: Path) -> None:
             msp.add_circle((l_mm, 0.0), radius=recipe.hole_radius_m * 1000.0)
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
     doc.saveas(str(dxf_path))
+
+
+def _write_stadium_preview(recipe: CustomPartRecipe, path: Path) -> None:
+    """Tessellate the same XY outline in millimetres when OCCT is absent."""
+    from ezdxf.addons.meshex import stl_dumps
+    from ezdxf.render import MeshBuilder
+
+    radius = recipe.width_m * 500
+    a = recipe.length_m * 500 - radius
+    bore, t = recipe.hole_radius_m * 1000, recipe.thickness_m * 1000
+    # Sample both cap curvature and bore azimuth. Long straight edges need
+    # intermediate points too, otherwise the bore degenerates into two chords.
+    outline = []
+    for sign in (1, -1):
+        for j in range(64):
+            angle = math.pi * (j / 64 - 0.5)
+            outline.append((sign * (a + radius * math.cos(angle)), sign * radius * math.sin(angle)))
+        if a:
+            half_angle = math.atan2(a, radius)
+            for j in range(64):
+                x = radius * math.tan(half_angle * (1 - j / 32))
+                outline.append((sign * x, sign * radius))
+    mesh = MeshBuilder()
+    for i, (x, y) in enumerate(outline):
+        u, v = outline[i - 1]
+        p, q, P, Q = (u, v, 0), (x, y, 0), (u, v, t), (x, y, t)
+        mesh.add_face([p, q, Q, P])
+        if bore:
+            k, h = bore / math.hypot(u, v), bore / math.hypot(x, y)
+            b, c, B, C = (k*u, k*v, 0), (h*x, h*y, 0), (k*u, k*v, t), (h*x, h*y, t)
+            mesh.add_face([c, b, B, C])
+            mesh.add_face([B, P, Q, C])
+            mesh.add_face([c, q, p, b])
+        else:
+            mesh.add_face([(0, 0, t), P, Q])
+            mesh.add_face([(0, 0, 0), q, p])
+    path.write_text(stl_dumps(mesh), encoding="ascii")
 
 
 def _write_ascii_stl_box(recipe: CustomPartRecipe, stl_path: Path) -> None:
@@ -124,8 +182,9 @@ def _write_ascii_stl_box(recipe: CustomPartRecipe, stl_path: Path) -> None:
 
 
 def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) -> dict[str, Any]:
-    """Build a custom parametric part using Open CASCADE when available, else analytic B-Rep fallback."""
-    geometry_backend = "analytic_brep_fallback"
+    """Report total quantities. Sketch and solid exports describe one pattern member."""
+    geometry_backend = "analytic_estimate"
+    stadium = recipe.sketch_kind == "rounded_plate" and not recipe.revolve_360
     step_path_str: str | None = None
     stl_path_str: str | None = None
     dxf_path_str: str | None = None
@@ -148,15 +207,23 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
         _export_dxf_sketch(recipe, dxf_path)
         dxf_path_str = str(dxf_path)
 
-        try:
-            import cadquery as cq  # type: ignore
-
+        cq = None
+        if stadium:
+            try:
+                import cadquery as cq  # type: ignore
+            except ImportError:
+                pass
+        if cq is not None:
             w_mm = recipe.width_m * 1000.0
             l_mm = recipe.length_m * 1000.0
             t_mm = recipe.thickness_m * 1000.0
-            solid = cq.Workplane("XY").box(l_mm, w_mm, t_mm)
-            if recipe.hole_radius_m > 0.0 and recipe.hole_radius_m * 2.0 < min(recipe.width_m, recipe.length_m):
+            plane = cq.Workplane("XY")
+            profile = plane.slot2D(l_mm, w_mm) if l_mm > w_mm else plane.circle(w_mm / 2)
+            solid = profile.extrude(t_mm)
+            if recipe.hole_radius_m > 0.0:
                 solid = solid.faces(">Z").workplane().hole(recipe.hole_radius_m * 2000.0)
+            if not solid.val().isValid() or not math.isclose(solid.val().Volume() * 1e-9, unit_vol, rel_tol=1e-7):
+                raise ValueError("Rounded plate B-Rep failed analytic volume or validity check")
             step_path = export_dir / f"{slug}.step"
             cq.exporters.export(solid, str(step_path))
             cq.exporters.export(solid, str(stl_path))
@@ -164,8 +231,12 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
             stl_path_str = str(stl_path)
             geometry_backend = "cadquery_occt"
             occt_used = True
-        except ImportError:
-            _write_ascii_stl_box(recipe, stl_path)
+        else:
+            if stadium:
+                _write_stadium_preview(recipe, stl_path)
+            else:
+                # Unsupported outlines have no exact exchange solid. Never certify a box.
+                _write_ascii_stl_box(recipe, stl_path)
             stl_path_str = str(stl_path)
 
     digest = sha256(json.dumps(asdict(recipe), sort_keys=True).encode("utf-8")).hexdigest()
@@ -174,8 +245,10 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
         "part_name": recipe.part_name,
         "sketch_kind": recipe.sketch_kind,
         "geometry_backend": geometry_backend,
-        "authoritative_brep": occt_used,
+        "authoritative_brep": occt_used and recipe.circular_pattern_count == 1,
         "occt_exact_brep": occt_used,
+        "export_scope": "single_member" if stadium else "bounding_preview_only",
+        "unit_volume_m3": unit_vol,
         "stl_is_approximate_preview": bool(stl_path_str and not occt_used),
         "feature_history": feature_history,
         "volume_m3": total_vol,
