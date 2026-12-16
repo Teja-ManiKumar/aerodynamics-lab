@@ -1376,7 +1376,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
             measure_ui.active = !measure_ui.active;
         }
-        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+        if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
             graphics.perspective_projection = !graphics.perspective_projection;
         }
         if (!vc_consumed && freeform_ui.canvas_3d_sketch_mode) {
@@ -2572,8 +2572,14 @@ void AppWorkbench::draw_modals() {
     }
 
     const ImGuiIO &io = ImGui::GetIO();
-    if (!io.WantTextInput) {
-        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+    if (!io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        if (io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+            show_new_project_modal = true;
+        }
+        if (io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+            request_open_project_dialog();
+        }
+        if (io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
             if (!doc_meta.active_file_path.empty()) {
                 save_project_file_detailed(doc_meta.active_file_path);
             } else {

@@ -35,6 +35,28 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(glfw imgui)
 
+if(WIN32)
+    # GLFW 3.4's modifier cleanup trusts a process-local pointer on the active
+    # HWND. Input queues can share activation across processes. Patch only
+    # our build copy and require review if the pinned implementation changes.
+    set(win32_source "${glfw_SOURCE_DIR}/src/win32_window.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${win32_source}")
+    file(READ "${win32_source}" win32_text)
+    set(unsafe_lookup [=[window = GetPropW(handle, L"GLFW");]=])
+    set(local_lookup [=[// Modified by Aerodynamics Lab: only inspect this GLFW instance's windows.
+        window = _glfw.windowListHead;
+        while (window && window->win32.handle != handle)
+            window = window->next;]=])
+    string(REPLACE "${unsafe_lookup}" "${local_lookup}" patched_text "${win32_text}")
+    if(patched_text STREQUAL win32_text)
+        message(FATAL_ERROR "Review GLFW Win32 active window lookup before upgrading")
+    endif()
+    set(patched_source "${CMAKE_CURRENT_BINARY_DIR}/win32_window_local.c")
+    file(CONFIGURE OUTPUT "${patched_source}" CONTENT "${patched_text}" @ONLY)
+    set_property(SOURCE "${win32_source}" TARGET_DIRECTORY glfw PROPERTY HEADER_FILE_ONLY TRUE)
+    target_sources(glfw PRIVATE "${patched_source}")
+endif()
+
 add_library(imgui_docking STATIC
     "${imgui_SOURCE_DIR}/imgui.cpp"
     "${imgui_SOURCE_DIR}/imgui_draw.cpp"
@@ -99,6 +121,11 @@ elseif(MSVC)
 endif()
 
 enable_testing()
+if(WIN32)
+    add_executable(win32_activation_tests tests/win32_activation_tests.cpp)
+    target_link_libraries(win32_activation_tests PRIVATE glfw)
+    add_test(NAME win32_activation_tests COMMAND win32_activation_tests)
+endif()
 add_executable(native_cad_tests tests/native_cad_tests.cpp)
 target_link_libraries(native_cad_tests PRIVATE lab_native_engine)
 if(MINGW)

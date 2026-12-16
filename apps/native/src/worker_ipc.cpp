@@ -26,6 +26,7 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <imgui.h>
 #else
 #include <cerrno>
 #include <limits.h>
@@ -3779,6 +3780,13 @@ std::string WorkerIPC::compute_trajectory_result_digest_v4(const LiveEvidenceSum
 
 #ifdef _WIN32
 namespace {
+HWND project_dialog_owner() {
+    // Activation may point at another instance while switching windows.
+    return ImGui::GetCurrentContext()
+               ? static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw)
+               : nullptr;
+}
+
 std::wstring resolve_default_projects_dir_w() {
     std::filesystem::path dir;
     if (const char *up = std::getenv("USERPROFILE"); up && *up) {
@@ -3813,7 +3821,7 @@ std::string native_open_file_dialog(const char *filter_desc, const char *ext) {
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = project_dialog_owner();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
@@ -3842,7 +3850,7 @@ std::string native_save_file_dialog(const char *default_name, const char *filter
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = project_dialog_owner();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
