@@ -71,6 +71,8 @@ def test_f8_occt_rounded_plate_exact_volume_mass_and_bounds(tmp_path: Path) -> N
     out = build_custom_part(recipe, export_dir=tmp_path)
     assert out["mass_kg"] == pytest.approx(expected_v * 1580.0, rel=1e-7)
 
+    pytest.importorskip("cadquery")
+
     # Verify build_freeform_cad_model exact B-Rep on box + circular bore using closed features
     hx, hy = 0.2265, 0.0725
     ff_spec = {
