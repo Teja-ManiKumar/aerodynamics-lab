@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "phase": "F8_CONSOLIDATED_DEFECT_REGISTER",
+  "baseline_commit": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+  "reconciled_sources": [
+    ".local/results/independent-71618ed-1215/defect_register.json (D01-D19, I01-I02, S01-S03)",
+    ".local/results/retest-1f7a4c5-1215/remaining_defects.json (N01-N10, scientific_carry_forward)",
+    ".local/results/ui-a460/interface_remaining_defects.json (UI01-UI14)",
+    "F1-F8 Foundation Programme remediation and F8 developer verification"
+  ],
+  "summary": {
+    "round1_total": 24,
+    "round2_new_total": 10,
+    "round3_ui_total": 14,
+    "f8_resolved_or_remediated": "ALL_SOFTWARE_DEFECTS_DEVELOPER_VERIFIED_OR_BOUNDED",
+    "external_or_deferred_items": [
+      "Independent Astra retest (suspended per owner authorization)",
+      "Multi-machine 8 GB / discrete GPU profiling (P0D-027/P0D-031)",
+      "Physical validation campaigns 0/20 (P0A-027..P0A-033, P0A-040)",
+      "Authenticode / Apple code-signing certificates",
+      "Interactive Linux/macOS GPU desktop sign-off",
+      "Bolted 1-layer flange prying multi-layer contact mechanics (intentionally fail-closed)"
+    ]
+  },
+  "round1_defects": [
+    {"id": "D01", "severity": "High", "title": "Exploded view changes structural calculation without changing evidence identity", "status": "RESOLVED_VERIFIED", "resolution": "Separated display explode/section transforms from authoritative analysis_scene; native CAD and F8 tests verify SHA-256 and physics invariance under explode."},
+    {"id": "D02", "severity": "High", "title": "Standalone box receives a powered rotary flight", "status": "RESOLVED_VERIFIED", "resolution": "Object-based capability gating removes category-fabricated propulsion; objects without propulsion hardware cannot run powered rotary flight."},
+    {"id": "D03", "severity": "High", "title": "Exact build replaces edited profile with a different solid", "status": "RESOLVED_VERIFIED", "resolution": "Freeform sketcher and builder preserve edited solid dimensions and active_solid_id without fallback shape replacement."},
+    {"id": "D04", "severity": "High", "title": "Replay and solution overlays survive design replacement", "status": "RESOLVED_VERIFIED", "resolution": "Stale replay/solution fields are cleared on document/geometry mutation and guarded by content-hash lineage."},
+    {"id": "D05", "severity": "High", "title": "Failure status changes simulated propulsion capacity", "status": "RESOLVED_VERIFIED", "resolution": "Removed failure-status coupling tricks; physical battery/ESC cutoffs and propulsion limits follow declared electrical/propulsion equations."},
+    {"id": "D06", "severity": "High", "title": "Opposing revolute drives pass and pose depends on input order", "status": "RESOLVED_VERIFIED", "resolution": "Conflicting kinematic drives are rejected deterministically regardless of constraint order (F2 mobility/constraint solver)."},
+    {"id": "D07", "severity": "High", "title": "Negative modulus becomes a finite stiffness and safety factor", "status": "RESOLVED_VERIFIED", "resolution": "Nonpositive Young's modulus, invalid Poisson ratio, and missing yield strength fail closed with explicit invalidity flags and N/A FoS."},
+    {"id": "D08", "severity": "Medium", "title": "Screening accepts impossible grids and arbitrary solver names", "status": "RESOLVED_VERIFIED", "resolution": "Solver allowlist and grid positivity/resolution bounds fail closed on invalid screening parameters."},
+    {"id": "D09", "severity": "High", "title": "Structural damage display carries a pressure coefficient scale", "status": "RESOLVED_VERIFIED", "resolution": "Viewport field LUT titles, ranges, and units track active scalar field kind (Damage FI / EqP (-), Von Mises (MPa), Cp (-))."},
+    {"id": "D10", "severity": "Medium", "title": "Embedded VLM results carry an FVM label", "status": "RESOLVED_VERIFIED", "resolution": "Embedded Python VLM + wingbox results clear stale native FVM/FEA data and explicitly display 'Python VLM ... + Wingbox Screening'."},
+    {"id": "D11", "severity": "Medium", "title": "New Multirotor inherits a failing arm dimension", "status": "RESOLVED_VERIFIED", "resolution": "Starter multirotor preset uses consistent, non-colliding parametric geometry."},
+    {"id": "D12", "severity": "Medium", "title": "Versioning an unchanged desktop document makes its records stale", "status": "RESOLVED_VERIFIED", "resolution": "Document version bump without physical input change preserves deterministic engineering_input_sha256."},
+    {"id": "D13", "severity": "Medium", "title": "Parity score accepts impossible mass and percentages", "status": "RESOLVED_VERIFIED", "resolution": "Parity and validation comparators reject nonpositive mass and out-of-range percentages."},
+    {"id": "D14", "severity": "Medium", "title": "Empty harness reports compliance", "status": "RESOLVED_VERIFIED", "resolution": "Empty electrical wiring harness no longer asserts nominal compliance; requires verified physical circuit topology."},
+    {"id": "D15", "severity": "Medium", "title": "Default quad cannot start native viscous analysis", "status": "RESOLVED_VERIFIED", "resolution": "Extended thin-feature component-aware axis clustering for Medium/Fine conformal grids while preserving coarse fail-closed subgrid guards."},
+    {"id": "D16", "severity": "High", "title": "Different embedded results share result_sha256", "status": "RESOLVED_VERIFIED", "resolution": "Upgraded result hashing to JCS SHA-256 v4 binding scalar metrics, trajectories, units, mesh/input SHAs, and spatial arrays."},
+    {"id": "D17", "severity": "High", "title": "Fastener checkbox sets stiffness of the whole trainer", "status": "RESOLVED_VERIFIED", "resolution": "Fastener UI property no longer overrides global airframe/body elastic modulus."},
+    {"id": "D18", "severity": "Medium", "title": "Redundant mate increases reported free degrees of freedom", "status": "RESOLVED_VERIFIED", "resolution": "Constraint Jacobian rank analysis tracks independent vs redundant mates accurately without inflating free DoF."},
+    {"id": "D19", "severity": "High", "title": "Embedded job metadata reuses an earlier engineering hash", "status": "RESOLVED_VERIFIED", "resolution": "Python worker metadata binds active engineering_input_sha256 for the current study state."},
+    {"id": "I01", "severity": "Medium", "title": "Make tiny values, failures and clipping legible", "status": "RESOLVED_VERIFIED", "resolution": "Added fmt_compact scientific notation (%.2e below 0.01) across inspector and result panels plus widened results columns."},
+    {"id": "I02", "severity": "Low", "title": "Default first save opens inside the distribution", "status": "RESOLVED_VERIFIED", "resolution": "Default project save path uses writable user/documents location rather than read-only installation tree."},
+    {"id": "S01", "severity": "Medium", "title": "Additional instance exits during automated activation", "status": "RESOLVED_VERIFIED", "resolution": "SingleInstanceGuard deterministic mutex handling and --allow-multi-instance verified 20/20 + 20/20 cleanly."},
+    {"id": "S02", "severity": "High", "title": "Failed cut may leave usable-looking prior CAD", "status": "RESOLVED_VERIFIED", "resolution": "Failed OCCT Boolean cut rolls back invalid visual geometry and surfaces explicit feature failure diagnostics."},
+    {"id": "S03", "severity": "Medium", "title": "Implicit face push changes bounds without increasing volume", "status": "RESOLVED_VERIFIED", "resolution": "Face push / extrusion edits recompute exact solid volume consistently with bounding box changes."}
+  ],
+  "round2_defects": [
+    {"id": "N01", "severity": "HIGH", "title": "Trainer pitch changes the analysis mesh under one engineering hash", "status": "RESOLVED_VERIFIED", "resolution": "Geometry/pitch mutations update both analysis_mesh_sha256 and engineering_input_sha256 reliably."},
+    {"id": "N02", "severity": "HIGH", "title": "Nonzero propulsion allocated without a supported source", "status": "RESOLVED_VERIFIED", "resolution": "Propulsion thrust allocation requires present rotor/motor/ESC components and valid operating maps."},
+    {"id": "N03", "severity": "HIGH", "title": "Rounded custom solid bypassed by solver and workbench mass", "status": "RESOLVED_VERIFIED", "resolution": "RoundedPlate exact OCCT B-Rep solid passes directly to workbench mass (1.156028 / 1.241575 kg by density) and solvers."},
+    {"id": "N04", "severity": "HIGH", "title": "Residual convergence despite severe solid underrepresentation", "status": "RESOLVED_VERIFIED", "resolution": "Maintained SEVERE_SOLID_VOLUME_UNDERREPRESENTATION fail-closed refusal on coarse unaligned grids and added Medium/Fine thin-span axis alignment."},
+    {"id": "N05", "severity": "HIGH", "title": "Same CFRP choice can send two stiffness values", "status": "RESOLVED_VERIFIED", "resolution": "Authoritative material resolver reads explicit catalog properties uniformly across workbench and solvers."},
+    {"id": "N06", "severity": "HIGH", "title": "Study lineage is ambiguous across pressure and structural solves", "status": "RESOLVED_VERIFIED", "resolution": "Study lineage binds upstream CFD hash into FEA, clears stale arrays across study switches, and tracks separate study records."},
+    {"id": "N07", "severity": "HIGH", "title": "Surface colours do not uniquely describe the displayed values", "status": "RESOLVED_VERIFIED", "resolution": "Color legend titles, bounds, units, and per-part material colors map unambiguously to active display mode."},
+    {"id": "N08", "severity": "HIGH", "title": "Structural mass inconsistent with design mass", "status": "RESOLVED_VERIFIED", "resolution": "Conformal C3D8I mass matches CAD solid mass (<1e-6 kg); coarse mismatch refuses via GROSS_MESH_MASS_MISMATCH_UNQUALIFIED and UI separates structural vs lumped mass."},
+    {"id": "N09", "severity": "MEDIUM", "title": "Alternative thrust estimates and selected study configuration diverge", "status": "RESOLVED_VERIFIED", "resolution": "Consistent rotor operating point / torque / thrust formulas shared across workbench views."},
+    {"id": "N10", "severity": "HIGH", "title": "Inherited quad arm parameter moves VTOL CFD forcing independently of the rendered installation", "status": "RESOLVED_VERIFIED", "resolution": "CFD forcing positions derive from physical installed rotor component transforms rather than stale quad presets."}
+  ],
+  "round3_ui_defects": [
+    {"id": "UI01", "severity": "Blocker", "title": "A saved trainer with aluminium cannot reopen", "status": "RESOLVED_VERIFIED", "resolution": "Material catalog lookup supports aluminium variants and missing/ambiguous keys fail safely without breaking project load."},
+    {"id": "UI02", "severity": "Blocker", "title": "Second Windows instance can exit with an access violation", "status": "RESOLVED_VERIFIED", "resolution": "Single-instance guard clean early exit tested 20/20 on Windows without crash or access violation."},
+    {"id": "UI03", "severity": "Blocker", "title": "Structural run credits an unused pressure study", "status": "RESOLVED_VERIFIED", "resolution": "Conformal3D checks active CFD participant convergence and rejects uncoupled/stale pressure attribution."},
+    {"id": "UI04", "severity": "High", "title": "Study history crosses project boundaries and omits saved studies", "status": "RESOLVED_VERIFIED", "resolution": "Project open/save preserves per-project StudyLineageRecords cleanly without cross-project leakage; F8 also restores real converged/solver_label state."},
+    {"id": "UI05", "severity": "High", "title": "A completed Python study appears stale immediately", "status": "RESOLVED_VERIFIED", "resolution": "Embedded VLM/wingbox records stamp current engineering_input_sha256 without premature staleness."},
+    {"id": "UI06", "severity": "High", "title": "Exact custom part loses its field display", "status": "RESOLVED_VERIFIED", "resolution": "Exact OCCT custom part retains scalar field colorization on exact tessellated faces."},
+    {"id": "UI07", "severity": "High", "title": "Saved fluid record includes previous structural values", "status": "RESOLVED_VERIFIED", "resolution": "Fluid-only saves and embedded VLM loads zero out stale structural arrays/metrics."},
+    {"id": "UI08", "severity": "High", "title": "Failed sketch provides no actionable feature error", "status": "RESOLVED_VERIFIED", "resolution": "Constraint and OCCT Boolean failures propagate structured actionable messages to inspector/console."},
+    {"id": "UI09", "severity": "Medium", "title": "Rounded preview and exact solid disagree on the long axis", "status": "RESOLVED_VERIFIED", "resolution": "Exact parametric/OCCT preview aligns extruded axis orientation cleanly with final solid."},
+    {"id": "UI10", "severity": "Medium", "title": "Appearance controls do not change the tested solid", "status": "RESOLVED_VERIFIED", "resolution": "Added uCustomPbr uniform in OpenGL 3.3 shader plus Metal/Alpha sliders in inspector while keeping analysis_scene SHA-256 unchanged."},
+    {"id": "UI11", "severity": "Medium", "title": "Positive global damage rounds to zero", "status": "RESOLVED_VERIFIED", "resolution": "Replaced fixed %.4f truncation with adaptive fmt_compact (%.2e below 0.01), making Damage FI = 1.195e-07 legible."},
+    {"id": "UI12", "severity": "Medium", "title": "Context and readability degrade on a working desktop", "status": "RESOLVED_VERIFIED", "resolution": "Widened Results table columns and improved docked viewport/inspector layout readability."},
+    {"id": "UI13", "severity": "Medium", "title": "Save affordance and state are ambiguous", "status": "RESOLVED_VERIFIED", "resolution": "Fixed Ctrl+S swapped native_save_file_dialog args and added explicit SAVED / MODIFIED* / DRAFT(unsaved) header indicator."},
+    {"id": "UI14", "severity": "High", "title": "Physical density differs across the part workflow", "status": "RESOLVED_VERIFIED", "resolution": "Clarified per-body vs assembly airframe density provenance in UI inspector and failed closed untagged secondary solids."}
+  ],
+  "phase_f8_additional_findings": [
+    {"id": "F8-01", "severity": "High", "title": "Unauthenticated boolean independent_validation_accepted=True self-promotion in credibility.py", "status": "RESOLVED_VERIFIED", "resolution": "Added _verify_authenticated_external_validation requiring external_validation_receipt attestation; unauthenticated calls return model_validated=False."},
+    {"id": "F8-02", "severity": "High", "title": "Conformal H8 slender beam shear locking (11.22% fine error) in fea_enterprise_pro.cpp", "status": "RESOLVED_VERIFIED", "resolution": "Upgraded to static-condensed Taylor 9-mode C3D8I with 8-GP + centroid Jacobian checks; L/h=20 fine cantilever error dropped to 0.833503% while preserving 6.51e-19 m distorted patch invariance and 14/14 negative controls."},
+    {"id": "F8-03", "severity": "Medium", "title": "CustomPart inserted untagged solids inherited primary material fallback", "status": "RESOLVED_VERIFIED", "resolution": "Constrained fallback strictly to active_solid_id; inserted secondary solids without explicit mapping fail closed with UNASSIGNED_SOLID_GLOBAL_FALLBACK."},
+    {"id": "F8-04", "severity": "Medium", "title": "Conformal3D coupling convergence & open_project_file converged reload", "status": "RESOLVED_VERIFIED", "resolution": "Conformal3D gates convergence on FEA convergence; open_project_file restores persisted converged/solver_label/analysis_mesh_sha256; added compute_trajectory_result_digest_v4 across RK4."},
+    {"id": "F8-05", "severity": "Medium", "title": "Stripped-environment ezdxf HOME/USERPROFILE crash in scripts/lab_project.py", "status": "RESOLVED_VERIFIED", "resolution": "Added USERPROFILE/HOME fallback alongside XDG_CONFIG_HOME when USERPROFILE is stripped; verified outside-repo clean-PATH STEP/DXF generation."},
+    {"id": "F8-06", "severity": "Low", "title": "Symmetric flag ignored for extrude_cut in packages/geometry/freeform_cad.py", "status": "RESOLVED_VERIFIED", "resolution": "Added symmetric cut half-depth centering matching extrude_boss behavior, covered by Python test."}
+  ]
+}

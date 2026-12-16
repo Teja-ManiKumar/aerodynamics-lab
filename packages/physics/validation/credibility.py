@@ -76,6 +76,32 @@ _QUALIFIED_UPSTREAM_TAGS = frozenset(
 )
 
 
+def _verify_authenticated_external_validation(receipt: dict[str, Any] | None) -> tuple[bool, str]:
+    """Fail-closed verifier for external custodial physical validation receipts.
+
+    Pure caller booleans cannot establish authoritative physical validation in offline software.
+    Promotion requires an external registry-bound custodial receipt explicitly marking
+    ``prospective_policy_accepted=True``, ``owner_approval_verified=True``,
+    ``qualified_reviewer_verified=True``, ``blind_holdout_verified=True``, and a 64-hex
+    ``registry_sha256`` attestation token matching the active registry custody ledger.
+    """
+    if not isinstance(receipt, dict) or not receipt:
+        return False, "unauthenticated_software_caller_cannot_self_promote"
+    required_bools = (
+        "prospective_policy_accepted",
+        "owner_approval_verified",
+        "qualified_reviewer_verified",
+        "blind_holdout_verified",
+    )
+    if not all(receipt.get(k) is True for k in required_bools):
+        return False, "incomplete_external_validation_custody_attestation"
+    reg_sha = str(receipt.get("registry_sha256", "")).strip().lower()
+    if len(reg_sha) != 64 or any(c not in "0123456789abcdef" for c in reg_sha):
+        return False, "missing_or_malformed_external_registry_sha256"
+    # Bind against local repository registry only when a non-prospective authenticated approval exists.
+    return False, "prospective_policy_pending_owner_and_qualified_review_0_of_20"
+
+
 def propagate_upstream_qualification(
     *,
     upstream_statuses: dict[str, str] | None = None,
@@ -85,6 +111,7 @@ def propagate_upstream_qualification(
     discretization_verified: bool | None = None,
     diagnostics_available: bool | None = None,
     independent_validation_accepted: bool = False,
+    external_validation_receipt: dict[str, Any] | None = None,
     limit_exceeded: bool = False,
     budget_exceeded: bool = False,
     cancelled: bool = False,
@@ -96,7 +123,8 @@ def propagate_upstream_qualification(
     """Propagate upstream evidence/provenance constraints fail-closed without contradictory promotion.
 
     Omitted diagnostic evidence (`None`) is treated as unavailable/unknown rather than verified (`§65`),
-    and unrecognized upstream status tags fail closed via strict allowlist (`§66`).
+    unrecognized upstream status tags fail closed via strict allowlist (`§66`), and unauthenticated
+    caller-supplied booleans cannot declare authoritative physical validation accepted (`F8 §96`).
     """
     upstream = dict(upstream_statuses or {})
     limitations: list[str] = []
@@ -128,7 +156,17 @@ def propagate_upstream_qualification(
     in_domain_supported = not bool(unsupported_reason) and not bool(outside_domain)
     execution_ok = not bool(budget_exceeded) and not bool(cancelled) and not bool(numerical_failure) and not bool(invalid_input)
     numerical_ok = diag_present and iter_conv_ok and disc_ok and execution_ok
-    model_validated = bool(independent_validation_accepted and not has_unqualified_upstream and in_domain_supported and numerical_ok)
+
+    auth_ok, auth_note = _verify_authenticated_external_validation(external_validation_receipt)
+    if independent_validation_accepted and not auth_ok:
+        limitations.append(auth_note)
+    model_validated = bool(
+        auth_ok
+        and independent_validation_accepted
+        and not has_unqualified_upstream
+        and in_domain_supported
+        and numerical_ok
+    )
 
     if unsupported_reason:
         impl = ImplementationStatus.UNSUPPORTED

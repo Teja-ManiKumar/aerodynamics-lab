@@ -41,8 +41,8 @@ def test_phase10_status_consistency_contradictory_combinations() -> None:
     assert outside["physical_evidence_status"] == PhysicalEvidenceStatus.VALIDATION_INCOMPLETE.value
     assert outside["engineering_decision_status"] == EngineeringDecisionStatus.OUTSIDE_MODEL_DOMAIN.value
 
-    # 3. Independently validated model predicting an adverse physical limit:
-    #    model remains validated, while operating decision is MODELED_LIMIT_EXCEEDED and promoted_to_validated=False.
+    # 3. Unauthenticated caller boolean `independent_validation_accepted=True` must FAIL CLOSED (F8 §96)
+    #    while still preserving adverse-limit classification (MODELED_LIMIT_EXCEEDED != ACCEPTED/promoted).
     adverse_validated = propagate_upstream_qualification(
         independent_validation_accepted=True,
         limit_exceeded=True,
@@ -50,11 +50,12 @@ def test_phase10_status_consistency_contradictory_combinations() -> None:
         iterative_converged=True,
         discretization_verified=True,
     )
-    assert adverse_validated["model_validated"] is True
+    assert adverse_validated["model_validated"] is False
     assert adverse_validated["adverse_outcome_predicted"] is True
-    assert adverse_validated["physical_evidence_status"] == PhysicalEvidenceStatus.ACCEPTED_WITHIN_DOMAIN.value
+    assert adverse_validated["physical_evidence_status"] == PhysicalEvidenceStatus.VALIDATION_INCOMPLETE.value
     assert adverse_validated["engineering_decision_status"] == EngineeringDecisionStatus.MODELED_LIMIT_EXCEEDED.value
     assert adverse_validated["promoted_to_validated"] is False
+    assert "unauthenticated_software_caller_cannot_self_promote" in adverse_validated["propagated_limitations"]
 
     # 4. Budget termination is NOT an aircraft limit failure
     budget_cut = propagate_upstream_qualification(

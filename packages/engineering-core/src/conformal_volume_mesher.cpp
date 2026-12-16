@@ -1403,6 +1403,61 @@ OverlapRedistributionDiagnostics apply_overlap_weighted_redistribution(
     return d;
 }
 
+void align_axis_coords_to_thin_spans(
+    std::vector<double> &ax,
+    const std::vector<std::array<double, 2>> &component_spans_m) {
+    if (ax.size() < 6 || component_spans_m.empty()) return;
+    const double dom_span = ax.back() - ax.front();
+    if (!std::isfinite(dom_span) || dom_span <= 0.0) return;
+
+    struct ThinCandidate {
+        double c_mid = 0.0;
+        double half_b = 0.0;
+    };
+    std::vector<ThinCandidate> cands;
+    cands.reserve(component_spans_m.size());
+    for (const auto &sp : component_spans_m) {
+        if (!std::isfinite(sp[0]) || !std::isfinite(sp[1]) || !(sp[1] > sp[0])) continue;
+        const double span_b = sp[1] - sp[0];
+        if (span_b >= 0.35 * dom_span) continue;
+        const double c_mid = 0.5 * (sp[0] + sp[1]);
+        if (c_mid <= ax.front() || c_mid >= ax.back()) continue;
+        const double half_b = std::max(0.25 * span_b, 1e-5);
+        cands.push_back({c_mid, half_b});
+    }
+    std::sort(cands.begin(), cands.end(), [](const ThinCandidate &a, const ThinCandidate &b) {
+        return a.c_mid < b.c_mid;
+    });
+
+    std::vector<bool> locked(ax.size(), false);
+    locked.front() = true;
+    locked.back() = true;
+
+    for (const auto &cand : cands) {
+        int best_k = -1;
+        double best_dist = std::numeric_limits<double>::max();
+        for (std::size_t k = 2; k + 2 < ax.size(); ++k) {
+            if (locked[k - 1] || locked[k] || locked[k + 1]) continue;
+            if (ax[k - 2] < cand.c_mid - cand.half_b && ax[k + 2] > cand.c_mid + cand.half_b) {
+                const double dist = std::abs(ax[k] - cand.c_mid);
+                if (dist < best_dist) {
+                    best_dist = dist;
+                    best_k = static_cast<int>(k);
+                }
+            }
+        }
+        if (best_k >= 2) {
+            const std::size_t k = static_cast<std::size_t>(best_k);
+            ax[k - 1] = cand.c_mid - cand.half_b;
+            ax[k] = cand.c_mid;
+            ax[k + 1] = cand.c_mid + cand.half_b;
+            locked[k - 1] = true;
+            locked[k] = true;
+            locked[k + 1] = true;
+        }
+    }
+}
+
 ConformalCfdMesh build_cutcell_cfd_mesh(
     const std::vector<std::array<float, 3>> &verts,
     const std::vector<std::uint32_t> &indices,
@@ -1473,25 +1528,35 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                                  (cfg.custom_x_coords_m.size() == static_cast<std::size_t>(nx + 1)) &&
                                  (cfg.custom_y_coords_m.size() == static_cast<std::size_t>(ny + 1)) &&
                                  (cfg.custom_z_coords_m.size() == static_cast<std::size_t>(nz + 1));
-    auto align_thin_span = [](std::vector<double> ax, double bmin_a, double bmax_a) {
-        if (ax.size() < 6 || !(bmax_a > bmin_a)) return ax;
-        const double span_b = bmax_a - bmin_a;
-        const double span_dom = ax.back() - ax.front();
-        if (span_b <= 0.0 || span_b >= 0.35 * span_dom) return ax;
-        // Ensure at least two interior planes bracket thin geometry cleanly when adaptive thin alignment is requested.
-        const double c_mid = 0.5 * (bmin_a + bmax_a);
-        const std::size_t mid_i = ax.size() / 2;
-        if (mid_i >= 2 && mid_i + 2 < ax.size()) {
-            const double half_b = std::max(0.25 * span_b, 1e-5);
-            const double left_lo = ax[mid_i - 2];
-            const double right_hi = ax[mid_i + 2];
-            if (left_lo < c_mid - half_b && right_hi > c_mid + half_b) {
-                ax[mid_i - 1] = c_mid - half_b;
-                ax[mid_i] = c_mid;
-                ax[mid_i + 1] = c_mid + half_b;
+    auto collect_component_spans = [&](std::array<std::vector<std::array<double, 2>>, 3> &out_spans) {
+        std::map<int, std::array<Vec3d, 2>> comp_boxes;
+        const bool have_sids = (cfg.tri_solid_ids.size() == (indices.size() / 3));
+        const std::size_t n_tris = indices.size() / 3;
+        for (std::size_t ti = 0; ti < n_tris; ++ti) {
+            const int sid = have_sids ? cfg.tri_solid_ids[ti] : 0;
+            auto it = comp_boxes.find(sid);
+            if (it == comp_boxes.end()) {
+                it = comp_boxes.emplace(sid, std::array<Vec3d, 2>{
+                    Vec3d{1e30, 1e30, 1e30}, Vec3d{-1e30, -1e30, -1e30}}).first;
+            }
+            for (int k = 0; k < 3; ++k) {
+                const auto &vp = verts[indices[3 * ti + k]];
+                it->second[0].x = std::min<double>(it->second[0].x, vp[0]);
+                it->second[0].y = std::min<double>(it->second[0].y, vp[1]);
+                it->second[0].z = std::min<double>(it->second[0].z, vp[2]);
+                it->second[1].x = std::max<double>(it->second[1].x, vp[0]);
+                it->second[1].y = std::max<double>(it->second[1].y, vp[1]);
+                it->second[1].z = std::max<double>(it->second[1].z, vp[2]);
             }
         }
-        return ax;
+        for (const auto &kv : comp_boxes) {
+            out_spans[0].push_back({kv.second[0].x, kv.second[1].x});
+            out_spans[1].push_back({kv.second[0].y, kv.second[1].y});
+            out_spans[2].push_back({kv.second[0].z, kv.second[1].z});
+        }
+        out_spans[0].push_back({surf.bmin.x, surf.bmax.x});
+        out_spans[1].push_back({surf.bmin.y, surf.bmax.y});
+        out_spans[2].push_back({surf.bmin.z, surf.bmax.z});
     };
     std::vector<double> xs = has_custom_axes
                                  ? cfg.custom_x_coords_m
@@ -1503,9 +1568,11 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                                  ? cfg.custom_z_coords_m
                                  : make_stretched_axis(dom_min.z, surf.bmin.z, surf.bmax.z, dom_max.z, nz, cfg.cluster_to_body);
     if (!has_custom_axes && cfg.align_axes_to_thin_features) {
-        xs = align_thin_span(std::move(xs), surf.bmin.x, surf.bmax.x);
-        ys = align_thin_span(std::move(ys), surf.bmin.y, surf.bmax.y);
-        zs = align_thin_span(std::move(zs), surf.bmin.z, surf.bmax.z);
+        std::array<std::vector<std::array<double, 2>>, 3> comp_spans;
+        collect_component_spans(comp_spans);
+        align_axis_coords_to_thin_spans(xs, comp_spans[0]);
+        align_axis_coords_to_thin_spans(ys, comp_spans[1]);
+        align_axis_coords_to_thin_spans(zs, comp_spans[2]);
     }
 
     res.nx = nx; res.ny = ny; res.nz = nz;

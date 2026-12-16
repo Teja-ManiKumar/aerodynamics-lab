@@ -1,0 +1,146 @@
+{
+  "schema_version": "1.0",
+  "phase": "F8_FINAL_ENGINEERING_INTEGRATION_INDUSTRIAL_PRODUCT_MATURITY_RELEASE_PREPARATION",
+  "baseline_commit": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+  "previous_f7_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49792366181",
+  "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW",
+  "license": "Elastic-2.0",
+  "canonical_registry_snapshot": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "registered_external_sources": 70,
+    "historical_development_campaigns": 20,
+    "independent_physical_acceptance": "0/20",
+    "status": "PRESERVED_UNMODIFIED"
+  },
+  "overall_release_disposition": {
+    "software_engineering_release_candidate": "READY_FOR_UNSIGNED_WINDOWS_RC_REVIEW",
+    "independent_physical_validation": "OPEN_EXTERNAL",
+    "airworthiness_or_regulatory_certification": "NOT_CLAIMED"
+  },
+  "qualification_axes": [
+    {
+      "axis_id": "1_mathematical_and_numerical_verification",
+      "title": "Mathematical and numerical verification",
+      "status": "PASS_SOFTWARE_VERIFIED",
+      "evidence": [
+        "Taylor 9-mode incompatible-mode static-condensed C3D8I hexahedron (compute_h8_c3d8i_operators): L/h=20 3-grid slender cantilever Timoshenko errors [2.26224%, 1.248%, 0.833503%]; distorted affine patch nodal error 6.50521e-19 m; free thermal stress near-zero.",
+        "Structural Phase 6A verification suite: 14/14 negative controls passed including 8-GP inverted-hex Jacobian rejection before centroid detJ0 evaluation.",
+        "Cut-cell FVM & GCI: Couette/Poiseuille analytical profiles, controlled wing 3-grid lift GCI = 1.7616%, F7 GCI synthetic quadratic study p=2.0, GCI=2.8626%, 6 negative GCI cases rejected.",
+        "F8 V&V verification suite (--f8-fast): union (1.49333 m^3 / 7.96 m^2), 10/10 domain shape checks, C3D8I cantilever 0.833503%, N08 structural mass check, and engineering-core CTest 16/16."
+      ],
+      "limitations_and_open_items": [
+        "C3D8I covers linear small-strain thermoelastic continuum only; 1-layer bolted flange prying (solve_bolt_pretension_joint_3d) remains explicitly blocked.",
+        "Controlled-wing 1.7616% GCI is spatial discretization only for lift; viscous/turbulent drag & moment validation against wind-tunnel holdouts remains OPEN."
+      ]
+    },
+    {
+      "axis_id": "2_cad_geometry_and_material_integrity",
+      "title": "CAD geometry and material integrity",
+      "status": "PASS_SOFTWARE_VERIFIED",
+      "evidence": [
+        "Authoritative OCCT B-Rep via CadQuery/python_runtime; RoundedPlate STEP export & volume oracle verified (0.000785807 m^3 / 1.241575 kg bundled RC probe).",
+        "Freeform sketcher symmetric extrude_cut fixed in packages/geometry/freeform_cad.py.",
+        "Multi-solid CustomPart material assignment fails closed with UNASSIGNED_SOLID_GLOBAL_FALLBACK for untagged/inserted solids in cad_mesh_builder.cpp.",
+        "Presentation PBR appearance controls (uCustomPbr metalness/roughness), section cut, explode, and tessellation LODs preserve identical analysis_scene SHA-256 and assembly mass.",
+        "Native CAD & workbench CTest suite: 17/17."
+      ],
+      "limitations_and_open_items": [
+        "Discrete subdivision union remains an approximation when used outside exact OCCT B-Rep STEP export.",
+        "Experimental material coupon qualification and laminate scatter characterization remain externally OPEN."
+      ]
+    },
+    {
+      "axis_id": "3_software_regression_and_governance",
+      "title": "Software regression and governance",
+      "status": "PASS_SOFTWARE_VERIFIED",
+      "evidence": [
+        "C++ engineering-core CTest: 16/16 passing.",
+        "C++ apps/native CTest: 17/17 passing.",
+        "Python pytest suite under locked .local/cad-venv verified cleanly (exact counts recorded after final edits).",
+        "All 5 governance integrity checks pass: check_master_plan.py --check, reconcile_registry.py --check, export_contracts.py --check, build_scientific_dossier.py --check, generate_capability_matrix.py --check.",
+        "GitHub Actions remote CI (6/6 jobs) verified on push."
+      ],
+      "limitations_and_open_items": [
+        "Automated CTest/pytest verifies software contracts, fail-closed refusals, and numerical solutions; it does not substitute for physical experiments."
+      ]
+    },
+    {
+      "axis_id": "4_workflow_and_interface_remediation",
+      "title": "Workflow and interface remediation",
+      "status": "PASS_DEVELOPER_VERIFIED",
+      "evidence": [
+        "Reconciled all tracked findings from independent audits Round 1 (D01-D19, I01-I02, S01-S03), Round 2 (N01-N10, GAP01, GAP03), and Round 3 (UI01-UI14).",
+        "Repaired UI13 Ctrl+S swapped save-dialog parameters and SAVED/MODIFIED*/DRAFT status display, UI10 custom PBR fragment shader uniforms, UI14 body vs airframe density clarity, I01/UI11 compact scientific precision formatting, UI12 widened Results table columns, and freeform symmetric cut + Py VLM stale-cache clearing.",
+        "Inspected rendered GUI screenshots covering 4-view, fixed-wing Cp, viscous CFD, nonlinear FEA Von Mises stress, composite damage global scalar readout, section cut, freeform OCCT sketcher, mechanical mates, zebra curvature, and embedded VLM Cp."
+      ],
+      "limitations_and_open_items": [
+        "Independent Astra re-evaluation remains suspended by owner instruction pending explicit re-authorization."
+      ]
+    },
+    {
+      "axis_id": "5_windows_lifecycle_and_primary_host_performance",
+      "title": "Windows lifecycle and primary host performance",
+      "status": "PASS_ON_PRIMARY_16GB_HOST",
+      "evidence": [
+        "Primary Windows 11 16 GB host stress screening: sequential_start_stop 30/30 (rc=0), second_instance_guard 20/20 (rc=0), allow_multi_instance 20/20 (rc=0).",
+        "Visible OpenGL 3.3 + ImGui DwmFlush frame-paced rendering: Benchmark200 mean_fps=59.9787 (p50=16.6567 ms, p95=17.6161 ms, cpu_render=2.4909 ms, peak_ws=325.8 MB, private=131.9 MB).",
+        "Benchmark2000 (1820 instanced components, 60400 tris): mean_fps=59.9746 (p50=16.5830 ms, p95=17.5177 ms, cpu_render=2.5000 ms, peak_ws=325.2 MB, private=132.3 MB)."
+      ],
+      "limitations_and_open_items": [
+        "Tested only on primary 16 GB Windows 11 host.",
+        "External 8 GB low-memory tier and additional GPU/driver vendor tiers (P0D-027, P0D-031) remain OPEN pending multi-machine physical hardware."
+      ]
+    },
+    {
+      "axis_id": "6_standalone_windows_package_and_supply_chain",
+      "title": "Standalone Windows package and supply chain",
+      "status": "PASS_UNSIGNED_WINDOWS_RC",
+      "evidence": [
+        "Staged dist/AerodynamicsLab-F8-RC and archive dist/AerodynamicsLab-F8-RC-win64.zip with 12794 verified payload files, bundled python_runtime (OCCT/CadQuery/numpy/scipy/ezdxf), CycloneDX SBOM, and NOTICE/LICENSE.",
+        "verify_staged_package_integrity strict filesystem SHA-256 verification passed (integrity_ok=true, capability_verified).",
+        "Stripped clean-PATH (%WINDIR%\\System32;%WINDIR% without USERPROFILE/HOME) extraction into spaces+Unicode path verified zero .local leaks inside install tree, working OCCT RoundedPlate STEP probe, and 4/4 negative tamper rejections."
+      ],
+      "limitations_and_open_items": [
+        "Windows executable and installer remain unsigned (see axis 8)."
+      ]
+    },
+    {
+      "axis_id": "7_cross_platform_unix_interactive_ui",
+      "title": "Cross-platform Linux and macOS interactive UI",
+      "status": "OPEN_PARTIAL",
+      "evidence": [
+        "Linux headless builds, Python/C++ CI tests, and Unix staging scripts (package_unix_app.py) run in CI and developer scripts."
+      ],
+      "limitations_and_open_items": [
+        "Interactive GPU OpenGL GUI testing on physical Linux desktop/Wayland/X11 and Apple macOS (including Apple Silicon Universal binary & Gatekeeper notarization) remains OPEN."
+      ]
+    },
+    {
+      "axis_id": "8_windows_code_signing_and_notarization",
+      "title": "Windows Authenticode signing and distribution notarization",
+      "status": "OPEN_EXTERNAL",
+      "evidence": [
+        "scripts/sign_windows_release.ps1 and SHA-256 checksum/SBOM generation are implemented and tested."
+      ],
+      "limitations_and_open_items": [
+        "Organization code-signing certificate (EV/OV Authenticode), hardware HSM/timestamp signing secrets, SmartScreen reputation, and Apple Developer notarization credentials are external owner/IT dependencies."
+      ]
+    },
+    {
+      "axis_id": "9_independent_physical_validation_and_certification",
+      "title": "Independent physical validation and regulatory certification",
+      "status": "OPEN_EXTERNAL",
+      "evidence": [
+        "Prospective validation gate implemented fail-closed in packages/physics/validation/credibility.py and physical_evidence_pipeline.py; unauthenticated caller booleans cannot self-promote.",
+        "JCGM 100 GUM covariance, Saltelli Sobol UQ, and ASME V&V 20 comparison metric verified against analytical test fixtures."
+      ],
+      "limitations_and_open_items": [
+        "All 20 historical campaigns remain DEVELOPMENT under PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW (0/20 physically accepted).",
+        "Canonical physical validation/custody gates (P0A-027 through P0A-033, P0A-040) and physical test rigs/wind-tunnel/flight telemetry remain externally OPEN.",
+        "No DO-178C, FAA/EASA airworthiness, or universal sim-to-real equivalence claim is made."
+      ]
+    }
+  ]
+}

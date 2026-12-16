@@ -3690,6 +3690,138 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(!wb->cfd_fea_cache.structural_loaded_from_cfd);
     }
 
+    // F8 Audit Remediation, Digest v4, Study Isolation, Presentation Invariance & Exact Geometry Checks
+    {
+        // 1. §23 CustomPart assembly with inserted unmapped solid must fail closed on material resolution
+        //    (never inherit custom_part's active structural material onto untagged inserted parts).
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.structural_material_id = "alu_6061_t6";
+        aerolab::InsertedLibraryPart ins;
+        ins.instance_id = "f8_unmapped_ins";
+        ins.name = "Unmapped Housing";
+        ins.category = "custom";
+        ins.mass_kg = 0.05;
+        ins.od_mm = 40.0f;
+        ins.height_mm = 15.0f;
+        ins.pos_m = {0.15f, 0.0f, 0.02f};
+        wb->params.inserted_parts.push_back(ins);
+        wb->rebuild_geometry();
+        LAB_CHECK(!wb->analysis_scene.all_solid_materials_resolved);
+        LAB_CHECK(wb->analysis_scene.has_unrecognized_material_fallback);
+        LAB_CHECK(wb->analysis_scene.solid_regions.size() >= 2);
+        bool saw_unassigned = false;
+        for (const auto &sr : wb->analysis_scene.solid_regions) {
+            if (!sr.material_resolved && sr.material_provenance == "UNASSIGNED_SOLID_GLOBAL_FALLBACK") {
+                saw_unassigned = true;
+            }
+        }
+        LAB_CHECK(saw_unassigned);
+
+        // 2. §28-29 Trajectory digest v4 covers flight parameters & results cleanly
+        wb->new_project(aerolab::VehicleFamily::Multirotor);
+        wb->rebuild_geometry();
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        const std::string tdig_1 = wb->evidence.result_sha256;
+        LAB_CHECK(tdig_1.size() == 64);
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        LAB_CHECK(wb->evidence.result_sha256 == tdig_1);
+        wb->params.battery_capacity_ah = 4.5f;
+        wb->rebuild_geometry();
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        LAB_CHECK(wb->evidence.result_sha256.size() == 64 && wb->evidence.result_sha256 != tdig_1);
+
+        // 3. §30 Reloaded unconverged study history preserves converged=false + Conformal 3D C3D8I label & digest
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "alu_6061_t6";
+        wb->params.nonlinear_fea_mode = 0;
+        wb->params.fea_load_factor_g = 2.0f;
+        wb->rebuild_geometry();
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.has_conformal_fea);
+        LAB_CHECK(wb->cfd_fea_cache.structural_solver_label == "Native Conformal C3D8I FEM");
+        const std::string conf_digest = wb->cfd_fea_cache.result_sha256;
+        LAB_CHECK(conf_digest.size() == 64);
+
+        aerolab::AppWorkbench::StudyLineageRecord unconv_rec;
+        unconv_rec.study_id = "f8_unconv_study";
+        unconv_rec.kind = "UnconvergedTest";
+        unconv_rec.solver_label = "TestSolver";
+        unconv_rec.engineering_input_sha256 = wb->doc_meta.engineering_input_sha256;
+        unconv_rec.analysis_mesh_sha256 = wb->analysis_scene.analysis_mesh_sha256;
+        unconv_rec.document_revision = wb->doc_meta.document_revision;
+        unconv_rec.converged = false;
+        unconv_rec.accepted = false;
+        unconv_rec.summary = "NOT_CONVERGED";
+        wb->study_history.push_back(std::move(unconv_rec));
+        const std::filesystem::path f8_unconv_path = f1_dir / "f8_unconv.aero.json";
+        LAB_CHECK(wb->save_project_file(f8_unconv_path));
+        LAB_CHECK(wb->open_project_file(f8_unconv_path));
+        LAB_CHECK(!wb->study_history.empty());
+        LAB_CHECK(!wb->study_history.back().converged);
+
+        // 4. §33-34 Cross-discipline study isolation & load_embedded_cfd_fea_json clearing stale native cache
+        const std::filesystem::path f8_vlm_json = f1_dir / "f8_vlm_screening.json";
+        {
+            std::ofstream vf(f8_vlm_json);
+            vf << "{\n"
+               << "  \"n_aero_panels\": 2,\n"
+               << "  \"n_fluid_cells\": 128,\n"
+               << "  \"n_solid_elems\": 16,\n"
+               << "  \"peak_suction_cp\": -0.75,\n"
+               << "  \"peak_vm_mpa\": 12.5,\n"
+               << "  \"panel_cp\": [-0.5, -0.3],\n"
+               << "  \"panel_von_mises_mpa\": [10.0, 12.5],\n"
+               << "  \"streamlines\": [[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]]]\n"
+               << "}\n";
+        }
+        aerolab::EmbeddedCfdFeaCache iso_cache = wb->cfd_fea_cache;
+        iso_cache.has_conformal_fea = true;
+        iso_cache.has_nonlinear_fea = true;
+        iso_cache.has_viscous_3d = true;
+        iso_cache.cfd_ref_dynamic_pressure_pa = 250.0;
+        iso_cache.structural_loaded_from_cfd = true;
+        LAB_CHECK(aerolab::load_embedded_cfd_fea_json(f8_vlm_json, iso_cache));
+        LAB_CHECK(iso_cache.has_field);
+        LAB_CHECK(!iso_cache.has_conformal_fea);
+        LAB_CHECK(!iso_cache.has_nonlinear_fea);
+        LAB_CHECK(!iso_cache.has_viscous_3d);
+        LAB_CHECK(iso_cache.cfd_ref_dynamic_pressure_pa == 0.0);
+        LAB_CHECK(!iso_cache.structural_loaded_from_cfd);
+        LAB_CHECK(iso_cache.status_summary.find("Python VLM") != std::string::npos);
+
+        // 5. Presentation invariance across Low/Medium/High tessellation, Ortho, Section Cut, Explode & Appearance
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "alu_6061_t6";
+        wb->rebuild_geometry();
+        const std::size_t ref_an_verts = wb->analysis_scene.vertices.size();
+        const std::string ref_an_sha = wb->analysis_scene.analysis_mesh_sha256;
+        const double ref_mass = wb->evidence.total_mass_kg;
+
+        wb->graphics.visual_tessellation_scale = 0.5f; // Low
+        wb->graphics.perspective_projection = false;   // Ortho
+        wb->section_cut.enabled = true;
+        wb->params.explode_factor = 0.8f;
+        wb->custom_part_appearance = {"matte_carbon", {0.2f, 0.25f, 0.3f}, 0.15f, 0.85f, 0.04f, 1.0f};
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->scene.has_custom_pbr);
+        LAB_CHECK(std::abs(wb->scene.custom_pbr_roughness - 0.85f) < 1e-5f);
+        LAB_CHECK(wb->analysis_scene.vertices.size() == ref_an_verts);
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == ref_an_sha);
+        LAB_CHECK(std::abs(wb->evidence.total_mass_kg - ref_mass) < 1e-12);
+
+        wb->graphics.visual_tessellation_scale = 2.0f; // High
+        wb->graphics.perspective_projection = true;
+        wb->section_cut.enabled = false;
+        wb->params.explode_factor = 0.0f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->analysis_scene.vertices.size() == ref_an_verts);
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == ref_an_sha);
+        LAB_CHECK(std::abs(wb->evidence.total_mass_kg - ref_mass) < 1e-12);
+    }
+
     wb->shutdown();
     std::filesystem::remove_all(f1_dir);
 }

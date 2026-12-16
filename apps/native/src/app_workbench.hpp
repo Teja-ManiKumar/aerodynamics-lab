@@ -220,6 +220,8 @@ private:
         std::uint64_t document_revision = 0;
         bool canceled = false;
         bool failed = false;
+        bool fluid_participant_ok = true;
+        bool struct_participant_ok = true;
         std::string export_banner;
         std::string cfd_source_study_id;
         EmbeddedCfdFeaCache updated_cache;

@@ -1079,10 +1079,11 @@ void AppWorkbench::draw_left_feature_tree() {
         ImGui::AlignTextToFramePadding();
     }
     ImGui::Text("%s", params.project_name.c_str());
-    ImGui::TextDisabled("ID %s | Rev %d | Eng %s",
+    ImGui::TextDisabled("ID %s | Rev %d | Eng %s | %s",
                         doc_meta.project_id.empty() ? "-" : doc_meta.project_id.substr(0, 8).c_str(),
                         doc_meta.document_revision,
-                        short_sha(doc_meta.engineering_input_sha256).c_str());
+                        short_sha(doc_meta.engineering_input_sha256).c_str(),
+                        doc_meta.active_file_path.empty() ? "DRAFT(unsaved)" : (has_unsaved_changes() ? "MODIFIED*" : "SAVED"));
     ImGui::Separator();
 
     if (!last_failed_feature_id.empty()) {
@@ -1219,7 +1220,9 @@ void AppWorkbench::draw_left_feature_tree() {
             app_changed = true;
         }
         app_changed |= ImGui::ColorEdit3("Tint", custom_part_appearance.base_color.data(), ImGuiColorEditFlags_NoInputs);
+        app_changed |= ImGui::SliderFloat("Metal", &custom_part_appearance.metalness, 0.0f, 1.0f, "%.2f");
         app_changed |= ImGui::SliderFloat("Rough", &custom_part_appearance.roughness, 0.04f, 0.95f, "%.2f");
+        app_changed |= ImGui::SliderFloat("Alpha", &custom_part_appearance.opacity, 0.12f, 1.0f, "%.2f");
         if (app_changed) {
             rebuild_geometry();
         }
@@ -2033,12 +2036,13 @@ void AppWorkbench::draw_right_inspector() {
                 }
                 changed = true;
             }
-            ImGui::TextDisabled("Active E=%.2f GPa | Sy=%.0f MPa (%s) | Part rho=%.0f kg/m3 [%s]",
+            ImGui::TextDisabled("Airframe Material (%s): E=%.2f GPa, Sy=%.0f MPa | Active Solid Body rho=%.0f kg/m3 [%s]%s",
+                                params.structural_material_id.c_str(),
                                 params.structural_youngs_modulus_pa * 1e-9,
                                 params.structural_yield_mpa,
-                                params.structural_material_id.c_str(),
                                 params.active_part.density_kg_m3,
-                                params.active_part.density_provenance.c_str());
+                                params.active_part.density_provenance.c_str(),
+                                (scene.solid_regions.size() > 1) ? " (Multi-Region)" : "");
 
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
@@ -2064,20 +2068,33 @@ void AppWorkbench::draw_right_inspector() {
 
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("C++20 Physics & Electronics", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto fmt_compact = [](char *buf, std::size_t cap, double v) {
+            const double av = std::abs(v);
+            if (!std::isfinite(v)) std::snprintf(buf, cap, "N/A");
+            else if (av > 0.0 && av < 0.01) std::snprintf(buf, cap, "%.2e", v);
+            else std::snprintf(buf, cap, "%.3f", v);
+        };
+        char m_buf[24], tw_buf[24], l_buf[24], fos_buf[24], rho_buf[24];
         if (params.unit_system == DisplayUnitSystem::AviationImperial) {
-            ImGui::Text("Mass: %.2f lb | T/W: %.2fx (Lift: %.1f lbf)",
-                        evidence.total_mass_kg * 2.20462, evidence.thrust_to_weight, evidence.lift_n * 0.224809);
+            fmt_compact(m_buf, sizeof(m_buf), evidence.total_mass_kg * 2.20462);
+            fmt_compact(tw_buf, sizeof(tw_buf), evidence.thrust_to_weight);
+            fmt_compact(l_buf, sizeof(l_buf), evidence.lift_n * 0.224809);
+            ImGui::Text("Mass: %s lb | T/W: %sx (Lift: %s lbf)", m_buf, tw_buf, l_buf);
             ImGui::Text("Span: %.2f ft | Speed: %.1f kts (%.1f ft/s)",
                         params.wingspan_m * 3.28084, params.airspeed_m_s * 1.94384, params.airspeed_m_s * 3.28084);
         } else {
-            ImGui::Text("Mass: %.3f kg | T/W: %.2fx", evidence.total_mass_kg, evidence.thrust_to_weight);
+            fmt_compact(m_buf, sizeof(m_buf), evidence.total_mass_kg);
+            fmt_compact(tw_buf, sizeof(tw_buf), evidence.thrust_to_weight);
+            ImGui::Text("Mass: %s kg | T/W: %sx", m_buf, tw_buf);
         }
         ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
         ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
-        ImGui::Text("Wind: %.1f %s | Rho: %.3f | FoS: %.2fx",
+        fmt_compact(rho_buf, sizeof(rho_buf), evidence.air_density_kg_m3);
+        fmt_compact(fos_buf, sizeof(fos_buf), evidence.structural_fos);
+        ImGui::Text("Wind: %.1f %s | Rho: %s | FoS: %sx",
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? (evidence.wind_speed_m_s * 1.94384) : evidence.wind_speed_m_s,
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? "kts" : "m/s",
-                    evidence.air_density_kg_m3, evidence.structural_fos);
+                    rho_buf, fos_buf);
         ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx) | Wire: %.2fV [<=%.0fA, x%.2f]",
                     evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
                     evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
@@ -2251,12 +2268,12 @@ void AppWorkbench::draw_results_panel() {
     if (ImGui::CollapsingHeader("Study Run History & Lineage", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (study_history.empty()) {
             ImGui::TextDisabled("No CFD or FEA studies executed in this project session yet.");
-        } else if (ImGui::BeginTable("##study_lineage_tbl", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Study");
-            ImGui::TableSetupColumn("Solver");
-            ImGui::TableSetupColumn("Rev");
-            ImGui::TableSetupColumn("Status");
-            ImGui::TableSetupColumn("Lineage");
+        } else if (ImGui::BeginTable("##study_lineage_tbl", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollX)) {
+            ImGui::TableSetupColumn("Study", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+            ImGui::TableSetupColumn("Solver", ImGuiTableColumnFlags_WidthStretch, 1.8f);
+            ImGui::TableSetupColumn("Rev", ImGuiTableColumnFlags_WidthStretch, 0.5f);
+            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+            ImGui::TableSetupColumn("Lineage", ImGuiTableColumnFlags_WidthStretch, 1.6f);
             ImGui::TableHeadersRow();
             for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
                 const bool current = (it->engineering_input_sha256 == doc_meta.engineering_input_sha256);
@@ -2560,7 +2577,7 @@ void AppWorkbench::draw_modals() {
             if (!doc_meta.active_file_path.empty()) {
                 save_project_file_detailed(doc_meta.active_file_path);
             } else {
-                const auto path = native_save_file_dialog("Save Aerodynamics Lab Project", "json", "project.v2.json");
+                const auto path = native_save_file_dialog("project.v2.json", "JSON Project", "json");
                 if (!path.empty()) save_project_file_detailed(std::filesystem::path(path));
             }
         }

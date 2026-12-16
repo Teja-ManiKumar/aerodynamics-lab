@@ -1250,7 +1250,7 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 if bool(feat.get("flip_direction", False)):
                     dir_sign *= -1.0
                 vec = n_ax * (dir_sign * depth_m * 1000.0)
-                if bool(feat.get("symmetric", False)) and op == "extrude_boss":
+                if bool(feat.get("symmetric", False)) and op in {"extrude_boss", "extrude_cut"}:
                     p_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(0.5 * vec).tolist())).Shape())
                     n_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(-0.5 * vec).tolist())).Shape())
                     prism = p_half.fuse(n_half)

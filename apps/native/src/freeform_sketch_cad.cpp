@@ -1553,8 +1553,22 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     cache.has_field = true;
     cache.has_viscous_3d = false;
     cache.has_nonlinear_fea = false;
-    cache.status_summary = "3D VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                           std::to_string(cache.n_fluid_cells) + " viz cells) + C3D8 FEM (" +
+    cache.has_conformal_fea = false;
+    cache.viscous_res = {};
+    cache.nonlinear_res = {};
+    cache.last_conformal_fea_res = {};
+    cache.last_unstruct_rans = {};
+    cache.structural_loaded_from_cfd = false;
+    cache.cfd_source_study_id.clear();
+    // Screening VLM is not a volumetric CFD pressure field for native C3D8 FEA coupling.
+    cache.cfd_ref_dynamic_pressure_pa = 0.0;
+    cache.cfd_ref_pressure_pa = 0.0;
+    cache.panel_cf.clear();
+    cache.panel_y_plus.clear();
+    cache.panel_damage_fi.clear();
+    cache.panel_plastic_strain.clear();
+    cache.status_summary = "Python VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
+                           std::to_string(cache.n_fluid_cells) + " viz cells) + Wingbox Screening (" +
                            std::to_string(cache.n_solid_elems) + " hex) Solved";
     return true;
 }

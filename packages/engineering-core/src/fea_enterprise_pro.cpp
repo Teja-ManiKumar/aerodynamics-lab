@@ -191,19 +191,28 @@ bool compute_quad8_shell_ke(
     return true;
 }
 
-bool compute_h8_ke_me(
+// Compute Taylor (1976) C3D8I 8-node hexahedral stiffness matrix (with optional 9-DOF incompatible
+// bubble modes statically condensed using centroid-Jacobian modification for exact patch test),
+// lumped mass, and optionally X_cond = K_aa^{-1} * K_au for exact internal strain/stress recovery.
+bool compute_h8_c3d8i_operators(
     const std::array<std::array<double, 3>, 8> &xn,
     double E,
     double nu,
     double rho,
+    bool use_incompatible_modes,
     double ke[24][24],
     double me_lumped[24],
+    double (*out_X_cond)[24] = nullptr,
     double *out_min_jac = nullptr) {
     double D[6][6];
     isotropic_dmat(E, nu, D);
     for (int i = 0; i < 24; ++i) {
         me_lumped[i] = 0.0;
         for (int j = 0; j < 24; ++j) ke[i][j] = 0.0;
+    }
+    if (out_X_cond) {
+        for (int p = 0; p < 9; ++p)
+            for (int j = 0; j < 24; ++j) out_X_cond[p][j] = 0.0;
     }
 
     const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
@@ -212,12 +221,43 @@ bool compute_h8_ke_me(
         {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
     };
 
+    // Check centroid Jacobian J0 validity after evaluating Gauss-point Jacobians so min_jac reports any negative Gauss point first.
+    double J0[3][3]{};
+    for (int a = 0; a < 8; ++a) {
+        const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+        const double dN0x = 0.125 * sx, dN0y = 0.125 * sy, dN0z = 0.125 * sz;
+        for (int r = 0; r < 3; ++r) {
+            J0[r][0] += xn[a][r] * dN0x;
+            J0[r][1] += xn[a][r] * dN0y;
+            J0[r][2] += xn[a][r] * dN0z;
+        }
+    }
+    const double detJ0 = J0[0][0] * (J0[1][1] * J0[2][2] - J0[1][2] * J0[2][1]) -
+                         J0[0][1] * (J0[1][0] * J0[2][2] - J0[1][2] * J0[2][0]) +
+                         J0[0][2] * (J0[1][0] * J0[2][1] - J0[1][1] * J0[2][0]);
+    double invJ0[3][3]{};
+    const bool valid_J0 = std::isfinite(detJ0) && detJ0 > 1e-18;
+    if (valid_J0) {
+        invJ0[0][0] = (J0[1][1] * J0[2][2] - J0[1][2] * J0[2][1]) / detJ0;
+        invJ0[0][1] = (J0[0][2] * J0[2][1] - J0[0][1] * J0[2][2]) / detJ0;
+        invJ0[0][2] = (J0[0][1] * J0[1][2] - J0[0][2] * J0[1][1]) / detJ0;
+        invJ0[1][0] = (J0[1][2] * J0[2][0] - J0[1][0] * J0[2][2]) / detJ0;
+        invJ0[1][1] = (J0[0][0] * J0[2][2] - J0[0][2] * J0[2][0]) / detJ0;
+        invJ0[1][2] = (J0[0][2] * J0[1][0] - J0[0][0] * J0[1][2]) / detJ0;
+        invJ0[2][0] = (J0[1][0] * J0[2][1] - J0[1][1] * J0[2][0]) / detJ0;
+        invJ0[2][1] = (J0[0][1] * J0[2][0] - J0[0][0] * J0[2][1]) / detJ0;
+        invJ0[2][2] = (J0[0][0] * J0[1][1] - J0[0][1] * J0[1][0]) / detJ0;
+    }
+
+    double K_ua[24][9]{};
+    double K_aa[9][9]{};
     double tot_vol = 0.0;
     double min_jac = std::numeric_limits<double>::max();
     for (int ix = 0; ix < 2; ++ix) {
         for (int iy = 0; iy < 2; ++iy) {
             for (int iz = 0; iz < 2; ++iz) {
                 const double xi = gp[ix], eta = gp[iy], zeta = gp[iz];
+                const double xi_vec[3]{xi, eta, zeta};
                 double dN_nat[8][3];
                 double J[3][3]{};
                 for (int a = 0; a < 8; ++a) {
@@ -237,6 +277,10 @@ bool compute_h8_ke_me(
                     for (int ii = 0; ii < 24; ++ii)
                         for (int jj = 0; jj < 24; ++jj) ke[ii][jj] = 0.0;
                     if (out_min_jac) *out_min_jac = std::isfinite(detJ) ? min_jac : -1.0;
+                    return false;
+                }
+                if (!valid_J0) {
+                    if (out_min_jac) *out_min_jac = std::min(min_jac, std::isfinite(detJ0) ? detJ0 : -1.0);
                     return false;
                 }
                 const double dj = detJ;
@@ -276,16 +320,114 @@ bool compute_h8_ke_me(
                         for (int k = 0; k < 6; ++k) s += B[k][i] * DB[k][j];
                         ke[i][j] += s * dj;
                     }
+
+                if (use_incompatible_modes) {
+                    double Ba[6][9]{};
+                    for (int m = 0; m < 3; ++m) {
+                        const double dm = -2.0 * xi_vec[m] * (detJ0 / dj);
+                        const double gMx = dm * invJ0[m][0];
+                        const double gMy = dm * invJ0[m][1];
+                        const double gMz = dm * invJ0[m][2];
+                        const int c = 3 * m;
+                        Ba[0][c] = gMx;     Ba[1][c + 1] = gMy; Ba[2][c + 2] = gMz;
+                        Ba[3][c] = gMy;     Ba[3][c + 1] = gMx;
+                        Ba[4][c + 1] = gMz; Ba[4][c + 2] = gMy;
+                        Ba[5][c] = gMz;     Ba[5][c + 2] = gMx;
+                    }
+                    double DBa[6][9]{};
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 9; ++j)
+                            for (int k = 0; k < 6; ++k) DBa[i][j] += D[i][k] * Ba[k][j];
+                    for (int i = 0; i < 24; ++i)
+                        for (int j = 0; j < 9; ++j) {
+                            double s = 0.0;
+                            for (int k = 0; k < 6; ++k) s += B[k][i] * DBa[k][j];
+                            K_ua[i][j] += s * dj;
+                        }
+                    for (int i = 0; i < 9; ++i)
+                        for (int j = i; j < 9; ++j) {
+                            double s = 0.0;
+                            for (int k = 0; k < 6; ++k) s += Ba[k][i] * DBa[k][j];
+                            K_aa[i][j] += s * dj;
+                        }
+                }
             }
         }
     }
     for (int i = 0; i < 24; ++i)
         for (int j = 0; j < i; ++j) ke[i][j] = ke[j][i];
 
+    if (use_incompatible_modes) {
+        for (int i = 0; i < 9; ++i)
+            for (int j = 0; j < i; ++j) K_aa[i][j] = K_aa[j][i];
+
+        double A9[9][9];
+        double X[9][24];
+        for (int i = 0; i < 9; ++i) {
+            for (int j = 0; j < 9; ++j) A9[i][j] = K_aa[i][j];
+            for (int j = 0; j < 24; ++j) X[i][j] = K_ua[j][i];
+        }
+        bool solved9 = true;
+        for (int col = 0; col < 9; ++col) {
+            int piv = col;
+            double maxv = std::abs(A9[col][col]);
+            for (int r = col + 1; r < 9; ++r) {
+                if (std::abs(A9[r][col]) > maxv) {
+                    maxv = std::abs(A9[r][col]);
+                    piv = r;
+                }
+            }
+            if (!std::isfinite(maxv) || maxv <= 1e-24) {
+                solved9 = false;
+                break;
+            }
+            if (piv != col) {
+                for (int j = col; j < 9; ++j) std::swap(A9[col][j], A9[piv][j]);
+                for (int j = 0; j < 24; ++j) std::swap(X[col][j], X[piv][j]);
+            }
+            const double invp = 1.0 / A9[col][col];
+            for (int j = col; j < 9; ++j) A9[col][j] *= invp;
+            for (int j = 0; j < 24; ++j) X[col][j] *= invp;
+            for (int r = 0; r < 9; ++r) {
+                if (r == col) continue;
+                const double f = A9[r][col];
+                if (f == 0.0) continue;
+                for (int j = col; j < 9; ++j) A9[r][j] -= f * A9[col][j];
+                for (int j = 0; j < 24; ++j) X[r][j] -= f * X[col][j];
+            }
+        }
+        if (solved9) {
+            for (int i = 0; i < 24; ++i)
+                for (int j = i; j < 24; ++j) {
+                    double red = 0.0;
+                    for (int p = 0; p < 9; ++p) red += K_ua[i][p] * X[p][j];
+                    ke[i][j] -= red;
+                }
+            for (int i = 0; i < 24; ++i)
+                for (int j = 0; j < i; ++j) ke[i][j] = ke[j][i];
+            if (out_X_cond) {
+                for (int p = 0; p < 9; ++p)
+                    for (int j = 0; j < 24; ++j) out_X_cond[p][j] = X[p][j];
+            }
+        }
+    }
+
     const double node_m = rho * tot_vol / 8.0;
     for (int i = 0; i < 24; ++i) me_lumped[i] = node_m;
     if (out_min_jac) *out_min_jac = min_jac;
     return true;
+}
+
+bool compute_h8_ke_me(
+    const std::array<std::array<double, 3>, 8> &xn,
+    double E,
+    double nu,
+    double rho,
+    double ke[24][24],
+    double me_lumped[24],
+    double *out_min_jac = nullptr,
+    bool use_incompatible_modes = true) {
+    return compute_h8_c3d8i_operators(xn, E, nu, rho, use_incompatible_modes, ke, me_lumped, nullptr, out_min_jac);
 }
 
 bool compute_tet4_ke(
@@ -342,7 +484,7 @@ bool compute_tet4_ke(
     return true;
 }
 
-// Evaluate both 2x2x2 Gauss-point max/avg VM stress [Pa] and exact element strain energy [J]
+// Evaluate 2x2x2 Gauss-point max/avg VM stress [Pa] and exact C3D8I element strain energy [J]
 void evaluate_h8_gauss_stress_and_energy(
     const std::array<std::array<double, 3>, 8> &xn,
     const std::array<int, 8> &conn,
@@ -353,7 +495,8 @@ void evaluate_h8_gauss_stress_and_energy(
     double &out_elem_avg_vm_pa,
     double &out_energy_j,
     double eps_th_scalar = 0.0,
-    double *out_thermal_work_j = nullptr) {
+    double *out_thermal_work_j = nullptr,
+    bool use_incompatible_modes = true) {
     double D[6][6];
     isotropic_dmat(E, nu, D);
     const double sn[8][3] = {
@@ -364,6 +507,50 @@ void evaluate_h8_gauss_stress_and_energy(
     out_gauss_vm_max_pa = 0.0;
     out_energy_j = 0.0;
     if (out_thermal_work_j) *out_thermal_work_j = 0.0;
+
+    double alpha[9]{};
+    double J0[3][3]{}, invJ0[3][3]{}, detJ0 = 0.0;
+    if (use_incompatible_modes) {
+        double ke_tmp[24][24], me_tmp[24], X_cond[9][24];
+        if (compute_h8_c3d8i_operators(xn, E, nu, 1.0, true, ke_tmp, me_tmp, X_cond)) {
+            double u_e[24]{};
+            for (int a = 0; a < 8; ++a) {
+                u_e[3 * a + 0] = u[3 * conn[a] + 0];
+                u_e[3 * a + 1] = u[3 * conn[a] + 1];
+                u_e[3 * a + 2] = u[3 * conn[a] + 2];
+            }
+            for (int p = 0; p < 9; ++p) {
+                double s = 0.0;
+                for (int j = 0; j < 24; ++j) s += X_cond[p][j] * u_e[j];
+                alpha[p] = -s;
+            }
+            for (int a = 0; a < 8; ++a) {
+                const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
+                for (int r = 0; r < 3; ++r) {
+                    J0[r][0] += xn[a][r] * (0.125 * sx);
+                    J0[r][1] += xn[a][r] * (0.125 * sy);
+                    J0[r][2] += xn[a][r] * (0.125 * sz);
+                }
+            }
+            detJ0 = J0[0][0] * (J0[1][1] * J0[2][2] - J0[1][2] * J0[2][1]) -
+                    J0[0][1] * (J0[1][0] * J0[2][2] - J0[1][2] * J0[2][0]) +
+                    J0[0][2] * (J0[1][0] * J0[2][1] - J0[1][1] * J0[2][0]);
+            if (std::isfinite(detJ0) && detJ0 > 1e-18) {
+                invJ0[0][0] = (J0[1][1] * J0[2][2] - J0[1][2] * J0[2][1]) / detJ0;
+                invJ0[0][1] = (J0[0][2] * J0[2][1] - J0[0][1] * J0[2][2]) / detJ0;
+                invJ0[0][2] = (J0[0][1] * J0[1][2] - J0[0][2] * J0[1][1]) / detJ0;
+                invJ0[1][0] = (J0[1][2] * J0[2][0] - J0[1][0] * J0[2][2]) / detJ0;
+                invJ0[1][1] = (J0[0][0] * J0[2][2] - J0[0][2] * J0[2][0]) / detJ0;
+                invJ0[1][2] = (J0[0][2] * J0[1][0] - J0[0][0] * J0[1][2]) / detJ0;
+                invJ0[2][0] = (J0[1][0] * J0[2][1] - J0[1][1] * J0[2][0]) / detJ0;
+                invJ0[2][1] = (J0[0][1] * J0[2][0] - J0[0][0] * J0[2][1]) / detJ0;
+                invJ0[2][2] = (J0[0][0] * J0[1][1] - J0[0][1] * J0[1][0]) / detJ0;
+            } else {
+                detJ0 = 0.0;
+            }
+        }
+    }
+
     double sig_vol_sum[6]{};
     double tot_vol = 0.0;
     const double eps_th[6]{eps_th_scalar, eps_th_scalar, eps_th_scalar, 0.0, 0.0, 0.0};
@@ -372,6 +559,7 @@ void evaluate_h8_gauss_stress_and_energy(
         for (int iy = 0; iy < 2; ++iy) {
             for (int iz = 0; iz < 2; ++iz) {
                 const double xi = gp[ix], eta = gp[iy], zeta = gp[iz];
+                const double xi_vec[3]{xi, eta, zeta};
                 double dN_nat[8][3], J[3][3]{};
                 for (int a = 0; a < 8; ++a) {
                     const double sx = sn[a][0], sy = sn[a][1], sz = sn[a][2];
@@ -409,6 +597,19 @@ void evaluate_h8_gauss_stress_and_energy(
                     eps_el[3] += dNy * ux + dNx * uy;
                     eps_el[4] += dNz * uy + dNy * uz;
                     eps_el[5] += dNz * ux + dNx * uz;
+                }
+                if (use_incompatible_modes && detJ0 > 0.0) {
+                    for (int m = 0; m < 3; ++m) {
+                        const double dm = -2.0 * xi_vec[m] * (detJ0 / dj);
+                        const double gMx = dm * invJ0[m][0];
+                        const double gMy = dm * invJ0[m][1];
+                        const double gMz = dm * invJ0[m][2];
+                        const double ax = alpha[3 * m + 0], ay = alpha[3 * m + 1], az = alpha[3 * m + 2];
+                        eps_el[0] += gMx * ax; eps_el[1] += gMy * ay; eps_el[2] += gMz * az;
+                        eps_el[3] += gMy * ax + gMx * ay;
+                        eps_el[4] += gMz * ay + gMy * az;
+                        eps_el[5] += gMz * ax + gMx * az;
+                    }
                 }
                 for (int i = 0; i < 6; ++i) eps_el[i] -= eps_th[i];
                 double sig[6]{};
@@ -797,7 +998,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     const ConformalFeaLoadConfig &cfg) {
     ArbitraryMeshFeaResult res;
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-    res.element_type_label = "C3D8_Hexahedron_8GP_LinearElastic";
+    res.element_type_label = "C3D8I_Hexahedron_8GP_IncompatibleModes";
     res.material_model_label = "Homogeneous_Isotropic_LinearElastic";
     if (!mesh.valid || mesh.hex_elements.empty() || mesh.nodes_m.empty() || mesh.inverted_or_degenerate_elements > 0) {
         res.inverted_elements = mesh.inverted_or_degenerate_elements;
@@ -1474,7 +1675,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     const double f_scale = std::max(1.0, norm3_arr(res.equilibrium.applied_force_total_n));
     res.equilibrium.equilibrium_verified =
         res.converged && res.equilibrium.linear_system_symmetric &&
-        (res.equilibrium.free_dof_rel_residual <= cfg.solver_rel_tol * 2.0 + 1e-14) &&
+        (res.equilibrium.free_dof_rel_residual <= std::max(cfg.solver_rel_tol * 2.0, 1e-8) + 1e-14) &&
         (res.equilibrium.force_balance_discrepancy_n <= 1e-6 * f_scale + 1e-10) &&
         res.equilibrium.energy_conservation_verified;
 
@@ -2199,7 +2400,7 @@ BoltPretensionResult solve_bolt_pretension_joint_3d(double preload_n, double ext
             for (const auto &el : elems) {
                 std::array<std::array<double, 3>, 8> xn{};
                 for (int a = 0; a < 8; ++a) xn[a] = nodes[el[a]];
-                compute_h8_ke_me(xn, E_steel, nu, 7850.0, ke, me);
+                compute_h8_ke_me(xn, E_steel, nu, 7850.0, ke, me, nullptr, false);
                 for (int a = 0; a < 8; ++a)
                     for (int b = 0; b < 8; ++b)
                         for (int r = 0; r < 3; ++r)

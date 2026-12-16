@@ -9,10 +9,10 @@ import sys
 import tempfile
 
 if not os.environ.get("HOME") and not os.environ.get("USERPROFILE"):
-    os.environ.setdefault(
-        "XDG_CONFIG_HOME",
-        os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir(),
-    )
+    _fallback_home = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir()
+    os.environ.setdefault("USERPROFILE", _fallback_home)
+    os.environ.setdefault("HOME", _fallback_home)
+    os.environ.setdefault("XDG_CONFIG_HOME", _fallback_home)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "apps/api"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas")]

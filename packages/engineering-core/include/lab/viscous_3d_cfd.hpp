@@ -98,6 +98,7 @@ struct ViscousCfdConfig {
     std::vector<double> custom_x_coords_m{};
     std::vector<double> custom_y_coords_m{};
     std::vector<double> custom_z_coords_m{};
+    bool align_axes_to_thin_features = false;
     std::vector<int> tri_solid_ids{};
     std::array<double, 3> moment_ref_m{0.0, 0.0, 0.0};
     std::array<double, 3> hydrostatic_ref_point_m{0.0, 0.0, 0.0};

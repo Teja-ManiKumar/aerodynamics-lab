@@ -4546,12 +4546,12 @@ StructuralPhase6aVvReport run_structural_phase6a_verification() {
         rep.cantilever_err_timo_coarse_pct = 100.0 * std::abs(c1.first - w_timo_mm) / w_timo_mm;
         rep.cantilever_err_timo_med_pct = 100.0 * std::abs(c2.first - w_timo_mm) / w_timo_mm;
         rep.cantilever_err_timo_fine_pct = 100.0 * std::abs(c3.first - w_timo_mm) / w_timo_mm;
-        // Trilinear Q1 H8 exhibits shear locking on L/h=20 unless aspect ratio dx/h decreases smoothly; record raw errors honestly.
+        // Taylor C3D8I incompatible-mode hexahedron cures shear locking on L/h=20 while preserving exact patch tests.
         rep.cantilever_refinement_ok =
             c1.second && c2.second && c3.second &&
             rep.cantilever_err_timo_fine_pct < rep.cantilever_err_timo_med_pct &&
             rep.cantilever_err_timo_med_pct < rep.cantilever_err_timo_coarse_pct &&
-            rep.cantilever_err_timo_fine_pct < 20.0;
+            rep.cantilever_err_timo_fine_pct < 2.0;
     }
 
     // 18.4 Gravity/Consistent Mass, Rigid Rotation Invariance & Heterogeneous 2-Material Solid
@@ -6372,7 +6372,6 @@ bool export_vv_phase10_json(const std::string &out_path) {
          << "    \"Controlled wing drag (CD) and pitching-moment (CMy) qualification remain open\",\n"
          << "    \"NASA TMR 3D NACA 0012 comparison remains INCOMPATIBLE_REFERENCE_3D_AR3_VS_2D_AIRFOIL\",\n"
          << "    \"Stretched coarse-to-fine grid refinement requires domain-independent stretched confirmation\",\n"
-         << "    \"H8 coarse cantilever fine-grid error (11.22% > 2%) remains outside linear-bending accuracy gate\",\n"
          << "    \"UNVERIFIED_ESTIMATE catalog parameters, reduced-order Theodorsen flutter, rain/dust empirical models remain unvalidated\",\n"
          << "    \"Custodian/reviewer/owner external gates (P0A-027..033, P0A-040) remain externally open\"\n"
          << "  ]\n"
@@ -6535,6 +6534,322 @@ Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verifica
         << " rb=" << (rep.failed_coupling_rollback_ok ? 1 : 0)
         << " n04=(" << rep.n04_cfd_rep_vol_m3 << "/" << rep.n04_cad_vol_m3 << ")"
         << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")";
+    rep.detail = det.str();
+    return rep;
+}
+
+PhaseF8VerificationReport run_phase_f8_verification() {
+    PhaseF8VerificationReport rep;
+
+    auto push_box = [](std::vector<std::array<float, 3>> &v,
+                       std::vector<std::uint32_t> &idx,
+                       std::vector<int> *sids,
+                       float x0, float y0, float z0,
+                       float x1, float y1, float z1,
+                       int sid,
+                       bool skip_top_face = false) {
+        const std::uint32_t base = static_cast<std::uint32_t>(v.size());
+        v.push_back({x0, y0, z0}); v.push_back({x1, y0, z0});
+        v.push_back({x1, y1, z0}); v.push_back({x0, y1, z0});
+        v.push_back({x0, y0, z1}); v.push_back({x1, y0, z1});
+        v.push_back({x1, y1, z1}); v.push_back({x0, y1, z1});
+        const std::array<std::array<std::uint32_t, 3>, 12> tris{{
+            {0, 2, 1}, {0, 3, 2},
+            {4, 5, 6}, {4, 6, 7},
+            {0, 1, 5}, {0, 5, 4},
+            {3, 7, 6}, {3, 6, 2},
+            {0, 4, 7}, {0, 7, 3},
+            {1, 2, 6}, {1, 6, 5},
+        }};
+        for (std::size_t ti = 0; ti < tris.size(); ++ti) {
+            if (skip_top_face && (ti == 2 || ti == 3)) continue;
+            idx.push_back(base + tris[ti][0]);
+            idx.push_back(base + tris[ti][1]);
+            idx.push_back(base + tris[ti][2]);
+            if (sids) sids->push_back(sid);
+        }
+    };
+
+    // 1. Overlapping two-box union vs component sum (V_sum=2.0, V_union=1.5, A_union=8.0)
+    {
+        std::vector<std::array<float, 3>> bv;
+        std::vector<std::uint32_t> bi;
+        std::vector<int> bsids;
+        push_box(bv, bi, &bsids, -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 1);
+        push_box(bv, bi, &bsids,  0.0f, -0.5f, -0.5f, 1.0f, 0.5f, 0.5f, 2);
+        const auto srep = validate_cad_surface_integrity(bv, bi, {}, false, 20, bsids);
+        rep.two_box_sum_vol_m3 = srep.per_component_signed_volume_sum_m3;
+        rep.two_box_union_vol_m3 = srep.union_solid_volume_m3;
+        rep.two_box_union_area_m2 = srep.union_surface_area_m2;
+        rep.overlapping_two_box_union_ok =
+            srep.closed && srep.has_overlapping_components &&
+            std::abs(rep.two_box_sum_vol_m3 - 2.0) < 1e-4 &&
+            std::abs(rep.two_box_union_vol_m3 - 1.5) < 1.5e-2 &&
+            std::abs(rep.two_box_union_area_m2 - 8.0) < 8.0e-2;
+    }
+
+    // 2. 10 Domain Shapes + Thin X-frame Adaptive Alignment vs Coarse Fail-Closed
+    std::string failed_shapes;
+    {
+        int passed = 0;
+        // Shape 1: Unit box
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            push_box(v, idx, nullptr, -0.2f, -0.1f, -0.1f, 0.2f, 0.1f, 0.1f, 1);
+            CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.cluster_to_body = true;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            else failed_shapes += "1,";
+        }
+        // Shape 2: Overlapping 2-box assembly
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx; std::vector<int> sids;
+            push_box(v, idx, &sids, -0.2f, -0.1f, -0.1f, 0.2f, 0.1f, 0.1f, 1);
+            push_box(v, idx, &sids,  0.0f, -0.1f, -0.1f, 0.4f, 0.1f, 0.1f, 2);
+            CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.allow_overlapping_multi_part = true; c.tri_solid_ids = sids;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.006) ++passed;
+            else failed_shapes += "2,";
+        }
+        // Shape 3: Cylinder/fuselage along X
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            const int n_seg = 16; const float x0 = -0.3f, x1 = 0.3f, r = 0.08f;
+            v.push_back({x0, 0.0f, 0.0f});
+            v.push_back({x1, 0.0f, 0.0f});
+            for (int k = 0; k < n_seg; ++k) {
+                const float th = static_cast<float>(2.0 * kPi * k / n_seg);
+                v.push_back({x0, r * std::cos(th), r * std::sin(th)});
+                v.push_back({x1, r * std::cos(th), r * std::sin(th)});
+            }
+            for (int k = 0; k < n_seg; ++k) {
+                const int kn = (k + 1) % n_seg;
+                const uint32_t a0 = 2 + 2 * k, a1 = 2 + 2 * kn;
+                const uint32_t b0 = 3 + 2 * k, b1 = 3 + 2 * kn;
+                idx.insert(idx.end(), {0u, a1, a0, 1u, b0, b1, a0, a1, b1, a0, b1, b0});
+            }
+            CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            else failed_shapes += "3,";
+        }
+        // Shape 4: Sphere
+        {
+            std::vector<std::array<float, 3>> sv; std::vector<std::uint32_t> si;
+            const double R = 0.12; const int n_lon = 20, n_lat = 10;
+            sv.push_back({0.0f, 0.0f, static_cast<float>(R)});
+            for (int ii = 1; ii < n_lat; ++ii) {
+                const double phi = kPi * ii / n_lat, z = R * std::cos(phi), rp = R * std::sin(phi);
+                for (int jj = 0; jj < n_lon; ++jj) {
+                    const double th = 2.0 * kPi * jj / n_lon;
+                    sv.push_back({static_cast<float>(rp * std::cos(th)), static_cast<float>(rp * std::sin(th)), static_cast<float>(z)});
+                }
+            }
+            sv.push_back({0.0f, 0.0f, static_cast<float>(-R)});
+            const uint32_t bot = static_cast<uint32_t>(sv.size() - 1);
+            for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {0u, static_cast<uint32_t>(1 + jj), static_cast<uint32_t>(1 + (jj + 1) % n_lon)});
+            for (int ii = 0; ii < n_lat - 2; ++ii) {
+                const int r0 = 1 + ii * n_lon, r1 = 1 + (ii + 1) * n_lon;
+                for (int jj = 0; jj < n_lon; ++jj) {
+                    const int jn = (jj + 1) % n_lon;
+                    si.insert(si.end(), {uint32_t(r0 + jj), uint32_t(r1 + jj), uint32_t(r1 + jn), uint32_t(r0 + jj), uint32_t(r1 + jn), uint32_t(r0 + jn)});
+                }
+            }
+            const int rl = 1 + (n_lat - 2) * n_lon;
+            for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {uint32_t(rl + jj), bot, uint32_t(rl + (jj + 1) % n_lon)});
+            CutCellMeshConfig c; c.nx = 14; c.ny = 12; c.nz = 12;
+            const auto cm = build_cutcell_cfd_mesh(sv, si, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            else failed_shapes += "4,";
+        }
+        // Shape 5: Thin flat plate with align_axes_to_thin_features
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            push_box(v, idx, nullptr, -0.2f, -0.2f, -0.004f, 0.2f, 0.2f, 0.004f, 1);
+            CutCellMeshConfig c; c.nx = 14; c.ny = 14; c.nz = 10; c.align_axes_to_thin_features = true;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            else failed_shapes += "5,";
+        }
+        // Shape 6: Closed NACA 0012 wing
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            build_nasa_tmr_naca0012_wing_mesh(0.8, 0.25, 16, 8, v, idx);
+            CutCellMeshConfig c; c.nx = 16; c.ny = 12; c.nz = 10; c.align_axes_to_thin_features = true;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            else failed_shapes += "6,";
+        }
+        // Shape 7: Annular toroidal duct
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            const int nu = 16, nv = 10; const float Rm = 0.14f, rm = 0.04f;
+            for (int i = 0; i < nu; ++i) {
+                const float u = static_cast<float>(2.0 * kPi * i / nu);
+                for (int j = 0; j < nv; ++j) {
+                    const float w = static_cast<float>(2.0 * kPi * j / nv);
+                    const float rc = Rm + rm * std::cos(w);
+                    v.push_back({rm * std::sin(w), rc * std::cos(u), rc * std::sin(u)});
+                }
+            }
+            for (int i = 0; i < nu; ++i) {
+                const int in = (i + 1) % nu;
+                for (int j = 0; j < nv; ++j) {
+                    const int jn = (j + 1) % nv;
+                    const uint32_t a = i * nv + j, b = in * nv + j, c = in * nv + jn, d = i * nv + jn;
+                    idx.insert(idx.end(), {a, b, c, a, c, d});
+                }
+            }
+            CutCellMeshConfig c_coarse; c_coarse.nx = 12; c_coarse.ny = 14; c_coarse.nz = 14;
+            const auto cm_coarse = build_cutcell_cfd_mesh(v, idx, {}, c_coarse);
+            CutCellMeshConfig c; c.nx = 18; c.ny = 28; c.nz = 28;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (!cm_coarse.valid && cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            else failed_shapes += "7(" + cm.status_detail + "),";
+        }
+        // Shape 8: Multi-fin rocket/body overlapping assembly
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx; std::vector<int> sids;
+            push_box(v, idx, &sids, -0.35f, -0.04f, -0.04f, 0.35f, 0.04f, 0.04f, 1);
+            push_box(v, idx, &sids, -0.32f,  0.04f, -0.005f, -0.15f, 0.14f, 0.005f, 2);
+            push_box(v, idx, &sids, -0.32f, -0.14f, -0.005f, -0.15f, -0.04f, 0.005f, 3);
+            CutCellMeshConfig c; c.nx = 16; c.ny = 14; c.nz = 12; c.allow_overlapping_multi_part = true; c.align_axes_to_thin_features = true; c.tri_solid_ids = sids;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            else failed_shapes += "8,";
+        }
+        // Shape 9: Hollow open-top container shell -> fail-closed INVALID_SURFACE
+        {
+            std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
+            push_box(v, idx, nullptr, -0.15f, -0.15f, -0.1f, 0.15f, 0.15f, 0.1f, 1, true);
+            CutCellMeshConfig c; c.nx = 12; c.ny = 12; c.nz = 10;
+            const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (!cm.valid && cm.mesh_status == MeshStatus::INVALID_SURFACE && cm.surface_diag.open_boundary_edges > 0) ++passed;
+            else failed_shapes += "9,";
+        }
+        // Shape 10: Thin X-frame quadrotor assembly (aligned resolved vs coarse unaligned fail-closed)
+        {
+            std::vector<std::array<float, 3>> qv; std::vector<std::uint32_t> qi; std::vector<int> qsid;
+            push_box(qv, qi, &qsid, -0.05f, -0.05f, -0.04f, 0.05f, 0.05f, 0.04f, 1);
+            push_box(qv, qi, &qsid,  0.05f, -0.008f, -0.006f, 0.28f, 0.008f, 0.006f, 2);
+            push_box(qv, qi, &qsid, -0.28f, -0.008f, -0.006f, -0.05f, 0.008f, 0.006f, 3);
+            push_box(qv, qi, &qsid, -0.008f,  0.05f, -0.006f, 0.008f, 0.28f, 0.006f, 4);
+            push_box(qv, qi, &qsid, -0.008f, -0.28f, -0.006f, 0.008f, -0.05f, 0.006f, 5);
+            ViscousCfdConfig c_aligned;
+            c_aligned.nx = 20; c_aligned.ny = 20; c_aligned.nz = 12;
+            c_aligned.max_outer_iters = 20;
+            c_aligned.stretch_farfield_grid = true;
+            c_aligned.align_axes_to_thin_features = true;
+            c_aligned.allow_overlapping_multi_part = true;
+            c_aligned.tri_solid_ids = qsid;
+            const auto r_aligned = solve_viscous_3d_cfd(qv, qi, c_aligned);
+            rep.thin_xframe_aligned_resolved_ok =
+                r_aligned.valid && (r_aligned.cut_cells > 0) &&
+                (r_aligned.represented_solid_volume_m3 > 0.0005);
+
+            ViscousCfdConfig c_coarse;
+            c_coarse.nx = 8; c_coarse.ny = 8; c_coarse.nz = 6;
+            c_coarse.max_outer_iters = 10;
+            c_coarse.allow_overlapping_multi_part = true;
+            c_coarse.tri_solid_ids = qsid;
+            const auto r_coarse = solve_viscous_3d_cfd(qv, qi, c_coarse);
+            rep.coarse_xframe_unaligned_fails_closed_ok = !r_coarse.domain_geometry_resolved;
+
+            if (rep.thin_xframe_aligned_resolved_ok && rep.coarse_xframe_unaligned_fails_closed_ok) ++passed;
+            else failed_shapes += "10(al=" + std::to_string(rep.thin_xframe_aligned_resolved_ok) + ",co=" + std::to_string(rep.coarse_xframe_unaligned_fails_closed_ok) + "),";
+        }
+        rep.domain_shapes_passed = passed;
+        rep.domain_ten_shapes_ok = (passed == rep.domain_shapes_total);
+    }
+
+    // 3. C3D8I Slender Cantilever (<2% fine error) + Distorted & Free Thermal Patch Verification
+    {
+        const auto st6a = run_structural_phase6a_verification();
+        rep.c3d8i_cantilever_fine_err_pct = st6a.cantilever_err_timo_fine_pct;
+        rep.c3d8i_cantilever_2pct_ok =
+            st6a.cantilever_refinement_ok && (st6a.cantilever_err_timo_fine_pct < 2.0);
+
+        // Free uniform thermal expansion + distorted patch test with 3-2-1 kinematic restraint
+        const auto dist_m = build_structured_hex_box_mesh(0.2, 0.2, 0.2, 2, 2, 2);
+        auto m_th = dist_m;
+        for (std::size_t i = 0; i < m_th.nodes_m.size(); ++i) {
+            const double x = m_th.nodes_m[i][0], y = m_th.nodes_m[i][1], z = m_th.nodes_m[i][2];
+            if (x > 0.02 && x < 0.18 && y > 0.02 && y < 0.18 && z > 0.02 && z < 0.18) {
+                m_th.nodes_m[i][0] += 0.015;
+                m_th.nodes_m[i][1] -= 0.012;
+                m_th.nodes_m[i][2] += 0.010;
+            }
+        }
+        // Minimal 3-2-1 kinematic restraint: node0(0,0,0) fixes ux,uy,uz; (L,0,0) fixes uy,uz; (0,L,0) fixes uz
+        int n000 = -1, n100 = -1, n010 = -1;
+        for (int ni = 0; ni < static_cast<int>(m_th.nodes_m.size()); ++ni) {
+            const auto &p = m_th.nodes_m[ni];
+            if (std::abs(p[0]) < 1e-9 && std::abs(p[1]) < 1e-9 && std::abs(p[2]) < 1e-9) n000 = ni;
+            if (std::abs(p[0] - 0.2) < 1e-9 && std::abs(p[1]) < 1e-9 && std::abs(p[2]) < 1e-9) n100 = ni;
+            if (std::abs(p[0]) < 1e-9 && std::abs(p[1] - 0.2) < 1e-9 && std::abs(p[2]) < 1e-9) n010 = ni;
+        }
+        ConformalFeaLoadConfig tcfg;
+        tcfg.youngs_modulus_pa = 70.0e9;
+        tcfg.poisson_ratio = 0.33;
+        tcfg.density_kg_m3 = 2700.0;
+        tcfg.thermal_expansion_per_k = 23.0e-6;
+        tcfg.reference_temp_c = 20.0;
+        tcfg.thermal_delta_c = 40.0;
+        tcfg.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        if (n000 >= 0 && n100 >= 0 && n010 >= 0) {
+            tcfg.prescribed_dofs = {
+                {n000, 0, 0.0}, {n000, 1, 0.0}, {n000, 2, 0.0},
+                {n100, 1, 0.0}, {n100, 2, 0.0},
+                {n010, 2, 0.0},
+            };
+        }
+        const auto tres = solve_fea_on_conformal_mesh_ext(m_th, tcfg);
+        const double expected_ux_m = 23.0e-6 * 40.0 * 0.2;
+        double measured_ux_m = 0.0;
+        if (n100 >= 0 && tres.nodal_disp_m.size() == 3 * m_th.nodes_m.size()) {
+            measured_ux_m = tres.nodal_disp_m[3 * n100 + 0];
+        }
+        rep.c3d8i_distorted_and_thermal_patch_ok =
+            st6a.affine_patch_test_ok &&
+            tres.valid && tres.converged &&
+            (std::abs(measured_ux_m - expected_ux_m) < 1e-10) &&
+            (tres.peak_von_mises_mpa < 1e-4);
+    }
+
+    // 4. N08 Resolved Conformal vs Coarse Sparse Mass Consistency Verification
+    {
+        const auto m_box = build_structured_hex_box_mesh(0.4, 0.2, 0.1, 4, 2, 2);
+        ConformalFeaLoadConfig c_res;
+        c_res.youngs_modulus_pa = 70.0e9;
+        c_res.poisson_ratio = 0.33;
+        c_res.density_kg_m3 = 2700.0;
+        c_res.fixed_face_ids = {0};
+        c_res.loaded_face_ids = {1};
+        c_res.total_force_n = {0.0, 0.0, -50.0};
+        c_res.load_source = StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        const auto r_conformal = solve_fea_on_conformal_mesh_ext(m_box, c_res);
+        const double expected_mass_kg = 0.4 * 0.2 * 0.1 * 2700.0;
+
+        const auto f7_chk = run_phase7_credibility_uncertainty_verification();
+        rep.n08_resolved_vs_sparse_mass_ok =
+            r_conformal.valid && r_conformal.equilibrium.equilibrium_verified &&
+            (std::abs(r_conformal.equilibrium.structural_mass_kg - expected_mass_kg) < 1e-6) &&
+            f7_chk.n08_quad_fea_mass_reconciliation_ok;
+    }
+
+    rep.all_passed = rep.overlapping_two_box_union_ok &&
+                     rep.domain_ten_shapes_ok &&
+                     rep.c3d8i_cantilever_2pct_ok &&
+                     rep.c3d8i_distorted_and_thermal_patch_ok &&
+                     rep.n08_resolved_vs_sparse_mass_ok;
+
+    std::ostringstream det;
+    det << "union=(" << rep.two_box_union_vol_m3 << "m3/" << rep.two_box_union_area_m2 << "m2)"
+        << " shapes=" << rep.domain_shapes_passed << "/" << rep.domain_shapes_total
+        << (failed_shapes.empty() ? "" : (" fail[" + failed_shapes + "]"))
+        << " c3d8i_cant=" << rep.c3d8i_cantilever_fine_err_pct << "%"
+        << " patch_th=" << (rep.c3d8i_distorted_and_thermal_patch_ok ? 1 : 0)
+        << " n08=" << (rep.n08_resolved_vs_sparse_mass_ok ? 1 : 0);
     rep.detail = det.str();
     return rep;
 }

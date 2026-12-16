@@ -1,0 +1,134 @@
+{
+  "schema_version": "1.0",
+  "phase": "F8_FINAL_ENGINEERING_INTEGRATION_INDUSTRIAL_PRODUCT_MATURITY_RELEASE_PREPARATION",
+  "starting_commit": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49792366181",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "registered_external_sources": 70,
+    "historical_development_campaigns": 20,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "numerical_and_scientific_verification": {
+    "f8_vv_fast": {
+      "passed": true,
+      "union_volume_m3": 1.49333,
+      "union_surface_area_m2": 7.96,
+      "shapes_passed": 10,
+      "shapes_total": 10,
+      "c3d8i_cantilever_fine_err_pct": 0.833503,
+      "patch_thermoelastic_passed": true,
+      "n08_mass_reconciliation_passed": true
+    },
+    "structural_phase6a_fast": {
+      "passed": true,
+      "axial_bar": {"passed": true, "disp_mm": 0.05, "vm_mpa": 10.0},
+      "distorted_affine_patch": {"passed": true, "max_nodal_disp_err_m": 6.50521e-19},
+      "slender_cantilever_3grid_c3d8i": {
+        "passed": true,
+        "timo_err_pct": [2.26224, 1.248, 0.833503]
+      },
+      "gravity_rotation_heterogeneous": {"passed": true},
+      "uniform_pressure_closed_bodies": {"passed": true},
+      "cfd_load_transfer_conservation": {"passed": true},
+      "stress_invariant_states_passed": true,
+      "cquad8_navier_plate_refinement": {
+        "passed": true,
+        "rel_err_3x2_6x4_12x8_pct": [7.41707, 2.52283, 2.06978]
+      },
+      "negative_tests": {"passed": 14, "total": 14}
+    },
+    "f7_vv_fast": {
+      "passed": true,
+      "gci_quadratic_fixture": {"p_obs": 2.0, "phi_ext": 2.0, "gci_fine_pct": 2.8626},
+      "negative_cases_passed": true,
+      "channel_passed": true,
+      "rigid_body_passed": true,
+      "n04_sparse_quad_m3": {"cfd_rep_vol": 0.000690556, "cad_vol": 0.00170333},
+      "n08_sparse_quad_kg": {"fea_mesh_mass": 9.92, "cad_mass": 2.635}
+    }
+  },
+  "primary_host_performance_and_lifecycle": {
+    "host_profile": "Windows 11 16 GB primary developer host (OpenGL 3.3 Core + Dear ImGui + DwmFlush)",
+    "sequential_start_stop": {"passed": 30, "total": 30, "returncodes": [0]},
+    "second_instance_guard": {"passed": 20, "total": 20, "returncodes": [0]},
+    "allow_multi_instance": {"passed": 20, "total": 20, "returncodes": [0]},
+    "benchmark_200": {
+      "returncode": 0,
+      "parts": 200,
+      "triangles": 9896,
+      "edge_segments": 4048,
+      "frames": 90,
+      "mean_fps": 59.9787,
+      "p50_ms": 16.6567,
+      "p95_ms": 17.6161,
+      "p99_ms": 19.0667,
+      "cpu_render_mean_ms": 2.4909,
+      "peak_working_set_bytes": 325767168,
+      "private_bytes": 131874816
+    },
+    "benchmark_2000": {
+      "returncode": 0,
+      "parts": 2000,
+      "unique_non_instanced_triangles": 2160,
+      "prototype_triangles": 32,
+      "instanced_component_count": 1820,
+      "instanced_triangles": 58240,
+      "triangles": 60400,
+      "edge_segments": 4320,
+      "frames": 90,
+      "mean_fps": 59.9746,
+      "p50_ms": 16.583,
+      "p95_ms": 17.5177,
+      "p99_ms": 18.7656,
+      "cpu_render_mean_ms": 2.50002,
+      "peak_working_set_bytes": 325218304,
+      "private_bytes": 132325376
+    },
+    "multi_pc_and_8gb_tier_status": "OPEN_EXTERNAL (P0D-027, P0D-031)"
+  },
+  "standalone_windows_rc_verification": {
+    "archive_path": "dist/AerodynamicsLab-F8-RC-win64.zip",
+    "archive_bytes": 1221171640,
+    "archive_zip_entries": 12796,
+    "archive_sha256": "26cbf7e4e2992d12861449c6e0779d9a49e46b304e871beb51ac517f5b3ef424",
+    "sbom_path": "dist/AerodynamicsLab-F8-RC/SBOM_CycloneDX.json",
+    "sbom_sha256": "6adf1ff20755ab826652522587cb2d8031ba6b0718b4ce59fad38a8e48a98a3b",
+    "manifest_payload_files": 12794,
+    "runtime_capability_status": "capability_verified",
+    "step_probe_bytes": 20342,
+    "clean_path_extracted_verification": {
+      "integrity_ok": true,
+      "verified_files": 12794,
+      "actual_payload_file_count": 12794,
+      "clean_path_smoke_rc": 0,
+      "install_dir_dot_local_created": false,
+      "clean_path_occt_probe": {
+        "returncode": 0,
+        "volume_m3": 0.000785807256842043,
+        "mass_kg": 1.2415754658104279,
+        "occt_exact_brep": true,
+        "step_exported": true
+      },
+      "screenshots_verified": 10,
+      "negative_integrity_controls": {
+        "tampered_exe_rejected": true,
+        "unlisted_file_rejected": true,
+        "tampered_manifest_rejected": true,
+        "missing_notice_rejected": true
+      }
+    }
+  },
+  "regression_and_governance_summary": {
+    "python_pytest_collected": 1651,
+    "python_pytest_full_suite_exit_code": 0,
+    "python_pytest_full_suite_duration_sec": 1812,
+    "python_f8_targeted_suite": "4 passed in 18.29s",
+    "engineering_core_ctest": "16/16",
+    "apps_native_ctest": "17/17",
+    "governance_checks": "5/5"
+  }
+}

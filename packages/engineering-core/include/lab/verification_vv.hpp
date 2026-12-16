@@ -528,6 +528,26 @@ struct Phase7CredibilityUncertaintyVvReport {
 
 Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verification();
 
+struct PhaseF8VerificationReport {
+    bool all_passed = false;
+    bool overlapping_two_box_union_ok = false;
+    double two_box_sum_vol_m3 = 0.0;
+    double two_box_union_vol_m3 = 0.0;
+    double two_box_union_area_m2 = 0.0;
+    bool domain_ten_shapes_ok = false;
+    int domain_shapes_passed = 0;
+    int domain_shapes_total = 10;
+    bool thin_xframe_aligned_resolved_ok = false;
+    bool coarse_xframe_unaligned_fails_closed_ok = false;
+    bool c3d8i_cantilever_2pct_ok = false;
+    double c3d8i_cantilever_fine_err_pct = 0.0;
+    bool c3d8i_distorted_and_thermal_patch_ok = false;
+    bool n08_resolved_vs_sparse_mass_ok = false;
+    std::string detail{};
+};
+
+PhaseF8VerificationReport run_phase_f8_verification();
+
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
 CanonicalVvDossier run_canonical_vv_dossiers();
 

@@ -271,6 +271,7 @@ uniform int uScalarValid;
 uniform int uUnlitScientific;
 uniform float uTranslucentAlpha;
 uniform int uDisableClipRim;
+uniform vec3 uCustomPbr;
 uniform sampler2D uShadowMap;
 uniform samplerCube uEnvCube;
 uniform sampler2D uSsaoTex;
@@ -396,8 +397,10 @@ vec3 eval_ggx_studio_pbr(vec3 base_srgb, vec3 N, vec3 V, bool is_glass, bool is_
         return linear_to_srgb(aces_tonemap(col));
     }
 
-    float metallic = smoothstep(0.22, 0.72, max(max(base_srgb.r, base_srgb.g), base_srgb.b)) * 0.62;
-    float roughness = is_glass ? 0.06 : mix(0.44, 0.24, metallic);
+    float metallic = (uCustomPbr.x > 0.5)
+                         ? clamp(uCustomPbr.y, 0.0, 1.0)
+                         : smoothstep(0.22, 0.72, max(max(base_srgb.r, base_srgb.g), base_srgb.b)) * 0.62;
+    float roughness = is_glass ? 0.06 : ((uCustomPbr.x > 0.5) ? clamp(uCustomPbr.z, 0.04, 0.98) : mix(0.44, 0.24, metallic));
     vec3 F0 = is_glass ? vec3(0.055) : mix(vec3(0.04), albedo, metallic);
 
     vec3 L1 = normalize(vec3(0.50, 0.38, 0.78));
@@ -1235,6 +1238,9 @@ void ViewportGL::upload_scene(const GeneratedCADScene &scene) {
     cached_tri_solid_ids_ = scene.tri_solid_ids;
     cached_tri_translucent_flags_ = scene.tri_translucent_flags;
     custom_translucent_alpha_ = std::clamp(scene.custom_translucent_alpha, 0.08f, 0.96f);
+    custom_pbr_enabled_ = scene.has_custom_pbr;
+    custom_pbr_metallic_ = std::clamp(scene.custom_pbr_metallic, 0.0f, 1.0f);
+    custom_pbr_roughness_ = std::clamp(scene.custom_pbr_roughness, 0.04f, 0.98f);
     rebuild_visibility_indices();
 
     upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_edges_, cap_edges_,
@@ -1523,6 +1529,8 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uUnlitScientific"), gcfg.unlit_scientific ? 1 : 0);
         gl_->Uniform1f(gl_->GetUniformLocation(prog_mesh_, "uTranslucentAlpha"), alpha_val);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uDisableClipRim"), reflection_pass ? 1 : 0);
+        const float cpbr[3] = {custom_pbr_enabled_ ? 1.0f : 0.0f, custom_pbr_metallic_, custom_pbr_roughness_};
+        if (gl_->Uniform3fv) gl_->Uniform3fv(gl_->GetUniformLocation(prog_mesh_, "uCustomPbr"), 1, cpbr);
         if (gl_->ActiveTexture && shadow_en && has_shadow_map_) {
             gl_->ActiveTexture(gl33::GL_TEXTURE0_V);
             gl_->BindTexture(gl33::GL_TEXTURE_2D_V, shadow_depth_tex_);

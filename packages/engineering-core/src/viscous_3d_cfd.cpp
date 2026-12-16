@@ -411,15 +411,48 @@ ViscousCfdResult solve_viscous_3d_cfd(
                                         (static_cast<int>(cfg.custom_x_coords_m.size()) == nx + 1) &&
                                         (static_cast<int>(cfg.custom_y_coords_m.size()) == ny + 1) &&
                                         (static_cast<int>(cfg.custom_z_coords_m.size()) == nz + 1);
-    const std::vector<double> xs = have_exact_custom_axes
-                                       ? cfg.custom_x_coords_m
-                                       : build_stretched_axis(dom_min.x, bmin.x, bmax.x, dom_max.x, nx, cfg.stretch_farfield_grid);
-    const std::vector<double> ys = have_exact_custom_axes
-                                       ? cfg.custom_y_coords_m
-                                       : build_stretched_axis(dom_min.y, bmin.y, bmax.y, dom_max.y, ny, cfg.stretch_farfield_grid);
-    const std::vector<double> zs = have_exact_custom_axes
-                                       ? cfg.custom_z_coords_m
-                                       : build_stretched_axis(dom_min.z, bmin.z, bmax.z, dom_max.z, nz, cfg.stretch_farfield_grid);
+    std::vector<double> xs = have_exact_custom_axes
+                                 ? cfg.custom_x_coords_m
+                                 : build_stretched_axis(dom_min.x, bmin.x, bmax.x, dom_max.x, nx, cfg.stretch_farfield_grid);
+    std::vector<double> ys = have_exact_custom_axes
+                                 ? cfg.custom_y_coords_m
+                                 : build_stretched_axis(dom_min.y, bmin.y, bmax.y, dom_max.y, ny, cfg.stretch_farfield_grid);
+    std::vector<double> zs = have_exact_custom_axes
+                                 ? cfg.custom_z_coords_m
+                                 : build_stretched_axis(dom_min.z, bmin.z, bmax.z, dom_max.z, nz, cfg.stretch_farfield_grid);
+    if (!have_exact_custom_axes && cfg.align_axes_to_thin_features && !verts.empty()) {
+        std::array<std::vector<std::array<double, 2>>, 3> comp_spans;
+        const bool have_sids = (cfg.tri_solid_ids.size() == (indices.size() / 3));
+        std::map<int, std::array<Vec3d, 2>> cboxes;
+        for (std::size_t ti = 0; ti + 2 < indices.size(); ti += 3) {
+            const int sid = have_sids ? cfg.tri_solid_ids[ti / 3] : 0;
+            auto it = cboxes.find(sid);
+            if (it == cboxes.end()) {
+                it = cboxes.emplace(sid, std::array<Vec3d, 2>{
+                    Vec3d{1e30, 1e30, 1e30}, Vec3d{-1e30, -1e30, -1e30}}).first;
+            }
+            for (int k = 0; k < 3; ++k) {
+                const auto &vp = verts[indices[ti + k]];
+                it->second[0].x = std::min<double>(it->second[0].x, vp[0]);
+                it->second[0].y = std::min<double>(it->second[0].y, vp[1]);
+                it->second[0].z = std::min<double>(it->second[0].z, vp[2]);
+                it->second[1].x = std::max<double>(it->second[1].x, vp[0]);
+                it->second[1].y = std::max<double>(it->second[1].y, vp[1]);
+                it->second[1].z = std::max<double>(it->second[1].z, vp[2]);
+            }
+        }
+        for (const auto &kv : cboxes) {
+            comp_spans[0].push_back({kv.second[0].x, kv.second[1].x});
+            comp_spans[1].push_back({kv.second[0].y, kv.second[1].y});
+            comp_spans[2].push_back({kv.second[0].z, kv.second[1].z});
+        }
+        comp_spans[0].push_back({bmin.x, bmax.x});
+        comp_spans[1].push_back({bmin.y, bmax.y});
+        comp_spans[2].push_back({bmin.z, bmax.z});
+        align_axis_coords_to_thin_spans(xs, comp_spans[0]);
+        align_axis_coords_to_thin_spans(ys, comp_spans[1]);
+        align_axis_coords_to_thin_spans(zs, comp_spans[2]);
+    }
     if (have_exact_custom_axes) {
         dom_min = {xs.front(), ys.front(), zs.front()};
         dom_max = {xs.back(), ys.back(), zs.back()};
@@ -560,12 +593,13 @@ ViscousCfdResult solve_viscous_3d_cfd(
         ccfg.use_custom_bounds = true;
         ccfg.dom_min_m = {dom_min.x, dom_min.y, dom_min.z};
         ccfg.dom_max_m = {dom_max.x, dom_max.y, dom_max.z};
-        if (have_exact_custom_axes) {
+        if (have_exact_custom_axes || cfg.align_axes_to_thin_features) {
             ccfg.use_custom_axis_coords = true;
             ccfg.custom_x_coords_m = xs;
             ccfg.custom_y_coords_m = ys;
             ccfg.custom_z_coords_m = zs;
         }
+        ccfg.align_axes_to_thin_features = cfg.align_axes_to_thin_features;
         ccfg.farfield_riemann_all_sides = (cfg.boundary_mode == ViscousBoundaryMode::BoxDirichletFarfield ||
                                            cfg.boundary_mode == ViscousBoundaryMode::HydrostaticClosedBox);
         ccfg.flow_from_pos_x = true;

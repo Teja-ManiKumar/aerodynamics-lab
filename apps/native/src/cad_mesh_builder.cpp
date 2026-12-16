@@ -1060,9 +1060,41 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     out.geometry_version = g_scene_geometry_version.fetch_add(1, std::memory_order_relaxed);
     const auto is_sel = [&](int idx) { return idx == selected_part_idx; };
     const bool apply_trans = !is_analysis && (shading == ShadingMode::ShadedEdges || shading == ShadingMode::ShadedOnly);
+    if (!is_analysis && custom_appearance) {
+        out.has_custom_pbr = true;
+        out.custom_pbr_metallic = std::clamp(custom_appearance->metalness, 0.0f, 1.0f);
+        out.custom_pbr_roughness = std::clamp(custom_appearance->roughness, 0.04f, 0.98f);
+    }
 
     if (params.family == VehicleFamily::CustomPart) {
         build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
+        const std::uint32_t custom_sid = out.active_solid_id;
+        {
+            lab::StructuralMaterialSpec custom_mat{};
+            const std::string req_mat_id = params.structural_material_id.empty() ? "cfrp_quasi_iso" : params.structural_material_id;
+            if (custom_sid != 0 && lab::lookup_structural_material(req_mat_id, custom_mat)) {
+                const bool custom_rho =
+                    params.active_part.custom_density_override ||
+                    (params.active_part.density_kg_m3 > 1.0f &&
+                     std::abs(static_cast<double>(params.active_part.density_kg_m3) - custom_mat.density_kg_m3) > 1e-3 &&
+                     req_mat_id == "cfrp_quasi_iso");
+                SolidRegionMeta csm;
+                csm.solid_id = custom_sid;
+                csm.role_name = params.active_part.part_name;
+                csm.material_id = custom_mat.id;
+                csm.material_provenance = custom_rho
+                                              ? ("CUSTOM_PART_EXPLICIT_DENSITY_OVERRIDE:" + custom_mat.id)
+                                              : ("EXPLICIT_AUTHORED_MATERIAL:" + custom_mat.id);
+                csm.density_kg_m3 = custom_rho ? static_cast<double>(params.active_part.density_kg_m3)
+                                               : custom_mat.density_kg_m3;
+                csm.youngs_modulus_pa = custom_mat.youngs_modulus_pa;
+                csm.poisson_ratio = custom_mat.poisson_ratio;
+                csm.thermal_expansion_per_k = custom_mat.thermal_expansion_per_k;
+                csm.participate_structural = true;
+                csm.material_resolved = true;
+                out.solid_regions.push_back(std::move(csm));
+            }
+        }
         if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
             AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
                                     out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
@@ -1851,32 +1883,18 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             if (tagged_sids.count(sid) == 0) {
                 SolidRegionMeta srm;
                 srm.solid_id = sid;
-                const bool is_custom_part = (params.family == VehicleFamily::CustomPart);
-                srm.role_name = is_custom_part ? params.active_part.part_name : "unmapped_solid_region";
-                if (is_custom_part && mat_found) {
-                    srm.material_id = airframe_mat.id;
-                    srm.material_provenance = "EXPLICIT_AUTHORED_MATERIAL";
-                    srm.density_kg_m3 = (params.active_part.density_kg_m3 > 1.0f)
-                                            ? static_cast<double>(params.active_part.density_kg_m3)
-                                            : airframe_mat.density_kg_m3;
-                    srm.youngs_modulus_pa = airframe_mat.youngs_modulus_pa;
-                    srm.poisson_ratio = airframe_mat.poisson_ratio;
-                    srm.thermal_expansion_per_k = airframe_mat.thermal_expansion_per_k;
-                    srm.participate_structural = true;
-                    srm.material_resolved = true;
-                } else {
-                    // Fail closed: do NOT substitute hardcoded CFRP constants on unknown lookup or untagged assembly solid
-                    srm.material_id = mat_found ? req_mat_id : ("UNRESOLVED:" + req_mat_id);
-                    srm.material_provenance = mat_found ? "UNASSIGNED_SOLID_GLOBAL_FALLBACK" : "UNRESOLVED_UNKNOWN_MATERIAL_ID";
-                    srm.density_kg_m3 = 0.0;
-                    srm.youngs_modulus_pa = 0.0;
-                    srm.poisson_ratio = 0.0;
-                    srm.thermal_expansion_per_k = std::numeric_limits<double>::quiet_NaN();
-                    srm.participate_structural = true;
-                    srm.material_resolved = false;
-                    out.all_solid_materials_resolved = false;
-                    out.has_unrecognized_material_fallback = true;
-                }
+                srm.role_name = "unmapped_solid_region";
+                // Fail closed (§23): never coerce unknown lookup or untagged assembly solids into CustomPart/CFRP defaults.
+                srm.material_id = mat_found ? ("UNASSIGNED_SOLID:" + req_mat_id) : ("UNRESOLVED:" + req_mat_id);
+                srm.material_provenance = mat_found ? "UNASSIGNED_SOLID_GLOBAL_FALLBACK" : "UNRESOLVED_UNKNOWN_MATERIAL_ID";
+                srm.density_kg_m3 = 0.0;
+                srm.youngs_modulus_pa = 0.0;
+                srm.poisson_ratio = 0.0;
+                srm.thermal_expansion_per_k = std::numeric_limits<double>::quiet_NaN();
+                srm.participate_structural = true;
+                srm.material_resolved = false;
+                out.all_solid_materials_resolved = false;
+                out.has_unrecognized_material_fallback = true;
                 out.solid_regions.push_back(std::move(srm));
             }
         }
@@ -3309,7 +3327,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         } else if (cfd_fea->has_nonlinear_fea) {
             summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
         } else if (cfd_fea->has_conformal_fea) {
-            summary.active_struct_solver_method = "Conformal 3D C3D8 FEA";
+            summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
         } else {
             summary.active_struct_solver_method = "C3D8 (Q1 Hex) FEM";
         }

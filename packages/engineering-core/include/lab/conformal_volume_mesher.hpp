@@ -93,6 +93,10 @@ struct CutCellMeshConfig {
     std::vector<double> custom_z_coords_m{};
 };
 
+void align_axis_coords_to_thin_spans(
+    std::vector<double> &ax,
+    const std::vector<std::array<double, 2>> &component_spans_m);
+
 struct ConformalFeaMesh {
     bool valid = false;
     std::vector<std::array<double, 3>> nodes_m;

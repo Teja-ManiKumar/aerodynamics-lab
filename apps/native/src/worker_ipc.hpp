@@ -99,6 +99,7 @@ public:
 
     // Poll async Python solver output into trajectory/metrics when finished
     bool poll_completed_results(LiveEvidenceSummary &summary);
+    static std::string compute_trajectory_result_digest_v4(const LiveEvidenceSummary &summary);
     bool consume_pending_occt_mesh(FreeformBrepCache &cache);
     bool consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache);
     const std::filesystem::path &repo_root() const { return repo_root_; }

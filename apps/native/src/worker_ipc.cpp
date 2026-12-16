@@ -638,7 +638,9 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                                    " steps, max Z=" + std::to_string(summary.max_altitude_m).substr(0, 4) +
                                    " m, Vmin=" + std::to_string(cres.min_bus_voltage_v).substr(0, 4) + " V";
         }
+        summary.validation_status = (sim_aborted ? "FAIL" : summary.validation_status);
         status_.log_lines.push_back(status_.summary_line);
+        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
         return;
     } else {
         lab::MultirotorSimConfig cfg;
@@ -689,6 +691,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                                " m, range X=" + std::to_string(res.final_position_m[0]).substr(0, 5) + " m";
     }
     status_.log_lines.push_back(status_.summary_line);
+    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
 }
 
 void WorkerIPC::run_passive_rigid_body_rk4(
@@ -721,6 +724,7 @@ void WorkerIPC::run_passive_rigid_body_rk4(
     summary.traj_quat_wxyz = {cfg.initial_quaternion_wxyz, rb.final_quaternion_wxyz};
     summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA";
     summary.status_detail = "Passive 6-DoF rigid-body RK4 complete (no propulsion required).";
+    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
     std::lock_guard lock(mu_);
     status_.last_ok = true;
     status_.summary_line = summary.status_detail;
@@ -3725,9 +3729,52 @@ bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {
         } else {
             summary.traj_quat_wxyz.assign(summary.traj_pos_m.size(), {1.0, 0.0, 0.0, 0.0});
         }
+        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
         return true;
     }
+    summary.result_sha256.clear();
     return false;
+}
+
+std::string WorkerIPC::compute_trajectory_result_digest_v4(const LiveEvidenceSummary &summary) {
+    lab::json::Value payload{lab::json::Object{}};
+    payload.set("digest_version", 4);
+    payload.set("result_type", "flight_6dof_trajectory");
+    payload.set("flight_dynamics_model", summary.flight_dynamics_model);
+    payload.set("validation_status", summary.validation_status);
+    payload.set("termination_or_detail", summary.status_detail);
+    payload.set("has_trajectory", summary.has_trajectory);
+    payload.set("duration_s", static_cast<double>(summary.duration_s));
+    if (std::isfinite(summary.total_mass_kg)) payload.set("total_mass_kg", summary.total_mass_kg);
+    if (std::isfinite(summary.thrust_to_weight)) payload.set("thrust_to_weight", summary.thrust_to_weight);
+    if (std::isfinite(summary.max_altitude_m)) payload.set("max_altitude_m", summary.max_altitude_m);
+    if (std::isfinite(summary.min_bus_voltage_v)) payload.set("min_bus_voltage_v", summary.min_bus_voltage_v);
+    lab::json::Value units{lab::json::Object{}};
+    units.set("traj_t_s", "s");
+    units.set("traj_pos_m", "m");
+    units.set("traj_quat_wxyz", "unit_hamilton_wxyz");
+    units.set("total_mass_kg", "kg");
+    units.set("max_altitude_m", "m");
+    units.set("min_bus_voltage_v", "V");
+    payload.set("field_units", std::move(units));
+    lab::json::Array t_arr, pos_arr, q_arr;
+    for (double t : summary.traj_t_s) {
+        t_arr.push_back(std::isfinite(t) ? lab::json::Value(t) : lab::json::Value(nullptr));
+    }
+    for (const auto &p : summary.traj_pos_m) {
+        lab::json::Array tri;
+        for (double c : p) tri.push_back(std::isfinite(c) ? lab::json::Value(c) : lab::json::Value(nullptr));
+        pos_arr.push_back(std::move(tri));
+    }
+    for (const auto &q : summary.traj_quat_wxyz) {
+        lab::json::Array qt;
+        for (double c : q) qt.push_back(std::isfinite(c) ? lab::json::Value(c) : lab::json::Value(nullptr));
+        q_arr.push_back(std::move(qt));
+    }
+    payload.set("traj_t_s", std::move(t_arr));
+    payload.set("traj_pos_m", std::move(pos_arr));
+    payload.set("traj_quat_wxyz", std::move(q_arr));
+    return lab::json::jcs_sha256_hex(payload);
 }
 
 #ifdef _WIN32

@@ -823,6 +823,9 @@ struct GeneratedCADScene {
     std::vector<std::uint32_t> tri_translucent_flags;
     std::vector<float> tri_opacity;
     float custom_translucent_alpha = 0.36f;
+    bool has_custom_pbr = false;
+    float custom_pbr_metallic = 0.72f;
+    float custom_pbr_roughness = 0.28f;
     ScalarTransferFunction scalar_tf{};
 };
 
@@ -1008,6 +1011,7 @@ struct LiveEvidenceSummary {
     double harness_derating_factor = 1.0;
     double mates_swept_min_clearance_mm = 999.0;
     bool mates_swept_interference = false;
+    std::string result_sha256;
 };
 
 struct DocumentIdentityMeta {
