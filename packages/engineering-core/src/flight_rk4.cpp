@@ -199,7 +199,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
 
     MultirotorSimStepResult res;
     res.ok = true;
-    res.model_fidelity = "SCREENING_FIXED_CURRENT_AND_SAG";
+    res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_CURRENT_AND_LINEAR_VOLTAGE_RAMP";
     State s = {0.0, 0.0, cfg.initial_altitude_m, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     res.times_s.push_back(0.0);
     res.positions_m.push_back({s[0], s[1], s[2]});
@@ -443,7 +443,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
 
     MultirotorSimStepResult res;
     res.ok = true;
-    res.model_fidelity = "SCREENING_FIXED_WING_6DOF_DERIVATIVES";
+    res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_WING_6DOF_LINEAR_VOLTAGE_RAMP";
     res.times_s.push_back(0.0);
     res.positions_m.push_back({s[0], s[1], s[2]});
     res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
@@ -741,16 +741,38 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             out.error_or_reason = "Coupled battery bus voltage dropped below cutoff";
             break;
         }
-        soc = std::max(0.0, soc - (i_pack * h) / (cfg.battery_capacity_ah * 3600.0));
-        if (soc <= 0.0 && i_pack > 0.0) {
-            out.ok = false;
-            out.aborted = true;
-            out.charge_exhausted = true;
-            out.error_or_reason = "Battery usable charge exhausted";
-            break;
-        }
+        const double dsoc = (i_pack * h) / (cfg.battery_capacity_ah * 3600.0);
+        const bool depletes_in_step = (i_pack > 0.0) && (dsoc >= soc - 1e-12);
+        const double h_step = depletes_in_step
+            ? std::max(0.0, std::min(h, (soc * cfg.battery_capacity_ah * 3600.0) / i_pack))
+            : h;
         const double p_heat = i_pack * i_pack * cfg.battery_r0_ohm;
-        temp_c += ((p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k) * h;
+        if (h_step > 1e-15) {
+            const State k1 = derivs(s, cmds);
+            State x2{};
+            for (std::size_t i = 0; i < 13; ++i) x2[i] = s[i] + 0.5 * h_step * k1[i];
+            const State k2 = derivs(x2, cmds);
+            State x3{};
+            for (std::size_t i = 0; i < 13; ++i) x3[i] = s[i] + 0.5 * h_step * k2[i];
+            const State k3 = derivs(x3, cmds);
+            State x4{};
+            for (std::size_t i = 0; i < 13; ++i) x4[i] = s[i] + h_step * k3[i];
+            const State k4 = derivs(x4, cmds);
+            for (std::size_t i = 0; i < 13; ++i) {
+                s[i] = s[i] + (h_step / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+            }
+            const auto qn = normalize_quat_checked({s[6], s[7], s[8], s[9]}, "coupled_step");
+            s[6] = qn[0]; s[7] = qn[1]; s[8] = qn[2]; s[9] = qn[3];
+            soc = depletes_in_step ? 0.0 : std::max(0.0, soc - dsoc);
+            temp_c += ((p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k) * h_step;
+            out.energy_consumed_j += v_bus * i_pack * h_step;
+            t_seg += h_step;
+            t = cfg.initial_time_s + t_seg;
+            out.step_count += 1;
+            out.final_time_s = t;
+            out.times_s.push_back(t);
+            out.altitudes_m.push_back(s[2]);
+        }
         if (temp_c > cfg.max_pack_temp_c) {
             out.ok = false;
             out.aborted = true;
@@ -758,29 +780,13 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             out.error_or_reason = "Battery thermal limit exceeded";
             break;
         }
-        out.energy_consumed_j += v_bus * i_pack * h;
-
-        const State k1 = derivs(s, cmds);
-        State x2{};
-        for (std::size_t i = 0; i < 13; ++i) x2[i] = s[i] + 0.5 * h * k1[i];
-        const State k2 = derivs(x2, cmds);
-        State x3{};
-        for (std::size_t i = 0; i < 13; ++i) x3[i] = s[i] + 0.5 * h * k2[i];
-        const State k3 = derivs(x3, cmds);
-        State x4{};
-        for (std::size_t i = 0; i < 13; ++i) x4[i] = s[i] + h * k3[i];
-        const State k4 = derivs(x4, cmds);
-        for (std::size_t i = 0; i < 13; ++i) {
-            s[i] = s[i] + (h / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        if (depletes_in_step || (soc <= 0.0 && i_pack > 0.0)) {
+            out.ok = false;
+            out.aborted = true;
+            out.charge_exhausted = true;
+            out.error_or_reason = "Battery usable charge exhausted";
+            break;
         }
-        const auto qn = normalize_quat_checked({s[6], s[7], s[8], s[9]}, "coupled_step");
-        s[6] = qn[0]; s[7] = qn[1]; s[8] = qn[2]; s[9] = qn[3];
-        t_seg += h;
-        t = cfg.initial_time_s + t_seg;
-        out.step_count += 1;
-        out.final_time_s = t;
-        out.times_s.push_back(t);
-        out.altitudes_m.push_back(s[2]);
     }
 
     std::array<double, 3> fb{}, tb{};

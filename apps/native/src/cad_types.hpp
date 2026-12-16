@@ -834,6 +834,12 @@ struct SectionCutState {
 struct LiveEvidenceSummary {
     double total_mass_kg = 0.0;
     std::array<double, 3> center_of_mass_m{0.0, 0.0, 0.0};
+    std::array<double, 9> inertia_about_cog_kg_m2{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    bool inertia_tensor_valid = false;
+    std::string inertia_provenance = "UNSPECIFIED";
+    double nonstructural_lumped_mass_kg = 0.0;
+    std::string nonstructural_mass_provenance = "NONE_INSTALLED";
+    std::string flight_dynamics_model = "NOT_RUN";
     bool clearance_ok = true;
     double min_tip_clearance_m = 0.0;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cad_types.hpp"
+#include "lab/flight_rk4.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -89,6 +90,10 @@ public:
     // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run (dispatches fixed-wing/jet vs multirotor)
     void run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
     void run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
+    void run_passive_rigid_body_rk4(
+        const AircraftDesignParams &params,
+        const lab::RigidBodyDynamicsConfig &cfg,
+        LiveEvidenceSummary &summary);
 
     // Poll async Python solver output into trajectory/metrics when finished
     bool poll_completed_results(LiveEvidenceSummary &summary);

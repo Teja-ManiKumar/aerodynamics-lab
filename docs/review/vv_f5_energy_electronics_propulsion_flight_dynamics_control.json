@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0",
+  "phase": "F5_ENERGY_ELECTRONICS_PROPULSION_FLIGHT_DYNAMICS_CONTROL",
+  "starting_commit": "2520110eadcb7601ced1fb75477a57566ba53bbb",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49722491198",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 400.60,
+      "engineering_mass_properties_sec": 1.21,
+      "engineering_mms_vv_sec": 386.20,
+      "engineering_amr_sparse_sec": 1.73
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 512.15,
+      "native_cad_tests_sec": 110.95,
+      "engineering_mms_vv_sec": 385.25
+    },
+    "python_pytest": {
+      "passed": 1633,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1640,
+      "duration": "28m58s"
+    },
+    "governance_checks": {
+      "check_master_plan": "passed",
+      "reconcile_registry": "passed",
+      "export_contracts": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f5_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "non_circular_heterogeneous_mass_and_nonstructural_separation": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Eliminated voxel self-comparison in nonlinear_fea.cpp, added StructuralEquilibriumReport::mass_reference_source and closed-CAD region divergence sums, marked elem_density_kg_m3 without external ref as UNCHECKED_NO_INDEPENDENT_REFERENCE_MASS, and replaced total-minus-frame subtraction in app_workbench.cpp with explicit AssemblyMassProperties summation and region_materials forwarding."
+    },
+    "battery_depletion_exact_analytical_substep": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Fixed simulate_thevenin_2rc_discharge (thevenin_battery.py) and run_coupled_multirotor_rk4 (flight_rk4.cpp) to integrate strictly over h_step = soc * capacity_ah * 3600 / current_a upon in-step depletion rather than over-integrating a full coarse step."
+    },
+    "native_object_based_flight_dynamics_and_airspeed_honesty": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed std::max(8.0, airspeed_m_s) clamping in worker_ipc.cpp, routed Multirotor through run_coupled_multirotor_rk4 with geometry-computed full inertia tensors, added run_passive_rigid_body_rk4 for passive objects, tagged legacy ramp screening explicitly, and stopped emitting fabricated circular rotors on CustomPart in build_custom_invention_payload_json."
+    },
+    "dc_kirchhoff_networks_rc_transient_and_thermal_handoff": {
+      "status": "ADDED_AND_VERIFIED",
+      "summary": "Added native solve_dc_electrical_network, solve_rc_series_transient, and integrate_lumped_thermal_body in electrical_systems.hpp/.cpp, mirrored RC transient and ground/duplicate-ID guards in electrical_network.py."
+    },
+    "full_inertia_rigid_body_stability_and_hil_codecs": {
+      "status": "RETAINED_EXTENDED_AND_VERIFIED",
+      "summary": "Verified passive translation, offset-force moment arms, off-diagonal inertia torque-free coupling/energy conservation, continuous and discrete LTI pole stability checks without unstable masking, EKF fusion, empty EWIS rejection, and MAVLink v2 CRC rejection."
+    }
+  },
+  "analytical_verification": {
+    "dc_series_parallel_circuits": {
+      "series_mid_voltage_v": 8.0,
+      "series_power_w": 24.0,
+      "parallel_power_w": 72.0,
+      "passed": true
+    },
+    "rc_series_transient": {
+      "tau_s": 1.0,
+      "vc_at_1s_expected_v": 3.1606027941427883,
+      "energy_balance_err_j_lt": 1e-11
+    },
+    "lumped_thermal_handoff": {
+      "heat_in_j": 100.0,
+      "thermal_cap_j_k": 100.0,
+      "delta_temp_c": 1.0,
+      "energy_balance_err_j_lt": 1e-11
+    },
+    "battery_depletion_substep_q_0_01ah_z0_0_5_i_1a_dt_5s": {
+      "exact_depletion_time_s": 18.0,
+      "charge_removed_ah": 0.005,
+      "event_crossing_mode": "EXACT_ANALYTICAL_DEPLETION_SUBSTEP",
+      "passed": true
+    },
+    "passive_and_offdiagonal_rigid_body": {
+      "pure_translation_final_m": [5.0, 0.0, 4.0],
+      "offset_force_torque_z_nm": 2.0,
+      "torque_free_offdiagonal_ke_err_j_lt": 1e-9
+    }
+  }
+}

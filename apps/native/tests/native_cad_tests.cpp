@@ -3513,6 +3513,51 @@ static void run_f1_foundation_native_tests() {
                   dmg_eval.is_global_only && !dmg_eval.available);
     }
 
+    // F5 Native Integration Check: low-speed FixedWing refused instead of clamped to 8 m/s;
+    // Multirotor uses coupled electrothermal + computed geometry inertia + explicit nonstructural equipment mass;
+    // CustomPart runs passive rigid-body 6-DoF without propulsion & omits fabricated circular rotors in invention JSON.
+    {
+        wb->new_project(aerolab::VehicleFamily::FixedWing);
+        wb->params.airspeed_m_s = 0.5f;
+        wb->rebuild_geometry();
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        LAB_CHECK(!wb->evidence.has_trajectory);
+        LAB_CHECK(wb->evidence.flight_dynamics_model == "FIXED_WING_6DOF_INAPPLICABLE");
+
+        wb->new_project(aerolab::VehicleFamily::Multirotor);
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->evidence.inertia_tensor_valid);
+        LAB_CHECK(wb->evidence.inertia_provenance == "COMPUTED_FROM_COMPONENT_GEOMETRY_AND_POSES");
+        LAB_CHECK(wb->evidence.nonstructural_lumped_mass_kg > 0.5);
+        LAB_CHECK(wb->evidence.nonstructural_mass_provenance == "EXPLICIT_NONSTRUCTURAL_ASSEMBLY_PARTS");
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        LAB_CHECK(wb->evidence.has_trajectory);
+        LAB_CHECK(wb->evidence.flight_dynamics_model.find("COUPLED_6DOF_COMPONENT_ROTOR_ELECTROTHERMAL") != std::string::npos);
+
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->evidence.nonstructural_lumped_mass_kg == 0.0);
+        LAB_CHECK(wb->evidence.nonstructural_mass_provenance == "NONE_INSTALLED");
+        const std::string inv_json = wb->worker()->build_custom_invention_payload_json(
+            wb->params, &wb->doc_meta, 1.0, aerolab::WorkerIPC::InventionExperimentMode::AuthoritativeProject);
+        LAB_CHECK(inv_json.find("\"rotor_0\"") == std::string::npos);
+
+        lab::RigidBodyDynamicsConfig rb_cfg;
+        const std::array<lab::MassObjectInput, 1> rb_objs{
+            lab::make_rectangular_solid_mass_object("custom_part", 0.2, 0.1, 0.05, 2700.0)
+        };
+        rb_cfg.mass_props = lab::combine_mass_objects(rb_objs);
+        rb_cfg.initial_cog_position_world_m = {0.0, 0.0, 2.0};
+        rb_cfg.initial_vel_world_m_s = {1.5, 0.0, 0.0};
+        rb_cfg.enable_gravity = false;
+        rb_cfg.dt_s = 0.01;
+        rb_cfg.duration_s = 1.0;
+        wb->worker()->run_passive_rigid_body_rk4(wb->params, rb_cfg, wb->evidence);
+        LAB_CHECK(wb->evidence.has_trajectory);
+        LAB_CHECK(wb->evidence.flight_dynamics_model == "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA");
+        LAB_CHECK(std::abs(wb->evidence.traj_pos_m.back()[0] - 1.5) < 1e-9);
+    }
+
     wb->shutdown();
     std::filesystem::remove_all(f1_dir);
 }

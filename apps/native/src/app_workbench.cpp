@@ -1676,6 +1676,17 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfg.density_kg_m3 = mat_spec.density_kg_m3;
             cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
             cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
+            if (analysis_scene.active_solid_id > 0) {
+                lab::SolidRegionMaterialSpec reg;
+                reg.solid_id = static_cast<int>(analysis_scene.active_solid_id);
+                reg.material_id = mat_spec.id;
+                reg.density_kg_m3 = mat_spec.density_kg_m3;
+                reg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
+                reg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
+                reg.thermal_delta_c = cfg.thermal_delta_c;
+                reg.participate_structural = true;
+                cfg.region_materials.push_back(std::move(reg));
+            }
         }
     }
     cfg.plies = params.composite_plies;
@@ -1690,10 +1701,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             ? analysis_scene.custom_part_mass_kg
             : 0.0; // Non-custom assemblies compare structural mesh mass against participating CAD solid volume * density (not battery/payload total mass)
     cfg.expected_assembly_mass_kg = cfg.participating_structural_mass_kg;
-    cfg.nonstructural_lumped_mass_kg =
-        std::max(0.0, evidence.total_mass_kg -
-                          ((cfg.participating_structural_mass_kg > 0.0) ? cfg.participating_structural_mass_kg
-                                                                        : static_cast<double>(params.frame_mass_kg)));
+    cfg.nonstructural_lumped_mass_kg = evidence.nonstructural_lumped_mass_kg;
     if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
         cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
         cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {

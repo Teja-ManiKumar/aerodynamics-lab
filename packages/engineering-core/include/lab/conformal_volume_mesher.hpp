@@ -181,6 +181,7 @@ struct StructuralEquilibriumReport {
     double participating_structural_mass_kg = 0.0;
     double complete_assembly_mass_kg = 0.0;
     double lumped_nonstructural_mass_kg = 0.0;
+    std::string mass_reference_source = "UNSPECIFIED";
     std::string mass_consistency_status = "UNCHECKED_NO_REFERENCE_MASS";
     std::vector<std::string> element_region_ids{};
     std::map<std::string, double> region_masses_kg{};

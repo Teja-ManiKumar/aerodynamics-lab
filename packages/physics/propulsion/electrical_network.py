@@ -215,20 +215,28 @@ def solve_dc_electrical_network(
             "error": "disconnected_power_source: at least one DC power source node is required",
         }
     nodes_set = {s.node for s in sources}
+    seen_segments: set[str] = set()
     for c in conductors:
+        if not c.segment_id or c.segment_id in seen_segments:
+            return {"ok": False, "error": f"duplicate_or_empty_segment_id: {c.segment_id!r}"}
+        seen_segments.add(c.segment_id)
         nodes_set.add(c.from_node)
         nodes_set.add(c.to_node)
         if c.from_node == c.to_node:
             return {"ok": False, "error": f"self_loop_conductor: {c.segment_id} connects {c.from_node} to itself"}
+    seen_loads: set[str] = set()
     for ld in loads:
+        if not ld.load_id or ld.load_id in seen_loads:
+            return {"ok": False, "error": f"duplicate_or_empty_load_id: {ld.load_id!r}"}
+        seen_loads.add(ld.load_id)
         if not math.isfinite(ld.current_draw_a) or ld.current_draw_a < 0.0:
             return {"ok": False, "error": f"invalid_load_current: {ld.load_id}"}
         nodes_set.add(ld.node)
 
-    # Check contradictory ideal voltage sources on same node
+    # Check contradictory ideal voltage sources on same node (0.0 V allowed as reference ground if >= 1 positive source)
     src_by_node: dict[str, float] = {}
     for s in sources:
-        if not math.isfinite(s.voltage_v) or s.voltage_v <= 0.0:
+        if not math.isfinite(s.voltage_v) or s.voltage_v < 0.0:
             return {"ok": False, "error": f"invalid_source_voltage at node {s.node}"}
         if s.node in src_by_node and abs(src_by_node[s.node] - s.voltage_v) > 1e-12:
             return {
@@ -236,6 +244,8 @@ def solve_dc_electrical_network(
                 "error": f"contradictory_parallel_sources at {s.node}: {src_by_node[s.node]}V vs {s.voltage_v}V",
             }
         src_by_node[s.node] = float(s.voltage_v)
+    if not any(v > 0.0 for v in src_by_node.values()):
+        return {"ok": False, "error": "invalid_source_voltage: at least one positive-voltage source required"}
 
     node_list = sorted(nodes_set)
     node_idx = {n: i for i, n in enumerate(node_list)}
@@ -366,4 +376,67 @@ def solve_dc_electrical_network(
         "p_wiring_loss_w": float(total_wire_loss_w),
         "power_balance_err_w": float(power_balance_err_w),
         "max_kcl_residual_a": float(max_kcl_residual_a),
+    }
+
+
+def solve_rc_series_transient(
+    *,
+    source_voltage_v: float,
+    r_ohm: float,
+    c_f: float,
+    duration_s: float,
+    dt_s: float,
+    initial_vc_v: float = 0.0,
+) -> dict[str, Any]:
+    """Exact analytical ZOH step integration of series ideal V_src - R - C charging/discharging."""
+    for name, val, pos in (
+        ("source_voltage_v", source_voltage_v, False),
+        ("r_ohm", r_ohm, True),
+        ("c_f", c_f, True),
+        ("duration_s", duration_s, True),
+        ("dt_s", dt_s, True),
+        ("initial_vc_v", initial_vc_v, False),
+    ):
+        if not math.isfinite(val) or (pos and val <= 0.0):
+            raise ValueError(f"RC transient parameter {name} invalid: {val}")
+    steps = max(1, int(math.ceil(duration_s / dt_s - 1e-12)))
+    if steps > 200000:
+        raise ValueError("RC transient step count exceeds 200000")
+    tau_s = r_ohm * c_f
+    vc = float(initial_vc_v)
+    e_c0 = 0.5 * c_f * vc * vc
+    e_src = 0.0
+    e_loss = 0.0
+    t = 0.0
+    times_s = [0.0]
+    vc_v = [vc]
+    currents_a = [(source_voltage_v - vc) / r_ohm]
+    for _ in range(steps):
+        rem = duration_s - t
+        if rem <= 1e-14:
+            break
+        h = min(dt_s, rem)
+        u = h / tau_s
+        dv = source_voltage_v - vc
+        e_src += source_voltage_v * c_f * dv * (-math.expm1(-u))
+        e_loss += 0.5 * c_f * dv * dv * (-math.expm1(-2.0 * u))
+        vc = source_voltage_v - dv * math.exp(-u)
+        t += h
+        times_s.append(t)
+        vc_v.append(vc)
+        currents_a.append((source_voltage_v - vc) / r_ohm)
+    e_c1 = 0.5 * c_f * vc * vc
+    return {
+        "schema_version": "1.0",
+        "tau_s": tau_s,
+        "final_time_s": t,
+        "final_vc_v": vc,
+        "final_current_a": (source_voltage_v - vc) / r_ohm,
+        "capacitor_energy_j": e_c1,
+        "cumulative_source_energy_j": e_src,
+        "cumulative_resistor_loss_j": e_loss,
+        "energy_balance_err_j": abs(e_src - ((e_c1 - e_c0) + e_loss)),
+        "times_s": times_s,
+        "vc_v": vc_v,
+        "currents_a": currents_a,
     }

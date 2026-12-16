@@ -1115,9 +1115,17 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_explode_guide(out, {0.0f, 0.0f, z_lo}, {0.0f, 0.0f, z_dome});
         }
 
-        out.assembly_parts.push_back({"center_frame_plates_m3", "Carbon CFRP + Alu Standoffs", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}});
-        out.assembly_parts.push_back({"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}});
-        out.assembly_parts.push_back({"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}});
+        {
+            AssemblyPartSummary hub_part{"center_frame_plates_m3", "Carbon CFRP + Alu Standoffs", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}};
+            hub_part.half_extents_m = {fw * 0.5f, fw * 0.575f, std::max(0.01f, hh * 0.45f)};
+            out.assembly_parts.push_back(std::move(hub_part));
+            AssemblyPartSummary bat_part{"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}};
+            bat_part.half_extents_m = {fw * 0.39f, fw * 0.26f, std::max(0.01f, hh * 0.325f)};
+            out.assembly_parts.push_back(std::move(bat_part));
+            AssemblyPartSummary pay_part{"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}};
+            pay_part.half_extents_m = {fw * 0.21f, fw * 0.21f, std::max(0.01f, hh * 0.19f)};
+            out.assembly_parts.push_back(std::move(pay_part));
+        }
 
         const int nr = std::clamp(params.rotor_count, 1, 32);
         const float active_prop_d =
@@ -1162,8 +1170,12 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             if (explode > 0.02f) {
                 add_explode_guide(out, tip, prop_c);
             }
-            out.assembly_parts.push_back({"motor_esc_rotor_" + std::to_string(i + 1), "BLDC Copper + ESC + Prop",
-                                          params.motor_mass_kg + arm_mass_each, {tip.x, tip.y, tip.z}});
+            {
+                AssemblyPartSummary mp{"motor_esc_rotor_" + std::to_string(i + 1), "BLDC Copper + ESC + Prop",
+                                       params.motor_mass_kg + arm_mass_each, {tip.x, tip.y, tip.z}};
+                mp.half_extents_m = {0.028f, 0.028f, 0.018f};
+                out.assembly_parts.push_back(std::move(mp));
+            }
         }
         out.reference_area_m2 = nr * kPi * std::pow(active_prop_d * 0.5, 2.0);
     } else if (params.family == VehicleFamily::FixedWing) {
@@ -1760,7 +1772,12 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_oriented_box(out, local_zero, {len, wid, hgt}, 0.0f, 0.20f, 0.64f, 0.48f);
         }
         transform_scene_range_se3(out, v_start, e_start, wquat, wpos);
-        out.assembly_parts.push_back({ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true});
+        {
+            AssemblyPartSummary ip_sum{ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true};
+            ip_sum.half_extents_m = {len * 0.5f, wid * 0.5f, hgt * 0.5f};
+            ip_sum.solid_id = static_cast<std::uint32_t>(out.assembly_parts.size() + 1);
+            out.assembly_parts.push_back(std::move(ip_sum));
+        }
     }
 
     // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing (presentation overlay)
@@ -2322,16 +2339,83 @@ void populate_extended_engineering_suites(const AircraftDesignParams &params, Li
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
     std::vector<lab::MassPoint> pts;
+    std::vector<lab::MassObjectInput> m_objs;
     pts.reserve(scene.assembly_parts.size());
+    m_objs.reserve(scene.assembly_parts.size());
+    double nonstruct_mass_sum = 0.0;
+    int nonstruct_part_count = 0;
+    auto is_nonstructural_equipment = [](const AssemblyPartSummary &p) -> bool {
+        if (p.is_custom_part && p.category != "Batteries" && p.category != "Avionics" && p.category != "Sensors") {
+            return false;
+        }
+        return (p.name.find("battery") != std::string::npos) ||
+               (p.name.find("avionics") != std::string::npos) ||
+               (p.name.find("payload") != std::string::npos) ||
+               (p.name.find("pilot") != std::string::npos) ||
+               (p.name.find("brs_") != std::string::npos) ||
+               (p.name == "propulsion_pack") ||
+               (p.name == "hv_battery_motors_pack") ||
+               (p.category.find("Battery") != std::string::npos) ||
+               (p.category.find("LiPo") != std::string::npos) ||
+               (p.category.find("Payload") != std::string::npos) ||
+               (p.category.find("Sensor") != std::string::npos);
+    };
+    bool all_extents_ok = !scene.assembly_parts.empty();
     for (const auto &p : scene.assembly_parts) {
+        if (p.suppressed) continue;
         if (p.mass_kg > 1e-6) {
             pts.push_back({p.mass_kg, p.position_m});
+            if (is_nonstructural_equipment(p)) {
+                nonstruct_mass_sum += p.mass_kg;
+                ++nonstruct_part_count;
+            }
+            lab::MassObjectInput mo;
+            mo.id = p.name;
+            mo.mass_kg = p.mass_kg;
+            mo.mass_known = true;
+            mo.position_m = p.position_m;
+            mo.cog_local_m = {0.0, 0.0, 0.0};
+            const double dx = 2.0 * static_cast<double>(p.half_extents_m[0]);
+            const double dy = 2.0 * static_cast<double>(p.half_extents_m[1]);
+            const double dz = 2.0 * static_cast<double>(p.half_extents_m[2]);
+            if (std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+                dx > 1e-4 && dy > 1e-4 && dz > 1e-4) {
+                mo.inertia_about_own_cog = {
+                    (1.0 / 12.0) * p.mass_kg * (dy * dy + dz * dz),
+                    (1.0 / 12.0) * p.mass_kg * (dx * dx + dz * dz),
+                    (1.0 / 12.0) * p.mass_kg * (dx * dx + dy * dy),
+                    0.0, 0.0, 0.0,
+                };
+                mo.inertia_known = true;
+            } else {
+                mo.inertia_known = false;
+                all_extents_ok = false;
+            }
+            m_objs.push_back(std::move(mo));
         }
     }
     if (!pts.empty()) {
         const auto mp = lab::combine_mass_points(pts);
         summary.total_mass_kg = mp.mass_kg;
         summary.center_of_mass_m = mp.center_of_mass_m;
+    }
+    summary.nonstructural_lumped_mass_kg = nonstruct_mass_sum;
+    summary.nonstructural_mass_provenance =
+        (nonstruct_part_count > 0) ? "EXPLICIT_NONSTRUCTURAL_ASSEMBLY_PARTS" : "NONE_INSTALLED";
+    summary.inertia_tensor_valid = false;
+    summary.inertia_provenance = "UNSPECIFIED";
+    if (!m_objs.empty() && all_extents_ok) {
+        const auto amp = lab::combine_mass_objects(m_objs);
+        if (amp.valid && amp.all_masses_known && amp.all_inertias_known) {
+            const auto mat = amp.inertia_about_cog.to_matrix();
+            summary.inertia_about_cog_kg_m2 = {
+                mat[0][0], mat[0][1], mat[0][2],
+                mat[1][0], mat[1][1], mat[1][2],
+                mat[2][0], mat[2][1], mat[2][2],
+            };
+            summary.inertia_tensor_valid = true;
+            summary.inertia_provenance = "COMPUTED_FROM_COMPONENT_GEOMETRY_AND_POSES";
+        }
     }
     summary.bench_calibrated = params.use_bench_calibration &&
                                (params.cal_measured_mass_kg > 0.0f || params.cal_measured_max_thrust_n > 0.0f ||

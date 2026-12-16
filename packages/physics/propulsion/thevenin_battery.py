@@ -126,9 +126,12 @@ def simulate_thevenin_2rc_discharge(
     temps: list[float] = []
     socs: list[float] = []
     p_loss_series: list[float] = []
+    times_s: list[float] = []
     verdict = "NO_MODELED_LIMIT_BREACHED"
     abort_reason: str | None = None
+    event_crossing_mode = "NONE"
 
+    elapsed_s = 0.0
     cum_ocv_minus_v_i_j = 0.0
     cum_resistor_loss_j = 0.0
     cum_heat_rejected_j = 0.0
@@ -142,66 +145,81 @@ def simulate_thevenin_2rc_discharge(
         if soc <= 0.0 and current_a > 0.0:
             verdict = "FAIL"
             abort_reason = "Usable battery charge exhausted (SOC = 0%)"
+            event_crossing_mode = "EXACT_ANALYTICAL_DEPLETION_SUBSTEP"
             break
 
         dq_ah = (current_a * dt_s) / 3600.0
         dsoc = dq_ah / params.capacity_ah
-        exhausted_after_step = (soc - dsoc) < -1e-12
-        soc_next = max(0.0, soc - dsoc)
-        cum_q_removed_ah += (soc - soc_next) * params.capacity_ah
-        soc = soc_next
-
-        v1_new, int_v1_ds, e_r1_j = _exact_rc_step(v1, current_a, params.r1_ohm, params.c1_f, dt_s)
-        v2_new, int_v2_ds, e_r2_j = _exact_rc_step(v2, current_a, params.r2_ohm, params.c2_f, dt_s)
-        e_r0_j = (current_a * current_a * params.r0_ohm) * dt_s
-        step_loss_j = e_r0_j + e_r1_j + e_r2_j
-
-        # Exact circuit interval work difference: int_0^dt (OCV - V_term) * I ds = int (I^2 R0 + I v1 + I v2) ds
-        cum_ocv_minus_v_i_j += e_r0_j + current_a * (int_v1_ds + int_v2_ds)
-        cum_resistor_loss_j += step_loss_j
-
-        v1, v2 = v1_new, v2_new
-        ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
-        v_term = ocv - current_a * params.r0_ohm - v1 - v2
-
-        # Instantaneous endpoint resistor Joule heating (0 in unpolarized R1/R2 at t=0+)
-        p_loss_end_w = (
-            current_a * current_a * params.r0_ohm
-            + (v1 * v1) / params.r1_ohm
-            + (v2 * v2) / params.r2_ohm
-        )
-        p_avg_w = step_loss_j / dt_s
-
-        # Exact ZOH affine ODE step for C_th * dT/dt = p_avg_w - G_th * (T - T_amb)
-        if params.thermal_cond_w_k > 0.0:
-            tau_th = params.thermal_cap_j_k / params.thermal_cond_w_k
-            u_th = dt_s / tau_th
-            t_ss = ambient_temp_c + p_avg_w / params.thermal_cond_w_k
-            dtemp_old = temp_c - t_ss
-            temp_new = t_ss + dtemp_old * math.exp(-u_th)
-            # int_0^dt (T(s) - T_amb) ds = (T_ss - T_amb)*dt + dtemp_old*tau_th*(1 - exp(-u_th))
-            int_excess_t_ds = (t_ss - ambient_temp_c) * dt_s + dtemp_old * tau_th * (-math.expm1(-u_th))
-            cum_heat_rejected_j += params.thermal_cond_w_k * int_excess_t_ds
-            temp_c = temp_new
+        exhausted_in_step = current_a > 0.0 and dsoc >= soc - 1e-12
+        if exhausted_in_step:
+            h_step = max(0.0, min(dt_s, (soc * params.capacity_ah * 3600.0) / current_a))
+            cum_q_removed_ah += soc * params.capacity_ah
+            soc = 0.0
         else:
-            temp_c += (p_avg_w * dt_s) / params.thermal_cap_j_k
+            h_step = dt_s
+            soc_next = max(0.0, soc - dsoc)
+            cum_q_removed_ah += (soc - soc_next) * params.capacity_ah
+            soc = soc_next
 
-        voltages.append(float(v_term))
-        temps.append(float(temp_c))
-        socs.append(float(soc * 100.0))
-        p_loss_series.append(float(p_loss_end_w))
+        if h_step > 1e-15:
+            v1_new, int_v1_ds, e_r1_j = _exact_rc_step(v1, current_a, params.r1_ohm, params.c1_f, h_step)
+            v2_new, int_v2_ds, e_r2_j = _exact_rc_step(v2, current_a, params.r2_ohm, params.c2_f, h_step)
+            e_r0_j = (current_a * current_a * params.r0_ohm) * h_step
+            step_loss_j = e_r0_j + e_r1_j + e_r2_j
+
+            # Exact circuit interval work difference over actual h_step: int_0^h_step (OCV - V_term) * I ds
+            cum_ocv_minus_v_i_j += e_r0_j + current_a * (int_v1_ds + int_v2_ds)
+            cum_resistor_loss_j += step_loss_j
+
+            v1, v2 = v1_new, v2_new
+            ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
+            v_term = ocv - current_a * params.r0_ohm - v1 - v2
+
+            # Instantaneous endpoint resistor Joule heating (0 in unpolarized R1/R2 at t=0+)
+            p_loss_end_w = (
+                current_a * current_a * params.r0_ohm
+                + (v1 * v1) / params.r1_ohm
+                + (v2 * v2) / params.r2_ohm
+            )
+            p_avg_w = step_loss_j / h_step
+
+            # Exact ZOH affine ODE step for C_th * dT/dt = p_avg_w - G_th * (T - T_amb)
+            if params.thermal_cond_w_k > 0.0:
+                tau_th = params.thermal_cap_j_k / params.thermal_cond_w_k
+                u_th = h_step / tau_th
+                t_ss = ambient_temp_c + p_avg_w / params.thermal_cond_w_k
+                dtemp_old = temp_c - t_ss
+                temp_new = t_ss + dtemp_old * math.exp(-u_th)
+                int_excess_t_ds = (t_ss - ambient_temp_c) * h_step + dtemp_old * tau_th * (-math.expm1(-u_th))
+                cum_heat_rejected_j += params.thermal_cond_w_k * int_excess_t_ds
+                temp_c = temp_new
+            else:
+                temp_c += (p_avg_w * h_step) / params.thermal_cap_j_k
+
+            elapsed_s += h_step
+            voltages.append(float(v_term))
+            temps.append(float(temp_c))
+            socs.append(float(soc * 100.0))
+            p_loss_series.append(float(p_loss_end_w))
+            times_s.append(float(elapsed_s))
+        else:
+            ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
+            v_term = ocv - current_a * params.r0_ohm - v1 - v2
 
         if v_term < params.cutoff_voltage_v:
             verdict = "FAIL"
             abort_reason = f"Loaded voltage {v_term:.2f} V dropped below cutoff {params.cutoff_voltage_v:.2f} V"
+            event_crossing_mode = "END_OF_STEP_SAMPLED"
             break
         if temp_c > params.max_temp_c:
             verdict = "FAIL"
             abort_reason = f"Pack core temperature {temp_c:.1f} C exceeded limit {params.max_temp_c:.1f} C"
+            event_crossing_mode = "END_OF_STEP_SAMPLED"
             break
-        if exhausted_after_step or (soc <= 0.0 and current_a > 0.0):
+        if exhausted_in_step or (soc <= 0.0 and current_a > 0.0):
             verdict = "FAIL"
             abort_reason = "Usable battery charge exhausted (SOC = 0%)"
+            event_crossing_mode = "EXACT_ANALYTICAL_DEPLETION_SUBSTEP"
             break
 
     e_rc_final = 0.5 * params.c1_f * v1 * v1 + 0.5 * params.c2_f * v2 * v2
@@ -218,6 +236,9 @@ def simulate_thevenin_2rc_discharge(
         "status": "failed" if abort_reason else "completed",
         "verdict": verdict,
         "abort_reason": abort_reason,
+        "event_crossing_mode": event_crossing_mode,
+        "duration_s": float(elapsed_s),
+        "times_s": times_s,
         "final_voltage_v": voltages[-1] if voltages else float("nan"),
         "final_temp_c": temps[-1] if temps else float(temp0_c),
         "final_soc_pct": socs[-1] if socs else float(initial_soc * 100.0),

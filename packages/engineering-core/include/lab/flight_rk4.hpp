@@ -73,6 +73,8 @@ struct CoupledMultirotorConfig {
     double initial_soc_fraction = 1.0;
     double initial_pack_temp_c = std::numeric_limits<double>::quiet_NaN();
     double initial_energy_consumed_j = 0.0;
+    // Provenance label describing mass/inertia origin (explicit tensor vs category screening estimate)
+    std::string inertia_provenance = "UNSPECIFIED";
 };
 
 struct CoupledMultirotorResult {

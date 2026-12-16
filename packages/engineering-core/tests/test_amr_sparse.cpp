@@ -1,8 +1,12 @@
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/controls_and_systems.hpp"
+#include "lab/electrical_systems.hpp"
 #include "lab/fea_enterprise_pro.hpp"
+#include "lab/flight_rk4.hpp"
 #include "lab/hpc_compute_backend.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
+#include "lab/mass_properties.hpp"
 #include "lab/mesh_amr_prism.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
@@ -954,6 +958,228 @@ int main() {
         // Negative conductivity rejected
         th_cfg.elem_k_w_mk = {-5.0, 20.0};
         CHECK(!lab::solve_solid_heat_conduction_3d(th_mesh, th_cfg).valid);
+    }
+
+    // 12. F5 Energy Systems, Electronics, Propulsion, Rigid-Body Dynamics & Control Verification
+    {
+        // (a) Non-circular heterogeneous mass verification (§15):
+        // Closed two-region boxes (from Section 11 test shape) with NO explicit expected mass must use independent
+        // closed-CAD divergence volume mass, NOT voxel geom_region_mass_sum; elem_density_kg_m3 without independent ref must stay UNCHECKED.
+        std::vector<std::array<float, 3>> two_v;
+        std::vector<std::uint32_t> two_i;
+        std::vector<int> two_sid;
+        auto push_box_f5 = [&](float x0, float y0, float z0, float x1, float y1, float z1, int solid_id) {
+            const std::uint32_t base = static_cast<std::uint32_t>(two_v.size());
+            two_v.push_back({x0, y0, z0}); two_v.push_back({x1, y0, z0});
+            two_v.push_back({x1, y1, z0}); two_v.push_back({x0, y1, z0});
+            two_v.push_back({x0, y0, z1}); two_v.push_back({x1, y0, z1});
+            two_v.push_back({x1, y1, z1}); two_v.push_back({x0, y1, z1});
+            const std::array<std::array<std::uint32_t, 3>, 12> tris{{
+                {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2},
+                {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5},
+            }};
+            for (const auto &t : tris) {
+                two_i.push_back(base + t[0]);
+                two_i.push_back(base + t[1]);
+                two_i.push_back(base + t[2]);
+                two_sid.push_back(solid_id);
+            }
+        };
+        push_box_f5(0.0f, -0.05f, -0.05f, 0.20f, 0.05f, 0.05f, 101);
+        push_box_f5(0.20f, -0.05f, -0.05f, 0.40f, 0.05f, 0.05f, 202);
+        {
+            lab::NonlinearFeaConfig het_noconf;
+            het_noconf.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+            het_noconf.nx = 8; het_noconf.ny = 2; het_noconf.nz = 2;
+            het_noconf.load_steps = 2;
+            het_noconf.aero_lift_n = 10.0;
+            het_noconf.tri_solid_ids = two_sid;
+            lab::SolidRegionMaterialSpec reg_a, reg_b;
+            reg_a.solid_id = 101; reg_a.material_id = "mat_a"; reg_a.density_kg_m3 = 1000.0; reg_a.youngs_modulus_pa = 68.0e9;
+            reg_b.solid_id = 202; reg_b.material_id = "mat_b"; reg_b.density_kg_m3 = 3000.0; reg_b.youngs_modulus_pa = 120.0e9;
+            het_noconf.region_materials = {reg_a, reg_b};
+            const auto noconf_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, het_noconf);
+            CHECK(noconf_res.valid);
+            CHECK(noconf_res.equilibrium.mass_reference_source == "INDEPENDENT_CLOSED_CAD_SOLID_REGIONS_DIVERGENCE");
+            CHECK(std::abs(noconf_res.equilibrium.geometry_solid_mass_kg - 8.0) < 1e-6);
+
+            lab::NonlinearFeaConfig elem_ovr;
+            elem_ovr.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+            elem_ovr.nx = 8; elem_ovr.ny = 2; elem_ovr.nz = 2;
+            elem_ovr.load_steps = 2;
+            elem_ovr.aero_lift_n = 10.0;
+            elem_ovr.elem_density_kg_m3.assign(static_cast<std::size_t>(noconf_res.n_elements), 2200.0);
+            const auto ovr_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, elem_ovr);
+            CHECK(ovr_res.valid);
+            CHECK(ovr_res.equilibrium.mass_reference_source == "UNAVAILABLE_NO_INDEPENDENT_REFERENCE");
+            CHECK(ovr_res.equilibrium.mass_consistency_status == "UNCHECKED_NO_INDEPENDENT_REFERENCE_MASS");
+            CHECK(ovr_res.equilibrium.geometry_solid_mass_kg == 0.0);
+        }
+
+        // (b) Physical two-object mass fixture (§20): Object A = 1 kg @ x=-0.2 m, Object B = 2 kg @ x=+0.2 m
+        {
+            const auto obj_a = lab::make_rectangular_solid_mass_object("obj_a", 0.1, 0.1, 0.1, 1000.0, {0.0, 0.0, 0.0}, {-0.2, 0.0, 0.0});
+            const auto obj_b = lab::make_rectangular_solid_mass_object("obj_b", 0.1, 0.1, 0.1, 2000.0, {0.0, 0.0, 0.0}, {0.2, 0.0, 0.0});
+            const std::array<lab::MassObjectInput, 2> both_ab{obj_a, obj_b};
+            const auto mp = lab::combine_mass_objects(both_ab);
+            CHECK(mp.valid && std::abs(mp.mass_kg - 3.0) < 1e-12);
+            CHECK(std::abs(mp.center_of_mass_m[0] - (0.2 / 3.0)) < 1e-12);
+            CHECK(std::abs(mp.center_of_mass_m[1]) < 1e-12 && std::abs(mp.center_of_mass_m[2]) < 1e-12);
+            // Visibility independence & physical removal
+            auto obj_b_hidden = obj_b; obj_b_hidden.visible = false;
+            const std::array<lab::MassObjectInput, 2> both_vis{obj_a, obj_b_hidden};
+            CHECK(std::abs(lab::combine_mass_objects(both_vis).mass_kg - 3.0) < 1e-12);
+            auto obj_b_sup = obj_b; obj_b_sup.suppressed = true;
+            const std::array<lab::MassObjectInput, 2> both_sup{obj_a, obj_b_sup};
+            const auto mp_rem = lab::combine_mass_objects(both_sup);
+            CHECK(std::abs(mp_rem.mass_kg - 1.0) < 1e-12 && std::abs(mp_rem.center_of_mass_m[0] + 0.2) < 1e-12);
+        }
+
+        // (c) Series & parallel electrical circuits (§67-68) + negative checks (§77)
+        {
+            const auto ser = lab::solve_dc_electrical_network(
+                {{"SRC", 12.0}, {"GND", 0.0}},
+                {
+                    {"R1", "SRC", "MID", 2.0, 1.0, 1.0},
+                    {"R2", "MID", "GND", 4.0, 1.0, 1.0},
+                },
+                {});
+            CHECK(ser.valid && ser.compatible);
+            CHECK(std::abs(ser.node_voltages_v.at("MID") - 8.0) < 1e-10);
+            CHECK(std::abs(ser.branches[0].current_a - 2.0) < 1e-10);
+            CHECK(std::abs(ser.branches[0].voltage_drop_v - 4.0) < 1e-10);
+            CHECK(std::abs(ser.branches[0].power_loss_w - 8.0) < 1e-10);
+            CHECK(std::abs(ser.branches[1].voltage_drop_v - 8.0) < 1e-10);
+            CHECK(std::abs(ser.branches[1].power_loss_w - 16.0) < 1e-10);
+            CHECK(std::abs(ser.p_sources_w - 24.0) < 1e-10);
+            CHECK(ser.max_kcl_residual_a < 1e-11 && ser.power_balance_err_w < 1e-11);
+
+            const auto par = lab::solve_dc_electrical_network(
+                {{"SRC", 12.0}, {"GND", 0.0}},
+                {
+                    {"R1", "SRC", "GND", 6.0, 1.0, 1.0},
+                    {"R2", "SRC", "GND", 3.0, 1.0, 1.0},
+                },
+                {});
+            CHECK(par.valid && par.compatible);
+            CHECK(std::abs(par.branches[0].current_a - 2.0) < 1e-10);
+            CHECK(std::abs(par.branches[1].current_a - 4.0) < 1e-10);
+            CHECK(std::abs(par.p_sources_w - 72.0) < 1e-10);
+            CHECK(par.power_balance_err_w < 1e-11);
+
+            // Negative tests (§77)
+            CHECK(!lab::solve_dc_electrical_network({}, {}, {}).valid); // missing source
+            CHECK(!lab::solve_dc_electrical_network({{"S", 12.0}, {"S", 9.0}}, {}, {}).valid); // conflicting source
+            CHECK(!lab::solve_dc_electrical_network({{"S", 12.0}}, {{"R1", "S", "S", 1.0, 1.0, 1.0}}, {}).valid); // self loop
+            CHECK(!lab::solve_dc_electrical_network({{"S", 12.0}}, {}, {{"L1", "ISO", 1.0}}).valid); // open circuit load
+            CHECK(!lab::solve_dc_electrical_network({{"S", 0.0}}, {}, {}).valid); // zero-only source
+            CHECK(!lab::solve_dc_electrical_network({{"S", 12.0}}, {{"R1", "S", "A", -1.0, 1.0, 1.0}}, {}).valid); // invalid R
+        }
+
+        // (d) RC transient (§69) & lumped thermal handoff (§71)
+        {
+            const auto rc = lab::solve_rc_series_transient(5.0, 1000.0, 0.001, 1.0, 0.05);
+            CHECK(rc.valid && std::abs(rc.tau_s - 1.0) < 1e-12);
+            const double vc_expected = 5.0 * (1.0 - std::exp(-1.0));
+            CHECK(std::abs(rc.final_vc_v - vc_expected) < 1e-9);
+            CHECK(rc.energy_balance_err_j < 1e-11);
+            CHECK(!lab::solve_rc_series_transient(5.0, 0.0, 0.001, 1.0, 0.05).valid);
+
+            const auto th = lab::integrate_lumped_thermal_body(100.0, 0.0, 25.0, 25.0, 10.0, 10.0, "ELECTRICAL_JOULE_LOSS");
+            CHECK(th.valid && std::abs(th.total_heat_in_j - 100.0) < 1e-10);
+            CHECK(std::abs(th.delta_temp_c - 1.0) < 1e-10 && th.energy_balance_err_j < 1e-11);
+        }
+
+        // (e) Coupled battery depletion sub-stepping (§32, §70): Q=0.01 Ah, z0=0.5, I=1 A -> exact t=18 s
+        {
+            lab::CoupledMultirotorConfig bcfg;
+            bcfg.mass_kg = 1.0;
+            bcfg.cd_a_m2 = 0.0;
+            bcfg.enable_gravity = false;
+            bcfg.rotors = {
+                {{0.2, 0.0, 0.0}, {0.0, 0.0, 1.0}, 1, 0.015, 20.0},
+                {{-0.2, 0.0, 0.0}, {0.0, 0.0, 1.0}, -1, 0.015, 20.0},
+            };
+            bcfg.closed_loop_altitude_hold = false;
+            bcfg.rotor_thrust_cmds_n = {0.5, 0.5};
+            bcfg.rotor_current_per_n_a = 1.0; // I = 1 A
+            bcfg.battery_capacity_ah = 0.01;
+            bcfg.initial_soc_fraction = 0.5;
+            bcfg.battery_ocv_full_v = 12.6;
+            bcfg.battery_ocv_empty_v = 9.6;
+            bcfg.min_bus_voltage_v = 8.0;
+            bcfg.dt_s = 5.0; // non-aligned step!
+            bcfg.duration_s = 30.0;
+            const auto bres = lab::run_coupled_multirotor_rk4(bcfg);
+            CHECK(bres.aborted && bres.charge_exhausted);
+            CHECK(std::abs(bres.final_time_s - 18.0) < 1e-9);
+            CHECK(std::abs(bres.final_soc_fraction) < 1e-12);
+        }
+
+        // (f) Passive translation (§72), offset force (§73), and full off-diagonal inertia tensor (§74)
+        {
+            lab::RigidBodyDynamicsConfig tr_cfg;
+            const std::array<lab::MassObjectInput, 1> tr_objs{
+                lab::make_rectangular_solid_mass_object("p1", 0.2, 0.2, 0.2, 1000.0)
+            };
+            tr_cfg.mass_props = lab::combine_mass_objects(tr_objs);
+            tr_cfg.initial_cog_position_world_m = {1.0, 2.0, 3.0};
+            tr_cfg.initial_vel_world_m_s = {2.0, -1.0, 0.5};
+            tr_cfg.enable_gravity = false;
+            tr_cfg.dt_s = 0.01; tr_cfg.duration_s = 2.0;
+            const auto tr_res = lab::integrate_rigid_body_rk4(tr_cfg);
+            CHECK(tr_res.ok);
+            CHECK(std::abs(tr_res.final_cog_position_world_m[0] - 5.0) < 1e-10);
+            CHECK(std::abs(tr_res.final_cog_position_world_m[1] - 0.0) < 1e-10);
+            CHECK(std::abs(tr_res.final_cog_position_world_m[2] - 4.0) < 1e-10);
+
+            lab::MassObjectInput off_obj;
+            off_obj.id = "offdiag_body";
+            off_obj.mass_kg = 2.0;
+            off_obj.mass_known = true;
+            off_obj.inertia_about_own_cog = {0.40, 0.55, 0.70, 0.08, -0.04, 0.05}; // full SPD with off-diagonals!
+            off_obj.inertia_known = true;
+            lab::RigidBodyDynamicsConfig off_cfg;
+            const std::array<lab::MassObjectInput, 1> off_objs{off_obj};
+            off_cfg.mass_props = lab::combine_mass_objects(off_objs);
+            off_cfg.enable_gravity = false;
+            off_cfg.dt_s = 0.005; off_cfg.duration_s = 0.5;
+            lab::AppliedForcePoint afp;
+            afp.force_n = {0.0, 10.0, 0.0};
+            afp.application_point_m = {0.2, 0.0, 0.0};
+            afp.point_is_relative_to_cog = true;
+            afp.frame = lab::ForceFrame::Body;
+            off_cfg.applied_loads = {afp};
+            const auto off_res = lab::integrate_rigid_body_rk4(off_cfg);
+            CHECK(off_res.ok);
+            CHECK(std::abs(off_res.net_torque_about_cog_body_nm[0]) < 1e-12);
+            CHECK(std::abs(off_res.net_torque_about_cog_body_nm[1]) < 1e-12);
+            CHECK(std::abs(off_res.net_torque_about_cog_body_nm[2] - 2.0) < 1e-12);
+            CHECK(off_res.work_energy_balance_err_j < 1e-6);
+
+            // Torque-free spin with off-diagonal tensor must couple all 3 axes and conserve H & T
+            off_cfg.applied_loads.clear();
+            off_cfg.initial_omega_body_rad_s = {2.0, 0.0, 0.0};
+            const auto tf_res = lab::integrate_rigid_body_rk4(off_cfg);
+            CHECK(tf_res.ok);
+            CHECK(std::abs(tf_res.final_omega_body_rad_s[1]) > 1e-3); // off-diagonal Ixy couples x->y!
+            CHECK(std::abs(tf_res.final_kinetic_energy_j - tf_res.initial_kinetic_energy_j) < 1e-9);
+        }
+
+        // (g) Linear stability without masking (§75) & MAVLink #93 codec (§76)
+        {
+            const auto st_ok = lab::evaluate_linear_2x2_stability(-2.0, 0.0, 0.0, -3.0);
+            CHECK(st_ok.valid && st_ok.stable && std::abs(st_ok.max_eig_real + 2.0) < 1e-12);
+            const auto st_bad = lab::evaluate_linear_2x2_stability(1.0, 0.0, 0.0, -3.0);
+            CHECK(st_bad.valid && !st_bad.stable && std::abs(st_bad.max_eig_real - 1.0) < 1e-12);
+
+            const auto pkt = lab::encode_mavlink_hil_sensor_v2(3, lab::MavlinkHilTelemetry{});
+            CHECK(lab::verify_mavlink_v2_crc(pkt));
+            auto bad_pkt = pkt;
+            bad_pkt.back() ^= 0xFFU;
+            CHECK(!lab::verify_mavlink_v2_crc(bad_pkt));
+        }
     }
 
     return 0;

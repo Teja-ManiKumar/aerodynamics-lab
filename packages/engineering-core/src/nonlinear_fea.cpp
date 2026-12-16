@@ -552,7 +552,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     double min_jac = std::numeric_limits<double>::max();
     double total_mass = 0.0;
     double total_mesh_vol = 0.0;
-    double geom_region_mass_sum = 0.0;
     std::array<double, 3> com_num{0.0, 0.0, 0.0};
     std::vector<std::vector<int>> elem_conn_list;
     elem_conn_list.reserve(elems.size());
@@ -603,18 +602,66 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         he.mass_kg = rho_el * evol;
         total_mesh_vol += evol;
         total_mass += he.mass_kg;
-        geom_region_mass_sum += he.mass_kg;
         res.equilibrium.region_masses_kg[res.equilibrium.element_region_ids[ei]] += he.mass_kg;
         for (int c = 0; c < 3; ++c) com_num[c] += he.mass_kg * he.center[c];
     }
     res.min_jacobian = std::isfinite(min_jac) && res.n_elements > 0 ? min_jac : 0.0;
     res.equilibrium.geometry_solid_volume_m3 = surf_info.closed ? surf_info.cad_solid_volume_m3 : 0.0;
-    const bool heterogeneous_density =
-        !cfg.elem_density_kg_m3.empty() ||
-        (!tris_by_solid.empty() && region_by_solid.size() > 1);
-    res.equilibrium.geometry_solid_mass_kg = heterogeneous_density
-        ? geom_region_mass_sum
-        : (res.equilibrium.geometry_solid_volume_m3 * cfg.density_kg_m3);
+
+    // Independent geometry-derived mass reference (never self-compare against voxel mesh mass sum):
+    // For region-assigned CAD solids, sum independent closed divergence volume V_s * rho_s per region shell.
+    double cad_independent_geom_mass = 0.0;
+    std::string geom_mass_source = "UNAVAILABLE_NO_INDEPENDENT_REFERENCE";
+    const bool has_elem_density_override = !cfg.elem_density_kg_m3.empty();
+    const bool has_region_mapping = (!tris_by_solid.empty() && !region_by_solid.empty());
+    if (!has_elem_density_override && has_region_mapping) {
+        bool all_shells_closed = true;
+        double region_cad_vol_sum = 0.0;
+        double region_cad_mass_sum = 0.0;
+        for (const auto &[sid, tlist] : tris_by_solid) {
+            const auto *rm = region_by_solid[sid];
+            const double rho_s = (rm && rm->density_kg_m3 > 0.0) ? rm->density_kg_m3 : cfg.density_kg_m3;
+            std::map<std::pair<std::uint32_t, std::uint32_t>, int> half_edges;
+            double six_v = 0.0;
+            for (const std::size_t tid : tlist) {
+                const std::uint32_t i0 = indices[3 * tid + 0];
+                const std::uint32_t i1 = indices[3 * tid + 1];
+                const std::uint32_t i2 = indices[3 * tid + 2];
+                const auto &p0 = verts[i0], &p1 = verts[i1], &p2 = verts[i2];
+                const double x0 = p0[0], y0 = p0[1], z0 = p0[2];
+                const double x1 = p1[0], y1 = p1[1], z1 = p1[2];
+                const double x2 = p2[0], y2 = p2[1], z2 = p2[2];
+                six_v += x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
+                half_edges[{i0, i1}] += 1;
+                half_edges[{i1, i2}] += 1;
+                half_edges[{i2, i0}] += 1;
+            }
+            bool shell_closed = !tlist.empty();
+            for (const auto &[edge, cnt] : half_edges) {
+                const auto twin = half_edges.find({edge.second, edge.first});
+                if (cnt != 1 || twin == half_edges.end() || twin->second != 1) {
+                    shell_closed = false;
+                    break;
+                }
+            }
+            const double v_shell = std::abs(six_v) / 6.0;
+            if (!shell_closed || v_shell <= 1e-15) {
+                all_shells_closed = false;
+                break;
+            }
+            region_cad_vol_sum += v_shell;
+            region_cad_mass_sum += v_shell * rho_s;
+        }
+        if (all_shells_closed && region_cad_mass_sum > 0.0) {
+            cad_independent_geom_mass = region_cad_mass_sum;
+            res.equilibrium.geometry_solid_volume_m3 = region_cad_vol_sum;
+            geom_mass_source = "INDEPENDENT_CLOSED_CAD_SOLID_REGIONS_DIVERGENCE";
+        }
+    } else if (!has_elem_density_override && res.equilibrium.geometry_solid_volume_m3 > 0.0) {
+        cad_independent_geom_mass = res.equilibrium.geometry_solid_volume_m3 * cfg.density_kg_m3;
+        geom_mass_source = "INDEPENDENT_HOMOGENEOUS_CAD_DIVERGENCE_VOLUME";
+    }
+    res.equilibrium.geometry_solid_mass_kg = cad_independent_geom_mass;
     res.equilibrium.participating_structural_mass_kg =
         (cfg.participating_structural_mass_kg > 0.0 && std::isfinite(cfg.participating_structural_mass_kg))
             ? cfg.participating_structural_mass_kg
@@ -633,12 +680,20 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     if (total_mass > 0.0) {
         res.equilibrium.center_of_mass_m = {com_num[0] / total_mass, com_num[1] / total_mass, com_num[2] / total_mass};
     }
-    const double audit_ref_mass =
-        (cfg.participating_structural_mass_kg > 0.0 && std::isfinite(cfg.participating_structural_mass_kg))
-            ? cfg.participating_structural_mass_kg
-            : ((cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg))
-                   ? cfg.expected_assembly_mass_kg
-                   : (res.equilibrium.geometry_solid_mass_kg > 0.0 ? res.equilibrium.geometry_solid_mass_kg : 0.0));
+    double audit_ref_mass = 0.0;
+    if (cfg.participating_structural_mass_kg > 0.0 && std::isfinite(cfg.participating_structural_mass_kg)) {
+        audit_ref_mass = cfg.participating_structural_mass_kg;
+        res.equilibrium.mass_reference_source = "EXPLICIT_PARTICIPATING_STRUCTURAL_MASS";
+    } else if (cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg)) {
+        audit_ref_mass = cfg.expected_assembly_mass_kg;
+        res.equilibrium.mass_reference_source = "EXPLICIT_EXPECTED_ASSEMBLY_MASS";
+    } else if (res.equilibrium.geometry_solid_mass_kg > 0.0 && std::isfinite(res.equilibrium.geometry_solid_mass_kg)) {
+        audit_ref_mass = res.equilibrium.geometry_solid_mass_kg;
+        res.equilibrium.mass_reference_source = geom_mass_source;
+    } else {
+        res.equilibrium.mass_reference_source = geom_mass_source;
+        res.equilibrium.mass_consistency_status = "UNCHECKED_NO_INDEPENDENT_REFERENCE_MASS";
+    }
     if (audit_ref_mass > 0.0 && std::isfinite(audit_ref_mass)) {
         res.equilibrium.expected_assembly_mass_kg = audit_ref_mass;
         res.equilibrium.mass_discrepancy_ratio = total_mass / audit_ref_mass;

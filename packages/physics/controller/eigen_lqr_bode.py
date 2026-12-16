@@ -227,3 +227,41 @@ def evaluate_tmr_qmr_voter(
         "isolated_indices": isolated,
         "redundant": True,
     }
+
+
+def evaluate_continuous_lti_stability(a_mat: np.ndarray | list[list[float]]) -> dict[str, Any]:
+    """Compute exact eigenvalues and continuous-time asymptotic stability (max Re(lambda) < 0)."""
+    A = np.asarray(a_mat, dtype=float)
+    if A.ndim != 2 or A.shape[0] == 0 or A.shape[0] != A.shape[1] or not np.all(np.isfinite(A)):
+        raise ValueError("A must be a finite non-empty square matrix")
+    eigvals, eigvecs = np.linalg.eig(A)
+    max_real = float(np.max(eigvals.real))
+    max_res = float(max(np.linalg.norm(A @ eigvecs[:, i] - eigvals[i] * eigvecs[:, i]) for i in range(A.shape[0])))
+    return {
+        "asymptotically_stable": bool(max_real < -1e-12),
+        "marginal": bool(-1e-12 <= max_real <= 1e-12),
+        "unstable": bool(max_real > 1e-12),
+        "max_eig_real": max_real,
+        "eigenvalues_real": [float(v.real) for v in eigvals],
+        "eigenvalues_imag": [float(v.imag) for v in eigvals],
+        "max_eigenpair_residual": max_res,
+    }
+
+
+def evaluate_discrete_lti_stability(ad_mat: np.ndarray | list[list[float]]) -> dict[str, Any]:
+    """Compute exact eigenvalues and discrete-time Schur stability (max |lambda| < 1)."""
+    Ad = np.asarray(ad_mat, dtype=float)
+    if Ad.ndim != 2 or Ad.shape[0] == 0 or Ad.shape[0] != Ad.shape[1] or not np.all(np.isfinite(Ad)):
+        raise ValueError("Ad must be a finite non-empty square matrix")
+    eigvals, eigvecs = np.linalg.eig(Ad)
+    mags = np.abs(eigvals)
+    spectral_radius = float(np.max(mags))
+    max_res = float(max(np.linalg.norm(Ad @ eigvecs[:, i] - eigvals[i] * eigvecs[:, i]) for i in range(Ad.shape[0])))
+    return {
+        "asymptotically_stable": bool(spectral_radius < 1.0 - 1e-12),
+        "marginal": bool(abs(spectral_radius - 1.0) <= 1e-12),
+        "unstable": bool(spectral_radius > 1.0 + 1e-12),
+        "spectral_radius": spectral_radius,
+        "eigenvalue_magnitudes": [float(v) for v in mags],
+        "max_eigenpair_residual": max_res,
+    }

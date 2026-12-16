@@ -479,16 +479,26 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.mean_chord_m = c_mean;
         fw_cfg.aspect_ratio = std::max(2.0, (b * b) / s_ref);
         fw_cfg.span_efficiency = 0.82;
-        fw_cfg.inertia_diag_kg_m2 = {
-            std::max(0.005, 0.06 * mass_kg * b * b),
-            std::max(0.005, 0.08 * mass_kg * c_mean * c_mean * 4.0),
-            std::max(0.008, 0.12 * mass_kg * b * b),
-        };
+        if (summary.inertia_tensor_valid) {
+            fw_cfg.inertia_diag_kg_m2 = {
+                std::max(1e-5, summary.inertia_about_cog_kg_m2[0]),
+                std::max(1e-5, summary.inertia_about_cog_kg_m2[4]),
+                std::max(1e-5, summary.inertia_about_cog_kg_m2[8]),
+            };
+        } else {
+            // Explicit category screening inertia estimate when assembly part extents are unavailable
+            fw_cfg.inertia_diag_kg_m2 = {
+                std::max(0.005, 0.06 * mass_kg * b * b),
+                std::max(0.005, 0.08 * mass_kg * c_mean * c_mean * 4.0),
+                std::max(0.008, 0.12 * mass_kg * b * b),
+            };
+        }
         const double declared_tw = summary.thrust_to_weight;
         fw_cfg.max_thrust_n = (mass_kg * 9.80665 * declared_tw) / rho_ratio;
         fw_cfg.air_density_kg_m3 = rho;
         fw_cfg.wind_world_m_s = {params.wind_x_m_s * gust_gain, params.wind_y_m_s * gust_gain, 0.0};
-        fw_cfg.initial_airspeed_m_s = std::max(8.0, static_cast<double>(params.airspeed_m_s));
+        // Never silently clamp low user airspeed up to 8.0 m/s: pass actual initial airspeed and let applicability reject < 2.0 m/s
+        fw_cfg.initial_airspeed_m_s = static_cast<double>(params.airspeed_m_s);
         fw_cfg.target_airspeed_m_s = fw_cfg.initial_airspeed_m_s;
         fw_cfg.initial_altitude_m = 1.5;
         fw_cfg.target_altitude_m = 4.5;
@@ -498,7 +508,106 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.min_bus_voltage_v = min_v;
         fw_cfg.pack_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
         fw_cfg.current_per_n_a = std::clamp(summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665), 0.15, 12.0);
-        res = lab::run_fixed_wing_rk4(fw_cfg);
+        try {
+            res = lab::run_fixed_wing_rk4(fw_cfg);
+        } catch (const std::exception &ex) {
+            summary.has_trajectory = false;
+            summary.playing = false;
+            summary.playback_time_s = 0.0f;
+            summary.duration_s = 0.0f;
+            summary.traj_t_s.clear();
+            summary.traj_pos_m.clear();
+            summary.traj_quat_wxyz.clear();
+            summary.flight_dynamics_model = "FIXED_WING_6DOF_INAPPLICABLE";
+            if (summary.validation_status != "FAIL") summary.validation_status = "UNSUPPORTED";
+            summary.status_detail = std::string("6-DoF Sim Refused: ") + ex.what();
+            std::lock_guard lock(mu_);
+            status_.last_ok = false;
+            status_.summary_line = summary.status_detail;
+            status_.log_lines.push_back(status_.summary_line);
+            return;
+        }
+        summary.flight_dynamics_model = res.model_fidelity;
+    } else if (params.family == VehicleFamily::Multirotor) {
+        // Connected component-rotor coupled electro-thermal 6-DoF solver (replaces legacy constant voltage sag ramp)
+        lab::CoupledMultirotorConfig ccfg;
+        ccfg.mass_kg = mass_kg;
+        if (summary.inertia_tensor_valid) {
+            ccfg.inertia_tensor_kg_m2 = summary.inertia_about_cog_kg_m2;
+            ccfg.inertia_provenance = summary.inertia_provenance;
+        } else {
+            ccfg.inertia_provenance = "PARAMETRIC_CATEGORY_ESTIMATE";
+        }
+        const int nr = std::clamp(params.rotor_count, 2, 32);
+        const double declared_tw = summary.thrust_to_weight;
+        const double max_total_t = (mass_kg * 9.80665 * declared_tw);
+        const double per_rotor_max = max_total_t / static_cast<double>(nr);
+        const double arm_r = std::max(0.05, static_cast<double>(params.arm_length_m));
+        constexpr double kPiRk = 3.14159265358979323846;
+        for (int i = 0; i < nr; ++i) {
+            const double ang = (kPiRk / static_cast<double>(nr)) + 2.0 * kPiRk * static_cast<double>(i) / static_cast<double>(nr);
+            lab::RotorComponentSpec rs;
+            rs.position_body_m = {arm_r * std::cos(ang), arm_r * std::sin(ang), 0.015};
+            rs.thrust_axis_body = {0.0, 0.0, 1.0};
+            rs.spin_direction = (i % 2 == 0) ? 1 : -1;
+            rs.torque_per_thrust_nm_n = 0.015;
+            rs.max_thrust_n = per_rotor_max;
+            ccfg.rotors.push_back(rs);
+        }
+        ccfg.closed_loop_altitude_hold = true;
+        ccfg.target_altitude_m = 4.5;
+        ccfg.initial_position_m = {0.0, 0.0, 1.5};
+        ccfg.cd_a_m2 = 0.06;
+        ccfg.air_density_kg_m3 = rho;
+        ccfg.wind_world_m_s = {params.wind_x_m_s * gust_gain, params.wind_y_m_s * gust_gain, 0.0};
+        ccfg.battery_ocv_full_v = static_cast<double>(cells) * 4.20;
+        ccfg.battery_ocv_empty_v = min_v;
+        ccfg.battery_capacity_ah = std::max(0.05, static_cast<double>(params.battery_capacity_ah));
+        ccfg.battery_r0_ohm = std::max(0.002, static_cast<double>(params.battery_r0_ohm));
+        ccfg.min_bus_voltage_v = min_v;
+        ccfg.ambient_temp_c = static_cast<double>(params.oat_c);
+        ccfg.rotor_current_per_n_a = std::max(0.05, summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665));
+        ccfg.dt_s = 0.01;
+        ccfg.duration_s = 3.2;
+        const auto cres = lab::run_coupled_multirotor_rk4(ccfg);
+        summary.has_trajectory = cres.ok && !cres.times_s.empty();
+        summary.playing = summary.has_trajectory && !cres.aborted;
+        summary.playback_time_s = 0.0f;
+        summary.duration_s = static_cast<float>(cres.final_time_s);
+        double max_z = ccfg.initial_position_m[2];
+        summary.traj_t_s = cres.times_s;
+        summary.traj_pos_m.clear();
+        summary.traj_quat_wxyz.clear();
+        summary.traj_pos_m.reserve(cres.altitudes_m.size());
+        summary.traj_quat_wxyz.reserve(cres.altitudes_m.size());
+        for (std::size_t idx = 0; idx < cres.altitudes_m.size(); ++idx) {
+            const double az = cres.altitudes_m[idx];
+            max_z = std::max(max_z, az);
+            summary.traj_pos_m.push_back({cres.final_position_m[0], cres.final_position_m[1], az});
+            summary.traj_quat_wxyz.push_back(cres.final_quaternion_wxyz);
+        }
+        summary.max_altitude_m = max_z;
+        summary.min_bus_voltage_v = cres.min_bus_voltage_v;
+        summary.flight_dynamics_model = cres.model_fidelity + " (" + ccfg.inertia_provenance + ")";
+        const bool thrust_starved = cres.saturated && (max_z < ccfg.initial_position_m[2] + 0.1) && (declared_tw < 1.0);
+        const bool sim_aborted = cres.aborted || !cres.ok || thrust_starved;
+        std::lock_guard lock(mu_);
+        status_.last_ok = !sim_aborted;
+        if (sim_aborted) {
+            const std::string why = cres.aborted
+                ? cres.error_or_reason
+                : "Rotor thrust saturated below hover weight (T/W < 1.0)";
+            status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
+            summary.validation_status = "FAIL";
+            summary.predicted_readiness_pct = 0.0;
+            summary.status_detail = "6-DoF Sim Aborted: " + why;
+        } else {
+            status_.summary_line = "C++20 Coupled 6-DoF complete: " + std::to_string(cres.step_count) +
+                                   " steps, max Z=" + std::to_string(summary.max_altitude_m).substr(0, 4) +
+                                   " m, Vmin=" + std::to_string(cres.min_bus_voltage_v).substr(0, 4) + " V";
+        }
+        status_.log_lines.push_back(status_.summary_line);
+        return;
     } else {
         lab::MultirotorSimConfig cfg;
         cfg.mass_kg = mass_kg;
@@ -520,6 +629,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         cfg.dt_s = 0.01;
         cfg.duration_s = 3.2;
         res = lab::run_multirotor_rk4(cfg);
+        summary.flight_dynamics_model = res.model_fidelity;
     }
 
     summary.has_trajectory = res.ok && !res.positions_m.empty();
@@ -546,6 +656,42 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                                " steps, max Z=" + std::to_string(res.max_altitude_m).substr(0, 4) +
                                " m, range X=" + std::to_string(res.final_position_m[0]).substr(0, 5) + " m";
     }
+    status_.log_lines.push_back(status_.summary_line);
+}
+
+void WorkerIPC::run_passive_rigid_body_rk4(
+    const AircraftDesignParams &params,
+    const lab::RigidBodyDynamicsConfig &cfg,
+    LiveEvidenceSummary &summary) {
+    (void)params;
+    const auto rb = lab::integrate_rigid_body_rk4(cfg);
+    summary.traj_t_s.clear();
+    summary.traj_pos_m.clear();
+    summary.traj_quat_wxyz.clear();
+    if (!rb.ok) {
+        summary.has_trajectory = false;
+        summary.playing = false;
+        summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_REFUSED";
+        summary.status_detail = "Passive Rigid-Body 6-DoF Refused: " + rb.error_or_reason;
+        std::lock_guard lock(mu_);
+        status_.last_ok = false;
+        status_.summary_line = summary.status_detail;
+        status_.log_lines.push_back(status_.summary_line);
+        return;
+    }
+    summary.has_trajectory = true;
+    summary.playing = false;
+    summary.playback_time_s = 0.0f;
+    summary.duration_s = static_cast<float>(rb.final_time_s);
+    summary.max_altitude_m = std::max(cfg.initial_cog_position_world_m[2], rb.final_cog_position_world_m[2]);
+    summary.traj_t_s = {0.0, rb.final_time_s};
+    summary.traj_pos_m = {cfg.initial_cog_position_world_m, rb.final_cog_position_world_m};
+    summary.traj_quat_wxyz = {cfg.initial_quaternion_wxyz, rb.final_quaternion_wxyz};
+    summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA";
+    summary.status_detail = "Passive 6-DoF rigid-body RK4 complete (no propulsion required).";
+    std::lock_guard lock(mu_);
+    status_.last_ok = true;
+    status_.summary_line = summary.status_detail;
     status_.log_lines.push_back(status_.summary_line);
 }
 
@@ -1224,6 +1370,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             }
             oss << "}";
         }
+    } else if (params.family == VehicleFamily::CustomPart) {
+        // Authoritative standalone/custom physical objects have zero category-fabricated rotors unless authored explicitly.
     } else {
         const int nr = std::max(0, std::min(params.rotor_count, 32));
         constexpr double kPiInv = 3.14159265358979323846;
