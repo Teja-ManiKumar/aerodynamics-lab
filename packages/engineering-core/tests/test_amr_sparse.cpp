@@ -831,6 +831,35 @@ int main() {
         CHECK(het_res.equilibrium.region_masses_kg.count("mat_a") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_a") - 2.0) < 1e-6);
         CHECK(het_res.equilibrium.region_masses_kg.count("mat_b") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_b") - 6.0) < 1e-6);
 
+        // The second body is carried separately in the BOM. Its envelope
+        // must not contribute stiffness, mass or a second gravity load.
+        auto single = het_cfg;
+        single.region_materials[1].participate_structural = false;
+        single.participating_structural_mass_kg = 2.0;
+        single.nonstructural_lumped_mass_kg = 7.5;
+        const auto body = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
+        CHECK(body.valid && body.equilibrium.mass_consistency_verified);
+        CHECK(std::abs(body.equilibrium.structural_mass_kg - 2.0) < 1e-6);
+        CHECK(std::abs(body.equilibrium.geometry_solid_mass_kg - 2.0) < 1e-6);
+        CHECK(std::abs(body.equilibrium.center_of_mass_m[0] - 0.1) < 1e-6);
+        CHECK(body.equilibrium.region_masses_kg.count("mat_b") == 0);
+        CHECK(body.equilibrium.lumped_nonstructural_mass_kg == 7.5);
+        CHECK(!body.authoritative_result_accepted);
+        CHECK(body.tri_vm_mpa.empty());
+        auto ambiguous = single;
+        ambiguous.region_materials.erase(ambiguous.region_materials.begin());
+        const auto missing = lab::solve_nonlinear_fea_and_composites(two_v, two_i, ambiguous);
+        CHECK(!missing.valid && !missing.equilibrium.mass_consistency_verified);
+        CHECK(missing.termination_reason == "INCOMPLETE_STRUCTURAL_PARTICIPATION_MAP");
+        CHECK(missing.equilibrium.unmapped_solid_ids_count == 1);
+        auto indexed = single;
+        indexed.fixed_node_indices.push_back(0);
+        const auto remap = lab::solve_nonlinear_fea_and_composites(two_v, two_i, indexed);
+        CHECK(!remap.valid && remap.termination_reason == "STRUCTURAL_SUBSET_REQUIRES_LOAD_OR_INDEX_REMAP");
+        single.region_materials[0].participate_structural = false;
+        const auto none = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
+        CHECK(!none.valid && none.termination_reason == "NO_PARTICIPATING_STRUCTURAL_SOLIDS");
+
         // (c) Service-temperature exceedance sets model_within_applicability=false even when enforce_material_temp_limits=false
         lab::NonlinearFeaConfig hot_cfg;
         hot_cfg.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;

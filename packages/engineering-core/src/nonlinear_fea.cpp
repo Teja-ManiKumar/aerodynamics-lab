@@ -147,6 +147,45 @@ inline std::array<double, 3> cross_vec3(const std::array<double, 3> &a, const st
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 
+bool has_mesh_indices(const NonlinearFeaConfig &cfg) {
+    return !cfg.fixed_node_indices.empty() || !cfg.prescribed_dofs.empty() || !cfg.nodal_forces_n.empty() ||
+           !cfg.elem_material_ids.empty() || !cfg.elem_density_kg_m3.empty() || !cfg.elem_youngs_modulus_pa.empty() ||
+           !cfg.elem_thermal_expansion_per_k.empty() || !cfg.elem_thermal_delta_c.empty();
+}
+
+// A rectilinear boundary is exactly representable when every face lies on
+// a grid plane. Never round a plane to fit the requested element budget.
+bool fit_structural_planes(const std::vector<std::array<float, 3>> &verts,
+                           const std::vector<std::uint32_t> &indices,
+                           const std::array<int, 3> &counts,
+                           std::array<std::vector<double>, 3> &axes) {
+    for (std::size_t t = 0; t < indices.size(); t += 3) {
+        const auto &a = verts[indices[t]], &b = verts[indices[t + 1]], &c = verts[indices[t + 2]];
+        int normal = -1;
+        for (int k = 0; k < 3; ++k) {
+            if (a[k] == b[k] && b[k] == c[k]) {
+                if (normal >= 0) return false;
+                normal = k;
+            }
+        }
+        if (normal < 0) return false;
+        axes[normal].push_back(a[normal]);
+    }
+    for (int k = 0; k < 3; ++k) {
+        auto &ax = axes[k];
+        std::sort(ax.begin(), ax.end());
+        ax.erase(std::unique(ax.begin(), ax.end()), ax.end());
+        if (ax.size() < 2 || static_cast<int>(ax.size()) > counts[k] + 1) return false;
+        while (static_cast<int>(ax.size()) <= counts[k]) {
+            std::size_t split = 1;
+            for (std::size_t i = 2; i < ax.size(); ++i)
+                if (ax[i] - ax[i-1] > ax[split] - ax[split-1]) split = i;
+            ax.insert(ax.begin() + split, (ax[split] + ax[split-1]) * 0.5);
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 NonlinearFeaResult solve_nonlinear_fea_and_composites(
@@ -154,6 +193,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     const std::vector<std::uint32_t> &indices,
     const NonlinearFeaConfig &cfg) {
     NonlinearFeaResult res;
+    res.equilibrium.mass_consistency_verified = false;
+    res.equilibrium.gross_mass_band_passed = false;
     if (verts.empty() || indices.size() < 6 || (indices.size() % 3) != 0) {
         res.termination_reason = "INVALID_MESH";
         return res;
@@ -170,6 +211,74 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.termination_reason = "NONFINITE_MESH";
             return res;
         }
+    }
+
+    if (!cfg.tri_solid_ids.empty() && cfg.tri_solid_ids.size() != indices.size() / 3) {
+        res.termination_reason = "TRI_SOLID_ID_SIZE_MISMATCH";
+        return res;
+    }
+    std::map<int, const SolidRegionMaterialSpec *> region_by_solid;
+    bool has_exclusions = false;
+    for (const auto &rm : cfg.region_materials) {
+        if (!region_by_solid.emplace(rm.solid_id, &rm).second) {
+            res.termination_reason = "DUPLICATE_SOLID_REGION";
+            return res;
+        }
+        has_exclusions |= !rm.participate_structural;
+    }
+    if (has_exclusions) {
+        // Remove entire non-participating solids before computing bounds
+        // or occupancy. Mixed surfaces need an explicit load-transfer map.
+        auto &eq = res.equilibrium;
+        eq.complete_assembly_mass_kg = cfg.complete_assembly_mass_kg;
+        eq.lumped_nonstructural_mass_kg = cfg.nonstructural_lumped_mass_kg;
+        std::map<int, bool> missing;
+        for (int id : cfg.tri_solid_ids)
+            if (!region_by_solid.count(id)) missing[id] = true;
+        if (cfg.tri_solid_ids.empty() || !missing.empty()) {
+            eq.unmapped_solid_ids_count = static_cast<int>(missing.size());
+            eq.mass_reference_source = "UNAVAILABLE_INCOMPLETE_REGION_MATERIAL_MAPPING";
+            eq.mass_consistency_status = "UNCHECKED_INCOMPLETE_REGION_MATERIAL_MAPPING";
+            res.termination_reason = "INCOMPLETE_STRUCTURAL_PARTICIPATION_MAP";
+            return res;
+        }
+        if (has_mesh_indices(cfg) || !cfg.tri_cp.empty() ||
+            cfg.load_source == StructuralLoadSource::CfdSurfacePressure) {
+            res.termination_reason = "STRUCTURAL_SUBSET_REQUIRES_LOAD_OR_INDEX_REMAP";
+            return res;
+        }
+        NonlinearFeaConfig subset = cfg;
+        subset.tri_solid_ids.clear();
+        std::erase_if(subset.region_materials, [](const auto &rm) { return !rm.participate_structural; });
+        std::vector<std::array<float, 3>> points;
+        std::vector<std::uint32_t> faces;
+        std::vector<int> remap(verts.size(), -1);
+        for (std::size_t t = 0; t < cfg.tri_solid_ids.size(); ++t) {
+            const int sid = cfg.tri_solid_ids[t];
+            if (!region_by_solid.at(sid)->participate_structural) continue;
+            subset.tri_solid_ids.push_back(sid);
+            for (int j = 0; j < 3; ++j) {
+                const auto v = indices[3*t+j];
+                if (remap[v] < 0) {
+                    remap[v] = static_cast<int>(points.size());
+                    points.push_back(verts[v]);
+                }
+                faces.push_back(static_cast<std::uint32_t>(remap[v]));
+            }
+        }
+        if (faces.empty()) {
+            res.termination_reason = "NO_PARTICIPATING_STRUCTURAL_SOLIDS";
+            return res;
+        }
+        auto result = solve_nonlinear_fea_and_composites(points, faces, subset);
+        // No invented stress values on omitted triangles, and no claimed
+        // assembly response without mount positions or transferred reactions.
+        result.tri_vm_mpa.clear();
+        result.tri_plastic_strain.clear();
+        result.tri_damage_fi.clear();
+        result.authoritative_result_accepted = false;
+        result.warnings.push_back("Structural subset only. Loads from excluded components are unavailable.");
+        return result;
     }
 
     std::string mat_err;
@@ -345,7 +454,27 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     bool used_thin_envelope_fallback = false;
     const std::array<double, 3> half_shrunk{
         dx * (0.5 - 1e-5), dy * (0.5 - 1e-5), dz * (0.5 - 1e-5)};
-    if (surf_info.closed && surf_info.cad_solid_volume_m3 > 1e-14) {
+    std::array<std::vector<double>, 3> axes;
+    const bool fitted = surf_info.closed && !surf_info.has_degenerate_tris &&
+        !has_mesh_indices(cfg) && !cfg.tri_solid_ids.empty() &&
+        std::any_of(cfg.tri_solid_ids.begin(), cfg.tri_solid_ids.end(),
+                    [&](int id) { return id != cfg.tri_solid_ids.front(); }) &&
+        fit_structural_planes(verts, indices, {nx, ny, nz}, axes);
+    if (fitted) {
+        // No boundary can cross a cell interior, so the center alone
+        // determines occupancy. Shared faces produce shared H8 nodes.
+        const auto mid = [&](int k, int i) { return (axes[k][i] + axes[k][i+1]) * 0.5; };
+        for (int ix = 0; ix < nx; ++ix)
+            for (int iy = 0; iy < ny; ++iy)
+                for (int iz = 0; iz < nz; ++iz) {
+                    const double w = point_winding({mid(0, ix), mid(1, iy), mid(2, iz)});
+                    if (std::abs(w) > 1.5) {
+                        res.termination_reason = "OVERLAPPING_STRUCTURAL_REGIONS";
+                        return res;
+                    }
+                    elem_active[(ix * ny + iy) * nz + iz] = std::abs(w) >= 0.5;
+                }
+    } else if (surf_info.closed && surf_info.cad_solid_volume_m3 > 1e-14) {
         // Strict closed-solid interior occupancy + zero-padding strict-interior SAT surface crossing.
         for (int ix = 0; ix < nx; ++ix) {
             for (int iy = 0; iy < ny; ++iy) {
@@ -400,7 +529,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             }
         }
     }
-    if (std::count(elem_active.begin(), elem_active.end(), 1) == 0) {
+    if (!fitted && std::count(elem_active.begin(), elem_active.end(), 1) == 0) {
         // Zero-padding surface-intersection occupancy ONLY for open/sub-voxel thin shells; never claims tight mass match.
         used_thin_envelope_fallback = true;
         const double tight_eps = 1e-9;
@@ -464,7 +593,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 }
                 if (touches_active) {
                     used_map[raw_nid(ix, iy, iz)] = static_cast<int>(nodes_xyz.size());
-                    nodes_xyz.push_back({bmin[0] + ix * dx, bmin[1] + iy * dy, bmin[2] + iz * dz});
+                    if (fitted) nodes_xyz.push_back({axes[0][ix], axes[1][iy], axes[2][iz]});
+                    else nodes_xyz.push_back({bmin[0] + ix * dx, bmin[1] + iy * dy, bmin[2] + iz * dz});
                 }
             }
         }
@@ -499,10 +629,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.n_nodes = static_cast<int>(nodes_xyz.size());
     const int n_dof = 3 * res.n_nodes;
 
-    if (!cfg.tri_solid_ids.empty() && cfg.tri_solid_ids.size() != indices.size() / 3) {
-        res.termination_reason = "TRI_SOLID_ID_SIZE_MISMATCH";
-        return res;
-    }
     if (!cfg.elem_density_kg_m3.empty() && cfg.elem_density_kg_m3.size() != elems.size()) {
         res.termination_reason = "ELEMENT_DENSITY_SIZE_MISMATCH";
         return res;
@@ -513,10 +639,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     }
 
     // Build optional CAD solid_id -> region material assignment lookup
-    std::map<int, const SolidRegionMaterialSpec *> region_by_solid;
-    for (const auto &rm : cfg.region_materials) {
-        region_by_solid[rm.solid_id] = &rm;
-    }
     std::map<int, std::vector<std::size_t>> all_tris_by_solid;
     std::map<int, std::vector<std::size_t>> tris_by_solid;
     int unmapped_solids_cnt = 0;
@@ -725,7 +847,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.equilibrium.mass_discrepancy_ratio >= 0.5 &&
             res.equilibrium.mass_discrepancy_ratio <= 2.0;
         const bool tight_ok =
-            !used_thin_envelope_fallback &&
+            !used_thin_envelope_fallback && unmapped_solids_cnt == 0 &&
             std::isfinite(res.equilibrium.mass_discrepancy_ratio) &&
             res.equilibrium.mass_discrepancy_ratio >= 0.95 &&
             res.equilibrium.mass_discrepancy_ratio <= 1.05;
@@ -1096,6 +1218,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         if (!apply_surface_tri_pressure(true)) return res;
     } else if (active_source == StructuralLoadSource::IntegratedForceElliptical) {
         res.load_source_label = "Integrated_Lift_Elliptical_NoCp";
+        res.warnings.push_back("Assumed elliptical lift distribution. Structural response is exploratory.");
         if (std::abs(cfg.aero_lift_n) > 0.0) {
             std::vector<double> w_z(res.n_nodes, 0.0);
             double w_sum = 0.0;
@@ -1169,7 +1292,12 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             for (int a = 0; a < 8; ++a)
                 for (int c = 0; c < 3; ++c) m_node[3 * he.n[a] + c] += 0.125 * he.mass_kg;
         }
-        const double h_min = std::min({dx, dy, dz});
+        double h_min = std::min({dx, dy, dz});
+        if (fitted) {
+            for (const auto &ax : axes)
+                for (std::size_t i = 1; i < ax.size(); ++i)
+                    h_min = std::min(h_min, ax[i] - ax[i-1]);
+        }
         const double c_wave = std::sqrt(base_e_pa / std::max(100.0, cfg.density_kg_m3));
         const double dt = std::min(5e-5, 0.45 * h_min / std::max(500.0, c_wave));
 
@@ -2162,6 +2290,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.authoritative_result_accepted =
         res.valid && res.equilibrium.equilibrium_verified && res.equilibrium.mass_consistency_verified &&
         res.model_within_applicability && !res.exploratory_unqualified_cfd_load &&
+        active_source != StructuralLoadSource::IntegratedForceElliptical &&
         !res.used_synthetic_teaching_load && !res.fabricated_pressure_detected;
     return res;
 }

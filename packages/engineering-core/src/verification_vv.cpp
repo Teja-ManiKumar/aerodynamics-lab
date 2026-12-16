@@ -6513,10 +6513,25 @@ Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verifica
         const auto fea_q = solve_nonlinear_fea_and_composites(qv, qi, fea_cfg);
         rep.n08_cad_mass_kg = fea_q.equilibrium.geometry_solid_mass_kg;
         rep.n08_fea_mesh_mass_kg = fea_q.equilibrium.structural_mass_kg;
+        std::ostringstream structural;
+        structural << " frame=" << fea_q.termination_reason << " connected_components="
+                   << fea_q.equilibrium.connected_components << " min_J=" << fea_q.min_jacobian
+                   << " elements=" << fea_q.n_elements << " accepted=" << fea_q.authoritative_result_accepted;
+        rep.detail = structural.str();
+        // Hub and arms share faces only. Their interiors are disjoint.
+        constexpr double volume = 0.10 * 0.10 * 0.16 + 4 * 0.25 * 0.01 * 0.01;
+        constexpr double mass = volume * 1550.0;
+        const double force_z = fea_cfg.aero_lift_n - mass * fea_cfg.load_factor_g * 9.80665;
         rep.n08_quad_fea_mass_reconciliation_ok =
             fea_q.valid && fea_q.equilibrium.all_regions_mapped &&
-            (rep.n08_fea_mesh_mass_kg > rep.n08_cad_mass_kg * 2.5) &&
-            !fea_q.equilibrium.mass_consistency_verified &&
+            fea_q.min_jacobian > 0 && fea_q.equilibrium.connected_components == 1 &&
+            std::abs(fea_q.equilibrium.mesh_integrated_volume_m3 - volume) < 1e-6 * volume &&
+            std::abs(rep.n08_cad_mass_kg - mass) < 1e-6 * mass &&
+            std::abs(rep.n08_fea_mesh_mass_kg - mass) < 1e-6 * mass &&
+            std::abs(fea_q.equilibrium.applied_force_total_n[2] - force_z) < 1e-4 &&
+            std::all_of(fea_q.equilibrium.center_of_mass_m.begin(), fea_q.equilibrium.center_of_mass_m.end(),
+                        [](double c) { return std::abs(c) < 1e-8; }) &&
+            fea_q.equilibrium.mass_consistency_verified &&
             !fea_q.authoritative_result_accepted;
     }
 
@@ -6533,7 +6548,7 @@ Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verifica
         << " chan=" << (rep.channel_measured_order_ok ? 1 : 0)
         << " rb=" << (rep.failed_coupling_rollback_ok ? 1 : 0)
         << " n04=(" << rep.n04_cfd_rep_vol_m3 << "/" << rep.n04_cad_vol_m3 << ")"
-        << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")";
+        << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")" << rep.detail;
     rep.detail = det.str();
     return rep;
 }
