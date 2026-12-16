@@ -25,6 +25,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <thread>
 
 static void run_audit_remediation_native_tests();
@@ -3527,7 +3528,7 @@ static void run_f1_foundation_native_tests() {
         wb->new_project(aerolab::VehicleFamily::Multirotor);
         wb->rebuild_geometry();
         LAB_CHECK(wb->evidence.inertia_tensor_valid);
-        LAB_CHECK(wb->evidence.inertia_provenance == "COMPUTED_FROM_COMPONENT_GEOMETRY_AND_POSES");
+        LAB_CHECK(wb->evidence.inertia_provenance == "BOUNDING_BOX_EXTENTS_APPROXIMATION");
         LAB_CHECK(wb->evidence.nonstructural_lumped_mass_kg > 0.5);
         LAB_CHECK(wb->evidence.nonstructural_mass_provenance == "EXPLICIT_NONSTRUCTURAL_ASSEMBLY_PARTS");
         wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
@@ -3556,6 +3557,77 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->evidence.has_trajectory);
         LAB_CHECK(wb->evidence.flight_dynamics_model == "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA");
         LAB_CHECK(std::abs(wb->evidence.traj_pos_m.back()[0] - 1.5) < 1e-9);
+    }
+
+    // F6 Native Multiphysics, Trajectory Integrity, Region Completeness, Mass Override & Production Workflow (§87)
+    {
+        wb->new_project(aerolab::VehicleFamily::Multirotor);
+        wb->params.rotor_count = 4;
+        wb->params.arm_length_m = 0.30f;
+        wb->params.wind_x_m_s = 6.0f;
+        wb->params.wind_y_m_s = -3.0f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->analysis_scene.installed_rotors.size() == 4);
+        std::set<std::uint32_t> quad_sids(wb->analysis_scene.tri_solid_ids.begin(), wb->analysis_scene.tri_solid_ids.end());
+        std::set<std::uint32_t> mapped_sids;
+        for (const auto &sr : wb->analysis_scene.solid_regions) mapped_sids.insert(sr.solid_id);
+        LAB_CHECK(!quad_sids.empty() && mapped_sids == quad_sids);
+
+        // Full 6-DoF trajectory replay preserves initial & changing historical X/Y/quaternions (§71-72)
+        wb->worker()->run_cpp_rk4_multirotor(wb->params, wb->evidence, &wb->analysis_scene);
+        LAB_CHECK(wb->evidence.has_trajectory);
+        LAB_CHECK(wb->evidence.traj_pos_m.size() == wb->evidence.traj_t_s.size());
+        LAB_CHECK(wb->evidence.traj_quat_wxyz.size() == wb->evidence.traj_t_s.size());
+        LAB_CHECK(std::abs(wb->evidence.traj_pos_m.front()[0]) < 1e-12 &&
+                  std::abs(wb->evidence.traj_pos_m.front()[1]) < 1e-12);
+        LAB_CHECK(std::abs(wb->evidence.traj_pos_m.back()[0] - wb->evidence.traj_pos_m.front()[0]) > 1e-3);
+        LAB_CHECK(std::abs(wb->evidence.traj_pos_m.back()[1] - wb->evidence.traj_pos_m.front()[1]) > 1e-3);
+
+        // Bench mass override flags inconsistency with unscaled component bounding-box inertia (§19)
+        const double raw_m = wb->evidence.modelled_mass_kg;
+        wb->params.use_bench_calibration = true;
+        wb->params.cal_measured_mass_kg = static_cast<float>(raw_m + 1.5);
+        wb->rebuild_geometry();
+        LAB_CHECK(!wb->evidence.inertia_mass_consistent);
+        LAB_CHECK(std::abs(wb->evidence.mass_override_discrepancy_kg - 1.5) < 1e-4);
+        wb->params.use_bench_calibration = false;
+
+        // Content-based result digest + DocumentV2 save -> reopen -> modify -> compare isolation (§75, §87)
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "alu_6061_t6";
+        wb->params.nonlinear_fea_mode = 0; // Isotropic TotalLagrangian for alu_6061_t6
+        wb->params.fea_load_factor_g = 2.0f;
+        wb->rebuild_geometry();
+        const std::filesystem::path f6_proj_path = f1_dir / "f6_workflow.aero.json";
+        LAB_CHECK(wb->save_project_file(f6_proj_path));
+
+        aerolab::AircraftDesignParams p_mod = wb->params;
+        p_mod.structural_material_id = "cfrp_quasi_iso";
+        const std::string doc_v2_a = aerolab::WorkerIPC::build_document_v2_json(
+            wb->params, wb->doc_meta, &wb->camera, &wb->section_cut, wb->shading_mode, wb->viewport_layout);
+        const std::string doc_v2_b = aerolab::WorkerIPC::build_document_v2_json(
+            p_mod, wb->doc_meta, &wb->camera, &wb->section_cut, wb->shading_mode, wb->viewport_layout);
+        const auto p_a = lab::json::parse(doc_v2_a), p_b = lab::json::parse(doc_v2_b);
+        LAB_CHECK(p_a.has_value() && p_b.has_value());
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(*p_a) != lab::compute_v2_engineering_input_sha256(*p_b));
+
+        // Verify Nonlinear FEA receives all solid regions and distinct result hashes across distinct solves
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+        LAB_CHECK(wb->cfd_fea_cache.nonlinear_res.equilibrium.all_regions_mapped);
+        const std::string res_hash_1 = wb->cfd_fea_cache.result_sha256;
+        LAB_CHECK(!res_hash_1.empty());
+        const auto old_study_cnt = wb->study_history.size();
+
+        wb->params.fea_load_factor_g = 9.0f;
+        wb->rebuild_geometry();
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
+        LAB_CHECK(wb->cfd_fea_cache.result_sha256 != res_hash_1);
+        LAB_CHECK(wb->study_history.size() > old_study_cnt);
     }
 
     wb->shutdown();

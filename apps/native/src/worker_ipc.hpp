@@ -88,8 +88,10 @@ public:
     void shutdown_worker();
 
     // Direct zero-latency pure C++20 lab_core 6-DoF RK4 run (dispatches fixed-wing/jet vs multirotor)
-    void run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
-    void run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary);
+    void run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                            const GeneratedCADScene *scene = nullptr);
+    void run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                                const GeneratedCADScene *scene = nullptr);
     void run_passive_rigid_body_rk4(
         const AircraftDesignParams &params,
         const lab::RigidBodyDynamicsConfig &cfg,

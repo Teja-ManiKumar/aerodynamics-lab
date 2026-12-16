@@ -31,10 +31,14 @@ struct RayTracedS2sResult {
     bool valid = false;
     int surfaces = 0;
     int rays_traced = 0;
+    int escaped_rays = 0;
+    int unenclosed_patches = 0;
     double max_row_sum_err = 1.0;
     double reciprocity_err = 1.0;
     double max_heat_flux_w_m2 = 0.0;
+    double max_radiosity_residual_w_m2 = 1.0;
     bool radiosity_converged = false;
+    std::string enclosure_status = "UNINITIALIZED";
 };
 
 struct ChemkinSpeciesResult {

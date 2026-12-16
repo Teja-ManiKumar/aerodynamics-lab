@@ -8,6 +8,8 @@
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/mass_properties.hpp"
 #include "lab/mesh_amr_prism.hpp"
+#include "lab/multiphysics_coupled.hpp"
+#include "lab/multiphysics_domain_pro.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
 #include "lab/thermal_physics.hpp"
@@ -1179,6 +1181,199 @@ int main() {
             auto bad_pkt = pkt;
             bad_pkt.back() ^= 0xFFU;
             CHECK(!lab::verify_mavlink_v2_crc(bad_pkt));
+        }
+    }
+
+    // 13. F6 Multiphysics, Shared Interfaces, Checkpointing, Conservation & Trajectory Integrity
+    {
+        // (a) Complete vs incomplete region material mapping (§15-16)
+        {
+            std::vector<std::array<float, 3>> two_v;
+            std::vector<std::uint32_t> two_i;
+            std::vector<int> two_sid;
+            auto push_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, int solid_id) {
+                const std::uint32_t base = static_cast<std::uint32_t>(two_v.size());
+                two_v.push_back({x0, y0, z0}); two_v.push_back({x1, y0, z0});
+                two_v.push_back({x1, y1, z0}); two_v.push_back({x0, y1, z0});
+                two_v.push_back({x0, y0, z1}); two_v.push_back({x1, y0, z1});
+                two_v.push_back({x1, y1, z1}); two_v.push_back({x0, y1, z1});
+                const std::array<std::array<std::uint32_t, 3>, 12> tris{{
+                    {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                    {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2},
+                    {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5},
+                }};
+                for (const auto &t : tris) {
+                    two_i.push_back(base + t[0]);
+                    two_i.push_back(base + t[1]);
+                    two_i.push_back(base + t[2]);
+                    two_sid.push_back(solid_id);
+                }
+            };
+            push_box(0.0f, -0.05f, -0.05f, 0.20f, 0.05f, 0.05f, 101);
+            push_box(0.20f, -0.05f, -0.05f, 0.40f, 0.05f, 0.05f, 202);
+            lab::NonlinearFeaConfig partial_cfg;
+            partial_cfg.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+            partial_cfg.nx = 8; partial_cfg.ny = 2; partial_cfg.nz = 2;
+            partial_cfg.load_steps = 2;
+            partial_cfg.aero_lift_n = 10.0;
+            partial_cfg.tri_solid_ids = two_sid;
+            lab::SolidRegionMaterialSpec reg_a;
+            reg_a.solid_id = 101; reg_a.material_id = "mat_a"; reg_a.density_kg_m3 = 1000.0; reg_a.youngs_modulus_pa = 68.0e9;
+            partial_cfg.region_materials = {reg_a}; // Region 202 omitted!
+            const auto part_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, partial_cfg);
+            CHECK(part_res.valid);
+            CHECK(!part_res.equilibrium.all_regions_mapped);
+            CHECK(part_res.equilibrium.unmapped_solid_ids_count == 1);
+            CHECK(part_res.equilibrium.mass_reference_source == "UNAVAILABLE_INCOMPLETE_REGION_MATERIAL_MAPPING");
+            CHECK(part_res.equilibrium.mass_consistency_status == "UNCHECKED_INCOMPLETE_REGION_MATERIAL_MAPPING");
+            CHECK(!part_res.equilibrium.mass_consistency_verified);
+            CHECK(!part_res.authoritative_result_accepted);
+        }
+
+        // (b) Coupled multirotor full 6-DoF trajectory history (§71-72) + earliest-event coordination (§37)
+        {
+            lab::CoupledMultirotorConfig tcfg;
+            tcfg.mass_kg = 1.5;
+            tcfg.rotors = {
+                {{0.25, 0.25, 0.015}, {0, 0, 1}, 1, 0.015, 20.0},
+                {{-0.25, 0.25, 0.015}, {0, 0, 1}, -1, 0.015, 20.0},
+                {{-0.25, -0.25, 0.015}, {0, 0, 1}, 1, 0.015, 20.0},
+                {{0.25, -0.25, 0.015}, {0, 0, 1}, -1, 0.015, 20.0},
+            };
+            tcfg.wind_world_m_s = {6.0, -4.0, 0.0};
+            tcfg.initial_position_m = {0.0, 0.0, 1.5};
+            tcfg.initial_omega_body_rad_s = {0.0, 0.0, 0.5};
+            tcfg.dt_s = 0.01; tcfg.duration_s = 0.25;
+            const auto tres = lab::run_coupled_multirotor_rk4(tcfg);
+            CHECK(tres.ok && tres.positions_m.size() == tres.times_s.size() && tres.quaternions_wxyz.size() == tres.times_s.size());
+            CHECK(std::abs(tres.positions_m.front()[0] - 0.0) < 1e-12 && std::abs(tres.positions_m.front()[1] - 0.0) < 1e-12);
+            CHECK(std::abs(tres.positions_m.back()[0] - tres.positions_m.front()[0]) > 1e-4);
+            CHECK(std::abs(tres.positions_m.back()[1] - tres.positions_m.front()[1]) > 1e-4);
+            CHECK(std::abs(tres.quaternions_wxyz.front()[3] - tres.quaternions_wxyz.back()[3]) > 1e-3);
+
+            // Earliest event wins: thermal limit crossed before depletion under high resistance + low thermal limit
+            lab::CoupledMultirotorConfig th_ev;
+            th_ev.mass_kg = 1.0; th_ev.cd_a_m2 = 0.0; th_ev.enable_gravity = false;
+            th_ev.rotors = {{{0.2, 0.0, 0.0}, {0, 0, 1}, 1, 0.015, 20.0}, {{-0.2, 0.0, 0.0}, {0, 0, 1}, -1, 0.015, 20.0}};
+            th_ev.closed_loop_altitude_hold = false; th_ev.rotor_thrust_cmds_n = {0.5, 0.5};
+            th_ev.rotor_current_per_n_a = 1.0; th_ev.battery_r0_ohm = 1.0;
+            th_ev.battery_capacity_ah = 0.01; th_ev.initial_soc_fraction = 0.5;
+            th_ev.battery_ocv_full_v = 12.6; th_ev.battery_ocv_empty_v = 11.0; th_ev.min_bus_voltage_v = 8.0;
+            th_ev.ambient_temp_c = 25.0; th_ev.pack_thermal_cap_j_k = 10.0; th_ev.pack_thermal_cond_w_k = 0.0;
+            th_ev.max_pack_temp_c = 25.5; // +0.5 K @ 1 W => t_therm = 5.0 s < t_dep = 18.0 s
+            th_ev.dt_s = 4.0; th_ev.duration_s = 25.0;
+            const auto th_ev_res = lab::run_coupled_multirotor_rk4(th_ev);
+            CHECK(th_ev_res.aborted && th_ev_res.thermal_limit_exceeded && !th_ev_res.charge_exhausted);
+            CHECK(th_ev_res.earliest_event_kind == "THERMAL_LIMIT");
+            CHECK(std::abs(th_ev_res.final_time_s - 5.0) < 1e-9);
+        }
+
+        // (c) Nondimensionalized vector Aitken 4-Way FSI (§34)
+        {
+            lab::Coupled4WayParams p4;
+            const auto r4 = lab::solve_coupled_4way_multiphysics(p4);
+            CHECK(r4.valid && r4.converged && r4.aitken_scaled);
+            CHECK(r4.unscaled_displacement_residual_m < 1e-7 && r4.unscaled_twist_residual_rad < 1e-7);
+        }
+
+        // (d) Two-body thermal analytical + implicit/explicit refinement + rollback (§54, §83, §85, §86)
+        {
+            lab::TwoBodyThermalConfig tbc;
+            tbc.cap_a_j_k = 100.0; tbc.cap_b_j_k = 200.0;
+            tbc.initial_temp_a_k = 330.0; tbc.initial_temp_b_k = 300.0;
+            tbc.conductance_w_k = 2.0; tbc.duration_s = 10.0;
+            tbc.macro_interval_h_s = 0.5; tbc.substeps_per_macro = 4;
+            tbc.implicit_coupling = true;
+            const auto tb_imp = lab::solve_two_body_thermal_coupling(tbc);
+            CHECK(tb_imp.valid && tb_imp.converged);
+            CHECK(std::abs(tb_imp.analytical_eq_temp_k - 310.0) < 1e-12);
+            CHECK(std::abs(tb_imp.analytical_temp_a_k - 324.816364413684) < 1e-8);
+            CHECK(std::abs(tb_imp.analytical_temp_b_k - 302.591817793158) < 1e-8);
+            CHECK(tb_imp.max_state_err_k < 1e-4);
+            CHECK(tb_imp.total_energy_balance_err_j < 1e-10);
+            CHECK(tb_imp.interface_power_bond_residual_j < 1e-9);
+
+            // Rollback leaves final temperatures & energy invariant
+            tbc.reject_trial_before_accept_step = 3;
+            const auto tb_rb = lab::solve_two_body_thermal_coupling(tbc);
+            CHECK(tb_rb.rejected_rollbacks == 1);
+            CHECK(std::abs(tb_rb.final_temp_a_k - tb_imp.final_temp_a_k) < 1e-12);
+            CHECK(std::abs(tb_rb.final_temp_b_k - tb_imp.final_temp_b_k) < 1e-12);
+
+            // Explicit coupling interval refinement strictly reduces error (§86)
+            tbc.reject_trial_before_accept_step = -1;
+            tbc.implicit_coupling = false; tbc.substeps_per_macro = 1;
+            tbc.macro_interval_h_s = 1.0;  const auto tb_h1 = lab::solve_two_body_thermal_coupling(tbc);
+            tbc.macro_interval_h_s = 0.25; const auto tb_h2 = lab::solve_two_body_thermal_coupling(tbc);
+            tbc.macro_interval_h_s = 0.05; const auto tb_h3 = lab::solve_two_body_thermal_coupling(tbc);
+            CHECK(tb_h2.max_state_err_k < tb_h1.max_state_err_k);
+            CHECK(tb_h3.max_state_err_k < tb_h2.max_state_err_k);
+        }
+
+        // (e) Electrical-to-thermal fixture (§81), rollback invariance (§83), and early depletion (§84)
+        {
+            lab::ElectroThermalCouplingConfig etc;
+            etc.source_voltage_v = 10.0; etc.resistor_ohm = 5.0;
+            etc.thermal_cap_j_k = 200.0; etc.duration_s = 10.0; etc.macro_interval_h_s = 1.0;
+            etc.reject_trial_on_interval = 2;
+            const auto etr = lab::solve_dc_circuit_to_thermal_coupled(etc);
+            CHECK(etr.valid && etr.rollbacks_executed == 1 && etr.accepted_intervals == 10);
+            CHECK(std::abs(etr.computed_current_a - 2.0) < 1e-12);
+            CHECK(std::abs(etr.computed_resistor_power_w - 20.0) < 1e-12);
+            CHECK(std::abs(etr.cumulative_elec_energy_j - 200.0) < 1e-10);
+            CHECK(std::abs(etr.delta_temp_k - 1.0) < 1e-10);
+            CHECK(etr.power_bond_residual_j < 1e-12);
+
+            // Segmented H=2.0 vs H=1.0 continuity parity (§85)
+            etc.reject_trial_on_interval = -1; etc.macro_interval_h_s = 2.0;
+            const auto etr2 = lab::solve_dc_circuit_to_thermal_coupled(etc);
+            CHECK(std::abs(etr2.final_temp_k - etr.final_temp_k) < 1e-12);
+
+            // Early charge depletion with non-aligned H=5.0 s stops at t=18.0 s (§84)
+            lab::ElectroThermalCouplingConfig depc;
+            depc.source_voltage_v = 10.0; depc.resistor_ohm = 10.0; // I = 1 A
+            depc.thermal_cap_j_k = 100.0; depc.duration_s = 30.0; depc.macro_interval_h_s = 5.0;
+            depc.use_finite_battery = true; depc.battery_capacity_ah = 0.01; depc.initial_soc_fraction = 0.5;
+            const auto depr = lab::solve_dc_circuit_to_thermal_coupled(depc);
+            CHECK(depr.valid && depr.aborted_early && depr.termination_reason == "EXACT_ANALYTICAL_CHARGE_DEPLETION");
+            CHECK(std::abs(depr.final_time_s - 18.0) < 1e-9 && std::abs(depr.final_soc_fraction) < 1e-12);
+            CHECK(std::abs(depr.cumulative_elec_energy_j - 180.0) < 1e-9);
+            CHECK(std::abs(depr.delta_temp_k - 1.8) < 1e-9 && depr.power_bond_residual_j < 1e-12);
+        }
+
+        // (f) Conservative interface mapping (§39-43) & broken moment mapping detection
+        {
+            const std::vector<std::array<double, 3>> src_x{{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+            const std::vector<std::array<double, 3>> dst_x{{0.25, 0.0, 0.0}, {0.75, 0.0, 0.0}};
+            const std::vector<double> H_exact{0.75, 0.25, 0.25, 0.75}; // Exact linear interpolation
+            const std::vector<std::array<double, 3>> u_src{{0.0, 0.0, 0.01}, {0.0, 0.0, 0.05}};
+            const std::vector<std::array<double, 3>> f_dst{{0.0, 0.0, 12.0}, {0.0, 0.0, 8.0}};
+            const auto mp_ok = lab::evaluate_interface_mapping(src_x, dst_x, H_exact, u_src, f_dst);
+            CHECK(mp_ok.valid && mp_ok.row_sum_consistent && mp_ok.force_conserved && mp_ok.moment_conserved && mp_ok.virtual_work_conserved);
+
+            // Deliberately flawed 50/50 weight mapping conserves total force (20 N) & constant shift but violates moment conservation (§43)
+            const std::vector<double> H_wrong{0.5, 0.5, 0.5, 0.5};
+            const auto mp_bad = lab::evaluate_interface_mapping(src_x, dst_x, H_wrong, u_src, f_dst);
+            CHECK(mp_bad.valid && mp_bad.row_sum_consistent && mp_bad.force_conserved && !mp_bad.moment_conserved);
+        }
+
+        // (g) Radiation enclosure isothermal / open-patch honesty (§55-56, §79) & zero-current EM (§79)
+        {
+            const std::vector<std::array<float, 3>> bv{{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1}};
+            const std::vector<std::uint32_t> bi{0,1,2,0,2,3, 4,6,5,4,7,6, 0,4,5,0,5,1, 1,5,6,1,6,2, 2,6,7,2,7,3, 3,7,4,3,4,0};
+            const std::vector<int> bpids{0,0, 1,1, 2,2, 3,3, 4,4, 5,5};
+            const auto rad_iso = lab::solve_s2s_radiation_enclosure_3d(bv, bi, bpids, 300.0, 300.0, 0.85, 120);
+            CHECK(rad_iso.valid && rad_iso.radiosity_converged && rad_iso.enclosure_status == "CLOSED_ENCLOSURE_RECIPROCAL");
+            CHECK(rad_iso.max_heat_flux_w_m2 < 1e-8);
+
+            const std::vector<std::array<float, 3>> ov{{0,0,0},{1,0,0},{1,1,0},{0,1,0}, {0,0,1},{1,0,1},{0,1,1}};
+            const std::vector<std::uint32_t> oi{0,1,2, 0,2,3, 0,4,5, 0,5,1};
+            const std::vector<int> opids{0, 0, 1, 1};
+            const auto rad_open = lab::solve_s2s_radiation_enclosure_3d(ov, oi, opids, 900.0, 300.0, 0.85, 80);
+            CHECK(!rad_open.valid && rad_open.enclosure_status == "OPEN_OR_UNRESOLVED_ENCLOSURE" && rad_open.escaped_rays > 0);
+
+            const auto em0 = lab::solve_3d_motor_em_losses(68.0, 0.0, 420.0);
+            CHECK(em0.valid && em0.peak_b_tesla == 0.0 && em0.total_em_loss_w == 0.0);
         }
     }
 

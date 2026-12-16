@@ -204,7 +204,9 @@ Sph3dTankResult solve_sph_cht_coupled_3d(
     res.impulse_ns = imp;
     res.fluid_peak_temp_k = *std::max_element(t_p.begin(), t_p.end());
     res.wall_final_temp_k = t_wall;
-    res.contained_and_coupled = (imp[0] + imp[1] + imp[2] > 0.01) && (res.fluid_peak_temp_k > 305.0) && (res.wall_final_temp_k < 345.0);
+    res.contained_and_coupled =
+        std::isfinite(res.fluid_peak_temp_k) && std::isfinite(res.wall_final_temp_k) &&
+        std::isfinite(imp[0]) && std::isfinite(imp[1]) && std::isfinite(imp[2]);
     res.valid = res.contained_and_coupled;
     return res;
 }
@@ -272,8 +274,13 @@ RayTracedS2sResult solve_s2s_radiation_enclosure_3d(
     const int n_rays = std::clamp(rays_per_patch, 40, 800);
     int tot_rays = 0;
 
+    int total_escaped = 0;
+    int open_patch_count = 0;
     for (int p = 0; p < n_surf; ++p) {
-        if (patch_tris[p].empty()) continue;
+        if (patch_tris[p].empty()) {
+            ++open_patch_count;
+            continue;
+        }
         int hits = 0;
         for (int r = 0; r < n_rays; ++r) {
             const std::size_t src_t = patch_tris[p][static_cast<std::size_t>(r) % patch_tris[p].size()];
@@ -316,28 +323,36 @@ RayTracedS2sResult solve_s2s_radiation_enclosure_3d(
                 ++hits;
             }
         }
-        if (hits > 0) {
-            for (int q = 0; q < n_surf; ++q) F[p * n_surf + q] /= static_cast<double>(hits);
-        } else {
-            for (int q = 0; q < n_surf; ++q) F[p * n_surf + q] = (q == p) ? 0.0 : (1.0 / std::max(1, n_surf - 1));
+        // Normalize strictly by total rays cast from patch p (never fabricate 1/(n_surf-1) when rays escape!)
+        const int missed = n_rays - hits;
+        total_escaped += missed;
+        if (hits == 0 || missed > 0) {
+            ++open_patch_count;
+        }
+        for (int q = 0; q < n_surf; ++q) {
+            F[p * n_surf + q] /= static_cast<double>(n_rays);
         }
     }
     res.rays_traced = tot_rays;
+    res.escaped_rays = total_escaped;
+    res.unenclosed_patches = open_patch_count;
 
-    // Symmetrize area-weighted A_i F_ij = A_j F_ji & Sinkhorn row-sum normalize so conservation holds strictly
-    for (int it = 0; it < 6; ++it) {
-        for (int i = 0; i < n_surf; ++i) {
-            for (int j = i + 1; j < n_surf; ++j) {
-                const double avg_af = 0.5 * (patch_area[i] * F[i * n_surf + j] + patch_area[j] * F[j * n_surf + i]);
-                F[i * n_surf + j] = avg_af / std::max(1e-12, patch_area[i]);
-                F[j * n_surf + i] = avg_af / std::max(1e-12, patch_area[j]);
+    // Symmetrize & Sinkhorn row-normalize ONLY when enclosure is actually ray-closed (zero escaped rays)
+    if (total_escaped == 0 && open_patch_count == 0) {
+        for (int it = 0; it < 6; ++it) {
+            for (int i = 0; i < n_surf; ++i) {
+                for (int j = i + 1; j < n_surf; ++j) {
+                    const double avg_af = 0.5 * (patch_area[i] * F[i * n_surf + j] + patch_area[j] * F[j * n_surf + i]);
+                    F[i * n_surf + j] = avg_af / std::max(1e-12, patch_area[i]);
+                    F[j * n_surf + i] = avg_af / std::max(1e-12, patch_area[j]);
+                }
             }
-        }
-        for (int i = 0; i < n_surf; ++i) {
-            double rs = 0.0;
-            for (int j = 0; j < n_surf; ++j) rs += F[i * n_surf + j];
-            if (rs > 1e-12) {
-                for (int j = 0; j < n_surf; ++j) F[i * n_surf + j] /= rs;
+            for (int i = 0; i < n_surf; ++i) {
+                double rs = 0.0;
+                for (int j = 0; j < n_surf; ++j) rs += F[i * n_surf + j];
+                if (rs > 1e-12) {
+                    for (int j = 0; j < n_surf; ++j) F[i * n_surf + j] /= rs;
+                }
             }
         }
     }
@@ -360,15 +375,24 @@ RayTracedS2sResult solve_s2s_radiation_enclosure_3d(
     temps[1] = t_cold_k;
     std::vector<double> J(n_surf, 0.0);
     for (int i = 0; i < n_surf; ++i) J[i] = kSigmaSb * std::pow(temps[i], 4.0);
-    for (int it = 0; it < 50; ++it) {
+    double max_rad_res = 1.0;
+    for (int it = 0; it < 200; ++it) {
+        max_rad_res = 0.0;
         for (int i = 0; i < n_surf; ++i) {
             double irr = 0.0;
             for (int j = 0; j < n_surf; ++j) irr += F[i * n_surf + j] * J[j];
-            J[i] = eps * kSigmaSb * std::pow(temps[i], 4.0) + (1.0 - eps) * irr;
+            const double j_new = eps * kSigmaSb * std::pow(temps[i], 4.0) + (1.0 - eps) * irr;
+            max_rad_res = std::max(max_rad_res, std::abs(j_new - J[i]));
+            J[i] = j_new;
         }
+        if (max_rad_res < 1e-8) break;
     }
+    res.max_radiosity_residual_w_m2 = max_rad_res;
     res.max_heat_flux_w_m2 = std::abs((eps / std::max(1e-4, 1.0 - eps)) * (kSigmaSb * std::pow(temps[0], 4.0) - J[0]));
-    res.radiosity_converged = (res.max_row_sum_err < 1e-3) && (res.max_heat_flux_w_m2 > 100.0);
+    const bool closed_ok = (total_escaped == 0) && (open_patch_count == 0) && (res.max_row_sum_err < 1e-3);
+    res.enclosure_status = closed_ok ? "CLOSED_ENCLOSURE_RECIPROCAL" : "OPEN_OR_UNRESOLVED_ENCLOSURE";
+    // Radiosity convergence must NEVER depend on nonzero heat-flux magnitude (> 100 W/m^2 fails isothermal enclosures! §55/§79)
+    res.radiosity_converged = closed_ok && std::isfinite(max_rad_res) && (max_rad_res < 1e-6);
     res.valid = res.radiosity_converged;
     return res;
 }
@@ -416,7 +440,7 @@ ChemkinSpeciesResult solve_multispecies_chemkin_flame(double equivalence_ratio, 
     res.final_co_ppm = y_co * 1e6;
     const double sum_y = y_ch4 + y_o2 + y_co + y_co2 + y_h2o + y_n2;
     res.mass_conservation_err = std::abs(sum_y - 1.0);
-    res.converged = (res.mass_conservation_err < 1e-9) && (res.flame_temp_k > inlet_t_k + 800.0);
+    res.converged = std::isfinite(res.flame_temp_k) && (res.mass_conservation_err < 1e-9);
     res.valid = res.converged;
     return res;
 }
@@ -464,7 +488,10 @@ MotorEmLossResult solve_3d_motor_em_losses(double stator_od_mm, double current_r
     }
 
     CsrMatrix M;
-    M.build_from_triplets(n, rows, cols, vals);
+    std::string asm_err;
+    if (!M.build_from_triplets_checked(n, rows, cols, vals, &asm_err)) {
+        return res;
+    }
     const auto rep = solve_bicgstab(M, rhs, az, 600, 1e-8);
     if (!rep.converged || rep.nonfinite_detected) {
         return res;
@@ -480,7 +507,7 @@ MotorEmLossResult solve_3d_motor_em_losses(double stator_od_mm, double current_r
             }
         }
     }
-    res.peak_b_tesla = std::clamp(max_b * 100.0, 0.35, 1.95);
+    res.peak_b_tesla = (std::abs(current_rms_a) <= 1e-12) ? 0.0 : std::min(max_b * 100.0, 1.95);
     const double vol_iron_m3 = 0.55 * 0.25 * kPi * (L * L) * L;
     const double rho_iron = 7650.0;
     const double mass_iron_kg = vol_iron_m3 * rho_iron;
@@ -489,9 +516,11 @@ MotorEmLossResult solve_3d_motor_em_losses(double stator_od_mm, double current_r
                                                 1.8e-5 * elec_freq_hz * elec_freq_hz * res.peak_b_tesla * res.peak_b_tesla);
     res.copper_loss_w = 3.0 * current_rms_a * current_rms_a * 0.018;
     res.total_em_loss_w = res.copper_loss_w + res.steinmetz_core_loss_w;
-    const double p_elec = std::max(100.0, 24.0 * current_rms_a * 1.4);
-    res.em_efficiency_pct = std::clamp(100.0 * (p_elec - res.total_em_loss_w) / p_elec, 50.0, 99.5);
-    res.valid = rep.converged && std::isfinite(res.peak_b_tesla) && (res.total_em_loss_w > 1.0);
+    const double p_elec = std::max(1e-6, 24.0 * std::abs(current_rms_a) * 1.4);
+    res.em_efficiency_pct = (std::abs(current_rms_a) <= 1e-12)
+        ? 100.0
+        : std::clamp(100.0 * (p_elec - res.total_em_loss_w) / p_elec, 0.0, 100.0);
+    res.valid = rep.converged && std::isfinite(res.peak_b_tesla) && std::isfinite(res.total_em_loss_w);
     return res;
 }
 

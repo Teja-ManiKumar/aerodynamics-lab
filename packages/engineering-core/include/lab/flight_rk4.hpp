@@ -103,8 +103,13 @@ struct CoupledMultirotorResult {
     bool voltage_cutoff_triggered = false;
     bool charge_exhausted = false;
     bool thermal_limit_exceeded = false;
+    std::string earliest_event_kind = "NONE";
     std::vector<double> times_s;
     std::vector<double> altitudes_m;
+    std::vector<std::array<double, 3>> positions_m;
+    std::vector<std::array<double, 3>> velocities_m_s;
+    std::vector<std::array<double, 4>> quaternions_wxyz;
+    std::vector<std::array<double, 3>> omegas_body_rad_s;
 };
 
 struct FixedWingSimConfig {

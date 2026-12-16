@@ -684,6 +684,10 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
     out.ok = true;
     out.times_s.push_back(t);
     out.altitudes_m.push_back(s[2]);
+    out.positions_m.push_back({s[0], s[1], s[2]});
+    out.velocities_m_s.push_back({s[3], s[4], s[5]});
+    out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
 
     std::vector<double> last_thrusts(cfg.rotors.size(), 0.0);
     for (int idx = 0; idx < steps; ++idx) {
@@ -738,15 +742,43 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             out.ok = false;
             out.aborted = true;
             out.voltage_cutoff_triggered = true;
+            out.earliest_event_kind = "VOLTAGE_CUTOFF";
             out.error_or_reason = "Coupled battery bus voltage dropped below cutoff";
             break;
         }
-        const double dsoc = (i_pack * h) / (cfg.battery_capacity_ah * 3600.0);
-        const bool depletes_in_step = (i_pack > 0.0) && (dsoc >= soc - 1e-12);
-        const double h_step = depletes_in_step
-            ? std::max(0.0, std::min(h, (soc * cfg.battery_capacity_ah * 3600.0) / i_pack))
-            : h;
+        const double q_coulombs = cfg.battery_capacity_ah * 3600.0;
+        const double soc_rate = (i_pack > 0.0) ? (i_pack / q_coulombs) : 0.0;
+        const double ocv_span = cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v;
+
+        // Detect exact earliest physical limit crossing within [0, h]: voltage cutoff, thermal exceedance, or charge depletion
+        double h_dep = h + 1.0;
+        if (i_pack > 0.0 && (soc_rate * h) >= soc - 1e-12) {
+            h_dep = std::max(0.0, std::min(h, soc / soc_rate));
+        }
+
+        double h_vcut = h + 1.0;
+        if (soc_rate > 0.0 && ocv_span > 1e-12) {
+            const double soc_end = soc - soc_rate * h;
+            const double v_end = cfg.battery_ocv_empty_v + ocv_span * soc_end - i_pack * cfg.battery_r0_ohm;
+            if (v_end < cfg.min_bus_voltage_v) {
+                h_vcut = std::max(0.0, std::min(h, (v_bus - cfg.min_bus_voltage_v) / (ocv_span * soc_rate)));
+            }
+        }
+
         const double p_heat = i_pack * i_pack * cfg.battery_r0_ohm;
+        double h_therm = h + 1.0;
+        {
+            const double dtemp_dt = (p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k;
+            if (dtemp_dt > 1e-15 && (temp_c + dtemp_dt * h) > cfg.max_pack_temp_c) {
+                h_therm = std::max(0.0, std::min(h, (cfg.max_pack_temp_c - temp_c) / dtemp_dt));
+            }
+        }
+
+        const double h_step = std::min({h, h_dep, h_vcut, h_therm});
+        const bool vcut_first = (h_vcut <= h + 1e-12) && (h_vcut <= h_dep + 1e-12) && (h_vcut <= h_therm + 1e-12);
+        const bool therm_first = !vcut_first && (h_therm <= h + 1e-12) && (h_therm <= h_dep + 1e-12);
+        const bool dep_first = !vcut_first && !therm_first && (h_dep <= h + 1e-12);
+
         if (h_step > 1e-15) {
             const State k1 = derivs(s, cmds);
             State x2{};
@@ -763,27 +795,48 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             }
             const auto qn = normalize_quat_checked({s[6], s[7], s[8], s[9]}, "coupled_step");
             s[6] = qn[0]; s[7] = qn[1]; s[8] = qn[2]; s[9] = qn[3];
-            soc = depletes_in_step ? 0.0 : std::max(0.0, soc - dsoc);
+            const double dsoc_actual = soc_rate * h_step;
+            const double ocv_mid = ocv - 0.5 * ocv_span * dsoc_actual;
+            const double v_mid = ocv_mid - i_pack * cfg.battery_r0_ohm;
+            out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, (cfg.battery_ocv_empty_v + ocv_span * std::max(0.0, soc - dsoc_actual) - i_pack * cfg.battery_r0_ohm));
+            soc = dep_first ? 0.0 : std::max(0.0, soc - dsoc_actual);
             temp_c += ((p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k) * h_step;
-            out.energy_consumed_j += v_bus * i_pack * h_step;
+            out.energy_consumed_j += v_mid * i_pack * h_step;
             t_seg += h_step;
             t = cfg.initial_time_s + t_seg;
             out.step_count += 1;
             out.final_time_s = t;
             out.times_s.push_back(t);
             out.altitudes_m.push_back(s[2]);
+            out.positions_m.push_back({s[0], s[1], s[2]});
+            out.velocities_m_s.push_back({s[3], s[4], s[5]});
+            out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+            out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
         }
-        if (temp_c > cfg.max_pack_temp_c) {
+        if (vcut_first) {
+            out.ok = false;
+            out.aborted = true;
+            out.voltage_cutoff_triggered = true;
+            out.earliest_event_kind = "VOLTAGE_CUTOFF";
+            out.error_or_reason = "Coupled battery bus voltage crossed below cutoff";
+            break;
+        }
+        if (therm_first || temp_c > cfg.max_pack_temp_c) {
+            if (therm_first) {
+                temp_c = std::max(temp_c, cfg.max_pack_temp_c);
+            }
             out.ok = false;
             out.aborted = true;
             out.thermal_limit_exceeded = true;
+            out.earliest_event_kind = "THERMAL_LIMIT";
             out.error_or_reason = "Battery thermal limit exceeded";
             break;
         }
-        if (depletes_in_step || (soc <= 0.0 && i_pack > 0.0)) {
+        if (dep_first || (soc <= 0.0 && i_pack > 0.0)) {
             out.ok = false;
             out.aborted = true;
             out.charge_exhausted = true;
+            out.earliest_event_kind = "CHARGE_EXHAUSTION";
             out.error_or_reason = "Battery usable charge exhausted";
             break;
         }

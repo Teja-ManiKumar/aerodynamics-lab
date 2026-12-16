@@ -762,6 +762,27 @@ struct EmbeddedCfdFeaCache {
     std::string status_summary = "C++20 VLM & HLLC/LU-SGS Ready";
 };
 
+struct RotorOccurrenceSpec {
+    std::string id;
+    std::array<double, 3> center_m{0.0, 0.0, 0.0};
+    std::array<double, 3> thrust_axis{0.0, 0.0, 1.0};
+    int spin_direction = 1; // +1 or -1
+    double diameter_m = 0.381;
+    int blade_count = 2;
+    double torque_per_thrust_nm_n = 0.015;
+};
+
+struct SolidRegionMeta {
+    std::uint32_t solid_id = 0;
+    std::string role_name = "airframe_structure";
+    std::string material_id = "cfrp_quasi_iso";
+    double density_kg_m3 = 1550.0;
+    double youngs_modulus_pa = 45.0e9;
+    double poisson_ratio = 0.30;
+    double thermal_expansion_per_k = 4.0e-6;
+    bool participate_structural = true;
+};
+
 struct InstanceXform {
     float pos_m[3]{0.0f, 0.0f, 0.0f};
     float scale = 1.0f;
@@ -793,6 +814,8 @@ struct GeneratedCADScene {
     std::string analysis_mesh_sha256;
     std::uint32_t active_solid_id = 0;
     std::vector<std::uint32_t> tri_solid_ids;
+    std::vector<SolidRegionMeta> solid_regions;
+    std::vector<RotorOccurrenceSpec> installed_rotors;
     std::vector<std::uint32_t> tri_translucent_flags;
     std::vector<float> tri_opacity;
     float custom_translucent_alpha = 0.36f;
@@ -833,9 +856,12 @@ struct SectionCutState {
 
 struct LiveEvidenceSummary {
     double total_mass_kg = 0.0;
+    double modelled_mass_kg = 0.0;
+    double mass_override_discrepancy_kg = 0.0;
     std::array<double, 3> center_of_mass_m{0.0, 0.0, 0.0};
     std::array<double, 9> inertia_about_cog_kg_m2{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     bool inertia_tensor_valid = false;
+    bool inertia_mass_consistent = true;
     std::string inertia_provenance = "UNSPECIFIED";
     double nonstructural_lumped_mass_kg = 0.0;
     std::string nonstructural_mass_provenance = "NONE_INSTALLED";

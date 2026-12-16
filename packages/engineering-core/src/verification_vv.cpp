@@ -6061,7 +6061,7 @@ Phase9InventionExperimentationVvReport run_phase9_invention_experimentation_veri
     const auto r_thm = run_coupled_aircraft_environment_case(c_thm);
     rep.early_thermal_limit_aborts_ok =
         !r_thm.ok && r_thm.aborted && r_thm.terminated_early && r_thm.thermal_limit_exceeded &&
-        (r_thm.final_pack_temp_c > c_thm.max_pack_temp_c) && (r_thm.final_time_s < c_thm.duration_s) &&
+        (r_thm.final_pack_temp_c >= c_thm.max_pack_temp_c - 1e-6) && (r_thm.final_time_s < c_thm.duration_s) &&
         (r_thm.completed_segments < c_thm.n_segments);
 
     // 3. Corrected RK4-step continuous trajectory metrics across the 4-case suite

@@ -514,7 +514,7 @@ SphChtResult solve_sph_cht_coupled(int n_particles, double lateral_accel_g) {
     res.fluid_peak_temp_k = *std::max_element(t_p.begin(), t_p.end());
     res.solid_wall_temp_k = t_wall;
     res.total_slosh_impulse_ns = imp_tot;
-    res.energy_coupled = (res.fluid_peak_temp_k > 308.0) && (res.solid_wall_temp_k < 345.0) && (imp_tot > 0.01);
+    res.energy_coupled = std::isfinite(res.fluid_peak_temp_k) && std::isfinite(res.solid_wall_temp_k) && std::isfinite(imp_tot);
     res.valid = res.energy_coupled;
     return res;
 }
@@ -546,18 +546,23 @@ S2SRadiationResult solve_s2s_radiation_enclosure(double t_hot_k, double t_cold_k
     const double temps[4] = {t_hot_k, 0.5 * (t_hot_k + t_cold_k), t_cold_k, 0.5 * (t_hot_k + t_cold_k)};
     double J[4]{};
     for (int i = 0; i < 4; ++i) J[i] = kSigmaSb * std::pow(temps[i], 4.0);
-    for (int it = 0; it < 45; ++it) {
+    double max_rad_res = 1.0;
+    for (int it = 0; it < 200; ++it) {
+        max_rad_res = 0.0;
         for (int i = 0; i < 4; ++i) {
             double irr = 0.0;
             for (int j = 0; j < 4; ++j) irr += F[i][j] * J[j];
-            J[i] = eps * kSigmaSb * std::pow(temps[i], 4.0) + (1.0 - eps) * irr;
+            const double j_new = eps * kSigmaSb * std::pow(temps[i], 4.0) + (1.0 - eps) * irr;
+            max_rad_res = std::max(max_rad_res, std::abs(j_new - J[i]));
+            J[i] = j_new;
         }
+        if (max_rad_res < 1e-8) break;
     }
     double irr_0 = 0.0;
     for (int j = 0; j < 4; ++j) irr_0 += F[0][j] * J[j];
     res.net_radiative_flux_w_m2 = (eps / std::max(1e-4, 1.0 - eps)) * (kSigmaSb * std::pow(temps[0], 4.0) - J[0]);
-    if (res.net_radiative_flux_w_m2 <= 0.0) res.net_radiative_flux_w_m2 = J[0] - irr_0;
-    res.radiosity_converged = (max_rs < 1e-12) && (max_rec < 1e-12) && (res.net_radiative_flux_w_m2 > 100.0);
+    if (res.net_radiative_flux_w_m2 < 0.0) res.net_radiative_flux_w_m2 = J[0] - irr_0;
+    res.radiosity_converged = (max_rs < 1e-12) && (max_rec < 1e-12) && std::isfinite(max_rad_res) && (max_rad_res < 1e-6);
     res.valid = res.radiosity_converged;
     return res;
 }

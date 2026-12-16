@@ -588,14 +588,23 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
         prev_diff = diff.copy()
         u_cur = u_cur + omega * diff
 
-    f_aero_final, _, elastic_lift_n, elastic_root_mb_nm = _aero_loads(u_cur)
+    f_aero_final, l_strip_final, elastic_lift_n, elastic_root_mb_nm = _aero_loads(u_cur)
     tip_w_mm = float(u_cur[3 * (n_nodes - 1)]) * 1000.0
     tip_twist_deg = math.degrees(float(u_cur[3 * (n_nodes - 1) + 2]))
 
-    # Virtual work conservation verification: f_s^T u_s vs strain energy 0.5 u^T K u (exact discrete work identity 2 * U_strain == f^T u for converged linear solve)
+    # Distinguish structural equilibrium work identity (f^T u == u^T K u) from aero-to-FEM interface force/moment conservation (§45)
     structural_work_j = float(np.dot(f_aero_final[free_dofs], u_cur[free_dofs]))
     twice_strain_energy_j = float(np.dot(u_cur[free_dofs], K_ff @ u_cur[free_dofs]))
     work_balance_rel_err = abs(structural_work_j - twice_strain_energy_j) / max(1e-12, abs(structural_work_j))
+
+    aero_total_lift_n = float(np.sum(l_strip_final))
+    fem_nodal_force_z_n = float(np.sum(f_aero_final[0::3]))
+    aero_to_fem_force_err_n = abs(fem_nodal_force_z_n - aero_total_lift_n)
+    fem_nodal_root_moment_nm = float(np.sum(ys * f_aero_final[0::3]))
+    aero_to_fem_moment_err_nm = abs(fem_nodal_root_moment_nm - elastic_root_mb_nm)
+    aero_torsion_total_nm = float(np.sum(l_strip_final * (0.10 * c_mids)))
+    fem_nodal_torsion_nm = float(np.sum(f_aero_final[2::3]))
+    aero_to_fem_torsion_err_nm = abs(fem_nodal_torsion_nm - aero_torsion_total_nm)
 
     # Estimate aileron reversal pressure ratio using outboard torsional stiffness
     gj_out = wb["G_pa"] * elem_props[int(0.7 * n_elem)]["j_t_m4"]
@@ -606,6 +615,8 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "solver": "Partitioned_TwoWay_VLM_WingBox_FSI_Aitken",
+        "fsi_model_hierarchy": "REDUCED_ORDER_LIFTING_LINE_BEAM_FSI",
+        "fsi_assumptions": "2D_STRIP_PRANDTL_LIFTING_LINE_AND_TIMOSHENKO_WINGBOX_NOT_NAVIER_STOKES_SOLID",
         "converged": converged,
         "iterations": len(res_hist),
         "residual_history": res_hist,
@@ -619,7 +630,11 @@ def run_two_way_fsi_wing(spec: dict[str, Any]) -> dict[str, Any]:
         "aileron_reversal_q_pa": round(q_rev, 1),
         "virtual_work_fem_j": round(structural_work_j, 6),
         "twice_strain_energy_j": round(twice_strain_energy_j, 6),
+        "structural_equilibrium_work_rel_error": work_balance_rel_err,
         "virtual_work_balance_rel_error": work_balance_rel_err,
+        "aero_to_fem_force_err_n": aero_to_fem_force_err_n,
+        "aero_to_fem_moment_err_nm": aero_to_fem_moment_err_nm,
+        "aero_to_fem_torsion_err_nm": aero_to_fem_torsion_err_nm,
     }
 
 

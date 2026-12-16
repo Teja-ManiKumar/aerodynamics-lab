@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "phase": "F6_MULTIPHYSICS_UNIVERSAL_INVENTION_EXPERIMENTATION",
+  "starting_commit": "c64522ad694ee7373555a8f22820cfdd1278c542",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49741013931",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 402.17,
+      "engineering_mms_vv_sec": 386.54,
+      "engineering_amr_sparse_sec": 1.61
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 486.80,
+      "native_cad_tests_sec": 98.30,
+      "engineering_mms_vv_sec": 373.53
+    },
+    "python_pytest": {
+      "passed": 1636,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1643,
+      "duration": "28m59s"
+    },
+    "governance_checks": {
+      "check_master_plan": "passed",
+      "reconcile_registry": "passed",
+      "export_contracts": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f6_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "multirotor_full_trajectory_and_event_coordination": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added full position/velocity/quaternion/omega histories and earliest_event_kind on CoupledMultirotorResult with exact in-step event crossing selection across voltage cutoff, thermal limit, and charge exhaustion; wired installed_rotors and real historical trajectory playback in worker_ipc.cpp."
+    },
+    "complete_solid_region_mapping_and_mass_override_flag": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added unmapped_solid_ids_count and all_regions_mapped checks in conformal_volume_mesher.hpp and nonlinear_fea.cpp; emitted complete quad solid_regions and installed_rotors in cad_mesh_builder.cpp, explicitly labeled bounding-box inertia approximation, and flagged bench mass override discrepancy."
+    },
+    "v2_three_way_merge_deletion_and_content_result_hashing": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Fixed merge_section_diff in worker_ipc.cpp to erase owned keys reset to default after open/save, and added JCS SHA-256 result_sha256 covering spatial Cp and Von Mises fields in app_workbench.cpp."
+    },
+    "isothermal_radiation_open_enclosure_and_em_zero_floor": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed result-magnitude convergence checks and the 0.35 T stator current floor in multiphysics_domain_pro.cpp and cfd_multiphysics_pro.cpp, and exposed escaped_rays/enclosure_status so open geometries refuse closed-enclosure claims."
+    },
+    "aitken_interface_mapping_waveform_checkpointing_and_invention": {
+      "status": "EXTENDED_AND_VERIFIED",
+      "summary": "Added nondimensionalized 4-way Aitken relaxation, two-body thermal waveform coupling with rollback invariance, electro-thermal finite-battery coupling, conservative interface mapping checks, separated wingbox Aero-to-FEM force/moment transfer checks, and F6 universal invention guardrails."
+    }
+  },
+  "analytical_verification": {
+    "incomplete_region_mapping_guard": {
+      "unmapped_solid_ids_count": 1,
+      "mass_reference_source": "UNAVAILABLE_INCOMPLETE_REGION_MATERIAL_MAPPING",
+      "authoritative_result_accepted": false
+    },
+    "earliest_event_thermal_before_depletion": {
+      "earliest_event_kind": "THERMAL_LIMIT",
+      "final_time_s": 5.0,
+      "charge_exhausted": false
+    },
+    "two_body_thermal_waveform_coupling": {
+      "analytical_eq_temp_k": 310.0,
+      "analytical_temp_a_k": 324.816364413684,
+      "analytical_temp_b_k": 302.591817793158,
+      "rejected_rollbacks": 1,
+      "monotone_explicit_refinement": true
+    },
+    "electro_thermal_finite_battery_depletion": {
+      "steady_power_w": 20.0,
+      "depletion_stop_time_s": 18.0,
+      "cumulative_elec_energy_j": 180.0,
+      "delta_temp_k": 1.8,
+      "power_bond_residual_j_lt": 1e-12
+    },
+    "wingbox_fsi_separation": {
+      "fsi_model_hierarchy": "REDUCED_ORDER_LIFTING_LINE_BEAM_FSI",
+      "structural_equilibrium_work_rel_error_lt": 1e-7,
+      "aero_to_fem_force_err_n_lt": 1e-9,
+      "aero_to_fem_moment_err_nm_lt": 1e-9,
+      "aero_to_fem_torsion_err_nm_lt": 1e-9
+    }
+  }
+}

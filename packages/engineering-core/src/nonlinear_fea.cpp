@@ -517,14 +517,27 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     for (const auto &rm : cfg.region_materials) {
         region_by_solid[rm.solid_id] = &rm;
     }
+    std::map<int, std::vector<std::size_t>> all_tris_by_solid;
     std::map<int, std::vector<std::size_t>> tris_by_solid;
-    if (!cfg.tri_solid_ids.empty() && !region_by_solid.empty()) {
+    int unmapped_solids_cnt = 0;
+    if (!cfg.tri_solid_ids.empty()) {
         for (std::size_t t = 0; t < cfg.tri_solid_ids.size(); ++t) {
-            if (region_by_solid.count(cfg.tri_solid_ids[t])) {
-                tris_by_solid[cfg.tri_solid_ids[t]].push_back(t);
+            const int sid = cfg.tri_solid_ids[t];
+            all_tris_by_solid[sid].push_back(t);
+            if (!region_by_solid.empty() && region_by_solid.count(sid)) {
+                tris_by_solid[sid].push_back(t);
+            }
+        }
+        if (!region_by_solid.empty()) {
+            for (const auto &[sid, _tlist] : all_tris_by_solid) {
+                if (!region_by_solid.count(sid)) {
+                    ++unmapped_solids_cnt;
+                }
             }
         }
     }
+    res.equilibrium.unmapped_solid_ids_count = unmapped_solids_cnt;
+    res.equilibrium.all_regions_mapped = (!cfg.tri_solid_ids.empty() && !region_by_solid.empty() && unmapped_solids_cnt == 0);
     auto solid_angle_in = [&](const std::array<double, 3> &pt, const std::vector<std::size_t> &tlist) -> double {
         double omega = 0.0;
         for (const std::size_t tid : tlist) {
@@ -609,18 +622,24 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.equilibrium.geometry_solid_volume_m3 = surf_info.closed ? surf_info.cad_solid_volume_m3 : 0.0;
 
     // Independent geometry-derived mass reference (never self-compare against voxel mesh mass sum):
-    // For region-assigned CAD solids, sum independent closed divergence volume V_s * rho_s per region shell.
+    // For completely mapped CAD solid regions (zero unmapped regions), sum closed divergence volume V_s * rho_s.
     double cad_independent_geom_mass = 0.0;
     std::string geom_mass_source = "UNAVAILABLE_NO_INDEPENDENT_REFERENCE";
     const bool has_elem_density_override = !cfg.elem_density_kg_m3.empty();
     const bool has_region_mapping = (!tris_by_solid.empty() && !region_by_solid.empty());
-    if (!has_elem_density_override && has_region_mapping) {
+    if (!has_elem_density_override && has_region_mapping && unmapped_solids_cnt > 0) {
+        geom_mass_source = "UNAVAILABLE_INCOMPLETE_REGION_MATERIAL_MAPPING";
+    } else if (!has_elem_density_override && has_region_mapping) {
         bool all_shells_closed = true;
         double region_cad_vol_sum = 0.0;
         double region_cad_mass_sum = 0.0;
         for (const auto &[sid, tlist] : tris_by_solid) {
             const auto *rm = region_by_solid[sid];
-            const double rho_s = (rm && rm->density_kg_m3 > 0.0) ? rm->density_kg_m3 : cfg.density_kg_m3;
+            if (!rm) {
+                all_shells_closed = false;
+                break;
+            }
+            const double rho_s = (rm->density_kg_m3 > 0.0) ? rm->density_kg_m3 : cfg.density_kg_m3;
             std::map<std::pair<std::uint32_t, std::uint32_t>, int> half_edges;
             double six_v = 0.0;
             for (const std::size_t tid : tlist) {
@@ -692,7 +711,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.equilibrium.mass_reference_source = geom_mass_source;
     } else {
         res.equilibrium.mass_reference_source = geom_mass_source;
-        res.equilibrium.mass_consistency_status = "UNCHECKED_NO_INDEPENDENT_REFERENCE_MASS";
+        res.equilibrium.mass_consistency_verified = false;
+        res.equilibrium.mass_consistency_status =
+            (unmapped_solids_cnt > 0 && !has_elem_density_override)
+                ? "UNCHECKED_INCOMPLETE_REGION_MATERIAL_MAPPING"
+                : "UNCHECKED_NO_INDEPENDENT_REFERENCE_MASS";
     }
     if (audit_ref_mass > 0.0 && std::isfinite(audit_ref_mass)) {
         res.equilibrium.expected_assembly_mass_kg = audit_ref_mass;

@@ -757,7 +757,7 @@ void AppWorkbench::draw_menu_bar() {
 
     if (ImGui::BeginMenu("Flight")) {
         if (ImGui::MenuItem("Run 6-DoF RK4 Flight Simulation (C++20)")) {
-            ipc_->run_cpp_rk4_multirotor(params, evidence);
+            ipc_->run_cpp_rk4_multirotor(params, evidence, &analysis_scene);
             if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
         }
         if (ImGui::MenuItem("Run 6-DoF Fixed-Wing Mission (Python Worker)")) {
@@ -1014,7 +1014,7 @@ void AppWorkbench::draw_quick_toolstrip() {
         if (ImGui::Button("Conformal 3D Coupled")) run_conformal_3d_arbitrary_solve_cpp();
         ImGui::SameLine();
         if (ImGui::Button("6-DoF RK4 Flight")) {
-            ipc_->run_cpp_rk4_multirotor(params, evidence);
+            ipc_->run_cpp_rk4_multirotor(params, evidence, &analysis_scene);
             if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
         }
         ImGui::SameLine();

@@ -1,4 +1,5 @@
 #include "lab/multiphysics_coupled.hpp"
+#include "lab/electrical_systems.hpp"
 #include "lab/flight_rk4.hpp"
 #include "lab/industrial_extensions.hpp"
 
@@ -179,17 +180,25 @@ Coupled4WayResult solve_coupled_4way_multiphysics(const Coupled4WayParams &p) {
         }
 
         if (has_prev_r) {
-            const double drw = rw - prev_rw;
-            const double drt = rt - prev_rt;
-            const double dr2 = drw * drw + drt * drt;
+            // Nondimensionalize displacement (m) and twist (rad) before Aitken inner product (§34)
+            const double w_scale = std::max(1e-4, 0.01 * half_b);
+            const double t_scale = 0.05;
+            const double rw_s = rw / w_scale, rt_s = rt / t_scale;
+            const double prev_rw_s = prev_rw / w_scale, prev_rt_s = prev_rt / t_scale;
+            const double drw_s = rw_s - prev_rw_s;
+            const double drt_s = rt_s - prev_rt_s;
+            const double dr2 = drw_s * drw_s + drt_s * drt_s;
             if (dr2 > 1e-28) {
-                const double num = prev_rw * drw + prev_rt * drt;
+                const double num = prev_rw_s * drw_s + prev_rt_s * drt_s;
                 omega = std::clamp(-omega * num / dr2, 0.05, 1.25);
             }
         }
         prev_rw = rw;
         prev_rt = rt;
         has_prev_r = true;
+        out.unscaled_displacement_residual_m = std::abs(rw);
+        out.unscaled_twist_residual_rad = std::abs(rt);
+        out.aitken_scaled = true;
 
         tip_w_m = tip_w_m + omega * rw;
         tip_twist_rad = tip_twist_rad + omega * rt; // Unclipped elastic twist
@@ -507,6 +516,356 @@ Tier2EnduranceResult run_long_session_tier2_endurance(int cycles) {
     res.zero_drift_ok = std::isfinite(acc) && (acc > 0.0) && (res.peak_scratch_kib < 10.0);
     res.valid = res.zero_drift_ok;
     return res;
+}
+
+TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig &cfg) {
+    TwoBodyThermalResult res;
+    if (!std::isfinite(cfg.cap_a_j_k) || !std::isfinite(cfg.cap_b_j_k) ||
+        !std::isfinite(cfg.conductance_w_k) || !std::isfinite(cfg.initial_temp_a_k) ||
+        !std::isfinite(cfg.initial_temp_b_k) || !std::isfinite(cfg.duration_s) ||
+        !std::isfinite(cfg.macro_interval_h_s) || cfg.cap_a_j_k <= 0.0 || cfg.cap_b_j_k <= 0.0 ||
+        cfg.conductance_w_k < 0.0 || cfg.duration_s <= 0.0 || cfg.macro_interval_h_s <= 0.0 ||
+        cfg.substeps_per_macro < 1) {
+        return res;
+    }
+
+    const double cap_a = cfg.cap_a_j_k;
+    const double cap_b = cfg.cap_b_j_k;
+    const double g = cfg.conductance_w_k;
+    const double tau_rate = g * (1.0 / cap_a + 1.0 / cap_b);
+    res.analytical_eq_temp_k = (cap_a * cfg.initial_temp_a_k + cap_b * cfg.initial_temp_b_k) / (cap_a + cap_b);
+    const double dt_diff = cfg.initial_temp_a_k - cfg.initial_temp_b_k;
+    const double decay = std::exp(-tau_rate * cfg.duration_s);
+    const double dt_final_exact = dt_diff * decay;
+    res.analytical_temp_a_k = res.analytical_eq_temp_k + (cap_b / (cap_a + cap_b)) * dt_final_exact;
+    res.analytical_temp_b_k = res.analytical_eq_temp_k - (cap_a / (cap_a + cap_b)) * dt_final_exact;
+
+    double ta = cfg.initial_temp_a_k;
+    double tb = cfg.initial_temp_b_k;
+    double t = 0.0;
+    double int_pa_plus_pb = 0.0;
+    const double e_initial = cap_a * cfg.initial_temp_a_k + cap_b * cfg.initial_temp_b_k;
+
+    res.accepted_times_s.push_back(t);
+    res.accepted_temp_a_k.push_back(ta);
+    res.accepted_temp_b_k.push_back(tb);
+
+    const int max_steps = static_cast<int>(std::ceil(cfg.duration_s / cfg.macro_interval_h_s)) + 2;
+    res.converged = true;
+    for (int step = 0; step < max_steps && t < cfg.duration_s - 1e-12; ++step) {
+        const double H = std::min(cfg.macro_interval_h_s, cfg.duration_s - t);
+        const int n_sub = cfg.substeps_per_macro;
+        const double h_sub = H / static_cast<double>(n_sub);
+
+        // Save immutable checkpoint at start of interval
+        const double ck_ta = ta, ck_tb = tb, ck_bond = int_pa_plus_pb;
+        if (step == cfg.reject_trial_before_accept_step) {
+            // Execute a deliberately corrupted trial step, reject, and roll back cleanly
+            double ta_trial = ta - (g / cap_a) * 1.5 * (ta - tb) * H;
+            double tb_trial = tb + (g / cap_b) * 1.5 * (ta - tb) * H;
+            (void)ta_trial;
+            (void)tb_trial;
+            ta = ck_ta;
+            tb = ck_tb;
+            int_pa_plus_pb = ck_bond;
+            ++res.rejected_rollbacks;
+        }
+
+        std::vector<double> ta_wave(n_sub, ck_ta), tb_wave(n_sub, ck_tb);
+        std::vector<double> ta_wave_next(n_sub, ck_ta), tb_wave_next(n_sub, ck_tb);
+        auto advance_substeps_wave = [&](double ta0, double tb0,
+                                         const std::vector<double> &tb_partner_mid,
+                                         const std::vector<double> &ta_partner_mid,
+                                         double &ta_out, double &tb_out, double &bond_delta,
+                                         std::vector<double> &ta_mid_out, std::vector<double> &tb_mid_out) {
+            double la = ta0;
+            double lb = tb0;
+            double dbond = 0.0;
+            for (int k = 0; k < n_sub; ++k) {
+                const double tb_eff = tb_partner_mid[k];
+                const double ta_eff = ta_partner_mid[k];
+                const double q_a_out = g * (la - tb_eff);
+                const double q_b_in = g * (ta_eff - lb);
+                const double dta = -(q_a_out / cap_a) * h_sub;
+                const double dtb = +(q_b_in / cap_b) * h_sub;
+                const double la_mid = la + 0.5 * dta;
+                const double lb_mid = lb + 0.5 * dtb;
+                const double q_a_mid = g * (la_mid - tb_eff);
+                const double q_b_mid = g * (ta_eff - lb_mid);
+                la -= (q_a_mid / cap_a) * h_sub;
+                lb += (q_b_mid / cap_b) * h_sub;
+                dbond += (q_a_mid - q_b_mid) * h_sub;
+                ta_mid_out[k] = la_mid;
+                tb_mid_out[k] = lb_mid;
+            }
+            ta_out = la;
+            tb_out = lb;
+            bond_delta = dbond;
+        };
+
+        if (!cfg.implicit_coupling) {
+            // Explicit Jacobi macro-step holding start-of-interval temperatures over H
+            double ta_n = ta, tb_n = tb, db = 0.0;
+            advance_substeps_wave(ck_ta, ck_tb, tb_wave, ta_wave, ta_n, tb_n, db, ta_wave_next, tb_wave_next);
+            ta = ta_n;
+            tb = tb_n;
+            int_pa_plus_pb = ck_bond + db;
+        } else {
+            // Implicit waveform relaxation over all substeps with checkpoint rollback on each iteration (§30/§54)
+            bool step_conv = false;
+            for (int it = 0; it < cfg.max_implicit_iters; ++it) {
+                double ta_next = ck_ta, tb_next = ck_tb, db = 0.0;
+                advance_substeps_wave(ck_ta, ck_tb, tb_wave, ta_wave, ta_next, tb_next, db, ta_wave_next, tb_wave_next);
+                double err = 0.0;
+                for (int k = 0; k < n_sub; ++k) {
+                    err = std::max({err, std::abs(ta_wave_next[k] - ta_wave[k]), std::abs(tb_wave_next[k] - tb_wave[k])});
+                }
+                ta_wave = ta_wave_next;
+                tb_wave = tb_wave_next;
+                ta = ta_next;
+                tb = tb_next;
+                int_pa_plus_pb = ck_bond + db;
+                if (err <= cfg.tol_temp_k) {
+                    step_conv = true;
+                    break;
+                }
+            }
+            res.converged = res.converged && step_conv;
+        }
+
+        t += H;
+        ++res.accepted_steps;
+        res.accepted_times_s.push_back(t);
+        res.accepted_temp_a_k.push_back(ta);
+        res.accepted_temp_b_k.push_back(tb);
+    }
+
+    res.final_time_s = t;
+    res.final_temp_a_k = ta;
+    res.final_temp_b_k = tb;
+    res.max_state_err_k = std::max(std::abs(ta - res.analytical_temp_a_k), std::abs(tb - res.analytical_temp_b_k));
+    const double e_final = cap_a * ta + cap_b * tb;
+    res.total_energy_balance_err_j = std::abs(e_final - e_initial);
+    res.interface_power_bond_residual_j = std::abs(int_pa_plus_pb);
+    res.valid = std::isfinite(ta) && std::isfinite(tb) && res.accepted_steps > 0;
+    return res;
+}
+
+ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroThermalCouplingConfig &cfg) {
+    ElectroThermalCouplingResult res;
+    if (!std::isfinite(cfg.source_voltage_v) || cfg.source_voltage_v <= 0.0 ||
+        !std::isfinite(cfg.resistor_ohm) || cfg.resistor_ohm <= 0.0 ||
+        !std::isfinite(cfg.thermal_cap_j_k) || cfg.thermal_cap_j_k <= 0.0 ||
+        !std::isfinite(cfg.initial_temp_k) || !std::isfinite(cfg.ambient_temp_k) ||
+        !std::isfinite(cfg.duration_s) || cfg.duration_s <= 0.0 ||
+        !std::isfinite(cfg.macro_interval_h_s) || cfg.macro_interval_h_s <= 0.0) {
+        res.termination_reason = "INVALID_COUPLED_INPUT";
+        return res;
+    }
+    if (cfg.use_finite_battery && (!std::isfinite(cfg.battery_capacity_ah) || cfg.battery_capacity_ah <= 0.0 ||
+                                   !std::isfinite(cfg.initial_soc_fraction) || cfg.initial_soc_fraction <= 0.0 ||
+                                   cfg.initial_soc_fraction > 1.0)) {
+        res.termination_reason = "INVALID_BATTERY_STATE";
+        return res;
+    }
+
+    // Authoritative Kirchhoff DC circuit solve produces exact branch current & resistor loss P_R (§81)
+    const auto dc_branch = solve_dc_electrical_network(
+        {{"SRC", cfg.source_voltage_v}, {"GND", 0.0}},
+        {{"R_LOAD", "SRC", "GND", cfg.resistor_ohm, 1.0, 1.0}},
+        {});
+    if (!dc_branch.valid || dc_branch.branches.empty()) {
+        res.termination_reason = dc_branch.error_or_status.empty() ? "CIRCUIT_SOLVE_FAILED" : dc_branch.error_or_status;
+        return res;
+    }
+    const double i_a = dc_branch.branches[0].current_a;
+    const double p_r_w = dc_branch.branches[0].power_loss_w; // Actual computed electrical Joule power
+    res.computed_current_a = i_a;
+    res.computed_resistor_power_w = p_r_w;
+
+    ElectroThermalCheckpoint ck;
+    ck.time_s = 0.0;
+    ck.soc_fraction = cfg.use_finite_battery ? cfg.initial_soc_fraction : 1.0;
+    ck.temp_k = cfg.initial_temp_k;
+    ck.cumulative_elec_energy_j = 0.0;
+    ck.cumulative_heat_received_j = 0.0;
+
+    res.accepted_times_s.push_back(ck.time_s);
+    res.accepted_temps_k.push_back(ck.temp_k);
+    res.accepted_socs.push_back(ck.soc_fraction);
+    ck.accepted_history_len = 1;
+
+    const double q_coulombs = cfg.battery_capacity_ah * 3600.0;
+    const int max_steps = static_cast<int>(std::ceil(cfg.duration_s / cfg.macro_interval_h_s)) + 2;
+    res.termination_reason = "COMPLETED_REQUESTED_DURATION";
+
+    for (int step = 0; step < max_steps && ck.time_s < cfg.duration_s - 1e-12; ++step) {
+        const ElectroThermalCheckpoint saved = ck; // Checkpoint before attempting interval
+
+        const double H = std::min(cfg.macro_interval_h_s, cfg.duration_s - saved.time_s);
+        // Simulate a rejected coupling iteration and assert full state rollback (§83)
+        if (step == cfg.reject_trial_on_interval) {
+            ElectroThermalCheckpoint trial = saved;
+            const double bad_p = p_r_w * 2.5;
+            const auto th_bad = integrate_lumped_thermal_body(
+                cfg.thermal_cap_j_k, cfg.thermal_cond_to_amb_w_k, trial.temp_k - 273.15, cfg.ambient_temp_k - 273.15,
+                bad_p, H, "REJECTED_TRIAL_HEATING");
+            (void)th_bad;
+            if (cfg.use_finite_battery) {
+                trial.soc_fraction = std::max(0.0, trial.soc_fraction - (i_a * H) / q_coulombs);
+            }
+            trial.cumulative_elec_energy_j += p_r_w * H;
+            // Rollback completely to `saved`
+            ck = saved;
+            ++res.rollbacks_executed;
+        }
+
+        // Earliest-event coordination inside H (§84): check battery depletion crossing before thermal advance
+        double h_eff = H;
+        bool hits_depletion = false;
+        if (cfg.use_finite_battery && i_a > 0.0) {
+            const double dsoc_full = (i_a * H) / q_coulombs;
+            if (dsoc_full >= saved.soc_fraction - 1e-12) {
+                h_eff = std::max(0.0, std::min(H, (saved.soc_fraction * q_coulombs) / i_a));
+                hits_depletion = true;
+            }
+        }
+
+        if (h_eff > 1e-15) {
+            const double q_elec_j = p_r_w * h_eff;
+            const auto th_step = integrate_lumped_thermal_body(
+                cfg.thermal_cap_j_k, cfg.thermal_cond_to_amb_w_k, saved.temp_k - 273.15, cfg.ambient_temp_k - 273.15,
+                p_r_w, h_eff, "COUPLED_DC_RESISTOR_LOSS");
+            if (!th_step.valid) {
+                ck = saved;
+                res.aborted_early = true;
+                res.termination_reason = "THERMAL_PARTICIPANT_FAILED";
+                return res;
+            }
+            ck.time_s = saved.time_s + h_eff;
+            if (cfg.use_finite_battery) {
+                ck.soc_fraction = hits_depletion ? 0.0 : std::max(0.0, saved.soc_fraction - (i_a * h_eff) / q_coulombs);
+            }
+            ck.temp_k = saved.temp_k + th_step.delta_temp_c;
+            ck.cumulative_elec_energy_j = saved.cumulative_elec_energy_j + q_elec_j;
+            ck.cumulative_heat_received_j = saved.cumulative_heat_received_j + th_step.total_heat_in_j;
+            ++res.accepted_intervals;
+            res.accepted_times_s.push_back(ck.time_s);
+            res.accepted_temps_k.push_back(ck.temp_k);
+            res.accepted_socs.push_back(ck.soc_fraction);
+            ck.accepted_history_len = res.accepted_times_s.size();
+        }
+
+        if (hits_depletion) {
+            res.aborted_early = true;
+            res.termination_reason = "EXACT_ANALYTICAL_CHARGE_DEPLETION";
+            break;
+        }
+    }
+
+    res.final_time_s = ck.time_s;
+    res.final_soc_fraction = ck.soc_fraction;
+    res.final_temp_k = ck.temp_k;
+    res.delta_temp_k = ck.temp_k - cfg.initial_temp_k;
+    res.cumulative_elec_energy_j = ck.cumulative_elec_energy_j;
+    res.cumulative_heat_received_j = ck.cumulative_heat_received_j;
+    res.stored_thermal_energy_j = cfg.thermal_cap_j_k * (ck.temp_k - cfg.initial_temp_k);
+    res.power_bond_residual_j = std::abs(ck.cumulative_elec_energy_j - ck.cumulative_heat_received_j);
+    res.valid = true;
+    return res;
+}
+
+InterfaceMappingReport evaluate_interface_mapping(
+    const std::vector<std::array<double, 3>> &src_coords_m,
+    const std::vector<std::array<double, 3>> &dst_coords_m,
+    const std::vector<double> &H_rowmajor,
+    const std::vector<std::array<double, 3>> &u_src_m,
+    const std::vector<std::array<double, 3>> &f_dst_n,
+    const std::array<double, 3> &moment_ref_m) {
+    InterfaceMappingReport rep;
+    const std::size_t n_s = src_coords_m.size();
+    const std::size_t n_d = dst_coords_m.size();
+    if (n_s == 0 || n_d == 0 || u_src_m.size() != n_s || f_dst_n.size() != n_d ||
+        H_rowmajor.size() != n_d * n_s) {
+        return rep;
+    }
+
+    double max_rs_err = 0.0;
+    rep.mapped_displacements_m.assign(n_d, {0.0, 0.0, 0.0});
+    for (std::size_t i = 0; i < n_d; ++i) {
+        double rs = 0.0;
+        std::array<double, 3> u_i{0.0, 0.0, 0.0};
+        for (std::size_t j = 0; j < n_s; ++j) {
+            const double w = H_rowmajor[i * n_s + j];
+            if (!std::isfinite(w)) return rep;
+            rs += w;
+            for (int c = 0; c < 3; ++c) {
+                if (!std::isfinite(u_src_m[j][c])) return rep;
+                u_i[c] += w * u_src_m[j][c];
+            }
+        }
+        max_rs_err = std::max(max_rs_err, std::abs(rs - 1.0));
+        rep.mapped_displacements_m[i] = u_i;
+    }
+    rep.max_row_sum_err = max_rs_err;
+    rep.row_sum_consistent = (max_rs_err < 1e-9);
+
+    // Adjoint force transfer f_s = H^T f_dst preserving discrete virtual work (§40)
+    rep.mapped_forces_n.assign(n_s, {0.0, 0.0, 0.0});
+    for (std::size_t j = 0; j < n_s; ++j) {
+        std::array<double, 3> f_j{0.0, 0.0, 0.0};
+        for (std::size_t i = 0; i < n_d; ++i) {
+            const double w = H_rowmajor[i * n_s + j];
+            for (int c = 0; c < 3; ++c) {
+                if (!std::isfinite(f_dst_n[i][c])) return rep;
+                f_j[c] += w * f_dst_n[i][c];
+            }
+        }
+        rep.mapped_forces_n[j] = f_j;
+    }
+
+    auto cross = [](const std::array<double, 3> &a, const std::array<double, 3> &b) -> std::array<double, 3> {
+        return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    for (std::size_t i = 0; i < n_d; ++i) {
+        const std::array<double, 3> r{
+            dst_coords_m[i][0] - moment_ref_m[0],
+            dst_coords_m[i][1] - moment_ref_m[1],
+            dst_coords_m[i][2] - moment_ref_m[2]};
+        const auto m = cross(r, f_dst_n[i]);
+        for (int c = 0; c < 3; ++c) {
+            rep.source_force_n[c] += f_dst_n[i][c];
+            rep.source_moment_nm[c] += m[c];
+            rep.source_virtual_work_j += f_dst_n[i][c] * rep.mapped_displacements_m[i][c];
+        }
+    }
+    for (std::size_t j = 0; j < n_s; ++j) {
+        const std::array<double, 3> r{
+            src_coords_m[j][0] - moment_ref_m[0],
+            src_coords_m[j][1] - moment_ref_m[1],
+            src_coords_m[j][2] - moment_ref_m[2]};
+        const auto m = cross(r, rep.mapped_forces_n[j]);
+        for (int c = 0; c < 3; ++c) {
+            rep.mapped_force_n[c] += rep.mapped_forces_n[j][c];
+            rep.mapped_moment_nm[c] += m[c];
+            rep.mapped_virtual_work_j += rep.mapped_forces_n[j][c] * u_src_m[j][c];
+        }
+    }
+
+    auto norm3 = [](const std::array<double, 3> &a, const std::array<double, 3> &b) {
+        return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+    };
+    rep.force_err_n = norm3(rep.source_force_n, rep.mapped_force_n);
+    rep.moment_err_nm = norm3(rep.source_moment_nm, rep.mapped_moment_nm);
+    rep.virtual_work_err_j = std::abs(rep.source_virtual_work_j - rep.mapped_virtual_work_j);
+    const double f_scale = std::max(1.0, norm3(rep.source_force_n, {0.0, 0.0, 0.0}));
+    const double m_scale = std::max(1.0, norm3(rep.source_moment_nm, {0.0, 0.0, 0.0}));
+    const double w_scale = std::max(1.0, std::abs(rep.source_virtual_work_j));
+    rep.force_conserved = (rep.force_err_n <= 1e-9 * f_scale);
+    rep.moment_conserved = (rep.moment_err_nm <= 1e-9 * m_scale);
+    rep.virtual_work_conserved = (rep.virtual_work_err_j <= 1e-9 * w_scale);
+    rep.valid = true;
+    return rep;
 }
 
 } // namespace lab

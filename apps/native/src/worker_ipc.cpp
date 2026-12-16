@@ -1,5 +1,6 @@
 #include "worker_ipc.hpp"
 
+#include "cad_mesh_builder.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "lab/engineering_document.hpp"
@@ -404,11 +405,13 @@ WorkerJobStatus WorkerIPC::snapshot_status() const {
     return status_;
 }
 
-void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary) {
-    run_cpp_rk4_flight(params, summary);
+void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                                       const GeneratedCADScene *scene) {
+    run_cpp_rk4_flight(params, summary, scene);
 }
 
-void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary) {
+void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
+                                   const GeneratedCADScene *scene) {
     const bool no_flight_model =
         (params.family == VehicleFamily::CustomPart && !params.attach_custom_part) ||
         params.family == VehicleFamily::RocketSpacecraft ||
@@ -538,21 +541,42 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         } else {
             ccfg.inertia_provenance = "PARAMETRIC_CATEGORY_ESTIMATE";
         }
-        const int nr = std::clamp(params.rotor_count, 2, 32);
         const double declared_tw = summary.thrust_to_weight;
         const double max_total_t = (mass_kg * 9.80665 * declared_tw);
-        const double per_rotor_max = max_total_t / static_cast<double>(nr);
-        const double arm_r = std::max(0.05, static_cast<double>(params.arm_length_m));
-        constexpr double kPiRk = 3.14159265358979323846;
-        for (int i = 0; i < nr; ++i) {
-            const double ang = (kPiRk / static_cast<double>(nr)) + 2.0 * kPiRk * static_cast<double>(i) / static_cast<double>(nr);
-            lab::RotorComponentSpec rs;
-            rs.position_body_m = {arm_r * std::cos(ang), arm_r * std::sin(ang), 0.015};
-            rs.thrust_axis_body = {0.0, 0.0, 1.0};
-            rs.spin_direction = (i % 2 == 0) ? 1 : -1;
-            rs.torque_per_thrust_nm_n = 0.015;
-            rs.max_thrust_n = per_rotor_max;
-            ccfg.rotors.push_back(rs);
+        GeneratedCADScene fallback_scene;
+        const GeneratedCADScene *eff_scene = scene;
+        if (!eff_scene || eff_scene->installed_rotors.empty()) {
+            fallback_scene = build_cad_analysis_scene(params, nullptr);
+            eff_scene = &fallback_scene;
+        }
+        if (eff_scene && !eff_scene->installed_rotors.empty()) {
+            const int nr_inst = static_cast<int>(eff_scene->installed_rotors.size());
+            const double per_rotor_max = max_total_t / static_cast<double>(nr_inst);
+            for (const auto &ir : eff_scene->installed_rotors) {
+                lab::RotorComponentSpec rs;
+                rs.position_body_m = ir.center_m;
+                rs.thrust_axis_body = ir.thrust_axis;
+                rs.spin_direction = ir.spin_direction;
+                rs.torque_per_thrust_nm_n = ir.torque_per_thrust_nm_n;
+                rs.max_thrust_n = per_rotor_max;
+                ccfg.rotors.push_back(rs);
+            }
+        } else {
+            const int nr = std::clamp(params.rotor_count, 2, 32);
+            const double per_rotor_max = max_total_t / static_cast<double>(nr);
+            const double arm_r = std::max(0.05, static_cast<double>(params.arm_length_m));
+            constexpr double kPiRk = 3.14159265358979323846;
+            for (int i = 0; i < nr; ++i) {
+                const double ang = (nr == 2) ? (static_cast<double>(i) * kPiRk)
+                                             : ((kPiRk / static_cast<double>(nr)) + 2.0 * kPiRk * static_cast<double>(i) / static_cast<double>(nr));
+                lab::RotorComponentSpec rs;
+                rs.position_body_m = {arm_r * std::cos(ang), arm_r * std::sin(ang), 0.015};
+                rs.thrust_axis_body = {0.0, 0.0, 1.0};
+                rs.spin_direction = (i % 2 == 0) ? 1 : -1;
+                rs.torque_per_thrust_nm_n = 0.015;
+                rs.max_thrust_n = per_rotor_max;
+                ccfg.rotors.push_back(rs);
+            }
         }
         ccfg.closed_loop_altitude_hold = true;
         ccfg.target_altitude_m = 4.5;
@@ -576,15 +600,23 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         summary.duration_s = static_cast<float>(cres.final_time_s);
         double max_z = ccfg.initial_position_m[2];
         summary.traj_t_s = cres.times_s;
-        summary.traj_pos_m.clear();
-        summary.traj_quat_wxyz.clear();
-        summary.traj_pos_m.reserve(cres.altitudes_m.size());
-        summary.traj_quat_wxyz.reserve(cres.altitudes_m.size());
-        for (std::size_t idx = 0; idx < cres.altitudes_m.size(); ++idx) {
-            const double az = cres.altitudes_m[idx];
-            max_z = std::max(max_z, az);
-            summary.traj_pos_m.push_back({cres.final_position_m[0], cres.final_position_m[1], az});
-            summary.traj_quat_wxyz.push_back(cres.final_quaternion_wxyz);
+        if (cres.positions_m.size() == cres.times_s.size() && cres.quaternions_wxyz.size() == cres.times_s.size()) {
+            summary.traj_pos_m = cres.positions_m;
+            summary.traj_quat_wxyz = cres.quaternions_wxyz;
+            for (const auto &pos : cres.positions_m) {
+                max_z = std::max(max_z, pos[2]);
+            }
+        } else {
+            summary.traj_pos_m.clear();
+            summary.traj_quat_wxyz.clear();
+            summary.traj_pos_m.reserve(cres.altitudes_m.size());
+            summary.traj_quat_wxyz.reserve(cres.altitudes_m.size());
+            for (std::size_t idx = 0; idx < cres.altitudes_m.size(); ++idx) {
+                const double az = cres.altitudes_m[idx];
+                max_z = std::max(max_z, az);
+                summary.traj_pos_m.push_back({cres.final_position_m[0], cres.final_position_m[1], az});
+                summary.traj_quat_wxyz.push_back(cres.final_quaternion_wxyz);
+            }
         }
         summary.max_altitude_m = max_z;
         summary.min_bus_voltage_v = cres.min_bus_voltage_v;
@@ -2308,6 +2340,15 @@ std::string WorkerIPC::build_document_v2_json(
                     ds->set(k, lab::json::Value(std::move(wa)));
                 } else {
                     ds->set(k, fv);
+                }
+            }
+        }
+        if (bs && bs->is_object()) {
+            if (auto *ds_obj = std::get_if<lab::json::Object>(&ds->data)) {
+                for (const auto &[bk, _bv] : *bs->as_object()) {
+                    if (!fs->find(bk)) {
+                        std::erase_if(*ds_obj, [&](const auto &kv) { return kv.first == bk; });
+                    }
                 }
             }
         }

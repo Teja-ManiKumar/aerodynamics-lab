@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <limits>
 #include <string>
 #include <vector>
@@ -45,7 +47,10 @@ struct Coupled4WayResult {
     bool battery_voltage_collapse = false;
     bool twist_diverged = false;
     bool aitken_acceleration_used = true;
+    bool aitken_scaled = true;
     double coupled_rel_residual = 1.0;
+    double unscaled_displacement_residual_m = 0.0;
+    double unscaled_twist_residual_rad = 0.0;
     std::string termination_reason = "NOT_RUN";
 };
 
@@ -140,5 +145,116 @@ DynamicMechanismResult solve_dynamic_mechanism_trajectory(
 
 // 10,000-cycle OpenMP batch + bounded-memory Tier-2 endurance stress test
 Tier2EnduranceResult run_long_session_tier2_endurance(int cycles = 10000);
+
+// Typed Multiphysics Interface Contracts, Checkpointing & Conservation Diagnostics (F6)
+struct TwoBodyThermalConfig {
+    double cap_a_j_k = 100.0;
+    double cap_b_j_k = 200.0;
+    double initial_temp_a_k = 330.0;
+    double initial_temp_b_k = 300.0;
+    double conductance_w_k = 2.0;
+    double duration_s = 10.0;
+    double macro_interval_h_s = 0.5;
+    int substeps_per_macro = 1;
+    bool implicit_coupling = true;
+    int max_implicit_iters = 24;
+    double tol_temp_k = 1e-10;
+    int reject_trial_before_accept_step = -1; // If >= 0, simulates a rejected coupling trial + rollback
+};
+
+struct TwoBodyThermalResult {
+    bool valid = false;
+    bool converged = false;
+    int accepted_steps = 0;
+    int rejected_rollbacks = 0;
+    double final_time_s = 0.0;
+    double final_temp_a_k = 0.0;
+    double final_temp_b_k = 0.0;
+    double analytical_eq_temp_k = 0.0;
+    double analytical_temp_a_k = 0.0;
+    double analytical_temp_b_k = 0.0;
+    double max_state_err_k = 0.0;
+    double total_energy_balance_err_j = 0.0;
+    double interface_power_bond_residual_j = 0.0;
+    std::vector<double> accepted_times_s;
+    std::vector<double> accepted_temp_a_k;
+    std::vector<double> accepted_temp_b_k;
+};
+
+struct ElectroThermalCouplingConfig {
+    double source_voltage_v = 10.0;
+    double resistor_ohm = 5.0;
+    double thermal_cap_j_k = 200.0;
+    double initial_temp_k = 298.15;
+    double ambient_temp_k = 298.15;
+    double thermal_cond_to_amb_w_k = 0.0;
+    double duration_s = 10.0;
+    double macro_interval_h_s = 1.0;
+    // Optional finite battery capacity + earliest-event termination test (e.g., Q=0.01 Ah, z0=0.5, I=1 A -> t=18 s)
+    bool use_finite_battery = false;
+    double battery_capacity_ah = 0.01;
+    double initial_soc_fraction = 0.5;
+    int reject_trial_on_interval = -1; // For rollback invariance fixture
+};
+
+struct ElectroThermalCheckpoint {
+    double time_s = 0.0;
+    double soc_fraction = 1.0;
+    double temp_k = 298.15;
+    double cumulative_elec_energy_j = 0.0;
+    double cumulative_heat_received_j = 0.0;
+    std::size_t accepted_history_len = 0;
+};
+
+struct ElectroThermalCouplingResult {
+    bool valid = false;
+    bool aborted_early = false;
+    std::string termination_reason = "NOT_RUN";
+    int accepted_intervals = 0;
+    int rollbacks_executed = 0;
+    double computed_current_a = 0.0;
+    double computed_resistor_power_w = 0.0;
+    double final_time_s = 0.0;
+    double final_soc_fraction = 1.0;
+    double final_temp_k = 298.15;
+    double delta_temp_k = 0.0;
+    double cumulative_elec_energy_j = 0.0;
+    double cumulative_heat_received_j = 0.0;
+    double stored_thermal_energy_j = 0.0;
+    double power_bond_residual_j = 0.0;
+    std::vector<double> accepted_times_s;
+    std::vector<double> accepted_temps_k;
+    std::vector<double> accepted_socs;
+};
+
+struct InterfaceMappingReport {
+    bool valid = false;
+    bool row_sum_consistent = false;
+    bool force_conserved = false;
+    bool moment_conserved = false;
+    bool virtual_work_conserved = false;
+    double max_row_sum_err = 0.0;
+    std::array<double, 3> source_force_n{0.0, 0.0, 0.0};
+    std::array<double, 3> mapped_force_n{0.0, 0.0, 0.0};
+    double force_err_n = 0.0;
+    std::array<double, 3> source_moment_nm{0.0, 0.0, 0.0};
+    std::array<double, 3> mapped_moment_nm{0.0, 0.0, 0.0};
+    double moment_err_nm = 0.0;
+    double source_virtual_work_j = 0.0;
+    double mapped_virtual_work_j = 0.0;
+    double virtual_work_err_j = 0.0;
+    std::vector<std::array<double, 3>> mapped_displacements_m;
+    std::vector<std::array<double, 3>> mapped_forces_n;
+};
+
+TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig &cfg);
+ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroThermalCouplingConfig &cfg);
+InterfaceMappingReport evaluate_interface_mapping(
+    const std::vector<std::array<double, 3>> &src_coords_m,
+    const std::vector<std::array<double, 3>> &dst_coords_m,
+    const std::vector<double> &H_rowmajor,
+    const std::vector<std::array<double, 3>> &u_src_m,
+    const std::vector<std::array<double, 3>> &f_dst_n,
+    const std::array<double, 3> &moment_ref_m = {0.0, 0.0, 0.0});
 
 } // namespace lab

@@ -1353,6 +1353,20 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
         }
+        // Content-based result digest covering full spatial fields (Cp, Von Mises stress) alongside scalars (§75)
+        {
+            lab::json::Value res_payload{lab::json::Object{}};
+            res_payload.set("digest_version", 2);
+            res_payload.set("solver_id", ev.solver_id);
+            res_payload.set("engineering_input_sha256", ev.engineering_input_sha256);
+            lab::json::Array cp_arr, vm_arr;
+            for (float v : cfd_fea_cache.panel_cp) cp_arr.push_back(static_cast<double>(v));
+            for (float v : cfd_fea_cache.panel_vm_mpa) vm_arr.push_back(static_cast<double>(v));
+            res_payload.set("panel_cp", std::move(cp_arr));
+            res_payload.set("panel_vm_mpa", std::move(vm_arr));
+            cfd_fea_cache.result_sha256 = lab::json::jcs_sha256_hex(res_payload);
+            m.set("result_sha256", cfd_fea_cache.result_sha256);
+        }
         ev.metrics = std::move(m);
         {
             StudyLineageRecord rec;
@@ -1477,32 +1491,18 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
             rd.thrust_n = thr;
             cfg.rotor_disks.push_back(rd);
         }
-    } else if (params.cfd_include_rotors && params.family != VehicleFamily::CustomPart &&
+    } else if (params.cfd_include_rotors && !analysis_scene.installed_rotors.empty() &&
                params.rotor_rpm > 0.0f && evidence.thrust_to_weight > 0.0 && evidence.total_mass_kg > 0.0) {
+        // Consume the single authoritative installed rotor list directly from analysis_scene (§13)
         const double total_thrust_n = evidence.total_mass_kg * 9.81 * evidence.thrust_to_weight;
-        if (params.family == VehicleFamily::VTOL) {
-            const auto ducts = compute_vtol_duct_mounts(params);
-            const int nr = static_cast<int>(ducts.size());
-            if (nr > 0 && total_thrust_n > 0.0) {
-                for (const auto &d : ducts) {
-                    lab::RotorActuatorDisk rd;
-                    rd.center_m = {d.center_m[0], d.center_m[1], d.center_m[2]};
-                    rd.axis = {d.thrust_dir[0], d.thrust_dir[1], d.thrust_dir[2]};
-                    rd.radius_m = std::max(0.04, 0.5 * static_cast<double>(d.rotor_diameter_m));
-                    rd.thrust_n = total_thrust_n / static_cast<double>(nr);
-                    cfg.rotor_disks.push_back(rd);
-                }
-            }
-        } else if (params.family == VehicleFamily::Multirotor && params.rotor_count > 0 && params.prop_diameter_m > 0.0f) {
-            const int nr = std::clamp(params.rotor_count, 1, 8);
-            for (int i = 0; i < nr; ++i) {
-                const float ang = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(nr);
-                lab::RotorActuatorDisk rd;
-                rd.center_m = {params.arm_length_m * std::cos(ang), params.arm_length_m * std::sin(ang), 0.04};
-                rd.radius_m = std::max(0.04, 0.5 * params.prop_diameter_m);
-                rd.thrust_n = total_thrust_n / static_cast<double>(nr);
-                cfg.rotor_disks.push_back(rd);
-            }
+        const int nr = static_cast<int>(analysis_scene.installed_rotors.size());
+        for (const auto &ir : analysis_scene.installed_rotors) {
+            lab::RotorActuatorDisk rd;
+            rd.center_m = ir.center_m;
+            rd.axis = ir.thrust_axis;
+            rd.radius_m = std::max(0.02, 0.5 * ir.diameter_m);
+            rd.thrust_n = total_thrust_n / static_cast<double>(nr);
+            cfg.rotor_disks.push_back(rd);
         }
     }
 
@@ -1676,7 +1676,19 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfg.density_kg_m3 = mat_spec.density_kg_m3;
             cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
             cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
-            if (analysis_scene.active_solid_id > 0) {
+            if (!analysis_scene.solid_regions.empty()) {
+                for (const auto &sr : analysis_scene.solid_regions) {
+                    lab::SolidRegionMaterialSpec reg;
+                    reg.solid_id = static_cast<int>(sr.solid_id);
+                    reg.material_id = sr.material_id;
+                    reg.density_kg_m3 = sr.density_kg_m3;
+                    reg.youngs_modulus_pa = sr.youngs_modulus_pa;
+                    reg.thermal_expansion_per_k = sr.thermal_expansion_per_k;
+                    reg.thermal_delta_c = cfg.thermal_delta_c;
+                    reg.participate_structural = sr.participate_structural;
+                    cfg.region_materials.push_back(std::move(reg));
+                }
+            } else if (analysis_scene.active_solid_id > 0) {
                 lab::SolidRegionMaterialSpec reg;
                 reg.solid_id = static_cast<int>(analysis_scene.active_solid_id);
                 reg.material_id = mat_spec.id;
