@@ -1076,6 +1076,8 @@ int main() {
         LAB_CHECK(cfd_cache.panel_cp.size() == cfd_scene0.indices.size() / 3);
         LAB_CHECK(cfd_cache.panel_vm_mpa.size() == cfd_scene0.indices.size() / 3);
         LAB_CHECK(cfd_cache.streamlines_3d.size() == 9);
+        LAB_CHECK(cfd_cache.computational_mesh_sha256.size() == 64);
+        LAB_CHECK(cfd_cache.boundary_conditions_sha256.size() == 64);
         LAB_CHECK(cfd_cache.peak_vm_mpa > 0.0);
 
         const auto cp_scene = aerolab::build_cad_scene(cfd_p, -1, nullptr, &cfd_cache, aerolab::ShadingMode::SurfaceCp);
@@ -2981,13 +2983,19 @@ static void run_audit_remediation_native_tests() {
         wb->params, wb->analysis_scene, wb->evidence, audit_dir / "f2.json", audit_dir / "e2");
     LAB_CHECK(emb_no_ti.find("\"structural_material_id\": \"alu_6061_t6\"") != std::string::npos);
     LAB_CHECK(emb_ti_bolt.find("\"structural_material_id\": \"alu_6061_t6\"") != std::string::npos);
-    LAB_CHECK(emb_ti_bolt.find("6.89e+10") != std::string::npos);
+    const auto payload_has_modulus = [](const std::string& payload, double expected_pa) {
+        const auto obj = lab::json::parse(payload);
+        const auto* value = obj ? obj->find("youngs_modulus_pa") : nullptr;
+        double actual_pa = 0;
+        return value && value->try_double(actual_pa) && actual_pa == expected_pa;
+    };
+    LAB_CHECK(payload_has_modulus(emb_ti_bolt, 68.9e9));
     wb->params.structural_material_id = "ti_6al_4v";
     wb->params.structural_youngs_modulus_pa = 113.8e9;
     wb->rebuild_geometry();
     const auto emb_mat_ti = aerolab::build_embedded_cfd_fea_payload_json(
         wb->params, wb->analysis_scene, wb->evidence, audit_dir / "f3.json", audit_dir / "e3");
-    LAB_CHECK(emb_mat_ti.find("1.138e+11") != std::string::npos);
+    LAB_CHECK(payload_has_modulus(emb_mat_ti, 113.8e9));
     wb->run_nonlinear_fea_cpp();
     wb->wait_for_native_solver();
     LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea && wb->cfd_fea_cache.max_disp_mm < disp_alu_no_ti);
@@ -3771,6 +3779,15 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->open_project_file(f8_unconv_path));
         LAB_CHECK(!wb->study_history.empty());
         LAB_CHECK(!wb->study_history.back().converged);
+        auto& saved_screen = wb->doc_meta.evidence_records.back();
+        saved_screen.solver_id = "python_vlm_fea_screening";
+        saved_screen.metrics.set("converged", true); // Old files stored has_field here.
+        const auto legacy_screen_path = f1_dir / "legacy-screening.json";
+        LAB_CHECK(wb->save_project_file(legacy_screen_path));
+        LAB_CHECK(wb->open_project_file(legacy_screen_path));
+        LAB_CHECK(!wb->study_history.empty());
+        LAB_CHECK(wb->study_history.back().iterative_status == "NOT_APPLICABLE");
+        LAB_CHECK(!wb->study_history.back().converged && !wb->study_history.back().accepted);
 
         // 4. §33-34 Cross-discipline study isolation & load_embedded_cfd_fea_json clearing stale native cache
         const std::filesystem::path f8_vlm_json = f1_dir / "f8_vlm_screening.json";
@@ -3801,6 +3818,13 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(iso_cache.cfd_ref_dynamic_pressure_pa == 0.0);
         LAB_CHECK(!iso_cache.structural_loaded_from_cfd);
         LAB_CHECK(iso_cache.status_summary.find("Python VLM") != std::string::npos);
+        LAB_CHECK(iso_cache.panel_cp[0] == -0.5f && iso_cache.panel_vm_mpa[0] == 10.f);
+        {
+            std::ofstream vf(f8_vlm_json);
+            vf << R"({"field_support":{"panel_cp":"surface_triangle"},"panel_cp":[1,2],"panel_von_mises_mpa":[3]})";
+        }
+        LAB_CHECK(!aerolab::load_embedded_cfd_fea_json(f8_vlm_json, iso_cache));
+        LAB_CHECK(iso_cache.panel_cp[0] == -0.5f);
 
         // 5. Presentation invariance across Low/Medium/High tessellation, Ortho, Section Cut, Explode & Appearance
         wb->new_project(aerolab::VehicleFamily::CustomPart);

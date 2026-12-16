@@ -86,6 +86,9 @@ public:
         std::string analysis_mesh_sha256;
         std::string cfd_source_study_id;
         int document_revision = 1;
+        std::string execution_status = "UNKNOWN";
+        std::string iterative_status = "UNKNOWN";
+        bool field_available = false;
         bool converged = false;
         bool accepted = false;
         std::string summary;
@@ -139,6 +142,7 @@ public:
 
     void trigger_freeform_occt_build();
     void trigger_embedded_cfd_fea_solve();
+    void consume_screening_result();
     void run_viscous_3d_cfd_cpp();
     void run_nonlinear_fea_cpp();
     void run_conformal_3d_arbitrary_solve_cpp();

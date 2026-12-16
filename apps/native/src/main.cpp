@@ -592,21 +592,7 @@ int main(int argc, char **argv) {
         while (app.worker() && app.worker()->is_busy()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
-        if (app.worker() && app.worker()->consume_pending_cfd_fea(app.cfd_fea_cache)) {
-            app.export_banner = app.cfd_fea_cache.status_summary;
-            aerolab::AppWorkbench::StudyLineageRecord rec;
-            rec.study_id = lab::generate_uuid_v4();
-            rec.kind = "Python VLM+FEA Screening";
-            rec.solver_label = app.cfd_fea_cache.aero_solver_label;
-            rec.engineering_input_sha256 = app.cfd_fea_cache.engineering_input_sha256;
-            rec.analysis_mesh_sha256 = app.cfd_fea_cache.analysis_mesh_sha256;
-            rec.document_revision = app.doc_meta.document_revision;
-            rec.converged = app.cfd_fea_cache.has_field;
-            rec.accepted = false;
-            rec.summary = app.cfd_fea_cache.status_summary;
-            app.study_history.push_back(std::move(rec));
-        }
-        app.rebuild_geometry();
+        app.consume_screening_result();
     }
     if (library_demo) {
         app.lib_mates_ui.open_library_window = true;

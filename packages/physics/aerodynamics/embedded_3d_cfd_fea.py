@@ -15,6 +15,20 @@ from scipy.sparse.linalg import spsolve
 GRAVITY = 9.80665
 
 
+def _array_digest(**arrays: Any) -> str:
+    """Bind each named SI array to its shape and explicit little-endian representation."""
+    digest = sha256(b"embedded-screening-arrays-v1\0")
+    for name, values in sorted(arrays.items()):
+        raw = np.asarray(values)
+        array = np.ascontiguousarray(raw, dtype="<i8" if raw.dtype.kind in "iub" else "<f8")
+        if not np.all(np.isfinite(array)):
+            raise ValueError(f"Nonfinite screening data in {name}")
+        header = json.dumps([name, array.dtype.str, array.shape], separators=(",", ":"))
+        digest.update(header.encode("ascii") + b"\0")
+        digest.update(array.tobytes())
+    return digest.hexdigest()
+
+
 def _synthesize_wing_mesh(
     *,
     wingspan_m: float = 1.65,
@@ -400,6 +414,8 @@ def solve_vlm_3d(
         "chords_edge": chords_edge,
         "a_pts": a_pts,
         "b_pts": b_pts,
+        "collocation_points": col_pts,
+        "collocation_normals": col_normals,
         "pan_strip": pan_strip,
         "pan_u_mid": pan_u_mid,
     }
@@ -704,10 +720,14 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     raw_v = spec.get("vertices")
     raw_t = spec.get("triangles")
     airfoil_code = str(spec.get("airfoil_code", "2412")) if raw_v is None else spec.get("airfoil_code")
-    if raw_v and raw_t:
+    if raw_v is not None or raw_t is not None:
+        if not raw_v or not raw_t:
+            raise ValueError("Surface geometry needs both vertices and triangles")
         verts = np.asarray(raw_v, dtype=float)
-        tris = np.asarray(raw_t, dtype=int)
-        if verts.ndim != 2 or verts.shape[1] != 3 or tris.ndim != 2 or tris.shape[1] != 3 or len(tris) < 4:
+        tris = np.asarray(raw_t)
+        if (verts.ndim != 2 or verts.shape[1] != 3 or tris.ndim != 2 or tris.shape[1] != 3
+                or len(tris) < 4 or tris.dtype.kind not in "iu" or not np.all(np.isfinite(verts))
+                or np.min(tris) < 0 or np.max(tris) >= len(verts)):
             raise ValueError("Invalid surface vertices/triangles for embedded 3D solver")
     else:
         verts, tris = _synthesize_wing_mesh(
@@ -742,8 +762,14 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     constitutive_scope = str(spec.get("constitutive_scope", "homogeneous_equivalent_isotropic_solid"))
     res_mode = str(spec.get("mesh_resolution", "medium")).lower()
 
+    rotor_rpm = float(spec.get("rotor_rpm", 0.0))
+    prop_d_m = float(spec.get("prop_diameter_m", 0.0))
     scientific_input_payload = {
-        "schema_version": "2.0",
+        "schema_version": "3.0",
+        "rotor_rpm": rotor_rpm,
+        "prop_diameter_m": prop_d_m,
+        "poisson_ratio": 0.30,
+        "gravity_m_s2": GRAVITY,
         "airspeed_m_s": airspeed,
         "alpha_deg": alpha_deg,
         "air_density_kg_m3": rho,
@@ -761,10 +787,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "tip_chord_m": float(spec.get("tip_chord_m", 0.16)),
         "sweep_deg": float(spec.get("sweep_deg", 12.0)),
         "bc_regions": spec.get("bc_regions") or [],
-        "geometry_sha256": sha256(
-            np.ascontiguousarray(verts, dtype=np.float64).tobytes()
-            + np.ascontiguousarray(tris, dtype=np.int64).tobytes()
-        ).hexdigest(),
+        "geometry_sha256": _array_digest(vertices_m=verts, triangles=tris),
     }
     input_sha256 = sha256(
         json.dumps(scientific_input_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -853,8 +876,6 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     bl_separation_frac = float(np.clip(0.42 * alpha_sep, 0.0, 0.85))
     stall_lift_drop = 1.0 - 0.32 * bl_separation_frac
 
-    rotor_rpm = float(spec.get("rotor_rpm", 0.0))
-    prop_d_m = float(spec.get("prop_diameter_m", 0.0))
     propwash_boost = 1.0
     if rotor_rpm > 100.0 and prop_d_m > 0.02:
         v_ind = 0.28 * (rotor_rpm / 60.0) * prop_d_m
@@ -1118,6 +1139,20 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "schema_version": "2.0",
         "design_rev_hash": spec.get("design_rev_hash"),
         "input_sha256": input_sha256,
+        "identity_version": "embedded_screening_v3",
+        "analysis_mesh_sha256": spec.get("analysis_mesh_sha256", ""),
+        "computational_mesh_sha256": _array_digest(
+            vertices_m=verts, triangles=tris, nodes_m=nodes_xyz, hex8=elem_nodes,
+            vlm_a_m=vlm["a_pts"], vlm_b_m=vlm["b_pts"], vlm_strip=vlm["pan_strip"],
+            collocation_m=vlm["collocation_points"], normals=vlm["collocation_normals"],
+        ),
+        "boundary_conditions_sha256": _array_digest(fixed_dofs=fixed_dofs, forces_n=f_vec),
+        "execution_status": "COMPLETED",
+        "field_available": True,
+        # Direct linear solves. The equilibrium residual is a separate diagnostic.
+        "iterative_convergence_status": "NOT_APPLICABLE",
+        "discretization_verified": False,
+        "field_support": {"panel_cp": "surface_triangle", "panel_von_mises_mpa": "surface_triangle"},
         "structural_material_id": structural_material_id,
         "fastener_material": fastener_material,
         "constitutive_scope": constitutive_scope,
@@ -1164,6 +1199,8 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
             "vtk_polydata": vtk_path_str,
         },
         "units": {
+            "panel_cp": "1",
+            "panel_von_mises_mpa": "MPa",
             "force": "N",
             "displacement": "mm",
             "stress": "MPa",
@@ -1185,11 +1222,10 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "structural_fos": float(structural_fos),
         "fea_equilibrium_rel_res": float(fea_eq_rel_res),
     }
-    scientific_result_for_hash["exact_field_sha256"] = sha256(
-        np.ascontiguousarray(panel_cp, dtype=np.float64).tobytes()
-        + np.ascontiguousarray(panel_vm_mpa, dtype=np.float64).tobytes()
-        + np.ascontiguousarray(u_disp, dtype=np.float64).tobytes()
-    ).hexdigest()
+    scientific_result_for_hash["exact_field_sha256"] = _array_digest(
+        panel_cp=panel_cp, panel_vm_mpa=panel_vm_mpa, displacement_m=u_disp,
+        element_vm_mpa=elem_vm_mpa, circulation_m2_s=vlm["gamma"], vlm_delta_cp=vlm["delta_cp"],
+    )
     result["result_sha256"] = sha256(
         json.dumps(scientific_result_for_hash, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()

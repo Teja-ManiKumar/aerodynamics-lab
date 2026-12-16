@@ -2283,7 +2283,14 @@ void AppWorkbench::draw_results_panel() {
                 ImGui::TableNextColumn(); ImGui::Text("r%d", it->document_revision);
                 ImGui::TableNextColumn();
                 ImGui::TextColored(current ? ImVec4(0.10f, 0.55f, 0.25f, 1.0f) : ImVec4(0.76f, 0.45f, 0.06f, 1.0f),
-                                   current ? (it->converged ? "CURRENT" : "NON-CONV") : "STALE");
+                                   "%s", !current ? "STALE" : it->iterative_status == "NOT_APPLICABLE"
+                                       ? "DIRECT" : it->iterative_status == "UNKNOWN" ? "UNKNOWN"
+                                       : it->converged ? "CURRENT" : "NON-CONV");
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Execution %s\nIterative convergence %s\nField at publication %s\nPhysical acceptance unverified",
+                        it->execution_status.c_str(), it->iterative_status.c_str(),
+                        it->field_available ? "available" : "unconfirmed");
+                }
                 ImGui::TableNextColumn();
                 if (!it->cfd_source_study_id.empty()) {
                     ImGui::Text("CFD->%s", short_sha(it->cfd_source_study_id).c_str());

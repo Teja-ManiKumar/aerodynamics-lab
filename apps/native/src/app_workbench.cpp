@@ -433,12 +433,20 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         if (const auto *cid = ev.metrics.find("cfd_source_study_id"); cid && cid->is_string()) {
             rec.cfd_source_study_id = cid->get_string();
         }
-        if (const auto *cv = ev.metrics.find("converged"); cv && cv->is_bool()) {
+        if (const auto* execution = ev.metrics.find("execution_status"))
+            rec.execution_status = execution->get_string("UNKNOWN");
+        if (const auto* field = ev.metrics.find("field_available"))
+            rec.field_available = field->get_bool();
+        // Historical Python screening wrote field availability into "converged".
+        // Preserve the original stored record without promoting that flag.
+        if (ev.solver_id == "python_vlm_fea_screening") {
+            rec.iterative_status = "NOT_APPLICABLE";
+        } else if (const auto *cv = ev.metrics.find("converged"); cv && cv->is_bool()) {
             rec.converged = cv->get_bool();
-        } else {
-            rec.converged = false;
+            rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
         }
-        rec.accepted = (ev.qualification_state == "ACCEPTED");
+        // A project file cannot authenticate external physical approval.
+        rec.accepted = false;
         rec.summary = "[Saved History] " + ev.summary;
         study_history.push_back(std::move(rec));
     }
@@ -1272,6 +1280,12 @@ bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
     if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
+    const auto triangles = analysis_scene.indices.size() / 3;
+    if (analysis_scene.vertices.empty() || triangles < 4 || triangles > 12000 ||
+        analysis_scene.indices.size() % 3 != 0) {
+        export_banner = "Screening refused. Supply an analysis surface with 4 to 12000 triangles.";
+        return;
+    }
     if (const auto v2_parsed = lab::json::parse(
             WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
         doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
@@ -1529,6 +1543,13 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                 rec.cfd_source_study_id = done.cfd_source_study_id;
             }
             m.set("converged", rec.converged);
+            rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
+            rec.field_available = cfd_fea_cache.has_field;
+            rec.execution_status = rec.converged ? "COMPLETED" : "PARTIAL";
+            m.set("execution_status", rec.execution_status);
+            m.set("field_available", rec.field_available);
+            m.set("iterative_convergence_status", rec.iterative_status);
+            m.set("physical_validation_status", "UNVALIDATED");
             m.set("kind_label", rec.kind);
             m.set("solver_label", rec.solver_label);
             m.set("analysis_mesh_sha256", rec.analysis_mesh_sha256);
@@ -2234,7 +2255,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
 
         if (!canceled) {
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
-            const bool fluid_conv = rans_ok ? done.updated_cache.last_unstruct_rans.converged : cfd_res.valid;
+            const bool fluid_conv = rans_ok ? done.updated_cache.last_unstruct_rans.converged
+                                            : cfd_res.valid && cfd_res.converged;
             const bool struct_conv = fea_res.valid && fea_res.converged;
             done.fluid_participant_ok = fluid_conv;
             done.struct_participant_ok = struct_conv;
@@ -2363,6 +2385,76 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     });
 }
 
+void AppWorkbench::consume_screening_result() {
+    if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {
+        const std::uint64_t cur_rev = compute_design_revision_hash(params);
+        const bool stale_or_other_proj =
+            cfd_fea_cache.project_id != doc_meta.project_id ||
+            cfd_fea_cache.panel_cp.size() != analysis_scene.indices.size() / 3 ||
+            cfd_fea_cache.analysis_mesh_sha256.empty() ||
+            cfd_fea_cache.engineering_input_sha256.empty() ||
+            (cfd_fea_cache.design_rev_hash != cur_rev) ||
+            (!cfd_fea_cache.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
+             cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
+            (!cfd_fea_cache.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
+             cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
+        if (stale_or_other_proj) {
+            cfd_fea_cache = EmbeddedCfdFeaCache{};
+            export_banner = "Discarded stale or cross-project 3D CFD/FEA job";
+        } else {
+            export_banner = cfd_fea_cache.status_summary;
+            if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
+                shading_mode = ShadingMode::SurfaceCp;
+            }
+            StudyLineageRecord rec;
+            rec.study_id = lab::generate_uuid_v4();
+            rec.kind = "Python VLM+FEA Screening";
+            rec.solver_label = cfd_fea_cache.aero_solver_label;
+            rec.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
+            rec.analysis_mesh_sha256 = cfd_fea_cache.analysis_mesh_sha256;
+            rec.document_revision = doc_meta.document_revision;
+            rec.execution_status = "COMPLETED";
+            rec.field_available = cfd_fea_cache.has_field;
+            rec.iterative_status = "NOT_APPLICABLE";
+            rec.accepted = false;
+            cfd_fea_cache.active_study_id = rec.study_id;
+            rec.summary = cfd_fea_cache.status_summary;
+            lab::DocumentEvidenceRecord ev;
+            ev.evidence_id = cfd_fea_cache.active_study_id;
+            ev.status = "CURRENT";
+            ev.qualification_state = "DEVELOPMENT";
+            ev.solver_id = "python_vlm_fea_screening";
+            ev.document_revision = doc_meta.document_revision;
+            ev.revision_id = doc_meta.revision_id;
+            ev.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
+            ev.summary = cfd_fea_cache.status_summary;
+            {
+                lab::json::Value m{lab::json::Object{}};
+                m.set("execution_status", rec.execution_status);
+                m.set("field_available", rec.field_available);
+                m.set("iterative_convergence_status", rec.iterative_status);
+                m.set("discretization_verified", false);
+                m.set("physical_validation_status", "UNVALIDATED_CUSTOM");
+                m.set("request_sha256", cfd_fea_cache.request_sha256);
+                m.set("computational_mesh_sha256", cfd_fea_cache.computational_mesh_sha256);
+                m.set("boundary_conditions_sha256", cfd_fea_cache.boundary_conditions_sha256);
+                m.set("kind_label", "Python VLM+FEA Screening");
+                m.set("solver_label", cfd_fea_cache.aero_solver_label);
+                m.set("analysis_mesh_sha256", cfd_fea_cache.analysis_mesh_sha256);
+                if (!cfd_fea_cache.result_sha256.empty()) m.set("result_sha256", cfd_fea_cache.result_sha256);
+                if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
+                if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
+                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
+                if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
+                ev.metrics = std::move(m);
+            }
+            doc_meta.evidence_records.push_back(std::move(ev));
+            study_history.push_back(std::move(rec));
+        }
+        rebuild_geometry();
+    }
+}
+
 void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     (void)fb_w;
     (void)fb_h;
@@ -2391,68 +2483,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         }
         rebuild_geometry();
     }
-    if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {
-        const std::uint64_t cur_rev = compute_design_revision_hash(params);
-        const bool stale_or_other_proj =
-            (!cfd_fea_cache.project_id.empty() && cfd_fea_cache.project_id != doc_meta.project_id) ||
-            (cfd_fea_cache.design_rev_hash != cur_rev) ||
-            (!cfd_fea_cache.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
-             cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
-            (!cfd_fea_cache.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
-             cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
-        if (stale_or_other_proj) {
-            cfd_fea_cache = EmbeddedCfdFeaCache{};
-            export_banner = "Discarded stale or cross-project 3D CFD/FEA job";
-        } else {
-            export_banner = cfd_fea_cache.status_summary;
-            if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
-                shading_mode = ShadingMode::SurfaceCp;
-            }
-            StudyLineageRecord rec;
-            rec.study_id = lab::generate_uuid_v4();
-            rec.kind = "Python VLM+FEA Screening";
-            rec.solver_label = cfd_fea_cache.aero_solver_label;
-            rec.engineering_input_sha256 = !cfd_fea_cache.engineering_input_sha256.empty()
-                                               ? cfd_fea_cache.engineering_input_sha256
-                                               : doc_meta.engineering_input_sha256;
-            cfd_fea_cache.engineering_input_sha256 = rec.engineering_input_sha256;
-            rec.analysis_mesh_sha256 = !cfd_fea_cache.analysis_mesh_sha256.empty()
-                                           ? cfd_fea_cache.analysis_mesh_sha256
-                                           : analysis_scene.analysis_mesh_sha256;
-            cfd_fea_cache.analysis_mesh_sha256 = rec.analysis_mesh_sha256;
-            rec.document_revision = doc_meta.document_revision;
-            rec.converged = cfd_fea_cache.has_field;
-            rec.accepted = false;
-            cfd_fea_cache.active_study_id = rec.study_id;
-            rec.summary = cfd_fea_cache.status_summary;
-            study_history.push_back(std::move(rec));
-
-            lab::DocumentEvidenceRecord ev;
-            ev.evidence_id = cfd_fea_cache.active_study_id;
-            ev.status = "CURRENT";
-            ev.qualification_state = "DEVELOPMENT";
-            ev.solver_id = "python_vlm_fea_screening";
-            ev.document_revision = doc_meta.document_revision;
-            ev.revision_id = doc_meta.revision_id;
-            ev.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
-            ev.summary = cfd_fea_cache.status_summary;
-            {
-                lab::json::Value m{lab::json::Object{}};
-                m.set("converged", cfd_fea_cache.has_field);
-                m.set("kind_label", "Python VLM+FEA Screening");
-                m.set("solver_label", cfd_fea_cache.aero_solver_label);
-                m.set("analysis_mesh_sha256", cfd_fea_cache.analysis_mesh_sha256);
-                if (!cfd_fea_cache.result_sha256.empty()) m.set("result_sha256", cfd_fea_cache.result_sha256);
-                if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
-                if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
-                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-                if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-                ev.metrics = std::move(m);
-            }
-            doc_meta.evidence_records.push_back(std::move(ev));
-        }
-        rebuild_geometry();
-    }
+    consume_screening_result();
     {
         std::optional<PendingNativeSolve> ready;
         {

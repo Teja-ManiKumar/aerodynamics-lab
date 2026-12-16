@@ -1,5 +1,6 @@
 #include "freeform_sketch_cad.hpp"
 #include "cad_mesh_builder.hpp"
+#include "lab/engineering_document.hpp"
 
 #include "imgui.h"
 
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <unordered_map>
 
@@ -1430,6 +1432,7 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
                                       : (params.family == VehicleFamily::CustomPart ? 275.0 : 500.0);
     const std::string bulk_mat_id = !params.structural_material_id.empty() ? params.structural_material_id : "cfrp_quasi_iso";
     std::ostringstream oss;
+    oss << std::setprecision(std::numeric_limits<double>::max_digits10);
     oss << "{\n"
         << "  \"design_rev_hash\": " << rev_hash << ",\n"
         << "  \"analysis_mesh_sha256\": \"" << scene.analysis_mesh_sha256 << "\",\n"
@@ -1479,100 +1482,87 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     if (text.empty()) return false;
 
-    const auto cp_vals = parse_number_array_section(text, "panel_cp");
-    const auto vm_vals = parse_number_array_section(text, "panel_von_mises_mpa");
-    if (cp_vals.empty() || vm_vals.size() != cp_vals.size()) return false;
+    const auto root = lab::json::parse(text);
+    if (!root || !root->is_object()) return false;
 
-    cache.n_aero_panels = static_cast<int>(read_num_field(text, "n_aero_panels", 0.0));
-    cache.n_fluid_cells = static_cast<int>(read_num_field(text, "n_fluid_cells", 0.0));
-    cache.n_boundary_cut_cells = static_cast<int>(read_num_field(text, "n_boundary_cut_cells", 0.0));
-    cache.n_solid_elems = static_cast<int>(read_num_field(text, "n_solid_elems", 0.0));
-    cache.request_sha256 = read_str_field(text, "input_sha256", "");
-    cache.result_sha256 = read_str_field(text, "result_sha256", "");
-    cache.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                              std::to_string(cache.n_fluid_cells) + " viz cells)";
-    cache.structural_solver_label = "C3D8 FEM (" + std::to_string(cache.n_solid_elems) + " hex)";
-    cache.design_rev_hash = 0;
-    {
-        const auto kp = text.find("\"design_rev_hash\"");
-        if (kp != std::string::npos) {
-            const auto colon = text.find(':', kp + 17);
-            if (colon != std::string::npos) {
-                const char *start = text.c_str() + colon + 1;
-                char *endp = nullptr;
-                const unsigned long long v = std::strtoull(start, &endp, 10);
-                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
+    // Field names also occur in units and support metadata. Resolve only
+    // root members and validate the entire response before replacing a field.
+    const auto field = [&](const char* name, std::vector<float>& values) {
+        const auto* member = root->find(name);
+        if (!member || !member->is_array() || member->as_array()->empty()) return false;
+        values.reserve(member->as_array()->size());
+        for (const auto& sample : *member->as_array()) {
+            float x;
+            if (!sample.try_float(x) || !std::isfinite(x)) return false;
+            values.push_back(x);
+        }
+        return true;
+    };
+    const auto count = [&](const char* name, int& value) {
+        const auto* member = root->find(name);
+        return !member || (member->try_int(value) && value >= 0);
+    };
+    const auto number = [&](const char* name, double& value) {
+        const auto* member = root->find(name);
+        if (!member) {
+            value = std::numeric_limits<double>::quiet_NaN();
+            return true;
+        }
+        return member->try_double(value) && std::isfinite(value);
+    };
+    const auto label = [&](const char* name) {
+        const auto* member = root->find(name);
+        return member ? member->get_string() : std::string{};
+    };
+    EmbeddedCfdFeaCache next{};
+    if (!field("panel_cp", next.panel_cp) || !field("panel_von_mises_mpa", next.panel_vm_mpa) ||
+        next.panel_cp.size() != next.panel_vm_mpa.size()) return false;
+    int n_tris = static_cast<int>(next.panel_cp.size());
+    if (!count("n_surface_tris", n_tris) || n_tris != static_cast<int>(next.panel_cp.size()) ||
+        !count("n_aero_panels", next.n_aero_panels) ||
+        !count("n_fluid_cells", next.n_fluid_cells) ||
+        !count("n_boundary_cut_cells", next.n_boundary_cut_cells) ||
+        !count("n_solid_elems", next.n_solid_elems) ||
+        !number("integrated_cl", next.integrated_cl) ||
+        !number("integrated_cd", next.integrated_cd) ||
+        !number("peak_suction_cp", next.peak_suction_cp) ||
+        !number("peak_von_mises_mpa", next.peak_vm_mpa) ||
+        !number("max_disp_mm", next.max_disp_mm) ||
+        !number("structural_fos", next.structural_fos)) return false;
+    if (const auto* rev = root->find("design_rev_hash"); rev && !rev->is_null()) {
+        std::int64_t value;
+        if (!rev->try_i64(value) || value < 0) return false;
+        next.design_rev_hash = static_cast<std::uint64_t>(value);
+    }
+    if (const auto* lines = root->find("streamlines_3d")) {
+        if (!lines->is_array()) return false;
+        for (const auto& line : *lines->as_array()) {
+            if (!line.is_array()) return false;
+            auto& out = next.streamlines_3d.emplace_back();
+            for (const auto& pt : *line.as_array()) {
+                if (!pt.is_array() || pt.as_array()->size() != 3) return false;
+                std::array<float, 3> xyz{};
+                for (int i = 0; i < 3; ++i) {
+                    if (!(*pt.as_array())[i].try_float(xyz[i]) || !std::isfinite(xyz[i])) return false;
+                }
+                out.push_back(xyz);
             }
         }
     }
-    cache.integrated_cl = read_num_field(text, "integrated_cl", 0.0);
-    cache.integrated_cd = read_num_field(text, "integrated_cd", 0.0);
-    cache.peak_suction_cp = read_num_field(text, "peak_suction_cp", 0.0);
-    cache.peak_vm_mpa = read_num_field(text, "peak_von_mises_mpa", 0.0);
-    cache.max_disp_mm = read_num_field(text, "max_disp_mm", 0.0);
-    cache.structural_fos = read_num_field(text, "structural_fos", 5.0);
-
-    cache.panel_cp.resize(cp_vals.size());
-    cache.panel_vm_mpa.resize(vm_vals.size());
-    for (std::size_t i = 0; i < cp_vals.size(); ++i) {
-        cache.panel_cp[i] = static_cast<float>(cp_vals[i]);
-        cache.panel_vm_mpa[i] = static_cast<float>(vm_vals[i]);
-    }
-
-    cache.streamlines_3d.clear();
-    const std::string sl_arr = find_array_slice(text, "streamlines_3d");
-    if (!sl_arr.empty()) {
-        int depth = 0;
-        std::size_t line_start = std::string::npos;
-        std::size_t pt_start = std::string::npos;
-        std::vector<std::array<float, 3>> cur_line;
-        for (std::size_t i = 0; i < sl_arr.size(); ++i) {
-            if (sl_arr[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    cur_line.clear();
-                    line_start = i;
-                } else if (depth == 3) {
-                    pt_start = i;
-                }
-            } else if (sl_arr[i] == ']') {
-                if (depth == 3 && pt_start != std::string::npos) {
-                    float px = 0.0f, py = 0.0f, pz = 0.0f;
-                    if (std::sscanf(sl_arr.c_str() + pt_start + 1, "%f , %f , %f", &px, &py, &pz) == 3) {
-                        cur_line.push_back({px, py, pz});
-                    }
-                    pt_start = std::string::npos;
-                } else if (depth == 2 && line_start != std::string::npos) {
-                    if (cur_line.size() >= 2) {
-                        cache.streamlines_3d.push_back(std::move(cur_line));
-                    }
-                    line_start = std::string::npos;
-                }
-                --depth;
-            }
-        }
-    }
-
-    cache.has_field = true;
-    cache.has_viscous_3d = false;
-    cache.has_nonlinear_fea = false;
-    cache.has_conformal_fea = false;
-    cache.viscous_res = {};
-    cache.nonlinear_res = {};
-    cache.last_conformal_fea_res = {};
-    cache.last_unstruct_rans = {};
-    cache.structural_loaded_from_cfd = false;
-    cache.cfd_source_study_id.clear();
-    // Screening VLM is not a volumetric CFD pressure field for native C3D8 FEA coupling.
-    cache.cfd_ref_dynamic_pressure_pa = 0.0;
-    cache.cfd_ref_pressure_pa = 0.0;
-    cache.panel_cf.clear();
-    cache.panel_y_plus.clear();
-    cache.panel_damage_fi.clear();
-    cache.panel_plastic_strain.clear();
-    cache.status_summary = "Python VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                           std::to_string(cache.n_fluid_cells) + " viz cells) + Wingbox Screening (" +
-                           std::to_string(cache.n_solid_elems) + " hex) Solved";
+    next.request_sha256 = label("input_sha256");
+    next.result_sha256 = label("result_sha256");
+    next.analysis_mesh_sha256 = label("analysis_mesh_sha256");
+    next.computational_mesh_sha256 = label("computational_mesh_sha256");
+    next.boundary_conditions_sha256 = label("boundary_conditions_sha256");
+    if (const auto* available = root->find("field_available"); available && !available->get_bool()) return false;
+    if (root->find("execution_status") && label("execution_status") != "COMPLETED") return false;
+    next.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(next.n_aero_panels) + " panels; " +
+                             std::to_string(next.n_fluid_cells) + " viz cells)";
+    next.structural_solver_label = "C3D8I FEM (" + std::to_string(next.n_solid_elems) + " hex)";
+    next.status_summary = "Python VLM screening: " + next.aero_solver_label + " + " + next.structural_solver_label +
+                          " screening complete. Direct solves, iterative convergence N/A. Unvalidated.";
+    next.has_field = true;
+    cache = std::move(next);
     return true;
 }
 

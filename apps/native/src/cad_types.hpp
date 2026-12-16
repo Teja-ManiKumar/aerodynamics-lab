@@ -726,6 +726,8 @@ struct EmbeddedCfdFeaCache {
     std::string engineering_input_sha256;
     std::string request_sha256;
     std::string result_sha256;
+    std::string computational_mesh_sha256;
+    std::string boundary_conditions_sha256;
     std::string analysis_mesh_sha256;
     std::string active_study_id;
     std::string cfd_source_study_id;

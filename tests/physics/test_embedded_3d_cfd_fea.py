@@ -28,6 +28,16 @@ def _parse_openfoam_list_body(path: Path) -> tuple[int, list[str]]:
     return declared_count, entries
 
 
+def test_screening_identity_separates_request_geometry_and_result():
+    spec = {"mesh_resolution": "coarse", "prop_diameter_m": 0.25, "rotor_rpm": 1000}
+    a = run_embedded_3d_cfd_fea(spec)
+    b = run_embedded_3d_cfd_fea({**spec, "rotor_rpm": 1200})
+    assert a["propwash_boost_factor"] != b["propwash_boost_factor"]
+    assert a["input_sha256"] != b["input_sha256"]
+    assert a["computational_mesh_sha256"] == b["computational_mesh_sha256"]
+    assert a["result_sha256"] != b["result_sha256"]
+
+
 def test_embedded_3d_cfd_fea_wing_pressure_stress_and_exports(tmp_path: Path) -> None:
     res = run_embedded_3d_cfd_fea(
         {
@@ -44,6 +54,11 @@ def test_embedded_3d_cfd_fea_wing_pressure_stress_and_exports(tmp_path: Path) ->
         export_dir=tmp_path / "cfd_fea",
     )
     assert res["field_mode"] == "EMBEDDED_3D_VLM_AND_C3D8I_FEM"
+    assert res["execution_status"] == "COMPLETED"
+    assert res["iterative_convergence_status"] == "NOT_APPLICABLE"
+    assert res["field_available"] is True
+    assert res["discretization_verified"] is False
+    assert "converged" not in res
     assert res["physical_validation_status"] == "UNVALIDATED_CUSTOM"
     assert res["n_fluid_cells"] == 22 * 16 * 14
     assert res["n_solid_elems"] > 64
