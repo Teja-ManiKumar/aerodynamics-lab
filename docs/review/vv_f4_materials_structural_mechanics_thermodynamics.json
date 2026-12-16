@@ -1,0 +1,112 @@
+{
+  "schema_version": "1.0",
+  "phase": "F4_MATERIALS_STRUCTURAL_MECHANICS_THERMODYNAMICS",
+  "starting_commit": "e3d9a5e5fac6970b6bd3e56b44617d97e6e5fe1a",
+  "previous_ci_run": "https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49655767946",
+  "canonical_registry_status": {
+    "total_tasks": 150,
+    "done": 81,
+    "outstanding": 69,
+    "independent_physical_acceptance": "0/20",
+    "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+  },
+  "verification_summary": {
+    "engineering_core_ctest": {
+      "passed": 16,
+      "total": 16,
+      "duration_sec": 849.49,
+      "engineering_mass_properties_sec": 2.63,
+      "engineering_mms_vv_sec": 817.26,
+      "engineering_amr_sparse_sec": 2.21
+    },
+    "apps_native_ctest": {
+      "passed": 17,
+      "total": 17,
+      "duration_sec": 1044.92,
+      "native_cad_tests_sec": 197.18,
+      "engineering_mms_vv_sec": 816.43
+    },
+    "python_pytest": {
+      "passed": 1630,
+      "skipped": 7,
+      "failed": 0,
+      "total": 1637,
+      "duration": "50m34s"
+    },
+    "governance_checks": {
+      "check_master_plan": "passed",
+      "reconcile_registry": "passed",
+      "export_contracts": "passed",
+      "build_scientific_dossier": "passed",
+      "generate_capability_matrix": "passed"
+    },
+    "native_smoke_render": {
+      "command": "AerodynamicsLab.exe --allow-multi-instance --smoke-test --no-python --4view --screenshot .local/scratch/f4_smoke.png",
+      "exit_code": 0,
+      "image_bytes": 9044733
+    }
+  },
+  "reconciled_findings": {
+    "material_catalog_parity_and_moduli_bounds": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added ti_6al_4v and steel_4130 with full SI unit, operating-limit, and UNVERIFIED_ESTIMATE provenance in data/components/materials.json and registered mmpds_ti6al4v and mmpds_steel4130 in data/research/registry.json; added guarded G/K computation and constant-within-bounds temperature evaluation without extrapolation in materials.py and thermal_physics.cpp."
+    },
+    "service_temperature_applicability_enforcement": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Cleared model_within_applicability and authoritative_result_accepted in solve_nonlinear_fea_and_composites and solve_fea_on_conformal_mesh_ext whenever operating temperature lies outside service bounds even if enforce_material_temp_limits is false."
+    },
+    "heterogeneous_region_mass_and_assembly_separation": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added SolidRegionMaterialSpec, tri_solid_ids, elem_density_kg_m3, elem_material_ids, participating_structural_mass_kg, complete_assembly_mass_kg, and nonstructural_lumped_mass_kg across nonlinear_fea and conformal_volume_mesher; separated nonstructural mass from participating structural mass and removed weight-into-lift combining in app_workbench.cpp."
+    },
+    "composite_ply_strain_and_damage_field_honesty": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Removed synthetic linear ply-strain scaling in nonlinear_fea.cpp, flagged f12_assumed_hoffman and ply_local_stress_verified=false, cleared fake tri_damage_fi with spatial_damage_field_available=false, and exposed ScalarFieldId::DamageGlobalSummary in cad_mesh_builder.cpp."
+    },
+    "consistent_mass_generalized_modal_eigensolver": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added solve_dense_gen_eig_checked(K, M, n) using full SPD Cholesky M = L L^T + Jacobi reduction L^-1 K L^-T in fea_enterprise_pro.cpp, preserving off-diagonal mass entries and rejecting indefinite M."
+    },
+    "heterogeneous_3d_steady_conduction_first_law": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Added per-element thermal conductivity elem_k_w_mk, prescribed_flux_face_ids, and separated First-Law boundary/source diagnostics in Thermal3dResult (free_node_residual_l2_w, energy_balance_error_w, q_dirichlet_in_w, q_dirichlet_out_w)."
+    },
+    "native_cfd_to_fea_snapshot_provenance": {
+      "status": "REPAIRED_AND_VERIFIED",
+      "summary": "Captured cfd_ref_dynamic_pressure_pa and cfd_ref_pressure_pa at CFD solve time on EmbeddedCfdFeaCache in app_workbench.cpp and kept exploratory RANS cfd_qualified=false."
+    }
+  },
+  "analytical_verification": {
+    "isotropic_moduli_70gpa_nu_0_25": {
+      "shear_modulus_gpa": 28.0,
+      "bulk_modulus_gpa": 46.666666666666664,
+      "invalid_nu_and_composite_rejected": true
+    },
+    "heterogeneous_two_region_box": {
+      "region_101_mass_kg": 2.0,
+      "region_202_mass_kg": 6.0,
+      "participating_structural_mass_kg": 8.0,
+      "nonstructural_lumped_mass_kg": 1.5,
+      "complete_assembly_mass_kg": 9.5,
+      "center_of_mass_x_m": 0.25
+    },
+    "axial_bar_3d_h8_nu_0": {
+      "analytical_end_disp_mm": 0.0014285714285714286,
+      "analytical_vm_mpa": 0.1,
+      "analytical_strain_energy_j": 0.0007142857142857143,
+      "passed": true
+    },
+    "coupled_2dof_modal_eig": {
+      "lambda_1": 1.3333333333333333,
+      "lambda_2": 2.0,
+      "indefinite_m_rejected": true
+    },
+    "series_thermal_slabs_k10_k20": {
+      "q_w": 66.66666666666667,
+      "interface_temp_k": 316.6666666666667,
+      "energy_balance_err_lt_1e8": true,
+      "negative_k_rejected": true
+    },
+    "clt_symmetric_vs_unsymmetric_laminate": "passed_B_zero_and_cure_warp_verified"
+  }
+}

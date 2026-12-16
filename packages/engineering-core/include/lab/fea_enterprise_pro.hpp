@@ -230,4 +230,20 @@ MultiStepNonlinearResult solve_multistep_nonlinear_fea(
 // Generate 10-node quadratic tetrahedral mesh (C3D10) from arbitrary conformal CAD H8 mesh (6 tets/hex + mid-edge nodes).
 QuadraticC3d10Mesh generate_quadratic_c3d10_mesh(const ConformalFeaMesh &hex_mesh);
 
+struct GeneralizedModalResult {
+    bool valid = false;
+    bool converged = false;
+    std::string termination_reason = "NOT_RUN";
+    std::vector<double> eigenvalues{};
+    std::vector<double> frequencies_hz{};
+    std::vector<std::vector<double>> mode_shapes{};
+    double max_residual_norm2 = std::numeric_limits<double>::quiet_NaN();
+    double max_m_orthogonality_error = std::numeric_limits<double>::quiet_NaN();
+};
+
+GeneralizedModalResult solve_dense_gen_eig_checked(
+    const std::vector<double> &K,
+    const std::vector<double> &M,
+    int n);
+
 } // namespace lab

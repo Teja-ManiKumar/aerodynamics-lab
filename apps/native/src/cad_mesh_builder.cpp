@@ -987,6 +987,14 @@ ScalarTransferFunction compute_scalar_transfer_function(
                     tf.available = true;
                 }
             }
+        } else if (cfd_fea && cfd_fea->has_nonlinear_fea && !cfd_fea->nonlinear_res.spatial_damage_field_available &&
+                   cfd_fea->global_damage_fi > 0.0) {
+            tf.field = ScalarFieldId::DamageGlobalSummary;
+            tf.is_global_only = true;
+            tf.available = false;
+            tf.data_min = static_cast<float>(cfd_fea->global_damage_fi);
+            tf.data_max = static_cast<float>(cfd_fea->global_damage_fi);
+            tf.status_note = "Global worst-ply Hashin summary only (spatial local damage unavailable)";
         } else {
             tf.available = false;
             tf.status_note = "Run Nonlinear FEA for Damage/PEEQ";

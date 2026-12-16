@@ -2899,6 +2899,16 @@
       "kind": "typical_datasheet_estimate",
       "artifact": "data/components/materials.json",
       "default_status": "UNVERIFIED_ESTIMATE"
+    },
+    "mmpds_ti6al4v": {
+      "kind": "handbook_plus_assumed_band",
+      "artifact": "data/components/materials.json",
+      "default_status": "UNVERIFIED_ESTIMATE"
+    },
+    "mmpds_steel4130": {
+      "kind": "handbook_plus_assumed_band",
+      "artifact": "data/components/materials.json",
+      "default_status": "UNVERIFIED_ESTIMATE"
     }
   },
   "frozen_protocol_catalog": "data/research/frozen_protocols.json"

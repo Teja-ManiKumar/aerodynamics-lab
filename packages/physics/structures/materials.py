@@ -163,3 +163,55 @@ def load_materials(materials_json: Path | str) -> dict[str, MaterialProps]:
             category=str(m.get("category", "")),
         )
     return out
+
+
+def derived_isotropic_moduli(
+    material: MaterialProps, *, allow_homogenized_composite: bool = False
+) -> dict[str, float | str]:
+    """Compute isotropic G = E/[2(1+nu)] and K = E/[3(1-2nu)] with strict domain & category checks."""
+    if material.category == "composite" and not allow_homogenized_composite:
+        raise ValueError(
+            f"material {material.id!r}: scalar isotropic G/K reduction rejected for composite laminate "
+            "(explicit directional ply stiffness or allow_homogenized_composite=True required)"
+        )
+    if material.poisson_ratio is None:
+        raise ValueError(f"material {material.id!r}: poisson_ratio required to derive G and K")
+    nu = float(material.poisson_ratio)
+    e = float(material.youngs_modulus_pa)
+    if not (math.isfinite(e) and e > 0.0 and math.isfinite(nu) and -1.0 < nu < 0.5):
+        raise ValueError(f"material {material.id!r}: invalid E={e} or nu={nu} for isotropic elasticity")
+    g = e / (2.0 * (1.0 + nu))
+    k = e / (3.0 * (1.0 - 2.0 * nu))
+    return {
+        "youngs_modulus_pa": e,
+        "poisson_ratio": nu,
+        "shear_modulus_pa": g,
+        "bulk_modulus_pa": k,
+        "constitutive_scope": (
+            "HOMOGENIZED_QUASI_ISOTROPIC_SCREEN" if material.category == "composite" else "ISOTROPIC_LINEAR_ELASTIC"
+        ),
+    }
+
+
+def evaluate_material_properties_at_temp(material: MaterialProps, temp_c: float) -> dict[str, Any]:
+    """Evaluate catalog properties at operating temperature strictly inside service bounds without extrapolation."""
+    t_valid = validate_operating_temperature(material, temp_c)
+    return {
+        "id": material.id,
+        "name": material.name,
+        "version": material.version,
+        "category": material.category,
+        "operating_temp_c": t_valid,
+        "reference_temp_c": 25.0,
+        "temperature_dependence_model": "CONSTANT_WITHIN_SERVICE_BOUNDS_NO_EXTRAPOLATION",
+        "density_kg_m3": material.density_kg_m3,
+        "youngs_modulus_pa": material.youngs_modulus_pa,
+        "poisson_ratio": material.poisson_ratio,
+        "yield_strength_pa": material.yield_strength_pa,
+        "ultimate_tensile_strength_pa": material.ultimate_tensile_strength_pa,
+        "thermal_expansion_per_k": material.thermal_expansion_per_k,
+        "thermal_conductivity_w_mk": material.thermal_conductivity_w_mk,
+        "specific_heat_j_kgk": material.specific_heat_j_kgk,
+        "status": material.status,
+        "within_service_bounds": True,
+    }

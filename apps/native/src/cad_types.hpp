@@ -727,6 +727,8 @@ struct EmbeddedCfdFeaCache {
     std::string cfd_mesh_refusal_reason{};
     double integrated_cl = std::numeric_limits<double>::quiet_NaN();
     double integrated_cd = std::numeric_limits<double>::quiet_NaN();
+    double cfd_ref_dynamic_pressure_pa = 0.0;
+    double cfd_ref_pressure_pa = 0.0;
     double peak_suction_cp = 0.0;
     double peak_vm_mpa = 0.0;
     double max_disp_mm = 0.0;

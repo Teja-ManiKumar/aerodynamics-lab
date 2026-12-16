@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numbers>
 
 namespace lab {
@@ -192,6 +193,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
     StructuralMaterialSpec resolved_mat{};
     bool has_resolved_mat = false;
+    bool material_temp_out_of_range = false;
+    std::string material_temp_err{};
     if (!cfg.material_id.empty()) {
         if (!lookup_structural_material(cfg.material_id, resolved_mat)) {
             res.termination_reason = "UNKNOWN_MATERIAL_ID";
@@ -203,13 +206,15 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.termination_reason = "MATERIAL_CONSTITUTIVE_MISMATCH_METAL_WITH_COMPOSITE_CDM";
             return res;
         }
-        if (cfg.enforce_material_temp_limits) {
-            const double op_t_c = cfg.reference_temp_c + cfg.thermal_delta_c;
-            std::string t_err;
-            if (!validate_structural_material(resolved_mat, op_t_c, true, t_err)) {
-                res.termination_reason = t_err;
+        const double op_t_c = cfg.reference_temp_c + cfg.thermal_delta_c;
+        if (!validate_structural_material(resolved_mat, op_t_c, true, material_temp_err)) {
+            if (cfg.enforce_material_temp_limits) {
+                res.termination_reason = material_temp_err;
                 return res;
             }
+            material_temp_out_of_range = true;
+            res.warnings.push_back("Material service-temperature range exceeded (" + material_temp_err +
+                                   "); authoritative acceptance withheld.");
         }
     }
 
@@ -494,14 +499,67 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     res.n_nodes = static_cast<int>(nodes_xyz.size());
     const int n_dof = 3 * res.n_nodes;
 
+    if (!cfg.tri_solid_ids.empty() && cfg.tri_solid_ids.size() != indices.size() / 3) {
+        res.termination_reason = "TRI_SOLID_ID_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_density_kg_m3.empty() && cfg.elem_density_kg_m3.size() != elems.size()) {
+        res.termination_reason = "ELEMENT_DENSITY_SIZE_MISMATCH";
+        return res;
+    }
+    if (!cfg.elem_material_ids.empty() && cfg.elem_material_ids.size() != elems.size()) {
+        res.termination_reason = "ELEMENT_MATERIAL_ID_SIZE_MISMATCH";
+        return res;
+    }
+
+    // Build optional CAD solid_id -> region material assignment lookup
+    std::map<int, const SolidRegionMaterialSpec *> region_by_solid;
+    for (const auto &rm : cfg.region_materials) {
+        region_by_solid[rm.solid_id] = &rm;
+    }
+    std::map<int, std::vector<std::size_t>> tris_by_solid;
+    if (!cfg.tri_solid_ids.empty() && !region_by_solid.empty()) {
+        for (std::size_t t = 0; t < cfg.tri_solid_ids.size(); ++t) {
+            if (region_by_solid.count(cfg.tri_solid_ids[t])) {
+                tris_by_solid[cfg.tri_solid_ids[t]].push_back(t);
+            }
+        }
+    }
+    auto solid_angle_in = [&](const std::array<double, 3> &pt, const std::vector<std::size_t> &tlist) -> double {
+        double omega = 0.0;
+        for (const std::size_t tid : tlist) {
+            const auto &va = verts[indices[3 * tid + 0]];
+            const auto &vb = verts[indices[3 * tid + 1]];
+            const auto &vc = verts[indices[3 * tid + 2]];
+            const double ax = va[0] - pt[0], ay = va[1] - pt[1], az = va[2] - pt[2];
+            const double bx = vb[0] - pt[0], by = vb[1] - pt[1], bz = vb[2] - pt[2];
+            const double cx = vc[0] - pt[0], cy = vc[1] - pt[1], cz = vc[2] - pt[2];
+            const double la = std::sqrt(ax * ax + ay * ay + az * az);
+            const double lb = std::sqrt(bx * bx + by * by + bz * bz);
+            const double lc = std::sqrt(cx * cx + cy * cy + cz * cz);
+            if (la < 1e-13 || lb < 1e-13 || lc < 1e-13) return 0.5;
+            const double bcx = by * cz - bz * cy, bcy = bz * cx - bx * cz, bcz = bx * cy - by * cx;
+            const double det = ax * bcx + ay * bcy + az * bcz;
+            const double dab = ax * bx + ay * by + az * bz;
+            const double dbc = bx * cx + by * cy + bz * cz;
+            const double dca = cx * ax + cy * ay + cz * az;
+            const double den = la * lb * lc + dab * lc + dbc * la + dca * lb;
+            omega += 2.0 * std::atan2(det, den);
+        }
+        return omega / (4.0 * kPi);
+    };
+
     double min_jac = std::numeric_limits<double>::max();
     double total_mass = 0.0;
     double total_mesh_vol = 0.0;
+    double geom_region_mass_sum = 0.0;
     std::array<double, 3> com_num{0.0, 0.0, 0.0};
     std::vector<std::vector<int>> elem_conn_list;
     elem_conn_list.reserve(elems.size());
+    std::vector<const SolidRegionMaterialSpec *> elem_region_ptr(elems.size(), nullptr);
     res.equilibrium.element_region_ids.assign(elems.size(), cfg.material_id.empty() ? "homogeneous_solid_region" : cfg.material_id);
-    for (auto &he : elems) {
+    for (std::size_t ei = 0; ei < elems.size(); ++ei) {
+        auto &he = elems[ei];
         std::array<std::array<double, 3>, 8> xn{};
         std::vector<int> conn_v(8);
         for (int a = 0; a < 8; ++a) {
@@ -515,24 +573,72 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         if (dj <= 1e-15 || evol <= 0.0 || !std::isfinite(dj)) {
             ++res.inverted_elements;
         }
+        const SolidRegionMaterialSpec *reg_spec = nullptr;
+        if (!tris_by_solid.empty()) {
+            for (const auto &[sid, tlist] : tris_by_solid) {
+                if (std::abs(solid_angle_in(he.center, tlist)) >= 0.5) {
+                    reg_spec = region_by_solid[sid];
+                    break;
+                }
+            }
+        }
+        elem_region_ptr[ei] = reg_spec;
+        if (!cfg.elem_material_ids.empty() && !cfg.elem_material_ids[ei].empty()) {
+            res.equilibrium.element_region_ids[ei] = cfg.elem_material_ids[ei];
+        } else if (reg_spec && !reg_spec->material_id.empty()) {
+            res.equilibrium.element_region_ids[ei] = reg_spec->material_id;
+        }
+        double rho_el = cfg.density_kg_m3;
+        if (!cfg.elem_density_kg_m3.empty()) {
+            rho_el = cfg.elem_density_kg_m3[ei];
+        } else if (reg_spec && reg_spec->density_kg_m3 > 0.0) {
+            rho_el = reg_spec->density_kg_m3;
+        }
+        if (!std::isfinite(rho_el) || rho_el <= 0.0) {
+            res.nonfinite_detected = !std::isfinite(rho_el);
+            res.termination_reason = "INVALID_ELEMENT_DENSITY";
+            return res;
+        }
         he.vol_m3 = evol;
-        he.mass_kg = cfg.density_kg_m3 * evol;
+        he.mass_kg = rho_el * evol;
         total_mesh_vol += evol;
         total_mass += he.mass_kg;
+        geom_region_mass_sum += he.mass_kg;
+        res.equilibrium.region_masses_kg[res.equilibrium.element_region_ids[ei]] += he.mass_kg;
         for (int c = 0; c < 3; ++c) com_num[c] += he.mass_kg * he.center[c];
     }
     res.min_jacobian = std::isfinite(min_jac) && res.n_elements > 0 ? min_jac : 0.0;
     res.equilibrium.geometry_solid_volume_m3 = surf_info.closed ? surf_info.cad_solid_volume_m3 : 0.0;
-    res.equilibrium.geometry_solid_mass_kg = res.equilibrium.geometry_solid_volume_m3 * cfg.density_kg_m3;
+    const bool heterogeneous_density =
+        !cfg.elem_density_kg_m3.empty() ||
+        (!tris_by_solid.empty() && region_by_solid.size() > 1);
+    res.equilibrium.geometry_solid_mass_kg = heterogeneous_density
+        ? geom_region_mass_sum
+        : (res.equilibrium.geometry_solid_volume_m3 * cfg.density_kg_m3);
+    res.equilibrium.participating_structural_mass_kg =
+        (cfg.participating_structural_mass_kg > 0.0 && std::isfinite(cfg.participating_structural_mass_kg))
+            ? cfg.participating_structural_mass_kg
+            : res.equilibrium.geometry_solid_mass_kg;
+    res.equilibrium.complete_assembly_mass_kg =
+        (cfg.complete_assembly_mass_kg > 0.0 && std::isfinite(cfg.complete_assembly_mass_kg))
+            ? cfg.complete_assembly_mass_kg
+            : 0.0;
+    res.equilibrium.lumped_nonstructural_mass_kg =
+        (cfg.nonstructural_lumped_mass_kg > 0.0 && std::isfinite(cfg.nonstructural_lumped_mass_kg))
+            ? cfg.nonstructural_lumped_mass_kg
+            : 0.0;
     res.equilibrium.mesh_integrated_volume_m3 = total_mesh_vol;
     res.equilibrium.mesh_integrated_mass_kg = total_mass;
     res.equilibrium.structural_mass_kg = total_mass;
     if (total_mass > 0.0) {
         res.equilibrium.center_of_mass_m = {com_num[0] / total_mass, com_num[1] / total_mass, com_num[2] / total_mass};
     }
-    const double audit_ref_mass = (cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg))
-                                      ? cfg.expected_assembly_mass_kg
-                                      : (res.equilibrium.geometry_solid_mass_kg > 0.0 ? res.equilibrium.geometry_solid_mass_kg : 0.0);
+    const double audit_ref_mass =
+        (cfg.participating_structural_mass_kg > 0.0 && std::isfinite(cfg.participating_structural_mass_kg))
+            ? cfg.participating_structural_mass_kg
+            : ((cfg.expected_assembly_mass_kg > 0.0 && std::isfinite(cfg.expected_assembly_mass_kg))
+                   ? cfg.expected_assembly_mass_kg
+                   : (res.equilibrium.geometry_solid_mass_kg > 0.0 ? res.equilibrium.geometry_solid_mass_kg : 0.0));
     if (audit_ref_mass > 0.0 && std::isfinite(audit_ref_mass)) {
         res.equilibrium.expected_assembly_mass_kg = audit_ref_mass;
         res.equilibrium.mass_discrepancy_ratio = total_mass / audit_ref_mass;
@@ -679,9 +785,16 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     }
 
     for (std::size_t ei = 0; ei < n_el; ++ei) {
-        double e_el = cfg.elem_youngs_modulus_pa.empty() ? base_e_pa : cfg.elem_youngs_modulus_pa[ei];
-        double a_el = cfg.elem_thermal_expansion_per_k.empty() ? default_alpha : cfg.elem_thermal_expansion_per_k[ei];
-        double dt_el = cfg.elem_thermal_delta_c.empty() ? cfg.thermal_delta_c : cfg.elem_thermal_delta_c[ei];
+        const SolidRegionMaterialSpec *reg = elem_region_ptr[ei];
+        double e_el = cfg.elem_youngs_modulus_pa.empty()
+                          ? ((reg && reg->youngs_modulus_pa > 0.0) ? reg->youngs_modulus_pa : base_e_pa)
+                          : cfg.elem_youngs_modulus_pa[ei];
+        double a_el = cfg.elem_thermal_expansion_per_k.empty()
+                          ? ((reg && !std::isnan(reg->thermal_expansion_per_k)) ? reg->thermal_expansion_per_k : default_alpha)
+                          : cfg.elem_thermal_expansion_per_k[ei];
+        double dt_el = cfg.elem_thermal_delta_c.empty()
+                           ? ((reg && !std::isnan(reg->thermal_delta_c)) ? reg->thermal_delta_c : cfg.thermal_delta_c)
+                           : cfg.elem_thermal_delta_c[ei];
         if (!std::isfinite(e_el) || e_el <= 0.0) {
             res.nonfinite_detected = !std::isfinite(e_el);
             res.termination_reason = "INVALID_ELEMENT_MODULUS";
@@ -696,7 +809,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         elems[ei].alpha_per_k = a_el;
         elems[ei].delta_t_c = dt_el;
     }
-    if (!cfg.elem_youngs_modulus_pa.empty() || !cfg.elem_thermal_expansion_per_k.empty()) {
+    if (!cfg.elem_youngs_modulus_pa.empty() || !cfg.elem_thermal_expansion_per_k.empty() ||
+        !cfg.elem_density_kg_m3.empty() || (!tris_by_solid.empty() && region_by_solid.size() > 1)) {
         if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
             res.material_model_label = "Piecewise_Isotropic_ThermoElastic_TL";
         }
@@ -1823,22 +1937,27 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                                         ? "UNAVAILABLE_3D_TRANSVERSE_ILSS_NOT_MODELED_BY_2D_CLT"
                                         : "NOT_APPLICABLE";
 
-    // Constitutive applicability & Safety factor semantics (Phase 6 repaired J2 + TL scope)
+    // Constitutive applicability & Safety factor semantics (Phase 6 + F4 temperature guard)
     if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
         const double max_strain_est = (peak_vm_gauss * 1e6) / std::max(1.0, base_e_pa);
-        res.model_within_applicability = res.converged && (max_strain_est <= 0.05);
-        if (max_strain_est > 0.05) {
+        res.model_within_applicability = res.converged && (max_strain_est <= 0.05) && !material_temp_out_of_range;
+        if (material_temp_out_of_range) {
+            res.constitutive_applicability_status = material_temp_err;
+        } else if (max_strain_est > 0.05) {
             res.constitutive_applicability_status = "SMALL_STRAIN_ELASTIC_REGIME_EXCEEDED";
             res.warnings.push_back("Estimated elastic strain exceeds 5% small-strain limit.");
         }
     } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
         const double max_el_strain = (peak_vm_gauss * 1e6) / std::max(1.0, base_e_pa);
-        const bool within_j2 = res.converged && (peak_ep <= 0.05) && (max_el_strain <= 0.05);
+        const bool within_j2 = res.converged && (peak_ep <= 0.05) && (max_el_strain <= 0.05) && !material_temp_out_of_range;
         res.model_within_applicability = within_j2;
-        res.constitutive_applicability_status = within_j2 ? "SMALL_STRAIN_J2_WITHIN_APPLICABILITY"
-                                                          : "SMALL_STRAIN_J2_REGIME_EXCEEDED_OR_UNCONVERGED";
+        res.constitutive_applicability_status = material_temp_out_of_range
+                                                    ? material_temp_err
+                                                    : (within_j2 ? "SMALL_STRAIN_J2_WITHIN_APPLICABILITY"
+                                                                 : "SMALL_STRAIN_J2_REGIME_EXCEEDED_OR_UNCONVERGED");
     } else {
         res.model_within_applicability = false;
+        if (material_temp_out_of_range) res.constitutive_applicability_status = material_temp_err;
     }
 
     if (!res.converged || res.clamp_activations > 0) {
@@ -1874,19 +1993,35 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                                         : "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
     }
 
-    // Ply Hashin / Tsai-Wu evaluation report (without fabricating FPF/LPF when unobserved)
-    const double base_strain_fin = (peak_vm_gauss * 1e6) / std::max(1.0, base_e_pa);
+    // Ply Hashin / Tsai-Wu global screening evaluation using actual homogenized worst-element strain (never fabricating spatial Z-ramps or local damage fields)
+    int worst_elem_idx = 0;
+    double worst_elem_vm = -1.0;
+    for (int ei = 0; ei < res.n_elements; ++ei) {
+        if (elems[ei].vm_gauss_mpa > worst_elem_vm) {
+            worst_elem_vm = elems[ei].vm_gauss_mpa;
+            worst_elem_idx = ei;
+        }
+    }
+    const auto &worst_eps = (worst_elem_idx < static_cast<int>(elems.size()))
+                                ? elems[worst_elem_idx].avg_strain
+                                : std::array<double, 6>{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    res.ply_strain_source =
+        "WORST_ELEMENT_HOMOGENIZED_INPLANE_STRAIN_NOT_LOCAL_CLT_PLY_STATE";
+    res.ply_local_stress_verified = false;
+    res.f12_assumed_hoffman = true;
     for (int p = 0; p < n_plies; ++p) {
         const PlyMat mat = lookup_ply(plies[p].material);
         double qb[3][3];
         eval_qbar(mat, plies[p].angle_deg, ply_df[p], ply_dm[p], qb);
         const double th = plies[p].angle_deg * kPi / 180.0;
         const double c = std::cos(th), s = std::sin(th);
-        const double gx = base_strain_fin * (0.85 + 0.30 * (static_cast<double>(p) / std::max(1, n_plies - 1) - 0.5));
-        const double gy = -0.25 * gx;
-        const double sxx = qb[0][0] * gx + qb[0][1] * gy;
-        const double syy = qb[0][1] * gx + qb[1][1] * gy;
-        const double txy = qb[0][2] * gx + qb[1][2] * gy;
+        // Consume computed 3D homogenized in-plane element strains {exx, eyy, gxy} uniformly without synthetic ply gradient ramps.
+        const double exx = worst_eps[0];
+        const double eyy = worst_eps[1];
+        const double gxy = worst_eps[3];
+        const double sxx = qb[0][0] * exx + qb[0][1] * eyy + qb[0][2] * gxy;
+        const double syy = qb[1][0] * exx + qb[1][1] * eyy + qb[1][2] * gxy;
+        const double txy = qb[2][0] * exx + qb[2][1] * eyy + qb[2][2] * gxy;
         const double s1 = c*c*sxx + s*s*syy + 2*c*s*txy;
         const double s2 = s*s*sxx + c*c*syy - 2*c*s*txy;
         const double t12 = -c*s*sxx + c*s*syy + (c*c - s*s)*txy;
@@ -1896,7 +2031,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         const double f11 = 1.0 / (mat.Xt * mat.Xc);
         const double f22 = 1.0 / (mat.Yt * mat.Yc);
         const double f66 = 1.0 / (mat.S12 * mat.S12);
-        const double f12 = -0.5 * std::sqrt(f11 * f22);
+        const double f12 = -0.5 * std::sqrt(f11 * f22); // Assumed Hoffman-style interaction term (UNVERIFIED_ESTIMATE)
         const double tw = std::max(0.0, f1*s1 + f2*s2 + f11*s1*s1 + f22*s2*s2 + f66*t12*t12 + 2.0*f12*s1*s2);
 
         const double hf = (s1 >= 0.0) ? ((s1/mat.Xt)*(s1/mat.Xt) + (t12/mat.S12)*(t12/mat.S12)) : ((std::abs(s1)/mat.Xc)*(std::abs(s1)/mat.Xc));
@@ -1921,9 +2056,14 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
     res.tri_vm_mpa.resize(n_tris, 0.0f);
     res.tri_plastic_strain.resize(n_tris, 0.0f);
-    res.tri_damage_fi.resize(n_tris, 0.0f);
+    res.tri_damage_fi.clear(); // Never fabricate local spatial damage by repeating a clamped scalar across triangles
     double worst_ply_hfi = 0.0;
     for (const auto &pr : res.ply_report) worst_ply_hfi = std::max(worst_ply_hfi, pr.hashin_fi);
+    res.global_worst_ply_hashin_fi = worst_ply_hfi;
+    res.spatial_damage_field_available = false;
+    res.damage_field_status = (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM)
+                                  ? "GLOBAL_WORST_PLY_INDEX_ONLY_SPATIAL_DAMAGE_UNAVAILABLE"
+                                  : "NOT_APPLICABLE_NO_PROGRESSIVE_DAMAGE_FIELD";
     for (std::size_t t = 0; t < n_tris; ++t) {
         int best_e = 0;
         double best_d2 = std::numeric_limits<double>::max();
@@ -1936,9 +2076,6 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         }
         res.tri_vm_mpa[t] = static_cast<float>(elems[best_e].vm_gauss_mpa);
         res.tri_plastic_strain[t] = static_cast<float>(elems[best_e].eq_p);
-        res.tri_damage_fi[t] = (cfg.mode == NonlinearFeaMode::ProgressiveCompositeCDM)
-                                   ? static_cast<float>(std::min(2.0, worst_ply_hfi))
-                                   : 0.0f;
     }
 
     res.valid = !res.nonfinite_detected && (res.inverted_elements == 0) &&

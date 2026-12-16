@@ -17,6 +17,16 @@ enum class NonlinearFeaMode {
     ExplicitBirdStrikeContact = 3,
 };
 
+struct SolidRegionMaterialSpec {
+    int solid_id = -1;
+    std::string material_id{};
+    double density_kg_m3 = 0.0;
+    double youngs_modulus_pa = 0.0;
+    double thermal_expansion_per_k = std::numeric_limits<double>::quiet_NaN();
+    double thermal_delta_c = std::numeric_limits<double>::quiet_NaN();
+    bool participate_structural = true;
+};
+
 struct CompositePlySpec {
     std::string material = "T700_EPOXY_UD"; // T700_EPOXY_UD | T300_3K_TWILL | EGLASS_EPOXY_UD | NOMEX_HRH10_CORE
     double angle_deg = 0.0;
@@ -36,8 +46,10 @@ struct NonlinearFeaConfig {
     double yield_strength_mpa = 280.0;
     double hardening_modulus_mpa = 1800.0;
     double load_factor_g = 4.5;
-    double mass_kg_m3_unused_pad = 0.0;
-    double expected_assembly_mass_kg = 0.0; // Optional reference assembly mass for voxel-mass consistency audit (N08)
+    double participating_structural_mass_kg = 0.0;
+    double expected_assembly_mass_kg = 0.0; // Optional reference structural mass for voxel-mass consistency audit (N08)
+    double complete_assembly_mass_kg = 0.0;
+    double nonstructural_lumped_mass_kg = 0.0;
     double aero_lift_n = 120.0;
     double reference_temp_c = 25.0;
     double thermal_delta_c = 0.0;       // thermo-elastic DeltaT = T - T_ref
@@ -46,6 +58,10 @@ struct NonlinearFeaConfig {
     bool enforce_material_temp_limits = true;
     bool ramp_thermal_with_load = true;
     std::vector<double> elem_youngs_modulus_pa{};
+    std::vector<double> elem_density_kg_m3{};
+    std::vector<std::string> elem_material_ids{};
+    std::vector<int> tri_solid_ids{};
+    std::vector<SolidRegionMaterialSpec> region_materials{};
     std::vector<double> elem_thermal_expansion_per_k{};
     std::vector<double> elem_thermal_delta_c{};
     std::vector<double> load_history_factors{}; // Optional non-monotone step sequence (e.g. load -> unload -> reload)
@@ -147,9 +163,15 @@ struct NonlinearFeaResult {
     std::vector<std::array<double, 6>> elem_strain_avg;
     std::vector<double> elem_eq_plastic_strain;
     std::vector<PlyFailureSummary> ply_report;
+    std::string ply_strain_source = "NOT_EVALUATED";
+    bool ply_local_stress_verified = false;
+    bool spatial_damage_field_available = false;
+    std::string damage_field_status = "NOT_EVALUATED";
+    bool f12_assumed_hoffman = false;
+    double global_worst_ply_hashin_fi = 0.0;
     std::vector<float> tri_vm_mpa;
     std::vector<float> tri_plastic_strain;
-    std::vector<float> tri_damage_fi; // Hashin failure index ONLY for composite laminate plies
+    std::vector<float> tri_damage_fi; // Populated ONLY when genuine local spatial damage exists; empty for global-only summaries
 };
 
 NonlinearFeaResult solve_nonlinear_fea_and_composites(

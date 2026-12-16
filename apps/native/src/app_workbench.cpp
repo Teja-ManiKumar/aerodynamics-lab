@@ -1589,6 +1589,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 const double kNaN = std::numeric_limits<double>::quiet_NaN();
                 done.updated_cache.integrated_cl = r.coeffs_available ? r.cl : kNaN;
                 done.updated_cache.integrated_cd = r.coeffs_available ? r.cd_total : kNaN;
+                done.updated_cache.cfd_ref_dynamic_pressure_pa = 0.5 * cfg.air_density_kg_m3 * cfg.airspeed_m_s * cfg.airspeed_m_s;
+                done.updated_cache.cfd_ref_pressure_pa = cfg.outlet_gauge_pressure_pa;
                 done.updated_cache.panel_cp = r.tri_cp;
                 done.updated_cache.panel_cf = r.tri_cf;
                 done.updated_cache.panel_y_plus = r.tri_y_plus;
@@ -1651,12 +1653,16 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     lab::NonlinearFeaConfig cfg;
     cfg.mode = static_cast<lab::NonlinearFeaMode>(std::clamp(params.nonlinear_fea_mode, 0, 3));
     cfg.load_factor_g = static_cast<double>(params.fea_load_factor_g);
-    cfg.aero_lift_n = std::max(0.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81);
+    cfg.aero_lift_n = 0.0; // Never combine gravity (total_mass * g) into upward aerodynamic lift; populated explicitly below
     cfg.impact_velocity_m_s = static_cast<double>(params.bird_velocity_m_s);
     cfg.impactor_mass_kg = static_cast<double>(params.bird_mass_kg);
     cfg.reference_temp_c = 25.0;
     cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
-    cfg.enforce_material_temp_limits = false; // Report service-limit exceedances cleanly rather than aborting interactive runs
+    cfg.enforce_material_temp_limits = false; // Interactive runs continue while marking model_within_applicability=false on exceedance
+    cfg.tri_solid_ids.reserve(analysis_scene.tri_solid_ids.size());
+    for (const auto sid : analysis_scene.tri_solid_ids) {
+        cfg.tri_solid_ids.push_back(static_cast<int>(sid));
+    }
     {
         std::string mat_key = params.structural_material_id;
         if (mat_key.empty()) {
@@ -1677,26 +1683,38 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     std::string cfd_source_snap;
-    cfg.expected_assembly_mass_kg = (params.family == VehicleFamily::CustomPart)
-                                        ? analysis_scene.custom_part_mass_kg
-                                        : static_cast<double>(params.frame_mass_kg);
+    cfg.complete_assembly_mass_kg = evidence.total_mass_kg;
+    cfg.participating_structural_mass_kg =
+        (params.family == VehicleFamily::CustomPart && analysis_scene.has_authoritative_custom_mass &&
+         analysis_scene.custom_part_mass_kg > 0.0)
+            ? analysis_scene.custom_part_mass_kg
+            : 0.0; // Non-custom assemblies compare structural mesh mass against participating CAD solid volume * density (not battery/payload total mass)
+    cfg.expected_assembly_mass_kg = cfg.participating_structural_mass_kg;
+    cfg.nonstructural_lumped_mass_kg =
+        std::max(0.0, evidence.total_mass_kg -
+                          ((cfg.participating_structural_mass_kg > 0.0) ? cfg.participating_structural_mass_kg
+                                                                        : static_cast<double>(params.frame_mass_kg)));
     if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
-        cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3) {
+        cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
+        cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {
         cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
         cfg.tri_cp = cfd_fea_cache.panel_cp;
         cfg.cfd_provenance.source_design_rev_hash = cfd_fea_cache.design_rev_hash;
         cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
-        cfg.cfd_provenance.dynamic_pressure_pa =
-            0.5 * std::max(0.01, evidence.air_density_kg_m3) *
-            static_cast<double>(params.airspeed_m_s) * static_cast<double>(params.airspeed_m_s);
+        cfg.cfd_provenance.dynamic_pressure_pa = cfd_fea_cache.cfd_ref_dynamic_pressure_pa;
+        cfg.cfd_provenance.reference_pressure_pa = cfd_fea_cache.cfd_ref_pressure_pa;
         cfg.cfd_provenance.solver_name = cfd_fea_cache.aero_solver_label.empty() ? "Native_CFD_Field" : cfd_fea_cache.aero_solver_label;
         cfg.cfd_provenance.cfd_qualified =
             cfd_fea_cache.has_viscous_3d && cfd_fea_cache.viscous_res.valid &&
             cfd_fea_cache.viscous_res.spatial_convergence_qualified &&
             cfd_fea_cache.viscous_res.physical_validation_ok;
         cfd_source_snap = cfd_fea_cache.active_study_id;
-    } else {
+    } else if (std::abs(evidence.lift_n) > 1e-12) {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
+        cfg.aero_lift_n = static_cast<double>(evidence.lift_n);
+    } else {
+        cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        cfg.aero_lift_n = 0.0;
     }
     auto idx_copy = analysis_scene.indices;
     const std::string project_id_snap = doc_meta.project_id;
@@ -1754,7 +1772,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 done.updated_cache.panel_vm_mpa = r.tri_vm_mpa;
                 done.updated_cache.panel_plastic_strain = r.tri_plastic_strain;
                 done.updated_cache.panel_damage_fi = r.tri_damage_fi;
-                double max_dfi = 0.0;
+                double max_dfi = r.global_worst_ply_hashin_fi;
                 for (float dfi : r.tri_damage_fi) {
                     if (std::isfinite(dfi)) max_dfi = std::max(max_dfi, static_cast<double>(dfi));
                 }
@@ -1839,7 +1857,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const double ref_area_snap = (analysis_scene.reference_area_m2 > 1e-6) ? analysis_scene.reference_area_m2 : 0.0;
     const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
-    const double lift_n = std::max(0.0, std::abs(evidence.lift_n) + evidence.total_mass_kg * 9.81 * params.fea_load_factor_g);
+    const double lift_n = static_cast<double>(evidence.lift_n);
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
@@ -1968,19 +1986,23 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
-        if (have_rans_cp || have_pot_cp) {
+        const double q_ref_cfd = 0.5 * air_density_snap * airspeed * airspeed;
+        if ((have_rans_cp || have_pot_cp) && q_ref_cfd > 0.0) {
             fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
             fea_cfg.tri_verts = v_pos;
             fea_cfg.tri_indices = idx_copy;
             fea_cfg.tri_cp = have_rans_cp ? done.updated_cache.last_unstruct_rans.tri_cp : cfd_res.tri_cp;
             fea_cfg.cfd_provenance.source_design_rev_hash = rev_hash;
             fea_cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
-            fea_cfg.cfd_provenance.dynamic_pressure_pa = 0.5 * air_density_snap * airspeed * airspeed;
+            fea_cfg.cfd_provenance.dynamic_pressure_pa = q_ref_cfd;
+            fea_cfg.cfd_provenance.reference_pressure_pa = 0.0;
             fea_cfg.cfd_provenance.solver_name = have_rans_cp ? "Unstructured_Comp_RANS" : "Conformal_Potential";
-            fea_cfg.cfd_provenance.cfd_qualified = have_rans_cp && done.updated_cache.last_unstruct_rans.converged;
+            // Converged exploratory CFD is never automatically upgraded to independent physical qualification.
+            fea_cfg.cfd_provenance.cfd_qualified = false;
         } else {
             fea_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
-            fea_cfg.total_force_n = {0.15 * lift_n, 0.0, lift_n};
+            fea_cfg.total_force_n = {0.0, 0.0, lift_n};
+            fea_cfg.body_accel_m_s2 = {0.0, 0.0, -9.80665};
         }
         const auto fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
         done.canceled = canceled;
@@ -2000,6 +2022,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : std::numeric_limits<double>::quiet_NaN();
                     done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : std::numeric_limits<double>::quiet_NaN();
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
                     done.updated_cache.panel_cf = rr.tri_cf;
                     if (!rr.tri_cp.empty()) {
@@ -2011,6 +2035,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = cfd_res.cl;
                     done.updated_cache.integrated_cd = cfd_res.cd;
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;
                     done.updated_cache.panel_cp = cfd_res.tri_cp;
                 }

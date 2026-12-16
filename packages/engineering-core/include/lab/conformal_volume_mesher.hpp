@@ -178,9 +178,12 @@ struct StructuralEquilibriumReport {
     double mesh_integrated_volume_m3 = 0.0;
     double geometry_solid_mass_kg = 0.0;
     double mesh_integrated_mass_kg = 0.0;
+    double participating_structural_mass_kg = 0.0;
+    double complete_assembly_mass_kg = 0.0;
     double lumped_nonstructural_mass_kg = 0.0;
     std::string mass_consistency_status = "UNCHECKED_NO_REFERENCE_MASS";
     std::vector<std::string> element_region_ids{};
+    std::map<std::string, double> region_masses_kg{};
 };
 
 struct ConformalFeaLoadConfig {

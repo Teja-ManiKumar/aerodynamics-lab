@@ -248,6 +248,38 @@ bool validate_structural_material(
     return true;
 }
 
+bool compute_isotropic_moduli(
+    double youngs_modulus_pa,
+    double poisson_ratio,
+    double &out_shear_modulus_pa,
+    double &out_bulk_modulus_pa,
+    std::string &out_reason) {
+    if (!std::isfinite(youngs_modulus_pa) || youngs_modulus_pa <= 0.0 ||
+        !std::isfinite(poisson_ratio) || poisson_ratio <= -1.0 || poisson_ratio >= 0.5) {
+        out_shear_modulus_pa = std::numeric_limits<double>::quiet_NaN();
+        out_bulk_modulus_pa = std::numeric_limits<double>::quiet_NaN();
+        out_reason = "INVALID_ISOTROPIC_ELASTIC_CONSTANTS";
+        return false;
+    }
+    out_shear_modulus_pa = youngs_modulus_pa / (2.0 * (1.0 + poisson_ratio));
+    out_bulk_modulus_pa = youngs_modulus_pa / (3.0 * (1.0 - 2.0 * poisson_ratio));
+    out_reason = "OK";
+    return true;
+}
+
+bool evaluate_structural_material_at_temp(
+    const StructuralMaterialSpec &spec,
+    double operating_temp_c,
+    bool require_thermal_props,
+    StructuralMaterialSpec &out_spec,
+    std::string &out_reason) {
+    if (!validate_structural_material(spec, operating_temp_c, require_thermal_props, out_reason)) {
+        return false;
+    }
+    out_spec = spec;
+    return true;
+}
+
 SteadyConduction1dResult solve_steady_heat_conduction_1d(const SteadyConduction1dConfig &cfg) {
     SteadyConduction1dResult res;
     if (!std::isfinite(cfg.length_m) || cfg.length_m <= 0.0 ||
@@ -578,9 +610,26 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
         res.termination_reason = "MISMATCHED_THERMAL_CONVECTION_FACE_DATA";
         return res;
     }
+    if (cfg.prescribed_flux_face_ids.size() != cfg.prescribed_flux_w_m2.size()) {
+        res.termination_reason = "MISMATCHED_THERMAL_FLUX_FACE_DATA";
+        return res;
+    }
 
     const int nn = static_cast<int>(mesh.nodes_m.size());
     const int ne = static_cast<int>(mesh.hex_elements.size());
+    if (!cfg.elem_k_w_mk.empty() && static_cast<int>(cfg.elem_k_w_mk.size()) != ne) {
+        res.termination_reason = "MISMATCHED_ELEMENT_CONDUCTIVITY_SIZE";
+        return res;
+    }
+    for (double kei : cfg.elem_k_w_mk) {
+        if (!std::isfinite(kei) || kei <= 0.0) {
+            res.termination_reason = "INVALID_ELEMENT_CONDUCTIVITY";
+            return res;
+        }
+    }
+    res.thermal_conductivity_model = cfg.elem_k_w_mk.empty()
+                                         ? "HOMOGENEOUS_ISOTROPIC_3D_STEADY"
+                                         : "PIECEWISE_HETEROGENEOUS_3D_STEADY";
     res.n_nodes = nn;
     res.n_elements = ne;
 
@@ -631,11 +680,13 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
         {-1, -1,  1}, {1, -1,  1}, {1, 1,  1}, {-1, 1,  1},
     };
     std::vector<int> k_rows, k_cols;
-    std::vector<double> k_vals, f_full(nn, 0.0);
+    std::vector<double> k_vals, f_full(nn, 0.0), f_vol_node(nn, 0.0), f_flux_node(nn, 0.0);
     std::vector<std::array<double, 64>> ke_list(ne);
+    double q_vol_gen_total = 0.0;
 
     for (int ei = 0; ei < ne; ++ei) {
         const auto &el = mesh.hex_elements[ei];
+        const double k_el = cfg.elem_k_w_mk.empty() ? cfg.k_w_mk : cfg.elem_k_w_mk[ei];
         double coords[8][3]{};
         for (int a = 0; a < 8; ++a)
             for (int c = 0; c < 3; ++c) coords[a][c] = mesh.nodes_m[el[a]][c];
@@ -650,13 +701,16 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
                         res.termination_reason = "INVERTED_OR_DEGENERATE_ELEMENT";
                         return res;
                     }
+                    q_vol_gen_total += cfg.volumetric_heat_w_m3 * detJ;
                     for (int a = 0; a < 8; ++a) {
                         const double Na = 0.125 * (1.0 + sn[a][0] * gp2[gx]) *
                                           (1.0 + sn[a][1] * gp2[gy]) * (1.0 + sn[a][2] * gp2[gz]);
-                        f_full[el[a]] += Na * cfg.volumetric_heat_w_m3 * detJ;
+                        const double qv_a = Na * cfg.volumetric_heat_w_m3 * detJ;
+                        f_full[el[a]] += qv_a;
+                        f_vol_node[el[a]] += qv_a;
                         for (int b = 0; b < 8; ++b) {
                             const double dot = dNdx[a][0] * dNdx[b][0] + dNdx[a][1] * dNdx[b][1] + dNdx[a][2] * dNdx[b][2];
-                            ke[a][b] += cfg.k_w_mk * dot * detJ;
+                            ke[a][b] += k_el * dot * detJ;
                         }
                     }
                 }
@@ -667,6 +721,42 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
         }
     }
 
+    auto quad_area = [](const std::array<double, 3> &p0, const std::array<double, 3> &p1,
+                        const std::array<double, 3> &p2, const std::array<double, 3> &p3) -> double {
+        auto tri_a = [](const std::array<double, 3> &a, const std::array<double, 3> &b, const std::array<double, 3> &c) {
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+            const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+            return 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+        };
+        return tri_a(p0, p1, p2) + tri_a(p0, p2, p3);
+    };
+
+    // Apply prescribed surface heat-flux loads (q_in > 0 enters solid)
+    double q_flux_in_total = 0.0;
+    if (!cfg.prescribed_flux_face_ids.empty() && mesh.quad_faces.size() == mesh.boundary_quad_face_ids.size()) {
+        for (std::size_t q = 0; q < mesh.quad_faces.size(); ++q) {
+            const int qfid = mesh.boundary_quad_face_ids[q];
+            for (std::size_t fi = 0; fi < cfg.prescribed_flux_face_ids.size(); ++fi) {
+                if (cfg.prescribed_flux_face_ids[fi] != qfid) continue;
+                const double qin = cfg.prescribed_flux_w_m2[fi];
+                if (!std::isfinite(qin)) {
+                    res.termination_reason = "NONFINITE_PRESCRIBED_HEAT_FLUX";
+                    return res;
+                }
+                const auto &qf = mesh.quad_faces[q];
+                const double area = quad_area(mesh.nodes_m[qf[0]], mesh.nodes_m[qf[1]],
+                                              mesh.nodes_m[qf[2]], mesh.nodes_m[qf[3]]);
+                const double qf_tot = qin * area;
+                q_flux_in_total += qf_tot;
+                for (int a = 0; a < 4; ++a) {
+                    f_full[qf[a]] += 0.25 * qf_tot;
+                    f_flux_node[qf[a]] += 0.25 * qf_tot;
+                }
+            }
+        }
+    }
+
     // Apply convective face loads where face_id maps to boundary quad_faces
     if (!cfg.convection_face_ids.empty() && mesh.quad_faces.size() == mesh.boundary_quad_face_ids.size()) {
         for (std::size_t q = 0; q < mesh.quad_faces.size(); ++q) {
@@ -674,14 +764,8 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
             for (std::size_t ci = 0; ci < cfg.convection_face_ids.size(); ++ci) {
                 if (cfg.convection_face_ids[ci] != qfid || cfg.convection_h_w_m2k[ci] <= 0.0) continue;
                 const auto &qf = mesh.quad_faces[q];
-                const auto &p0 = mesh.nodes_m[qf[0]], &p1 = mesh.nodes_m[qf[1]], &p2 = mesh.nodes_m[qf[2]], &p3 = mesh.nodes_m[qf[3]];
-                const auto tri_area = [](const std::array<double, 3> &a, const std::array<double, 3> &b, const std::array<double, 3> &c) {
-                    const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
-                    const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-                    const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
-                    return 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
-                };
-                const double area = tri_area(p0, p1, p2) + tri_area(p0, p2, p3);
+                const double area = quad_area(mesh.nodes_m[qf[0]], mesh.nodes_m[qf[1]],
+                                              mesh.nodes_m[qf[2]], mesh.nodes_m[qf[3]]);
                 const double hc = cfg.convection_h_w_m2k[ci] * area * 0.25;
                 for (int a = 0; a < 4; ++a) {
                     f_full[qf[a]] += hc * cfg.convection_t_inf_k[ci];
@@ -762,14 +846,11 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
     res.max_temp_k = *std::max_element(T_full.begin(), T_full.end());
     res.elem_temp_k.resize(ne, 0.0);
 
-    double q_reac_sum = 0.0;
-    for (int i = 0; i < nn; ++i) {
-        if (!is_fixed[i]) q_reac_sum += f_full[i]; // volumetric source on free nodes
-    }
     double max_flux = 0.0;
     std::vector<double> KT(nn, 0.0);
     for (int ei = 0; ei < ne; ++ei) {
         const auto &el = mesh.hex_elements[ei];
+        const double k_el = cfg.elem_k_w_mk.empty() ? cfg.k_w_mk : cfg.elem_k_w_mk[ei];
         double coords[8][3]{}, te_avg = 0.0;
         for (int a = 0; a < 8; ++a) {
             te_avg += 0.125 * T_full[el[a]];
@@ -785,14 +866,52 @@ Thermal3dResult solve_solid_heat_conduction_3d(const ConformalFeaMesh &mesh, con
             gy += dNdx[a][1] * T_full[el[a]];
             gz += dNdx[a][2] * T_full[el[a]];
         }
-        max_flux = std::max(max_flux, cfg.k_w_mk * std::sqrt(gx * gx + gy * gy + gz * gz));
+        max_flux = std::max(max_flux, k_el * std::sqrt(gx * gx + gy * gy + gz * gz));
     }
-    double net_bal = 0.0;
+
+    // Separately evaluate surface convection heat transfer and Dirichlet fixed-T boundary reactions
+    double q_conv_out_total = 0.0;
+    std::vector<double> conv_out_node(nn, 0.0);
+    if (!cfg.convection_face_ids.empty() && mesh.quad_faces.size() == mesh.boundary_quad_face_ids.size()) {
+        for (std::size_t q = 0; q < mesh.quad_faces.size(); ++q) {
+            const int qfid = mesh.boundary_quad_face_ids[q];
+            for (std::size_t ci = 0; ci < cfg.convection_face_ids.size(); ++ci) {
+                if (cfg.convection_face_ids[ci] != qfid || cfg.convection_h_w_m2k[ci] <= 0.0) continue;
+                const auto &qf = mesh.quad_faces[q];
+                const double area = quad_area(mesh.nodes_m[qf[0]], mesh.nodes_m[qf[1]],
+                                              mesh.nodes_m[qf[2]], mesh.nodes_m[qf[3]]);
+                const double hc = cfg.convection_h_w_m2k[ci] * area * 0.25;
+                for (int a = 0; a < 4; ++a) {
+                    const double qn = hc * (T_full[qf[a]] - cfg.convection_t_inf_k[ci]);
+                    conv_out_node[qf[a]] += qn;
+                    q_conv_out_total += qn;
+                }
+            }
+        }
+    }
+
+    double q_dir_in = 0.0, q_dir_out = 0.0, q_dir_net = 0.0, free_res2 = 0.0;
     for (int i = 0; i < nn; ++i) {
-        net_bal += (KT[i] - f_full[i]); // Sum over all nodes (Dirichlet reaction + free residual) -> 0 identically by self-equilibrium of grad matrix!
+        const double node_react = KT[i] + conv_out_node[i] - f_vol_node[i] - f_flux_node[i];
+        if (is_fixed[i]) {
+            q_dir_net += node_react;
+            if (node_react >= 0.0) q_dir_in += node_react;
+            else q_dir_out += -node_react;
+        } else {
+            free_res2 += node_react * node_react;
+        }
     }
     res.max_heat_flux_w_m2 = max_flux;
-    res.net_boundary_plus_gen_w = net_bal;
+    res.q_volumetric_gen_w = q_vol_gen_total;
+    res.q_prescribed_flux_in_w = q_flux_in_total;
+    res.q_convection_out_w = q_conv_out_total;
+    res.q_dirichlet_in_w = q_dir_in;
+    res.q_dirichlet_out_w = q_dir_out;
+    res.q_dirichlet_reaction_w = q_dir_net;
+    res.free_node_residual_l2_w = std::sqrt(free_res2);
+    // Steady First-Law global conservation: Q_gen + Q_flux_in + Q_dirichlet_net - Q_conv_out = 0
+    res.energy_balance_error_w = q_vol_gen_total + q_flux_in_total + q_dir_net - q_conv_out_total;
+    res.net_boundary_plus_gen_w = res.energy_balance_error_w;
     res.converged = true;
     res.valid = true;
     res.termination_reason = "CONVERGED";

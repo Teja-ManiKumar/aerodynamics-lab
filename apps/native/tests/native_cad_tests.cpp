@@ -3489,6 +3489,30 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(vl.valid && std::abs(vl.sound_speed_m_s - expected_a) < 1e-4);
     }
 
+    // F4 Native Foundation Check: fastener toggle preserves airframe structural material,
+    // DamageGlobalSummary rejects fabricated uniform contour, and assembly mass stays separated.
+    {
+        auto &wp = wb->params;
+        wp.family = aerolab::VehicleFamily::CustomPart;
+        wp.structural_material_id = "alu_6061_t6";
+        wp.titanium_screws = false;
+        wb->rebuild_geometry();
+        const std::string mat_before = wp.structural_material_id;
+        wp.titanium_screws = true;
+        wb->rebuild_geometry();
+        LAB_CHECK(wp.structural_material_id == mat_before);
+
+        wb->cfd_fea_cache.has_nonlinear_fea = true;
+        wb->cfd_fea_cache.nonlinear_res.spatial_damage_field_available = false;
+        wb->cfd_fea_cache.nonlinear_res.global_worst_ply_hashin_fi = 0.42;
+        wb->cfd_fea_cache.global_damage_fi = 0.42f;
+        wb->cfd_fea_cache.panel_damage_fi.clear();
+        const auto dmg_eval = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::PlasticCompositeDamage, wp, &wb->cfd_fea_cache);
+        LAB_CHECK(dmg_eval.field == aerolab::ScalarFieldId::DamageGlobalSummary &&
+                  dmg_eval.is_global_only && !dmg_eval.available);
+    }
+
     wb->shutdown();
     std::filesystem::remove_all(f1_dir);
 }

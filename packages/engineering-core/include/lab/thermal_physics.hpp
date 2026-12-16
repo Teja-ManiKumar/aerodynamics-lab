@@ -27,6 +27,7 @@ struct StructuralMaterialSpec {
     double specific_heat_j_kgk = std::numeric_limits<double>::quiet_NaN();
     double min_service_temp_c = std::numeric_limits<double>::quiet_NaN();
     double max_service_temp_c = std::numeric_limits<double>::quiet_NaN();
+    double reference_temp_c = 25.0;
 };
 
 bool lookup_structural_material(const std::string &material_id, StructuralMaterialSpec &out_spec);
@@ -35,6 +36,20 @@ bool validate_structural_material(
     const StructuralMaterialSpec &spec,
     double operating_temp_c,
     bool require_thermal_props,
+    std::string &out_reason);
+
+bool compute_isotropic_moduli(
+    double youngs_modulus_pa,
+    double poisson_ratio,
+    double &out_shear_modulus_pa,
+    double &out_bulk_modulus_pa,
+    std::string &out_reason);
+
+bool evaluate_structural_material_at_temp(
+    const StructuralMaterialSpec &spec,
+    double operating_temp_c,
+    bool require_thermal_props,
+    StructuralMaterialSpec &out_spec,
     std::string &out_reason);
 
 enum class ThermalBcType1d {
@@ -118,24 +133,36 @@ TransientThermal1dResult solve_transient_heat_conduction_1d(const TransientTherm
 
 struct Thermal3dConfig {
     double k_w_mk = 167.0;
+    std::vector<double> elem_k_w_mk{}; // Optional per-element conductivity for heterogeneous regions
     double volumetric_heat_w_m3 = 0.0;
     std::vector<int> fixed_temp_face_ids{};
     std::vector<double> fixed_temp_face_values_k{};
     std::vector<int> convection_face_ids{};
     std::vector<double> convection_h_w_m2k{};
     std::vector<double> convection_t_inf_k{};
+    std::vector<int> prescribed_flux_face_ids{};
+    std::vector<double> prescribed_flux_w_m2{}; // Positive flux enters the solid boundary [W/m^2]
 };
 
 struct Thermal3dResult {
     bool valid = false;
     bool converged = false;
     std::string termination_reason = "NOT_RUN";
+    std::string thermal_conductivity_model = "HOMOGENEOUS_ISOTROPIC_3D_STEADY";
     int n_nodes = 0;
     int n_elements = 0;
     double min_temp_k = std::numeric_limits<double>::quiet_NaN();
     double max_temp_k = std::numeric_limits<double>::quiet_NaN();
     double max_heat_flux_w_m2 = 0.0;
     double linear_rel_residual = std::numeric_limits<double>::quiet_NaN();
+    double free_node_residual_l2_w = std::numeric_limits<double>::quiet_NaN();
+    double q_volumetric_gen_w = 0.0;
+    double q_prescribed_flux_in_w = 0.0;
+    double q_convection_out_w = 0.0;
+    double q_dirichlet_in_w = 0.0;
+    double q_dirichlet_out_w = 0.0;
+    double q_dirichlet_reaction_w = 0.0;
+    double energy_balance_error_w = std::numeric_limits<double>::quiet_NaN();
     double net_boundary_plus_gen_w = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> nodal_temp_k{};
     std::vector<double> elem_temp_k{};

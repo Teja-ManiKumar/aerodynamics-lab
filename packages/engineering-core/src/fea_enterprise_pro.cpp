@@ -582,45 +582,42 @@ double element_h8_center_vm_pa(
     return avm;
 }
 
-// Small dense symmetric generalized eigensolve (Jacobi rotation for M^-1/2 K M^-1/2, n <= 40)
-std::vector<double> solve_dense_gen_eig_hz(const std::vector<double> &K, const std::vector<double> &M, int n) {
-    std::vector<double> A(n * n, 0.0), inv_sqrt_m(n, 1.0);
-    for (int i = 0; i < n; ++i) inv_sqrt_m[i] = 1.0 / std::sqrt(std::max(1e-18, M[i * n + i]));
-    for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j) A[i * n + j] = inv_sqrt_m[i] * K[i * n + j] * inv_sqrt_m[j];
+} // namespace
 
-    double max_off_scale = 0.0;
-    for (double v : A) max_off_scale = std::max(max_off_scale, std::abs(v));
-    const double jacobi_off_tol = std::max(1e-15, 1e-12 * max_off_scale);
-    for (int sweep = 0; sweep < 35; ++sweep) {
-        for (int p = 0; p < n; ++p) {
-            for (int q = p + 1; q < n; ++q) {
-                const double apq = A[p * n + q];
-                if (std::abs(apq) < jacobi_off_tol) continue;
-                const double tau = (A[q * n + q] - A[p * n + p]) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (std::abs(tau) + std::sqrt(1.0 + tau * tau));
-                const double c = 1.0 / std::sqrt(1.0 + t * t), s = t * c;
-                const double app = A[p * n + p], aqq = A[q * n + q];
-                A[p * n + p] = app - t * apq;
-                A[q * n + q] = aqq + t * apq;
-                A[p * n + q] = A[q * n + p] = 0.0;
-                for (int r = 0; r < n; ++r) {
-                    if (r == p || r == q) continue;
-                    const double arp = A[r * n + p], arq = A[r * n + q];
-                    A[r * n + p] = A[p * n + r] = c * arp - s * arq;
-                    A[r * n + q] = A[q * n + r] = s * arp + c * arq;
-                }
-            }
+GeneralizedModalResult solve_dense_gen_eig_checked(
+    const std::vector<double> &K,
+    const std::vector<double> &M,
+    int n) {
+    GeneralizedModalResult res;
+    if (n <= 0 || K.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n) ||
+        M.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n)) {
+        res.termination_reason = "INVALID_MODAL_MATRIX_DIMENSIONS";
+        return res;
+    }
+    const auto eig = solve_generalized_sym_eigen_checked(n, K, M, 80, 1e-12);
+    res.termination_reason = eig.termination_reason;
+    res.max_residual_norm2 = eig.max_residual_norm2;
+    res.max_m_orthogonality_error = eig.max_m_orthogonality_error;
+    if (!eig.converged) return res;
+    res.converged = true;
+    res.valid = true;
+    res.eigenvalues = eig.eigenvalues;
+    res.mode_shapes = eig.eigenvectors;
+    for (double lam : eig.eigenvalues) {
+        if (std::isfinite(lam) && lam > 1e-6) {
+            res.frequencies_hz.push_back(std::sqrt(lam) / (2.0 * kPi));
         }
     }
-    std::vector<double> evals(n);
-    for (int i = 0; i < n; ++i) evals[i] = A[i * n + i];
-    std::sort(evals.begin(), evals.end());
-    std::vector<double> hz;
-    for (double lam : evals) {
-        if (lam > 1e-6) hz.push_back(std::sqrt(lam) / (2.0 * kPi));
-    }
-    return hz;
+    return res;
+}
+
+namespace {
+
+// Small dense symmetric generalized eigensolve (full Cholesky M = L L^T + Jacobi reduction L^-1 K L^-T, n <= 80)
+std::vector<double> solve_dense_gen_eig_hz(const std::vector<double> &K, const std::vector<double> &M, int n) {
+    const auto rep = solve_dense_gen_eig_checked(K, M, n);
+    if (!rep.valid) return {};
+    return rep.frequencies_hz;
 }
 
 // Hermitian complex generalized eigenvalue Rayleigh-Ritz lowest positive eigenvalue via real 2N x 2N equivalence
@@ -834,18 +831,22 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     }
 
     double conformal_alpha_th = 0.0;
+    bool material_temp_out_of_range = false;
+    std::string material_temp_err{};
     if (!cfg.material_id.empty()) {
         StructuralMaterialSpec mat_spec;
         if (!lookup_structural_material(cfg.material_id, mat_spec)) {
             res.termination_reason = "UNKNOWN_MATERIAL_ID";
             return res;
         }
-        if (cfg.enforce_material_temp_limits) {
-            std::string mat_t_err;
-            if (!validate_structural_material(mat_spec, cfg.reference_temp_c + cfg.thermal_delta_c, true, mat_t_err)) {
-                res.termination_reason = mat_t_err;
+        if (!validate_structural_material(mat_spec, cfg.reference_temp_c + cfg.thermal_delta_c, true, material_temp_err)) {
+            if (cfg.enforce_material_temp_limits) {
+                res.termination_reason = material_temp_err;
                 return res;
             }
+            material_temp_out_of_range = true;
+            res.warnings.push_back("Material service-temperature limit exceeded (" + material_temp_err +
+                                   "); authoritative acceptance withheld.");
         }
         conformal_alpha_th = mat_spec.thermal_expansion_per_k;
     }
@@ -1478,7 +1479,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
         res.equilibrium.energy_conservation_verified;
 
     const double max_strain_est = (peak_vm_gauss * 1e6) / std::max(1.0, cfg.youngs_modulus_pa);
-    res.model_within_applicability = res.converged && (max_strain_est <= 0.05);
+    res.model_within_applicability = res.converged && (max_strain_est <= 0.05) && !material_temp_out_of_range;
 
     if (!res.converged) {
         res.structural_fos_available = false;

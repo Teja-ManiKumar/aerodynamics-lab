@@ -329,6 +329,98 @@
           "evidence_id": "typical_pla_fdm"
         }
       }
+    },
+    {
+      "id": "ti_6al_4v",
+      "name": "Titanium Ti-6Al-4V (Grade 5)",
+      "category": "metal",
+      "physical_identity": {
+        "alloy": "Ti-6Al-4V",
+        "condition": "annealed",
+        "specification": "MIL-HDBK-5 / MMPDS / ASTM B348"
+      },
+      "units": {
+        "density_kg_m3": "kg/m^3",
+        "youngs_modulus_pa": "Pa",
+        "poisson_ratio": "dimensionless",
+        "yield_strength_pa": "Pa",
+        "ultimate_tensile_strength_pa": "Pa",
+        "thermal_expansion_per_k": "1/K",
+        "thermal_conductivity_w_mk": "W/(m*K)",
+        "specific_heat_j_kgk": "J/(kg*K)",
+        "min_service_temp_c": "degC",
+        "max_service_temp_c": "degC"
+      },
+      "density_kg_m3": 4430,
+      "youngs_modulus_pa": 113800000000,
+      "poisson_ratio": 0.342,
+      "yield_strength_pa": 880000000,
+      "ultimate_tensile_strength_pa": 950000000,
+      "thermal_expansion_per_k": 8.6e-06,
+      "thermal_conductivity_w_mk": 6.7,
+      "specific_heat_j_kgk": 526.0,
+      "operating_limits": {
+        "min_service_temp_c": -100.0,
+        "max_service_temp_c": 400.0
+      },
+      "notes": "Ti-6Al-4V annealed catalog reference with 5% assumed lot uncertainty; not statistical A/B basis design allowable.",
+      "source": "MIL-HDBK-5 / MMPDS typical Ti-6Al-4V annealed",
+      "evidence_id": "mmpds_ti6al4v",
+      "uncertainty_pct": 5,
+      "estimated": true,
+      "status": "UNVERIFIED_ESTIMATE",
+      "parameter_provenance": {
+        "density_kg_m3": { "unit": "kg/m^3", "source": "MIL-HDBK-5 / MMPDS Ti-6Al-4V density (4430 kg/m^3)", "uncertainty_pct": 2.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_ti6al4v" },
+        "youngs_modulus_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS Ti-6Al-4V modulus (113.8 GPa)", "uncertainty_pct": 3.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_ti6al4v" },
+        "yield_strength_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS Ti-6Al-4V yield (880 MPa)", "uncertainty_pct": 5.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_ti6al4v" },
+        "ultimate_tensile_strength_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS Ti-6Al-4V UTS (950 MPa)", "uncertainty_pct": 5.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_ti6al4v" }
+      }
+    },
+    {
+      "id": "steel_4130",
+      "name": "Chromoly Steel 4130 Normalized",
+      "category": "metal",
+      "physical_identity": {
+        "alloy": "AISI 4130",
+        "condition": "normalized",
+        "specification": "MIL-HDBK-5 / MMPDS / AMS 6370"
+      },
+      "units": {
+        "density_kg_m3": "kg/m^3",
+        "youngs_modulus_pa": "Pa",
+        "poisson_ratio": "dimensionless",
+        "yield_strength_pa": "Pa",
+        "ultimate_tensile_strength_pa": "Pa",
+        "thermal_expansion_per_k": "1/K",
+        "thermal_conductivity_w_mk": "W/(m*K)",
+        "specific_heat_j_kgk": "J/(kg*K)",
+        "min_service_temp_c": "degC",
+        "max_service_temp_c": "degC"
+      },
+      "density_kg_m3": 7850,
+      "youngs_modulus_pa": 205000000000,
+      "poisson_ratio": 0.29,
+      "yield_strength_pa": 460000000,
+      "ultimate_tensile_strength_pa": 670000000,
+      "thermal_expansion_per_k": 1.12e-05,
+      "thermal_conductivity_w_mk": 42.7,
+      "specific_heat_j_kgk": 477.0,
+      "operating_limits": {
+        "min_service_temp_c": -60.0,
+        "max_service_temp_c": 350.0
+      },
+      "notes": "Normalized 4130 chromoly tube reference with assumed lot uncertainty; weld-zone heat-affected knockdowns not represented.",
+      "source": "MIL-HDBK-5 / MMPDS 4130 tube normalized",
+      "evidence_id": "mmpds_steel4130",
+      "uncertainty_pct": 5,
+      "estimated": true,
+      "status": "UNVERIFIED_ESTIMATE",
+      "parameter_provenance": {
+        "density_kg_m3": { "unit": "kg/m^3", "source": "MIL-HDBK-5 / MMPDS 4130 density (7850 kg/m^3)", "uncertainty_pct": 2.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_steel4130" },
+        "youngs_modulus_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS 4130 modulus (205 GPa)", "uncertainty_pct": 3.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_steel4130" },
+        "yield_strength_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS 4130 yield (460 MPa)", "uncertainty_pct": 5.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_steel4130" },
+        "ultimate_tensile_strength_pa": { "unit": "Pa", "source": "MIL-HDBK-5 / MMPDS 4130 UTS (670 MPa)", "uncertainty_pct": 5.0, "estimated": true, "status": "UNVERIFIED_ESTIMATE", "evidence_id": "mmpds_steel4130" }
+      }
     }
   ]
 }

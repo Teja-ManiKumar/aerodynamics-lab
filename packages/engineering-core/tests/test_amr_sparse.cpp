@@ -1,10 +1,12 @@
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/fea_enterprise_pro.hpp"
 #include "lab/hpc_compute_backend.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/mesh_amr_prism.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/viscous_3d_cfd.hpp"
@@ -743,6 +745,215 @@ int main() {
         const auto r_slab_neg = lab::solve_viscous_3d_cfd(box_v, box_i, slab_cfg);
         CHECK(r_slab_pos.valid && r_slab_neg.valid && slab_cfg.rotor_disks.empty()); // zero artificial thrust
         CHECK(r_slab_pos.lift_n > 0.05 && r_slab_neg.lift_n < -0.05 && std::abs(r_slab_pos.lift_n + r_slab_neg.lift_n) < 0.05);
+    }
+
+    // 11. F4 Materials, Structural Mechanics & Thermodynamics Verification
+    {
+        // (a) Derived isotropic moduli & catalog service-temperature enforcement without extrapolation
+        double G_out = 0.0, K_out = 0.0;
+        std::string reason;
+        CHECK(lab::compute_isotropic_moduli(70.0e9, 0.25, G_out, K_out, reason));
+        CHECK(std::abs(G_out - 28.0e9) < 1e-3);
+        CHECK(std::abs(K_out - (140.0e9 / 3.0)) < 1e-2);
+        CHECK(!lab::compute_isotropic_moduli(70.0e9, 0.5, G_out, K_out, reason));
+        CHECK(!lab::compute_isotropic_moduli(70.0e9, -1.0, G_out, K_out, reason));
+        CHECK(!lab::compute_isotropic_moduli(0.0, 0.3, G_out, K_out, reason));
+
+        lab::StructuralMaterialSpec ti_spec, stl_spec, eval_spec;
+        CHECK(lab::lookup_structural_material("ti_6al_4v", ti_spec));
+        CHECK(lab::lookup_structural_material("steel_4130", stl_spec));
+        CHECK(lab::evaluate_structural_material_at_temp(ti_spec, 20.0, true, eval_spec, reason));
+        CHECK(std::abs(eval_spec.reference_temp_c - 25.0) < 1e-9);
+        CHECK(!lab::evaluate_structural_material_at_temp(ti_spec, 600.0, true, eval_spec, reason));
+
+        // Helper to append a closed outward-oriented box mesh
+        auto append_box = [](float x0, float y0, float z0, float x1, float y1, float z1, int solid_id,
+                             std::vector<std::array<float, 3>> &verts,
+                             std::vector<std::uint32_t> &indices,
+                             std::vector<int> &solid_ids) {
+            const std::uint32_t base = static_cast<std::uint32_t>(verts.size());
+            verts.push_back({x0, y0, z0}); verts.push_back({x1, y0, z0});
+            verts.push_back({x1, y1, z0}); verts.push_back({x0, y1, z0});
+            verts.push_back({x0, y0, z1}); verts.push_back({x1, y0, z1});
+            verts.push_back({x1, y1, z1}); verts.push_back({x0, y1, z1});
+            const std::array<std::array<std::uint32_t, 3>, 12> tris{{
+                {0, 2, 1}, {0, 3, 2}, // -Z
+                {4, 5, 6}, {4, 6, 7}, // +Z
+                {0, 1, 5}, {0, 5, 4}, // -Y
+                {3, 7, 6}, {3, 6, 2}, // +Y
+                {0, 4, 7}, {0, 7, 3}, // -X
+                {1, 2, 6}, {1, 6, 5}, // +X
+            }};
+            for (const auto &t : tris) {
+                indices.push_back(base + t[0]);
+                indices.push_back(base + t[1]);
+                indices.push_back(base + t[2]);
+                solid_ids.push_back(solid_id);
+            }
+        };
+
+        // (b) Heterogeneous 2-region mass & center of mass via tri_solid_ids + region_materials
+        std::vector<std::array<float, 3>> two_v;
+        std::vector<std::uint32_t> two_i;
+        std::vector<int> two_sid;
+        append_box(0.0f, -0.05f, -0.05f, 0.20f, 0.05f, 0.05f, 101, two_v, two_i, two_sid); // V=0.002 m3, xc=0.10
+        append_box(0.20f, -0.05f, -0.05f, 0.40f, 0.05f, 0.05f, 202, two_v, two_i, two_sid); // V=0.002 m3, xc=0.30
+        lab::NonlinearFeaConfig het_cfg;
+        het_cfg.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+        het_cfg.nx = 8; het_cfg.ny = 2; het_cfg.nz = 2;
+        het_cfg.load_steps = 2;
+        het_cfg.aero_lift_n = 0.0;
+        het_cfg.enable_gravity_inertia = true;
+        het_cfg.load_factor_g = 1.0;
+        het_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        het_cfg.tri_solid_ids = two_sid;
+        lab::SolidRegionMaterialSpec reg_a, reg_b;
+        reg_a.solid_id = 101; reg_a.material_id = "mat_a"; reg_a.density_kg_m3 = 1000.0; reg_a.youngs_modulus_pa = 68.0e9;
+        reg_b.solid_id = 202; reg_b.material_id = "mat_b"; reg_b.density_kg_m3 = 3000.0; reg_b.youngs_modulus_pa = 120.0e9;
+        het_cfg.region_materials = {reg_a, reg_b};
+        het_cfg.nonstructural_lumped_mass_kg = 1.5;
+        het_cfg.complete_assembly_mass_kg = 9.5;
+        het_cfg.participating_structural_mass_kg = 8.0;
+        const auto het_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, het_cfg);
+        CHECK(het_res.valid && het_res.converged);
+        CHECK(std::abs(het_res.equilibrium.structural_mass_kg - 8.0) < 1e-6);
+        CHECK(std::abs(het_res.equilibrium.participating_structural_mass_kg - 8.0) < 1e-6);
+        CHECK(std::abs(het_res.equilibrium.complete_assembly_mass_kg - 9.5) < 1e-6);
+        CHECK(std::abs(het_res.equilibrium.lumped_nonstructural_mass_kg - 1.5) < 1e-6);
+        CHECK(std::abs(het_res.equilibrium.center_of_mass_m[0] - 0.25) < 1e-5);
+        CHECK(het_res.equilibrium.region_masses_kg.count("mat_a") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_a") - 2.0) < 1e-6);
+        CHECK(het_res.equilibrium.region_masses_kg.count("mat_b") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_b") - 6.0) < 1e-6);
+
+        // (c) Service-temperature exceedance sets model_within_applicability=false even when enforce_material_temp_limits=false
+        lab::NonlinearFeaConfig hot_cfg;
+        hot_cfg.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+        hot_cfg.nx = 4; hot_cfg.ny = 2; hot_cfg.nz = 2;
+        hot_cfg.load_steps = 2;
+        hot_cfg.material_id = "pla_fdg";
+        hot_cfg.reference_temp_c = 25.0;
+        hot_cfg.thermal_delta_c = 75.0; // T_op = 100 C > max_service_temp_c = 50 C
+        hot_cfg.enforce_material_temp_limits = false;
+        hot_cfg.aero_lift_n = 10.0;
+        const auto hot_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, hot_cfg);
+        CHECK(!hot_res.model_within_applicability);
+        CHECK(!hot_res.authoritative_result_accepted);
+
+        // (d) ProgressiveCompositeCDM honesty: no synthetic spatial damage field, Huffman shear fallback flagged
+        lab::NonlinearFeaConfig cdm_cfg;
+        cdm_cfg.mode = lab::NonlinearFeaMode::ProgressiveCompositeCDM;
+        cdm_cfg.nx = 4; cdm_cfg.ny = 2; cdm_cfg.nz = 2;
+        cdm_cfg.load_steps = 2;
+        cdm_cfg.material_id = "cfrp_quasi_iso";
+        cdm_cfg.aero_lift_n = 200.0;
+        const auto cdm_res = lab::solve_nonlinear_fea_and_composites(two_v, two_i, cdm_cfg);
+        CHECK(cdm_res.valid && cdm_res.converged);
+        CHECK(!cdm_res.spatial_damage_field_available);
+        CHECK(cdm_res.tri_damage_fi.empty());
+        CHECK(cdm_res.f12_assumed_hoffman);
+        CHECK(!cdm_res.ply_local_stress_verified);
+        CHECK(cdm_res.global_worst_ply_hashin_fi > 0.0);
+
+        // Helper to build a structured (nx x 1 x 1) conformal H8 mesh
+        auto make_bar_mesh = [](int nx_cells, double lx, double ly, double lz) {
+            lab::ConformalFeaMesh m;
+            m.valid = true;
+            const int ny_n = 2, nz_n = 2, nx_n = nx_cells + 1;
+            for (int k = 0; k < nz_n; ++k) {
+                for (int j = 0; j < ny_n; ++j) {
+                    for (int i = 0; i < nx_n; ++i) {
+                        m.nodes_m.push_back({
+                            static_cast<double>(i) * lx / static_cast<double>(nx_cells),
+                            static_cast<double>(j) * ly,
+                            static_cast<double>(k) * lz});
+                    }
+                }
+            }
+            auto nid = [nx_n, ny_n](int i, int j, int k) { return (k * ny_n + j) * nx_n + i; };
+            for (int i = 0; i < nx_cells; ++i) {
+                m.hex_elements.push_back({{
+                    nid(i, 0, 0), nid(i + 1, 0, 0), nid(i + 1, 1, 0), nid(i, 1, 0),
+                    nid(i, 0, 1), nid(i + 1, 0, 1), nid(i + 1, 1, 1), nid(i, 1, 1)}});
+            }
+            // Face 1 at x=0, Face 2 at x=lx
+            std::array<int, 4> f_left{{nid(0, 0, 0), nid(0, 0, 1), nid(0, 1, 1), nid(0, 1, 0)}};
+            std::array<int, 4> f_right{{nid(nx_cells, 0, 0), nid(nx_cells, 1, 0), nid(nx_cells, 1, 1), nid(nx_cells, 0, 1)}};
+            std::array<int, 4> f_top{{nid(0, 0, 1), nid(nx_cells, 0, 1), nid(nx_cells, 1, 1), nid(0, 1, 1)}};
+            m.quad_faces = {f_left, f_right, f_top};
+            m.boundary_quad_face_ids = {1, 2, 3};
+            m.face_id_to_nodes[1] = {f_left[0], f_left[1], f_left[2], f_left[3]};
+            m.face_id_to_nodes[2] = {f_right[0], f_right[1], f_right[2], f_right[3]};
+            m.face_id_to_nodes[3] = {f_top[0], f_top[1], f_top[2], f_top[3]};
+            m.volume_m3 = lx * ly * lz;
+            m.min_jacobian = 1.0;
+            return m;
+        };
+
+        // (e) Exact analytical 3D axial bar verification (nu=0 eliminates root Poisson clamping)
+        const auto bar_mesh = make_bar_mesh(4, 1.0, 0.1, 0.1);
+        lab::ConformalFeaLoadConfig bar_cfg;
+        bar_cfg.fixed_face_ids = {1};
+        bar_cfg.loaded_face_ids = {2};
+        bar_cfg.total_force_n = {1000.0, 0.0, 0.0};
+        bar_cfg.youngs_modulus_pa = 70.0e9;
+        bar_cfg.poisson_ratio = 0.0;
+        bar_cfg.density_kg_m3 = 2700.0;
+        bar_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        const auto bar_res = lab::solve_fea_on_conformal_mesh_ext(bar_mesh, bar_cfg);
+        CHECK(bar_res.valid && bar_res.converged);
+        const double expected_disp_mm = (1000.0 * 1.0 / (70.0e9 * 0.01)) * 1000.0;
+        const double expected_energy_j = 0.5 * 1000.0 * (expected_disp_mm * 1e-3);
+        CHECK(std::abs(bar_res.max_disp_mm - expected_disp_mm) < 1e-6);
+        CHECK(std::abs(bar_res.peak_von_mises_mpa - 0.1) < 1e-5);
+        CHECK(std::abs(bar_res.equilibrium.strain_energy_global_j - expected_energy_j) < 1e-8);
+        CHECK(bar_res.equilibrium.free_dof_rel_residual < 1e-8);
+
+        // (f) Generalized modal eigenproblem preserving off-diagonal mass entries + rejecting non-SPD M
+        const std::vector<double> K_gen{3.0, 1.0, 1.0, 3.0};
+        const std::vector<double> M_gen{2.0, 1.0, 1.0, 2.0};
+        const auto mod_res = lab::solve_dense_gen_eig_checked(K_gen, M_gen, 2);
+        CHECK(mod_res.valid && mod_res.converged && mod_res.eigenvalues.size() == 2);
+        CHECK(std::abs(mod_res.eigenvalues[0] - (4.0 / 3.0)) < 1e-10);
+        CHECK(std::abs(mod_res.eigenvalues[1] - 2.0) < 1e-10);
+        CHECK(mod_res.max_residual_norm2 < 1e-10);
+        CHECK(mod_res.max_m_orthogonality_error < 1e-10);
+        const std::vector<double> M_indef{1.0, 2.0, 2.0, 1.0};
+        CHECK(!lab::solve_dense_gen_eig_checked(K_gen, M_indef, 2).valid);
+
+        // (g) Heterogeneous 3D steady heat conduction (two slabs in series) & First-Law energy balance
+        const auto th_mesh = make_bar_mesh(2, 0.10, 0.10, 0.10); // L1=L2=0.05 m, A=0.01 m2
+        lab::Thermal3dConfig th_cfg;
+        th_cfg.elem_k_w_mk = {10.0, 20.0};
+        th_cfg.fixed_temp_face_ids = {1, 2};
+        th_cfg.fixed_temp_face_values_k = {350.0, 300.0};
+        const auto th_res = lab::solve_solid_heat_conduction_3d(th_mesh, th_cfg);
+        CHECK(th_res.valid && th_res.converged);
+        CHECK(std::abs(th_res.q_dirichlet_in_w - (200.0 / 3.0)) < 1e-6);
+        CHECK(std::abs(th_res.q_dirichlet_out_w - (200.0 / 3.0)) < 1e-6);
+        CHECK(th_res.free_node_residual_l2_w < 1e-8);
+        CHECK(std::abs(th_res.energy_balance_error_w) < 1e-8);
+        // Middle interface x=0.05 corresponds to node indices 1, 4, 7, 10 (i=1 in nx_n=3)
+        CHECK(std::abs(th_res.nodal_temp_k[1] - (350.0 - 100.0 / 3.0)) < 1e-6);
+
+        // Volumetric generation + convection + prescribed heat flux energy balance
+        lab::Thermal3dConfig th_mix;
+        th_mix.elem_k_w_mk = {15.0, 15.0};
+        th_mix.volumetric_heat_w_m3 = 20000.0;
+        th_mix.fixed_temp_face_ids = {1};
+        th_mix.fixed_temp_face_values_k = {300.0};
+        th_mix.convection_face_ids = {2};
+        th_mix.convection_h_w_m2k = {25.0};
+        th_mix.convection_t_inf_k = {290.0};
+        th_mix.prescribed_flux_face_ids = {3};
+        th_mix.prescribed_flux_w_m2 = {400.0};
+        const auto mix_res = lab::solve_solid_heat_conduction_3d(th_mesh, th_mix);
+        CHECK(mix_res.valid && mix_res.converged);
+        CHECK(mix_res.free_node_residual_l2_w < 1e-8);
+        CHECK(std::abs(mix_res.energy_balance_error_w) < 1e-8);
+        CHECK(mix_res.q_volumetric_gen_w > 19.9 && mix_res.q_prescribed_flux_in_w > 3.9);
+
+        // Negative conductivity rejected
+        th_cfg.elem_k_w_mk = {-5.0, 20.0};
+        CHECK(!lab::solve_solid_heat_conduction_3d(th_mesh, th_cfg).valid);
     }
 
     return 0;
