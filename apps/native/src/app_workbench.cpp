@@ -1195,7 +1195,7 @@ void AppWorkbench::rebuild_geometry() {
         }
     }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &custom_part_appearance);
+                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
     const auto t_up0 = std::chrono::steady_clock::now();
     if (viewport_) {
         viewport_->upload_scene(scene);
@@ -2459,7 +2459,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
             }
         }
         scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &custom_part_appearance);
+                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
         if (viewport_) {
             viewport_->upload_scene(scene);
         }

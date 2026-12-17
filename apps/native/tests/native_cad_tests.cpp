@@ -3452,6 +3452,23 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(sc_glass.tri_translucent_flags.front() == 1);
         LAB_CHECK(std::abs(sc_glass.vertices.front().r - 0.20f) < 1e-3f);
         LAB_CHECK(std::abs(sc_glass.custom_translucent_alpha - 0.36f) < 1e-3f);
+        const auto physical_sha = wb->doc_meta.engineering_input_sha256;
+        const auto mesh_sha = wb->analysis_scene.analysis_mesh_sha256;
+        wb->params.custom_part_appearance = glass_app;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == physical_sha);
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == mesh_sha);
+        const auto appearance_path = f1_dir / "glass.aero.json";
+        LAB_CHECK(wb->save_project_file(appearance_path));
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        LAB_CHECK(wb->params.custom_part_appearance.preset_id == "anodized_alu");
+        LAB_CHECK(wb->open_project_file(appearance_path));
+        const auto &finish = wb->params.custom_part_appearance;
+        LAB_CHECK(finish.preset_id == glass_app.preset_id && finish.base_color == glass_app.base_color);
+        LAB_CHECK(finish.opacity == glass_app.opacity && finish.metalness == glass_app.metalness);
+        LAB_CHECK(finish.roughness == glass_app.roughness && finish.f0 == glass_app.f0);
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == physical_sha);
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == mesh_sha);
     }
 
     // UI03 + UI04 + UI07 + #43: Structural run without CFD pressure must NOT credit CFD study ID; metrics isolated by discipline; study_history scoped per project
@@ -3956,7 +3973,7 @@ static void run_f1_foundation_native_tests() {
         wb->graphics.perspective_projection = false;   // Ortho
         wb->section_cut.enabled = true;
         wb->params.explode_factor = 0.8f;
-        wb->custom_part_appearance = {"matte_carbon", {0.2f, 0.25f, 0.3f}, 0.15f, 0.85f, 0.04f, 1.0f};
+        wb->params.custom_part_appearance = {"matte_carbon", {0.2f, 0.25f, 0.3f}, 0.15f, 0.85f, 0.04f, 1.0f};
         wb->rebuild_geometry();
         LAB_CHECK(wb->scene.has_custom_pbr);
         LAB_CHECK(std::abs(wb->scene.custom_pbr_roughness - 0.85f) < 1e-5f);

@@ -2281,6 +2281,15 @@ lab::json::Value build_owned_v2_doc_impl(
     prefs.set("pdm_user", params.pdm_user);
     prefs.set("pdm_status_line", params.pdm_status_line);
     prefs.set("pick_face_action", params.pick_face_action);
+    const auto &finish = params.custom_part_appearance;
+    lab::json::Value appearance{lab::json::Object{}};
+    appearance.set("preset_id", finish.preset_id);
+    appearance.set("base_color_srgb", vec3_to_json(finish.base_color[0], finish.base_color[1], finish.base_color[2]));
+    appearance.set("metalness", static_cast<double>(finish.metalness));
+    appearance.set("roughness", static_cast<double>(finish.roughness));
+    appearance.set("f0", static_cast<double>(finish.f0));
+    appearance.set("opacity", static_cast<double>(finish.opacity));
+    prefs.set("custom_part_appearance", std::move(appearance));
     doc.set("presentation_preferences", std::move(prefs));
 
     return doc;
@@ -3125,6 +3134,27 @@ bool WorkerIPC::load_document_v2_json(
         if (const auto *pu = prefs->find("pdm_user"); pu && pu->is_string()) cand.pdm_user = pu->get_string();
         if (const auto *psl = prefs->find("pdm_status_line"); psl && psl->is_string()) cand.pdm_status_line = psl->get_string();
         read_i(*prefs, "pick_face_action", cand.pick_face_action);
+        if (const auto *appearance = prefs->find("custom_part_appearance")) {
+            auto &finish = cand.custom_part_appearance;
+            const auto *preset = appearance->find("preset_id");
+            const auto *color = appearance->find("base_color_srgb");
+            const auto *rgb = color ? color->as_array() : nullptr;
+            auto channel = [](const lab::json::Value *value, float &out) {
+                return value && value->try_float(out) && out >= 0.0f && out <= 1.0f;
+            };
+            if (!preset || !preset->is_string() || !rgb || rgb->size() != 3 ||
+                !channel(&(*rgb)[0], finish.base_color[0]) ||
+                !channel(&(*rgb)[1], finish.base_color[1]) ||
+                !channel(&(*rgb)[2], finish.base_color[2]) ||
+                !channel(appearance->find("metalness"), finish.metalness) ||
+                !channel(appearance->find("roughness"), finish.roughness) ||
+                !channel(appearance->find("f0"), finish.f0) ||
+                !channel(appearance->find("opacity"), finish.opacity)) {
+                if (error_out) *error_out = "Invalid custom part appearance";
+                return false;
+            }
+            finish.preset_id = preset->get_string();
+        }
     }
 
     if (!valid || cand.rotor_count < 1 || cand.rotor_count > 32 || cand.battery_cells_s < 1 || cand.payload_mass_kg < 0.0f) {

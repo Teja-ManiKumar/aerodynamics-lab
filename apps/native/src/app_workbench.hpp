@@ -75,7 +75,6 @@ public:
 
     UiContextMode ui_context = UiContextMode::Design;
     GraphicsSettings graphics{};
-    PbrAppearance custom_part_appearance{};
     std::set<std::uint32_t> hidden_solid_ids;
     int isolated_solid_idx = -1;
 
@@ -194,6 +193,7 @@ public:
     std::string export_banner;
 
 private:
+    unsigned int appearance_edit_id_ = 0;
     void draw_menu_bar();
     void draw_quick_toolstrip();
     void draw_left_feature_tree();

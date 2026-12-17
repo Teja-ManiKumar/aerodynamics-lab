@@ -93,7 +93,8 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
 }
 
 bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
-                        const char *unit_lbl, const char *prov_badge, int reset_val) {
+                        const char *unit_lbl, const char *prov_badge, int reset_val,
+                        const std::function<void()> &before_edit) {
     ImGui::PushID(label);
     bool changed = false;
     ImGui::AlignTextToFramePadding();
@@ -103,8 +104,13 @@ bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
     ImGui::SetNextItemWidth(std::max(84.0f, std::min(130.0f, avail_w * 0.40f)));
     int tmp = *val;
     if (ImGui::InputInt("##ival", &tmp, 1, 2)) {
-        *val = std::clamp(tmp, min_v, max_v);
-        changed = (*val != tmp || true);
+        if (tmp < min_v || tmp > max_v) {
+            ImGui::SetTooltip("Rejected %s outside [%d, %d]", label, min_v, max_v);
+        } else if (tmp != *val) {
+            before_edit();
+            *val = tmp;
+            changed = true;
+        }
     }
     if (unit_lbl && unit_lbl[0] != '\0') {
         ImGui::SameLine();
@@ -113,6 +119,7 @@ bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
     if (*val != reset_val) {
         ImGui::SameLine();
         if (ImGui::SmallButton("R")) {
+            before_edit();
             *val = std::clamp(reset_val, min_v, max_v);
             changed = true;
         }
@@ -1211,7 +1218,9 @@ void AppWorkbench::draw_left_feature_tree() {
     }
 
     ImGui::Spacing();
+    if (ImGui::GetActiveID() != appearance_edit_id_) appearance_edit_id_ = 0;
     if (ImGui::CollapsingHeader("Visual Appearances (Display Only)")) {
+        auto custom_part_appearance = params.custom_part_appearance;
         ImGui::TextDisabled("Separates surface finish from structural E/nu.");
         const char *app_presets[] = {"Anodized Aluminum", "Matte Carbon", "Titanium Satin", "Gloss Paint", "Canopy Glass"};
         int ap_idx = 0;
@@ -1233,6 +1242,10 @@ void AppWorkbench::draw_left_feature_tree() {
         app_changed |= ImGui::SliderFloat("Rough", &custom_part_appearance.roughness, 0.04f, 0.95f, "%.2f");
         app_changed |= ImGui::SliderFloat("Alpha", &custom_part_appearance.opacity, 0.12f, 1.0f, "%.2f");
         if (app_changed) {
+            const ImGuiID active = ImGui::GetActiveID();
+            if (!active || active != appearance_edit_id_) push_undo_snapshot();
+            appearance_edit_id_ = active;
+            params.custom_part_appearance = custom_part_appearance;
             rebuild_geometry();
         }
     }
@@ -1857,19 +1870,26 @@ void AppWorkbench::draw_right_inspector() {
     bool changed = false;
     bool undo_done = false;
     auto before_edit = [this]() { push_undo_snapshot(); };
+    auto edit_checkbox = [this](const char *label, bool *value) {
+        bool next = *value;
+        if (!ImGui::Checkbox(label, &next)) return false;
+        push_undo_snapshot();
+        *value = next;
+        return true;
+    };
 
     if (ImGui::CollapsingHeader("Precision Design Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (params.family == VehicleFamily::Multirotor) {
-            changed |= edit_precision_int("Rotors", &params.rotor_count, 1, 32, "ea", "User", 4);
+            changed |= edit_precision_int("Rotors", &params.rotor_count, 1, 32, "ea", "User", 4, before_edit);
             changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.025f, 5.00f, 0.01f, "m", "%.3f", "User", 0.25f, &undo_done, before_edit);
             changed |= edit_precision_float("Prop Diameter", &params.prop_diameter_m, 0.030f, 3.50f, 0.01f, "m", "%.3f", "User", 0.254f, &undo_done, before_edit);
             changed |= edit_precision_float("Blade Pitch", &params.prop_pitch_deg, 4.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 14.0f, &undo_done, before_edit);
-            changed |= edit_precision_int("Prop Blades", &params.prop_blades, 2, 6, "ea", "User", 2);
+            changed |= edit_precision_int("Prop Blades", &params.prop_blades, 2, 6, "ea", "User", 2, before_edit);
         } else if (params.family == VehicleFamily::CargoUAV) {
             changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.12f, 4.00f, 0.02f, "m", "%.3f", "User", 0.45f, &undo_done, before_edit);
             changed |= edit_precision_float("Cargo Mass", &params.cargo_mass_kg, 0.0f, 500.0f, 0.25f, "kg", "%.2f", "User", 2.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Cable Length", &params.cable_length_m, 0.10f, 15.00f, 0.1f, "m", "%.2f", "User", 1.2f, &undo_done, before_edit);
-            changed |= ImGui::Checkbox("Release Slung Parcel", &params.payload_released);
+            changed |= edit_checkbox("Release Slung Parcel", &params.payload_released);
         } else if (params.family == VehicleFamily::Tailsitter) {
             changed |= edit_precision_float("Wingspan", &params.wingspan_m, 0.15f, 12.00f, 0.05f, "m", "%.2f", "User", 1.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Transition Pitch", &params.transition_pitch_deg, 0.0f, 90.0f, 2.0f, "deg", "%.0f", "User", 85.0f, &undo_done, before_edit);
@@ -1894,8 +1914,8 @@ void AppWorkbench::draw_right_inspector() {
             }
             if (params.family == VehicleFamily::Jet) {
                 changed |= edit_precision_float("Jet Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 85.0f, &undo_done, before_edit);
-                changed |= ImGui::Checkbox("Afterburner (1.55x Wet)", &params.jet_afterburner);
-                changed |= ImGui::Checkbox("Ramjet / Scramjet M2-6", &params.jet_ramjet);
+                changed |= edit_checkbox("Afterburner (1.55x Wet)", &params.jet_afterburner);
+                changed |= edit_checkbox("Ramjet / Scramjet M2-6", &params.jet_ramjet);
                 changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.04f, 0.16f, 0.005f, "-", "%.3f", "User", 0.08f, &undo_done, before_edit);
                 changed |= edit_precision_float("Intake Area", &params.intake_area_m2, 0.0010f, 0.0100f, 0.0005f, "m2", "%.4f", "User", 0.0035f, &undo_done, before_edit);
                 changed |= edit_precision_float("Nozzle Ae/At", &params.nozzle_area_ratio, 0.75f, 2.00f, 0.05f, "-", "%.2f", "User", 1.10f, &undo_done, before_edit);
@@ -1918,7 +1938,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Flap Freq", &params.flap_freq_hz, 8.0f, 160.0f, 2.0f, "Hz", "%.0f", "User", 42.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Stroke Amp", &params.stroke_amp_deg, 25.0f, 90.0f, 2.0f, "deg", "%.0f", "User", 60.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Morph Tuck", &params.morph_tuck_pct, 0.0f, 80.0f, 5.0f, "%", "%.0f", "User", 0.0f, &undo_done, before_edit);
-            changed |= ImGui::Checkbox("Animate Wingbeat (Presentation)", &params.animate_flapping);
+            changed |= edit_checkbox("Animate Wingbeat (Presentation)", &params.animate_flapping);
         } else if (params.family == VehicleFamily::MorphingWing) {
             changed |= edit_precision_float("Wingspan", &params.wingspan_m, 0.60f, 2.40f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
             changed |= edit_precision_float("Morph Tuck", &params.morph_tuck_pct, 0.0f, 80.0f, 5.0f, "%", "%.0f", "User", 0.0f, &undo_done, before_edit);
@@ -1928,12 +1948,12 @@ void AppWorkbench::draw_right_inspector() {
         } else if (params.family == VehicleFamily::Helicopter) {
             changed |= edit_precision_float("Main Rotor Dia", &params.main_rotor_diameter_m, 0.18f, 16.0f, 0.05f, "m", "%.2f", "User", 1.40f, &undo_done, before_edit);
             changed |= edit_precision_float("Tail Boom", &params.tail_boom_length_m, 0.12f, 12.0f, 0.05f, "m", "%.2f", "User", 0.78f, &undo_done, before_edit);
-            changed |= edit_precision_int("Main Blades", &params.prop_blades, 2, 6, "ea", "User", 2);
+            changed |= edit_precision_int("Main Blades", &params.prop_blades, 2, 6, "ea", "User", 2, before_edit);
         } else if (params.family == VehicleFamily::HumanScale) {
             const char *hs_modes[] = {"Human-Scale eVTOL (N-1 + BRS)", "Daedalus HPA (Winged Cruise)", "Bio-Human Flapping (Hover Refusal)"};
             changed |= ImGui::Combo("Phase 2 Study Mode", &params.human_scale_mode, hs_modes, 3);
             changed |= edit_precision_float("Pilot Assumed", &params.pilot_mass_kg, 40.0f, 135.0f, 1.0f, "kg", "%.1f", "Est", 78.0f, &undo_done, before_edit);
-            changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8);
+            changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8, before_edit);
             changed |= edit_precision_float("Arm Radius", &params.arm_length_m, 0.85f, 4.50f, 0.10f, "m", "%.2f", "User", 1.85f, &undo_done, before_edit);
             changed |= edit_precision_float("Rotor Dia", &params.prop_diameter_m, 0.45f, 3.00f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
             changed |= edit_precision_float("BRS Canopy", &params.brs_canopy_area_m2, 20.0f, 250.0f, 2.0f, "m2", "%.1f", "User", 65.0f, &undo_done, before_edit);
@@ -1966,8 +1986,8 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Part Width", &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", 0.06f, &undo_done, before_edit);
             changed |= edit_precision_float("Thickness", &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", 0.012f, &undo_done, before_edit);
             changed |= edit_precision_float("Cut Hole R", &params.active_part.hole_radius_m, 0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.014f, &undo_done, before_edit);
-            changed |= ImGui::Checkbox("360 deg Revolve", &params.active_part.revolve_360);
-            changed |= edit_precision_int("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8, "x", "User", 1);
+            changed |= edit_checkbox("360 deg Revolve", &params.active_part.revolve_360);
+            changed |= edit_precision_int("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8, "x", "User", 1, before_edit);
             if (params.family == VehicleFamily::CustomPart && ImGui::Button("Test Part in Multirotor Sim")) {
                 push_undo_snapshot();
                 params.attach_custom_part = true;
@@ -2057,16 +2077,16 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
             changed |= ImGui::Combo("Joint Screw", &params.screw_size_idx, screw_sizes, 6);
-            changed |= ImGui::Checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
-            changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14);
+            changed |= edit_checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
+            changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14, before_edit);
             ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
             changed |= edit_precision_float("RF Range", &params.rf_distance_km, 0.2f, 25.0f, 0.5f, "km", "%.1f", "User", 2.0f, &undo_done, before_edit);
-            changed |= ImGui::Checkbox("Stealth RCS Shaping", &params.stealth_shaping);
+            changed |= edit_checkbox("Stealth RCS Shaping", &params.stealth_shaping);
         }
         if (params.family == VehicleFamily::Helicopter) {
             changed |= edit_precision_float("Descent Rate", &params.heli_descent_m_s, -10.0f, 5.0f, 0.2f, "m/s", "%.1f", "User", 0.0f, &undo_done, before_edit);
         } else if (params.family == VehicleFamily::RocketSpacecraft) {
-            changed |= ImGui::Checkbox("Saturn V 3-Stage AS-506", &params.rocket_saturn_v_preset);
+            changed |= edit_checkbox("Saturn V 3-Stage AS-506", &params.rocket_saturn_v_preset);
             changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 50.0f, 50000.0f, 50.0f, "kg", "%.0f", "User", 500.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Stage 1 Prop", &params.rocket_stage1_prop_kg, 2000.0f, 35000.0f, 250.0f, "kg", "%.0f", "User", 12000.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
@@ -2191,7 +2211,7 @@ void AppWorkbench::draw_right_inspector() {
         const char *cooling_grades[] = {"Poor", "Medium", "Good"};
         changed |= ImGui::Combo("Motor Cooling", &params.motor_cooling_grade, cooling_grades, 3);
         changed |= edit_precision_float("Rotor RPM", &params.rotor_rpm, 800.0f, 16000.0f, 100.0f, "RPM", "%.0f", "User", 5400.0f, &undo_done, before_edit);
-        changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", "Cat", 6);
+        changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", "Cat", 6, before_edit);
         changed |= edit_precision_float("Cap", &params.battery_capacity_ah, 0.2f, 30.0f, 0.2f, "Ah", "%.2f", "Cat", 10.0f, &undo_done, before_edit);
         changed |= edit_precision_float("Pack R0", &params.battery_r0_ohm, 0.008f, 0.300f, 0.002f, "Ohm", "%.3f", "Cat", 0.025f, &undo_done, before_edit);
         changed |= edit_precision_float("Rain", &params.rain_mm_h, 0.0f, 80.0f, 5.0f, "mm/h", "%.0f", "User", 0.0f, &undo_done, before_edit);

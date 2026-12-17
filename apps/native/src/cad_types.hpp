@@ -486,6 +486,7 @@ struct AircraftDesignParams {
     int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
     bool show_pfd_hud = false;
     DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
+    PbrAppearance custom_part_appearance{};
     bool show_cfd_isosurface = false;
     int isosurface_field_kind = 1; // 0=Mach, 1=Cp
     float isosurface_value = -0.04f;
