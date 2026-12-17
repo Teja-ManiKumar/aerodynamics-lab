@@ -17,6 +17,7 @@
 #include "lab/multiphysics_domain_pro.hpp"
 #include "lab/cad_drafting_plm_pro.hpp"
 #include "lab/verification_vv.hpp"
+#include "lab/engineering_document.hpp"
 
 #include "imgui.h"
 
@@ -1389,27 +1390,25 @@ void draw_engineering_suites_window(
                                     ? ("CLT + Nested Ply DXF queued -> " + ply_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
-            if (ImGui::Button("Run PDM/PLM Vault & ECO Rollup") && ipc != nullptr) {
-                const auto vault_dir = ipc->tmp_dir() / "plm_vault";
+            if (ImGui::Button("Run PDM/PLM ECO example") && ipc != nullptr) {
+                const auto vault_dir = ipc->tmp_dir() / "plm_examples";
                 std::ostringstream js;
-                js << "{\n  \"name\": \"" << params.project_name << "\",\n"
+                js << "{\n  \"name\": " << lab::json::serialize_jcs(params.project_name) << ",\n"
                    << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
                    << "  \"mass_kg\": " << std::max(0.5, evidence.total_mass_kg) << ",\n"
                    << "  \"vault_dir\": \"" << vault_dir.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("plm-vault-eco", js.str())
-                                    ? ("PDM/PLM ECO & BOM Rollup queued -> " + vault_dir.string())
+                                    ? ("Example ECO and BOM rollup queued in " + vault_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Seal Physical V&V Dossier") && ipc != nullptr) {
-                const auto vv_dir = ipc->tmp_dir() / "physical_vv";
+            if (ImGui::Button("Export sample V&V dossier") && ipc != nullptr) {
+                const auto vv_dir = ipc->tmp_dir() / "vv_example";
                 std::ostringstream js;
                 js << "{\n  \"channel\": \"airspeed_m_s\",\n"
-                   << "  \"dataset_kind\": \"reported_physical_measurements\",\n"
-                   << "  \"partition_role\": \"holdout\",\n"
                    << "  \"out_dir\": \"" << vv_dir.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("physical-vv-dossier", js.str())
-                                    ? ("NASA-STD-7009 V&V Dossier queued -> " + vv_dir.string())
+                                    ? ("Example dossier queued (no physical evidence) -> " + vv_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::EndTabItem();

@@ -16,6 +16,39 @@ from physics.validation.physical_evidence_pipeline import ingest_and_audit_physi
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("options", [{}, {"reset_vault": True}])
+def test_eco_demo_never_resets_project_vault(tmp_path: Path, options: dict) -> None:
+    vault = PlmEngineeringVault(tmp_path)
+    vault.register_or_revise("REAL", name="Rotor", revision="A", payload={"radius_m": 0.1})
+    vault.checkout("REAL", user="designer")
+    original = vault.db_path.read_bytes()
+    result = run_plm_vault_workflow(options, tmp_path)
+    assert vault.db_path.read_bytes() == original
+    assert result["demonstration_only"] is True
+    sample = Path(result["vault_dir"]) / "plm_vault.json"
+    assert sample != vault.db_path
+    assert json.loads(sample.read_bytes())["items"]["AIRFRAME-TOP"]["latest_rev"] == "B"
+
+
+def test_vault_transient_replace_denial_does_not_lose_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = PlmEngineeringVault(tmp_path)
+    replace = Path.replace
+    blocked = False
+
+    def transient_busy(path: Path, target: Path) -> Path:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            raise PermissionError("busy")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", transient_busy)
+    vault.register_or_revise("A", name="Bracket", revision="A", payload={})
+    assert blocked
+    assert "A" in PlmEngineeringVault(tmp_path).db["items"]
+    assert list(tmp_path.iterdir()) == [vault.db_path]
+
+
 def test_plm_vault_locking_lifecycle_eco_and_where_used(tmp_path: Path) -> None:
     vault = PlmEngineeringVault(tmp_path / "vault")
     vault.register_or_revise(
@@ -106,6 +139,12 @@ def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
     assert no_csv["verdict"] == "INCONCLUSIVE"
     assert no_csv["physical_validation_accepted"] is False
     assert any("No external telemetry CSV" in b for b in no_csv["blockers"])
+    sample = ingest_and_audit_physical_evidence(
+        {"dataset_kind": "reported_physical_measurements", "partition_role": "holdout"}, out_dir=tmp_path
+    )
+    assert sample["dataset_kind"] == "built_in_example_sample"
+    assert sample["partition_role"] == "demo_only"
+    assert not sample["physical_validation_accepted"]
 
     # Counterexample 2: an out-of-bounds max error blocker must NEVER coexist with physical acceptance
     spike_rows = ["t_s,measured,predicted"] + [f"{i * 0.5:.1f},10.0,10.0" for i in range(9)] + ["4.5,11.75,10.0"]
