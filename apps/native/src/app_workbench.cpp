@@ -232,9 +232,7 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     measure_ui = MeasurementToolState{};
     evidence.playback_time_s = 0.0f;
     evidence.has_trajectory = false;
-    evidence.traj_t_s.clear();
-    evidence.traj_pos_m.clear();
-    evidence.traj_quat_wxyz.clear();
+    evidence.clear_trajectory();
     boundary_report = EnvironmentalBoundaryReport{};
     boundary_dirty = true;
     if (viewport_) {

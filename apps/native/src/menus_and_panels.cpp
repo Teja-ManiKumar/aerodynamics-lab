@@ -1264,14 +1264,17 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     std::array<double, 3> v_pos{0.0, 0.0, 0.0};
     std::array<double, 4> v_quat{1.0, 0.0, 0.0, 0.0};
-    if (evidence.has_trajectory && !evidence.traj_pos_m.empty()) {
+    if (evidence.has_trajectory && !evidence.traj_pos_m.empty() &&
+        evidence.traj_pos_m.size() == evidence.traj_t_s.size() &&
+        evidence.traj_pos_m.size() == evidence.traj_quat_wxyz.size()) {
         if (evidence.playing) {
             evidence.playback_time_s += dt_s;
             if (evidence.playback_time_s > evidence.duration_s) evidence.playback_time_s = 0.0f;
         }
-        const float u = evidence.duration_s > 0.0f ? (evidence.playback_time_s / evidence.duration_s) : 0.0f;
-        const std::size_t idx = std::min(evidence.traj_pos_m.size() - 1,
-                                         static_cast<std::size_t>(u * static_cast<float>(evidence.traj_pos_m.size() - 1)));
+        const auto &times = evidence.traj_t_s;
+        const double t = evidence.playback_time_s >= evidence.duration_s ? times.back() : evidence.playback_time_s;
+        const auto upper = std::upper_bound(times.begin(), times.end(), t);
+        const auto idx = upper == times.begin() ? 0 : static_cast<std::size_t>(upper - times.begin() - 1);
         v_pos = evidence.traj_pos_m[idx];
         v_quat = evidence.traj_quat_wxyz[idx];
     }
@@ -1814,9 +1817,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             evidence.has_trajectory = false;
             evidence.playing = false;
             evidence.playback_time_s = 0.0f;
-            evidence.traj_t_s.clear();
-            evidence.traj_pos_m.clear();
-            evidence.traj_quat_wxyz.clear();
+            evidence.clear_trajectory();
             if (viewport_) {
                 viewport_->upload_trajectory_path({});
             }

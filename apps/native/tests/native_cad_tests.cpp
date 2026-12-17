@@ -8,6 +8,7 @@
 #include "viewport_post_and_sharing.hpp"
 #include "stress_boundary_search.hpp"
 #include "worker_ipc.hpp"
+#include "flight_identity.hpp"
 #include "lab/ecosystem_bridges.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/thermal_physics.hpp"
@@ -1360,6 +1361,48 @@ int main() {
         aerolab::evaluate_live_physics_and_curves(q_hover, aerolab::build_cad_scene(q_hover), q_ev);
         ipc.run_cpp_rk4_flight(q_hover, q_ev);
         LAB_CHECK(ipc.snapshot_status().last_ok && std::abs(q_ev.traj_pos_m.back()[0]) < 0.5 && q_ev.max_altitude_m > 3.5);
+        LAB_CHECK(q_ev.trajectory_digest_version == 5 && q_ev.flight_input_sha256.size() == 64);
+        const auto samples = q_ev.traj_t_s.size();
+        LAB_CHECK(samples > 2 && samples == q_ev.traj_vel_world_m_s.size() && samples == q_ev.traj_omega_body_rad_s.size());
+        LAB_CHECK(samples == q_ev.traj_soc_fraction.size() && samples == q_ev.traj_pack_temperature_c.size());
+        LAB_CHECK(samples == q_ev.traj_electrical_energy_j.size() && q_ev.traj_external_work_j.empty());
+        auto digest = aerolab::WorkerIPC::compute_trajectory_result_digest_v5;
+        auto changed = [&](auto mutate) {
+            auto copy = q_ev;
+            mutate(copy);
+            return digest(copy) != q_ev.result_sha256;
+        };
+        LAB_CHECK(!changed([](auto &t) { t.playing = !t.playing; t.playback_time_s = 0.3f; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_pos_m[1][2] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_quat_wxyz[1][3] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_vel_world_m_s[1][0] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_omega_body_rad_s[1][1] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_t_s[1] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_pack_temperature_c[1] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_soc_fraction[1] -= 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.traj_electrical_energy_j[1] += 1e-9; }));
+        LAB_CHECK(changed([](auto &t) { t.flight_termination = "early stop"; }));
+        lab::CoupledMultirotorConfig coupling;
+        auto other = coupling;
+        other.dt_s *= 0.5;
+        LAB_CHECK(aerolab::flight_digest(other) != aerolab::flight_digest(coupling));
+        other = coupling;
+        other.initial_soc_fraction -= 0.01;
+        LAB_CHECK(aerolab::flight_digest(other) != aerolab::flight_digest(coupling));
+        auto unsupported = q_hover;
+        unsupported.family = aerolab::VehicleFamily::CustomPart;
+        unsupported.attach_custom_part = false;
+        auto cleared = q_ev;
+        ipc.run_cpp_rk4_flight(unsupported, cleared);
+        LAB_CHECK(!cleared.has_trajectory && cleared.result_sha256.empty() && cleared.traj_soc_fraction.empty());
+        const std::string telemetry = R"({"status":"completed","telemetry":{"t":[0,0.01],"x":[0,1],"y":[0,0],"z":[0,1],"vx":[0,1],"vy":[0,0],"vz":[0,0],"q_wxyz":[[1,0,0,0],[1,0,0,0]]}})";
+        LAB_CHECK(aerolab::load_flight_telemetry(telemetry, "input", cleared));
+        LAB_CHECK(cleared.traj_omega_body_rad_s.empty() && cleared.traj_soc_fraction.empty());
+        for (const auto &change : {"q_wxyz", "t", "vz"}) {
+            auto missing = telemetry;
+            missing.replace(missing.find(std::string("\"") + change + "\""), 1, "\"missing_");
+            LAB_CHECK(!aerolab::load_flight_telemetry(missing, "input", cleared));
+        }
 
         aerolab::AircraftDesignParams fw_fly;
         fw_fly.family = aerolab::VehicleFamily::FixedWing;
@@ -1374,6 +1417,9 @@ int main() {
         aerolab::evaluate_live_physics_and_curves(fw_fly, aerolab::build_cad_scene(fw_fly), fw_ev);
         ipc.run_cpp_rk4_flight(fw_fly, fw_ev);
         LAB_CHECK(ipc.snapshot_status().last_ok && fw_ev.traj_pos_m.back()[0] > 35.0 && fw_ev.max_altitude_m > 3.5);
+        LAB_CHECK(fw_ev.traj_vel_world_m_s.size() == fw_ev.traj_t_s.size());
+        LAB_CHECK(fw_ev.traj_omega_body_rad_s.size() == fw_ev.traj_t_s.size());
+        LAB_CHECK(fw_ev.traj_soc_fraction.empty() && fw_ev.traj_pack_temperature_c.empty());
 
         aerolab::AircraftDesignParams jet_fly;
         jet_fly.family = aerolab::VehicleFamily::Jet;
@@ -3736,7 +3782,7 @@ static void run_f1_foundation_native_tests() {
         }
         LAB_CHECK(saw_unassigned);
 
-        // 2. §28-29 Trajectory digest v4 covers flight parameters & results cleanly
+        // 2. §28-29 Version 5 binds the effective flight request and sampled state.
         wb->new_project(aerolab::VehicleFamily::Multirotor);
         wb->rebuild_geometry();
         wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);

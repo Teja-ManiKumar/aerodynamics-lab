@@ -1,6 +1,7 @@
 #include "worker_ipc.hpp"
 
 #include "cad_mesh_builder.hpp"
+#include "flight_identity.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "lab/engineering_document.hpp"
@@ -411,21 +412,37 @@ void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveE
     run_cpp_rk4_flight(params, summary, scene);
 }
 
+namespace {
+void capture_flight_input(const AircraftDesignParams &params, LiveEvidenceSummary &summary) {
+    const auto doc = lab::json::parse(WorkerIPC::build_document_v2_json(params, {}));
+    if (doc) summary.flight_input_sha256 = lab::compute_v2_engineering_input_sha256(*doc);
+}
+
+template<class Result>
+void copy_motion(LiveEvidenceSummary &summary, const Result &r) {
+    summary.traj_t_s = r.times_s;
+    summary.traj_pos_m = r.positions_m;
+    summary.traj_quat_wxyz = r.quaternions_wxyz;
+    summary.traj_vel_world_m_s = r.velocities_m_s;
+    summary.traj_omega_body_rad_s = r.omegas_body_rad_s;
+}
+
+void finish_trajectory(LiveEvidenceSummary &summary) {
+    summary.result_sha256 = WorkerIPC::compute_trajectory_result_digest_v5(summary);
+    summary.trajectory_digest_version = summary.result_sha256.empty() ? 0 : 5;
+}
+} // namespace
+
 void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
                                    const GeneratedCADScene *scene) {
+    summary.clear_trajectory();
+    summary.flight_dynamics_model = "NOT_RUN";
     const bool no_flight_model =
         (params.family == VehicleFamily::CustomPart && !params.attach_custom_part) ||
         params.family == VehicleFamily::RocketSpacecraft ||
         params.family == VehicleFamily::Benchmark200 ||
         params.family == VehicleFamily::Benchmark2000;
     if (no_flight_model) {
-        summary.has_trajectory = false;
-        summary.playing = false;
-        summary.playback_time_s = 0.0f;
-        summary.duration_s = 0.0f;
-        summary.traj_t_s.clear();
-        summary.traj_pos_m.clear();
-        summary.traj_quat_wxyz.clear();
         summary.validation_status = "UNSUPPORTED";
         summary.status_detail =
             "6-DoF Sim Refused: Selected CAD/benchmark configuration has no aircraft propulsion/flight dynamics model.";
@@ -450,13 +467,6 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
     const double min_v = (summary.cutoff_voltage_v > 1.0) ? summary.cutoff_voltage_v : (static_cast<double>(cells) * 3.20);
     if (!std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
         !std::isfinite(summary.thrust_to_weight) || summary.thrust_to_weight <= 0.0) {
-        summary.has_trajectory = false;
-        summary.playing = false;
-        summary.playback_time_s = 0.0f;
-        summary.duration_s = 0.0f;
-        summary.traj_t_s.clear();
-        summary.traj_pos_m.clear();
-        summary.traj_quat_wxyz.clear();
         if (summary.validation_status != "FAIL") {
             summary.validation_status = "UNAVAILABLE";
         }
@@ -469,6 +479,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         return;
     }
 
+    capture_flight_input(params, summary);
     const double mass_kg = summary.total_mass_kg;
 
     lab::MultirotorSimStepResult res;
@@ -513,15 +524,9 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.pack_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
         fw_cfg.current_per_n_a = std::clamp(summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665), 0.15, 12.0);
         try {
+            summary.flight_config_sha256 = flight_digest(fw_cfg);
             res = lab::run_fixed_wing_rk4(fw_cfg);
         } catch (const std::exception &ex) {
-            summary.has_trajectory = false;
-            summary.playing = false;
-            summary.playback_time_s = 0.0f;
-            summary.duration_s = 0.0f;
-            summary.traj_t_s.clear();
-            summary.traj_pos_m.clear();
-            summary.traj_quat_wxyz.clear();
             summary.flight_dynamics_model = "FIXED_WING_6DOF_INAPPLICABLE";
             if (summary.validation_status != "FAIL") summary.validation_status = "UNSUPPORTED";
             summary.status_detail = std::string("6-DoF Sim Refused: ") + ex.what();
@@ -594,31 +599,20 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         ccfg.rotor_current_per_n_a = std::max(0.05, summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665));
         ccfg.dt_s = 0.01;
         ccfg.duration_s = 3.2;
+        summary.flight_config_sha256 = flight_digest(ccfg);
+        summary.flight_mesh_sha256 = eff_scene->analysis_mesh_sha256;
         const auto cres = lab::run_coupled_multirotor_rk4(ccfg);
+        summary.flight_output_sha256 = flight_digest(cres);
         summary.has_trajectory = cres.ok && !cres.times_s.empty();
         summary.playing = summary.has_trajectory && !cres.aborted;
         summary.playback_time_s = 0.0f;
         summary.duration_s = static_cast<float>(cres.final_time_s);
         double max_z = ccfg.initial_position_m[2];
-        summary.traj_t_s = cres.times_s;
-        if (cres.positions_m.size() == cres.times_s.size() && cres.quaternions_wxyz.size() == cres.times_s.size()) {
-            summary.traj_pos_m = cres.positions_m;
-            summary.traj_quat_wxyz = cres.quaternions_wxyz;
-            for (const auto &pos : cres.positions_m) {
-                max_z = std::max(max_z, pos[2]);
-            }
-        } else {
-            summary.traj_pos_m.clear();
-            summary.traj_quat_wxyz.clear();
-            summary.traj_pos_m.reserve(cres.altitudes_m.size());
-            summary.traj_quat_wxyz.reserve(cres.altitudes_m.size());
-            for (std::size_t idx = 0; idx < cres.altitudes_m.size(); ++idx) {
-                const double az = cres.altitudes_m[idx];
-                max_z = std::max(max_z, az);
-                summary.traj_pos_m.push_back({cres.final_position_m[0], cres.final_position_m[1], az});
-                summary.traj_quat_wxyz.push_back(cres.final_quaternion_wxyz);
-            }
-        }
+        copy_motion(summary, cres);
+        summary.traj_soc_fraction = cres.soc_fractions;
+        summary.traj_pack_temperature_c = cres.pack_temperatures_c;
+        summary.traj_electrical_energy_j = cres.cumulative_energy_j;
+        for (const auto &pos : cres.positions_m) max_z = std::max(max_z, pos[2]);
         summary.max_altitude_m = max_z;
         summary.min_bus_voltage_v = cres.min_bus_voltage_v;
         summary.flight_dynamics_model = cres.model_fidelity + " (" + ccfg.inertia_provenance + ")";
@@ -627,11 +621,10 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         std::lock_guard lock(mu_);
         status_.last_ok = !sim_aborted;
         if (sim_aborted) {
-            const std::string why = cres.aborted
+            const std::string why = cres.aborted || !cres.ok
                 ? cres.error_or_reason
                 : "Rotor thrust saturated below hover weight (T/W < 1.0)";
             status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
-            summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
             summary.status_detail = "6-DoF Sim Aborted: " + why;
         } else {
@@ -639,9 +632,13 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                                    " steps, max Z=" + std::to_string(summary.max_altitude_m).substr(0, 4) +
                                    " m, Vmin=" + std::to_string(cres.min_bus_voltage_v).substr(0, 4) + " V";
         }
-        summary.validation_status = (sim_aborted ? "FAIL" : summary.validation_status);
+        if (sim_aborted) summary.validation_status =
+            (thrust_starved || cres.voltage_cutoff_triggered || cres.charge_exhausted || cres.thermal_limit_exceeded)
+                ? "FAIL" : "INCONCLUSIVE";
+        summary.flight_termination = thrust_starved && !cres.aborted ? "INSUFFICIENT_THRUST" :
+            (sim_aborted ? cres.error_or_reason : "COMPLETED");
         status_.log_lines.push_back(status_.summary_line);
-        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
+        finish_trajectory(summary);
         return;
     } else {
         lab::MultirotorSimConfig cfg;
@@ -663,6 +660,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         cfg.target_altitude_m = 4.5;
         cfg.dt_s = 0.01;
         cfg.duration_s = 3.2;
+        summary.flight_config_sha256 = flight_digest(cfg);
         res = lab::run_multirotor_rk4(cfg);
         summary.flight_dynamics_model = res.model_fidelity;
     }
@@ -673,9 +671,9 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
     summary.duration_s = static_cast<float>(res.final_time_s);
     summary.max_altitude_m = res.max_altitude_m;
     summary.min_bus_voltage_v = res.min_bus_voltage_v;
-    summary.traj_t_s = res.times_s;
-    summary.traj_pos_m = res.positions_m;
-    summary.traj_quat_wxyz = res.quaternions_wxyz;
+    copy_motion(summary, res);
+    summary.flight_output_sha256 = flight_digest(res);
+    summary.flight_termination = res.aborted || !res.ok ? res.error_or_reason : "COMPLETED";
 
     std::lock_guard lock(mu_);
     status_.last_ok = res.ok && !res.aborted;
@@ -692,18 +690,17 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                                " m, range X=" + std::to_string(res.final_position_m[0]).substr(0, 5) + " m";
     }
     status_.log_lines.push_back(status_.summary_line);
-    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
+    finish_trajectory(summary);
 }
 
 void WorkerIPC::run_passive_rigid_body_rk4(
     const AircraftDesignParams &params,
     const lab::RigidBodyDynamicsConfig &cfg,
     LiveEvidenceSummary &summary) {
-    (void)params;
+    summary.clear_trajectory();
+    capture_flight_input(params, summary);
+    summary.flight_config_sha256 = flight_digest(cfg);
     const auto rb = lab::integrate_rigid_body_rk4(cfg);
-    summary.traj_t_s.clear();
-    summary.traj_pos_m.clear();
-    summary.traj_quat_wxyz.clear();
     if (!rb.ok) {
         summary.has_trajectory = false;
         summary.playing = false;
@@ -719,13 +716,15 @@ void WorkerIPC::run_passive_rigid_body_rk4(
     summary.playing = false;
     summary.playback_time_s = 0.0f;
     summary.duration_s = static_cast<float>(rb.final_time_s);
-    summary.max_altitude_m = std::max(cfg.initial_cog_position_world_m[2], rb.final_cog_position_world_m[2]);
-    summary.traj_t_s = {0.0, rb.final_time_s};
-    summary.traj_pos_m = {cfg.initial_cog_position_world_m, rb.final_cog_position_world_m};
-    summary.traj_quat_wxyz = {cfg.initial_quaternion_wxyz, rb.final_quaternion_wxyz};
+    summary.max_altitude_m = cfg.initial_cog_position_world_m[2];
+    for (const auto &pos : rb.positions_m) summary.max_altitude_m = std::max(summary.max_altitude_m, pos[2]);
+    copy_motion(summary, rb);
+    summary.traj_external_work_j = rb.external_work_j;
+    summary.flight_termination = rb.error_or_reason;
+    summary.flight_output_sha256 = flight_digest(rb);
     summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA";
     summary.status_detail = "Passive 6-DoF rigid-body RK4 complete (no propulsion required).";
-    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
+    finish_trajectory(summary);
     std::lock_guard lock(mu_);
     status_.last_ok = true;
     status_.summary_line = summary.status_detail;
@@ -3151,18 +3150,10 @@ bool WorkerIPC::launch_python_command(
         std::lock_guard lock(mu_);
         if (eff_ctx.project_id.empty()) eff_ctx.project_id = active_project_id_;
         if (eff_ctx.revision_id.empty()) eff_ctx.revision_id = active_revision_id_;
-        if (eff_ctx.document_revision <= 0) eff_ctx.document_revision = active_doc_revision_;
+        if (!ctx || eff_ctx.document_revision <= 0) eff_ctx.document_revision = active_doc_revision_;
     }
     if (eff_ctx.input_sha256.empty() && !input_json.empty()) {
-        // Record compact deterministic FNV-1a / length tag when caller did not pre-compute V2 JCS SHA-256
-        std::uint64_t h = 14695981039346656037ULL;
-        for (unsigned char ch : input_json) {
-            h ^= ch;
-            h *= 1099511628211ULL;
-        }
-        std::ostringstream hs;
-        hs << "fnv1a64:" << std::hex << h;
-        eff_ctx.input_sha256 = hs.str();
+        eff_ctx.input_sha256 = lab::sha256_hex_str(input_json);
     }
     const int budget_timeout_ms = (eff_ctx.timeout_ms == 0)
         ? 0
@@ -3606,134 +3597,30 @@ bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {
         return false;
     }
     std::filesystem::path out_file;
+    WorkerJobContext request;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        // CAD, sweep and screening outputs are not flight telemetry.
+        if (last_result_cmd_ != "6dof-fixed-wing" && last_result_cmd_ != "simulate") return false;
+        request = last_result_ctx_;
+        if ((!active_project_id_.empty() && request.project_id != active_project_id_) ||
+            request.revision_id != active_revision_id_ || request.document_revision != active_doc_revision_) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
-        out_file = last_out_file_.empty() ? (tmp_dir_ / "job_out.json") : last_out_file_;
+        out_file = last_out_file_;
     }
     std::ifstream ifs(lab::to_fs_path(out_file));
-    if (!ifs) return false;
-    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    auto parse_scalars = [&](const char *key) -> std::vector<double> {
-        std::vector<double> vals;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return vals;
-        auto pos = text.find('[', kpos);
-        auto end = (pos != std::string::npos) ? text.find(']', pos) : std::string::npos;
-        if (pos == std::string::npos || end == std::string::npos) return vals;
-        const char *p = text.c_str() + pos + 1;
-        const char *limit = text.c_str() + end;
-        while (p < limit) {
-            while (p < limit && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
-            if (p >= limit) break;
-            char *next = nullptr;
-            const double v = std::strtod(p, &next);
-            if (next == p) break;
-            vals.push_back(v);
-            p = next;
-        }
-        return vals;
-    };
-    auto parse_triples = [&](const char *key) -> std::vector<std::array<double, 3>> {
-        std::vector<std::array<double, 3>> pts;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return pts;
-        auto pos = text.find('[', kpos);
-        if (pos == std::string::npos) return pts;
-        int depth = 0;
-        for (std::size_t i = pos; i < text.size(); ++i) {
-            if (text[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    double x = 0, y = 0, z = 0;
-                    if (std::sscanf(text.c_str() + i + 1, "%lf , %lf , %lf", &x, &y, &z) == 3) {
-                        pts.push_back({x, y, z});
-                    }
-                }
-            } else if (text[i] == ']') {
-                --depth;
-                if (depth <= 0) break;
-            }
-        }
-        return pts;
-    };
-    auto parse_quats = [&](const char *key) -> std::vector<std::array<double, 4>> {
-        std::vector<std::array<double, 4>> qs;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return qs;
-        auto pos = text.find('[', kpos);
-        if (pos == std::string::npos) return qs;
-        int depth = 0;
-        for (std::size_t i = pos; i < text.size(); ++i) {
-            if (text[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    double w = 1, x = 0, y = 0, z = 0;
-                    if (std::sscanf(text.c_str() + i + 1, "%lf , %lf , %lf , %lf", &w, &x, &y, &z) == 4) {
-                        qs.push_back({w, x, y, z});
-                    }
-                }
-            } else if (text[i] == ']') {
-                --depth;
-                if (depth <= 0) break;
-            }
-        }
-        return qs;
-    };
-    auto pts = parse_triples("\"positions_m\"");
-    if (pts.empty()) pts = parse_triples("\"trajectory_positions_m\"");
-    if (pts.empty()) {
-        // Also support sixdof_fixed_wing.py telemetry format: {"telemetry": {"x": [...], "y": [...], "z": [...]}}
-        const auto xs = parse_scalars("\"x\"");
-        const auto ys = parse_scalars("\"y\"");
-        const auto zs = parse_scalars("\"z\"");
-        const std::size_t n = std::min({xs.size(), ys.size(), zs.size()});
-        if (n >= 2) {
-            pts.reserve(n);
-            for (std::size_t i = 0; i < n; ++i) pts.push_back({xs[i], ys[i], zs[i]});
-        }
-    }
-    if (!pts.empty()) {
-        summary.has_trajectory = true;
-        summary.playing = true;
-        summary.playback_time_s = 0.0f;
-        summary.traj_pos_m = std::move(pts);
-
-        auto t_vals = parse_scalars("\"times_s\"");
-        if (t_vals.size() != summary.traj_pos_m.size()) {
-            t_vals = parse_scalars("\"t\"");
-        }
-        if (t_vals.size() == summary.traj_pos_m.size() && t_vals.back() > 0.0) {
-            summary.traj_t_s = std::move(t_vals);
-            summary.duration_s = static_cast<float>(summary.traj_t_s.back());
-        } else {
-            summary.duration_s = 2.5f;
-            summary.traj_t_s.resize(summary.traj_pos_m.size());
-            for (std::size_t i = 0; i < summary.traj_pos_m.size(); ++i) {
-                summary.traj_t_s[i] = (summary.traj_pos_m.size() > 1)
-                                          ? (summary.duration_s * static_cast<double>(i) / static_cast<double>(summary.traj_pos_m.size() - 1))
-                                          : 0.0;
-            }
-        }
-
-        auto q_vals = parse_quats("\"quaternions_wxyz\"");
-        if (q_vals.size() != summary.traj_pos_m.size()) {
-            q_vals = parse_quats("\"q_wxyz\"");
-        }
-        if (q_vals.size() == summary.traj_pos_m.size()) {
-            summary.traj_quat_wxyz = std::move(q_vals);
-        } else {
-            summary.traj_quat_wxyz.assign(summary.traj_pos_m.size(), {1.0, 0.0, 0.0, 0.0});
-        }
-        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
-        return true;
-    }
-    summary.result_sha256.clear();
+    const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (load_flight_telemetry(text, request.input_sha256, summary)) return true;
+    summary.clear_trajectory();
+    summary.status_detail = "Flight result unavailable. Missing or inconsistent telemetry.";
+    std::lock_guard lock(mu_);
+    status_.last_ok = false;
+    status_.lifecycle_state = WorkerLifecycleState::Failed;
+    status_.failure_reason = "INVALID_TRAJECTORY_TELEMETRY";
+    status_.summary_line = summary.status_detail;
     return false;
 }
 

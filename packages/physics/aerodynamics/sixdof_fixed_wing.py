@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import math
 from typing import Any
 
@@ -136,6 +136,12 @@ def simulate_6dof_fixed_wing(
         omega_body=np.zeros(3, dtype=float),
     )
     controls = {"elevator_rad": elevator_rad, "aileron_rad": aileron_rad, "rudder_rad": rudder_rad, "thrust_n": thrust_n}
+    # Share the fixed-wing desktop RK4 step budget. Check it before
+    # allocating history, including finite inputs whose ratio overflows.
+    if not (math.isfinite(dt_s) and dt_s > 0 and math.isfinite(duration_s) and duration_s > 0):
+        raise ValueError("Invalid fixed-wing clock")
+    if duration_s / dt_s > 50_000:
+        raise ValueError("Fixed-wing clock exceeds 50000 steps")
     steps = max(1, math.ceil(duration_s / dt_s))
     states = [state.copy()]
     times = [0.0]
@@ -149,9 +155,12 @@ def simulate_6dof_fixed_wing(
             f_b, t_b, _ = compute_fixed_wing_wrench_body(aero, vel_body_m_s=v_b, omega_body_rad_s=om, rho_kg_m3=atm.density_kg_m3, controls=controls)
             return body.derivs(x, f_b, t_b, gravity=True)
 
-        state = rk4_step(_rhs, idx * dt_s, state, dt_s)
+        end = duration_s if idx + 1 == steps else min(duration_s, (idx + 1) * dt_s)
+        if end <= times[-1]:
+            break
+        state = rk4_step(_rhs, times[-1], state, end - times[-1])
         state[6:10] = normalize(state[6:10])
-        times.append(round((idx + 1) * dt_s, 6))
+        times.append(end)
         states.append(state.copy())
 
     arr = np.vstack(states)
@@ -159,6 +168,18 @@ def simulate_6dof_fixed_wing(
         "schema_version": "1.0",
         "model": "6dof_jsbsim_stability_derivatives",
         "aircraft_family": "fixed_wing",
+        "effective_config": {
+            "mass_kg": mass_kg,
+            "inertia_diag_kg_m2": list(inertia_diag_kg_m2),
+            "aero": asdict(aero),
+            "controls": controls,
+            "initial_airspeed_m_s": initial_airspeed_m_s,
+            "initial_altitude_m": initial_altitude_m,
+            "duration_s": duration_s,
+            "dt_s": dt_s,
+            "atmosphere": "isa_atmosphere_1976",
+            "gravity_m_s2": STANDARD_GRAVITY,
+        },
         "status": "completed",
         "final_position_m": arr[-1, 0:3].tolist(),
         "final_quaternion_wxyz": arr[-1, 6:10].tolist(),
@@ -170,6 +191,7 @@ def simulate_6dof_fixed_wing(
             "y": arr[:, 1].tolist(),
             "z": arr[:, 2].tolist(),
             "q_wxyz": arr[:, 6:10].tolist(),
+            "omega_body_rad_s": arr[:, 10:13].tolist(),
             "vx": arr[:, 3].tolist(),
             "vy": arr[:, 4].tolist(),
             "vz": arr[:, 5].tolist(),

@@ -1001,6 +1001,40 @@ struct LiveEvidenceSummary {
     std::vector<double> traj_t_s;
     std::vector<std::array<double, 3>> traj_pos_m;
     std::vector<std::array<double, 4>> traj_quat_wxyz;
+    std::vector<std::array<double, 3>> traj_vel_world_m_s;
+    std::vector<std::array<double, 3>> traj_omega_body_rad_s;
+    // Empty optional fields mean unavailable in this model.
+    std::vector<double> traj_soc_fraction;
+    std::vector<double> traj_pack_temperature_c;
+    std::vector<double> traj_electrical_energy_j;
+    std::vector<double> traj_external_work_j;
+    std::string flight_input_sha256;
+    std::string flight_config_sha256;
+    std::string flight_output_sha256;
+    std::string flight_mesh_sha256;
+    std::string flight_termination;
+    int trajectory_digest_version = 0;
+
+    void clear_trajectory() {
+        playing = has_trajectory = false;
+        playback_time_s = duration_s = 0.0f;
+        traj_t_s.clear();
+        traj_pos_m.clear();
+        traj_quat_wxyz.clear();
+        traj_vel_world_m_s.clear();
+        traj_omega_body_rad_s.clear();
+        traj_soc_fraction.clear();
+        traj_pack_temperature_c.clear();
+        traj_electrical_energy_j.clear();
+        traj_external_work_j.clear();
+        flight_input_sha256.clear();
+        flight_config_sha256.clear();
+        flight_output_sha256.clear();
+        flight_mesh_sha256.clear();
+        flight_termination.clear();
+        trajectory_digest_version = 0;
+        result_sha256.clear();
+    }
 
     // Curve samples for polar & rocket ascent charts
     std::vector<float> curve_alpha_deg;
