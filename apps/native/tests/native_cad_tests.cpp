@@ -3417,6 +3417,32 @@ static void run_f1_foundation_native_tests() {
     LAB_CHECK(wb_open->params.structural_material_id == "alu_6061_t6");
     LAB_CHECK(std::abs(wb_open->params.structural_youngs_modulus_pa - al_spec.youngs_modulus_pa) < 1e3);
 
+    {
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        wb->params.structural_material_id = "alu_6061_t6";
+        wb->rebuild_geometry();
+        auto &part = wb->params.active_part;
+        LAB_CHECK(part.density_kg_m3 == 2700.0f);
+        LAB_CHECK(part.density_source() == "material_catalog:alu_6061_t6");
+        LAB_CHECK(!wb->analysis_scene.solid_regions.empty());
+        LAB_CHECK(wb->analysis_scene.solid_regions.front().density_kg_m3 == 2700.0);
+        LAB_CHECK(std::abs(wb->analysis_scene.custom_part_mass_kg -
+            wb->analysis_scene.custom_part_volume_m3 * 2700.0) < 1e-6);
+        part.custom_density_override = true;
+        part.density_kg_m3 = 2450.0f;
+        part.density_provenance = "UNVERIFIED_ESTIMATE: \"density A\"";
+        wb->rebuild_geometry();
+        const auto overridden = wb->doc_meta.engineering_input_sha256;
+        const auto path = f1_dir / "density.aero.json";
+        LAB_CHECK(wb->save_project_file(path));
+        wb->new_project(aerolab::VehicleFamily::CustomPart);
+        LAB_CHECK(wb->open_project_file(path));
+        LAB_CHECK(part.custom_density_override && part.density_kg_m3 == 2450.0f);
+        LAB_CHECK(part.density_source() == "UNVERIFIED_ESTIMATE: \"density A\"");
+        LAB_CHECK(wb->analysis_scene.solid_regions.front().density_kg_m3 == 2450.0);
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == overridden);
+    }
+
     // UI09: Right-handed canonical XY workplane basis (u=+X, v=+Y, n=+Z)
     {
         aerolab::CustomPartParams wp_part;

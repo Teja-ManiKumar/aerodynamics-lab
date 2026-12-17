@@ -742,11 +742,11 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
                                             std::uint64_t design_rev_hash) {
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"part_name\": \"" << part.part_name << "\",\n"
+        << "  \"part_name\": " << lab::json::serialize_jcs(part.part_name) << ",\n"
         << "  \"design_rev_hash\": " << design_rev_hash << ",\n"
         << "  \"density_kg_m3\": " << part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"" << (part.custom_density_override ? "project_custom_density_override" : part.density_provenance) << "\",\n"
-        << "  \"material_name\": \"" << part.material_name << "\",\n"
+        << "  \"density_source\": " << lab::json::serialize_jcs(part.density_source()) << ",\n"
+        << "  \"material_name\": " << lab::json::serialize_jcs(part.material_name) << ",\n"
         << "  \"mesh_out_path\": \"" << mesh_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\",\n"
         << "  \"features\": [\n";

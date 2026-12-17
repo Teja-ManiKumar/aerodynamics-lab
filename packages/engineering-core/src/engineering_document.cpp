@@ -1545,6 +1545,10 @@ std::string compute_v2_engineering_input_sha256(const json::Value &doc_v2) {
         if (const auto *v = doc_v2.find(k)) {
             if (std::string(k) == "part_studio" && v->is_object()) {
                 json::Value ps_norm = *v;
+                if (const auto *source = ps_norm.find("density_override_source"); source && source->is_null()) {
+                    std::erase_if(*std::get_if<json::Object>(&ps_norm.data),
+                                  [](const auto &kv) { return kv.first == "density_override_source"; });
+                }
                 if (is_default_workplane(ps_norm.find("active_workplane"))) {
                     if (auto *obj = std::get_if<json::Object>(&ps_norm.data)) {
                         std::erase_if(*obj, [](const auto &kv) { return kv.first == "active_workplane"; });
@@ -2189,9 +2193,14 @@ bool validate_v2_document_strict(
         if (!ps->is_object()) return fail("invalid_project", "part_studio must be an object");
         if (!check_allowed_keys(*ps, "part_studio", {
                 "part_name", "sketch_kind", "width_m", "length_m", "thickness_m", "hole_radius_m",
-                "revolve_360", "circular_pattern_count", "material_name", "density_kg_m3",
+                "revolve_360", "circular_pattern_count", "material_name", "density_kg_m3", "density_override_source",
                 "freeform_mode", "picked_face_id", "active_workplane", "freeform_sketch",
                 "freeform_features", "attach_custom_part"})) return false;
+        if (const auto *source = ps->find("density_override_source"); source && !source->is_null()) {
+            if (!source->is_string() || source->get_string().empty() || !ps->find("density_kg_m3")) {
+                return fail("invalid_project", "Invalid part_studio density override");
+            }
+        }
         if (!chk_num(*ps, "width_m", "part_studio", true, false) ||
             !chk_num(*ps, "length_m", "part_studio", true, false) ||
             !chk_num(*ps, "thickness_m", "part_studio", true, false) ||

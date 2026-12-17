@@ -1152,6 +1152,16 @@ void AppWorkbench::update_selection_presentation() {
 
 void AppWorkbench::rebuild_geometry() {
     const auto t_reb0 = std::chrono::steady_clock::now();
+    auto &part = params.active_part;
+    if ((params.family == VehicleFamily::CustomPart || params.attach_custom_part) &&
+        !part.custom_density_override && part.density_provenance.starts_with("material_catalog:")) {
+        lab::StructuralMaterialSpec material{};
+        if (lab::lookup_structural_material(params.structural_material_id, material)) {
+            part.density_kg_m3 = static_cast<float>(material.density_kg_m3);
+            part.density_provenance = "material_catalog:" + material.id;
+            part.material_name = material.name;
+        }
+    }
     ++geometry_rebuild_count;
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
     // The fast design hash is used for display caches. Some engineering inputs
@@ -1995,6 +2005,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     if (!lab::lookup_structural_material(params.structural_material_id, mat_spec)) {
         export_banner = "REFUSED Conformal 3D solve (unknown structural material)";
         return;
+    }
+    if (params.family == VehicleFamily::CustomPart) {
+        mat_spec.density_kg_m3 = params.active_part.density_kg_m3;
     }
     auto idx_copy = analysis_scene.indices;
     auto fids_copy = analysis_scene.tri_face_ids;

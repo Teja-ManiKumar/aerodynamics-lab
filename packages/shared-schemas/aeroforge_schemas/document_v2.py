@@ -512,6 +512,7 @@ class CustomPartV2(DocV2Model):
     circular_pattern_count: int = Field(default=1, ge=1, le=64)
     material_name: str = "Carbon Fiber CFRP"
     density_kg_m3: Annotated[float, Field(gt=0.0)] = 1580.0
+    density_override_source: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     freeform_mode: bool = False
     picked_face_id: int = -1
     active_workplane: WorkplaneV2 = Field(default_factory=WorkplaneV2)

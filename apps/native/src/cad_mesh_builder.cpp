@@ -1096,17 +1096,14 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             lab::StructuralMaterialSpec custom_mat{};
             const std::string req_mat_id = params.structural_material_id.empty() ? "cfrp_quasi_iso" : params.structural_material_id;
             if (custom_sid != 0 && lab::lookup_structural_material(req_mat_id, custom_mat)) {
-                const bool custom_rho =
-                    params.active_part.custom_density_override ||
-                    (params.active_part.density_kg_m3 > 1.0f &&
-                     std::abs(static_cast<double>(params.active_part.density_kg_m3) - custom_mat.density_kg_m3) > 1e-3 &&
-                     req_mat_id == "cfrp_quasi_iso");
+                const bool custom_rho = params.active_part.custom_density_override ||
+                    !params.active_part.density_provenance.starts_with("material_catalog:");
                 SolidRegionMeta csm;
                 csm.solid_id = custom_sid;
                 csm.role_name = params.active_part.part_name;
                 csm.material_id = custom_mat.id;
                 csm.material_provenance = custom_rho
-                                              ? ("CUSTOM_PART_EXPLICIT_DENSITY_OVERRIDE:" + custom_mat.id)
+                                              ? (params.active_part.density_source() + ":" + custom_mat.id)
                                               : ("EXPLICIT_AUTHORED_MATERIAL:" + custom_mat.id);
                 csm.density_kg_m3 = custom_rho ? static_cast<double>(params.active_part.density_kg_m3)
                                                : custom_mat.density_kg_m3;

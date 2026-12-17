@@ -956,7 +956,7 @@ std::string WorkerIPC::build_part_payload_json(const AircraftDesignParams &param
         << "  \"revolve_360\": " << (params.active_part.revolve_360 ? "true" : "false") << ",\n"
         << "  \"circular_pattern_count\": " << params.active_part.circular_pattern_count << ",\n"
         << "  \"density_kg_m3\": " << params.active_part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"" << json_escape(params.active_part.custom_density_override ? "project_custom_density_override" : params.active_part.density_provenance) << "\",\n"
+        << "  \"density_source\": \"" << json_escape(params.active_part.density_source()) << "\",\n"
         << "  \"material_id\": \"" << json_escape(params.structural_material_id) << "\",\n"
         << "  \"airfoil_code\": \"" << json_escape(params.airfoil_code) << "\",\n"
         << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\"\n"
@@ -2016,6 +2016,9 @@ lab::json::Value build_owned_v2_doc_impl(
     ps.set("circular_pattern_count", params.active_part.circular_pattern_count);
     ps.set("material_name", params.active_part.material_name);
     ps.set("density_kg_m3", static_cast<double>(params.active_part.density_kg_m3));
+    if (params.active_part.custom_density_override) {
+        ps.set("density_override_source", params.active_part.density_source());
+    }
     ps.set("freeform_mode", params.active_part.freeform_mode);
     ps.set("picked_face_id", params.active_part.picked_face_id);
     ps.set("attach_custom_part", params.attach_custom_part);
@@ -2796,6 +2799,21 @@ bool WorkerIPC::load_document_v2_json(
         read_i(*ps, "circular_pattern_count", cand.active_part.circular_pattern_count);
         if (const auto *mn = ps->find("material_name"); mn && mn->is_string()) cand.active_part.material_name = mn->get_string();
         read_f(*ps, "density_kg_m3", cand.active_part.density_kg_m3, true);
+        if (const auto *src = ps->find("density_override_source"); src && src->is_string()) {
+            cand.active_part.custom_density_override = true;
+            cand.active_part.density_provenance = src->get_string();
+        } else {
+            lab::StructuralMaterialSpec material{};
+            if (lab::lookup_structural_material(cand.structural_material_id, material)) {
+                if (!ps->find("density_kg_m3")) cand.active_part.density_kg_m3 = static_cast<float>(material.density_kg_m3);
+                // Preserve authored legacy numbers without inventing a catalog source.
+                cand.active_part.density_provenance =
+                    std::abs(cand.active_part.density_kg_m3 - material.density_kg_m3) < 1e-3
+                    ? "material_catalog:" + material.id : "UNVERIFIED_ESTIMATE:legacy_part_density";
+            } else {
+                cand.active_part.density_provenance = "UNVERIFIED_ESTIMATE:unknown_material";
+            }
+        }
         read_b(*ps, "freeform_mode", cand.active_part.freeform_mode);
         read_i(*ps, "picked_face_id", cand.active_part.picked_face_id);
         read_b(*ps, "attach_custom_part", cand.attach_custom_part);

@@ -366,6 +366,12 @@ struct CustomPartParams {
     float density_kg_m3 = 1550.0f;
     bool custom_density_override = false;
     std::string density_provenance = "material_catalog:cfrp_quasi_iso";
+    std::string density_source() const {
+        if (custom_density_override && (density_provenance.empty() || density_provenance.starts_with("material_catalog:"))) {
+            return "UNVERIFIED_ESTIMATE:project_custom_density_override";
+        }
+        return density_provenance;
+    }
     bool freeform_mode = false;
     int picked_face_id = -1;
     WorkplaneSpec active_workplane{};
