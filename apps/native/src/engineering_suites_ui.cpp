@@ -80,6 +80,86 @@ void draw_bode_and_carpet_chart(const char *title, const std::vector<double> &xs
 
 } // namespace
 
+// Auxiliary calculations are transient. No example or export may cross
+// a project, engineering revision or replacement mesh boundary.
+struct EngineeringExamples {
+    std::string project, revision, input_digest, mesh_digest;
+    float hs_mach = 12.0f, hs_alt_km = 48.0f, hs_nose_r = 0.18f;
+    float vof_speed = 14.5f, vof_trim = 5.5f, vof_dead = 18.0f;
+    float hyg_temp = 135.0f, hyg_moist = 1.1f, hyg_hrs = 2000.0f;
+    lab::UnstructuredFvmResult poly_res{};
+    lab::HypersonicRealGasResult hs_res{};
+    lab::VofPlaningResult vof_res{};
+    lab::HygrothermalCreepResult hyg_res{};
+    lab::Coupled4WayResult c4_res{};
+    lab::DynamicMechanismResult dm_res{};
+    lab::EsEkf15Result ekf_res{};
+    lab::Swarm3dResult sw_res{};
+    lab::Tier2EnduranceResult t2_res{};
+    bool mav_crc_ok = false;
+    lab::CoupledEnvSuiteReport env_rep;
+    lab::TransitionTransportResult g04_res{};
+    lab::Naca0012PolarResult g05_res{};
+    lab::ShockCapturingResult g06_res{};
+    lab::MortarLoadResult g26_res{};
+    lab::EigenBucklingResult g29_res{};
+    lab::RainflowFatigueResult g30_res{};
+    lab::CoupledFsiThermalResult live_fsi_res{};
+    lab::ConvergentEditResult nx_conv_res{};
+    lab::ClassAMicronSculptResult nx_sculpt_res{};
+    lab::PmiFaiResult nx_pmi_res{};
+    lab::AeroSheetMetalResult nx_sm_res{};
+    lab::RoutingDrcResult nx_route_res{};
+    lab::KnowledgewareAuditResult nx_kw_res{};
+    lab::WrappedMosaicMeshResult pro_wrap_res{};
+    lab::TfmCombustionResult pro_tfm_res{};
+    lab::NewmanAbuseResult pro_p2d_res{};
+    lab::FwhAcousticsResult pro_fwh_res{};
+    lab::CzmDcbResult pro_czm_res{};
+    lab::CraigBamptonCmsResult pro_cms_res{};
+    std::string suite_refusal_note;
+    lab::OpenClGpuSolveResult ocl_res{};
+    lab::SchwarzDecompResult schw_res{};
+    lab::UnstructuredCompRansResult uc_rans_res{};
+    lab::ChemkinSpeciesResult chem_res{};
+    lab::MotorEmLossResult em_res{};
+    lab::OctreeLodBenchmarkResult lod50_res{};
+    bool amr_ready = false, fea_adj_ready = false, rob_ready = false;
+    lab::AmrPrismReport amr_rep{};
+    lab::AdvancedFeaReport adv_fea{};
+    lab::DiscreteAdjointReport adj_rep{};
+    lab::TopologyFuzzReport fuzz_rep{};
+    lab::HilJitterFaultReport hil_rep{};
+    lab::SobolUqReport uq_rep{};
+    bool opt_ready = false, psd_ready = false, ext_ready = false, auto_ran = false;
+    lab::TopologyOptReport topo_rep{};
+    lab::RandomPsdReport psd_rep{};
+    lab::OversetSlidingReport ovs_rep{};
+    lab::MechanismReactionReport mech_rep{};
+    lab::IcingAccretionReport ice_rep{};
+    lab::DomainDecompReport rcb_rep{};
+    float target_vf = 0.40f, psd_g2 = 0.04f, oat_ice = -8.0f, lwc_ice = 0.65f, crank_deg = 45.0f;
+};
+
+EngineeringSuiteState::EngineeringSuiteState() = default;
+EngineeringSuiteState::~EngineeringSuiteState() = default;
+
+bool EngineeringSuiteState::matches(const DocumentIdentityMeta &doc, const std::string &mesh) const {
+    return cache_ && cache_->project == doc.project_id && cache_->revision == doc.revision_id &&
+           cache_->input_digest == doc.engineering_input_sha256 && cache_->mesh_digest == mesh;
+}
+
+EngineeringExamples &EngineeringSuiteState::examples_for(const DocumentIdentityMeta &doc, const std::string &mesh) {
+    if (!matches(doc, mesh)) {
+        cache_ = std::make_unique<EngineeringExamples>();
+        cache_->project = doc.project_id;
+        cache_->revision = doc.revision_id;
+        cache_->input_digest = doc.engineering_input_sha256;
+        cache_->mesh_digest = mesh;
+    }
+    return *cache_;
+}
+
 void VerificationJob::start() {
     if (running()) return;
     report.reset();
@@ -123,7 +203,7 @@ void VerificationJob::cancel_and_wait() {
 }
 
 void draw_engineering_suites_window(
-    VerificationJob &verification,
+    EngineeringSuiteState &suite,
     AircraftDesignParams &params,
     const LiveEvidenceSummary &evidence,
     const EmbeddedCfdFeaCache &cfd_fea,
@@ -137,8 +217,9 @@ void draw_engineering_suites_window(
     const std::function<void()> &run_nonlinear_fea,
     const std::function<void()> &run_conformal_3d_solve,
     const DocumentIdentityMeta *doc_meta) {
+    auto &verification = suite.verification;
     verification.poll();
-    if (!params.show_engineering_suites) {
+    if (!params.show_engineering_suites || !doc_meta) {
         return;
     }
     ImGui::SetNextWindowSize(ImVec2(610.0f, 560.0f), ImGuiCond_FirstUseEver);
@@ -146,6 +227,8 @@ void draw_engineering_suites_window(
         ImGui::End();
         return;
     }
+    auto &examples = suite.examples_for(*doc_meta, scene.analysis_mesh_sha256);
+    ImGui::TextWrapped("Development calculations. Example results provide no physical signoff.");
     bool changed = false;
     if (ImGui::BeginTabBar("EngSuitesTabs")) {
         const int target_tab = params.suites_active_tab;
@@ -504,99 +587,88 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Poly-FVM, Hypersonic & VOF")) {
-            static float hs_mach = 12.0f, hs_alt_km = 48.0f, hs_nose_r = 0.18f;
-            static float vof_speed = 14.5f, vof_trim = 5.5f, vof_dead = 18.0f;
-            static float hyg_temp = 135.0f, hyg_moist = 1.1f, hyg_hrs = 2000.0f;
-            static lab::UnstructuredFvmResult poly_res{};
-            static lab::HypersonicRealGasResult hs_res{};
-            static lab::VofPlaningResult vof_res{};
-            static lab::HygrothermalCreepResult hyg_res{};
 
-            ImGui::Text("1. Arbitrary Unstructured Tetrahedral & Dual-Polyhedral FVM:");
+            ImGui::Text("1. Reference box mesh with project airspeed (minimum 4 m/s)");
             if (ImGui::Button("Solve Unstructured Poly-FVM (C++20)")) {
                 lab::UnstructuredFvmConfig ucfg;
                 ucfg.nx_div = 10; ucfg.ny_div = 5; ucfg.nz_div = 5;
                 ucfg.airspeed_m_s = std::max(4.0f, params.airspeed_m_s);
-                poly_res = lab::solve_unstructured_poly_fvm(ucfg);
-                export_banner = poly_res.valid ? "Solved unstructured tet/polyhedral FVM" : "Unstructured FVM check failed";
+                examples.poly_res = lab::solve_unstructured_poly_fvm(ucfg);
+                export_banner = examples.poly_res.valid ? "Solved reference tet/polyhedral FVM box" : "Unstructured FVM check failed";
             }
-            if (poly_res.valid) {
+            if (examples.poly_res.valid) {
                 ImGui::SameLine();
                 if (ImGui::Button("Export .vtu (ParaView XML)")) {
                     const auto exp_dir = ipc ? ipc->exports_dir() : lab::resolve_writable_state_dir({}, "exports");
                     std::error_code ec;
                     lab::create_directories_long_safe(exp_dir, ec);
                     const auto vtu_p = exp_dir / "unstructured_poly_fvm.vtu";
-                    export_banner = lab::export_unstructured_vtu(poly_res, vtu_p.string())
+                    export_banner = lab::export_unstructured_vtu(examples.poly_res, vtu_p.string())
                                         ? (std::string("Exported ParaView XML UnstructuredGrid -> ") + vtu_p.string())
                                         : "Failed to write .vtu";
                 }
                 ImGui::Text("Cells: %d Tets + %d Hex/Poly | Faces=%d | GG Grad Err=%.2e | Mass Imb=%.2f%% | dP=%.1f Pa",
-                            poly_res.n_tet_cells, poly_res.n_poly_cells, poly_res.n_faces,
-                            poly_res.green_gauss_linear_error, poly_res.mass_flux_imbalance_pct, poly_res.pressure_drop_pa);
+                            examples.poly_res.n_tet_cells, examples.poly_res.n_poly_cells, examples.poly_res.n_faces,
+                            examples.poly_res.green_gauss_linear_error, examples.poly_res.mass_flux_imbalance_pct, examples.poly_res.pressure_drop_pa);
             }
 
             ImGui::Separator();
             ImGui::Text("2. 5-Species Equilibrium Hypersonic Real-Gas & Fay-Riddell TPS Heating:");
-            ImGui::SliderFloat("Hypersonic Mach", &hs_mach, 3.0f, 25.0f, "M %.1f");
-            ImGui::SliderFloat("Altitude (km)", &hs_alt_km, 15.0f, 85.0f, "%.1f km");
-            ImGui::SliderFloat("Nose Radius (m)", &hs_nose_r, 0.02f, 0.60f, "%.2f m");
+            if (ImGui::SliderFloat("Hypersonic Mach", &examples.hs_mach, 3.0f, 25.0f, "M %.1f")) examples.hs_res = {};
+            if (ImGui::SliderFloat("Altitude (km)", &examples.hs_alt_km, 15.0f, 85.0f, "%.1f km")) examples.hs_res = {};
+            if (ImGui::SliderFloat("Nose Radius (m)", &examples.hs_nose_r, 0.02f, 0.60f, "%.2f m")) examples.hs_res = {};
             if (ImGui::Button("Evaluate Real-Gas Aerothermodynamics")) {
                 lab::HypersonicRealGasParams hp;
-                hp.mach = hs_mach; hp.altitude_km = hs_alt_km; hp.nose_radius_m = hs_nose_r;
-                hs_res = lab::evaluate_hypersonic_real_gas(hp);
+                hp.mach = examples.hs_mach; hp.altitude_km = examples.hs_alt_km; hp.nose_radius_m = examples.hs_nose_r;
+                examples.hs_res = lab::evaluate_hypersonic_real_gas(hp);
             }
-            if (hs_res.valid) {
+            if (examples.hs_res.valid) {
                 ImGui::Text("gamma_eff=%.3f | T0_ideal=%.0f K -> T0_real=%.0f K | rho2/rho1=%.2f | P0=%.1f kPa",
-                            hs_res.gamma_eff, hs_res.ideal_gas_stagnation_t_k, hs_res.real_gas_stagnation_t_k,
-                            hs_res.normal_shock_density_ratio, hs_res.stagnation_pressure_kpa);
+                            examples.hs_res.gamma_eff, examples.hs_res.ideal_gas_stagnation_t_k, examples.hs_res.real_gas_stagnation_t_k,
+                            examples.hs_res.normal_shock_density_ratio, examples.hs_res.stagnation_pressure_kpa);
                 ImGui::Text("Species Y: N2=%.3f O2=%.3f NO=%.3f O=%.3f N=%.3f | q_tot=%.1f W/cm2 | Tw=%.0f K",
-                            hs_res.y_n2, hs_res.y_o2, hs_res.y_no, hs_res.y_o_atom, hs_res.y_n_atom,
-                            hs_res.total_stagnation_heat_w_cm2, hs_res.radiation_eq_wall_temp_k);
+                            examples.hs_res.y_n2, examples.hs_res.y_o2, examples.hs_res.y_no, examples.hs_res.y_o_atom, examples.hs_res.y_n_atom,
+                            examples.hs_res.total_stagnation_heat_w_cm2, examples.hs_res.radiation_eq_wall_temp_k);
             }
 
             ImGui::Separator();
             ImGui::Text("3. 2-Phase Eulerian VOF Seaplane Planing & Spray:");
-            ImGui::SliderFloat("Hull Speed (m/s)", &vof_speed, 4.0f, 32.0f, "%.1f m/s");
-            ImGui::SliderFloat("Hull Trim (deg)", &vof_trim, 1.5f, 14.0f, "%.1f deg");
-            ImGui::SliderFloat("Deadrise (deg)", &vof_dead, 0.0f, 35.0f, "%.1f deg");
+            if (ImGui::SliderFloat("Hull Speed (m/s)", &examples.vof_speed, 4.0f, 32.0f, "%.1f m/s")) examples.vof_res = {};
+            if (ImGui::SliderFloat("Hull Trim (deg)", &examples.vof_trim, 1.5f, 14.0f, "%.1f deg")) examples.vof_res = {};
+            if (ImGui::SliderFloat("Deadrise (deg)", &examples.vof_dead, 0.0f, 35.0f, "%.1f deg")) examples.vof_res = {};
             if (ImGui::Button("Solve VOF Free-Surface Spray")) {
                 lab::VofPlaningParams vp;
-                vp.speed_m_s = vof_speed; vp.trim_deg = vof_trim; vp.deadrise_deg = vof_dead;
-                vof_res = lab::solve_vof_seaplane_planing(vp);
+                vp.speed_m_s = examples.vof_speed; vp.trim_deg = examples.vof_trim; vp.deadrise_deg = examples.vof_dead;
+                examples.vof_res = lab::solve_vof_seaplane_planing(vp);
             }
-            if (vof_res.valid) {
+            if (examples.vof_res.valid) {
                 ImGui::Text("Cv=%.2f | VOF Lift=%.1f N (Savitsky %.1f N, Agree=%.1f%%) | Drag=%.1f N | Crest=%.3f mm",
-                            vof_res.froude_beam, vof_res.vof_hydro_lift_n, vof_res.savitsky_lift_n,
-                            vof_res.vof_savitsky_agreement_pct, vof_res.vof_hydro_drag_n, vof_res.wave_crest_m * 1000.0);
+                            examples.vof_res.froude_beam, examples.vof_res.vof_hydro_lift_n, examples.vof_res.savitsky_lift_n,
+                            examples.vof_res.vof_savitsky_agreement_pct, examples.vof_res.vof_hydro_drag_n, examples.vof_res.wave_crest_m * 1000.0);
             }
 
             ImGui::Separator();
             ImGui::Text("4. Composite Hygrothermal Swelling & Norton-Bailey Creep:");
-            ImGui::SliderFloat("Service Temp (C)", &hyg_temp, 20.0f, 200.0f, "%.0f C");
-            ImGui::SliderFloat("Moisture Uptake (%)", &hyg_moist, 0.0f, 2.5f, "%.2f %%");
-            ImGui::SliderFloat("Service Exposure (h)", &hyg_hrs, 100.0f, 10000.0f, "%.0f hr");
+            if (ImGui::SliderFloat("Service Temp (C)", &examples.hyg_temp, 20.0f, 200.0f, "%.0f C")) examples.hyg_res = {};
+            if (ImGui::SliderFloat("Moisture Uptake (%)", &examples.hyg_moist, 0.0f, 2.5f, "%.2f %%")) examples.hyg_res = {};
+            if (ImGui::SliderFloat("Service Exposure (h)", &examples.hyg_hrs, 100.0f, 10000.0f, "%.0f hr")) examples.hyg_res = {};
             if (ImGui::Button("Evaluate Hygrothermal + Creep")) {
                 lab::HygrothermalCreepParams hcp;
-                hcp.temp_c = hyg_temp; hcp.moisture_pct = hyg_moist; hcp.exposure_hours = hyg_hrs;
-                hyg_res = lab::evaluate_hygrothermal_creep(hcp);
+                hcp.temp_c = examples.hyg_temp; hcp.moisture_pct = examples.hyg_moist; hcp.exposure_hours = examples.hyg_hrs;
+                examples.hyg_res = lab::evaluate_hygrothermal_creep(hcp);
             }
-            if (hyg_res.valid) {
+            if (examples.hyg_res.valid) {
                 ImGui::Text("Swelling=%.0f ue | Mismatch=%.1f MPa | Wet Tg Margin=%.1f C | Creep=%.1f ue | FoS=%.2f [%s]",
-                            hyg_res.hygro_swelling_strain_ue, hyg_res.thermal_mismatch_stress_mpa,
-                            hyg_res.wet_tg_margin_c, hyg_res.norton_creep_strain_ue,
-                            hyg_res.net_safety_factor, hyg_res.durability_ok ? "OK" : "DERATE");
+                            examples.hyg_res.hygro_swelling_strain_ue, examples.hyg_res.thermal_mismatch_stress_mpa,
+                            examples.hyg_res.wet_tg_margin_c, examples.hyg_res.norton_creep_strain_ue,
+                            examples.hyg_res.net_safety_factor, examples.hyg_res.durability_ok ? "OK" : "DERATE");
             }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("4-Way FSI, ES-EKF & Swarm")) {
-            static lab::Coupled4WayResult c4_res{};
-            static lab::DynamicMechanismResult dm_res{};
-            static lab::EsEkf15Result ekf_res{};
-            static lab::Swarm3dResult sw_res{};
-            static lab::Tier2EnduranceResult t2_res{};
-            static bool mav_crc_ok = false;
 
+            ImGui::TextWrapped("Reduced wing example using span, root chord, incidence, heat flux and airspeed "
+                               "(minimum 8 m/s). Mechanism, environment, sensor, swarm and endurance runs use fixtures.");
             if (ImGui::Button("Run 4-Way Coupled Aero-FEA-Thermal-Power")) {
                 lab::Coupled4WayParams cp;
                 cp.airspeed_m_s = std::max(8.0f, params.airspeed_m_s);
@@ -604,30 +676,29 @@ void draw_engineering_suites_window(
                 cp.wingspan_m = params.wingspan_m;
                 cp.root_chord_m = params.root_chord_m;
                 cp.wall_heat_flux_w_m2 = params.wall_heat_flux_w_m2;
-                c4_res = lab::solve_coupled_4way_multiphysics(cp);
+                examples.c4_res = lab::solve_coupled_4way_multiphysics(cp);
             }
             ImGui::SameLine();
             if (ImGui::Button("Run Dynamic Closed-Loop Mates Sweep")) {
-                dm_res = lab::solve_dynamic_mechanism_trajectory(220.0, 420.0, 36);
+                examples.dm_res = lab::solve_dynamic_mechanism_trajectory(220.0, 420.0, 36);
             }
             ImGui::SameLine();
-            static lab::CoupledEnvSuiteReport env_rep;
             if (ImGui::Button("Run Coupled Environmental Suite (4 Cases)")) {
-                env_rep = lab::run_coupled_aircraft_environment_suite();
+                examples.env_rep = lab::run_coupled_aircraft_environment_suite();
             }
-            if (c4_res.valid) {
+            if (examples.c4_res.valid) {
                 ImGui::Text("4-Way FSI (%d it, rho=%.3f): RigidL=%.1f N -> ElasticL=%.1f N | TipW=%.2f mm Twist=%.2f deg | Vbus=%.2f V",
-                            c4_res.fsi_iterations, c4_res.air_density_used_kg_m3, c4_res.rigid_lift_n, c4_res.elastic_lift_n,
-                            c4_res.tip_deflection_mm, c4_res.tip_twist_deg, c4_res.battery_bus_voltage_v);
-            } else if (c4_res.battery_voltage_collapse || c4_res.twist_diverged) {
-                ImGui::Text("4-Way FSI REFUSED: %s", c4_res.termination_reason.c_str());
+                            examples.c4_res.fsi_iterations, examples.c4_res.air_density_used_kg_m3, examples.c4_res.rigid_lift_n, examples.c4_res.elastic_lift_n,
+                            examples.c4_res.tip_deflection_mm, examples.c4_res.tip_twist_deg, examples.c4_res.battery_bus_voltage_v);
+            } else if (examples.c4_res.battery_voltage_collapse || examples.c4_res.twist_diverged) {
+                ImGui::Text("4-Way FSI REFUSED: %s", examples.c4_res.termination_reason.c_str());
             }
-            if (dm_res.valid) {
+            if (examples.dm_res.valid) {
                 ImGui::Text("Dynamic Mechanism (%d stations): PeakPin=%.1f N | CrankTau=%.2f Nm | Lewis=%.1f MPa",
-                            dm_res.stations, dm_res.peak_pin_force_n, dm_res.peak_crank_torque_nm, dm_res.peak_gear_lewis_mpa);
+                            examples.dm_res.stations, examples.dm_res.peak_pin_force_n, examples.dm_res.peak_crank_torque_nm, examples.dm_res.peak_gear_lewis_mpa);
             }
-            if (env_rep.valid) {
-                for (const auto &ec : env_rep.cases) {
+            if (examples.env_rep.valid) {
+                for (const auto &ec : examples.env_rep.cases) {
                     ImGui::Text("Env[%s]: rho=%.3f AltErr=%.3fm Vmin=%.2fV Ice=%.4fkg",
                                 ec.case_name.c_str(), ec.air_density_kg_m3, ec.rms_altitude_error_m,
                                 ec.min_bus_voltage_v, ec.accreted_ice_mass_kg);
@@ -636,51 +707,44 @@ void draw_engineering_suites_window(
 
             ImGui::Separator();
             if (ImGui::Button("Run 15-State ES-EKF (GPS Outage) + MAVLink v2 CRC")) {
-                ekf_res = lab::run_es_ekf15_sensor_fusion(6.0, 0.005, 2.5, 4.0);
+                examples.ekf_res = lab::run_es_ekf15_sensor_fusion(6.0, 0.005, 2.5, 4.0);
                 auto frm = lab::encode_mavlink_v2_frame(17, 1, 1, 30, {0x10, 0x20, 0x30, 0x40});
-                mav_crc_ok = lab::verify_mavlink_v2_crc(frm);
+                examples.mav_crc_ok = lab::verify_mavlink_v2_crc(frm);
             }
             ImGui::SameLine();
             if (ImGui::Button("Run 8-UAV 3D Swarm")) {
-                sw_res = lab::simulate_multi_uav_swarm_3d(8, 22.0, 1.6);
+                examples.sw_res = lab::simulate_multi_uav_swarm_3d(8, 22.0, 1.6);
             }
             ImGui::SameLine();
             if (ImGui::Button("Tier-2 10k Endurance")) {
-                t2_res = lab::run_long_session_tier2_endurance(10000);
+                examples.t2_res = lab::run_long_session_tier2_endurance(10000);
             }
-            if (ekf_res.valid) {
+            if (examples.ekf_res.valid) {
                 ImGui::Text("ES-EKF15: GPS RMSE=%.3f m -> EKF RMSE=%.3f m | Post-Outage=%.3f m | MAVLink CRC=%s",
-                            ekf_res.raw_gps_rmse_m, ekf_res.esekf_pos_rmse_m, ekf_res.post_outage_err_m,
-                            mav_crc_ok ? "OK" : "FAIL");
+                            examples.ekf_res.raw_gps_rmse_m, examples.ekf_res.esekf_pos_rmse_m, examples.ekf_res.post_outage_err_m,
+                            examples.mav_crc_ok ? "OK" : "FAIL");
             }
-            if (sw_res.valid) {
+            if (examples.sw_res.valid) {
                 ImGui::Text("3D Swarm (%d UAVs): MinSep=%.2f m | MaxGoalErr=%.2f m [%s]",
-                            sw_res.num_agents, sw_res.min_interagent_sep_m, sw_res.max_goal_error_m,
-                            sw_res.collision_free ? "COLLISION_FREE" : "CONFLICT");
+                            examples.sw_res.num_agents, examples.sw_res.min_interagent_sep_m, examples.sw_res.max_goal_error_m,
+                            examples.sw_res.collision_free ? "COLLISION_FREE" : "CONFLICT");
             }
-            if (t2_res.valid) {
+            if (examples.t2_res.valid) {
                 ImGui::Text("Tier-2 Endurance: %d cycles | OpenMP=%d threads | Scratch=%.2f KiB | Drift=%s",
-                            t2_res.cycles_completed, t2_res.omp_threads, t2_res.peak_scratch_kib,
-                            t2_res.zero_drift_ok ? "ZERO" : "ERR");
+                            examples.t2_res.cycles_completed, examples.t2_res.omp_threads, examples.t2_res.peak_scratch_kib,
+                            examples.t2_res.zero_drift_ok ? "ZERO" : "ERR");
             }
             ImGui::Separator();
-            static lab::TransitionTransportResult g04_res{};
-            static lab::Naca0012PolarResult g05_res{};
-            static lab::ShockCapturingResult g06_res{};
-            static lab::MortarLoadResult g26_res{};
-            static lab::EigenBucklingResult g29_res{};
-            static lab::RainflowFatigueResult g30_res{};
-            static lab::CoupledFsiThermalResult live_fsi_res{};
             if (ImGui::Button("Run Live Transition, Shock, Buckling, Fatigue & 2-Way FSI")) {
                 const double t_amb_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
                 const double a_amb = std::sqrt(1.4 * 287.052874 * t_amb_k);
                 const double re_live = std::clamp(1.225 * std::max(2.0, static_cast<double>(params.airspeed_m_s)) * std::max(0.05, static_cast<double>(params.root_chord_m)) / 1.81e-5, 5.0e4, 2.5e7);
                 const double mach_live = std::clamp(std::max(10.0, static_cast<double>(params.airspeed_m_s)) / a_amb, 0.08, 4.5);
                 const double wedge_deg = std::clamp(std::abs(static_cast<double>(params.alpha_deg)) + 8.0, 2.0, 25.0);
-                g04_res = lab::solve_gamma_retheta_transition(re_live, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
-                g05_res = lab::validate_naca0012_stall_polar();
-                g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, std::max(1.25, mach_live), wedge_deg);
-                g26_res = lab::verify_mortar_load_conservation(48, 30);
+                examples.g04_res = lab::solve_gamma_retheta_transition(re_live, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
+                examples.g05_res = lab::validate_naca0012_stall_polar();
+                examples.g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, std::max(1.25, mach_live), wedge_deg);
+                examples.g26_res = lab::verify_mortar_load_conservation(48, 30);
                 const double spar_t_mm = std::max(2.0, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 100.0));
                 const double spar_h_m = std::max(0.008, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 0.85));
                 const double spar_w_m = std::max(0.02, static_cast<double>(params.root_chord_m * 0.35));
@@ -689,9 +753,9 @@ void draw_engineering_suites_window(
                                          2.0 * (spar_w_m * spar_wall_m) * std::pow(0.5 * spar_h_m, 2.0);
                 const double spar_ei_nm2 = std::max(25.0, 68.9e9 * spar_i_m4);
                 const double load_peak_n = std::max(80.0, std::abs(evidence.lift_n) * params.fea_load_factor_g);
-                g29_res = lab::solve_fe_eigenvalue_buckling(std::max(0.3, static_cast<double>(params.wingspan_m) * 0.5), spar_ei_nm2, 16);
+                examples.g29_res = lab::solve_fe_eigenvalue_buckling(std::max(0.3, static_cast<double>(params.wingspan_m) * 0.5), spar_ei_nm2, 16);
                 const double sigma_1g_mpa = std::clamp(load_peak_n / (spar_t_mm * 0.8), 15.0, 380.0);
-                g30_res = lab::evaluate_rainflow_fatigue_spectrum(
+                examples.g30_res = lab::evaluate_rainflow_fatigue_spectrum(
                     {0.15 * sigma_1g_mpa, sigma_1g_mpa, 0.30 * sigma_1g_mpa, 0.85 * sigma_1g_mpa,
                      0.40 * sigma_1g_mpa, 1.25 * sigma_1g_mpa, 0.10 * sigma_1g_mpa, 0.90 * sigma_1g_mpa, 0.15 * sigma_1g_mpa}, 520.0);
                 lab::CoupledFsiThermalConfig fcfg;
@@ -705,21 +769,21 @@ void draw_engineering_suites_window(
                 fcfg.aero.alpha_deg = static_cast<double>(params.alpha_deg);
                 fcfg.ambient_temp_k = 273.15 + static_cast<double>(params.oat_c);
                 fcfg.battery_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
-                live_fsi_res = lab::solve_coupled_fsi_thermal_mission(fcfg);
+                examples.live_fsi_res = lab::solve_coupled_fsi_thermal_mission(fcfg);
             }
-            if (g04_res.valid) {
+            if (examples.g04_res.valid) {
                 ImGui::Text("G04 1D BL gamma-Re_theta (not 3D-coupled): x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f (beta=%.2f deg)",
-                            g04_res.transition_x_c, g05_res.linear_rmse, g06_res.sod_rho_l1_error, g06_res.oblique_beta_analytic_deg);
+                            examples.g04_res.transition_x_c, examples.g05_res.linear_rmse, examples.g06_res.sod_rho_l1_error, examples.g06_res.oblique_beta_analytic_deg);
                 ImGui::Text("G26 Mortar dF=%.2e N | G29 EigenBuckle err=%.3f%% | G30 Rainflow=%d cyc (Life=%.0f flts)",
-                            g26_res.force_conservation_err_n, g29_res.buckling_rel_error_pct,
-                            g30_res.total_cycles, g30_res.spectrum_life_flights);
+                            examples.g26_res.force_conservation_err_n, examples.g29_res.buckling_rel_error_pct,
+                            examples.g30_res.total_cycles, examples.g30_res.spectrum_life_flights);
             }
-            if (live_fsi_res.valid) {
+            if (examples.live_fsi_res.valid) {
                 ImGui::Text("2-Way FSI (%d it%s): CL %.3f->%.3f | TipW=%.2fmm Twist=%.2fdeg | Tbatt=%.1fC Tmot=%.1fC Derate=%.1f%%",
-                            live_fsi_res.fsi_iterations, live_fsi_res.fsi_converged ? ",conv" : "",
-                            live_fsi_res.rigid_cl, live_fsi_res.aeroelastic_cl,
-                            live_fsi_res.wingtip_deflection_mm, live_fsi_res.elastic_tip_twist_deg,
-                            live_fsi_res.peak_battery_temp_c, live_fsi_res.peak_motor_temp_c, live_fsi_res.thrust_derate_pct);
+                            examples.live_fsi_res.fsi_iterations, examples.live_fsi_res.fsi_converged ? ",conv" : "",
+                            examples.live_fsi_res.rigid_cl, examples.live_fsi_res.aeroelastic_cl,
+                            examples.live_fsi_res.wingtip_deflection_mm, examples.live_fsi_res.elastic_tip_twist_deg,
+                            examples.live_fsi_res.peak_battery_temp_c, examples.live_fsi_res.peak_motor_temp_c, examples.live_fsi_res.thrust_derate_pct);
             }
             ImGui::Separator();
             const char *conf_tiers[] = {"Coarse (~8k cells)", "Medium (~25k adaptive)", "Fine (~70k)"};
@@ -752,7 +816,7 @@ void draw_engineering_suites_window(
                 const bool rr_qual = rr.converged && rr.mass_conservation_available && (rr.global_mass_imbalance_pct < 2.0) &&
                                      rr.momentum_conservation_available && rr.energy_conservation_available;
                 ImGui::Text("Conformal Comp-RANS [%s] (%s): CL=%s CD=%s | Cf=%.5f | Model=%s Wall=%s",
-                            rr.termination_reason.c_str(), rr_qual ? "Qualified" : "Unqualified",
+                            rr.termination_reason.c_str(), rr_qual ? "Residual and mass checks only" : "Unqualified",
                             rr.coeffs_available ? std::to_string(rr.cl).c_str() : "N/A",
                             rr.coeffs_available ? std::to_string(rr.cd).c_str() : "N/A",
                             rr.mean_cf, rr.turbulence_model_label.c_str(), rr.wall_treatment_label.c_str());
@@ -767,24 +831,11 @@ void draw_engineering_suites_window(
                 }
             }
             ImGui::Separator();
-            static lab::ConvergentEditResult nx_conv_res{};
-            static lab::ClassAMicronSculptResult nx_sculpt_res{};
-            static lab::PmiFaiResult nx_pmi_res{};
-            static lab::AeroSheetMetalResult nx_sm_res{};
-            static lab::RoutingDrcResult nx_route_res{};
-            static lab::KnowledgewareAuditResult nx_kw_res{};
-            static lab::WrappedMosaicMeshResult pro_wrap_res{};
-            static lab::TfmCombustionResult pro_tfm_res{};
-            static lab::NewmanAbuseResult pro_p2d_res{};
-            static lab::FwhAcousticsResult pro_fwh_res{};
-            static lab::CzmDcbResult pro_czm_res{};
-            static lab::CraigBamptonCmsResult pro_cms_res{};
-            static std::string suite_refusal_note;
             if (ImGui::Button("Run NX/CATIA CAD, PMI & Knowledgeware Suite (Active Scene)")) {
                 if (scene.vertices.empty() || scene.indices.size() < 12) {
-                    suite_refusal_note = "REFUSED: Active scene has no watertight mesh triangles loaded.";
+                    examples.suite_refusal_note = "REFUSED: Active scene has no watertight mesh triangles loaded.";
                 } else {
-                    suite_refusal_note.clear();
+                    examples.suite_refusal_note.clear();
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
@@ -795,71 +846,65 @@ void draw_engineering_suites_window(
                         bmin[2] = std::min<double>(bmin[2], v.pz); bmax[2] = std::max<double>(bmax[2], v.pz);
                     }
                     const int pf = std::max(0, params.active_part.picked_face_id);
-                    nx_conv_res = lab::solve_convergent_synchronous_edit_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.0);
-                    nx_sculpt_res = lab::sculpt_class_a_bezier_surface_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.5);
-                    nx_pmi_res = lab::convert_2d_drawing_to_3d_pmi_and_fai_from_bounds(bmin, bmax);
+                    examples.nx_conv_res = lab::solve_convergent_synchronous_edit_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.0);
+                    examples.nx_sculpt_res = lab::sculpt_class_a_bezier_surface_on_mesh(vp, scene.indices, scene.tri_face_ids, pf, 4.5);
+                    examples.nx_pmi_res = lab::convert_2d_drawing_to_3d_pmi_and_fai_from_bounds(bmin, bmax);
                     const double thick_mm = std::max(0.8, static_cast<double>(params.active_part.thickness_m * 1000.0f));
-                    nx_sm_res = lab::solve_aerospace_sheet_metal_features(thick_mm, 1.5 * thick_mm, 24.0);
-                    nx_route_res = lab::solve_schematic_to_3d_routing_drc(std::max(4.0, params.arm_length_m * 12.0), std::max(3.0, evidence.hover_or_cruise_current_a * 0.25), 3.0);
+                    examples.nx_sm_res = lab::solve_aerospace_sheet_metal_features(thick_mm, 1.5 * thick_mm, 24.0);
+                    examples.nx_route_res = lab::solve_schematic_to_3d_routing_drc(std::max(4.0, params.arm_length_m * 12.0), std::max(3.0, evidence.hover_or_cruise_current_a * 0.25), 3.0);
                     const double c_rate = std::max(0.5, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
-                    const double flutter_ratio = live_fsi_res.valid ? live_fsi_res.flutter_q_ratio : 1.45;
-                    nx_kw_res = lab::evaluate_knowledgeware_rules(2.0, flutter_ratio, c_rate, 2.5);
+                    const double flutter_ratio = examples.live_fsi_res.valid ? examples.live_fsi_res.flutter_q_ratio : 1.45;
+                    examples.nx_kw_res = lab::evaluate_knowledgeware_rules(2.0, flutter_ratio, c_rate, 2.5);
                 }
             }
             ImGui::SameLine();
             if (ImGui::Button("Run Pro CFD (TFM/P2D/FWH) & FEA (CZM/CMS) on Model")) {
                 if (scene.vertices.empty() || scene.indices.size() < 12) {
-                    suite_refusal_note = "REFUSED: Build or load a valid 3D mesh before running Pro CFD/FEA.";
+                    examples.suite_refusal_note = "REFUSED: Build or load a valid 3D mesh before running Pro CFD/FEA.";
                 } else {
-                    suite_refusal_note.clear();
+                    examples.suite_refusal_note.clear();
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
-                    pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), params.conformal_mesh_tier);
-                    pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.prop_blades, std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
+                    examples.pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), params.conformal_mesh_tier);
+                    examples.pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.prop_blades, std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
                     const double c_rate = std::max(1.0, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
-                    pro_tfm_res = lab::solve_tfm_combustion_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), 273.15 + params.oat_c + 250.0);
-                    pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(c_rate, 273.15 + params.oat_c - 150.0);
-                    pro_czm_res = lab::solve_czm_dcb_delamination(280.0, std::max(10.0, static_cast<double>(params.initial_crack_mm) * 15.0));
-                    pro_cms_res = lab::solve_craig_bampton_and_vibroacoustic(12);
+                    examples.pro_tfm_res = lab::solve_tfm_combustion_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), 273.15 + params.oat_c + 250.0);
+                    examples.pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(c_rate, 273.15 + params.oat_c - 150.0);
+                    examples.pro_czm_res = lab::solve_czm_dcb_delamination(280.0, std::max(10.0, static_cast<double>(params.initial_crack_mm) * 15.0));
+                    examples.pro_cms_res = lab::solve_craig_bampton_and_vibroacoustic(12);
                 }
             }
-            if (!suite_refusal_note.empty()) {
-                ImGui::TextColored(ImVec4(0.85f, 0.20f, 0.15f, 1.0f), "%s", suite_refusal_note.c_str());
+            if (!examples.suite_refusal_note.empty()) {
+                ImGui::TextColored(ImVec4(0.85f, 0.20f, 0.15f, 1.0f), "%s", examples.suite_refusal_note.c_str());
             }
-            if (nx_conv_res.merged_facets > 0) {
+            if (examples.nx_conv_res.merged_facets > 0) {
                 ImGui::Text("NX Hybrid Vol +%.1f%% (watertight=%s, b_edges=%d) | Class-A RMS=%.2f um | PMI Plan %d chars (%s) | Sheet Blank=%.1f mm | Route %d DRC=%s | KW %d/%d",
-                            nx_conv_res.volume_delta_pct,
-                            nx_conv_res.watertight ? "YES" : "NO",
-                            nx_conv_res.boundary_edges,
-                            nx_sculpt_res.rms_fit_error_um,
-                            nx_pmi_res.total_characteristics,
-                            nx_pmi_res.status.c_str(),
-                            nx_sm_res.developed_blank_mm, nx_route_res.nodes_routed,
-                            nx_route_res.drc_passed ? "PASS" : "FAIL",
-                            nx_kw_res.passed_rules, nx_kw_res.total_rules);
+                            examples.nx_conv_res.volume_delta_pct,
+                            examples.nx_conv_res.watertight ? "YES" : "NO",
+                            examples.nx_conv_res.boundary_edges,
+                            examples.nx_sculpt_res.rms_fit_error_um,
+                            examples.nx_pmi_res.total_characteristics,
+                            examples.nx_pmi_res.status.c_str(),
+                            examples.nx_sm_res.developed_blank_mm, examples.nx_route_res.nodes_routed,
+                            examples.nx_route_res.drc_passed ? "PASS" : "FAIL",
+                            examples.nx_kw_res.passed_rules, examples.nx_kw_res.total_rules);
             }
-            if (pro_wrap_res.valid) {
+            if (examples.pro_wrap_res.valid) {
                 ImGui::Text("Wrap+Mosaic=%d tris/%d hex (y+=%.2f) | TFM=%.0f K | P2D Abuse=%.1f C | FW-H=%.1f dBA | CZM err=%.2f%% | CMS err=%.3f%%",
-                            pro_wrap_res.wrapped_surface_tris, pro_wrap_res.hexcore_cells, pro_wrap_res.prism_y_plus,
-                            pro_tfm_res.peak_flame_temp_k, pro_p2d_res.peak_temp_abuse_c,
-                            pro_fwh_res.oaspl_dba, pro_czm_res.analytical_g_ic_err_pct, pro_cms_res.cms_rel_error_pct);
+                            examples.pro_wrap_res.wrapped_surface_tris, examples.pro_wrap_res.hexcore_cells, examples.pro_wrap_res.prism_y_plus,
+                            examples.pro_tfm_res.peak_flame_temp_k, examples.pro_p2d_res.peak_temp_abuse_c,
+                            examples.pro_fwh_res.oaspl_dba, examples.pro_czm_res.analytical_g_ic_err_pct, examples.pro_cms_res.cms_rel_error_pct);
             }
-            static lab::OpenClGpuSolveResult ocl_res{};
-            static lab::SchwarzDecompResult schw_res{};
-            static lab::UnstructuredCompRansResult uc_rans_res{};
-            static lab::ChemkinSpeciesResult chem_res{};
-            static lab::MotorEmLossResult em_res{};
-            static lab::OctreeLodBenchmarkResult lod50_res{};
             if (ImGui::Button("Run HPC OpenCL GPU, Unstruct. Comp-RANS, CHEMKIN, EM & 50k LoD")) {
                 if (scene.vertices.empty() || scene.indices.size() < 12) {
-                    suite_refusal_note = "REFUSED: Active 3D CAD mesh missing for HPC Comp-RANS.";
+                    examples.suite_refusal_note = "REFUSED: Active 3D CAD mesh missing for HPC Comp-RANS.";
                 } else {
-                    suite_refusal_note.clear();
+                    examples.suite_refusal_note.clear();
                     const int tier = std::clamp(params.conformal_mesh_tier, 0, 2);
                     const int g_n = (tier == 0) ? 28 : ((tier == 2) ? 48 : 36);
-                    ocl_res = lab::solve_3d_poisson_opencl_gpu(g_n, g_n, g_n, 40);
-                    schw_res = lab::solve_distributed_schwarz_domain_decomp(g_n, g_n / 2, g_n / 2, 4);
+                    examples.ocl_res = lab::solve_3d_poisson_opencl_gpu(g_n, g_n, g_n, 40);
+                    examples.schw_res = lab::solve_distributed_schwarz_domain_decomp(g_n, g_n / 2, g_n / 2, 4);
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
@@ -872,7 +917,7 @@ void draw_engineering_suites_window(
                         std::max(5.0, static_cast<double>(params.airspeed_m_s)), 1.20, r_nx, r_ny, r_nz, &ridges);
                     const double t_ambient_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
                     if (!fmesh.valid || fmesh.mesh_status != lab::MeshStatus::OK) {
-                        suite_refusal_note = "REFUSED Comp-RANS (" + std::string(lab::mesh_status_name(fmesh.mesh_status)) +
+                        examples.suite_refusal_note = "REFUSED Comp-RANS (" + std::string(lab::mesh_status_name(fmesh.mesh_status)) +
                                              ": " + fmesh.status_detail + ")";
                     } else {
                         lab::UnstructuredCompRansConfig urcfg;
@@ -883,58 +928,51 @@ void draw_engineering_suites_window(
                         urcfg.ref_area_m2 = (scene.reference_area_m2 > 1e-6) ? scene.reference_area_m2 : 0.0;
                         urcfg.chord_ref_m = std::max(0.05, static_cast<double>(params.root_chord_m));
                         urcfg.moment_ref_m = evidence.center_of_mass_m;
-                        uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, scene.indices, urcfg);
-                        uc_rans_res.sharp_ridges_captured = ridges;
+                        examples.uc_rans_res = lab::solve_unstructured_compressible_rans(fmesh, vp, scene.indices, urcfg);
+                        examples.uc_rans_res.sharp_ridges_captured = ridges;
                     }
-                    chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), t_ambient_k + 320.0);
-                    em_res = lab::solve_3d_motor_em_losses(std::max(5.0, evidence.hover_or_cruise_current_a), std::max(4.0, params.battery_cells_s * 3.8), std::max(50.0, params.rotor_rpm * 7.0 / 60.0));
-                    lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
+                    examples.chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), t_ambient_k + 320.0);
+                    examples.em_res = lab::solve_3d_motor_em_losses(std::max(5.0, evidence.hover_or_cruise_current_a), std::max(4.0, params.battery_cells_s * 3.8), std::max(50.0, params.rotor_rpm * 7.0 / 60.0));
+                    examples.lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
                 }
             }
-            if (ocl_res.valid) {
+            if (examples.ocl_res.valid) {
                 ImGui::Text("OpenCL (%s): %d cells %.1f ms | Schwarz=%d subs (%.2e halo) | CHEMKIN=%.0fK | EM=%.1fW",
-                            ocl_res.device_name.c_str(), ocl_res.total_cells, ocl_res.elapsed_ms,
-                            schw_res.n_subdomains, schw_res.halo_continuity_err,
-                            chem_res.flame_temp_k, em_res.total_em_loss_w);
+                            examples.ocl_res.device_name.c_str(), examples.ocl_res.total_cells, examples.ocl_res.elapsed_ms,
+                            examples.schw_res.n_subdomains, examples.schw_res.halo_continuity_err,
+                            examples.chem_res.flame_temp_k, examples.em_res.total_em_loss_w);
             }
-            if (uc_rans_res.n_cells > 0) {
-                const bool uc_qual = uc_rans_res.converged && uc_rans_res.mass_conservation_available &&
-                                     (uc_rans_res.global_mass_imbalance_pct < 2.0) &&
-                                     uc_rans_res.momentum_conservation_available && uc_rans_res.energy_conservation_available;
+            if (examples.uc_rans_res.n_cells > 0) {
+                const bool uc_qual = examples.uc_rans_res.converged && examples.uc_rans_res.mass_conservation_available &&
+                                     (examples.uc_rans_res.global_mass_imbalance_pct < 2.0) &&
+                                     examples.uc_rans_res.momentum_conservation_available && examples.uc_rans_res.energy_conservation_available;
                 ImGui::Text("CompRANS [%s] (%s) it=%d: Mesh=%s Cells=%d Cut=%d WallF=%d",
-                            uc_rans_res.termination_reason.c_str(), uc_qual ? "Qualified" : "Unqualified",
-                            uc_rans_res.iters_completed, uc_rans_res.mesh_type_label.c_str(),
-                            uc_rans_res.n_cells, uc_rans_res.boundary_cut_cells, uc_rans_res.wall_faces);
+                            examples.uc_rans_res.termination_reason.c_str(), uc_qual ? "Residual and mass checks only" : "Unqualified",
+                            examples.uc_rans_res.iters_completed, examples.uc_rans_res.mesh_type_label.c_str(),
+                            examples.uc_rans_res.n_cells, examples.uc_rans_res.boundary_cut_cells, examples.uc_rans_res.wall_faces);
                 ImGui::Text("  Model=%s | Wall=%s | CL=%.3f CD=%.4f Cf=%.5f M=%.2f | Moment=(%.2f,%.2f,%.2f) N-m",
-                            uc_rans_res.turbulence_model_label.c_str(), uc_rans_res.wall_treatment_label.c_str(),
-                            uc_rans_res.cl, uc_rans_res.cd, uc_rans_res.mean_cf, uc_rans_res.max_local_mach,
-                            uc_rans_res.moment_nm[0], uc_rans_res.moment_nm[1], uc_rans_res.moment_nm[2]);
+                            examples.uc_rans_res.turbulence_model_label.c_str(), examples.uc_rans_res.wall_treatment_label.c_str(),
+                            examples.uc_rans_res.cl, examples.uc_rans_res.cd, examples.uc_rans_res.mean_cf, examples.uc_rans_res.max_local_mach,
+                            examples.uc_rans_res.moment_nm[0], examples.uc_rans_res.moment_nm[1], examples.uc_rans_res.moment_nm[2]);
                 ImGui::Text("  Res(m=%.2e,mom=%.2e,e=%.2e) | Imb(m=%.2f%%,mom=%.2f%%,E=%.2f%%) | Redist=%s (%s) FluxPair=%s | y+mean=%s",
-                            uc_rans_res.mass_residual, uc_rans_res.momentum_residual, uc_rans_res.energy_residual,
-                            uc_rans_res.global_mass_imbalance_pct, uc_rans_res.momentum_imbalance_vec_pct,
-                            uc_rans_res.energy_imbalance_pct,
-                            uc_rans_res.redistribution_method_label.c_str(),
-                            uc_rans_res.redistribution_conservation_verified ? "OK" : "ERR",
-                            uc_rans_res.interior_face_conservation_verified ? "OK" : "ERR",
-                            uc_rans_res.wall_y_plus_available ? std::to_string(uc_rans_res.wall_y_plus_mean).c_str() : "N/A");
+                            examples.uc_rans_res.mass_residual, examples.uc_rans_res.momentum_residual, examples.uc_rans_res.energy_residual,
+                            examples.uc_rans_res.global_mass_imbalance_pct, examples.uc_rans_res.momentum_imbalance_vec_pct,
+                            examples.uc_rans_res.energy_imbalance_pct,
+                            examples.uc_rans_res.redistribution_method_label.c_str(),
+                            examples.uc_rans_res.redistribution_conservation_verified ? "OK" : "ERR",
+                            examples.uc_rans_res.interior_face_conservation_verified ? "OK" : "ERR",
+                            examples.uc_rans_res.wall_y_plus_available ? std::to_string(examples.uc_rans_res.wall_y_plus_mean).c_str() : "N/A");
                 ImGui::Text("  CorrCounts=%d [rho=%d/%d rhoE=%d/%d k=%d/%d w=%d/%d lim=%d mutCap=%d]",
-                            uc_rans_res.clamp_activations,
-                            uc_rans_res.correction_breakdown.rho.count, uc_rans_res.correction_breakdown.rho.affected_cells,
-                            uc_rans_res.correction_breakdown.rhoE.count, uc_rans_res.correction_breakdown.rhoE.affected_cells,
-                            uc_rans_res.correction_breakdown.k.count, uc_rans_res.correction_breakdown.k.affected_cells,
-                            uc_rans_res.correction_breakdown.omega.count, uc_rans_res.correction_breakdown.omega.affected_cells,
-                            uc_rans_res.correction_breakdown.muscl_limiter.count, uc_rans_res.correction_breakdown.mut_cap.count);
+                            examples.uc_rans_res.clamp_activations,
+                            examples.uc_rans_res.correction_breakdown.rho.count, examples.uc_rans_res.correction_breakdown.rho.affected_cells,
+                            examples.uc_rans_res.correction_breakdown.rhoE.count, examples.uc_rans_res.correction_breakdown.rhoE.affected_cells,
+                            examples.uc_rans_res.correction_breakdown.k.count, examples.uc_rans_res.correction_breakdown.k.affected_cells,
+                            examples.uc_rans_res.correction_breakdown.omega.count, examples.uc_rans_res.correction_breakdown.omega.affected_cells,
+                            examples.uc_rans_res.correction_breakdown.muscl_limiter.count, examples.uc_rans_res.correction_breakdown.mut_cap.count);
             }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("V&V, Adjoint & AMR", nullptr, (target_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            static bool amr_ready = false, fea_adj_ready = false, rob_ready = false;
-            static lab::AmrPrismReport amr_rep{};
-            static lab::AdvancedFeaReport adv_fea{};
-            static lab::DiscreteAdjointReport adj_rep{};
-            static lab::TopologyFuzzReport fuzz_rep{};
-            static lab::HilJitterFaultReport hil_rep{};
-            static lab::SobolUqReport uq_rep{};
             if (target_tab == 3) params.suites_active_tab = -1;
             if (verification.running()) {
                 if (ImGui::Button("Cancel verification")) verification.cancel();
@@ -1001,67 +1039,59 @@ void draw_engineering_suites_window(
                 lab::AmrPrismConfig acfg;
                 acfg.reynolds = std::max(5e4, 1.225 * params.airspeed_m_s * params.root_chord_m / 1.81e-5);
                 acfg.ref_chord_m = params.root_chord_m;
-                amr_rep = lab::generate_wall_prism_octree_mesh(wv, wi, acfg);
-                amr_ready = true;
+                examples.amr_rep = lab::generate_wall_prism_octree_mesh(wv, wi, acfg);
+                examples.amr_ready = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Run C3D10/MITC4/Riks/AGARD + Adjoint")) {
-                adv_fea = lab::run_advanced_fea_aeroelastic_suite();
-                adj_rep = lab::solve_discrete_adjoint_wing_cd(8);
-                fea_adj_ready = true;
+                examples.adv_fea = lab::run_advanced_fea_aeroelastic_suite();
+                examples.adj_rep = lab::solve_discrete_adjoint_wing_cd(8);
+                examples.fea_adj_ready = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Run TopoFuzz + HIL + Sobol UQ")) {
-                fuzz_rep = lab::run_persistent_topology_fuzzer(400);
-                hil_rep = lab::run_deterministic_hil_fault_campaign(120);
-                uq_rep = lab::run_sobol_variance_uq(192);
-                rob_ready = true;
+                examples.fuzz_rep = lab::run_persistent_topology_fuzzer(400);
+                examples.hil_rep = lab::run_deterministic_hil_fault_campaign(120);
+                examples.uq_rep = lab::run_sobol_variance_uq(192);
+                examples.rob_ready = true;
             }
-            if (amr_ready) {
+            if (examples.amr_ready) {
                 ImGui::Text("AMR Octree: %d leaves (%d wall) | %d Prisms | y+=%.2f | dy1=%.2e m",
-                            amr_rep.octree_leaf_cells, amr_rep.refined_wall_cells, amr_rep.prism_cells_generated,
-                            amr_rep.expected_y_plus, amr_rep.first_layer_height_m);
+                            examples.amr_rep.octree_leaf_cells, examples.amr_rep.refined_wall_cells, examples.amr_rep.prism_cells_generated,
+                            examples.amr_rep.expected_y_plus, examples.amr_rep.first_layer_height_m);
                 ImGui::Text("Quality Gate: %s | Min Jac=%.2f | Max Skew=%.2f | Max NonOrtho=%.1f deg",
-                            amr_rep.quality_gate_passed ? "PASS" : "FAIL",
-                            amr_rep.min_scaled_jacobian, amr_rep.max_skewness, amr_rep.max_non_orthogonality_deg);
+                            examples.amr_rep.quality_gate_passed ? "PASS" : "FAIL",
+                            examples.amr_rep.min_scaled_jacobian, examples.amr_rep.max_skewness, examples.amr_rep.max_non_orthogonality_deg);
             }
-            if (fea_adj_ready) {
+            if (examples.fea_adj_ready) {
                 ImGui::Text("C3D10 err=%.4f%% | MITC4 err=%.3f%% | Riks Snap=%s | AGARD 445.6 err=%.2f%%",
-                            adv_fea.c3d10_patch_error_pct, adv_fea.mitc4_error_pct,
-                            adv_fea.riks_captured_snapback ? "PASS" : "FAIL", adv_fea.agard_error_pct);
+                            examples.adv_fea.c3d10_patch_error_pct, examples.adv_fea.mitc4_error_pct,
+                            examples.adv_fea.riks_captured_snapback ? "PASS" : "FAIL", examples.adv_fea.agard_error_pct);
                 ImGui::Text("Discrete Adjoint dCD/dt: max grad err=%.4f%% | Opt CD %.5f -> %.5f",
-                            adj_rep.max_grad_rel_error_pct, adj_rep.baseline_cd, adj_rep.optimized_cd);
+                            examples.adj_rep.max_grad_rel_error_pct, examples.adj_rep.baseline_cd, examples.adj_rep.optimized_cd);
             }
-            if (rob_ready) {
+            if (examples.rob_ready) {
                 ImGui::Text("TopoFuzz (%d iters)=%.1f%% | HIL p99=%.2fus (Miss=%d) | Sobol Mean=%.1f min (S1=%.3f)",
-                            fuzz_rep.iterations, fuzz_rep.survival_rate_pct,
-                            hil_rep.p99_jitter_us, hil_rep.deadline_misses,
-                            uq_rep.mean_endurance_min, uq_rep.sum_first_order);
+                            examples.fuzz_rep.iterations, examples.fuzz_rep.survival_rate_pct,
+                            examples.hil_rep.p99_jitter_us, examples.hil_rep.deadline_misses,
+                            examples.uq_rep.mean_endurance_min, examples.uq_rep.sum_first_order);
             }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Opt, PSD & Icing", nullptr, (target_tab == 4) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (target_tab == 4) params.suites_active_tab = -1;
-            static bool opt_ready = false, psd_ready = false, ext_ready = false, auto_ran = false;
-            static lab::TopologyOptReport topo_rep{};
-            static lab::RandomPsdReport psd_rep{};
-            static lab::OversetSlidingReport ovs_rep{};
-            static lab::MechanismReactionReport mech_rep{};
-            static lab::IcingAccretionReport ice_rep{};
-            static lab::DomainDecompReport rcb_rep{};
-            static float target_vf = 0.40f, psd_g2 = 0.04f, oat_ice = -8.0f, lwc_ice = 0.65f, crank_deg = 45.0f;
 
-            if (!auto_ran && target_tab == 4) {
-                auto_ran = true;
-                topo_rep = lab::solve_simp_topology_opt(12, 4, 4, target_vf, std::max(0.5, static_cast<double>(params.wingspan_m) * 0.5), 240.0);
-                opt_ready = true;
-                psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, psd_g2, 12.5);
-                psd_ready = true;
-                ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
-                mech_rep = lab::solve_closed_loop_mechanism_reactions(crank_deg, 420.0, 2.0, 18);
-                ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, oat_ice, lwc_ice, 22.0, 12.0);
-                rcb_rep = lab::run_rcb_domain_decomposition_check(4);
-                ext_ready = true;
+            if (!examples.auto_ran && target_tab == 4) {
+                examples.auto_ran = true;
+                examples.topo_rep = lab::solve_simp_topology_opt(12, 4, 4, examples.target_vf, std::max(0.5, static_cast<double>(params.wingspan_m) * 0.5), 240.0);
+                examples.opt_ready = true;
+                examples.psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, examples.psd_g2, 12.5);
+                examples.psd_ready = true;
+                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
+                examples.mech_rep = lab::solve_closed_loop_mechanism_reactions(examples.crank_deg, 420.0, 2.0, 18);
+                examples.ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, examples.oat_ice, examples.lwc_ice, 22.0, 12.0);
+                examples.rcb_rep = lab::run_rcb_domain_decomposition_check(4);
+                examples.ext_ready = true;
             }
 
             // Volumetric 3D CFD Iso-Surface & Point Probe
@@ -1089,41 +1119,41 @@ void draw_engineering_suites_window(
             ImGui::Separator();
 
             // SIMP 3D Topology Optimization + TPMS Lattice + PSD + Overset/Mechanism/Icing
-            ImGui::SliderFloat("SIMP Target Volume Frac", &target_vf, 0.20f, 0.70f, "%.2f");
+            if (ImGui::SliderFloat("SIMP Target Volume Frac", &examples.target_vf, 0.20f, 0.70f, "%.2f")) examples.opt_ready = false;
             if (ImGui::Button("Run SIMP 3D Topology Opt")) {
-                topo_rep = lab::solve_simp_topology_opt(12, 4, 4, target_vf, std::max(0.5, static_cast<double>(params.wingspan_m) * 0.5), 240.0);
-                opt_ready = true;
+                examples.topo_rep = lab::solve_simp_topology_opt(12, 4, 4, examples.target_vf, std::max(0.5, static_cast<double>(params.wingspan_m) * 0.5), 240.0);
+                examples.opt_ready = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Run Random Vib PSD")) {
-                psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, psd_g2, 12.5);
-                psd_ready = true;
+                examples.psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, examples.psd_g2, 12.5);
+                examples.psd_ready = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Run Overset/Mech/Icing/RCB")) {
-                ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
-                mech_rep = lab::solve_closed_loop_mechanism_reactions(crank_deg, 420.0, 2.0, 18);
-                ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, oat_ice, lwc_ice, 22.0, 12.0);
-                rcb_rep = lab::run_rcb_domain_decomposition_check(4);
-                ext_ready = true;
+                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
+                examples.mech_rep = lab::solve_closed_loop_mechanism_reactions(examples.crank_deg, 420.0, 2.0, 18);
+                examples.ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, examples.oat_ice, examples.lwc_ice, 22.0, 12.0);
+                examples.rcb_rep = lab::run_rcb_domain_decomposition_check(4);
+                examples.ext_ready = true;
             }
-            if (opt_ready) {
+            if (examples.opt_ready) {
                 ImGui::Text("SIMP Opt (%d iters): Vol=%.3f | Comp %.3e->%.3e (-%.1f%%) | Gyroid rho=%.2f",
-                            topo_rep.iterations, topo_rep.final_volume_frac, topo_rep.initial_compliance_j,
-                            topo_rep.final_compliance_j, topo_rep.compliance_reduction_pct, topo_rep.lattice_rel_density);
+                            examples.topo_rep.iterations, examples.topo_rep.final_volume_frac, examples.topo_rep.initial_compliance_j,
+                            examples.topo_rep.final_compliance_j, examples.topo_rep.compliance_reduction_pct, examples.topo_rep.lattice_rel_density);
             }
-            if (psd_ready) {
+            if (examples.psd_ready) {
                 ImGui::Text("Random PSD: fn=%.1f Hz | g_rms=%.2f (Miles=%.2f, %.1f%%) | 3-sig=%.1f MPa",
-                            psd_rep.fundamental_hz, psd_rep.g_rms, psd_rep.miles_analytic_g_rms,
-                            psd_rep.miles_agreement_pct, psd_rep.peak_stress_3sigma_mpa);
+                            examples.psd_rep.fundamental_hz, examples.psd_rep.g_rms, examples.psd_rep.miles_analytic_g_rms,
+                            examples.psd_rep.miles_agreement_pct, examples.psd_rep.peak_stress_3sigma_mpa);
             }
-            if (ext_ready) {
+            if (examples.ext_ready) {
                 ImGui::Text("Overset GCL=%s (err=%.1e) | 4-Bar Pin=%.0fN (Lewis=%.1f MPa)",
-                            ovs_rep.gcl_passed ? "PASS" : "FAIL", ovs_rep.gcl_freestream_error,
-                            mech_rep.pin_b_reaction_n, mech_rep.gear_lewis_stress_mpa);
+                            examples.ovs_rep.gcl_passed ? "PASS" : "FAIL", examples.ovs_rep.gcl_freestream_error,
+                            examples.mech_rep.pin_b_reaction_n, examples.mech_rep.gear_lewis_stress_mpa);
                 ImGui::Text("Messinger Ice (%s): %.2f mm (-%.1f%% CLmax) | RCB 4-Part Diff=%.1e",
-                            ice_rep.ice_regime.c_str(), ice_rep.ice_thickness_mm,
-                            ice_rep.cl_max_penalty_pct, rcb_rep.max_partition_mismatch);
+                            examples.ice_rep.ice_regime.c_str(), examples.ice_rep.ice_thickness_mm,
+                            examples.ice_rep.cl_max_penalty_pct, examples.rcb_rep.max_partition_mismatch);
             }
             ImGui::EndTabItem();
         }

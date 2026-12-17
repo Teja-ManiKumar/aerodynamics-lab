@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -28,8 +29,21 @@ private:
     std::future<lab::CanonicalVvDossier> task_;
 };
 
+struct EngineeringExamples;
+class EngineeringSuiteState {
+public:
+    EngineeringSuiteState();
+    ~EngineeringSuiteState();
+    VerificationJob verification;
+    EngineeringExamples &examples_for(const DocumentIdentityMeta &doc, const std::string &mesh);
+    bool matches(const DocumentIdentityMeta &doc, const std::string &mesh) const;
+
+private:
+    std::unique_ptr<EngineeringExamples> cache_;
+};
+
 void draw_engineering_suites_window(
-    VerificationJob &verification,
+    EngineeringSuiteState &suite,
     AircraftDesignParams &params,
     const LiveEvidenceSummary &evidence,
     const EmbeddedCfdFeaCache &cfd_fea,
@@ -41,8 +55,8 @@ void draw_engineering_suites_window(
     const std::function<void()> &rebuild_geometry,
     const std::function<void()> &run_viscous_3d_cfd,
     const std::function<void()> &run_nonlinear_fea,
-    const std::function<void()> &run_conformal_3d_solve = nullptr,
-    const DocumentIdentityMeta *doc_meta = nullptr);
+    const std::function<void()> &run_conformal_3d_solve,
+    const DocumentIdentityMeta *doc_meta);
 
 void draw_pfd_hud_overlay(
     const AircraftDesignParams &params,

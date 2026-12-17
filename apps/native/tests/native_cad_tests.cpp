@@ -38,6 +38,26 @@ static void run_phase11_native_tests() {
     std::filesystem::remove_all(p11_suite);
     std::filesystem::create_directories(p11_suite);
 
+    // Result caches persist only for the exact active inputs of this workbench.
+    {
+        aerolab::EngineeringSuiteState suite, other;
+        aerolab::DocumentIdentityMeta doc;
+        doc.project_id = "part";
+        suite.examples_for(doc, "mesh");
+        LAB_CHECK(suite.matches(doc, "mesh"));
+        LAB_CHECK(!other.matches(doc, "mesh"));
+        doc.project_id = "trainer";
+        LAB_CHECK(!suite.matches(doc, "mesh"));
+        suite.examples_for(doc, "mesh");
+        doc.revision_id = "edited";
+        LAB_CHECK(!suite.matches(doc, "mesh"));
+        suite.examples_for(doc, "mesh");
+        doc.engineering_input_sha256 = "new-input";
+        LAB_CHECK(!suite.matches(doc, "mesh"));
+        suite.examples_for(doc, "mesh");
+        LAB_CHECK(!suite.matches(doc, "rebuilt"));
+    }
+
     {
         aerolab::VerificationJob job;
         job.start();
