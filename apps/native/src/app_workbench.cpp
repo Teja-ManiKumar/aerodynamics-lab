@@ -1154,12 +1154,24 @@ void AppWorkbench::rebuild_geometry() {
     const auto t_reb0 = std::chrono::steady_clock::now();
     ++geometry_rebuild_count;
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
-    if (last_engineering_rev_hash_ != 0 && cur_rev != last_engineering_rev_hash_) {
+    // The fast design hash is used for display caches. Some engineering inputs
+    // change the physical model without changing any mesh coordinates.
+    const auto previous_input = doc_meta.engineering_input_sha256;
+    if (const auto v2_parsed = lab::json::parse(
+            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
+        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
+    } else {
+        doc_meta.engineering_input_sha256.clear();
+    }
+    const bool engineering_changed = !previous_input.empty() && previous_input != doc_meta.engineering_input_sha256;
+    if (last_engineering_rev_hash_ != 0 && (cur_rev != last_engineering_rev_hash_ || engineering_changed)) {
         if (!doc_meta.revision_id.empty()) {
             doc_meta.parent_revision_id = doc_meta.revision_id;
         }
         doc_meta.revision_id = lab::generate_uuid_v4();
         doc_meta.document_revision += 1;
+        evidence.clear_trajectory();
+        if (viewport_) viewport_->upload_trajectory_path({});
         for (auto &ev : doc_meta.evidence_records) {
             if (ev.status == "CURRENT") {
                 ev.status = "STALE";
@@ -1167,10 +1179,7 @@ void AppWorkbench::rebuild_geometry() {
         }
     }
     last_engineering_rev_hash_ = cur_rev;
-    if (const auto v2_parsed = lab::json::parse(
-            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
-        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
-    }
+    if (ipc_) ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
     if (brep_cache.has_occt_mesh && brep_cache.design_rev_hash != 0 && brep_cache.design_rev_hash != cur_rev) {
         brep_cache.has_occt_mesh = false;
         brep_cache.occt_exact_brep = false;

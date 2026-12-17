@@ -352,16 +352,20 @@ void WorkerIPC::set_active_project_context(
     const std::string &revision_id,
     int doc_rev) {
     std::lock_guard lock(mu_);
-    const bool switched = !active_project_id_.empty() && !project_id.empty() && active_project_id_ != project_id;
+    const bool switched = !active_project_id_.empty() &&
+        (active_project_id_ != project_id || active_revision_id_ != revision_id || active_doc_revision_ != doc_rev);
     active_project_id_ = project_id;
     active_revision_id_ = revision_id;
     active_doc_revision_ = doc_rev;
     if (switched) {
-        // Supersede any pending results from the previous project so they cannot land in the new project.
-        if (pending_result_.exchange(false) || pending_occt_mesh_.exchange(false) || pending_cfd_fea_.exchange(false)) {
+        // Drain each independent mailbox, even if the general flag was already set.
+        const bool had_result = pending_result_.exchange(false);
+        const bool had_mesh = pending_occt_mesh_.exchange(false);
+        const bool had_field = pending_cfd_fea_.exchange(false);
+        if (had_result || had_mesh || had_field) {
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             status_.result_superseded = true;
-            status_.summary_line = "Superseded previous project worker output on project switch.";
+            status_.summary_line = "Discarded worker output from a previous project or revision.";
         }
     }
 }
@@ -3533,8 +3537,9 @@ bool WorkerIPC::launch_python_command(
         status_.elapsed_ms = elapsed_ms;
         status_.python_runtime_source = runtime_source;
         status_.process_tree_contained = tree_contained;
-        const bool project_changed = !active_project_id_.empty() && !eff_ctx.project_id.empty() &&
-                                     (active_project_id_ != eff_ctx.project_id);
+        const bool project_changed = !active_project_id_.empty() &&
+            (active_project_id_ != eff_ctx.project_id || active_revision_id_ != eff_ctx.revision_id ||
+             active_doc_revision_ != eff_ctx.document_revision);
         if (cancelled) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
@@ -3576,7 +3581,8 @@ bool WorkerIPC::launch_python_command(
             status_.last_ok = false;
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
-            status_.failure_reason = shutting_down_.load() ? "shutdown_in_progress" : "project_switched_during_execution";
+            status_.failure_reason = shutting_down_.load() ? "shutdown_in_progress" :
+                (active_project_id_ == eff_ctx.project_id ? "revision_changed_during_execution" : "project_switched_during_execution");
             status_.summary_line = "Discarded worker result for " + cmd + " (" + status_.failure_reason + ")";
         } else {
             status_.last_ok = true;

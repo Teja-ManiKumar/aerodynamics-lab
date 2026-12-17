@@ -3471,6 +3471,48 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == mesh_sha);
     }
 
+    // Edits without geometry changes must invalidate in-flight AND unconsumed results.
+    {
+        auto flight_wb = std::make_unique<aerolab::AppWorkbench>();
+        flight_wb->init_headless_for_tests(aerolab::detect_repo_root());
+        flight_wb->new_project(aerolab::VehicleFamily::FixedWing);
+        flight_wb->set_no_python_mode(false);
+        flight_wb->rebuild_geometry();
+        auto *worker = flight_wb->worker();
+        const auto initial = flight_wb->doc_meta.document_revision;
+        const auto mesh = flight_wb->analysis_scene.analysis_mesh_sha256;
+        auto launch = [&]() {
+            return worker->launch_python_command("6dof-fixed-wing",
+                worker->build_fixed_wing_flight_json(flight_wb->params, flight_wb->evidence));
+        };
+        auto wait = [&]() {
+            while (worker->is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        };
+        LAB_CHECK(launch());
+        flight_wb->params.stealth_shaping = !flight_wb->params.stealth_shaping;
+        flight_wb->rebuild_geometry();
+        wait();
+        LAB_CHECK(flight_wb->analysis_scene.analysis_mesh_sha256 == mesh);
+        LAB_CHECK(flight_wb->doc_meta.document_revision == initial + 1);
+        LAB_CHECK(!worker->poll_completed_results(flight_wb->evidence));
+        LAB_CHECK(worker->snapshot_status().result_superseded);
+        LAB_CHECK(launch());
+        wait();
+        LAB_CHECK(worker->poll_completed_results(flight_wb->evidence));
+        LAB_CHECK(!flight_wb->evidence.traj_pos_m.empty());
+        flight_wb->params.explode_factor = 0.7f;
+        flight_wb->rebuild_geometry();
+        LAB_CHECK(!flight_wb->evidence.traj_pos_m.empty());
+        LAB_CHECK(launch());
+        wait();
+        LAB_CHECK(worker->snapshot_status().last_ok);
+        flight_wb->params.wingspan_m += 0.05f;
+        flight_wb->rebuild_geometry();
+        LAB_CHECK(flight_wb->evidence.traj_pos_m.empty());
+        LAB_CHECK(!worker->poll_completed_results(flight_wb->evidence));
+        LAB_CHECK(worker->snapshot_status().result_superseded);
+    }
+
     // UI03 + UI04 + UI07 + #43: Structural run without CFD pressure must NOT credit CFD study ID; metrics isolated by discipline; study_history scoped per project
     {
         wb->new_project(aerolab::VehicleFamily::CustomPart);
