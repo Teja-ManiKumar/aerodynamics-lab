@@ -212,6 +212,7 @@ bool AppWorkbench::autosave_session() {
 }
 
 void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
+    queued_occt_.reset();
     if (cancel_jobs) {
         cfd_cancel_flag.store(true);
         if (native_solver_thread_.joinable()) {
@@ -1263,6 +1264,10 @@ void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
 
 void AppWorkbench::trigger_freeform_occt_build() {
     if (!ipc_) return;
+    queued_occt_.reset();
+    // Suppression, deletion and explicit rebuild can enter directly from the
+    // history panel. Publish the revision before taking a worker snapshot.
+    if (compute_design_revision_hash(params) != last_engineering_rev_hash_) rebuild_geometry();
     cfd_fea_cache = EmbeddedCfdFeaCache{};
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     if (const auto v2_parsed = lab::json::parse(
@@ -1272,6 +1277,14 @@ void AppWorkbench::trigger_freeform_occt_build() {
     brep_cache.last_attempted_rev_hash = rev_hash;
     brep_cache.validity_status = GeometryValidityStatus::Pending;
     brep_cache.status_summary = "OCCT B-Rep rebuild pending...";
+    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
+    if (ipc_->is_busy()) {
+        // Do not remove the in-flight worker's mesh. Coalesce newer requests
+        // for this project and dispatch only if the revision is still current.
+        queued_occt_ = ctx;
+        export_banner = brep_cache.status_summary = "OCCT rebuild queued behind the active worker";
+        return;
+    }
     std::error_code ec;
     lab::create_directories_long_safe(ipc_->exports_dir(), ec);
     const auto occt_out_p = ipc_->tmp_dir() / "occt_mesh.json";
@@ -1288,8 +1301,10 @@ void AppWorkbench::trigger_freeform_occt_build() {
         rebuild_geometry();
         return;
     }
-    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
-    ipc_->launch_python_command("freeform-cad", payload, "", &ctx);
+    if (!ipc_->launch_python_command("freeform-cad", payload, "", &ctx)) {
+        brep_cache.validity_status = GeometryValidityStatus::Failed;
+        export_banner = brep_cache.status_summary = ipc_->snapshot_status().summary_line;
+    }
 }
 
 bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {
@@ -2436,6 +2451,17 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         }
         rebuild_geometry();
     }
+    if (queued_occt_ && ipc_ && !ipc_->is_busy()) {
+        const auto request = std::move(*queued_occt_);
+        queued_occt_.reset();
+        if (request.project_id == doc_meta.project_id && request.revision_id == doc_meta.revision_id &&
+            request.document_revision == doc_meta.document_revision &&
+            request.input_sha256 == doc_meta.engineering_input_sha256) {
+            trigger_freeform_occt_build();
+        } else {
+            export_banner = brep_cache.status_summary = "Skipped superseded OCCT request. Rebuild the current revision.";
+        }
+    }
     consume_screening_result();
     {
         std::optional<PendingNativeSolve> ready;
@@ -2561,6 +2587,9 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { trigger_freeform_occt_build(); });
+    if (freeform_ui.open_window && compute_design_revision_hash(params) != last_engineering_rev_hash_) {
+        rebuild_geometry();
+    }
     draw_standard_library_window(
         lib_mates_ui, params, evidence, export_banner,
         [this]() { push_undo_snapshot(); },

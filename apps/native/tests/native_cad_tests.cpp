@@ -3456,6 +3456,29 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(screen.structural_fos_status == "UNQUALIFIED_CUT_CELL_STIFFNESS");
     }
 
+    {
+        aerolab::AircraftDesignParams design;
+        design.family = aerolab::VehicleFamily::CustomPart;
+        auto &part = design.active_part;
+        aerolab::init_default_freeform_sketch(part);
+        auto &feature = part.freeform_features.front();
+        const auto hash = [&]() { return aerolab::compute_design_revision_hash(design); };
+        const auto original = hash();
+        feature.depth_m += 0.003f;
+        const auto deeper = hash();
+        LAB_CHECK(original != deeper);
+        feature.suppressed = true;
+        LAB_CHECK(deeper != hash());
+        feature.suppressed = false;
+        LAB_CHECK(deeper == hash());
+        feature.target_indices.push_back(7);
+        LAB_CHECK(deeper != hash());
+        part.freeform_sketch = {};
+        aerolab::init_default_freeform_sketch(part);
+        LAB_CHECK(part.freeform_sketch.entities.empty());
+        LAB_CHECK(!part.freeform_features.front().sketch.entities.empty());
+    }
+
     // UI09: Right-handed canonical XY workplane basis (u=+X, v=+Y, n=+Z)
     {
         aerolab::CustomPartParams wp_part;

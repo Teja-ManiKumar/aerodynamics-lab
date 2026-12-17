@@ -1,4 +1,5 @@
 #include "cad_mesh_builder.hpp"
+#include "freeform_sketch_cad.hpp"
 
 #include "lab/bioinspired.hpp"
 #include "lab/flight_rk4.hpp"
@@ -3669,9 +3670,15 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
         mix_f(params.active_part.thickness_m);
         mix_f(params.active_part.hole_radius_m);
         mix_f(params.active_part.density_kg_m3);
-        mix_u64(params.active_part.freeform_sketch.entities.size());
-        mix_u64(params.active_part.freeform_sketch.constraints.size());
-        mix_u64(params.active_part.freeform_features.size());
+        mix_u64(params.active_part.revolve_360);
+        mix_u64(params.active_part.circular_pattern_count);
+        if (params.active_part.freeform_mode) {
+            mix_str(serialize_freeform_part_json(params.active_part));
+            for (const auto &feature : params.active_part.freeform_features) {
+                mix_u64(feature.target_indices.size());
+                for (int id : feature.target_indices) mix_u64(id);
+            }
+        }
     }
     mix_u64(params.inserted_parts.size());
     for (const auto &ip : params.inserted_parts) {

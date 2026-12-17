@@ -211,6 +211,7 @@ private:
     std::filesystem::path repo_root_;
     std::unique_ptr<ViewportGL> viewport_;
     std::unique_ptr<WorkerIPC> ipc_;
+    std::optional<WorkerJobContext> queued_occt_;
 
     std::vector<AircraftDesignParams> undo_stack_;
     std::vector<AircraftDesignParams> redo_stack_;

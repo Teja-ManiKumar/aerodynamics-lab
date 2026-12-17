@@ -270,7 +270,9 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
 } // namespace
 
 void init_default_freeform_sketch(CustomPartParams &part) {
-    if (!part.freeform_sketch.entities.empty() && !part.freeform_features.empty()) return;
+    // An empty working sketch is intentional after Clear. Existing feature
+    // sketches belong to the history and must survive the next frame.
+    if (!part.freeform_sketch.entities.empty() || !part.freeform_features.empty()) return;
     part.sketch_kind = SketchShapeKind::FreeformBrep;
     part.freeform_mode = true;
     part.active_workplane = make_workplane_from_normal(-1, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
@@ -1154,6 +1156,7 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
 
 std::string serialize_freeform_part_json(const CustomPartParams &part) {
     std::ostringstream oss;
+    oss << std::setprecision(std::numeric_limits<float>::max_digits10);
     oss << "{\n"
         << "  \"freeform_mode\": " << (part.freeform_mode ? "true" : "false") << ",\n"
         << "  \"picked_face_id\": " << part.picked_face_id << ",\n"
@@ -1647,8 +1650,9 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     tool_btn("Poly", SketchTool::DrawPolygon);
     if (ImGui::SmallButton("Clear")) {
         on_push_undo();
-        sk.entities.clear();
-        sk.constraints.clear();
+        sk = FreeformSketchState{};
+        sk.workplane = part.active_workplane;
+        ui.drag_entity_idx = -1;
         ui.selected_entity_idx = -1;
         ui.second_entity_idx = -1;
         ui.pending_pts.clear();
@@ -1967,12 +1971,17 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         on_rebuild_local();
         on_build_occt();
     };
+    const bool empty_profile = std::none_of(sk.entities.begin(), sk.entities.end(),
+        [](const auto &e) { return !e.construction; });
+    if (empty_profile) ImGui::TextDisabled("Draw a profile to extrude, revolve, loft or sweep.");
+    ImGui::BeginDisabled(empty_profile);
     if (ImGui::Button("+ Extrude Boss")) push_op(FreeformOpKind::ExtrudeBoss); ImGui::SameLine();
     if (ImGui::Button("- Extrude Cut")) push_op(FreeformOpKind::ExtrudeCut); ImGui::SameLine();
     if (ImGui::Button("Revolve")) push_op(FreeformOpKind::Revolve); ImGui::SameLine();
     if (ImGui::Button("Loft")) push_op(FreeformOpKind::Loft);
     if (ImGui::Button("Sweep")) push_op(FreeformOpKind::Sweep); ImGui::SameLine();
     if (ImGui::Button("Aero Loft")) push_op(FreeformOpKind::AeroLoft); ImGui::SameLine();
+    ImGui::EndDisabled();
     if (ImGui::Button("Subdiv Cage")) push_op(FreeformOpKind::SubdivShell); ImGui::SameLine();
     if (ImGui::Button("Push/Pull")) push_op(FreeformOpKind::DirectPushPull);
     if (ImGui::Button("Sheet Flange")) push_op(FreeformOpKind::SheetMetalFlange); ImGui::SameLine();
@@ -1996,6 +2005,7 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         ImGui::PushID(fi);
         bool enabled = !ft.suppressed;
         if (ImGui::Checkbox("##act", &enabled)) {
+            on_push_undo();
             ft.suppressed = !enabled;
             on_build_occt();
         }
