@@ -1397,34 +1397,31 @@ void draw_engineering_suites_window(
             ImGui::TextWrapped("This scenario cannot verify PLM release, Win/Linux parity or physical signoff. "
                                "Separate reviewed evidence is required.");
             ImGui::TextDisabled("Certification Lock: DESIGN_ASSESSMENT_ONLY (Not FAA/DGCA/EASA Approved)");
-            if (ImGui::Button("Export 3-Axis CNC G-Code (.nc)") && ipc != nullptr) {
-                const auto out_nc = ipc->tmp_dir() / "cam_wing_rib.nc";
-                std::ostringstream js;
-                js << "{\n  \"part_name\": \"" << params.project_name << "\",\n"
-                   << "  \"span_mm\": " << (params.wingspan_m * 1000.0f) << ",\n"
-                   << "  \"chord_mm\": " << (params.root_chord_m * 1000.0f) << ",\n"
-                   << "  \"stepover_mm\": 8.0,\n"
-                   << "  \"cut_depth_mm\": 4.0,\n"
-                   << "  \"output_path\": \"" << out_nc.generic_string() << "\"\n}";
-                export_banner = ipc->launch_python_command("export-gcode", js.str())
-                                    ? ("CAM G-Code queued -> " + out_nc.string())
+            ImGui::TextWrapped("Simulation examples only. Rectangular stock uses span and root chord. "
+                               "Geometry, tooling, fixtures and machine clearance are unverified.");
+            auto queue_cam_example = [&](bool adaptive) {
+                if (!ipc) return;
+                const auto file = adaptive ? "example_adaptive_3axis.nc" : "example_raster_3axis.nc";
+                const auto out_nc = ipc->tmp_dir() / file;
+                lab::json::Value request(lab::json::Object{});
+                request.set("part_name", params.project_name);
+                request.set("span_mm", static_cast<double>(params.wingspan_m) * 1000.0);
+                request.set("chord_mm", static_cast<double>(params.root_chord_m) * 1000.0);
+                request.set("output_path", out_nc.generic_string());
+                request.set("cut_depth_mm", adaptive ? 6.0 : 4.0);
+                if (adaptive) {
+                    request.set("strategy", "adaptive_pocket_3axis");
+                    request.set("stock_material", "AL_6061_T6");
+                } else {
+                    request.set("stepover_mm", 8.0);
+                }
+                export_banner = ipc->launch_python_command(adaptive ? "cam-toolpath" : "export-gcode",
+                                                           lab::json::serialize_pretty(request))
+                                    ? "CAM example queued -> " + out_nc.string()
                                     : ipc->snapshot_status().summary_line;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Adaptive Helical + DFM (.nc)") && ipc != nullptr) {
-                const auto out_nc = ipc->tmp_dir() / "cam_adaptive_5ax.nc";
-                std::ostringstream js;
-                js << "{\n  \"part_name\": \"" << params.project_name << "\",\n"
-                   << "  \"strategy\": \"adaptive_pocket_3axis\",\n"
-                   << "  \"stock_material\": \"AL_6061_T6\",\n"
-                   << "  \"span_mm\": " << (params.wingspan_m * 100.0f) << ",\n"
-                   << "  \"chord_mm\": " << (params.root_chord_m * 500.0f) << ",\n"
-                   << "  \"cut_depth_mm\": 6.0,\n"
-                   << "  \"output_path\": \"" << out_nc.generic_string() << "\"\n}";
-                export_banner = ipc->launch_python_command("cam-toolpath", js.str())
-                                    ? ("Adaptive Helical + DFM CAM queued -> " + out_nc.string())
-                                    : ipc->snapshot_status().summary_line;
-            }
+            };
+            if (ImGui::Button("3-Axis Raster Example (.nc)")) queue_cam_example(false);
+            if (ImGui::Button("Adaptive Helical + DFM Example (.nc)")) queue_cam_example(true);
             if (ImGui::Button("Evaluate CLT Layup & Export Ply DXF Kit") && ipc != nullptr) {
                 const auto ply_dir = ipc->tmp_dir() / "ply_flat_kit";
                 std::ostringstream js;

@@ -561,7 +561,7 @@ def main() -> int:
             write_result(args.output, evaluate_all_comprehensive_engineering())
         elif args.command == "export-gcode":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
-            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / f"{spec.get('part_name', 'AerodynamicsLabPart')}.nc")
+            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / "AerodynamicsLabPart.nc")
             write_result(
                 args.output,
                 generate_cnc_gcode(
@@ -660,8 +660,11 @@ def main() -> int:
             write_result(args.output, out)
         elif args.command == "cam-toolpath":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
-            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / f"{spec.get('part_name', 'AerodynamicsLabCAM')}.nc")
-            write_result(args.output, generate_cam_toolpath_and_gcode(spec, output_path=out_nc))
+            out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / "AerodynamicsLabCAM.nc")
+            preview = generate_cam_toolpath_and_gcode(spec, output_path=out_nc)
+            write_result(args.output, preview)
+            if preview["collision_alerts"]:
+                raise ValueError("CAM example export refused. " + preview["collision_alerts"][0])
         elif args.command == "aero-vlm-trim":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
             write_result(args.output, solve_3d_vlm_and_trim(spec))

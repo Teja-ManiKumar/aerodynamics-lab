@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -142,10 +143,16 @@ def test_dfm_audit_machining_physics_and_3_5_axis_cam(tmp_path: Path) -> None:
         "strategy": "five_axis_swarf_ac",
         "fixture_clamps": [{"x_mm": 60.0, "y_mm": 35.0, "radius_mm": 18.0, "height_mm": 15.0}],
     }, output_path=nc_5ax)
+    assert g_5ax["collision_free"] is False
+    assert g_5ax["export_status"] == "REFUSED_CLAMP_CONFLICT"
+    assert not nc_5ax.exists() and g_5ax["output_path"] is None
+    # Exercise file generation separately with no reported clamp conflict.
+    example = generate_cam_toolpath_and_gcode({"strategy": "five_axis_swarf_ac"}, output_path=nc_5ax)
+    assert example["machine_clearance_verified"] is False
     txt_5 = nc_5ax.read_text(encoding="utf-8")
     assert g_5ax["axis_mode"] == "5-Axis (X,Y,Z,A,C)"
     assert "G43.4" in txt_5 and " A" in txt_5 and " C" in txt_5
-    assert g_5ax["collision_free"] is False  # collided with clamp inside pocket!
+    assert "SIMULATION EXAMPLE ONLY" in txt_5
 
     # Counterexample regression: G83 peck drilling straight into a fixture clamp must flag collision
     g_drill_hit = generate_cam_toolpath_and_gcode({
@@ -175,3 +182,47 @@ def test_cli_composites_and_cam_roundtrip(tmp_path: Path) -> None:
     assert p2.returncode == 0, p2.stderr
     m_res = json.loads(cam_out.read_text(encoding="utf-8"))
     assert m_res["axis_mode"] == "5-Axis (X,Y,Z,A,C)" and Path(m_res["output_path"]).exists()
+
+
+@pytest.mark.parametrize("span,chord", [(70.0, 120.0), (120.0, 70.0)])
+def test_cam_rectangular_example_extent_and_engagement(tmp_path: Path, span: float, chord: float) -> None:
+    nc = tmp_path / "check.nc"
+    output = generate_cam_toolpath_and_gcode({
+        "part_name": "Example (A)", "chord_mm": chord, "span_mm": span,
+        "tool_diameter_mm": 6.0, "spindle_rpm": 12000, "flutes": 3, "chipload_mm": 0.06,
+    }, output_path=nc)
+    text = nc.read_text(encoding="utf-8")
+    assert "Example [A]" in text
+    points = [(float(x), float(y)) for x, y in re.findall(r"^G01 X([0-9.-]+) Y([0-9.-]+)", text, re.M)]
+    for axis, size in enumerate((chord, span)):
+        extent = [point[axis] for point in points]
+        assert (min(extent), max(extent)) == (3.0, size - 3.0)
+    # 2 mm axial by 2.1 mm radial, 2160 mm/min. mm^3 to cm^3.
+    assert output["machining_physics"]["mrr_cm3_min"] == 9.07
+    assert not output["machine_clearance_verified"]
+
+
+@pytest.mark.parametrize("invalid", [
+    {"strategy": "unknown"}, {"part_name": "A\nB"}, {"cut_depth_mm": -1.0},
+    {"safe_z_mm": float("nan")}, {"chord_mm": 1e15}, {"stepover_mm": 0},
+    {"fixture_clamps": [{"x_mm": 0, "y_mm": 0, "radius_mm": -1}]},
+])
+def test_cam_preview_rejects_invalid_input_before_export(tmp_path: Path, invalid: dict) -> None:
+    target = tmp_path / "example.nc"
+    target.write_bytes(b"prior")
+    with pytest.raises(ValueError):
+        generate_cam_toolpath_and_gcode(invalid, output_path=target)
+    assert target.read_bytes() == b"prior"
+
+
+def test_cam_worker_refuses_clamp_conflict_and_preserves_prior_file(tmp_path: Path) -> None:
+    target = tmp_path / "existing.nc"
+    target.write_bytes(b"prior")
+    request, response = tmp_path / "in.json", tmp_path / "out.json"
+    request.write_text(json.dumps({"strategy": "five_axis_swarf_ac", "output_path": str(target),
+                                   "fixture_clamps": [{"x_mm": 60, "y_mm": 35, "radius_mm": 18}]}))
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "cam-toolpath", str(request), str(response)],
+                          text=True, capture_output=True)
+    assert proc.returncode == 2 and "refused" in proc.stderr
+    assert json.loads(response.read_text())["export_status"] == "REFUSED_CLAMP_CONFLICT"
+    assert target.read_bytes() == b"prior"

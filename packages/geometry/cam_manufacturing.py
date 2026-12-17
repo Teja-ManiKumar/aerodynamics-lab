@@ -27,7 +27,7 @@ def analyze_dfm_manufacturability(spec: dict[str, Any]) -> dict[str, Any]:
 
     findings: list[str] = []
     if min_fillet_mm < tool_r_mm * 1.04:
-        findings.append(f"DFM-CNC-01: Internal corner radius {min_fillet_mm:.2f}mm < {tool_r_mm*1.05:.2f}mm relief for D={tool_dia_mm:.1f}mm endmill")
+        findings.append(f"DFM-CNC-01: Internal corner radius {min_fillet_mm:.2f}mm < {tool_r_mm*1.04:.2f}mm relief for D={tool_dia_mm:.1f}mm endmill")
     ld_ratio = pocket_depth_mm / tool_dia_mm
     if ld_ratio > 4.0:
         findings.append(f"DFM-CNC-02: Pocket depth/dia ratio L/D={ld_ratio:.2f} > 4.0 risks chatter/tool deflection")
@@ -105,28 +105,72 @@ def evaluate_machining_physics(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | None = None) -> dict[str, Any]:
-    """Generate 3-axis adaptive/helical, G41 contour, G83 peck drill, or 5-axis (X,Y,Z,A,C) ISO G-code with collision checks."""
+    """Simulate rectangular CAM examples and screen supplied clamp cylinders."""
     part_name = str(spec.get("part_name", "AerospacePart")).strip() or "AerospacePart"
+    if not part_name.isprintable():
+        raise ValueError("Invalid CAM part name for a single-line comment")
+    comment_name = part_name.translate(str.maketrans("()", "[]"))
     strategy = str(spec.get("strategy", "adaptive_pocket_3axis")).lower()
-    chord_mm = max(20.0, float(spec.get("chord_mm", 140.0)))
-    span_mm = max(20.0, float(spec.get("span_mm", 90.0)))
-    depth_mm = max(1.0, float(spec.get("cut_depth_mm", 6.0)))
-    ap_mm = max(0.5, float(spec.get("axial_doc_mm", 2.0)))
-    tool_d_mm = max(1.5, float(spec.get("tool_diameter_mm", 6.0)))
-    stepover_mm = max(0.5, float(spec.get("stepover_mm", 0.35 * tool_d_mm)))
-    safe_z_mm = float(spec.get("safe_z_mm", 25.0))
-    clamp_height_mm = float(spec.get("clamp_height_mm", 14.0))
-    clamps = spec.get("fixture_clamps", [])  # [{"x_mm": ..., "y_mm": ..., "radius_mm": ..., "height_mm": ...}]
-    holes = spec.get("holes", [])  # [{"x_mm": ..., "y_mm": ..., "depth_mm": ...}]
+    if strategy not in {"adaptive_pocket_3axis", "contour_2_5d_g41", "five_axis_swarf_ac"}:
+        raise ValueError("Unsupported CAM strategy")
 
-    phys = evaluate_machining_physics(spec)
+    def dimension(value: object, key: str, minimum: float | None = None) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} must be numeric")
+        result = float(value)
+        if not math.isfinite(result) or (minimum is not None and result < minimum):
+            raise ValueError(f"Unsupported {key}")
+        return result
+
+    chord_mm = dimension(spec.get("chord_mm", 140.0), "chord_mm", 20.0)
+    span_mm = dimension(spec.get("span_mm", 90.0), "span_mm", 20.0)
+    depth_mm = dimension(spec.get("cut_depth_mm", 6.0), "cut_depth_mm", 1.0)
+    ap_mm = dimension(spec.get("axial_doc_mm", 2.0), "axial_doc_mm", 0.5)
+    tool_d_mm = dimension(spec.get("tool_diameter_mm", 6.0), "tool_diameter_mm", 1.5)
+    stepover_mm = dimension(spec.get("stepover_mm", 0.35 * tool_d_mm), "stepover_mm", 0.5)
+    safe_z_mm = dimension(spec.get("safe_z_mm", 25.0), "safe_z_mm", 0.0)
+    clamp_height_mm = dimension(spec.get("clamp_height_mm", 14.0), "clamp_height_mm", 0.0)
+    clamps = spec.get("fixture_clamps", [])
+    holes = spec.get("holes", [])
+    if not isinstance(clamps, list) or not isinstance(holes, list):
+        raise ValueError("fixture_clamps and holes must be lists")
+    if tool_d_mm >= min(span_mm, chord_mm) or stepover_mm > tool_d_mm:
+        raise ValueError("Unsupported tool diameter or stepover for this stock")
+    if max(span_mm, chord_mm) / stepover_mm > 100000 or depth_mm / ap_mm > 100000:
+        raise ValueError("CAM preview exceeds step budget")
+    n_z_steps = max(1, int(math.ceil(depth_mm / ap_mm)))
+    rings = max(1, math.ceil((max(chord_mm, span_mm) - tool_d_mm) / (2.0 * stepover_mm)))
+    steps = n_z_steps * (20 + 5 * rings) + 3 * len(holes)
+    if steps > 500000 or steps * len(clamps) > 2000000:
+        raise ValueError("CAM preview exceeds work budget")
+    for feature in clamps + holes:
+        if not isinstance(feature, dict):
+            raise ValueError("Invalid fixture clamp or hole")
+        for key in ("x_mm", "y_mm"):
+            dimension(feature.get(key), key)
+    for clamp in clamps:
+        dimension(clamp.get("radius_mm", 10.0), "radius_mm", 0.001)
+        dimension(clamp.get("height_mm", clamp_height_mm), "height_mm", 0.0)
+    for hole in holes:
+        dimension(hole.get("depth_mm", depth_mm), "depth_mm", 0.001)
+    for field in ("chipload_mm", "spindle_rpm", "flutes", "tool_stickout_mm"):
+        if field in spec:
+            dimension(spec[field], field, 1e-9)
+    if "flutes" in spec and (float(spec["flutes"]) < 1 or not float(spec["flutes"]).is_integer()):
+        raise ValueError("Invalid flute count")
+    phys = evaluate_machining_physics({
+        **spec, "axial_doc_mm": min(ap_mm, depth_mm), "stepover_mm": stepover_mm, "tool_diameter_mm": tool_d_mm,
+    })
+    if phys["feed_mm_min"] <= 0:
+        raise ValueError("Invalid feed for CAM preview")
     dfm = analyze_dfm_manufacturability({**spec, "pocket_depth_mm": depth_mm, "tool_diameter_mm": tool_d_mm})
     rpm = phys["spindle_rpm"]
     feed = phys["feed_mm_min"]
     plunge_feed = max(80, feed // 4)
 
     lines: list[str] = [
-        f"(AerodynamicsLab CAM Post-Processor v2 | Part: {part_name} | Strategy: {strategy})",
+        "(SIMULATION EXAMPLE ONLY - rectangular fixture - machine setup unverified)",
+        f"(AerodynamicsLab CAM Post-Processor v2 | Part: {comment_name} | Strategy: {strategy})",
         f"(Stock: {phys['stock_material']} | D={tool_d_mm:.1f}mm | MRR={phys['mrr_cm3_min']} cm3/min | Defl={phys['tool_deflection_um']} um)",
         "G21 G90 G17 G40 G80 (Metric, Absolute, XY, Cancel Comp/Cycles)",
         "T01 M06",
@@ -135,24 +179,24 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
     ]
 
     collision_alerts: list[str] = []
-    if safe_z_mm <= clamp_height_mm + 2.0:
-        collision_alerts.append(f"Safe rapid plane Z={safe_z_mm:.1f}mm clears clamps ({clamp_height_mm:.1f}mm) with <2mm margin")
+    highest = max([clamp_height_mm, *(float(c.get("height_mm", clamp_height_mm)) for c in clamps)])
+    if safe_z_mm <= highest + 2.0:
+        collision_alerts.append(f"Safe rapid plane Z={safe_z_mm:.1f}mm has insufficient clearance over the {highest:.1f}mm clamp envelope")
 
-    def _check_segment_clamps(ax: float, ay: float, az: float, bx: float, by: float, bz: float) -> None:
+    def _check_segment_clamps(ax: float, ay: float, az: float, bx: float, by: float, bz: float, margin: float = 0.0) -> None:
         dx, dy = bx - ax, by - ay
         seg_l2 = dx * dx + dy * dy
         for idx_c, cl in enumerate(clamps):
             cx, cy = float(cl["x_mm"]), float(cl["y_mm"])
-            cr = float(cl.get("radius_mm", 10.0)) + 0.5 * tool_d_mm
+            cr = float(cl.get("radius_mm", 10.0)) + 0.5 * tool_d_mm + margin
             ch = float(cl.get("height_mm", clamp_height_mm))
             t = max(0.0, min(1.0, ((cx - ax) * dx + (cy - ay) * dy) / seg_l2)) if seg_l2 > 1e-9 else 0.0
             px, py, pz = ax + t * dx, ay + t * dy, az + t * (bz - az)
-            if min(az, bz, pz) <= ch and math.hypot(px - cx, py - cy) < cr:
+            if min(az, bz, pz) <= ch and math.hypot(px - cx, py - cy) <= cr:
                 msg = f"Toolpath hits fixture clamp #{idx_c} near ({px:.1f}, {py:.1f}, {pz:.1f})"
                 if msg not in collision_alerts:
                     collision_alerts.append(msg)
 
-    n_z_steps = max(1, int(math.ceil(depth_mm / ap_mm)))
     total_path_mm = 0.0
     last_xyz = (0.0, 0.0, safe_z_mm)
 
@@ -193,42 +237,46 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
             _move("G01", chord_mm, span_mm, z_cur, feed)
             _move("G01", 0.0, span_mm, z_cur, feed)
             _move("G01", 0.0, 0.0, z_cur, feed)
-            lines.append("G40 G01 X-6.000 Y-6.000")
+            _move("G40 G01", -6.0, -6.0, z_cur)
+            _move("G00", -6.0, -6.0, safe_z_mm)
     else:
         # Adaptive pocket 3-axis with helical ramp entry & inward offset spiral
         r_helix = min(0.4 * tool_d_mm, 2.5)
         cx0, cy0 = 0.5 * chord_mm, 0.5 * span_mm
         for zs in range(1, n_z_steps + 1):
-            z_prev = last_xyz[2]
+            z_prev = 2.0
             z_cur = -min(depth_mm, zs * ap_mm)
-            _move("G00", cx0 + r_helix, cy0, 2.0)
+            _move("G00", cx0 + r_helix, cy0, safe_z_mm)
+            _move("G00", cx0 + r_helix, cy0, z_prev)
             lines.append(f"G02 X{cx0 + r_helix:.3f} Y{cy0:.3f} Z{z_cur:.3f} I{-r_helix:.3f} J0.000 F{plunge_feed} (Helical Ramp Entry)")
             # Sweep helical arc chords through clamp collision detector
             n_arc_chk = 16
+            total_path_mm += math.hypot(math.tau * r_helix, z_cur - z_prev)
+            sagitta = r_helix * (1.0 - math.cos(math.pi / n_arc_chk))
             ax_p, ay_p, az_p = cx0 + r_helix, cy0, z_prev
             for ak in range(1, n_arc_chk + 1):
-                th = 2.0 * math.pi * (ak / n_arc_chk)
+                th = -2.0 * math.pi * (ak / n_arc_chk)
                 bx_p = cx0 + r_helix * math.cos(th)
                 by_p = cy0 + r_helix * math.sin(th)
                 bz_p = z_prev + (z_cur - z_prev) * (ak / n_arc_chk)
-                total_path_mm += math.sqrt((bx_p - ax_p) ** 2 + (by_p - ay_p) ** 2 + (bz_p - az_p) ** 2)
-                _check_segment_clamps(ax_p, ay_p, az_p, bx_p, by_p, bz_p)
+                # Arc length is analytic. Fixture proximity uses chords with
+                # the maximum sagitta added to the swept tool envelope.
+                _check_segment_clamps(ax_p, ay_p, az_p, bx_p, by_p, bz_p, sagitta)
                 ax_p, ay_p, az_p = bx_p, by_p, bz_p
             last_xyz = (cx0 + r_helix, cy0, z_cur)
             # Expanding rectangular spiral passes outward to pocket boundary
-            rings = max(2, int(math.ceil(0.5 * min(chord_mm, span_mm) / stepover_mm)))
             for k in range(1, rings + 1):
                 hx = min(0.5 * chord_mm - tool_d_mm * 0.5, k * stepover_mm)
                 hy = min(0.5 * span_mm - tool_d_mm * 0.5, k * stepover_mm)
-                if hx <= 1.0 or hy <= 1.0:
-                    continue
                 _move("G01", cx0 - hx, cy0 - hy, z_cur, feed)
                 _move("G01", cx0 + hx, cy0 - hy, z_cur, feed)
                 _move("G01", cx0 + hx, cy0 + hy, z_cur, feed)
                 _move("G01", cx0 - hx, cy0 + hy, z_cur, feed)
                 _move("G01", cx0 - hx, cy0 - hy, z_cur, feed)
+            _move("G00", last_xyz[0], last_xyz[1], safe_z_mm)
 
     if holes:
+        _move("G00", last_xyz[0], last_xyz[1], safe_z_mm)
         lines.append("(Peck Drilling Cycle G83 for Mounting Holes)")
         for hl in holes:
             hx, hy = float(hl["x_mm"]), float(hl["y_mm"])
@@ -243,8 +291,13 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
             lines.append(f"G83 X{hx:.3f} Y{hy:.3f} Z{hz:.3f} R3.000 Q{min(3.0, ap_mm):.3f} F{plunge_feed}")
         lines.append("G80")
 
-    lines.extend([f"G00 Z{safe_z_mm:.3f}", "M05 M09", "G00 X0.000 Y0.000", "M30"])
+    _move("G00", last_xyz[0], last_xyz[1], safe_z_mm)
+    lines.append("M05 M09")
+    _move("G00", 0.0, 0.0)
+    lines.append("M30")
     gcode = "\n".join(lines) + "\n"
+    if collision_alerts:
+        output_path = None
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(gcode, encoding="utf-8")
@@ -258,7 +311,13 @@ def generate_cam_toolpath_and_gcode(spec: dict[str, Any], output_path: Path | No
         "line_count": len(lines),
         "total_path_mm": round(total_path_mm, 1),
         "estimated_cycle_time_min": round(est_cycle_min, 2),
-        "collision_free": len(collision_alerts) == 0,
+        "collision_free": len(collision_alerts) == 0,  # Legacy field, limited to the scope below.
+        "fixture_data_supplied": bool(clamps),
+        "machine_clearance_verified": False,
+        "collision_scope": "Screening against supplied cylindrical clamps only. No holder, machine or stock simulation.",
+        "classification": "SIMULATION_EXAMPLE_ONLY",
+        "export_status": "REFUSED_CLAMP_CONFLICT" if collision_alerts else ("PREVIEW_WRITTEN" if output_path else "IN_MEMORY"),
+        "nominal_pocket_mm": {"chord": chord_mm, "span": span_mm, "depth": depth_mm},
         "collision_alerts": collision_alerts,
         "machining_physics": phys,
         "dfm_audit": dfm,
