@@ -1731,9 +1731,7 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     } else {
         res.structural_fos_available = true;
         res.structural_fos = cfg.yield_strength_mpa / peak_vm_gauss;
-        res.structural_fos_status = res.exploratory_unqualified_cfd_load
-                                        ? "DUCTILE_YIELD_RATIO_ONLY_UNQUALIFIED_CFD_LOAD"
-                                        : "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
+        res.structural_fos_status = "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
     }
 
     res.valid = res.converged && (res.inverted_elements == 0) &&
@@ -1741,6 +1739,11 @@ ArbitraryMeshFeaResult solve_fea_on_conformal_mesh_ext(
     res.authoritative_result_accepted =
         res.valid && res.equilibrium.equilibrium_verified && res.model_within_applicability &&
         !res.exploratory_unqualified_cfd_load;
+    if (res.structural_fos_available && !res.authoritative_result_accepted) {
+        res.structural_fos_available = false;
+        res.structural_fos = std::numeric_limits<double>::quiet_NaN();
+        res.structural_fos_status = "UNAVAILABLE_UNQUALIFIED_STRUCTURAL_RESULT";
+    }
     return res;
 }
 

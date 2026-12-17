@@ -1610,7 +1610,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
     const float airspeed_snap = params.airspeed_m_s;
     const float alpha_snap = params.alpha_deg;
 
@@ -1629,7 +1628,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap,
-                                          base_cache = std::move(base_cache),
                                           airspeed_snap, alpha_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
         cfg.progress_cb = [this, &cfg, &streamed_hist](const lab::ViscousIterDiag &d) -> bool {
@@ -1670,7 +1668,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.export_banner = "REFUSED 3D Viscous CFD (" +
                                      std::string(lab::mesh_status_name(r.mesh_status)) + ": " + r.termination_reason + ")";
             } else {
-                done.updated_cache = std::move(base_cache);
                 done.fluid_participant_ok = r.valid && r.converged;
                 done.struct_participant_ok = true;
                 done.updated_cache.cfd_running = false;
@@ -1698,23 +1695,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache.panel_y_plus = r.tri_y_plus;
                 done.updated_cache.streamlines_3d = r.streamlines_3d;
                 done.updated_cache.viscous_res = r;
-                done.updated_cache.has_nonlinear_fea = false;
-                done.updated_cache.has_conformal_fea = false;
-                done.updated_cache.structural_loaded_from_cfd = false;
-                done.updated_cache.cfd_source_study_id.clear();
-                done.updated_cache.structural_solver_label.clear();
-                done.updated_cache.structural_material_id.clear();
-                done.updated_cache.structural_youngs_modulus_pa = 0.0;
-                done.updated_cache.n_solid_elems = 0;
-                done.updated_cache.peak_vm_mpa = 0.0;
-                done.updated_cache.max_disp_mm = 0.0;
-                done.updated_cache.global_damage_fi = 0.0;
-                done.updated_cache.structural_fos = kNaN;
-                done.updated_cache.panel_vm_mpa.clear();
-                done.updated_cache.panel_damage_fi.clear();
-                done.updated_cache.panel_plastic_strain.clear();
-                done.updated_cache.nonlinear_res = {};
-                done.updated_cache.last_conformal_fea_res = {};
                 if (!r.tri_cp.empty()) {
                     done.updated_cache.peak_suction_cp = *std::min_element(r.tri_cp.begin(), r.tri_cp.end());
                 }
@@ -1778,10 +1758,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         cfg.tri_solid_ids.push_back(static_cast<int>(sid));
     }
     {
-        std::string mat_key = params.structural_material_id;
-        if (mat_key.empty()) {
-            mat_key = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM) ? "cfrp_quasi_iso" : "alu_6061_t6";
-        }
+        const std::string &mat_key = params.structural_material_id;
         lab::StructuralMaterialSpec mat_spec{};
         if (lab::lookup_structural_material(mat_key, mat_spec)) {
             cfg.material_id = mat_spec.id;
@@ -1867,7 +1844,11 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                                          : doc_meta.engineering_input_sha256;
     doc_meta.engineering_input_sha256 = eng_sha_snap;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
+    // Only an explicitly coupled solve may inherit fluid fields or the CFD digest.
+    EmbeddedCfdFeaCache base_cache;
+    if (cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure) {
+        base_cache = cfd_fea_cache;
+    }
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -1906,29 +1887,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 done.updated_cache = std::move(base_cache);
                 done.fluid_participant_ok = true;
                 done.struct_participant_ok = r.valid && r.converged;
-                if (cfg.load_source != lab::StructuralLoadSource::CfdSurfacePressure) {
-                    // Study isolation (§16): uncoupled structural solves must not carry stale fluid fields
-                    const double kNaN = std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.has_viscous_3d = false;
-                    done.updated_cache.aero_solver_label.clear();
-                    done.updated_cache.cfd_source_study_id.clear();
-                    done.updated_cache.structural_loaded_from_cfd = false;
-                    done.updated_cache.n_aero_panels = 0;
-                    done.updated_cache.n_fluid_cells = 0;
-                    done.updated_cache.n_boundary_cut_cells = 0;
-                    done.updated_cache.n_actual_prism_cells = 0;
-                    done.updated_cache.integrated_cl = kNaN;
-                    done.updated_cache.integrated_cd = kNaN;
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = 0.0;
-                    done.updated_cache.cfd_ref_pressure_pa = 0.0;
-                    done.updated_cache.peak_suction_cp = 0.0;
-                    done.updated_cache.panel_cp.clear();
-                    done.updated_cache.panel_cf.clear();
-                    done.updated_cache.panel_y_plus.clear();
-                    done.updated_cache.streamlines_3d.clear();
-                    done.updated_cache.viscous_res = {};
-                    done.updated_cache.last_unstruct_rans = {};
-                }
+                done.updated_cache.has_conformal_fea = false;
+                done.updated_cache.last_conformal_fea_res = {};
                 done.updated_cache.cfd_running = false;
                 done.updated_cache.cfd_progress_frac = 1.0f;
                 done.updated_cache.has_field = true;
@@ -2022,7 +1982,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double thermal_delta_snap = static_cast<double>(params.oat_c) - 25.0;
-    const std::string mat_key_snap = !params.structural_material_id.empty() ? params.structural_material_id : "alu_6061_t6";
+    lab::StructuralMaterialSpec mat_spec{};
+    if (!lab::lookup_structural_material(params.structural_material_id, mat_spec)) {
+        export_banner = "REFUSED Conformal 3D solve (unknown structural material)";
+        return;
+    }
     auto idx_copy = analysis_scene.indices;
     auto fids_copy = analysis_scene.tri_face_ids;
     auto cfd_in = params.cfd_inlet_face_ids;
@@ -2037,7 +2001,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
     const double lift_n = static_cast<double>(evidence.lift_n);
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -2058,8 +2021,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_key_snap, thermal_delta_snap,
-                                          base_cache = std::move(base_cache)]() mutable {
+                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
             v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
 
@@ -2071,19 +2033,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
-        done.updated_cache = std::move(base_cache);
-        done.updated_cache.has_viscous_3d = false;
-        done.updated_cache.has_nonlinear_fea = false;
-        done.updated_cache.viscous_res = {};
-        done.updated_cache.nonlinear_res = {};
-        done.updated_cache.last_unstruct_rans = {};
-        done.updated_cache.last_conformal_fea_res = {};
-        done.updated_cache.panel_y_plus.clear();
-        done.updated_cache.panel_damage_fi.clear();
-        done.updated_cache.panel_plastic_strain.clear();
-        done.updated_cache.panel_cf.clear();
-        done.updated_cache.structural_loaded_from_cfd = false;
-        done.updated_cache.cfd_source_study_id.clear();
         done.updated_cache.cfd_running = false;
         done.updated_cache.cfd_progress_frac = 1.0f;
         done.updated_cache.design_rev_hash = rev_hash;
@@ -2165,17 +2114,12 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         fea_cfg.reference_temp_c = 25.0;
         fea_cfg.thermal_delta_c = thermal_delta_snap;
         fea_cfg.enforce_material_temp_limits = false;
-        {
-            lab::StructuralMaterialSpec mat_spec{};
-            if (lab::lookup_structural_material(mat_key_snap, mat_spec)) {
-                fea_cfg.material_id = mat_spec.id;
-                fea_cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
-                fea_cfg.poisson_ratio = mat_spec.poisson_ratio;
-                fea_cfg.density_kg_m3 = mat_spec.density_kg_m3;
-                fea_cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
-                fea_cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
-            }
-        }
+        fea_cfg.material_id = mat_spec.id;
+        fea_cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
+        fea_cfg.poisson_ratio = mat_spec.poisson_ratio;
+        fea_cfg.density_kg_m3 = mat_spec.density_kg_m3;
+        fea_cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
+        fea_cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
         const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;

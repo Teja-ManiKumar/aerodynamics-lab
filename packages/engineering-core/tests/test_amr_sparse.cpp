@@ -882,6 +882,13 @@ int main() {
         single.nonstructural_lumped_mass_kg = 7.5;
         const auto body = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
         CHECK(body.valid && body.equilibrium.mass_consistency_verified);
+        auto mismatched_cfg = single;
+        mismatched_cfg.participating_structural_mass_kg = 4.0;
+        const auto mismatch = lab::solve_nonlinear_fea_and_composites(two_v, two_i, mismatched_cfg);
+        CHECK(mismatch.valid && !mismatch.equilibrium.mass_consistency_verified);
+        CHECK(!mismatch.authoritative_result_accepted);
+        CHECK(!mismatch.structural_fos_available && std::isnan(mismatch.structural_fos));
+        CHECK(mismatch.structural_fos_status == "UNAVAILABLE_UNVERIFIED_MESH_MASS");
         CHECK(std::abs(body.equilibrium.structural_mass_kg - 2.0) < 1e-6);
         CHECK(std::abs(body.equilibrium.geometry_solid_mass_kg - 2.0) < 1e-6);
         CHECK(std::abs(body.equilibrium.center_of_mass_m[0] - 0.1) < 1e-6);
@@ -1301,6 +1308,7 @@ int main() {
             CHECK(part_res.equilibrium.mass_consistency_status == "UNCHECKED_INCOMPLETE_REGION_MATERIAL_MAPPING");
             CHECK(!part_res.equilibrium.mass_consistency_verified);
             CHECK(!part_res.authoritative_result_accepted);
+            CHECK(!part_res.structural_fos_available && std::isnan(part_res.structural_fos));
         }
 
         // (b) Coupled multirotor full 6-DoF trajectory history (§71-72) + earliest-event coordination (§37)

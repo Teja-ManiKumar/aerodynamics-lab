@@ -2199,12 +2199,14 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.structural_fos_available = false;
         res.structural_fos = kNaN;
         res.structural_fos_status = "UNBOUNDED_ZERO_EQUIVALENT_STRESS";
+    } else if (!res.equilibrium.mass_consistency_verified) {
+        res.structural_fos_available = false;
+        res.structural_fos = kNaN;
+        res.structural_fos_status = "UNAVAILABLE_UNVERIFIED_MESH_MASS";
     } else {
         res.structural_fos_available = true;
         res.structural_fos = cfg.yield_strength_mpa / peak_vm_gauss;
-        res.structural_fos_status = res.exploratory_unqualified_cfd_load
-                                        ? "DUCTILE_YIELD_RATIO_ONLY_UNQUALIFIED_CFD_LOAD"
-                                        : "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
+        res.structural_fos_status = "DUCTILE_VON_MISES_YIELD_RATIO_ONLY";
     }
 
     // Ply Hashin / Tsai-Wu global screening evaluation using actual homogenized worst-element strain (never fabricating spatial Z-ramps or local damage fields)
@@ -2300,6 +2302,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         res.model_within_applicability && !res.exploratory_unqualified_cfd_load &&
         active_source != StructuralLoadSource::IntegratedForceElliptical &&
         !res.used_synthetic_teaching_load && !res.fabricated_pressure_detected;
+    if (res.structural_fos_available && !res.authoritative_result_accepted) {
+        res.structural_fos_available = false;
+        res.structural_fos = kNaN;
+        res.structural_fos_status = "UNAVAILABLE_UNQUALIFIED_STRUCTURAL_RESULT";
+    }
     return res;
 }
 

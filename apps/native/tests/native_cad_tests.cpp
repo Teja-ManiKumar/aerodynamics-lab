@@ -3843,13 +3843,27 @@ static void run_f1_foundation_native_tests() {
         // 3. §30 Reloaded unconverged study history preserves converged=false + Conformal 3D C3D8I label & digest
         wb->new_project(aerolab::VehicleFamily::CustomPart);
         wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.structural_material_id = "missing_material_for_regression";
+        wb->rebuild_geometry();
+        const auto before_refusal = wb->study_history.size();
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == before_refusal);
+        LAB_CHECK(wb->export_banner.find("unknown structural material") != std::string::npos);
         wb->params.structural_material_id = "alu_6061_t6";
         wb->params.nonlinear_fea_mode = 0;
         wb->params.fea_load_factor_g = 2.0f;
         wb->rebuild_geometry();
+        wb->cfd_fea_cache.transient_cp_frames = {{-137.0f}};
+        wb->cfd_fea_cache.transient_times_s = {23.0f};
         wb->run_conformal_3d_arbitrary_solve_cpp();
         wb->wait_for_native_solver();
         LAB_CHECK(wb->cfd_fea_cache.has_conformal_fea);
+        LAB_CHECK(wb->cfd_fea_cache.transient_cp_frames.empty());
+        LAB_CHECK(wb->cfd_fea_cache.transient_times_s.empty());
+        LAB_CHECK(wb->cfd_fea_cache.last_conformal_fea_res.exploratory_unqualified_cfd_load);
+        LAB_CHECK(!wb->cfd_fea_cache.last_conformal_fea_res.structural_fos_available);
+        LAB_CHECK(std::isnan(wb->cfd_fea_cache.structural_fos));
         LAB_CHECK(wb->cfd_fea_cache.structural_solver_label == "Native Conformal C3D8I FEM");
         const std::string conf_digest = wb->cfd_fea_cache.result_sha256;
         LAB_CHECK(conf_digest.size() == 64);

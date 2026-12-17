@@ -750,7 +750,7 @@ struct EmbeddedCfdFeaCache {
     double peak_suction_cp = 0.0;
     double peak_vm_mpa = 0.0;
     double max_disp_mm = 0.0;
-    double structural_fos = 5.0;
+    double structural_fos = std::numeric_limits<double>::quiet_NaN();
     double min_y_plus_val = 0.0;
     double max_y_plus_val = 0.0;
     double global_damage_fi = 0.0;
