@@ -4,6 +4,7 @@ project(aerodynamics_lab_engineering LANGUAGES CXX)
 add_library(lab_core STATIC
     src/mass_properties.cpp
     src/flight_rk4.cpp
+    src/solver_identity.cpp
     src/bioinspired.cpp
     src/whole_aircraft.cpp
     src/multiphysics_and_rockets.cpp

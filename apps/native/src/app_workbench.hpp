@@ -8,6 +8,7 @@
 #include "stress_boundary_search.hpp"
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
+#include "study_identity.hpp"
 
 #include <atomic>
 #include <memory>
@@ -84,6 +85,12 @@ public:
         std::string solver_label;
         std::string engineering_input_sha256;
         std::string analysis_mesh_sha256;
+        std::string request_sha256;
+        std::string computational_mesh_sha256;
+        std::string boundary_conditions_sha256;
+        std::string result_sha256;
+        std::string upstream_result_sha256;
+        int result_digest_version = 0;
         std::string cfd_source_study_id;
         int document_revision = 1;
         std::string execution_status = "UNKNOWN";
@@ -216,6 +223,7 @@ private:
     gl33::GLuint logo_tex_ = 0;
 
     struct PendingNativeSolve {
+        StudyContent content;
         enum class Kind { ViscousCfd, NonlinearFea, Conformal3D } kind = Kind::ViscousCfd;
         std::string project_id;
         std::string engineering_input_sha256;

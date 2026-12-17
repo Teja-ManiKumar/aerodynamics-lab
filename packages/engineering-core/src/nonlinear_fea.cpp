@@ -1,4 +1,5 @@
 #include "lab/nonlinear_fea.hpp"
+#include "lab/scientific_digest.hpp"
 #include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 
@@ -627,6 +628,13 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
 
     res.n_elements = static_cast<int>(elems.size());
     res.n_nodes = static_cast<int>(nodes_xyz.size());
+    {
+        ScientificDigest mesh("nonlinear.h8");
+        mesh.field("nodes_m", nodes_xyz);
+        mesh.field("elements", elems.size());
+        for (const auto &e : elems) mesh.field("hex8", std::to_array(e.n));
+        res.computational_mesh_sha256 = mesh.finish();
+    }
     const int n_dof = 3 * res.n_nodes;
 
     if (!cfg.elem_density_kg_m3.empty() && cfg.elem_density_kg_m3.size() != elems.size()) {

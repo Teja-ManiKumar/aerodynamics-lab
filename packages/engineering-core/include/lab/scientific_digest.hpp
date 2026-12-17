@@ -11,7 +11,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace aerolab {
+namespace lab {
 
 // v5 canonical encoding. Named fields in schema order, length-prefixed
 // UTF-8 and sequences, little-endian 64-bit scalars, IEEE doubles.
@@ -40,11 +40,23 @@ class ScientificDigest {
         bytes_ += std::is_same_v<T, bool> ? 'b' : 'i';
         word(static_cast<std::uint64_t>(i));
     }
+    template<class T> requires requires(ScientificDigest &d, const T &x) { append_science(d, x); }
+    void encode(const T &x) {
+        bytes_ += '{';
+        append_science(*this, x);
+        bytes_ += '}';
+    }
     template<class T, std::size_t N>
     void encode(const std::array<T, N> &arr) {
         bytes_ += 'a';
         word(N);
         for (const auto &x : arr) encode(x);
+    }
+    template<class A, class B>
+    void encode(const std::pair<A, B> &p) {
+        bytes_ += 'p';
+        encode(p.first);
+        encode(p.second);
     }
     template<class T>
     void encode(const std::vector<T> &v) {
@@ -70,4 +82,4 @@ public:
     }
     std::string finish() const { return lab::sha256_hex_str(bytes_); }
 };
-} // namespace aerolab
+} // namespace lab

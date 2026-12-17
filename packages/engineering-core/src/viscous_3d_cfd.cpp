@@ -1,4 +1,5 @@
 #include "lab/viscous_3d_cfd.hpp"
+#include "lab/solver_identity.hpp"
 #include "lab/mesh_amr_prism.hpp"
 
 #include <algorithm>
@@ -934,6 +935,15 @@ ViscousCfdResult solve_viscous_3d_cfd(
     }
     res.solid_cells = solid_cnt;
     res.fluid_cells = n_cells - solid_cnt;
+    {
+        ScientificDigest mesh("viscous.cartesian.i_j_k");
+        mesh.field("x_m", xs);
+        mesh.field("y_m", ys);
+        mesh.field("z_m", zs);
+        mesh.field("solid", solid);
+        if (cut_cmesh.is_cut_cell_mesh) mesh.field("cut_cells", cut_cmesh);
+        res.computational_mesh_sha256 = mesh.finish();
+    }
 
     // 3. Flow state & boundary initialization (+X -> -X freestream)
     const double V_inf = cfg.airspeed_m_s;

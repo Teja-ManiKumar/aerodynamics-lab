@@ -99,6 +99,7 @@ struct PlyFailureSummary {
 };
 
 struct NonlinearFeaResult {
+    std::string computational_mesh_sha256;
     bool valid = false;
     bool converged = false;
     bool linear_solve_converged = false;

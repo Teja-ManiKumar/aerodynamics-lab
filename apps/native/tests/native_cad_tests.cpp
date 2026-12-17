@@ -3685,6 +3685,41 @@ static void run_f1_foundation_native_tests() {
         const std::string res_hash_1 = wb->cfd_fea_cache.result_sha256;
         LAB_CHECK(!res_hash_1.empty());
         const auto old_study_cnt = wb->study_history.size();
+        LAB_CHECK(old_study_cnt > 0);
+        const auto first_study = wb->study_history.back();
+        LAB_CHECK(first_study.result_digest_version == 5 && first_study.result_sha256 == res_hash_1);
+        LAB_CHECK(first_study.request_sha256.size() == 64 && first_study.computational_mesh_sha256.size() == 64);
+        LAB_CHECK(first_study.boundary_conditions_sha256.size() == 64);
+        LAB_CHECK(first_study.computational_mesh_sha256 != first_study.analysis_mesh_sha256);
+        // Verify malformed publication state without changing the actual solver inputs.
+        wb->run_nonlinear_fea_cpp();
+        const auto midpoint = wb->analysis_scene.vertices.size() / 2;
+        const auto previous = wb->analysis_scene.vertices[midpoint].px;
+        wb->analysis_scene.vertices[midpoint].px += 0.001f;
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == old_study_cnt);
+        LAB_CHECK(wb->export_banner.find("Discarded stale") != std::string::npos);
+        wb->analysis_scene.vertices[midpoint].px = previous;
+
+        aerolab::StudyContent sample;
+        sample.source = first_study.analysis_mesh_sha256;
+        sample.mesh = first_study.computational_mesh_sha256;
+        sample.units = "Pa";
+        sample.support = "elements";
+        auto identity = [](const auto &content) {
+            aerolab::EmbeddedCfdFeaCache cache;
+            content.publish(cache, "solve", "input", true, true);
+            return cache.result_sha256;
+        };
+        auto mutated = sample;
+        mutated.units = "MPa";
+        LAB_CHECK(identity(mutated) != identity(sample));
+        mutated = sample;
+        mutated.support = "nodes";
+        LAB_CHECK(identity(mutated) != identity(sample));
+        mutated = sample;
+        mutated.upstream = "different_result";
+        LAB_CHECK(identity(mutated) != identity(sample));
 
         wb->params.fea_load_factor_g = 9.0f;
         wb->rebuild_geometry();
@@ -3693,6 +3728,16 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
         LAB_CHECK(wb->cfd_fea_cache.result_sha256 != res_hash_1);
         LAB_CHECK(wb->study_history.size() > old_study_cnt);
+        LAB_CHECK(wb->study_history.back().request_sha256 != first_study.request_sha256);
+        LAB_CHECK(wb->study_history.back().boundary_conditions_sha256 != first_study.boundary_conditions_sha256);
+        LAB_CHECK(wb->study_history.back().computational_mesh_sha256 == first_study.computational_mesh_sha256);
+        LAB_CHECK(wb->save_project_file(f6_proj_path) && wb->open_project_file(f6_proj_path));
+        LAB_CHECK(wb->study_history.size() > old_study_cnt);
+        const auto &saved = wb->study_history[old_study_cnt - 1];
+        LAB_CHECK(saved.study_id == first_study.study_id && saved.result_digest_version == 5);
+        LAB_CHECK(saved.request_sha256 == first_study.request_sha256 && saved.result_sha256 == res_hash_1);
+        LAB_CHECK(saved.computational_mesh_sha256 == first_study.computational_mesh_sha256);
+        LAB_CHECK(saved.boundary_conditions_sha256 == first_study.boundary_conditions_sha256);
     }
 
     // F7 Material Fallback Honesty, Result Digest v3 & Study Isolation (§12, §15-16)

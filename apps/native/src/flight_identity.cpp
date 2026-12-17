@@ -1,5 +1,5 @@
 #include "worker_ipc.hpp"
-#include "scientific_digest.hpp"
+#include "lab/scientific_digest.hpp"
 #include "lab/flight_rk4.hpp"
 #include "flight_identity.hpp"
 #include "lab/engineering_document.hpp"
@@ -7,6 +7,7 @@
 #include <algorithm>
 
 namespace aerolab {
+using lab::ScientificDigest;
 namespace {
 
 void describe(ScientificDigest &d, const lab::InertiaTensor3 &tensor, const char *name) {

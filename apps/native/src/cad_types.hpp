@@ -730,6 +730,7 @@ struct EmbeddedCfdFeaCache {
     std::string boundary_conditions_sha256;
     std::string analysis_mesh_sha256;
     std::string active_study_id;
+    std::string cfd_result_sha256;
     std::string cfd_source_study_id;
     bool structural_loaded_from_cfd = false;
     std::string aero_solver_label;

@@ -239,6 +239,7 @@ struct ControlVolumeForceReport {
 };
 
 struct ViscousCfdResult {
+    std::string computational_mesh_sha256;
     bool valid = false;
     bool converged = false;
     bool numerical_admissibility_ok = false;

@@ -427,6 +427,16 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         if (const auto *am = ev.metrics.find("analysis_mesh_sha256"); am && am->is_string()) {
             rec.analysis_mesh_sha256 = am->get_string();
         }
+        auto read_digest = [&](const char *name) {
+            const auto *v = ev.metrics.find(name);
+            return v ? v->get_string() : std::string{};
+        };
+        rec.request_sha256 = read_digest("request_sha256");
+        rec.result_sha256 = read_digest("result_sha256");
+        rec.boundary_conditions_sha256 = read_digest("boundary_conditions_sha256");
+        rec.computational_mesh_sha256 = read_digest("computational_mesh_sha256");
+        rec.upstream_result_sha256 = read_digest("upstream_result_sha256");
+        if (const auto *v = ev.metrics.find("result_digest_version")) v->try_int(rec.result_digest_version);
         rec.document_revision = ev.document_revision;
         if (const auto *cid = ev.metrics.find("cfd_source_study_id"); cid && cid->is_string()) {
             rec.cfd_source_study_id = cid->get_string();
@@ -1330,7 +1340,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.status_summary = export_banner;
         return;
     }
-    if (done.design_rev_hash != cur_rev ||
+    const auto document = lab::json::parse(WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (done.design_rev_hash != cur_rev || !document ||
+        done.engineering_input_sha256 != lab::compute_v2_engineering_input_sha256(*document) ||
+        study_source(analysis_scene) != done.content.source ||
         (!done.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
          done.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
         (!done.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
@@ -1352,6 +1366,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.panel_damage_fi.clear();
         cfd_fea_cache.panel_plastic_strain.clear();
         cfd_fea_cache.result_sha256.clear();
+        cfd_fea_cache.computational_mesh_sha256.clear();
+        cfd_fea_cache.request_sha256.clear();
+        cfd_fea_cache.boundary_conditions_sha256.clear();
+        cfd_fea_cache.cfd_result_sha256.clear();
+        cfd_fea_cache.active_study_id.clear();
         cfd_fea_cache.cfd_source_study_id.clear();
         cfd_fea_cache.structural_loaded_from_cfd = false;
         cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
@@ -1399,122 +1418,22 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
         }
-        // Content-based result digest v4 covering active fields, coordinates/connectivity, BCs, materials/rotors, units & termination (§28-29)
-        {
-            lab::json::Value res_payload{lab::json::Object{}};
-            res_payload.set("digest_version", 4);
-            res_payload.set("result_type",
-                            is_fluid_study && is_struct_study
-                                ? "conformal_3d_coupled"
-                                : (is_fluid_study ? "viscous_3d_cfd" : "nonlinear_c3d8_fea"));
-            res_payload.set("solver_id", ev.solver_id);
-            res_payload.set("solver_label",
-                            (done.kind == PendingNativeSolve::Kind::NonlinearFea)
-                                ? cfd_fea_cache.structural_solver_label
-                                : cfd_fea_cache.aero_solver_label);
-            res_payload.set("engineering_input_sha256", ev.engineering_input_sha256);
-            res_payload.set("analysis_mesh_sha256", done.analysis_mesh_sha256);
-            res_payload.set("upstream_cfd_study_id", done.cfd_source_study_id);
-
-            // Geometry & coordinate/connectivity summary
-            {
-                lab::json::Value geom_desc{lab::json::Object{}};
-                geom_desc.set("vertex_count", static_cast<int>(analysis_scene.vertices.size()));
-                geom_desc.set("index_count", static_cast<int>(analysis_scene.indices.size()));
-                geom_desc.set("rotor_count", static_cast<int>(analysis_scene.installed_rotors.size()));
-                if (!analysis_scene.vertices.empty()) {
-                    const auto &vf = analysis_scene.vertices.front();
-                    const auto &vl = analysis_scene.vertices.back();
-                    lab::json::Array fa, la;
-                    fa.push_back(vf.px); fa.push_back(vf.py); fa.push_back(vf.pz);
-                    la.push_back(vl.px); la.push_back(vl.py); la.push_back(vl.pz);
-                    geom_desc.set("first_vertex_m", std::move(fa));
-                    geom_desc.set("last_vertex_m", std::move(la));
-                }
-                res_payload.set("geometry_descriptor", std::move(geom_desc));
-            }
-            // Active boundary conditions & component/material assignment summary
-            {
-                auto int_arr = [](const std::vector<int> &v) {
-                    lab::json::Array a;
-                    for (int x : v) a.push_back(x);
-                    return a;
-                };
-                lab::json::Value bc_desc{lab::json::Object{}};
-                bc_desc.set("fea_fixed_face_ids", int_arr(params.fea_fixed_face_ids));
-                bc_desc.set("fea_loaded_face_ids", int_arr(params.fea_loaded_face_ids));
-                bc_desc.set("cfd_inlet_face_ids", int_arr(params.cfd_inlet_face_ids));
-                bc_desc.set("cfd_outlet_face_ids", int_arr(params.cfd_outlet_face_ids));
-                res_payload.set("boundary_conditions", std::move(bc_desc));
-
-                lab::json::Value mat_desc{lab::json::Object{}};
-                mat_desc.set("structural_material_id", cfd_fea_cache.structural_material_id);
-                mat_desc.set("structural_youngs_modulus_pa", cfd_fea_cache.structural_youngs_modulus_pa);
-                res_payload.set("material_descriptor", std::move(mat_desc));
-            }
-
-            lab::json::Value units{lab::json::Object{}};
-            if (is_fluid_study) {
-                units.set("panel_cp", "dimensionless");
-                units.set("panel_cf", "dimensionless");
-                units.set("panel_y_plus", "dimensionless");
-                units.set("integrated_cl", "dimensionless");
-                units.set("integrated_cd", "dimensionless");
-                res_payload.set("fluid_termination",
-                                cfd_fea_cache.viscous_res.valid
-                                    ? cfd_fea_cache.viscous_res.termination_reason
-                                    : cfd_fea_cache.last_unstruct_rans.termination_reason);
-                res_payload.set("fluid_converged", done.fluid_participant_ok);
-                res_payload.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
-                if (std::isfinite(cfd_fea_cache.integrated_cl)) res_payload.set("integrated_cl", cfd_fea_cache.integrated_cl);
-                if (std::isfinite(cfd_fea_cache.integrated_cd)) res_payload.set("integrated_cd", cfd_fea_cache.integrated_cd);
-                lab::json::Array cp_arr, cf_arr, yp_arr;
-                for (float v : cfd_fea_cache.panel_cp) cp_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_cf) cf_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_y_plus) yp_arr.push_back(static_cast<double>(v));
-                res_payload.set("panel_cp", std::move(cp_arr));
-                res_payload.set("panel_cf", std::move(cf_arr));
-                res_payload.set("panel_y_plus", std::move(yp_arr));
-            }
-            if (is_struct_study) {
-                units.set("panel_vm_mpa", "MPa");
-                units.set("max_disp_mm", "mm");
-                units.set("structural_mass_kg", "kg");
-                res_payload.set("structural_termination",
-                                cfd_fea_cache.has_nonlinear_fea
-                                    ? cfd_fea_cache.nonlinear_res.termination_reason
-                                    : cfd_fea_cache.last_conformal_fea_res.termination_reason);
-                res_payload.set("structural_converged", done.struct_participant_ok);
-                res_payload.set("n_solid_elems", cfd_fea_cache.n_solid_elems);
-                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) res_payload.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-                if (std::isfinite(cfd_fea_cache.max_disp_mm)) res_payload.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-                if (std::isfinite(cfd_fea_cache.global_damage_fi)) res_payload.set("global_damage_fi", cfd_fea_cache.global_damage_fi);
-                if (cfd_fea_cache.has_nonlinear_fea) {
-                    res_payload.set("load_source", cfd_fea_cache.nonlinear_res.load_source_label);
-                    res_payload.set("all_regions_mapped", cfd_fea_cache.nonlinear_res.equilibrium.all_regions_mapped);
-                    res_payload.set("structural_mass_kg", cfd_fea_cache.nonlinear_res.equilibrium.structural_mass_kg);
-                    lab::json::Value rm_obj{lab::json::Object{}};
-                    for (const auto &[rid, rmass] : cfd_fea_cache.nonlinear_res.equilibrium.region_masses_kg) {
-                        rm_obj.set(rid, rmass);
-                    }
-                    res_payload.set("region_masses_kg", std::move(rm_obj));
-                } else {
-                    res_payload.set("load_source", cfd_fea_cache.last_conformal_fea_res.load_source_label);
-                    res_payload.set("structural_mass_kg", cfd_fea_cache.last_conformal_fea_res.equilibrium.structural_mass_kg);
-                }
-                lab::json::Array vm_arr, eps_arr, dfi_arr;
-                for (float v : cfd_fea_cache.panel_vm_mpa) vm_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_plastic_strain) eps_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_damage_fi) dfi_arr.push_back(static_cast<double>(v));
-                res_payload.set("panel_vm_mpa", std::move(vm_arr));
-                res_payload.set("panel_plastic_strain", std::move(eps_arr));
-                res_payload.set("panel_damage_fi", std::move(dfi_arr));
-            }
-            res_payload.set("field_units", std::move(units));
-            cfd_fea_cache.result_sha256 = lab::json::jcs_sha256_hex(res_payload);
-            m.set("result_sha256", cfd_fea_cache.result_sha256);
-            m.set("result_digest_version", 4);
-        }
+        // Hash the dispatched source and completed solver objects only.
+        // Study occurrence and project identifiers belong to lineage.
+        done.content.publish(cfd_fea_cache, ev.solver_id, done.engineering_input_sha256,
+                             done.fluid_participant_ok, done.struct_participant_ok);
+        cfd_fea_cache.cfd_result_sha256 = is_fluid_study ? cfd_fea_cache.result_sha256 : done.content.upstream;
+        m.set("result_digest_version", 5);
+        m.set("result_sha256", cfd_fea_cache.result_sha256);
+        m.set("request_sha256", cfd_fea_cache.request_sha256);
+        m.set("computational_mesh_sha256", done.content.mesh);
+        m.set("boundary_conditions_sha256", done.content.boundary);
+        m.set("configuration_sha256", done.content.config);
+        m.set("source_sha256", done.content.source);
+        m.set("output_sha256", done.content.output);
+        m.set("field_units", done.content.units);
+        m.set("field_support", done.content.support);
+        if (!done.content.upstream.empty()) m.set("upstream_result_sha256", done.content.upstream);
         {
             StudyLineageRecord rec;
             rec.study_id = ev.evidence_id;
@@ -1528,6 +1447,12 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                                    : cfd_fea_cache.aero_solver_label;
             rec.engineering_input_sha256 = ev.engineering_input_sha256;
             rec.analysis_mesh_sha256 = done.analysis_mesh_sha256;
+            rec.request_sha256 = cfd_fea_cache.request_sha256;
+            rec.computational_mesh_sha256 = done.content.mesh;
+            rec.boundary_conditions_sha256 = done.content.boundary;
+            rec.result_sha256 = cfd_fea_cache.result_sha256;
+            rec.upstream_result_sha256 = done.content.upstream;
+            rec.result_digest_version = 5;
             rec.document_revision = doc_meta.document_revision;
             if (done.kind == PendingNativeSolve::Kind::NonlinearFea) {
                 rec.converged = done.struct_participant_ok && cfd_fea_cache.nonlinear_res.valid && cfd_fea_cache.nonlinear_res.converged;
@@ -1681,7 +1606,8 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                                          ? lab::compute_v2_engineering_input_sha256(*live_parsed)
                                          : doc_meta.engineering_input_sha256;
     doc_meta.engineering_input_sha256 = eng_sha_snap;
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
@@ -1702,7 +1628,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap,
+                                          mesh_sha_snap, source_snap, doc_rev_snap,
                                           base_cache = std::move(base_cache),
                                           airspeed_snap, alpha_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
@@ -1725,9 +1651,16 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         const auto r = lab::solve_viscous_3d_cfd(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::ViscousCfd;
+        done.content.config = lab::solver_digest("viscous.config", cfg);
+        done.content.boundary = fluid_boundary(cfg);
+        done.content.mesh = r.computational_mesh_sha256;
+        done.content.output = lab::solver_digest("viscous.result", r);
+        done.content.units = "Cp,Cf,y+,Mach,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; force:N; moment:N*m";
+        done.content.support = "surface triangles; Cartesian cells; cut faces; residual iteration";
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
         done.canceled = cfd_cancel_flag.load() || r.canceled_by_user;
@@ -1890,7 +1823,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     }
     cfg.plies = params.composite_plies;
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     std::string cfd_source_snap;
     cfg.complete_assembly_mass_kg = evidence.total_mass_kg;
@@ -1915,7 +1849,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfd_fea_cache.has_viscous_3d && cfd_fea_cache.viscous_res.valid &&
             cfd_fea_cache.viscous_res.spatial_convergence_qualified &&
             cfd_fea_cache.viscous_res.physical_validation_ok;
-        cfd_source_snap = cfd_fea_cache.active_study_id;
+        cfd_source_snap = cfd_fea_cache.structural_loaded_from_cfd
+            ? cfd_fea_cache.cfd_source_study_id : cfd_fea_cache.active_study_id;
     } else if (std::abs(evidence.lift_n) > 1e-12) {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
         cfg.aero_lift_n = static_cast<double>(evidence.lift_n);
@@ -1942,14 +1877,23 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap, cfd_source_snap,
+                                          mesh_sha_snap, source_snap, doc_rev_snap, cfd_source_snap,
                                           base_cache = std::move(base_cache)]() mutable {
         const auto r = lab::solve_nonlinear_fea_and_composites(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::NonlinearFea;
+        done.content.config = lab::solver_digest("nonlinear.config", cfg);
+        done.content.boundary = structural_boundary(cfg);
+        done.content.mesh = r.computational_mesh_sha256;
+        done.content.output = lab::solver_digest("nonlinear.result", r);
+        done.content.units = "u:m; stress:Pa; von Mises:MPa; strain:1; mass:kg; energy:J; force:N";
+        done.content.support = "H8 nodes; H8 elements; surface triangles; plies";
+        if (cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure)
+            done.content.upstream = base_cache.cfd_result_sha256;
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
         done.cfd_source_study_id = cfd_source_snap;
@@ -2074,8 +2018,10 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                          ? lab::compute_v2_engineering_input_sha256(*live_parsed)
                                          : doc_meta.engineering_input_sha256;
     doc_meta.engineering_input_sha256 = eng_sha_snap;
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
+    const double thermal_delta_snap = static_cast<double>(params.oat_c) - 25.0;
     const std::string mat_key_snap = !params.structural_material_id.empty() ? params.structural_material_id : "alu_6061_t6";
     auto idx_copy = analysis_scene.indices;
     auto fids_copy = analysis_scene.tri_face_ids;
@@ -2112,7 +2058,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap, mat_key_snap,
+                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_key_snap, thermal_delta_snap,
                                           base_cache = std::move(base_cache)]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
             v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
@@ -2122,6 +2068,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
         done.updated_cache = std::move(base_cache);
@@ -2161,6 +2108,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
             cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
 
+        std::string rans_config;
         bool canceled = cfd_cancel_flag.load();
         if (!canceled && cfd_res.valid) {
             lab::UnstructuredCompRansConfig rcfg;
@@ -2182,6 +2130,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 }
                 return !cfd_cancel_flag.load();
             };
+            rans_config = lab::solver_digest("conformal.rans.config", rcfg);
             done.updated_cache.last_unstruct_rans =
                 lab::solve_unstructured_compressible_rans(cfd_mesh, v_pos, idx_copy, rcfg);
             canceled = canceled || done.updated_cache.last_unstruct_rans.canceled_by_user;
@@ -2214,7 +2163,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         fea_cfg.loaded_face_ids = fea_load;
         fea_cfg.allow_default_cantilever_bc = fea_fix.empty();
         fea_cfg.reference_temp_c = 25.0;
-        fea_cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
+        fea_cfg.thermal_delta_c = thermal_delta_snap;
         fea_cfg.enforce_material_temp_limits = false;
         {
             lab::StructuralMaterialSpec mat_spec{};
@@ -2249,6 +2198,40 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             fea_cfg.body_accel_m_s2 = {0.0, 0.0, -9.80665};
         }
         const auto fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
+        {
+            lab::ScientificDigest mesh("conformal.mesh");
+            mesh.field("fluid", cfd_mesh);
+            mesh.field("solid", fea_mesh);
+            done.content.mesh = mesh.finish();
+            lab::ScientificDigest bc("conformal.boundary");
+            bc.field("inlet", cfd_in);
+            bc.field("outlet", cfd_out);
+            bc.field("airspeed_m_s", airspeed);
+            bc.field("alpha_deg", alpha_deg);
+            bc.field("temperature_k", ambient_temp_k);
+            bc.field("density", air_density_snap);
+            bc.field("fixed", fea_fix);
+            bc.field("loaded", fea_load);
+            bc.field("source", fea_cfg.load_source);
+            bc.field("surface_cp", fea_cfg.tri_cp);
+            bc.field("body_acceleration", fea_cfg.body_accel_m_s2);
+            bc.field("force", fea_cfg.total_force_n);
+            bc.field("thermal_delta_c", thermal_delta_snap);
+            done.content.boundary = bc.finish();
+            lab::ScientificDigest config("conformal.config");
+            config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz, fea_nx, fea_ny, fea_nz});
+            config.field("rans_config", rans_config);
+            config.field("structural_config", fea_cfg);
+            config.field("fluid_spacing", 0.004);
+            done.content.config = config.finish();
+            lab::ScientificDigest output("conformal.result");
+            output.field("potential", cfd_res);
+            if (!rans_config.empty()) output.field("rans", done.updated_cache.last_unstruct_rans);
+            output.field("structure", fea_res);
+            done.content.output = output.finish();
+            done.content.units = "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; u:m; von Mises:MPa; mass:kg; energy:J";
+            done.content.support = "fluid cells and faces; H8 nodes and elements; boundary quads; surface triangles";
+        }
         done.canceled = canceled;
 
         if (!canceled) {
@@ -2410,6 +2393,11 @@ void AppWorkbench::consume_screening_result() {
             rec.solver_label = cfd_fea_cache.aero_solver_label;
             rec.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
             rec.analysis_mesh_sha256 = cfd_fea_cache.analysis_mesh_sha256;
+            rec.request_sha256 = cfd_fea_cache.request_sha256;
+            rec.computational_mesh_sha256 = cfd_fea_cache.computational_mesh_sha256;
+            rec.boundary_conditions_sha256 = cfd_fea_cache.boundary_conditions_sha256;
+            rec.result_sha256 = cfd_fea_cache.result_sha256;
+            cfd_fea_cache.cfd_result_sha256 = rec.result_sha256;
             rec.document_revision = doc_meta.document_revision;
             rec.execution_status = "COMPLETED";
             rec.field_available = cfd_fea_cache.has_field;

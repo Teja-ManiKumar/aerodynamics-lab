@@ -12,6 +12,7 @@
 #include "lab/multiphysics_domain_pro.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
+#include "lab/solver_identity.hpp"
 #include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
@@ -30,6 +31,48 @@
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED: %s (line %d)\n", #cond, __LINE__); return 1; } } while (0)
 
 int main() {
+    // Keep dimensions and extrema fixed. The identity has to cover every
+    // element, not just the counts and extrema of the published field.
+    {
+        auto changed = [](const auto &data, auto mutate) {
+            auto copy = data;
+            mutate(copy);
+            return lab::solver_digest("probe", data) != lab::solver_digest("probe", copy);
+        };
+        lab::ConformalFeaMesh mesh;
+        mesh.nodes_m = {{{0,0,0}}, {{0.2,0.3,0.4}}, {{1,1,1}}};
+        mesh.hex_elements.push_back({0,1,2,3,4,5,6,7});
+        CHECK(changed(mesh, [](auto &x) { x.nodes_m[1][2] += 1e-12; }));
+        CHECK(changed(mesh, [](auto &x) { std::swap(x.hex_elements[0][1], x.hex_elements[0][2]); }));
+        lab::ConformalCfdMesh fluid;
+        fluid.cells.resize(2);
+        fluid.faces.resize(1);
+        fluid.faces[0].owner = 0;
+        CHECK(changed(fluid, [](auto &x) { x.faces[0].owner = 1; }));
+        CHECK(changed(fluid, [](auto &x) { x.cells[1].centroid_m[0] += 1e-9; }));
+        lab::NonlinearFeaResult solid;
+        solid.nodal_disp_m = {0, 1e-6, 1e-3};
+        solid.elem_stress_avg_pa.resize(3);
+        solid.elem_strain_avg.resize(3);
+        CHECK(changed(solid, [](auto &x) { x.nodal_disp_m[1] += 1e-15; }));
+        CHECK(changed(solid, [](auto &x) { x.elem_stress_avg_pa[1][2] += 1; }));
+        CHECK(changed(solid, [](auto &x) { x.elem_strain_avg[1][3] += 1e-13; }));
+        lab::ViscousCfdResult flow;
+        flow.field_temp_k = {270, 300, 350};
+        flow.field_u = {-5, 0, 5};
+        CHECK(changed(flow, [](auto &x) { x.field_temp_k[1] += 0.5f; }));
+        CHECK(changed(flow, [](auto &x) { x.field_u[1] += 0.001f; }));
+        CHECK(changed(flow, [](auto &x) { x.termination_reason = "STOP"; }));
+        CHECK(!changed(flow, [](auto &x) { x.elapsed_ms += 100; }));
+        lab::NonlinearFeaConfig loads;
+        loads.region_materials.resize(2);
+        CHECK(changed(loads, [](auto &x) { x.region_materials[1].density_kg_m3 += 1; }));
+        CHECK(changed(loads, [](auto &x) { x.fixed_node_indices.push_back(2); }));
+        lab::ViscousCfdConfig config;
+        CHECK(changed(config, [](auto &x) { x.dt_s *= 0.5; }));
+        CHECK(changed(config, [](auto &x) { x.turbulence_intensity += 0.01; }));
+        CHECK(!changed(config, [](auto &x) { x.slice_axis = 2; x.slice_norm = 0.1; }));
+    }
     // 1. Verify strong dimensional SI arithmetic & fail-closed Reynolds number checks
     using namespace lab::units;
     static_assert(std::is_same_v<decltype(Mass(1.0) * Acceleration(1.0)), Force>, "Force = Mass * Acceleration");
