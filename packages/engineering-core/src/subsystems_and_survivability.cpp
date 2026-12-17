@@ -113,9 +113,9 @@ FaultTolHmiMroResult evaluate_ft_hmi_and_mro(const FaultTolHmiMroParams &p) {
     out.mttr_minutes = p.lru_swap_min + 12.0;
     out.galvanic_corrosion_risk = p.cfrp_bare_al_contact;
     out.recyclability_pct = 74.0;
-    out.plm_release_gate_ok = !p.plm_checked_out && p.plm_has_verification_digest;
-    out.offline_release_parity_ok = true;
-    out.physical_acceptance_ready = p.external_physical_signoff && out.plm_release_gate_ok;
+    // This calculation receives no artifact, platform results or custodian
+    // receipts. Leave the release, parity and physical gates closed.
+    out.scenario_plm_prerequisites_met = !p.plm_checked_out && p.plm_has_verification_digest;
     out.valid = true;
     return out;
 }

@@ -1332,8 +1332,8 @@ void draw_engineering_suites_window(
                         o.radiation_dose_krad, o.radiation_ok ? "OK" : "FAIL");
             ImGui::Separator();
             const auto &sz = evidence.ext_sizing;
-            ImGui::Text("ARP4761 FTA Catastrophic=%.2e/hr (%s <=1e-9) | FMEA RPN=%d",
-                        sz.fta_catastrophic_prob_hr, sz.arp4761_1e9_ok ? "PASS" : "FAIL", sz.fmea_rpn);
+            ImGui::Text("Illustrative FTA %.2e/hr (%s 1e-9/hr) | FMEA RPN=%d",
+                        sz.fta_catastrophic_prob_hr, sz.arp4761_1e9_ok ? "<=" : ">", sz.fmea_rpn);
             ImGui::Text("TMR/QMR Fault Voter Isolation: %s (Voted=%.2f) | WCET Margin=%.1f%%",
                         evidence.ext_mro.faulted_channel_isolated ? "ISOLATED" : "NOT ISOLATED",
                         evidence.ext_mro.voted_output, evidence.ext_mro.wcet_margin_pct);
@@ -1346,10 +1346,8 @@ void draw_engineering_suites_window(
             ImGui::Text("CAM MRR=%.2f cm3/min | Defl=%.1f um | DFM=%s",
                         evidence.ext_mfg.cnc_mrr_cm3_min, evidence.ext_mfg.cnc_tool_deflection_um,
                         evidence.ext_mfg.dfm_ok ? "PASS" : "TRAP/WARN");
-            ImGui::Text("PDM/PLM Release Gate=%s | Offline Win/Linux Parity=%s | Physical Signoff=%s",
-                        evidence.ext_mro.plm_release_gate_ok ? "READY" : "LOCKED",
-                        evidence.ext_mro.offline_release_parity_ok ? "VERIFIED" : "PENDING",
-                        evidence.ext_mro.physical_acceptance_ready ? "SIGNED" : "AWAITING_PHYSICAL_DATA");
+            ImGui::TextWrapped("This scenario cannot verify PLM release, Win/Linux parity or physical signoff. "
+                               "Separate reviewed evidence is required.");
             ImGui::TextDisabled("Certification Lock: DESIGN_ASSESSMENT_ONLY (Not FAA/DGCA/EASA Approved)");
             if (ImGui::Button("Export 3-Axis CNC G-Code (.nc)") && ipc != nullptr) {
                 const auto out_nc = ipc->tmp_dir() / "cam_wing_rib.nc";

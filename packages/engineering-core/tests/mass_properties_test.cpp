@@ -469,11 +469,26 @@ int main() {
         return 44;
     }
     const auto mro_tmr = lab::evaluate_ft_hmi_and_mro({});
+    // A local estimate has neither a cross-platform test receipt nor a
+    // verified external signature, even when every caller flag is positive.
+    lab::FaultTolHmiMroParams mro_asserted;
+    mro_asserted.external_physical_signoff = true;
+    mro_asserted.plm_has_verification_digest = true;
+    const auto mro_claim = lab::evaluate_ft_hmi_and_mro(mro_asserted);
+    if (!mro_claim.scenario_plm_prerequisites_met || mro_claim.offline_release_parity_ok || mro_claim.physical_acceptance_ready ||
+        mro_claim.plm_release_gate_ok || lab::FaultTolHmiMroResult{}.offline_release_parity_ok) {
+        std::cerr << "Unverified MRO claim: parity=" << mro_claim.offline_release_parity_ok
+                  << " physical=" << mro_claim.physical_acceptance_ready
+                  << " release=" << mro_claim.plm_release_gate_ok << "\n";
+        return 45;
+    }
     lab::FaultTolHmiMroParams mro_simp_p; mro_simp_p.voter_channels = 1; mro_simp_p.plm_checked_out = true;
+    mro_simp_p.plm_has_verification_digest = true;
     const auto mro_simp = lab::evaluate_ft_hmi_and_mro(mro_simp_p);
     if (!mro_tmr.valid || !mro_tmr.faulted_channel_isolated || std::abs(mro_tmr.voted_output - 10.2) > 0.2 ||
-        mro_simp.faulted_channel_isolated || !mro_tmr.plm_release_gate_ok || mro_simp.plm_release_gate_ok ||
-        !mro_tmr.offline_release_parity_ok || mro_tmr.physical_acceptance_ready) {
+        mro_simp.faulted_channel_isolated || mro_tmr.plm_release_gate_ok || mro_simp.plm_release_gate_ok ||
+        mro_tmr.scenario_plm_prerequisites_met || mro_simp.scenario_plm_prerequisites_met ||
+        mro_tmr.offline_release_parity_ok || mro_tmr.physical_acceptance_ready) {
         std::cerr << "TMR voter / HMI / MRO / PLM Release Gate check failed\n";
         return 45;
     }
