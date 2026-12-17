@@ -594,7 +594,7 @@ void AppWorkbench::draw_menu_bar() {
             shading_mode = ShadingMode::StressVonMises;
             rebuild_geometry();
         }
-        if (ImGui::MenuItem("Class-A Zebra Reflection Stripes", nullptr, shading_mode == ShadingMode::ZebraStripes)) {
+        if (ImGui::MenuItem("Class-A Zebra Reflection Stripes", keys.zebra.c_str(), shading_mode == ShadingMode::ZebraStripes)) {
             shading_mode = ShadingMode::ZebraStripes;
             rebuild_geometry();
         }
@@ -627,7 +627,7 @@ void AppWorkbench::draw_menu_bar() {
             ImGui::EndMenu();
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Section / Cut View (3D Clip Plane)", key_cut_view.c_str(), section_cut.enabled)) {
+        if (ImGui::MenuItem("Section / Cut View (3D Clip Plane)", keys.cut.c_str(), section_cut.enabled)) {
             section_cut.enabled = !section_cut.enabled;
             if (section_cut.enabled) recenter_section_cut();
         }
@@ -746,10 +746,10 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Run Python VLM + Wingbox Screening")) {
             trigger_embedded_cfd_fea_solve();
         }
-        if (ImGui::MenuItem("Run Native 3D Viscous CFD (C++20)", key_viscous_cfd.c_str())) {
+        if (ImGui::MenuItem("Run Native 3D Viscous CFD (C++20)", keys.flow.c_str())) {
             run_viscous_3d_cfd_cpp();
         }
-        if (ImGui::MenuItem("Run Native Nonlinear C3D8 FEA (C++20)", key_nl_fea.c_str())) {
+        if (ImGui::MenuItem("Run Native Nonlinear C3D8 FEA (C++20)", keys.structural.c_str())) {
             run_nonlinear_fea_cpp();
         }
         if (ImGui::MenuItem("Run Conformal 3D Coupled CFD/FEA (C++20)")) {
@@ -1387,18 +1387,19 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     if (vp_hovered) {
         const ImGuiIO &io = ImGui::GetIO();
-        if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        if (!io.WantTextInput && (io.KeyMods == ImGuiMod_Ctrl || io.KeyMods == (ImGuiMod_Ctrl | ImGuiMod_Shift)) &&
+            ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
             if (io.KeyShift) redo();
             else undo();
             export_banner = io.KeyShift ? "Redo applied (Ctrl+Shift+Z)" : "Undo applied (Ctrl+Z)";
-        } else if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+        } else if (!io.WantTextInput && io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
             redo();
             export_banner = "Redo applied (Ctrl+Y)";
         }
-        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
+        if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
             fit_camera_to_selection_or_scene(selected_part_idx >= 0);
         }
-        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
+        if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
             measure_ui.active = !measure_ui.active;
         }
         if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
@@ -1495,7 +1496,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                             export_banner = "3D Canvas Sketch added entity (" + std::to_string(static_cast<int>(ent.radius * 1000.0f)) + " mm)";
                         }
                     }
-                    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+                    if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
                         ImGui::OpenPopup("##LiveSketchDimPopup");
                     }
                     if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
@@ -2627,28 +2628,30 @@ void AppWorkbench::draw_modals() {
                 if (!path.empty()) save_project_file_detailed(std::filesystem::path(path));
             }
         }
-        if ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+        if ((io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) ||
+            (!io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_F5, false))) {
             show_command_palette = true;
         }
-        auto match_fkey = [](const std::string &k) -> bool {
-            if (k == "F2") return ImGui::IsKeyPressed(ImGuiKey_F2, false);
-            if (k == "F3") return ImGui::IsKeyPressed(ImGuiKey_F3, false);
-            if (k == "F4") return ImGui::IsKeyPressed(ImGuiKey_F4, false);
-            if (k == "F6") return ImGui::IsKeyPressed(ImGuiKey_F6, false);
-            if (k == "F7") return ImGui::IsKeyPressed(ImGuiKey_F7, false);
-            if (k == "F8") return ImGui::IsKeyPressed(ImGuiKey_F8, false);
+        // A modified function key belongs to the OS or to a different chord.
+        // In particular, Alt+F4 must never append a study during shutdown.
+        auto match_fkey = [&](const std::string &binding) {
+            for (int i = ImGuiKey_F2; i <= ImGuiKey_F8; ++i) {
+                const auto key = static_cast<ImGuiKey>(i);
+                if (ImGui::IsKeyPressed(key, false) &&
+                    FunctionKeys::matches(binding, ImGui::GetKeyName(key), io.KeyMods)) return true;
+            }
             return false;
         };
-        if (match_fkey(key_cut_view)) {
+        if (match_fkey(keys.cut)) {
             section_cut.enabled = !section_cut.enabled;
             if (section_cut.enabled) recenter_section_cut();
         }
-        if (match_fkey(key_zebra)) {
+        if (match_fkey(keys.zebra)) {
             shading_mode = (shading_mode == ShadingMode::ZebraStripes) ? ShadingMode::ShadedEdges : ShadingMode::ZebraStripes;
             rebuild_geometry();
         }
-        if (match_fkey(key_viscous_cfd)) run_viscous_3d_cfd_cpp();
-        if (match_fkey(key_nl_fea)) run_nonlinear_fea_cpp();
+        if (match_fkey(keys.flow)) run_viscous_3d_cfd_cpp();
+        if (match_fkey(keys.structural)) run_nonlinear_fea_cpp();
     }
 
     if (show_command_palette) {
@@ -2721,18 +2724,22 @@ void AppWorkbench::draw_modals() {
         ImGui::Separator();
         const auto kpath = (lab::resolve_writable_state_dir(repo_root_, "config") / "keymap.json").string();
         ImGui::TextDisabled("Customizable Keybindings (%s):", kpath.c_str());
-        char b_cut[16], b_zeb[16], b_cfd[16], b_fea[16];
-        std::snprintf(b_cut, sizeof(b_cut), "%s", key_cut_view.c_str());
-        std::snprintf(b_zeb, sizeof(b_zeb), "%s", key_zebra.c_str());
-        std::snprintf(b_cfd, sizeof(b_cfd), "%s", key_viscous_cfd.c_str());
-        std::snprintf(b_fea, sizeof(b_fea), "%s", key_nl_fea.c_str());
-        if (ImGui::InputText("Cut View Key", b_cut, sizeof(b_cut))) key_cut_view = b_cut;
-        if (ImGui::InputText("Zebra Key", b_zeb, sizeof(b_zeb))) key_zebra = b_zeb;
-        if (ImGui::InputText("Viscous CFD Key", b_cfd, sizeof(b_cfd))) key_viscous_cfd = b_cfd;
-        if (ImGui::InputText("Nonlinear FEA Key", b_fea, sizeof(b_fea))) key_nl_fea = b_fea;
+        ImGui::TextDisabled("Choosing an assigned key swaps the two shortcuts.");
+        auto bind = [&](const char *label, std::string &binding) {
+            if (ImGui::BeginCombo(label, binding.c_str())) {
+                for (const auto *choice : FunctionKeys::allowed) {
+                    if (ImGui::Selectable(choice, binding == choice)) keys.rebind(binding, choice);
+                }
+                ImGui::EndCombo();
+            }
+        };
+        bind("Cut View Key", keys.cut);
+        bind("Zebra Key", keys.zebra);
+        bind("Viscous CFD Key", keys.flow);
+        bind("Nonlinear FEA Key", keys.structural);
         if (ImGui::Button("Save Keymap")) {
-            save_keymap();
-            export_banner = "Saved custom keybindings -> " + kpath;
+            export_banner = save_keymap() ? "Saved custom keybindings -> " + kpath
+                                          : "Keymap save failed. Shortcut changes are in memory only.";
         }
         ImGui::SameLine();
         if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();

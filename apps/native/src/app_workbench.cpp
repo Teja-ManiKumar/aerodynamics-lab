@@ -2676,44 +2676,60 @@ bool AppWorkbench::save_macro_script() const {
     return ofs.good();
 }
 
+bool FunctionKeys::matches(const std::string &binding, const std::string &pressed, int modifiers) {
+    return modifiers == 0 && binding == pressed &&
+           std::find(allowed.begin(), allowed.end(), pressed) != allowed.end();
+}
+
+bool FunctionKeys::valid() const {
+    std::set<std::string> unique;
+    for (const auto *key : {&cut, &zebra, &flow, &structural}) {
+        if (!matches(*key, *key, 0) || !unique.insert(*key).second) return false;
+    }
+    return true;
+}
+
+void FunctionKeys::rebind(std::string &binding, const std::string &choice) {
+    if (!matches(choice, choice, 0)) return;
+    for (auto *key : {&cut, &zebra, &flow, &structural}) {
+        if (*key == choice) {
+            binding.swap(*key);
+            return;
+        }
+    }
+    binding = choice;
+}
+
 bool AppWorkbench::save_keymap() const {
+    if (!keys.valid()) return false;
     const auto cfg_dir = lab::resolve_writable_state_dir(repo_root_, "config");
     std::error_code ec;
     lab::create_directories_long_safe(cfg_dir, ec);
-    const auto dst = cfg_dir / "keymap.json";
-    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << "{\n"
-        << "  \"command_palette\": \"Ctrl+K\",\n"
-        << "  \"cut_view\": \"" << key_cut_view << "\",\n"
-        << "  \"zebra\": \"" << key_zebra << "\",\n"
-        << "  \"viscous_cfd\": \"" << key_viscous_cfd << "\",\n"
-        << "  \"nonlinear_fea\": \"" << key_nl_fea << "\"\n"
-        << "}\n";
-    return ofs.good();
+    if (ec) return false;
+    const lab::json::Object obj{
+        {"command_palette", "Ctrl+K"}, {"cut_view", keys.cut}, {"zebra", keys.zebra},
+        {"viscous_cfd", keys.flow}, {"nonlinear_fea", keys.structural}};
+    return lab::atomic_write_file(cfg_dir / "keymap.json", lab::json::serialize_pretty(obj)).ok;
 }
 
 void AppWorkbench::load_or_init_keymap() {
     const auto src = lab::resolve_writable_state_dir(repo_root_, "config") / "keymap.json";
     std::ifstream ifs(lab::to_fs_path(src));
     if (!ifs.is_open()) {
-        save_keymap();
+        std::error_code ec;
+        if (std::filesystem::exists(lab::to_fs_path(src), ec) || ec || !save_keymap())
+            export_banner = "Keymap unavailable. Current shortcuts retained.";
         return;
     }
     const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    auto extract_val = [&](const char *k, std::string &dst) {
-        const std::string pat = std::string("\"") + k + "\"";
-        const auto pos = txt.find(pat);
-        if (pos == std::string::npos) return;
-        const auto q1 = txt.find('"', txt.find(':', pos) + 1);
-        if (q1 == std::string::npos) return;
-        const auto q2 = txt.find('"', q1 + 1);
-        if (q2 != std::string::npos && q2 > q1 + 1) dst = txt.substr(q1 + 1, q2 - q1 - 1);
+    const auto obj = lab::json::parse(txt);
+    const auto read = [&](const char *name) {
+        const auto *field = obj ? obj->find(name) : nullptr;
+        return field ? field->get_string() : std::string{};
     };
-    extract_val("cut_view", key_cut_view);
-    extract_val("zebra", key_zebra);
-    extract_val("viscous_cfd", key_viscous_cfd);
-    extract_val("nonlinear_fea", key_nl_fea);
+    FunctionKeys candidate{read("cut_view"), read("zebra"), read("viscous_cfd"), read("nonlinear_fea")};
+    if (candidate.valid()) keys = candidate;
+    else export_banner = "Invalid or conflicting keymap. Current shortcuts retained.";
 }
 
 bool AppWorkbench::export_viewport_png(const std::string &path) {

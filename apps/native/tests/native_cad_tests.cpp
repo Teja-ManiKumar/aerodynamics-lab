@@ -38,6 +38,41 @@ static void run_phase11_native_tests() {
     std::filesystem::remove_all(p11_suite);
     std::filesystem::create_directories(p11_suite);
 
+    // OS shortcuts (in particular Alt+F4) must never dispatch a study.
+    {
+        using aerolab::FunctionKeys;
+        FunctionKeys keys;
+        LAB_CHECK(keys.matches("F4", "F4", 0));
+        for (int mod : {1, 2, 4, 8, 0x1000, 0x2000, 0x4000, 0x8000}) {
+            LAB_CHECK(!keys.matches("F4", "F4", mod));
+        }
+        LAB_CHECK(!keys.matches("F4", "F6", 0));
+        LAB_CHECK(!keys.matches("F5", "F5", 0));
+        LAB_CHECK(!keys.matches("", "", 0));
+        keys.rebind(keys.cut, "F4");
+        LAB_CHECK(keys.cut == "F4" && keys.flow == "F2" && keys.valid());
+        keys.rebind(keys.flow, "F5");
+        LAB_CHECK(keys.flow == "F2");
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        const auto state = p11_suite / "shortcuts";
+        wb->init_headless_for_tests(state);
+        wb->keys = keys;
+        LAB_CHECK(wb->save_keymap());
+        wb->keys.flow = "F4";
+        LAB_CHECK(!wb->save_keymap());
+        wb->load_or_init_keymap();
+        LAB_CHECK(wb->keys.flow == "F2" && wb->keys.cut == "F4");
+        const auto path = lab::resolve_writable_state_dir(state, "config") / "keymap.json";
+        for (const auto *bad : {
+                 R"({"cut_view":"F6","zebra":"F3","viscous_cfd":"F4","nonlinear_fea":"F6"})",
+                 R"({"cut_view":"F6","zebra":"F3","viscous_cfd":"F5","nonlinear_fea":"F7"})",
+                 R"({"cut_view":"F6"})", R"({"cut_view":"F6","cut_view":"F4"})", "{"}) {
+            LAB_CHECK(lab::atomic_write_file(path, bad).ok);
+            wb->load_or_init_keymap();
+            LAB_CHECK(wb->keys.flow == "F2" && wb->keys.cut == "F4" && wb->keys.valid());
+        }
+    }
+
     // 25a. Packaged / installed root MUST never write '.local/' inside the install directory
     const auto pkg_dir = p11_suite / "Program Files (ReadOnlySim)" / "AerodynamicsLab";
     std::filesystem::create_directories(pkg_dir);

@@ -11,6 +11,7 @@
 #include "study_identity.hpp"
 
 #include <atomic>
+#include <array>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -22,6 +23,15 @@
 struct GLFWwindow;
 
 namespace aerolab {
+
+struct FunctionKeys {
+    static constexpr std::array allowed{"F2", "F3", "F4", "F6", "F7", "F8"};
+    std::string cut = "F2", zebra = "F3", flow = "F4", structural = "F6";
+
+    bool valid() const;
+    void rebind(std::string &binding, const std::string &choice);
+    static bool matches(const std::string &binding, const std::string &pressed, int modifiers);
+};
 
 class AppWorkbench {
 public:
@@ -177,10 +187,7 @@ public:
     bool show_failure_atlas_modal = false;
     bool show_command_palette = false;
     char palette_query[96]{};
-    std::string key_cut_view = "F2";
-    std::string key_zebra = "F3";
-    std::string key_viscous_cfd = "F4";
-    std::string key_nl_fea = "F6";
+    FunctionKeys keys;
     void load_or_init_keymap();
     bool save_keymap() const;
     void record_macro_action(const std::string &py_stmt);
