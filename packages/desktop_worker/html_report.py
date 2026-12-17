@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -43,34 +44,43 @@ def generate_traceable_html_report(spec: dict[str, Any], output_html: Path) -> d
     """Export a standalone zero-dependency HTML engineering verification report with provenance stamp."""
     output_html.parent.mkdir(parents=True, exist_ok=True)
     project_name = str(spec.get("name", spec.get("project_name", "Aerodynamics Lab Design")))
-    family = str(spec.get("aircraft_family", spec.get("family", "fixed_wing")))
-    mass_kg = float(spec.get("mass_kg", spec.get("total_mass_kg", 2.20)))
-    wingspan_m = float(spec.get("wingspan_m", 1.65))
-    airspeed = float(spec.get("airspeed_m_s", 22.0))
-    cl_val = float(spec.get("cl", 0.52))
-    cd_val = float(spec.get("cd", 0.048))
-    fos = float(spec.get("structural_fos", 2.40))
-    status_tag = str(spec.get("validation_status", "DEVELOPMENT"))
+    family = str(spec.get("aircraft_family", spec.get("family", "Unavailable")))
+    # The caller can supply observations, never grant physical acceptance.
+    status_tag = "DEVELOPMENT"
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    alphas = spec.get("curve_alpha_deg") or [-4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
-    cls = spec.get("curve_cl") or [round(0.11 * (float(a) + 2.1), 4) for a in alphas]
-    psd_f = spec.get("psd_freq_hz") or [float(10 + 15 * k) for k in range(12)]
-    psd_g = spec.get("psd_g2_hz") or [round(0.04 / ((1.0 - (f / 62.0) ** 2) ** 2 + (0.06 * f / 62.0) ** 2), 4) for f in psd_f]
+    def finite(value: Any, field: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+            raise ValueError(f"{field} requires finite numbers")
+        return float(value)
 
-    spec_digest = sha256(json.dumps(spec, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    def metric(field: str, digits: int, unit: str = "") -> str:
+        value = spec.get(field, spec.get("total_mass_kg") if field == "mass_kg" else None)
+        if value is None:
+            return "Unavailable"
+        return f"{finite(value, field):.{digits}f}{unit}"
 
-    vv_rows = spec.get("vv_rows") or [
-        ("CFD Convection-Diffusion MMS", "PASS", "p_obs = 2.0001 (Theoretical 2.00)"),
-        ("FEA Elasticity Galerkin MMS", "PASS", "p_obs = 2.0005 (Theoretical 2.00)"),
-        ("ONERA M6 Transonic (M=0.84)", "PASS", "Mass Imb = 2.1e-13% | Energy Imb = 0.923%"),
-        ("Octree AMR & y+=1 Prism Gate", "PASS", "Min Jac = 0.94 | Max Skew = 0.06"),
-        ("Discrete Adjoint Sensitivity", "PASS", "Max Grad Err vs FD = 0.0000%"),
-    ]
+    def series(x: str, y: str) -> tuple[list[float], list[float]]:
+        xs, ys = spec.get(x, []), spec.get(y, [])
+        if not isinstance(xs, (list, tuple)) or not isinstance(ys, (list, tuple)) or len(xs) != len(ys):
+            raise ValueError(f"{x} and {y} require paired samples")
+        return [finite(v, x) for v in xs], [finite(v, y) for v in ys]
+
+    alphas, cls = series("curve_alpha_deg", "curve_cl")
+    psd_f, psd_g = series("psd_freq_hz", "psd_g2_hz")
+    spec_digest = sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+    vv_rows = spec.get("vv_rows", [])
+    if not isinstance(vv_rows, (list, tuple)) or any(
+        not isinstance(row, (list, tuple)) or len(row) != 3 for row in vv_rows
+    ):
+        raise ValueError("Verification rows require check, status and observation")
     rows_html = "\n".join(
         f"<tr><td>{html.escape(str(r[0]))}</td><td><span class='badge'>{html.escape(str(r[1]))}</span></td><td>{html.escape(str(r[2]))}</td></tr>"
         for r in vv_rows
     )
+
+    if not rows_html:
+        rows_html = '<tr><td colspan="3">No verification records supplied</td></tr>'
 
     doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -90,29 +100,29 @@ def generate_traceable_html_report(spec: dict[str, Any], output_html: Path) -> d
   table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
   th, td {{ border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; font-size: 14px; }}
   th {{ background: #f1f5f9; }}
-  .badge {{ background: #dcfce7; color: #166534; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 12px; }}
+  .badge {{ background: #e2e8f0; color: #334155; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 12px; }}
   code {{ background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 12px; }}
 </style>
 </head>
 <body>
   <div class="banner">
     <h1>{html.escape(project_name)} — Traceable Engineering Report</h1>
-    <div class="muted">Family: <b>{html.escape(family)}</b> | Generated UTC: <code>{ts}</code> | Spec SHA-256: <code>{spec_digest[:16]}</code></div>
+    <div class="muted">Family: <b>{html.escape(family)}</b> | Generated UTC: <code>{ts}</code> | Spec SHA-256: <code>{spec_digest}</code></div>
   </div>
   <div class="warn">
-    <b>Epistemic Classification: {html.escape(status_tag)}</b> — Software verification checks mathematical order, conservation, and solver agreement. Physical airworthiness certification requires independent test-campaign receipts.
+    <b>Epistemic Classification: {html.escape(status_tag)}</b> — Values and checks are caller-supplied screening data. This report grants no physical validation or airworthiness certification.
   </div>
   <div class="grid">
-    <div class="card"><div class="muted">Total Mass (SI)</div><div class="metric">{mass_kg:.3f} kg</div><div class="muted">({mass_kg * 2.20462:.2f} lb)</div></div>
-    <div class="card"><div class="muted">Wingspan / Speed</div><div class="metric">{wingspan_m:.2f} m @ {airspeed:.1f} m/s</div><div class="muted">({wingspan_m * 3.28084:.2f} ft @ {airspeed * 1.94384:.1f} kts)</div></div>
-    <div class="card"><div class="muted">Aero Efficiency (CL / CD)</div><div class="metric">{cl_val:.3f} / {cd_val:.4f}</div><div class="muted">L/D = {cl_val / max(1e-5, cd_val):.1f}</div></div>
-    <div class="card"><div class="muted">Structural Margin (FoS)</div><div class="metric">{fos:.2f}x</div><div class="muted">Target &ge; 1.25x</div></div>
+    <div class="card"><div class="muted">Total mass</div><div class="metric">{metric("mass_kg", 3, " kg")}</div></div>
+    <div class="card"><div class="muted">Wingspan / speed</div><div class="metric">{metric("wingspan_m", 2, " m")} / {metric("airspeed_m_s", 1, " m/s")}</div></div>
+    <div class="card"><div class="muted">Lift / drag coefficients</div><div class="metric">{metric("cl", 3)} / {metric("cd", 4)}</div></div>
+    <div class="card"><div class="muted">Structural screening estimate (FoS)</div><div class="metric">{metric("structural_fos", 2, "x")}</div></div>
   </div>
   <div class="charts">
     {_svg_line_chart("Aerodynamic Polar (CL vs Alpha deg)", [float(x) for x in alphas], [float(y) for y in cls], "#2563eb", "CL")}
     {_svg_line_chart("Random Vibration PSD Response (g^2/Hz)", [float(x) for x in psd_f], [float(y) for y in psd_g], "#dc2626", "PSD")}
   </div>
-  <h2>Software Verification &amp; Solver Traceability</h2>
+  <h2>Supplied verification records</h2>
   <table>
     <thead><tr><th>Check / Benchmark</th><th>Status</th><th>Observed Result</th></tr></thead>
     <tbody>{rows_html}</tbody>
@@ -120,7 +130,7 @@ def generate_traceable_html_report(spec: dict[str, Any], output_html: Path) -> d
 </body>
 </html>
 """
-    output_html.write_text(doc, encoding="utf-8")
+    output_html.write_bytes(doc.encode("utf-8"))
     return {
         "schema_version": "1.0",
         "report_path": str(output_html),

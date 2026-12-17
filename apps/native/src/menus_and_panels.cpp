@@ -3,6 +3,7 @@
 #include "viewport_post_and_sharing.hpp"
 #include "lab/unstructured_poly_fvm.hpp"
 #include "lab/thermal_physics.hpp"
+#include "lab/engineering_document.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -514,17 +515,21 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Export Traceable HTML Engineering Report (.html)")) {
             const auto rep_p = lab::resolve_writable_state_dir(repo_root_, "reports") / "aerodynamics_lab_report.html";
-            std::ostringstream js;
-            js << "{\n  \"project_name\": \"" << params.project_name << "\",\n"
-               << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
-               << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
-               << "  \"mass_kg\": " << std::max(0.1, evidence.total_mass_kg) << ",\n"
-               << "  \"cl\": " << evidence.cl << ",\n"
-               << "  \"cd\": " << std::max(0.01, evidence.cd) << ",\n"
-               << "  \"structural_fos\": " << evidence.structural_fos << ",\n"
-               << "  \"output_html\": \"" << rep_p.generic_string() << "\"\n}";
-            ipc_->launch_python_command("export-html-report", js.str());
-            export_banner = "Exported HTML Engineering Report -> " + rep_p.string();
+            lab::json::Value report{lab::json::Object{}};
+            report.set("project_name", params.project_name);
+            report.set("family", lab::classify_native_family_enum(static_cast<int>(params.family)).vehicle_family);
+            report.set("output_html", rep_p.generic_string());
+            if (params.family != VehicleFamily::CustomPart) report.set("wingspan_m", static_cast<double>(params.wingspan_m));
+            report.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
+            if (evidence.total_mass_kg > 0 && std::isfinite(evidence.total_mass_kg)) report.set("mass_kg", evidence.total_mass_kg);
+            if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
+            if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
+            if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos)) {
+                report.set("structural_fos", cfd_fea_cache.structural_fos);
+            }
+            export_banner = ipc_->launch_python_command("export-html-report", lab::json::serialize_pretty(report))
+                ? "Requested HTML engineering report -> " + rep_p.string()
+                : "Could not start HTML report export.";
         }
         if (ImGui::MenuItem("Save Session Python Macro (.py)")) {
             const auto mpath = lab::resolve_writable_state_dir(repo_root_, "journals") / "session_macro.py";
@@ -2091,11 +2096,14 @@ void AppWorkbench::draw_right_inspector() {
         ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
         ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
         fmt_compact(rho_buf, sizeof(rho_buf), evidence.air_density_kg_m3);
-        fmt_compact(fos_buf, sizeof(fos_buf), evidence.structural_fos);
-        ImGui::Text("Wind: %.1f %s | Rho: %s | FoS: %sx",
+        const bool use_study = evidence.cfd_fea_solved || params.family == VehicleFamily::CustomPart;
+        const bool have_ratio = evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos);
+        if (use_study && !have_ratio) std::snprintf(fos_buf, sizeof(fos_buf), "unavailable");
+        else fmt_compact(fos_buf, sizeof(fos_buf), use_study ? cfd_fea_cache.structural_fos : evidence.structural_fos);
+        ImGui::Text("Wind: %.1f %s | Rho: %s | %s: %s",
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? (evidence.wind_speed_m_s * 1.94384) : evidence.wind_speed_m_s,
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? "kts" : "m/s",
-                    rho_buf, fos_buf);
+                    rho_buf, use_study ? "Yield ratio" : "Est. FoS", fos_buf);
         ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx) | Wire: %.2fV [<=%.0fA, x%.2f]",
                     evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
                     evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);

@@ -7,6 +7,37 @@ from pathlib import Path
 from aerolab import AerolabSession, UnitConverter
 
 
+def test_empty_report_has_no_invented_verification_or_metrics(tmp_path: Path) -> None:
+    from hashlib import sha256
+    from desktop_worker.html_report import generate_traceable_html_report
+
+    output = tmp_path / "unverified.html"
+    result = generate_traceable_html_report({"validation_status": "PHYSICALLY_ACCEPTED"}, output)
+    body = output.read_text(encoding="utf-8")
+    assert "PASS" not in body and "ONERA" not in body
+    assert "PHYSICALLY_ACCEPTED" not in body and result["validation_status"] == "DEVELOPMENT"
+    assert "<svg" not in body and "2.40x" not in body and "2.200 kg" not in body
+    assert "No verification records supplied" in body
+    assert result["report_sha256"] == sha256(output.read_bytes()).hexdigest()
+    assert result["size_bytes"] == output.stat().st_size
+
+
+def test_report_preserves_supplied_rows_and_refuses_incomplete_curves(tmp_path: Path) -> None:
+    import pytest
+    from desktop_worker.html_report import generate_traceable_html_report
+
+    output = tmp_path / "signals.html"
+    supplied = {"vv_rows": [["<sample>", "FAIL", "A & B"]], "cl": 0.6, "cd": 0}
+    generate_traceable_html_report(supplied, output)
+    body = output.read_text(encoding="utf-8")
+    assert "&lt;sample&gt;" in body and "A &amp; B" in body and "FAIL" in body
+    assert "60000.0" not in body and "PASS" not in body
+    for bad in ({"curve_alpha_deg": [0, 1]}, {"mass_kg": float("nan")}, {"psd_g2_hz": [1, 2], "psd_freq_hz": [1]}):
+        with pytest.raises(ValueError):
+            generate_traceable_html_report(bad, output)
+        assert output.read_text(encoding="utf-8") == body
+
+
 def test_unit_converter_exact_identities() -> None:
     assert abs(UnitConverter.meters_to_feet(UnitConverter.feet_to_meters(125.0)) - 125.0) < 1e-9
     assert abs(UnitConverter.mps_to_knots(UnitConverter.knots_to_mps(85.0)) - 85.0) < 1e-9
@@ -35,6 +66,9 @@ def test_aerolab_sdk_batch_sweep_and_html_report(tmp_path: Path) -> None:
             "cl": sweep[0]["cl_3d"],
             "cd": sweep[0]["cd_total"],
             "structural_fos": 2.65,
+            # A chart requires a supplied series. These are explicit test points.
+            "curve_alpha_deg": [0.0, 4.5],
+            "curve_cl": [0.1, sweep[0]["cl_3d"]],
         },
         output_html=rep_path,
     )
