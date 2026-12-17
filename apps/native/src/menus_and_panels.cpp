@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,20 @@
 #include <sstream>
 
 namespace aerolab {
+
+// Convert via the shortest decimal representation that round-trips to
+// the original float. A double stepper can then reverse decimal increments
+// without adding the input float's binary representation error twice.
+double precision_edit_value(float value) {
+    if (!std::isfinite(value)) return value;
+    char text[48];
+    const auto out = std::to_chars(text, text + sizeof(text), value);
+    if (out.ec != std::errc{}) return value;
+    double decimal = value;
+    const auto in = std::from_chars(text, out.ptr, decimal);
+    return in.ec == std::errc{} && in.ptr == out.ptr ? decimal : value;
+}
+
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
@@ -37,32 +52,21 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const float input_w = std::max(84.0f, std::min(148.0f, avail_w * 0.44f));
     ImGui::SetNextItemWidth(input_w);
-    float tmp = *val;
+    double tmp = precision_edit_value(*val);
+    const double delta = precision_edit_value(step);
+    const bool edited = ImGui::InputDouble("##val", &tmp, delta, delta * 5.0, fmt,
+                                           ImGuiInputTextFlags_EnterReturnsTrue);
     bool rejected_out_of_range = false;
-    if (ImGui::InputFloat("##val", &tmp, step, step * 5.0f, fmt, ImGuiInputTextFlags_EnterReturnsTrue)) {
-        if (std::isfinite(tmp) && tmp >= min_v && tmp <= max_v) {
+    if (edited || ImGui::IsItemDeactivatedAfterEdit()) {
+        if (!std::isfinite(tmp) || tmp < precision_edit_value(min_v) || tmp > precision_edit_value(max_v)) {
+            rejected_out_of_range = true;
+        } else if (const float next = static_cast<float>(tmp); next != *val) {
             if (undo_triggered && !*undo_triggered && on_before_edit) {
                 on_before_edit();
                 *undo_triggered = true;
             }
-            *val = tmp;
+            *val = next;
             changed = true;
-        } else {
-            rejected_out_of_range = true;
-        }
-    }
-    if (!changed && ImGui::IsItemDeactivatedAfterEdit()) {
-        if (std::isfinite(tmp) && tmp >= min_v && tmp <= max_v) {
-            if (undo_triggered && !*undo_triggered && on_before_edit) {
-                on_before_edit();
-                *undo_triggered = true;
-            }
-            if (tmp != *val) {
-                *val = tmp;
-                changed = true;
-            }
-        } else {
-            rejected_out_of_range = true;
         }
     }
     if (rejected_out_of_range && ImGui::IsItemHovered()) {

@@ -38,6 +38,16 @@ static void run_phase11_native_tests() {
     std::filesystem::remove_all(p11_suite);
     std::filesystem::create_directories(p11_suite);
 
+    // The numeric editor must preserve loaded values and reverse decimal steps.
+    for (float original : {0.1f, 0.15f, -0.1f, 0.002f, 0.012345678f, 15600.0f}) {
+        const double exact = aerolab::precision_edit_value(original);
+        LAB_CHECK(static_cast<float>(exact) == original);
+        const double delta = aerolab::precision_edit_value(0.05f);
+        const float incremented = static_cast<float>(exact + delta);
+        if (original == 0.1f || original == -0.1f || original == 0.15f)
+            LAB_CHECK(static_cast<float>(aerolab::precision_edit_value(incremented) - delta) == original);
+    }
+
     // Result caches persist only for the exact active inputs of this workbench.
     {
         aerolab::EngineeringSuiteState suite, other;

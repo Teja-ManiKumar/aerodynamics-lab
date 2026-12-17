@@ -24,6 +24,8 @@ struct GLFWwindow;
 
 namespace aerolab {
 
+double precision_edit_value(float value);
+
 struct FunctionKeys {
     static constexpr std::array allowed{"F2", "F3", "F4", "F6", "F7", "F8"};
     std::string cut = "F2", zebra = "F3", flow = "F4", structural = "F6";
