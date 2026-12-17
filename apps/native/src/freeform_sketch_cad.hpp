@@ -70,7 +70,8 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
                                              const std::filesystem::path &export_dir,
                                              std::uint64_t design_rev_hash = 0);
 
-bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache);
+bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
+                         const std::string &worker_failure = {});
 bool restore_last_valid_brep_cache(FreeformBrepCache &cache);
 
 std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene,

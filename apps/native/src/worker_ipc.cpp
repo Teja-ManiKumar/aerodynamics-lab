@@ -3558,28 +3558,44 @@ bool WorkerIPC::launch_python_command(
         const bool project_changed = !active_project_id_.empty() &&
             (active_project_id_ != eff_ctx.project_id || active_revision_id_ != eff_ctx.revision_id ||
              active_doc_revision_ != eff_ctx.document_revision);
+        if (cmd == "freeform-cad") {
+            occt_result_ctx_ = eff_ctx;
+            occt_failure_.clear();
+            occt_failed_feature_.clear();
+        }
+        auto publish_occt_failure = [&]() {
+            const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+            occt_failure_ = status_.summary_line;
+            // Only take diagnostics from a bounded, explicit failure response.
+            // Never load geometry from disk after a worker error, even if cleanup fails.
+            if (!cancelled && !timed_out && spawn_error.empty() &&
+                std::filesystem::file_size(mesh_p, ec) <= 65536 && !ec) {
+                std::ifstream input(lab::to_fs_path(mesh_p));
+                const std::string text((std::istreambuf_iterator<char>(input)), {});
+                if (auto doc = lab::json::parse(text); doc && doc->is_object() &&
+                    doc->find("ok") && !doc->find("ok")->get_bool(true) &&
+                    doc->find("status") && doc->find("status")->get_string() == "failed") {
+                    if (auto reason = doc->find("error"); reason && !reason->get_string().empty())
+                        occt_failure_ = reason->get_string().substr(0, 512);
+                    if (auto feature = doc->find("failed_feature"))
+                        occt_failed_feature_ = feature->get_string().substr(0, 128);
+                }
+            }
+            std::filesystem::remove(mesh_p, ec);
+            pending_occt_mesh_.store(!project_changed && !shutting_down_.load());
+        };
         if (cancelled) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
             status_.failure_reason = "cancelled_by_user";
             status_.summary_line = "Worker cancelled cleanly on " + cmd;
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::filesystem::remove(mesh_p, ec);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (timed_out) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::TimedOut;
             status_.failure_reason = "timeout_" + std::to_string(budget_timeout_ms) + "ms";
             status_.summary_line = "Worker timed out (" + std::to_string(budget_timeout_ms) + " ms) on " + cmd;
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
-                if (efs.is_open()) {
-                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
-                }
-                pending_occt_mesh_.store(!project_changed);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (!spawn_error.empty() || rc != 0) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Failed;
@@ -3587,14 +3603,7 @@ bool WorkerIPC::launch_python_command(
             status_.summary_line = !spawn_error.empty()
                 ? ("Worker launch failed on " + cmd + ": " + spawn_error)
                 : ("Worker exited (" + std::to_string(rc) + ") on " + cmd);
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
-                if (efs.is_open()) {
-                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
-                }
-                pending_occt_mesh_.store(!project_changed);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (project_changed || shutting_down_.load()) {
             status_.last_ok = false;
             status_.result_superseded = true;
@@ -3625,17 +3634,24 @@ bool WorkerIPC::launch_python_command(
 }
 
 bool WorkerIPC::consume_pending_occt_mesh(FreeformBrepCache &cache) {
-    if (!pending_occt_mesh_.exchange(false)) return false;
+    std::string failure, feature;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        if (!pending_occt_mesh_.exchange(false)) return false;
+        if (!active_project_id_.empty() &&
+            (occt_result_ctx_.project_id != active_project_id_ ||
+             occt_result_ctx_.revision_id != active_revision_id_ ||
+             occt_result_ctx_.document_revision != active_doc_revision_)) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
+        failure = occt_failure_;
+        feature = occt_failed_feature_;
     }
-    return load_occt_mesh_json(tmp_dir_ / "occt_mesh.json", cache);
+    load_occt_mesh_json(tmp_dir_ / "occt_mesh.json", cache, failure);
+    if (!failure.empty()) cache.failed_feature_id = feature;
+    return true;
 }
 
 bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {

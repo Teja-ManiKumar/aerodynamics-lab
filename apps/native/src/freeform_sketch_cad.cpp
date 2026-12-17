@@ -865,7 +865,8 @@ bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
     return true;
 }
 
-bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache) {
+bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
+                         const std::string &worker_failure) {
     // Preserve last valid authoritative B-Rep snapshot before overwriting with a new or failed rebuild.
     if (cache.has_occt_mesh && cache.occt_exact_brep &&
         cache.validity_status == GeometryValidityStatus::ValidAuthoritative && !cache.indices.empty()) {
@@ -898,6 +899,9 @@ bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBr
         return false;
     };
 
+    cache.design_rev_hash = 0;
+    cache.failed_feature_id.clear();
+    if (!worker_failure.empty()) return mark_failed(worker_failure);
     std::ifstream ifs(mesh_json_path);
     if (!ifs) return mark_failed("Missing OCCT mesh payload");
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
@@ -1983,7 +1987,13 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     if (ImGui::Button("Aero Loft")) push_op(FreeformOpKind::AeroLoft); ImGui::SameLine();
     ImGui::EndDisabled();
     if (ImGui::Button("Subdiv Cage")) push_op(FreeformOpKind::SubdivShell); ImGui::SameLine();
+    const bool needs_face = part.active_workplane.picked_face_id < 0 &&
+                            part.active_workplane.face_topo_id.empty();
+    ImGui::BeginDisabled(needs_face);
     if (ImGui::Button("Push/Pull")) push_op(FreeformOpKind::DirectPushPull);
+    ImGui::EndDisabled();
+    if (needs_face && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Pick a solid face as the active sketch plane before Push/Pull.");
     if (ImGui::Button("Sheet Flange")) push_op(FreeformOpKind::SheetMetalFlange); ImGui::SameLine();
     if (ImGui::Button("Weld Frame")) push_op(FreeformOpKind::WeldmentFrame); ImGui::SameLine();
     if (ImGui::Button("Mirror Body")) push_op(FreeformOpKind::MirrorSolid); ImGui::SameLine();

@@ -1291,9 +1291,17 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 p3 = (origin_m + float(ax_pt[0]) * u_ax + float(ax_pt[1]) * v_ax) * 1000.0
                 d3 = _norm3(float(ax_dir2[0]) * u_ax + float(ax_dir2[1]) * v_ax)
                 ax1 = gp_Ax1(gp_Pnt(*p3.tolist()), gp_Dir(*d3.tolist()))
-                maker = BRepPrimAPI_MakeRevol(face.wrapped, ax1, math.radians(ang_deg))
-                maker.Build()
-                rev = cq.Shape.cast(maker.Shape())
+                try:
+                    maker = BRepPrimAPI_MakeRevol(face.wrapped, ax1, math.radians(ang_deg))
+                    maker.Build()
+                    if not maker.IsDone():
+                        raise ValueError("Open CASCADE did not complete the operation")
+                    rev = cq.Shape.cast(maker.Shape())
+                except Exception as exc:
+                    raise FreeformFeatureBuildError(
+                        f_idx, feat_id, op, "revolve",
+                        f"Revolve failed. Check that the profile stays on one side of the axis. {exc}",
+                    ) from exc
                 history_builder = maker
                 solid = rev if solid is None else solid.fuse(rev)
                 feature_log.append(f"revolve:{ang_deg:.0f}deg")

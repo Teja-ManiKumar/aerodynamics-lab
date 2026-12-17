@@ -191,6 +191,11 @@ def test_occt_freeform_revolve_loft_chamfer_and_spline(tmp_path: Path) -> None:
             }
         ],
     }
+    # A profile straddling the axis cannot produce this simple revolved solid.
+    crossing = json.loads(json.dumps(rev_spec))
+    crossing["features"][0]["axis_origin_m"] = [0.0, 0.010]
+    with pytest.raises(ValueError, match="Revolve.*axis"):
+        build_freeform_cad_model(crossing)
     in_p = tmp_path / "rev_in.json"
     out_p = tmp_path / "rev_out.json"
     in_p.write_text(json.dumps(rev_spec), encoding="utf-8")

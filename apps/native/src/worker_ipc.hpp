@@ -101,6 +101,8 @@ public:
     bool poll_completed_results(LiveEvidenceSummary &summary);
     static std::string compute_trajectory_result_digest_v4(const LiveEvidenceSummary &summary);
     static std::string compute_trajectory_result_digest_v5(const LiveEvidenceSummary &summary);
+    // True means an event was delivered, including a failed rebuild.
+    // Geometry authority is determined by the resulting cache.
     bool consume_pending_occt_mesh(FreeformBrepCache &cache);
     bool consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache);
     const std::filesystem::path &repo_root() const { return repo_root_; }
@@ -184,6 +186,9 @@ private:
     std::string active_revision_id_;
     int active_doc_revision_ = 1;
     WorkerJobContext last_result_ctx_;
+    WorkerJobContext occt_result_ctx_;
+    std::string occt_failure_;
+    std::string occt_failed_feature_;
     std::string last_result_cmd_;
     std::string last_result_job_id_;
     std::atomic<std::uint64_t> job_seq_{0};

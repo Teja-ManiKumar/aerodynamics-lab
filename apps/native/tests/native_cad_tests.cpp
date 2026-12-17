@@ -3275,7 +3275,12 @@ static void run_audit_remediation_native_tests() {
         s02_ipc.launch_python_command("freeform-cad", "{}", "", &s02_ctx);
         while (s02_ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         aerolab::FreeformBrepCache s02_cache;
-        s02_ipc.consume_pending_occt_mesh(s02_cache);
+        s02_cache.design_rev_hash = 912;
+        LAB_CHECK(s02_ipc.consume_pending_occt_mesh(s02_cache));
+        LAB_CHECK(!s02_ipc.consume_pending_occt_mesh(s02_cache));
+        LAB_CHECK(s02_cache.validity_status == aerolab::GeometryValidityStatus::Failed);
+        LAB_CHECK(!s02_cache.failure_reason.empty());
+        LAB_CHECK(s02_cache.design_rev_hash == 0);
         LAB_CHECK(!s02_cache.has_occt_mesh);
         LAB_CHECK(!s02_cache.occt_exact_brep);
     }
