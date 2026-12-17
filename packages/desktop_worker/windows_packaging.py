@@ -172,6 +172,20 @@ def _resolve_git_commit(repo_root: Path) -> str | None:
     return None
 
 
+def _source_dirty(repo_root: Path) -> bool | None:
+    """A HEAD label alone does not identify the contents of a modified checkout."""
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=repo_root, capture_output=True, timeout=15, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(status.stdout.strip())
+
+
 def _load_build_sbom():
     scripts_dir = str(ROOT / "scripts")
     if scripts_dir not in sys.path:
@@ -611,9 +625,30 @@ def stage_standalone_package(
     verify_runtime: bool = False,
     runtime_verification: dict[str, Any] | None = None,
     source_commit: str | None = None,
+    native_executable: Path | None = None,
+    release_id: str | None = None,
 ) -> dict[str, Any]:
     """Assemble a standalone offline distribution without HTTP or dev-checkout dependencies."""
     target_dir = Path(target_dir).resolve()
+    repo_root = Path(repo_root).resolve()
+    checked_out = _resolve_git_commit(repo_root)
+    if source_commit is not None and (
+        not re.fullmatch(r"[0-9a-f]{40}", source_commit) or (checked_out and source_commit != checked_out)
+    ):
+        raise ValueError("Invalid source commit or mismatch with checked-out revision")
+    eff_commit = source_commit or checked_out
+    dirty = _source_dirty(repo_root)
+    if target_dir == repo_root or target_dir in repo_root.parents or any(
+        target_dir.is_relative_to(repo_root / rel) for rel in PACKAGE_TREE_ITEMS
+    ):
+        raise ValueError("Package destination overlaps the source payload")
+    if native_executable is not None:
+        native_executable = Path(native_executable)
+        if not native_executable.is_file():
+            raise FileNotFoundError(native_executable)
+        if native_executable.is_symlink() or native_executable.resolve().is_relative_to(target_dir):
+            raise ValueError("Select a regular executable outside the staging directory")
+        native_executable = native_executable.resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
 
     staged_files: list[dict[str, str]] = []
@@ -630,7 +665,7 @@ def stage_standalone_package(
             shutil.copytree(
                 src,
                 dst,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".godot"),
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".godot", "CMakeFiles", "build"),
                 symlinks=False,
             )
             for item in sorted(dst.rglob("*")):
@@ -649,7 +684,12 @@ def stage_standalone_package(
         (("apps/native/build/AerodynamicsLab.exe", "apps/native/build/Release/AerodynamicsLab.exe"), "AerodynamicsLab.exe"),
         (("apps/native/build/AerodynamicsLab",), "AerodynamicsLab"),
     ):
-        native_bin = next((repo_root / cand for cand in binary_rel_candidates if (repo_root / cand).is_file()), None)
+        if native_executable is not None:
+            if (native_executable.suffix.lower() == ".exe") != staged_name.endswith(".exe"):
+                continue
+            native_bin = native_executable
+        else:
+            native_bin = next((repo_root / cand for cand in binary_rel_candidates if (repo_root / cand).is_file()), None)
         if native_bin is not None:
             dst_bin = target_dir / staged_name
             shutil.copy2(native_bin, dst_bin)
@@ -763,13 +803,18 @@ def stage_standalone_package(
         if native_binary_bundled
         else []
     )
-    eff_commit = source_commit or _resolve_git_commit(repo_root)
+    if checked_out and (checked_out != _resolve_git_commit(repo_root) or dirty != _source_dirty(repo_root)):
+        raise RuntimeError("Source revision changed while staging the package")
 
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
         "distribution_kind": "runnable_release_candidate" if native_binary_bundled else "source_payload_stage",
         "source_commit": eff_commit,
+        "source_worktree_dirty": dirty,
+        "source_revision_origin": "git" if checked_out else ("declared" if eff_commit else "unknown"),
+        "release_id": release_id,
+        "native_executable_sha256": _file_sha256(target_dir / staged_binary_rel) if staged_binary_rel else None,
         "target_platform": eff_platform,
         "target_arch": eff_arch,
         "http_server_required": False,
@@ -1035,6 +1080,8 @@ def verify_staged_package_integrity(
         norm_exe = PurePosixPath(exe_rel).as_posix()
         if norm_exe not in manifest_map:
             mismatches.append(f"executable_not_in_verified_manifest:{exe_rel}")
+        if "native_executable_sha256" in manifest and manifest["native_executable_sha256"] != manifest_map.get(norm_exe):
+            mismatches.append("native_executable_hash_disagreement")
         b_info = _inspect_binary_arch(pkg / norm_exe)
         expected_formats = _PLATFORM_BIN_FORMATS.get(str(manifest.get("target_platform") or ""))
         if not b_info.get("valid"):

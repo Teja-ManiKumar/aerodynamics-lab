@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import zipfile
 
@@ -31,8 +32,12 @@ def create_reproducible_installer_archive(package_dir: Path, archive_path: Path)
             rel = file_path.relative_to(package_dir).as_posix()
             info = zipfile.ZipInfo(filename=rel, date_time=fixed_date)
             info.external_attr = 0o644 << 16
-            zf.writestr(info, file_path.read_bytes())
-    digest = sha256(archive_path.read_bytes()).hexdigest()
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.file_size = file_path.stat().st_size
+            with file_path.open("rb") as src, zf.open(info, "w") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+    with archive_path.open("rb") as archive:
+        digest = file_digest(archive, "sha256").hexdigest()
     return {
         "archive_path": str(archive_path),
         "archive_sha256": digest,
@@ -49,7 +54,9 @@ def main() -> int:
     parser.add_argument("--python-runtime", type=Path, help="Explicit standalone python_runtime directory to bundle")
     parser.add_argument("--cad-venv", type=Path, help="Optional source venv to stage relocatable runtime when --bundle-cad-runtime is set")
     parser.add_argument("--verify-runtime", action="store_true", help="Execute capability probe on bundled python_runtime before finalizing manifest")
-    parser.add_argument("--source-commit", type=str, default=None, help="Override recorded source commit SHA")
+    parser.add_argument("--source-commit", help="Expected full source revision, checked against Git when available")
+    parser.add_argument("--native-executable", type=Path, help="Use this precise native build without discovery")
+    parser.add_argument("--release-id", help="Version label for the package manifest")
     args = parser.parse_args()
 
     rt_dir = args.python_runtime
@@ -64,6 +71,8 @@ def main() -> int:
         python_runtime_dir=rt_dir,
         verify_runtime=bool(args.verify_runtime),
         source_commit=args.source_commit,
+        native_executable=args.native_executable,
+        release_id=args.release_id,
     )
     summary["integrity_verification"] = verify_staged_package_integrity(
         args.target_dir,
