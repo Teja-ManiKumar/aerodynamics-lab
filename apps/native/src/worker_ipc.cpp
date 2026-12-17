@@ -731,6 +731,20 @@ void WorkerIPC::run_passive_rigid_body_rk4(
     status_.log_lines.push_back(status_.summary_line);
 }
 
+std::string WorkerIPC::build_fixed_wing_flight_json(const AircraftDesignParams &params,
+                                                    const LiveEvidenceSummary &summary) const {
+    if (!(summary.total_mass_kg > 0.0) || !std::isfinite(summary.total_mass_kg)) return {};
+    auto request = lab::json::parse(build_project_payload_json(params));
+    if (!request) return {};
+    request->set("mass_kg", summary.total_mass_kg);
+    if (summary.inertia_tensor_valid) {
+        if (!summary.inertia_mass_consistent) return {};
+        const auto &tensor = summary.inertia_about_cog_kg_m2;
+        request->set("inertia_diag_kg_m2", lab::json::Array{tensor[0], tensor[4], tensor[8]});
+    }
+    return lab::json::serialize_pretty(*request);
+}
+
 std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &params) const {
     const char *fam = "multirotor";
     if (params.family == VehicleFamily::FixedWing) fam = "fixed_wing";

@@ -127,6 +127,14 @@ def simulate_6dof_fixed_wing(
     dt_s: float = 0.01,
 ) -> dict[str, Any]:
     """Integrate full 13-state 6-DoF rigid-body fixed-wing dynamics using RK4 and ISA atmosphere."""
+    if len(inertia_diag_kg_m2) != 3 or not all(
+        math.isfinite(x) and x > 0 for x in (mass_kg, *inertia_diag_kg_m2)
+    ):
+        raise ValueError("Expected positive finite mass and three positive finite moments")
+    if not all(math.isfinite(x) for x in (
+        initial_airspeed_m_s, initial_altitude_m, aileron_rad, rudder_rad, elevator_rad, thrust_n
+    )):
+        raise ValueError("Nonfinite fixed-wing initial state or control")
     aero = aero or FixedWingAeroDerivatives(wing_area_m2=0.40, wingspan_m=1.8, mean_chord_m=0.22)
     body = RigidBody(mass_kg=mass_kg, inertia_about_cog=np.diag(inertia_diag_kg_m2))
     state = make_state(

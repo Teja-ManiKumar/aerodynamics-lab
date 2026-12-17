@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -401,19 +402,40 @@ def main() -> int:
             write_result(args.output, payload)
         elif args.command == "6dof-fixed-wing":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
+            speed = float(spec.get("initial_airspeed_m_s", spec.get("airspeed_m_s", 18.0)))
+            if not math.isfinite(speed) or speed <= 0:
+                raise ValueError("Fixed-wing airspeed must be finite and positive")
+            inertia = spec.get("inertia_diag_kg_m2", [0.08, 0.11, 0.17])
+            if not isinstance(inertia, list) or len(inertia) != 3:
+                raise ValueError("Expected three diagonal moments of inertia")
             wing = ParametricWingSpec(
                 name=str(spec.get("name", "FixedWing")),
                 wingspan_m=float(spec.get("wingspan_m", 1.8)),
                 root_chord_m=float(spec.get("root_chord_m", 0.26)),
                 tip_chord_m=float(spec.get("tip_chord_m", 0.14)),
+                sweep_le_deg=float(spec.get("sweep_le_deg", spec.get("sweep_deg", 0.0))),
+                dihedral_deg=float(spec.get("dihedral_deg", 2.0)),
+                twist_tip_deg=float(spec.get("twist_tip_deg", -2.0)),
+                oswald_e=float(spec.get("oswald_e", 0.82)),
                 airfoil_code=str(spec.get("airfoil_code", "2412")),
             )
             payload = simulate_6dof_fixed_wing(
-                aero=build_derivatives_from_wing(wing),
+                aero=build_derivatives_from_wing(wing, airspeed_ref_m_s=speed),
                 mass_kg=float(spec.get("mass_kg", 2.2)),
+                inertia_diag_kg_m2=tuple(float(v) for v in inertia),
+                initial_airspeed_m_s=speed,
+                initial_altitude_m=float(spec.get("initial_altitude_m", 40.0)),
+                aileron_rad=float(spec.get("aileron_rad", 0.0)),
+                rudder_rad=float(spec.get("rudder_rad", 0.0)),
+                elevator_rad=float(spec.get("elevator_rad", -0.02)),
                 thrust_n=float(spec.get("thrust_n", 3.5)),
                 duration_s=float(spec.get("duration_s", 1.2)),
+                dt_s=float(spec.get("dt_s", 0.01)),
             )
+            payload["estimated_defaults"] = [
+                key for key in ("mass_kg", "inertia_diag_kg_m2", "initial_altitude_m", "thrust_n")
+                if key not in spec
+            ]
             write_result(args.output, payload)
         elif args.command == "autorotation-sim":
             spec = json.loads(args.input.read_text(encoding="utf-8"))
@@ -748,7 +770,6 @@ def main() -> int:
         elif args.command == "run-python-session":
             import contextlib
             import io
-            import math
             from aerolab.sdk import AerolabSession, UnitConverter
 
             spec = json.loads(args.input.read_text(encoding="utf-8"))

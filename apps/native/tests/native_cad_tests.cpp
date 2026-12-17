@@ -510,6 +510,18 @@ int main() {
     roundtrip_in.attach_custom_part = true;
     roundtrip_in.active_part.sketch_kind = aerolab::SketchShapeKind::CustomBodyShell;
     const std::string saved_json = ipc.build_project_payload_json(roundtrip_in);
+    {
+        aerolab::LiveEvidenceSummary flight{};
+        flight.total_mass_kg = 7.125;
+        flight.inertia_tensor_valid = true;
+        flight.inertia_about_cog_kg_m2 = {0.25, 0, 0, 0, 0.375, 0, 0, 0, 0.5};
+        const auto request = lab::json::parse(ipc.build_fixed_wing_flight_json(roundtrip_in, flight));
+        LAB_CHECK(request && request->find("mass_kg") && request->find("inertia_diag_kg_m2"));
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("mass_kg")) == "7.125");
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("inertia_diag_kg_m2")) == "[0.25,0.375,0.5]");
+        flight.inertia_mass_consistent = false;
+        LAB_CHECK(ipc.build_fixed_wing_flight_json(roundtrip_in, flight).empty());
+    }
     aerolab::AircraftDesignParams roundtrip_out;
     LAB_CHECK(aerolab::WorkerIPC::load_project_payload_json(saved_json, roundtrip_out));
     LAB_CHECK(roundtrip_out.family == aerolab::VehicleFamily::VTOL);
