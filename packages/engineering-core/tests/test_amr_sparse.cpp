@@ -861,6 +861,33 @@ int main() {
         reg_a.solid_id = 101; reg_a.material_id = "mat_a"; reg_a.density_kg_m3 = 1000.0; reg_a.youngs_modulus_pa = 68.0e9;
         reg_b.solid_id = 202; reg_b.material_id = "mat_b"; reg_b.density_kg_m3 = 3000.0; reg_b.youngs_modulus_pa = 120.0e9;
         het_cfg.region_materials = {reg_a, reg_b};
+        // Right triangular extrusion. Its area, centroid and force under
+        // constant acceleration are independent of the background grid.
+        {
+            const std::vector<std::array<float, 3>> v{
+                {0,0,0}, {1,0,0}, {0,0.5f,0}, {0,0,0.125f}, {1,0,0.125f}, {0,0.5f,0.125f}};
+            const std::vector<std::uint32_t> tri{
+                0,2,1, 3,4,5, 0,1,4, 0,4,3, 1,2,5, 1,5,4, 2,0,3, 2,3,5};
+            auto prism = het_cfg;
+            prism.tri_solid_ids.assign(8, 101);
+            prism.region_materials = {reg_a};
+            prism.body_accel_m_s2 = {0,0,-10};
+            for (const int count : {3, 6}) {
+                prism.nx = prism.ny = count;
+                const auto cut = lab::solve_nonlinear_fea_and_composites(v, tri, prism);
+                const auto &eq = cut.equilibrium;
+                std::printf("PRISM n=%d mass=%.12g x=%.12g Fz=%.12g\n", count,
+                    eq.structural_mass_kg, eq.center_of_mass_m[0], eq.applied_force_total_n[2]);
+                CHECK(std::abs(eq.structural_mass_kg - 31.25) < 1e-10);
+                CHECK(cut.valid && cut.n_elements == count * (count + 1));
+                CHECK(std::abs(eq.center_of_mass_m[0] - 1.0/3) < 1e-11);
+                CHECK(std::abs(eq.center_of_mass_m[1] - 1.0/6) < 1e-11);
+                CHECK(std::abs(eq.center_of_mass_m[2] - 0.0625) < 1e-11);
+                CHECK(std::abs(eq.applied_force_total_n[2] + 312.5) < 1e-9);
+                CHECK(!cut.structural_fos_available && !cut.authoritative_result_accepted);
+                CHECK(!cut.model_within_applicability);
+            }
+        }
         het_cfg.nonstructural_lumped_mass_kg = 1.5;
         het_cfg.complete_assembly_mass_kg = 9.5;
         het_cfg.participating_structural_mass_kg = 8.0;

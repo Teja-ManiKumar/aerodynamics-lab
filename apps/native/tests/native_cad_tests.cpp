@@ -3441,6 +3441,19 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(part.density_source() == "UNVERIFIED_ESTIMATE: \"density A\"");
         LAB_CHECK(wb->analysis_scene.solid_regions.front().density_kg_m3 == 2450.0);
         LAB_CHECK(wb->doc_meta.engineering_input_sha256 == overridden);
+        part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        wb->params.nonlinear_fea_mode = 0;
+        wb->params.fea_load_factor_g = 2.0f;
+        wb->rebuild_geometry();
+        wb->run_nonlinear_fea_cpp();
+        wb->wait_for_native_solver();
+        const auto &screen = wb->cfd_fea_cache.nonlinear_res;
+        const auto &eq = screen.equilibrium;
+        LAB_CHECK(screen.valid && eq.mass_consistency_verified);
+        LAB_CHECK(std::abs(eq.mass_discrepancy_ratio - 1.0) < 0.001);
+        LAB_CHECK(std::abs(eq.structural_mass_kg - eq.geometry_solid_mass_kg) < 1e-7);
+        LAB_CHECK(!screen.authoritative_result_accepted && !screen.structural_fos_available);
+        LAB_CHECK(screen.structural_fos_status == "UNQUALIFIED_CUT_CELL_STIFFNESS");
     }
 
     // UI09: Right-handed canonical XY workplane basis (u=+X, v=+Y, n=+Z)

@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 
 namespace lab {
 namespace {
@@ -185,6 +186,100 @@ bool fit_structural_planes(const std::vector<std::array<float, 3>> &verts,
         }
     }
     return true;
+}
+
+// Integrals of the four bilinear basis functions in local unit-cell coordinates.
+// For a straight extrusion each end of a vertical edge gets half the integral.
+using CapWeights = std::array<double, 4>;
+using XY = std::array<double, 2>;
+
+void integrate_cap_triangle(std::vector<XY> poly, CapWeights &w) {
+    for (int axis : {0, 1}) {
+        for (int bound : {0, 1}) {
+            if (poly.size() < 3) return;
+            std::vector<XY> clipped;
+            auto prev = poly.back();
+            const auto inside = [&](XY p) { return bound ? p[axis] <= 1 : p[axis] >= 0; };
+            for (const auto &p : poly) {
+                if (inside(p) != inside(prev)) {
+                    const double t = (bound - prev[axis]) / (p[axis] - prev[axis]);
+                    XY q{};
+                    q[axis] = bound;
+                    q[1-axis] = std::lerp(prev[1-axis], p[1-axis], t);
+                    clipped.push_back(q);
+                }
+                if (inside(p)) clipped.push_back(p);
+                prev = p;
+            }
+            poly.swap(clipped);
+        }
+    }
+    // Triangulate the convex intersection. Three edge midpoints integrate
+    // degree two exactly, including the xy term in each shape function.
+    for (std::size_t i = 2; i < poly.size(); ++i) {
+        const XY v[] = {poly[0], poly[i-1], poly[i]};
+        const double weight = std::abs((v[1][0]-v[0][0])*(v[2][1]-v[0][1]) -
+                                       (v[1][1]-v[0][1])*(v[2][0]-v[0][0])) / 6.0;
+        for (int j = 0; j < 3; ++j) {
+            const double x = (v[j][0] + v[(j+1)%3][0]) * 0.5;
+            const double y = (v[j][1] + v[(j+1)%3][1]) * 0.5;
+            w[0] += weight*(1-x)*(1-y);
+            w[1] += weight*x*(1-y);
+            w[2] += weight*x*y;
+            w[3] += weight*(1-x)*y;
+        }
+    }
+}
+
+std::vector<CapWeights> extrusion_weights(
+    const std::vector<std::array<float, 3>> &verts, const std::vector<std::uint32_t> &indices,
+    const std::array<double, 3> &lo, const std::array<double, 3> &hi,
+    int nx, int ny, double dx, double dy, double volume) {
+    std::vector<CapWeights> result(nx * ny);
+    int orientation = 0;
+    for (std::size_t i = 0; i < indices.size(); i += 3) {
+        int top = 0;
+        XY p[3];
+        for (int j = 0; j < 3; ++j) {
+            const auto &v = verts[indices[i+j]];
+            if (v[2] == hi[2]) ++top;
+            else if (v[2] != lo[2]) return {};
+            p[j] = {(v[0]-lo[0])/dx, (v[1]-lo[1])/dy};
+        }
+        if (top == 1 || top == 2) {
+            // Every side triangle must include an exactly vertical edge.
+            if (p[0] != p[1] && p[1] != p[2] && p[2] != p[0]) return {};
+            continue;
+        }
+        double cross = (p[1][0]-p[0][0])*(p[2][1]-p[0][1]) -
+                       (p[1][1]-p[0][1])*(p[2][0]-p[0][0]);
+        if (!top) cross = -cross;
+        if (!orientation) orientation = cross > 0 ? 1 : -1;
+        if (orientation * cross <= 0) return {};
+        if (!top) continue;
+        for (int x = 0; x < nx; ++x) {
+            if (std::max({p[0][0],p[1][0],p[2][0]}) <= x ||
+                std::min({p[0][0],p[1][0],p[2][0]}) >= x+1) continue;
+            for (int y = 0; y < ny; ++y) {
+                if (std::max({p[0][1],p[1][1],p[2][1]}) <= y ||
+                    std::min({p[0][1],p[1][1],p[2][1]}) >= y+1) continue;
+                integrate_cap_triangle({{p[0][0]-x,p[0][1]-y}, {p[1][0]-x,p[1][1]-y},
+                                        {p[2][0]-x,p[2][1]-y}}, result[x*ny+y]);
+            }
+        }
+    }
+    double area = 0;
+    bool cut = false;
+    for (auto &w : result) {
+        const double fraction = std::accumulate(w.begin(), w.end(), 0.0);
+        if (fraction > 1 + 1e-10) return {};
+        if (fraction < 1e-13) w.fill(0);
+        else if (fraction >= 1 - 1e-13) w.fill(0.25);
+        else cut = true;
+        area += std::accumulate(w.begin(), w.end(), 0.0);
+    }
+    if (!cut || std::abs(area*dx*dy*(hi[2]-lo[2]) - volume) > volume*1e-6) return {};
+    return result;
 }
 
 } // namespace
@@ -461,7 +556,26 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         std::any_of(cfg.tri_solid_ids.begin(), cfg.tri_solid_ids.end(),
                     [&](int id) { return id != cfg.tri_solid_ids.front(); }) &&
         fit_structural_planes(verts, indices, {nx, ny, nz}, axes);
-    if (fitted) {
+    std::vector<CapWeights> cap;
+    if (surf_info.closed && !surf_info.has_degenerate_tris && !has_mesh_indices(cfg) &&
+        surf_info.cad_solid_volume_m3 > 1e-14 &&
+        std::all_of(cfg.tri_solid_ids.begin(), cfg.tri_solid_ids.end(),
+                    [&](int id) { return id == cfg.tri_solid_ids.front(); })) {
+        cap = extrusion_weights(verts, indices, bmin, bmax, nx, ny, dx, dy, surf_info.cad_solid_volume_m3);
+    }
+    const bool cut_cells = !cap.empty();
+    if (cut_cells) {
+        for (int i = 0; i < nx * ny; ++i) {
+            const double fraction = std::accumulate(cap[i].begin(), cap[i].end(), 0.0);
+            if (fraction > 0 && fraction < 1e-8) {
+                res.termination_reason = "UNRESOLVED_EXTRUSION_SLIVER";
+                return res;
+            }
+            std::fill_n(elem_active.begin() + i*nz, nz, fraction > 0);
+        }
+        res.warnings.push_back("Extrusion mass integrated on clipped facets. Volume-weighted background "
+                               "stiffness and boundary stresses are screening only. No safety factor.");
+    } else if (fitted) {
         // No boundary can cross a cell interior, so the center alone
         // determines occupancy. Shared faces produce shared H8 nodes.
         const auto mid = [&](int k, int i) { return (axes[k][i] + axes[k][i+1]) * 0.5; };
@@ -558,6 +672,9 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
     struct HexElem {
         int n[8];
         std::array<double, 3> center;
+        CapWeights weights{0.25, 0.25, 0.25, 0.25};
+        double fraction = 1.0;
+        double nodal_mass(int a) const { return mass_kg * (weights[a%4] / fraction) * 0.5; }
         double vol_m3 = 0.0;
         double mass_kg = 0.0;
         double e_pa = 70.0e9;
@@ -610,6 +727,10 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                     {ix, iy, iz+1}, {ix+1, iy, iz+1}, {ix+1, iy+1, iz+1}, {ix, iy+1, iz+1},
                 };
                 HexElem he;
+                if (cut_cells) {
+                    he.weights = cap[ix*ny+iy];
+                    he.fraction = std::accumulate(he.weights.begin(), he.weights.end(), 0.0);
+                }
                 std::array<double, 3> ctr{0, 0, 0};
                 for (int a = 0; a < 8; ++a) {
                     const int rid = raw_nid(corners[a][0], corners[a][1], corners[a][2]);
@@ -633,6 +754,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         mesh.field("nodes_m", nodes_xyz);
         mesh.field("elements", elems.size());
         for (const auto &e : elems) mesh.field("hex8", std::to_array(e.n));
+        if (cut_cells) mesh.field("extrusion_integrals", cap);
         res.computational_mesh_sha256 = mesh.finish();
     }
     const int n_dof = 3 * res.n_nodes;
@@ -718,7 +840,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         const SolidRegionMaterialSpec *reg_spec = nullptr;
         if (!tris_by_solid.empty()) {
             for (const auto &[sid, tlist] : tris_by_solid) {
-                if (std::abs(solid_angle_in(he.center, tlist)) >= 0.5) {
+                if (cut_cells || std::abs(solid_angle_in(he.center, tlist)) >= 0.5) {
                     reg_spec = region_by_solid[sid];
                     break;
                 }
@@ -741,12 +863,18 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             res.termination_reason = "INVALID_ELEMENT_DENSITY";
             return res;
         }
+        evol *= he.fraction;
         he.vol_m3 = evol;
         he.mass_kg = rho_el * evol;
         total_mesh_vol += evol;
         total_mass += he.mass_kg;
         res.equilibrium.region_masses_kg[res.equilibrium.element_region_ids[ei]] += he.mass_kg;
-        for (int c = 0; c < 3; ++c) com_num[c] += he.mass_kg * he.center[c];
+        if (cut_cells) {
+            for (int a = 0; a < 8; ++a)
+                for (int c = 0; c < 3; ++c) com_num[c] += he.nodal_mass(a) * xn[a][c];
+        } else {
+            for (int c = 0; c < 3; ++c) com_num[c] += he.mass_kg * he.center[c];
+        }
     }
     res.min_jacobian = std::isfinite(min_jac) && res.n_elements > 0 ? min_jac : 0.0;
     res.equilibrium.geometry_solid_volume_m3 = surf_info.closed ? surf_info.cad_solid_volume_m3 : 0.0;
@@ -1255,8 +1383,8 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
             cfg.body_accel_m_s2[2] * cfg.load_factor_g,
         };
         for (const auto &he : elems) {
-            const double node_m = 0.125 * he.mass_kg;
             for (int a = 0; a < 8; ++a) {
+                const double node_m = he.nodal_mass(a);
                 f_ref[3 * he.n[a] + 0] += node_m * b_vec[0];
                 f_ref[3 * he.n[a] + 1] += node_m * b_vec[1];
                 f_ref[3 * he.n[a] + 2] += node_m * b_vec[2];
@@ -1298,7 +1426,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         std::vector<double> m_node(n_dof, 0.0);
         for (const auto &he : elems) {
             for (int a = 0; a < 8; ++a)
-                for (int c = 0; c < 3; ++c) m_node[3 * he.n[a] + c] += 0.125 * he.mass_kg;
+                for (int c = 0; c < 3; ++c) m_node[3 * he.n[a] + c] += he.nodal_mass(a);
         }
         double h_min = std::min({dx, dy, dz});
         if (fitted) {
@@ -1334,7 +1462,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                 }
                 double dNdx[8][3], B[6][24];
                 const double detJ_center = hex_b_matrix(coords, 0.0, 0.0, 0.0, dNdx, B);
-                const double vol_w = detJ_center * 8.0;
+                const double vol_w = detJ_center * 8.0 * he.fraction;
                 double eps[6]{};
                 for (int i = 0; i < 6; ++i)
                     for (int j = 0; j < 24; ++j) eps[i] += B[i][j] * ue[j];
@@ -1521,7 +1649,7 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
                         for (int gz = 0; gz < 2; ++gz) {
                             const std::size_t gpid = ei * 8 + static_cast<std::size_t>(gp_local++);
                             double dNdx[8][3], B_lin[6][24];
-                            const double detJ = hex_b_matrix(coords, gp[gx], gp[gy], gp[gz], dNdx, B_lin);
+                            const double detJ = he.fraction * hex_b_matrix(coords, gp[gx], gp[gy], gp[gz], dNdx, B_lin);
 
                             double S[6]{};
                             double dmat_ep[6][6];
@@ -2174,7 +2302,12 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         if (material_temp_out_of_range) res.constitutive_applicability_status = material_temp_err;
     }
 
-    if (!res.converged || res.clamp_activations > 0) {
+    if (cut_cells) {
+        res.model_within_applicability = false;
+        res.structural_fos_available = false;
+        res.structural_fos = kNaN;
+        res.structural_fos_status = "UNQUALIFIED_CUT_CELL_STIFFNESS";
+    } else if (!res.converged || res.clamp_activations > 0) {
         res.structural_fos_available = false;
         res.structural_fos = kNaN;
         res.structural_fos_status = "UNAVAILABLE_UNCONVERGED_OR_CLAMPED";

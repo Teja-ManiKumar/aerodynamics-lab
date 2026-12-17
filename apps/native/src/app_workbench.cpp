@@ -1947,7 +1947,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 char msg[280];
                 std::snprintf(msg, sizeof(msg), "%s [%s%s]: VM(gp)=%.3g MPa, Disp=%.3g mm, FoS=%s, FPF=%s/LPF=%s, Imp=%.0f N",
                               r.solver_name.c_str(), r.termination_reason.c_str(),
-                              r.equilibrium.mass_consistency_verified ? "" : "|MASS_MISMATCH",
+                              !r.equilibrium.mass_consistency_verified ? "|MASS_MISMATCH" :
+                                  (r.authoritative_result_accepted ? "" : "|UNQUALIFIED"),
                               r.peak_von_mises_mpa, r.max_disp_mm,
                               fos_buf, fpf_buf, lpf_buf, r.peak_contact_force_n);
                 done.updated_cache.status_summary = msg;
