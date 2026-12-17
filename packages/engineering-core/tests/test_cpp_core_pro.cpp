@@ -141,21 +141,35 @@ int main() {
     {
         const auto graph = lab::build_default_flight_control_graph();
         const auto rep = lab::compile_control_graph_c99(graph);
-        CHECK(rep.valid && rep.misra_passed);
+        CHECK(rep.source_scan_passed && !rep.source_c.empty());
         if (rep.sil_compiled_executed) {
-            CHECK(rep.px4_compile_verified && rep.sil_verified);
+            CHECK(rep.valid && rep.wrapper_host_compiled && rep.sil_verified);
             CHECK(rep.max_abs_sil_err >= 0.0 && rep.max_abs_sil_err < 1e-10);
-            CHECK(rep.mcdc_coverage_pct >= 99.9);
+            CHECK(rep.tracked_branch_pct >= 99.9);
         } else {
-            CHECK(!rep.sil_verified && rep.sil_status == "NOT_COMPILED_NO_TOOLCHAIN");
+            CHECK(!rep.valid && !rep.sil_verified && rep.sil_status == "C99_COMPILATION_UNAVAILABLE_OR_FAILED");
         }
         CHECK(rep.px4_module_cpp.find("aero_ctrl_step") != std::string::npos);
         CHECK(rep.stm32_hal_c.find("Aerolab_TIM_Callback_200Hz") != std::string::npos);
+        auto filtered = graph;
+        filtered.blocks.push_back({"notch", "biquad_notch", {"theta_ref"}, 20.0, 2.0});
+        filtered.output_block_id = "notch";
+        const auto filter_result = lab::compile_control_graph_c99(filtered);
+        if (rep.sil_compiled_executed) CHECK(filter_result.sil_verified);
+        CHECK(filter_result.summary.find("MISRA-C:2012 PASS") == std::string::npos);
+        CHECK(filter_result.summary.find("MC/DC=") == std::string::npos);
+        filtered.blocks.back().p0 = 100.0; // exactly Nyquist
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
+        filtered.blocks.back().kind = "unknown_filter";
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
+        filtered.blocks.back().kind = "gain";
+        filtered.blocks.back().inputs.clear();
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
 
         const auto lin = lab::linearize_aircraft_trim_abcd(3.2, 1.65, 0.22, 0.08, 22.0);
         CHECK(lin.valid && lin.short_period_wn_hz > 0.1 && lin.synth_kp_pitch > 0.5);
         std::cout << "[PASS] C++20 Control Compiler + Linearizer | sil=" << rep.sil_status
-                  << " err=" << rep.max_abs_sil_err << " mcdc=" << rep.mcdc_coverage_pct
+                  << " err=" << rep.max_abs_sil_err << " tracked_branch_pct=" << rep.tracked_branch_pct
                   << "% sp_wn=" << lin.short_period_wn_hz << "Hz kp=" << lin.synth_kp_pitch << "\n";
     }
 

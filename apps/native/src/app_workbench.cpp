@@ -2611,7 +2611,21 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); },
         [this]() { trigger_embedded_cfd_fea_solve(); },
         [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
-    draw_control_node_editor_window(params, ipc_.get(), export_banner);
+    if (params.open_node_editor) {
+        auto edited = params;
+        draw_control_node_editor_window(edited, ipc_.get(), export_banner);
+        params.open_node_editor = edited.open_node_editor;
+        if (params.ctrl_output_node_id != edited.ctrl_output_node_id || params.ctrl_nodes != edited.ctrl_nodes) {
+            const auto id = ImGui::GetActiveID();
+            if (!id || id != control_edit_id_) push_undo_snapshot();
+            control_edit_id_ = id;
+            params.ctrl_nodes = std::move(edited.ctrl_nodes);
+            params.ctrl_output_node_id = edited.ctrl_output_node_id;
+            rebuild_geometry();
+        } else if (!ImGui::IsAnyItemActive()) {
+            control_edit_id_ = 0;
+        }
+    }
     draw_y145_drawing_sheet_window(params, scene, ipc_.get(), export_banner);
     draw_parametric_variables_window(
         params,

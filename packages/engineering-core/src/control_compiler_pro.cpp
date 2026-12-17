@@ -22,6 +22,16 @@ namespace {
 
 constexpr double kPi = std::numbers::pi_v<double>;
 
+// W3C Audio EQ Cookbook, notch biquad normalized by a0. The numerator
+// and denominator share the first-order coefficient. b2 equals b0.
+struct Notch { double b0, b1, a2; };
+Notch notch_coefficients(const ControlBlockSpec &b, double dt) {
+    const double w = 2.0 * kPi * b.p0 * dt;
+    const double alpha = std::sin(w) / (2.0 * b.p1);
+    return {1.0 / (1.0 + alpha), -2.0 * std::cos(w) / (1.0 + alpha),
+            (1.0 - alpha) / (1.0 + alpha)};
+}
+
 bool topological_sort_blocks(const ControlGraphSpec &g, std::vector<ControlBlockSpec> &ordered, std::string &err) {
     std::map<std::string, std::size_t> id_map;
     for (std::size_t i = 0; i < g.blocks.size(); ++i) {
@@ -79,7 +89,7 @@ double eval_block_step(
     double dt,
     std::map<std::string, double> &state,
     const std::map<std::string, double> &inputs_val,
-    std::set<std::string> &mcdc_branches) {
+    std::set<std::string> &branch_hits) {
     std::map<std::string, double> v;
     for (const auto &b : ordered) {
         const std::string &k = b.kind;
@@ -104,9 +114,9 @@ double eval_block_step(
             const double lo = (b.p1 < b.p2) ? b.p1 : -1.0;
             const double hi = (b.p1 < b.p2) ? b.p2 : 1.0;
             const double nxt = state[b.block_id] + b.p0 * dt * in_val(0);
-            if (nxt <= lo) { state[b.block_id] = lo; mcdc_branches.insert(b.block_id + ":LO"); }
-            else if (nxt >= hi) { state[b.block_id] = hi; mcdc_branches.insert(b.block_id + ":HI"); }
-            else { state[b.block_id] = nxt; mcdc_branches.insert(b.block_id + ":PASS"); }
+            if (nxt <= lo) { state[b.block_id] = lo; branch_hits.insert(b.block_id + ":LO"); }
+            else if (nxt >= hi) { state[b.block_id] = hi; branch_hits.insert(b.block_id + ":HI"); }
+            else { state[b.block_id] = nxt; branch_hits.insert(b.block_id + ":PASS"); }
             v[b.block_id] = state[b.block_id];
         } else if (k == "derivative") {
             const double prev = state[b.block_id];
@@ -138,10 +148,13 @@ double eval_block_step(
             state[b.block_id] = y;
             v[b.block_id] = y;
         } else if (k == "biquad_notch") {
-            const double x0 = in_val(0);
-            const double a = std::clamp(b.p0, 0.01, 0.99);
-            const double y = 0.5 * (1.0 + a) * x0 + 0.5 * (1.0 - a) * state[b.block_id];
-            state[b.block_id] = x0;
+            const auto c = notch_coefficients(b, dt);
+            const double x = in_val(0);
+            double &z1 = state[b.block_id];
+            double &z2 = state[b.block_id + ":z2"];
+            const double y = c.b0*x + z1;
+            z1 = c.b1*(x - y) + z2;
+            z2 = c.b0*x - c.a2*y;
             v[b.block_id] = y;
         } else if (k == "rate_limiter") {
             const double max_d = std::max(1e-5, b.p0) * dt;
@@ -155,9 +168,9 @@ double eval_block_step(
             const double lo = (b.p0 < b.p1) ? b.p0 : -1.0;
             const double hi = (b.p0 < b.p1) ? b.p1 : 1.0;
             const double u = in_val(0);
-            if (u <= lo) { v[b.block_id] = lo; mcdc_branches.insert(b.block_id + ":LO"); }
-            else if (u >= hi) { v[b.block_id] = hi; mcdc_branches.insert(b.block_id + ":HI"); }
-            else { v[b.block_id] = u; mcdc_branches.insert(b.block_id + ":PASS"); }
+            if (u <= lo) { v[b.block_id] = lo; branch_hits.insert(b.block_id + ":LO"); }
+            else if (u >= hi) { v[b.block_id] = hi; branch_hits.insert(b.block_id + ":HI"); }
+            else { v[b.block_id] = u; branch_hits.insert(b.block_id + ":PASS"); }
         } else if (k == "lookup1d" || k == "lookup2d") {
             const double x = in_val(0);
             if (b.table_x.size() >= 2 && b.table_x.size() == b.table_y.size()) {
@@ -183,14 +196,14 @@ double eval_block_step(
         } else if (k == "mode_switch") {
             const double sig = in_val(0), en = in_val(1);
             const bool active = (sig >= b.p0) && (en > 0.5);
-            if (active) { v[b.block_id] = in_val(2); mcdc_branches.insert(b.block_id + ":ON"); }
-            else { v[b.block_id] = in_val(3); mcdc_branches.insert(b.block_id + ":OFF"); }
+            if (active) { v[b.block_id] = in_val(2); branch_hits.insert(b.block_id + ":ON"); }
+            else { v[b.block_id] = in_val(3); branch_hits.insert(b.block_id + ":OFF"); }
         } else if (k == "fault_latch") {
             if (std::abs(in_val(0)) > std::max(1e-5, b.p0)) {
                 state[b.block_id] = 1.0;
-                mcdc_branches.insert(b.block_id + ":TRIP");
+                branch_hits.insert(b.block_id + ":TRIP");
             } else {
-                mcdc_branches.insert(b.block_id + ":OK");
+                branch_hits.insert(b.block_id + ":OK");
             }
             v[b.block_id] = state[b.block_id];
         } else if (k == "hysteresis") {
@@ -250,12 +263,48 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         return rep;
     }
     const std::string out_id = graph.output_block_id.empty() ? ordered.back().block_id : graph.output_block_id;
-    const double dt = std::clamp(graph.dt_s, 1e-4, 0.1);
+    const double dt = graph.dt_s;
+    if (!(dt >= 1e-4 && dt <= 0.1) || ordered.size() > 128) {
+        rep.summary = "Unsupported sample interval or more than 128 control blocks";
+        return rep;
+    }
+    static const std::map<std::string, std::size_t> arity{
+        {"input",0}, {"constant",0}, {"gain",1}, {"sum",3}, {"product",2}, {"integrator",1},
+        {"derivative",1}, {"pid",1}, {"lag",1}, {"biquad_notch",1}, {"rate_limiter",1},
+        {"deadband",1}, {"saturation",1}, {"mode_switch",4}, {"fault_latch",1},
+        {"trim_mixer",2}, {"output",1}, {"lead_lag",1}, {"hysteresis",1}};
+    std::set<std::string> symbols;
+    for (const auto &b : ordered) {
+        const auto count = arity.find(b.kind);
+        if (count == arity.end() || b.inputs.size() > count->second ||
+            b.inputs.size() < (b.kind == "sum" ? 1 : count->second) ||
+            !std::isfinite(b.p0) || !std::isfinite(b.p1) || !std::isfinite(b.p2) || !std::isfinite(b.p3) ||
+            b.block_id.empty() || !symbols.insert(sanitize_c_ident(b.block_id)).second ||
+            b.block_id.find(':') != std::string::npos) {
+            rep.summary = "Unsupported block, invalid parameters, name or wiring for " + b.block_id;
+            return rep;
+        }
+        if (b.kind == "biquad_notch") {
+            if (!(b.p0 > 0 && b.p0 < 0.5/dt && b.p1 > 0)) {
+                rep.summary = "Notch requires 0 < frequency (Hz) < Nyquist and positive Q";
+                return rep;
+            }
+            const auto c = notch_coefficients(b, dt);
+            if (!(std::abs(c.a2) < 1 && std::abs(c.b1) < 1 + c.a2)) {
+                rep.summary = "Notch poles unresolved at this sample interval";
+                return rep;
+            }
+        }
+    }
 
     std::vector<ControlBlockSpec> input_blocks;
     for (const auto &b : ordered) if (b.kind == "input") input_blocks.push_back(b);
+    if (input_blocks.empty()) {
+        rep.summary = "The control adapter requires an input block";
+        return rep;
+    }
 
-    // Emit MISRA-C:2012 Header + C99 Source with built-in C99 branch execution bitmask
+    // Emit C99 with counters for selected branch outcomes.
     std::ostringstream hh, cc;
     hh << "#ifndef AERO_CTRL_GRAPH_H\n#define AERO_CTRL_GRAPH_H\n#include <stdint.h>\n\n"
        << "typedef struct {\n";
@@ -338,6 +387,20 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
             const double tau = std::max(1e-4, b.p0);
             cc << "    s->st[" << si << "] += (dt / (" << tau << " + dt)) * ((" << in_c(0) << ") - s->st[" << si << "]);\n"
                << "    const double " << cid << " = s->st[" << si << "];\n";
+        } else if (b.kind == "biquad_notch") {
+            const auto c = notch_coefficients(b, dt);
+            cc << "    const double " << cid << " = (" << c.b0 << ")*" << in_c(0) << " + s->st[" << si << "];\n"
+               << "    s->st[" << si << "] = (" << c.b1 << ")*(" << in_c(0) << " - " << cid << ") + s->prev[" << si << "];\n"
+               << "    s->prev[" << si << "] = (" << c.b0 << ")*" << in_c(0) << " - (" << c.a2 << ")*" << cid << ";\n";
+        } else if (b.kind == "lead_lag") {
+            const double num = std::max(1e-4, b.p0), den = std::max(1e-4, b.p1);
+            cc << "    const double " << cid << " = (s->st[" << si << "]*" << den << " + " << in_c(0)
+               << "*(dt + " << num << ") - s->prev[" << si << "]*" << num << ") / (" << den << " + dt);\n"
+               << "    s->st[" << si << "] = " << cid << "; s->prev[" << si << "] = " << in_c(0) << ";\n";
+        } else if (b.kind == "hysteresis") {
+            cc << "    if (" << in_c(0) << " >= " << b.p1 << ") { s->st[" << si << "] = 1.0; }\n"
+               << "    else if (" << in_c(0) << " <= " << b.p0 << ") { s->st[" << si << "] = 0.0; }\n"
+               << "    const double " << cid << " = s->st[" << si << "];\n";
         } else if (b.kind == "rate_limiter") {
             const double max_d = std::max(1e-5, b.p0) * dt;
             cc << "    s->st[" << si << "] += clamp_d((" << in_c(0) << ") - s->st[" << si << "], -" << max_d << ", " << max_d << ");\n"
@@ -372,8 +435,11 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
                << "    const double " << cid << " = s->st[" << si << "];\n";
         } else if (b.kind == "trim_mixer") {
             cc << "    const double " << cid << " = 0.5 * ((" << in_c(0) << ") + (" << in_c(1) << "));\n";
-        } else {
+        } else if (b.kind == "output") {
             cc << "    const double " << cid << " = " << in_c(0) << ";\n";
+        } else {
+            rep.summary = "Missing C99 generator for " + b.kind;
+            return rep;
         }
     }
     cc << "    out.output = v_" << sanitize_c_ident(out_id) << ";\n"
@@ -384,16 +450,16 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
     rep.source_c = cc.str();
     rep.blocks_compiled = static_cast<int>(ordered.size());
 
-    // Self-audit MISRA-C:2012 subset rules (no malloc, calloc, free, goto, recursion, printf)
+    // Limited source token scan. Does not establish compliance.
     const std::string &src = rep.source_c;
-    rep.misra_passed = (src.find("malloc") == std::string::npos) &&
+    rep.source_scan_passed = (src.find("malloc") == std::string::npos) &&
                        (src.find("calloc") == std::string::npos) &&
                        (src.find("goto ") == std::string::npos) &&
                        (src.find("printf") == std::string::npos);
 
     // Fix #include ordering outside extern "C" block (proper multi-line linkage specification)
     rep.px4_module_cpp =
-        "// PX4 uORB Flight-Control Wrapper (Misra-C Core Included)\n"
+        "// Host adapter example only. No flight or target qualification.\n"
         "extern \"C\" {\n"
         "#include \"aero_ctrl_graph.h\"\n"
         "}\n"
@@ -403,7 +469,7 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         " = sp;\n    AeroCtrlOutput res = aero_ctrl_step(st, &inp);\n"
         "    *out_act = (res.fault_code == 0U) ? (float)res.output : 0.0f;\n}\n";
     rep.stm32_hal_c =
-        "/* STM32H7 HAL Timer ISR Dispatch */\n"
+        "/* Timer callback example only. No hardware integration or qualification. */\n"
         "#include \"aero_ctrl_graph.h\"\n"
         "static AeroCtrlState g_aerolab_state;\n"
         "void Aerolab_TIM_Callback_200Hz(double ref_rad, double meas_rad) {\n"
@@ -414,7 +480,7 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
 
     // Run deterministic excitation trajectory in C++ reference evaluator
     std::map<std::string, double> py_state;
-    std::set<std::string> ref_mcdc_seen;
+    std::set<std::string> ref_branch_hits;
     std::vector<std::map<std::string, double>> traj;
     std::vector<double> ref_outputs;
     traj.reserve(260);
@@ -432,15 +498,19 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
             for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 0.0 : 0.0));
         }
         traj.push_back(vec);
-        ref_outputs.push_back(eval_block_step(ordered, out_id, dt, py_state, vec, ref_mcdc_seen));
+        ref_outputs.push_back(eval_block_step(ordered, out_id, dt, py_state, vec, ref_branch_hits));
+        if (!std::isfinite(ref_outputs.back())) {
+            rep.summary = "Nonfinite control reference output";
+            return rep;
+        }
     }
     rep.steps_verified = 0;
     rep.sil_compiled_executed = false;
-    rep.px4_compile_verified = false;
+    rep.wrapper_host_compiled = false;
     rep.sil_verified = false;
     rep.max_abs_sil_err = std::numeric_limits<double>::quiet_NaN();
-    rep.mcdc_coverage_pct = 0.0;
-    rep.sil_status = "NOT_COMPILED_NO_TOOLCHAIN";
+    rep.tracked_branch_pct = -1.0;
+    rep.sil_status = "SIL_SCRATCH_UNAVAILABLE";
 
     // Genuinely compile & execute the generated C99 code + PX4 C++ wrapper if host C/C++ compiler exists.
     namespace fs = std::filesystem;
@@ -451,6 +521,7 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
     std::error_code ec;
     fs::create_directories(sil_dir, ec);
     if (!ec) {
+        rep.sil_status = "SIL_RUN_FAILED";
         {
             std::ofstream fh(sil_dir / "aero_ctrl_graph.h", std::ios::trunc); fh << rep.header_h;
             std::ofstream fc(sil_dir / "aero_ctrl_graph.c", std::ios::trunc); fc << rep.source_c;
@@ -533,7 +604,8 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
             cpp_rc = run_in_sil_dir(cmd);
             if (cpp_rc == 0 && fs::exists(px4_obj)) break;
         }
-        rep.px4_compile_verified = (cpp_rc == 0);
+        rep.wrapper_host_compiled = (cpp_rc == 0 && fs::exists(px4_obj));
+        if (c_rc != 0) rep.sil_status = "C99_COMPILATION_UNAVAILABLE_OR_FAILED";
 
         if (c_rc == 0 && fs::exists(exe_check)) {
 #ifdef _WIN32
@@ -553,49 +625,47 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
                     if (tag == "OUT") {
                         double c_val = 0.0;
                         unsigned fc = 0;
-                        ifs >> c_val >> fc;
-                        (void)fc;
+                        if (!(ifs >> c_val >> fc) || fc != 0 || !std::isfinite(c_val)) {
+                            max_err = std::numeric_limits<double>::infinity();
+                            break;
+                        }
                         if (step_idx < ref_outputs.size()) {
                             max_err = std::max(max_err, std::abs(c_val - ref_outputs[step_idx]));
                         }
                         ++step_idx;
                     } else if (tag == "MASK") {
                         for (int k = 0; k < 8; ++k) ifs >> branch_words[k];
-                        saw_mask = true;
+                        saw_mask = static_cast<bool>(ifs);
                     }
                 }
                 if (step_idx == traj.size()) {
                     rep.sil_compiled_executed = true;
                     rep.steps_verified = static_cast<int>(step_idx);
                     rep.max_abs_sil_err = max_err;
-                    if (saw_mask) {
-                        if (tracked_branch_bits.empty()) {
-                            rep.mcdc_coverage_pct = 100.0;
-                        } else {
-                            int hit_cnt = 0;
-                            for (std::uint32_t bbit : tracked_branch_bits) {
-                                if ((branch_words[bbit >> 6U] & (1ULL << (bbit & 63U))) != 0ULL) ++hit_cnt;
-                            }
-                            rep.mcdc_coverage_pct = 100.0 * static_cast<double>(hit_cnt) / static_cast<double>(tracked_branch_bits.size());
+                    if (saw_mask && !tracked_branch_bits.empty()) {
+                        int hit_cnt = 0;
+                        for (std::uint32_t bbit : tracked_branch_bits) {
+                            if ((branch_words[bbit >> 6U] & (1ULL << (bbit & 63U))) != 0ULL) ++hit_cnt;
                         }
+                        rep.tracked_branch_pct = 100.0 * static_cast<double>(hit_cnt) / static_cast<double>(tracked_branch_bits.size());
                     }
-                    rep.sil_verified = rep.misra_passed && (rep.max_abs_sil_err < 1e-10);
-                    rep.sil_status = (rep.sil_verified && rep.px4_compile_verified)
-                                         ? "COMPILED_C99_AND_PX4_VERIFIED"
-                                         : (rep.sil_verified ? "COMPILED_C99_VERIFIED_PX4_UNVERIFIED" : "COMPILED_SIL_MISMATCH");
+                    rep.sil_verified = saw_mask && rep.source_scan_passed && (rep.max_abs_sil_err < 1e-10);
+                    rep.sil_status = rep.sil_verified ? "HOST_C99_OUTPUT_MATCH" : "COMPILED_SIL_MISMATCH";
                 }
             }
         }
         fs::remove_all(sil_dir, ec);
     }
 
-    rep.valid = rep.misra_passed && (rep.blocks_compiled > 0);
+    rep.valid = rep.source_scan_passed && rep.blocks_compiled > 0 && rep.sil_verified;
     std::ostringstream sum;
-    sum << "C++20 Compiled " << rep.blocks_compiled << " blocks -> MISRA-C:2012 " << (rep.misra_passed ? "PASS" : "FAIL")
+    sum << "C99 preview, " << rep.blocks_compiled << " blocks, token scan " << (rep.source_scan_passed ? "clear" : "failed")
         << " | SIL=" << rep.sil_status;
     if (rep.sil_compiled_executed) {
-        sum << " steps=" << rep.steps_verified << " max_err=" << rep.max_abs_sil_err << " MC/DC=" << rep.mcdc_coverage_pct << "%";
+        sum << " steps=" << rep.steps_verified << " max_err=" << rep.max_abs_sil_err;
+        if (rep.tracked_branch_pct >= 0) sum << " tracked branches=" << rep.tracked_branch_pct << "%";
     }
+    sum << " | Host only. No MISRA, MC/DC or hardware qualification.";
     rep.summary = sum.str();
     return rep;
 }

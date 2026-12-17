@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cad_types.hpp"
+#include "lab/control_compiler_pro.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
@@ -28,6 +29,8 @@ void draw_unified_workflow_panel(
     const std::function<void()> &rebuild_cb,
     const std::function<void()> &run_cfd_fea_cb,
     const std::function<void()> &run_conformal_cb);
+
+lab::ControlCompileReport compile_active_controls(const AircraftDesignParams &params);
 
 void draw_control_node_editor_window(
     AircraftDesignParams &params,

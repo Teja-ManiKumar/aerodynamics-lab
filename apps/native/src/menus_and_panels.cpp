@@ -822,7 +822,7 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Unified CAE Workflow & Post-Processor", nullptr, params.open_unified_workflow)) {
             params.open_unified_workflow = !params.open_unified_workflow;
         }
-        if (ImGui::MenuItem("Visual Control Node Editor (MISRA-C)", nullptr, params.open_node_editor)) {
+        if (ImGui::MenuItem("Visual Control Node Editor (C99)", nullptr, params.open_node_editor)) {
             params.open_node_editor = !params.open_node_editor;
         }
         if (ImGui::MenuItem("Interactive 2D Y14.5 Drawing Sheet", nullptr, params.open_drawing_sheet)) {

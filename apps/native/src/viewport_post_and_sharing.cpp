@@ -1,4 +1,5 @@
 #include "viewport_post_and_sharing.hpp"
+#include "pro_panels_ui.hpp"
 #include "lab/ecosystem_bridges.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/peer_bundle.hpp"
@@ -547,7 +548,7 @@ void draw_peer_sharing_and_hub_window(
     }
 
     static char author_buf[64] = "aerolab_engineer";
-    static char note_buf[128] = "Complete multi-part assembly + MISRA-C control law handoff";
+    static char note_buf[128] = "Assembly and control graph preview";
     static char local_path_buf[256] = "";
     static char remote_url_buf[256] = "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/data/community_hub_index.json";
     static std::string last_bundle_sha = "root";
@@ -583,21 +584,7 @@ void draw_peer_sharing_and_hub_window(
         man.parent_sha256 = last_bundle_sha;
         if (last_bundle_sha != "root") man.ancestry.push_back(last_bundle_sha);
 
-        lab::ControlGraphSpec gs;
-        gs.name = params.project_name;
-        for (const auto &cn : params.ctrl_nodes) {
-            lab::ControlBlockSpec bs{cn.block_id, cn.kind, {}, cn.p0, cn.p1, cn.p2, 0.0, {}, {}};
-            for (int iid : {cn.in0, cn.in1, cn.in2, cn.in3}) {
-                if (iid >= 0) {
-                    for (const auto &other : params.ctrl_nodes) {
-                        if (other.id == iid) bs.inputs.push_back(other.block_id);
-                    }
-                }
-            }
-            gs.blocks.push_back(bs);
-        }
-        const auto ctrl_rep = lab::compile_control_graph_c99(gs);
-
+        const auto ctrl_rep = compile_active_controls(params);
         lab::BrepBody scene_brep;
         const std::size_t max_tris = std::min<std::size_t>(scene.indices.size() / 3, 1200);
         if (!scene.vertices.empty() && max_tris > 0) {
@@ -634,19 +621,23 @@ void draw_peer_sharing_and_hub_window(
         std::filesystem::path outp(local_path_buf);
         if (outp.has_parent_path()) std::filesystem::create_directories(outp.parent_path());
         std::string new_sha;
-        if (lab::export_aerobundle_file(local_path_buf, man, {
+        std::map<std::string, std::string> payload{
                 {"design/project_full.json", full_proj_json},
                 {"design/params.json", ps.str()},
                 {"cad/active_scene.step", step_str},
                 {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.prop_diameter_m)},
-                {"controls/aero_ctrl_graph.c", ctrl_rep.source_c},
-                {"controls/aero_ctrl_graph.h", ctrl_rep.header_h},
+                {"controls/status.txt", ctrl_rep.summary},
                 {"results/cae_evidence.json", rs.str()},
-            }, &new_sha)) {
+        };
+        if (ctrl_rep.valid) {
+            payload.emplace("controls/aero_ctrl_graph.c", ctrl_rep.source_c);
+            payload.emplace("controls/aero_ctrl_graph.h", ctrl_rep.header_h);
+        }
+        if (lab::export_aerobundle_file(local_path_buf, man, payload, &new_sha)) {
             base_arch = next_arch;
             next_arch = lab::import_and_verify_aerobundle_file(local_path_buf);
             last_bundle_sha = new_sha;
-            status_line = "Exported full signed .aerobundle SHA-256: " + new_sha.substr(0, 16) + "... (" + std::to_string(scene.indices.size() / 3) + " tris)";
+            status_line = "Exported .aerobundle SHA-256: " + new_sha.substr(0, 16) + "... (" + std::to_string(scene.indices.size() / 3) + " tris)";
             export_banner = status_line;
         }
     }

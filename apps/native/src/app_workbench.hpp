@@ -194,6 +194,7 @@ public:
 
 private:
     unsigned int appearance_edit_id_ = 0;
+    unsigned int control_edit_id_ = 0;
     void draw_menu_bar();
     void draw_quick_toolstrip();
     void draw_left_feature_tree();

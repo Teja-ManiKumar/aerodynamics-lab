@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -334,19 +335,50 @@ void draw_unified_workflow_panel(
     ImGui::End();
 }
 
+lab::ControlCompileReport compile_active_controls(const AircraftDesignParams &params) {
+    lab::ControlGraphSpec graph;
+    graph.name = params.project_name;
+    graph.dt_s = 0.005;
+    std::map<int, std::string> ids;
+    for (const auto &node : params.ctrl_nodes) {
+        if (node.id < 0 || !ids.emplace(node.id, node.block_id).second)
+            return {.summary = "Invalid or duplicate control node ID"};
+    }
+    if (!ids.contains(params.ctrl_output_node_id))
+        return {.summary = "Missing control output node"};
+    graph.output_block_id = ids.at(params.ctrl_output_node_id);
+    for (const auto &node : params.ctrl_nodes) {
+        lab::ControlBlockSpec block{node.block_id, node.kind, {}, node.p0, node.p1, node.p2};
+        bool gap = false;
+        for (int src : {node.in0, node.in1, node.in2, node.in3}) {
+            if (src == -1) { gap = true; continue; }
+            if (gap || !ids.contains(src)) return {.summary = "Missing control input on " + node.block_id};
+            block.inputs.push_back(ids.at(src));
+        }
+        graph.blocks.push_back(std::move(block));
+    }
+    return lab::compile_control_graph_c99(graph);
+}
+
 void draw_control_node_editor_window(
     AircraftDesignParams &params,
     WorkerIPC * /*ipc*/,
     std::string &export_banner) {
     if (!params.open_node_editor) return;
     ImGui::SetNextWindowSize(ImVec2(920.0f, 540.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Visual Control Block Diagram & C++20 MISRA-C Compiler", &params.open_node_editor)) {
+    if (!ImGui::Begin("Visual Control Block Diagram and C99 Preview", &params.open_node_editor)) {
         ImGui::End();
         return;
     }
 
     static int selected_id = 5;
-    static std::string compile_summary = "Edit live blocks -> click Compile MISRA-C:2012 (serializes active canvas directly in C++20)";
+    static std::string compile_summary = "Preview the active graph at 200 Hz. Host checks require a C compiler.";
+    static std::vector<VisualCtrlNodeState> checked_nodes;
+    static int checked_output = -1;
+    if (!checked_nodes.empty() && (params.ctrl_nodes != checked_nodes || checked_output != params.ctrl_output_node_id)) {
+        checked_nodes.clear();
+        compile_summary = "Graph changed. Check the current output before using the preview.";
+    }
     static std::string linearize_summary;
 
     auto next_id = [&]() -> int {
@@ -367,11 +399,11 @@ void draw_control_node_editor_window(
     ImGui::SameLine();
     if (ImGui::SmallButton("+ Lag")) add_blk("lag", "lag", 0.04, 0.0, 0.0);
     ImGui::SameLine();
-    if (ImGui::SmallButton("+ BiquadNotch")) add_blk("biquad_notch", "notch", 0.85, 0.0, 0.0);
+    if (ImGui::SmallButton("+ BiquadNotch")) add_blk("biquad_notch", "notch", 20.0, 2.0, 0.0);
     ImGui::SameLine();
     if (ImGui::SmallButton("+ RateLimit")) add_blk("rate_limiter", "rlim", 2.5, 0.0, 0.0);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Linearize 3D Trim (A,B,C,D)")) {
+    if (ImGui::SmallButton("Estimate pitch gains")) {
         const auto lin = lab::linearize_aircraft_trim_abcd(
             std::max(0.5, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg)),
             params.wingspan_m, params.root_chord_m, 0.08, params.airspeed_m_s);
@@ -380,36 +412,18 @@ void draw_control_node_editor_window(
             if (cn.block_id == "ki_int") cn.p0 = lin.synth_ki_pitch;
         }
         char lbuf[160];
-        std::snprintf(lbuf, sizeof(lbuf), "6-DoF Linearized Trim: wn_sp=%.2f Hz, zeta=%.2f -> Auto-tuned kp=%.2f, ki=%.2f",
+        std::snprintf(lbuf, sizeof(lbuf), "Unvalidated pitch estimate, wn_sp=%.2f Hz, zeta=%.2f, kp=%.2f, ki=%.2f",
                       lin.short_period_wn_hz, lin.short_period_zeta, lin.synth_kp_pitch, lin.synth_ki_pitch);
         linearize_summary = lbuf;
         export_banner = linearize_summary;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Compile MISRA-C + PX4/STM32 (C++20)")) {
-        lab::ControlGraphSpec gs;
-        gs.name = params.project_name;
-        gs.dt_s = 0.005;
-        auto find_name = [&](int nid) -> std::string {
-            for (const auto &n : params.ctrl_nodes) if (n.id == nid) return n.block_id;
-            return "";
-        };
-        for (const auto &cn : params.ctrl_nodes) {
-            lab::ControlBlockSpec bs;
-            bs.block_id = cn.block_id;
-            bs.kind = cn.kind;
-            bs.p0 = cn.p0; bs.p1 = cn.p1; bs.p2 = cn.p2;
-            for (int iid : {cn.in0, cn.in1, cn.in2, cn.in3}) {
-                if (iid >= 0) {
-                    const auto nm = find_name(iid);
-                    if (!nm.empty()) bs.inputs.push_back(nm);
-                }
-            }
-            gs.blocks.push_back(std::move(bs));
-        }
-        gs.output_block_id = find_name(params.ctrl_output_node_id);
-        const auto rep = lab::compile_control_graph_c99(gs);
+    if (ImGui::Button("Check and export C99 preview")) {
+        checked_nodes = params.ctrl_nodes;
+        checked_output = params.ctrl_output_node_id;
+        const auto rep = compile_active_controls(params);
         const auto fw_dir = lab::resolve_writable_state_dir({}, "exports") / "fw_gen";
+        compile_summary = rep.summary;
         if (rep.valid) {
             std::error_code ec;
             lab::create_directories_long_safe(fw_dir, ec);
@@ -418,8 +432,12 @@ void draw_control_node_editor_window(
             std::ofstream fp(lab::to_fs_path(fw_dir / "px4_aerolab_module.cpp"), std::ios::trunc); fp << rep.px4_module_cpp;
             std::ofstream fs(lab::to_fs_path(fw_dir / "stm32_hal_isr.c"), std::ios::trunc); fs << rep.stm32_hal_c;
             std::ofstream fcm(lab::to_fs_path(fw_dir / "CMakeLists.txt"), std::ios::trunc); fcm << rep.target_cmake;
+            fh.close(); fc.close(); fp.close(); fs.close(); fcm.close();
+            compile_summary += !ec && fh && fc && fp && fs && fcm
+                ? " -> " + fw_dir.string() : " Export failed. Discard incomplete files.";
+        } else {
+            compile_summary += " No files exported for this graph.";
         }
-        compile_summary = rep.summary + " -> " + fw_dir.string();
         export_banner = compile_summary;
     }
     ImGui::TextWrapped("%s", compile_summary.c_str());
@@ -484,12 +502,13 @@ void draw_control_node_editor_window(
     for (auto &n : params.ctrl_nodes) {
         if (n.id == selected_id) {
             ImGui::Text("#%d: %s (%s)", n.id, n.block_id.c_str(), n.kind.c_str());
-            ImGui::InputDouble("Param 0", &n.p0, 0.1, 1.0, "%.3f");
-            ImGui::InputDouble("Param 1", &n.p1, 0.1, 1.0, "%.3f");
+            ImGui::InputDouble(n.kind == "biquad_notch" ? "Center (Hz)" : "Param 0", &n.p0, 0.1, 1.0, "%.3f");
+            ImGui::InputDouble(n.kind == "biquad_notch" ? "Q" : "Param 1", &n.p1, 0.1, 1.0, "%.3f");
             ImGui::InputDouble("Param 2", &n.p2, 0.1, 1.0, "%.3f");
             ImGui::InputInt("Input 0", &n.in0);
             ImGui::InputInt("Input 1", &n.in1);
             ImGui::InputInt("Input 2", &n.in2);
+            if (n.kind == "mode_switch") ImGui::InputInt("Input 3", &n.in3);
             if (ImGui::SmallButton("Set as Output Block")) params.ctrl_output_node_id = n.id;
         }
     }

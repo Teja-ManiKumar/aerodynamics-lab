@@ -163,6 +163,7 @@ enum class CadNavPreset {
 };
 
 struct VisualCtrlNodeState {
+    bool operator==(const VisualCtrlNodeState &) const = default;
     int id = 0;
     std::string block_id;
     std::string kind;
