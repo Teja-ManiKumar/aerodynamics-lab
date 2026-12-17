@@ -120,6 +120,14 @@ from physics.bridges.opensource_ecosystem import (  # noqa: E402
 from physics.validation.protocol_registry import load_frozen_protocol_catalog, register_validation_protocol  # noqa: E402
 
 
+def read_request(path: Path) -> dict:
+    """Object-based commands must reject non-object payloads before dispatch."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Worker input must be a JSON object")
+    return payload
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -224,7 +232,7 @@ def main() -> int:
     try:
         write_started(args.started_output)
         if args.command == "create":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             ref_path = spec.get("reference_design_path")
             project = create_project_document(
                 spec.get("name", "New Flight Project"),
@@ -243,22 +251,22 @@ def main() -> int:
             payload = recover_last_valid_project(args.input, restore_to=args.restore_to)
             write_result(args.output, payload)
         elif args.command == "layout-bom":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             library = ComponentLibrary(ROOT / "data" / "components")
             payload = build_multirotor_layout_and_bom(spec, library)
             write_result(args.output, payload)
         elif args.command == "author-ground":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             project = EngineeringProject.model_validate(spec["project"])
             updated = author_test_ground(project, spec["test_ground"])
             write_result(args.output, updated.model_dump(mode="json"))
         elif args.command == "author-mission":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             project = EngineeringProject.model_validate(spec["project"])
             updated = author_mission(project, spec["mission"])
             write_result(args.output, updated.model_dump(mode="json"))
         elif args.command == "run-mission":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             project = EngineeringProject.model_validate(spec["project"] if "project" in spec else spec)
             payload = run_authored_mission(
                 project,
@@ -267,7 +275,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "simulate":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             proj_obj = spec["project"] if isinstance(spec, dict) and "project" in spec else spec
             dt_val = spec.get("dt_s") if isinstance(spec, dict) else None
             payload = run_authoritative_desktop_simulation(
@@ -276,7 +284,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "compare-source":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = compare_frozen_run_and_source(
                 spec["frozen_run"],
                 spec["source_record"],
@@ -289,7 +297,7 @@ def main() -> int:
                 payload["exported"] = export_labeled_comparison(payload, args.output, csv_out)
             write_result(args.output, payload)
         elif args.command == "register-protocol":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             if spec.get("catalog_path"):
                 payload = load_frozen_protocol_catalog(Path(spec["catalog_path"]))
             else:
@@ -300,7 +308,7 @@ def main() -> int:
                 )
             write_result(args.output, payload)
         elif args.command == "guided-experiment":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             proj = EngineeringProject.model_validate(spec["project"])
             bundle = create_guided_experiment_bundle(
                 proj,
@@ -317,7 +325,7 @@ def main() -> int:
             from aeroforge_schemas.design import DroneDesign
             from physics.structures.materials import load_materials
 
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             design_path = ROOT / "data" / "designs" / "quad_mn3508_6s.json"
             if spec.get("project") and spec["project"].get("vehicle", {}).get("format") == "legacy_multirotor_0.1":
                 design = DroneDesign.model_validate(spec["project"]["vehicle"]["snapshot"])
@@ -340,7 +348,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "fixed-wing-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             wing = ParametricWingSpec(
                 name=str(spec.get("name", "Fixed-Wing Aircraft")),
                 wingspan_m=float(spec.get("wingspan_m", 1.8)),
@@ -358,7 +366,7 @@ def main() -> int:
             }
             write_result(args.output, payload)
         elif args.command == "vtol-transition":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = run_vtol_transition_corridor(
                 mass_kg=float(spec.get("mass_kg", 3.0)),
                 wing_area_m2=float(spec.get("wing_area_m2", 0.45)),
@@ -367,7 +375,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "adverse-weather":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = {
                 "rain": evaluate_rain_wet_effects(rain_mm_h=float(spec.get("rain_mm_h", 0.0))),
                 "icing": evaluate_icing_and_shedding(
@@ -378,7 +386,7 @@ def main() -> int:
             }
             write_result(args.output, payload)
         elif args.command == "swarm-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = run_multi_drone_swarm(
                 initial_positions_m=[tuple(float(v) for v in p) for p in spec["initial_positions_m"]],
                 target_positions_m=[tuple(float(v) for v in p) for p in spec["target_positions_m"]],
@@ -386,7 +394,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "export-drawing":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             wing = ParametricWingSpec(
                 name=str(spec.get("name", "FixedWing")),
                 wingspan_m=float(spec.get("wingspan_m", 1.8)),
@@ -401,7 +409,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "6dof-fixed-wing":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             speed = float(spec.get("initial_airspeed_m_s", spec.get("airspeed_m_s", 18.0)))
             if not math.isfinite(speed) or speed <= 0:
                 raise ValueError("Fixed-wing airspeed must be finite and positive")
@@ -438,18 +446,18 @@ def main() -> int:
             ]
             write_result(args.output, payload)
         elif args.command == "autorotation-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = run_helicopter_autorotation_mission(
                 flare_altitude_m=float(spec.get("flare_altitude_m", 8.0)),
                 min_safe_rpm=float(spec.get("min_safe_rpm", 950.0)),
             )
             write_result(args.output, payload)
         elif args.command == "sitl-mission":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = run_sitl_closed_loop_mission(firmware_kind=str(spec.get("firmware_kind", "ardupilot")))
             write_result(args.output, payload)
         elif args.command == "build-custom-part":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             recipe = CustomPartRecipe(
                 part_name=str(spec["part_name"]),
                 sketch_kind=str(spec.get("sketch_kind", "rounded_plate")),
@@ -467,7 +475,7 @@ def main() -> int:
             payload = build_custom_part(recipe, export_dir=export_dir)
             write_result(args.output, payload)
         elif args.command == "swap-assembly-part":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             rep = spec["replacement"]
             recipe = CustomPartRecipe(
                 part_name=str(rep["part_name"]),
@@ -490,7 +498,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "evidence-scorecard":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = compute_virtual_evidence_scorecard(
                 vehicle_family=str(spec.get("vehicle_family", "multirotor")),
                 cpp_mass_kg=float(spec["cpp_mass_kg"]),
@@ -509,11 +517,11 @@ def main() -> int:
             payload = evaluate_failure_atlas_cases()
             write_result(args.output, payload)
         elif args.command == "load-powerpack":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             bat = import_electrophysics_powerpack(spec)
             write_result(args.output, bat.model_dump(mode="json"))
         elif args.command == "multiphysics-audit":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = {
                 "aeroacoustics": evaluate_rotor_and_jet_aeroacoustics(
                     is_jet=bool(spec.get("aircraft_family") == "jet"),
@@ -531,14 +539,14 @@ def main() -> int:
             }
             write_result(args.output, payload)
         elif args.command == "rocket-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             payload = evaluate_multistage_rocket(
                 payload_mass_kg=float(spec.get("payload_mass_kg", 250.0)),
                 target_altitude_m=float(spec.get("altitude_asl_m", 220000.0)) if float(spec.get("altitude_asl_m", 0.0)) > 50000.0 else 220000.0,
             )
             write_result(args.output, payload)
         elif args.command == "cfd-fea-export":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             export_dir = Path(spec.get("export_dir", str(args.output.parent / "cfd_fea_export")))
             payload = export_and_run_detailed_cfd_fea(
                 project_name=str(spec.get("name", "AerodynamicsLabDesign")),
@@ -550,7 +558,7 @@ def main() -> int:
             )
             write_result(args.output, payload)
         elif args.command == "embedded-cfd-fea":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             exp_dir = Path(spec["export_dir"]) if spec.get("export_dir") else None
             write_result(args.output, run_embedded_3d_cfd_fea(spec, export_dir=exp_dir))
         elif args.command == "phase3-4-eval":
@@ -560,7 +568,7 @@ def main() -> int:
         elif args.command == "full-engineering-eval":
             write_result(args.output, evaluate_all_comprehensive_engineering())
         elif args.command == "export-gcode":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / "AerodynamicsLabPart.nc")
             write_result(
                 args.output,
@@ -574,10 +582,10 @@ def main() -> int:
                 ),
             )
         elif args.command == "solve-sketch":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, solve_freeform_sketch(spec))
         elif args.command == "freeform-cad":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             exp_dir = Path(spec["export_dir"]) if spec.get("export_dir") else None
             try:
                 write_result(args.output, build_freeform_cad_model(spec, export_dir=exp_dir))
@@ -600,7 +608,7 @@ def main() -> int:
                     )
                 raise
         elif args.command == "standard-library":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             cat = spec.get("category")
             q = spec.get("query")
             res = {"items": list_standard_library(cat, q)}
@@ -608,23 +616,23 @@ def main() -> int:
                 res["bom"] = build_standard_bom_summary(list(spec["bom_part_ids"]))
             write_result(args.output, res)
         elif args.command == "solve-mates":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             res = solve_mechanical_mates(spec)
             if spec.get("sweep"):
                 res["envelope"] = sweep_mate_envelope(spec, steps=int(spec.get("sweep_steps", 9)))
             write_result(args.output, res)
         elif args.command == "assembly-step":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             step_p = Path(spec.get("export_step_path") or (args.output.parent / "assembly_xcaf.step"))
             write_result(args.output, export_assembly_step_xcaf(spec, step_p))
         elif args.command == "fastener-joint":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out = evaluate_bolted_joint_mechanics(spec)
             if spec.get("generate_pattern", True):
                 out["hardware_pattern"] = generate_fastener_stack_instances(spec)
             write_result(args.output, out)
         elif args.command == "ewis-harness":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             ev = evaluate_ewis_harness(spec)
             if spec.get("export_dir"):
                 ed = Path(spec["export_dir"])
@@ -635,7 +643,7 @@ def main() -> int:
                         ev["step_path"] = str(sp)
             write_result(args.output, ev)
         elif args.command == "ecad-mcad":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             if spec.get("emn_text"):
                 parsed = parse_idf_emn_emp(str(spec["emn_text"]), str(spec.get("emp_text", "")))
                 spec = {**spec, **parsed}
@@ -645,11 +653,11 @@ def main() -> int:
                 out["idf_exports"] = export_idf_emn_emp(spec, exp_dir, stem=str(spec.get("board_name", "pcb")).lower())
             write_result(args.output, out)
         elif args.command == "drawing-mbd":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_dir = Path(spec.get("export_dir") or (args.output.parent / "drawing_mbd"))
             write_result(args.output, export_engineering_drawing_mbd(spec, out_dir, stem=str(spec.get("stem", "engineering_drawing"))))
         elif args.command == "composites-layup":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out = evaluate_composite_laminate(spec)
             if spec.get("drape", True) or spec.get("export_dir"):
                 ed = Path(spec["export_dir"]) if spec.get("export_dir") else None
@@ -659,92 +667,92 @@ def main() -> int:
                 out["draping"] = compute_ply_draping_and_flat_patterns(drape_spec, out_dir=ed)
             write_result(args.output, out)
         elif args.command == "cam-toolpath":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_nc = Path(spec["output_path"]) if spec.get("output_path") else (args.output.parent / "AerodynamicsLabCAM.nc")
             preview = generate_cam_toolpath_and_gcode(spec, output_path=out_nc)
             write_result(args.output, preview)
             if preview["collision_alerts"]:
                 raise ValueError("CAM example export refused. " + preview["collision_alerts"][0])
         elif args.command == "aero-vlm-trim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, solve_3d_vlm_and_trim(spec))
         elif args.command == "conceptual-sizing":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, run_conceptual_sizing_and_mission(spec))
         elif args.command == "high-fidelity-cfd":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out = solve_2d_euler_fvm_airfoil(spec)
             if spec.get("export_dir"):
                 out["cfd_cases"] = export_openfoam_su2_cfd_cases(spec, Path(spec["export_dir"]))
             write_result(args.output, out)
         elif args.command == "wingbox-fea":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out = solve_wingbox_shell_beam_fea(spec)
             if spec.get("export_dir"):
                 out["fea_decks"] = export_nastran_bdf_and_calculix_shell(spec, Path(spec["export_dir"]))
             write_result(args.output, out)
         elif args.command == "modal-buckling-flutter":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, solve_modal_buckling_and_pk_flutter(spec))
         elif args.command == "two-way-fsi":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out = run_two_way_fsi_wing(spec)
             if spec.get("export_dir"):
                 out["fea_decks"] = export_nastran_bdf_and_calculix_shell(spec, Path(spec["export_dir"]))
             write_result(args.output, out)
         elif args.command == "gnc-trim-lqr":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, solve_6dof_trim_and_linearize(spec))
         elif args.command == "gnc-tecs-l1-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, simulate_closed_loop_gnc_tecs_l1(spec))
         elif args.command == "gnc-hil-cosim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, run_autopilot_hil_sitl_cosim(spec))
         elif args.command == "plm-vault-eco":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             vd = Path(spec.get("vault_dir") or (args.output.parent / "plm_vault"))
             write_result(args.output, run_plm_vault_workflow(spec, vd))
         elif args.command == "plm-vault-action":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             vd = Path(spec.get("vault_dir") or (args.output.parent / "plm_vault"))
             write_result(args.output, run_plm_vault_action(spec, vd))
         elif args.command == "class-a-surface":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             ed = Path(spec["export_dir"]) if spec.get("export_dir") else None
             write_result(args.output, evaluate_gordon_class_a_network(spec, export_dir=ed))
         elif args.command == "viscous-3d-cfd":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, run_viscous_3d_navier_stokes(spec, repo_root=ROOT))
         elif args.command == "nonlinear-fea":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, solve_nonlinear_composite_impact_fea(spec))
         elif args.command == "export-html-report":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_h = Path(spec.get("output_html") or (args.output.parent / "aerodynamics_lab_report.html"))
             write_result(args.output, generate_traceable_html_report(spec, out_h))
         elif args.command == "physical-vv-dossier":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             od = Path(spec["out_dir"]) if spec.get("out_dir") else (args.output.parent / "physical_vv")
             write_result(args.output, ingest_and_audit_physical_evidence(spec, out_dir=od))
         elif args.command == "verify-release-bundle":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, verify_staged_package_integrity(Path(spec["package_dir"])))
         elif args.command == "afc-x65-solve":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, evaluate_active_flow_control(spec))
         elif args.command == "invent-vehicle-sim":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, synthesize_and_test_invention(spec))
         elif args.command == "sheet-flat-pattern":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_dxf = Path(spec["output_dxf"]) if spec.get("output_dxf") else (args.output.parent / "sheet_flat_blank.dxf")
             write_result(args.output, unfold_sheet_metal_flat_pattern(spec, output_dxf=out_dxf))
         elif args.command == "hil-probe":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             write_result(args.output, run_hil_bridge_probe(spec))
         elif args.command == "compile-control-graph":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             raw_blocks = spec.get("blocks") or []
             if raw_blocks:
                 blocks = [
@@ -775,7 +783,7 @@ def main() -> int:
             import io
             from aerolab.sdk import AerolabSession, UnitConverter
 
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             code = str(spec.get("code", "print('AerolabSession ready')"))
             buf = io.StringIO()
             session = AerolabSession(ROOT)
@@ -797,7 +805,7 @@ def main() -> int:
                 },
             )
         elif args.command == "export-y145-svg":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_svg = Path(spec.get("output_svg") or (args.output.parent / "y145_drawing_sheet.svg"))
             out_svg.parent.mkdir(parents=True, exist_ok=True)
             items = spec.get("annotations") or []
@@ -821,7 +829,7 @@ def main() -> int:
             out_svg.write_text("\n".join(elems), encoding="utf-8")
             write_result(args.output, {"status": "EXPORTED", "svg_path": str(out_svg), "annotations": len(items)})
         elif args.command == "import-vsp3":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             if spec.get("export"):
                 xml_txt = export_openvsp_vsp3(spec)
                 write_result(args.output, {"status": "EXPORTED", "vsp3_xml": xml_txt})
@@ -829,7 +837,7 @@ def main() -> int:
                 xml_txt = spec.get("xml_text") or Path(spec["vsp3_path"]).read_text(encoding="utf-8")
                 write_result(args.output, parse_openvsp_vsp3(xml_txt))
         elif args.command == "export-pvd":
-            spec = json.loads(args.input.read_text(encoding="utf-8"))
+            spec = read_request(args.input)
             out_pvd = Path(spec.get("output_pvd") or (args.output.parent / "transient_collection.pvd"))
             frames = [(float(f["t"]), str(f["file"])) for f in (spec.get("frames") or [{"t": 0.0, "file": "frame_000.vtu"}])]
             xml_txt = export_paraview_pvd(frames, out_pvd)
@@ -890,11 +898,20 @@ def main() -> int:
             except OSError as publication_error:
                 print(str(publication_error), file=sys.stderr)
         return 2
-    except (ValueError, OSError) as error:
-        print(str(error), file=sys.stderr)
+    except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError, OverflowError) as error:
+        # Nested request shape errors can also be internal model errors. Preserve
+        # the exception type and never publish a completion or assume retryability.
+        known = isinstance(error, (ValueError, OSError))
+        reason = str(error) if known else f"{type(error).__name__} processing {args.command}: {error}"
+        print(reason, file=sys.stderr)
         if args.error_output:
             try:
-                write_result(args.error_output, {"status": "failed", "category": "workflow_error", "recoverable": True, "error": str(error)})
+                write_result(args.error_output, {
+                    "status": "failed",
+                    "category": "workflow_error" if known else "request_processing_error",
+                    "recoverable": known,
+                    "error": reason,
+                })
             except OSError as publication_error:
                 print(str(publication_error), file=sys.stderr)
         return 2
