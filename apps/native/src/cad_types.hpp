@@ -978,8 +978,8 @@ struct LiveEvidenceSummary {
     double cabin_delta_p_kpa = 0.0;
     double hoop_fos = 5.0;
     double predicted_readiness_pct = 92.5;
-    int monte_carlo_passed = 196;
-    int monte_carlo_trials = 200;
+    int monte_carlo_passed = 0;
+    int monte_carlo_trials = 0;
     std::string monte_carlo_limiter = "None";
     double modal_f1_hz = 120.0;
     double rotor_1p_hz = 80.0;

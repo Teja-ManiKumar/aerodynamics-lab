@@ -483,13 +483,15 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("export-drawing",
                                         ipc_->build_drawing_payload_json(params, ipc_->exports_dir()));
         }
-        if (ImGui::MenuItem("Export Full 2D Orthographic Blueprint + GD&T (.svg)")) {
+        if (ImGui::MenuItem("Export Orthographic Mesh Preview (.svg)")) {
             const auto out_dir = ipc_->exports_dir();
             std::error_code ec;
             lab::create_directories_long_safe(out_dir, ec);
             const auto svg_p = (out_dir / "vehicle_blueprint_gdnt.svg").string();
             if (export_vehicle_blueprint_svg(params, scene, evidence, svg_p)) {
-                export_banner = "Saved 2D Orthographic GD&T Blueprint: " + svg_p;
+                export_banner = "Saved orthographic mesh preview: " + svg_p;
+            } else {
+                export_banner = "Mesh preview export failed";
             }
         }
         if (ImGui::MenuItem("Export HLR 2D Drawing + Section A-A + MBD PMI (OCCT)")) {
@@ -2122,8 +2124,19 @@ void AppWorkbench::draw_right_inspector() {
             fmt_compact(tw_buf, sizeof(tw_buf), evidence.thrust_to_weight);
             ImGui::Text("Mass: %s kg | T/W: %sx", m_buf, tw_buf);
         }
-        ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
-        ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
+        if (uses_wing_propeller(params.family)) {
+            ImGui::TextDisabled("Static T/W: UNVERIFIED_ESTIMATE");
+            if (evidence.thrust_to_weight > 0.0 && evidence.loaded_bus_voltage_v >= evidence.cutoff_voltage_v)
+                ImGui::Text("Cruise estimate: %.1f min", evidence.est_endurance_min);
+            else
+                ImGui::TextDisabled("Cruise endurance unavailable");
+        } else if (params.family == VehicleFamily::Jet || params.family == VehicleFamily::Airliner) {
+            ImGui::Text("Endurance estimate: %.1f min", evidence.est_endurance_min);
+        } else if (params.family != VehicleFamily::RocketSpacecraft && params.family != VehicleFamily::CustomPart) {
+            ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
+        }
+        if (params.family != VehicleFamily::RocketSpacecraft && params.family != VehicleFamily::CustomPart)
+            ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
         fmt_compact(rho_buf, sizeof(rho_buf), evidence.air_density_kg_m3);
         const bool use_study = evidence.cfd_fea_solved || params.family == VehicleFamily::CustomPart;
         const bool have_ratio = evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos);
@@ -2349,13 +2362,17 @@ void AppWorkbench::draw_results_panel() {
                                             : ImVec4(0.10f, 0.42f, 0.80f, 1.0f));
         ImGui::TextColored(badge_col, "Overall Evidence Status: %s", evidence.validation_status.c_str());
         char ready_buf[72];
-        std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
-                      evidence.monte_carlo_passed, evidence.monte_carlo_trials, evidence.predicted_readiness_pct);
-        ImGui::ProgressBar(static_cast<float>(evidence.predicted_readiness_pct / 100.0), ImVec2(-1.0f, 18.0f), ready_buf);
+        if (evidence.monte_carlo_trials > 0) {
+            const double fraction = static_cast<double>(evidence.monte_carlo_passed) / evidence.monte_carlo_trials;
+            std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
+                          evidence.monte_carlo_passed, evidence.monte_carlo_trials, 100.0 * fraction);
+            ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0f, 18.0f), ready_buf);
+        } else {
+            ImGui::TextDisabled("Sampled margin check not run");
+        }
         if (evidence.benchmark_match_pct >= 0.0) {
-            char bench_buf[72];
-            std::snprintf(bench_buf, sizeof(bench_buf), "Static Asset Ref (DEV, uncalibrated): %.1f%%", evidence.benchmark_match_pct);
-            ImGui::ProgressBar(static_cast<float>(evidence.benchmark_match_pct / 100.0), ImVec2(-1.0f, 18.0f), bench_buf);
+            // Legacy asset constants are not comparisons for this design.
+            ImGui::TextDisabled("Development template / no measured match calculated here");
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
         if (ImGui::Button("Run Boundary Search (Modes 1-5)")) {

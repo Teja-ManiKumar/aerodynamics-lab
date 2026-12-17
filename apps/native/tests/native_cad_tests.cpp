@@ -3720,6 +3720,123 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(!ev_zero.has_trajectory);
     }
 
+    // A43: static disk capacity cannot come from lift or survive loss of drive.
+    for (auto family : {aerolab::VehicleFamily::FixedWing, aerolab::VehicleFamily::FlyingWing,
+                        aerolab::VehicleFamily::Seaplane, aerolab::VehicleFamily::MorphingWing}) {
+        aerolab::AircraftDesignParams p;
+        p.family = family;
+        p.airspeed_m_s = 8.0f;
+        auto scene = aerolab::build_cad_scene(p);
+        aerolab::LiveEvidenceSummary low, high;
+        aerolab::evaluate_live_physics_and_curves(p, scene, low);
+        p.airspeed_m_s = 32.0f;
+        aerolab::evaluate_live_physics_and_curves(p, scene, high);
+        LAB_CHECK(low.lift_n < high.lift_n && low.thrust_to_weight > 0.0);
+        LAB_CHECK(std::abs(low.thrust_to_weight - high.thrust_to_weight) < 1e-10);
+        LAB_CHECK(low.hover_throttle_pct == 0.0 && high.hover_throttle_pct == 0.0);
+        const auto rpm = p.rotor_rpm;
+        p.rotor_rpm *= 0.5f;
+        aerolab::LiveEvidenceSummary half;
+        aerolab::evaluate_live_physics_and_curves(p, scene, half);
+        LAB_CHECK(std::abs(4.0 * half.thrust_to_weight - low.thrust_to_weight) < 1e-10);
+        p.rotor_rpm = 0.0f;
+        wb->worker()->run_cpp_rk4_flight(p, high, &scene);
+        LAB_CHECK(!high.has_trajectory && !wb->worker()->snapshot_status().last_ok);
+        p.use_bench_calibration = true;
+        p.cal_measured_max_thrust_n = 10.0f;
+        aerolab::evaluate_live_physics_and_curves(p, scene, high);
+        LAB_CHECK(high.thrust_to_weight == 0.0);
+        p.rotor_rpm = rpm;
+        aerolab::evaluate_live_physics_and_curves(p, scene, high);
+        LAB_CHECK(std::abs(high.thrust_to_weight * high.total_mass_kg * 9.80665 - 10.0) < 1e-8);
+        for (auto &part : scene.assembly_parts) {
+            if (part.name == "propulsion_pack" || part.name == "pusher_propulsion" ||
+                part.name == "morph_propulsion") part.suppressed = true;
+        }
+        LAB_CHECK(aerolab::wing_static_thrust_estimate_n(p, scene, 1.225) == 0.0);
+        wb->worker()->run_cpp_rk4_flight(p, high, &scene);
+        LAB_CHECK(!high.has_trajectory && !wb->worker()->snapshot_status().last_ok);
+        p.motor_mass_kg = 0.0f;
+        aerolab::evaluate_live_physics_and_curves(p, aerolab::build_cad_scene(p), high);
+        LAB_CHECK(high.thrust_to_weight == 0.0 && high.predicted_readiness_pct == 0.0);
+    }
+
+    // A45: never fabricate missing stations or redistribute capacity across surviving drives.
+    for (int fault = 0; fault <= 10; ++fault) {
+        aerolab::AircraftDesignParams p;
+        p.family = aerolab::VehicleFamily::Multirotor;
+        auto scene = aerolab::build_cad_scene(p);
+        aerolab::LiveEvidenceSummary ev;
+        aerolab::evaluate_live_physics_and_curves(p, scene, ev);
+        wb->worker()->run_cpp_rk4_flight(p, ev, &scene);
+        LAB_CHECK(ev.has_trajectory);
+        switch (fault) {
+        case 0: p.motor_mass_kg = 0.0f; break;
+        case 1: p.rotor_rpm = 0.0f; break;
+        case 2: scene.installed_rotors.clear(); break;
+        case 3: scene.installed_rotors.pop_back(); break;
+        case 4: scene.installed_rotors.back() = scene.installed_rotors.front(); break;
+        case 5: p.rotor_count = 0; break;
+        case 6: scene.installed_rotors.front().diameter_m = 0.0; break;
+        case 7: p.battery_mass_kg = 0.0f; break;
+        case 8: scene.installed_rotors.push_back(scene.installed_rotors.front()); break;
+        default:
+            for (auto &part : scene.assembly_parts)
+                if (part.name == (fault == 9 ? "motor_esc_rotor_1" : "flight_battery_6s")) part.suppressed = true;
+        }
+        p.use_bench_calibration = true;
+        p.cal_measured_max_thrust_n = 50.0f;
+        wb->worker()->run_cpp_rk4_flight(p, ev, &scene);
+        LAB_CHECK(!ev.has_trajectory && !ev.playing && ev.traj_pos_m.empty());
+        LAB_CHECK(!wb->worker()->snapshot_status().last_ok);
+        aerolab::evaluate_live_physics_and_curves(p, scene, ev);
+        LAB_CHECK(ev.thrust_to_weight == 0.0 && ev.monte_carlo_trials == 0);
+        LAB_CHECK(ev.validation_status == "UNAVAILABLE" || ev.validation_status == "FAIL");
+    }
+
+    // A43: current catalog ceiling limits the unverified static estimate.
+    {
+        aerolab::AircraftDesignParams p;
+        p.family = aerolab::VehicleFamily::FixedWing;
+        p.rotor_rpm = 24000.0f;
+        const auto scene = aerolab::build_cad_scene(p);
+        LAB_CHECK(aerolab::wing_static_thrust_estimate_n(p, scene, 1.225) == 24.5);
+        p.active_propulsion_part_id.clear();
+        LAB_CHECK(aerolab::wing_static_thrust_estimate_n(p, scene, 1.225) == 0.0);
+    }
+
+    // A44: no artificial minimum percentage when every sampled demand exceeds capacity.
+    {
+        aerolab::AircraftDesignParams p;
+        p.family = aerolab::VehicleFamily::FixedWing;
+        p.rotor_rpm = 1.0f;
+        aerolab::LiveEvidenceSummary ev;
+        aerolab::evaluate_live_physics_and_curves(p, aerolab::build_cad_scene(p), ev);
+        LAB_CHECK(ev.monte_carlo_trials == 200 && ev.monte_carlo_passed == 0);
+        LAB_CHECK(ev.predicted_readiness_pct == 0.0);
+
+        // A46/A47: literal labels, truthful counts, no invented release or tolerance.
+        p.project_name = "Wind & Water <R2>";
+        auto drawing = aerolab::build_cad_scene(p);
+        drawing.assembly_parts.front().name = "Al & Ti <bracket>";
+        const auto output = f1_dir / "margin-check.svg";
+        for (bool sampled : {true, false}) {
+            if (!sampled) {
+                p.rotor_rpm = 0.0f;
+                aerolab::evaluate_live_physics_and_curves(p, drawing, ev);
+            }
+            LAB_CHECK(aerolab::export_vehicle_blueprint_svg(p, drawing, ev, output.string()));
+            std::ifstream input(output);
+            const std::string svg((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            LAB_CHECK(svg.find("Wind &amp; Water &lt;R2&gt;") != std::string::npos);
+            LAB_CHECK(svg.find("Al &amp; Ti &lt;bracket&gt;") != std::string::npos);
+            LAB_CHECK(svg.find("FLIGHT SUCCESS") == std::string::npos);
+            LAB_CHECK(svg.find("2026-12-01") == std::string::npos);
+            LAB_CHECK(svg.find("NOT FOR MANUFACTURE") != std::string::npos);
+            LAB_CHECK(svg.find(sampled ? "SAMPLED MARGINS: 0/200" : "SAMPLED MARGINS: NOT RUN") != std::string::npos);
+        }
+    }
+
     // N04/GAP01: Coarse thin geometry with >75% solid volume deficit must NOT report numerical_admissibility_ok or valid
     {
         std::vector<std::array<float, 3>> thin_v;

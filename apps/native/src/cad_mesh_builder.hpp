@@ -9,6 +9,13 @@
 
 namespace aerolab {
 
+bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCADScene &scene);
+
+// Single-prop wing templates share one disk definition across geometry and screening.
+bool uses_wing_propeller(VehicleFamily family);
+double wing_static_thrust_estimate_n(const AircraftDesignParams &params,
+                                     const GeneratedCADScene &scene, double density_kg_m3);
+
 struct AirfoilSectionPoint {
     float x; // chordwise [0..1]
     float z; // thickness/camber

@@ -469,12 +469,28 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                              ? 7.4
                              : (static_cast<double>(cells) * 3.85);
     const double min_v = (summary.cutoff_voltage_v > 1.0) ? summary.cutoff_voltage_v : (static_cast<double>(cells) * 3.20);
-    if (!std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
+    GeneratedCADScene derived_scene;
+    if (!scene && params.family == VehicleFamily::Multirotor) {
+        derived_scene = build_cad_analysis_scene(params, nullptr);
+        scene = &derived_scene;
+    }
+    bool inconsistent_drive = params.family == VehicleFamily::Multirotor &&
+                              !multirotor_drive_available(params, *scene);
+    if (uses_wing_propeller(params.family)) {
+        const double capacity = scene
+            ? wing_static_thrust_estimate_n(params, *scene, summary.air_density_kg_m3)
+            : wing_static_thrust_estimate_n(params, build_cad_scene(params), summary.air_density_kg_m3);
+        const double declared = summary.total_mass_kg * 9.80665 * summary.thrust_to_weight;
+        inconsistent_drive = !(capacity > 0.0) || !std::isfinite(declared) ||
+            std::abs(declared - capacity) > 1e-9 * capacity;
+    }
+    if (inconsistent_drive || !std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
         !std::isfinite(summary.thrust_to_weight) || summary.thrust_to_weight <= 0.0) {
         if (summary.validation_status != "FAIL") {
             summary.validation_status = "UNAVAILABLE";
         }
-        summary.status_detail =
+        summary.status_detail = inconsistent_drive ?
+            "6-DoF Sim Refused: unavailable or inconsistent propulsion capacity." :
             "6-DoF Sim Refused: Zero or non-finite declared propulsion thrust/mass capacity (no fabricated thrust fallback).";
         std::lock_guard lock(mu_);
         status_.last_ok = false;
@@ -553,40 +569,16 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         }
         const double declared_tw = summary.thrust_to_weight;
         const double max_total_t = (mass_kg * 9.80665 * declared_tw);
-        GeneratedCADScene fallback_scene;
-        const GeneratedCADScene *eff_scene = scene;
-        if (!eff_scene || eff_scene->installed_rotors.empty()) {
-            fallback_scene = build_cad_analysis_scene(params, nullptr);
-            eff_scene = &fallback_scene;
-        }
-        if (eff_scene && !eff_scene->installed_rotors.empty()) {
-            const int nr_inst = static_cast<int>(eff_scene->installed_rotors.size());
-            const double per_rotor_max = max_total_t / static_cast<double>(nr_inst);
-            for (const auto &ir : eff_scene->installed_rotors) {
-                lab::RotorComponentSpec rs;
-                rs.position_body_m = ir.center_m;
-                rs.thrust_axis_body = ir.thrust_axis;
-                rs.spin_direction = ir.spin_direction;
-                rs.torque_per_thrust_nm_n = ir.torque_per_thrust_nm_n;
-                rs.max_thrust_n = per_rotor_max;
-                ccfg.rotors.push_back(rs);
-            }
-        } else {
-            const int nr = std::clamp(params.rotor_count, 2, 32);
-            const double per_rotor_max = max_total_t / static_cast<double>(nr);
-            const double arm_r = std::max(0.05, static_cast<double>(params.arm_length_m));
-            constexpr double kPiRk = 3.14159265358979323846;
-            for (int i = 0; i < nr; ++i) {
-                const double ang = (nr == 2) ? (static_cast<double>(i) * kPiRk)
-                                             : ((kPiRk / static_cast<double>(nr)) + 2.0 * kPiRk * static_cast<double>(i) / static_cast<double>(nr));
-                lab::RotorComponentSpec rs;
-                rs.position_body_m = {arm_r * std::cos(ang), arm_r * std::sin(ang), 0.015};
-                rs.thrust_axis_body = {0.0, 0.0, 1.0};
-                rs.spin_direction = (i % 2 == 0) ? 1 : -1;
-                rs.torque_per_thrust_nm_n = 0.015;
-                rs.max_thrust_n = per_rotor_max;
-                ccfg.rotors.push_back(rs);
-            }
+        const int nr_inst = static_cast<int>(scene->installed_rotors.size());
+        const double per_rotor_max = max_total_t / static_cast<double>(nr_inst);
+        for (const auto &ir : scene->installed_rotors) {
+            lab::RotorComponentSpec rs;
+            rs.position_body_m = ir.center_m;
+            rs.thrust_axis_body = ir.thrust_axis;
+            rs.spin_direction = ir.spin_direction;
+            rs.torque_per_thrust_nm_n = ir.torque_per_thrust_nm_n;
+            rs.max_thrust_n = per_rotor_max;
+            ccfg.rotors.push_back(rs);
         }
         ccfg.closed_loop_altitude_hold = true;
         ccfg.target_altitude_m = 4.5;
@@ -604,7 +596,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         ccfg.dt_s = 0.01;
         ccfg.duration_s = 3.2;
         summary.flight_config_sha256 = flight_digest(ccfg);
-        summary.flight_mesh_sha256 = eff_scene->analysis_mesh_sha256;
+        summary.flight_mesh_sha256 = scene->analysis_mesh_sha256;
         const auto cres = lab::run_coupled_multirotor_rk4(ccfg);
         summary.flight_output_sha256 = flight_digest(cres);
         summary.has_trajectory = cres.ok && !cres.times_s.empty();
