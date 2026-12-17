@@ -38,6 +38,22 @@ static void run_phase11_native_tests() {
     std::filesystem::remove_all(p11_suite);
     std::filesystem::create_directories(p11_suite);
 
+    {
+        aerolab::VerificationJob job;
+        job.start();
+        LAB_CHECK(job.running() && !job.report);
+        std::this_thread::sleep_for(std::chrono::milliseconds(125));
+        job.cancel_and_wait();
+        LAB_CHECK(!job.running() && !job.report);
+        job.start();
+        job.cancel();
+        while (job.running()) {
+            job.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        LAB_CHECK(!job.report && job.message == "Verification cancelled.");
+    }
+
     // OS shortcuts (in particular Alt+F4) must never dispatch a study.
     {
         using aerolab::FunctionKeys;

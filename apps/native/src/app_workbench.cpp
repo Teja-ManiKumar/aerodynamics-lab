@@ -89,6 +89,7 @@ AppWorkbench::~AppWorkbench() {
 
 void AppWorkbench::shutdown() {
     cfd_cancel_flag.store(true);
+    verification.cancel_and_wait();
     if (ipc_) {
         ipc_->cancel_active_job();
     }
@@ -2599,7 +2600,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_engineering_suites_window(
-        params, evidence, cfd_fea_cache, scene, shading_mode, ipc_.get(), export_banner,
+        verification, params, evidence, cfd_fea_cache, scene, shading_mode, ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { run_viscous_3d_cfd_cpp(); },

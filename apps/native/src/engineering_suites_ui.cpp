@@ -22,15 +22,13 @@
 #include "imgui.h"
 
 #include <algorithm>
-#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
-#include <optional>
 #include <sstream>
-#include <thread>
+#include <system_error>
 
 namespace aerolab {
 namespace {
@@ -82,7 +80,50 @@ void draw_bode_and_carpet_chart(const char *title, const std::vector<double> &xs
 
 } // namespace
 
+void VerificationJob::start() {
+    if (running()) return;
+    report.reset();
+    stop_ = std::stop_source{};
+    try {
+        task_ = std::async(std::launch::async, [token = stop_.get_token()] {
+            return lab::run_canonical_vv_dossiers(token);
+        });
+        message = "Running numerical verification on reference fixtures.";
+    } catch (const std::exception &err) {
+        message = std::string("Verification could not start. ") + err.what();
+    }
+}
+
+void VerificationJob::poll() {
+    if (!running() || task_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        auto result = task_.get();
+        if (!stop_.stop_requested()) {
+            report = std::move(result);
+            message = report->core_math_and_conservation_passed
+                          ? "Core MMS and conservation checks passed. Review individual GCI results."
+                          : "Verification completed with failures.";
+            return;
+        }
+    } catch (const std::exception &err) {
+        if (!stop_.stop_requested()) {
+            message = std::string("Verification failed. ") + err.what();
+            return;
+        }
+    }
+    message = "Verification cancelled.";
+}
+
+void VerificationJob::cancel_and_wait() {
+    cancel();
+    if (running()) {
+        task_.wait();
+        task_ = {};
+    }
+}
+
 void draw_engineering_suites_window(
+    VerificationJob &verification,
     AircraftDesignParams &params,
     const LiveEvidenceSummary &evidence,
     const EmbeddedCfdFeaCache &cfd_fea,
@@ -96,6 +137,7 @@ void draw_engineering_suites_window(
     const std::function<void()> &run_nonlinear_fea,
     const std::function<void()> &run_conformal_3d_solve,
     const DocumentIdentityMeta *doc_meta) {
+    verification.poll();
     if (!params.show_engineering_suites) {
         return;
     }
@@ -886,59 +928,35 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("V&V, Adjoint & AMR", nullptr, (target_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            static bool vv_ready = false, amr_ready = false, fea_adj_ready = false, rob_ready = false;
-            static lab::CanonicalVvDossier vv_doc{};
+            static bool amr_ready = false, fea_adj_ready = false, rob_ready = false;
             static lab::AmrPrismReport amr_rep{};
             static lab::AdvancedFeaReport adv_fea{};
             static lab::DiscreteAdjointReport adj_rep{};
             static lab::TopologyFuzzReport fuzz_rep{};
             static lab::HilJitterFaultReport hil_rep{};
             static lab::SobolUqReport uq_rep{};
-            static std::atomic<bool> vv_running{false};
-            static std::mutex vv_mtx;
-            static std::optional<lab::CanonicalVvDossier> vv_pending;
-            {
-                std::lock_guard<std::mutex> lk(vv_mtx);
-                if (vv_pending.has_value()) {
-                    vv_doc = std::move(*vv_pending);
-                    vv_pending.reset();
-                    vv_ready = true;
-                    export_banner = vv_doc.core_math_and_conservation_passed
-                                        ? "V&V Dossier: Core MMS/Navier/Conservation PASSED (see GCI diagnostics)"
-                                        : "V&V Dossier completed with failures";
-                }
-            }
-
-            if (target_tab == 3) {
-                params.suites_active_tab = -1;
-            }
-
-            if (vv_running.load()) {
-                ImGui::TextUnformatted("Running MMS + GCI + Conservation V&V asynchronously...");
+            if (target_tab == 3) params.suites_active_tab = -1;
+            if (verification.running()) {
+                if (ImGui::Button("Cancel verification")) verification.cancel();
             } else if (ImGui::Button("Run MMS + GCI + Conservation V&V")) {
-                vv_running.store(true);
-                std::thread([]() {
-                    auto res_doc = lab::run_canonical_vv_dossiers();
-                    {
-                        std::lock_guard<std::mutex> lk(vv_mtx);
-                        vv_pending = std::move(res_doc);
-                    }
-                    vv_running.store(false);
-                }).detach();
-                export_banner = "Started MMS + GCI V&V dossier in background...";
+                verification.start();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Export .md/.json Dossier") && ipc != nullptr && vv_ready) {
-                const auto rep_dir = ipc->tmp_dir() / "vv_dossiers";
+            ImGui::BeginDisabled(!verification.report || !ipc);
+            if (ImGui::Button("Export .md/.json Dossier") && ipc && verification.report) {
+                const auto rep_dir = ipc->tmp_dir() / "vv_dossiers" / lab::generate_uuid_v4();
                 std::error_code ec;
                 std::filesystem::create_directories(rep_dir, ec);
-                std::ofstream md_f(rep_dir / "vv_dossier.md");
-                md_f << vv_doc.markdown_summary;
-                std::ofstream js_f(rep_dir / "vv_dossier.json");
-                js_f << vv_doc.json_summary;
-                export_banner = "Exported V&V Dossier (.md & .json) -> " + rep_dir.string();
+                const auto &doc = *verification.report;
+                const bool ok = !ec && !doc.markdown_summary.empty() && !doc.json_summary.empty() &&
+                                lab::atomic_write_file(rep_dir / "vv_dossier.md", doc.markdown_summary).ok &&
+                                lab::atomic_write_file(rep_dir / "vv_dossier.json", doc.json_summary).ok;
+                export_banner = (ok ? "Exported numerical dossier to " : "Incomplete dossier export at ") + rep_dir.string();
             }
-            if (vv_ready) {
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("%s", verification.message.c_str());
+            if (verification.report) {
+                const auto &vv_doc = *verification.report;
                 ImGui::Text("Linear Scalar MMS=%.3f (BiCGSTAB only) | FEA MMS=%.3f | Direct 3D NS MMS=%.3f | Comp Sod L1=%.3f",
                             vv_doc.cfd_poisson_mms.observed_order_l2,
                             vv_doc.fea_elastic_mms.observed_order_l2,

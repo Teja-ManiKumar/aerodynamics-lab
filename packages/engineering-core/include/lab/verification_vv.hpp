@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -326,7 +327,7 @@ CutCellOperatorVvSummary run_cutcell_operator_and_refinement_verification();
 MmsOrderReport run_cfd_mms_order_verification();
 
 // Direct mathematical & analytical verification through production fluid solvers (viscous_3d_cfd & unstructured_compressible_rans).
-DirectCfdVerificationSuite run_direct_cfd_solver_verification();
+DirectCfdVerificationSuite run_direct_cfd_solver_verification(std::stop_token stop = {});
 
 // Formal multi-grid MMS verification of 3D elasticity discretization (H8 & C3D10).
 MmsOrderReport run_fea_mms_order_verification();
@@ -552,7 +553,8 @@ struct PhaseF8VerificationReport {
 PhaseF8VerificationReport run_phase_f8_verification();
 
 // Run complete mathematical + canonical benchmark verification dossier (MMS + 3-grid GCI + NAFEMS + NASA/ONERA).
-CanonicalVvDossier run_canonical_vv_dossiers();
+// Cancellation throws std::system_error(operation_canceled). Never publish partial results.
+CanonicalVvDossier run_canonical_vv_dossiers(std::stop_token stop = {});
 
 // Export full machine-readable JSON diagnostics (domain, grid spacing, forces, residuals, clamps, conservation) for both wing GCI studies.
 bool export_vv_wing_studies_json(const std::string &out_path);

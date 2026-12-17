@@ -186,6 +186,7 @@ public:
     bool show_equations_modal = false;
     bool show_failure_atlas_modal = false;
     bool show_command_palette = false;
+    VerificationJob verification;
     char palette_query[96]{};
     FunctionKeys keys;
     void load_or_init_keymap();

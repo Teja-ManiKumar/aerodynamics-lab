@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <stop_token>
+#include <system_error>
 
 static bool verify_phase5_conservative_telescoping_and_gauge() {
     std::vector<std::array<float, 3>> sv;
@@ -60,6 +62,16 @@ static bool verify_phase5_conservative_telescoping_and_gauge() {
 }
 
 int main(int argc, char **argv) {
+    // A cancelled dossier must never be returned as a completed report.
+    std::stop_source stop;
+    stop.request_stop();
+    bool cancelled = false;
+    try {
+        (void)lab::run_canonical_vv_dossiers(stop.get_token());
+    } catch (const std::system_error &err) {
+        cancelled = err.code() == std::errc::operation_canceled;
+    }
+    LAB_CHECK(cancelled);
     {
         lab::ViscousCfdConfig cfg;
         cfg.align_axes_to_thin_features = true;

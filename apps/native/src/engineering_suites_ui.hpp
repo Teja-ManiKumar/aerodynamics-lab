@@ -1,15 +1,35 @@
 #pragma once
 
 #include "cad_types.hpp"
+#include "lab/verification_vv.hpp"
 
 #include <functional>
+#include <future>
+#include <optional>
 #include <string>
 
 namespace aerolab {
 
 class WorkerIPC;
 
+class VerificationJob {
+public:
+    ~VerificationJob() { cancel_and_wait(); }
+    bool running() const { return task_.valid(); }
+    void start();
+    void poll();
+    void cancel() { stop_.request_stop(); }
+    void cancel_and_wait();
+    std::optional<lab::CanonicalVvDossier> report;
+    std::string message;
+
+private:
+    std::stop_source stop_;
+    std::future<lab::CanonicalVvDossier> task_;
+};
+
 void draw_engineering_suites_window(
+    VerificationJob &verification,
     AircraftDesignParams &params,
     const LiveEvidenceSummary &evidence,
     const EmbeddedCfdFeaCache &cfd_fea,
