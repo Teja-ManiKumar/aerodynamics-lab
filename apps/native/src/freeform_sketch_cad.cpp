@@ -1908,6 +1908,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     ImGui::InputFloat("Dim (mm)", &ui.dim_input_mm, 1.0f, 5.0f, "%.1f");
     ImGui::SameLine();
     auto add_c = [&](const char *lbl, FreeformConstraintKind ck, bool needs_two) {
+        const bool length = ck == FreeformConstraintKind::Length || ck == FreeformConstraintKind::Distance ||
+                            ck == FreeformConstraintKind::Radius;
+        const bool invalid = (length && !(ui.dim_input_mm >= 0.5f)) ||
+                             ((length || ck == FreeformConstraintKind::Angle) && !std::isfinite(ui.dim_input_mm));
+        ImGui::BeginDisabled(invalid);
         if (ImGui::SmallButton(lbl) && ui.selected_entity_idx >= 0 && ui.selected_entity_idx < static_cast<int>(sk.entities.size())) {
             if (!needs_two || (ui.second_entity_idx >= 0 && ui.second_entity_idx < static_cast<int>(sk.entities.size()))) {
                 on_push_undo();
@@ -1917,13 +1922,16 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 if (needs_two) c.b = sk.entities[ui.second_entity_idx].id;
                 c.value = (ck == FreeformConstraintKind::Angle)
                               ? ui.dim_input_mm
-                              : std::max(0.0005f, ui.dim_input_mm * 0.001f);
+                              : length ? ui.dim_input_mm * 0.001f : 0.0f;
                 c.target_x = sk.entities[ui.selected_entity_idx].x0;
                 c.target_y = sk.entities[ui.selected_entity_idx].y0;
                 sk.constraints.push_back(c);
                 solve_sketch_constraints_cpp(sk);
             }
         }
+        ImGui::EndDisabled();
+        if (invalid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", length ? "Enter a finite dimension of at least 0.5 mm." : "Enter a finite angle.");
     };
     add_c("H", FreeformConstraintKind::Horizontal, false); ImGui::SameLine();
     add_c("V", FreeformConstraintKind::Vertical, false); ImGui::SameLine();

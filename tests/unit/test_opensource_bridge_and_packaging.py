@@ -131,3 +131,36 @@ def test_unix_packaging_recipes(tmp_path: Path) -> None:
     mac = stage_macos_app_bundle(tmp_path / "macos")
     assert Path(mac["info_plist"]).is_file()
     assert Path(mac["dmg_manifest"]).is_file()
+
+
+def test_offline_session_package_and_per_job_workspace(tmp_path: Path) -> None:
+    from desktop_worker.windows_packaging import PACKAGE_TREE_ITEMS
+
+    assert "packages/aerolab" in PACKAGE_TREE_ITEMS
+    script = ROOT / "scripts/lab_project.py"
+    job = tmp_path / "job Ω"
+    job.mkdir()
+    outputs = []
+    for i, code in enumerate((
+        "print(session.workspace_dir)",
+        "print(session.workspace_dir)",
+        "1 / 0",
+        "broken(",
+        None,
+    )):
+        req, result, error, done = (job / f"{name}{i}.json" for name in ("in", "out", "error", "done"))
+        req.write_text(json.dumps({"code": code}), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(script), "run-python-session", str(req), str(result),
+             "--error-output", str(error), "--completion-output", str(done)],
+            cwd=tmp_path, capture_output=True, timeout=60,
+        )
+        if i < 2:
+            assert proc.returncode == 0 and done.is_file() and not error.exists(), proc.stderr
+            workspace = Path(json.loads(result.read_text(encoding="utf-8"))["stdout"].strip())
+            assert workspace.is_dir() and workspace.parent == job.resolve()
+            outputs.append(workspace)
+        else:
+            assert proc.returncode == 2 and not result.exists() and not done.exists(), proc.stderr
+            assert json.loads(error.read_text(encoding="utf-8"))["status"] == "failed"
+    assert outputs[0] != outputs[1]

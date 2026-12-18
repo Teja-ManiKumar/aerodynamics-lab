@@ -1418,7 +1418,48 @@ int main() {
         LAB_CHECK(ext_ev.ext_orbital.valid && ext_ev.ext_aero.valid && ext_ev.ext_cycles.valid);
         LAB_CHECK(ext_ev.ext_flutter.valid && ext_ev.ext_controls.valid && ext_ev.ext_sizing.valid);
         LAB_CHECK(ext_ev.ext_mfg.valid && ext_ev.ext_subsystems.valid && ext_ev.ext_signatures.valid && ext_ev.ext_mro.valid);
-        LAB_CHECK(ext_ev.ext_alt_prop.valid && ext_ev.ext_alt_prop.acoustic_delta_dba < 0.0);
+        // A jet has no installed multirotor point. Exercise the positive comparison on an actual drive.
+        LAB_CHECK(!ext_ev.ext_alt_prop.valid && !ext_ev.ext_alt_prop.hover_feasible);
+        {
+            aerolab::AircraftDesignParams rotor;
+            rotor.family = aerolab::VehicleFamily::Multirotor;
+            rotor.toroidal_prop_enabled = true;
+            rotor.wind_x_m_s = rotor.wind_y_m_s = 0.0f;
+            aerolab::LiveEvidenceSummary live;
+            const auto refresh = [&] {
+                const auto scene = aerolab::build_cad_scene(rotor);
+                aerolab::evaluate_live_physics_and_curves(rotor, scene, live);
+            };
+            refresh();
+            const auto &comparison = live.ext_alt_prop;
+            LAB_CHECK(comparison.valid && comparison.acoustic_delta_dba < 0.0);
+            const double nominal = comparison.thrust_n;
+            LAB_CHECK(nominal > 0.0 && std::abs(nominal - live.thrust_to_weight * live.total_mass_kg * 9.80665) < 1e-8);
+            rotor.rotor_rpm *= 0.5f;
+            refresh();
+            LAB_CHECK(comparison.valid && std::abs(comparison.thrust_n - nominal / 4.0) < 1e-8);
+            LAB_CHECK(comparison.hover_feasible == (live.thrust_to_weight >= 1.0));
+            rotor.use_bench_calibration = true;
+            rotor.cal_measured_max_thrust_n = 5.0f;
+            refresh();
+            LAB_CHECK(comparison.valid && comparison.thrust_n == 5.0 && !comparison.hover_feasible);
+            rotor.cal_measured_max_thrust_n = 40.0f;
+            rotor.wind_x_m_s = 30.0f;
+            refresh();
+            LAB_CHECK(comparison.valid && comparison.thrust_n == 40.0 && !comparison.hover_feasible);
+            rotor.rotor_rpm = 0.0f;
+            refresh();
+            LAB_CHECK(!comparison.valid && !comparison.hover_feasible);
+            rotor.alt_prop_mode = 1;
+            rotor.ehd_voltage_kv = 80.0f;
+            rotor.ehd_gap_mm = 10.0f;
+            refresh();
+            LAB_CHECK(!comparison.valid && !comparison.breakdown_safe);
+            rotor.alt_prop_mode = 2;
+            rotor.cyclorotor_rpm = 0.0f;
+            refresh();
+            LAB_CHECK(!comparison.valid);
+        }
         LAB_CHECK(ext_ev.ext_sizing.arp4761_1e9_ok && ext_ev.ext_signatures.lightning_emc_ok);
         LAB_CHECK(ext_ev.ext_controls.bode_freq_rad_s.size() == 20 && ext_ev.ext_sizing.sweep_ws_n_m2.size() == 16);
 

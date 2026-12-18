@@ -2465,16 +2465,19 @@ void populate_extended_engineering_suites(const AircraftDesignParams &params, Li
     mrop.voter_channels = std::clamp(params.redundant_fcc_channels, 1, 4);
     summary.ext_mro = lab::evaluate_ft_hmi_and_mro(mrop);
 
-    lab::AltPropulsionParams app_alt;
-    app_alt.mode = params.alt_prop_mode;
-    app_alt.toroidal_prop = params.toroidal_prop_enabled;
-    app_alt.rotor_count = static_cast<double>(std::clamp(params.rotor_count, 1, 32));
-    app_alt.prop_diameter_m = std::max(0.05, static_cast<double>(params.prop_diameter_m));
-    app_alt.ehd_voltage_kv = std::max(5.0, static_cast<double>(params.ehd_voltage_kv));
-    app_alt.ehd_gap_mm = std::max(4.0, static_cast<double>(params.ehd_gap_mm));
-    app_alt.cyclorotor_rpm = std::max(100.0, static_cast<double>(params.cyclorotor_rpm));
-    app_alt.vehicle_mass_kg = std::max(0.05, summary.total_mass_kg);
-    summary.ext_alt_prop = lab::evaluate_alternative_propulsion(app_alt);
+    // Installed rotor comparisons need the live thrust and wind demand calculated below.
+    summary.ext_alt_prop = {};
+    if (params.alt_prop_mode != 0) {
+        lab::AltPropulsionParams concept_params;
+        concept_params.mode = params.alt_prop_mode;
+        concept_params.rotor_count = params.rotor_count;
+        concept_params.ehd_voltage_kv = params.ehd_voltage_kv;
+        concept_params.ehd_gap_mm = params.ehd_gap_mm;
+        concept_params.cyclorotor_rpm = params.cyclorotor_rpm;
+        concept_params.vehicle_mass_kg = summary.total_mass_kg;
+        concept_params.air_density_kg_m3 = rho;
+        summary.ext_alt_prop = lab::evaluate_alternative_propulsion(concept_params);
+    }
 
     lab::ActiveFlowInventionParams afcp;
     afcp.airspeed_m_s = std::max(10.0, v);
@@ -3282,6 +3285,17 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     // Wind + turbulence tilt drag increases required thrust vector magnitude sqrt(W^2 + F_wind_gust^2)
     const double f_wind_gust_n = 0.5 * rho * (0.28 + 0.08 * s_ref) * peak_wind * peak_wind;
     const double req_hover_thrust_n = std::hypot(weight_n, f_wind_gust_n);
+    if (params.family == VehicleFamily::Multirotor && params.alt_prop_mode == 0 && !missing_drive) {
+        lab::AltPropulsionParams rotor;
+        rotor.toroidal_prop = params.toroidal_prop_enabled;
+        rotor.rotor_count = params.rotor_count;
+        rotor.prop_diameter_m = effective_prop_d;
+        rotor.vehicle_mass_kg = summary.total_mass_kg;
+        rotor.air_density_kg_m3 = rho;
+        rotor.rotor_thrust_n = max_rotor_thrust_n;
+        rotor.required_hover_thrust_n = req_hover_thrust_n;
+        summary.ext_alt_prop = lab::evaluate_alternative_propulsion(rotor);
+    }
 
     bool cargo_ok = true;
     bool creator_ok = true;

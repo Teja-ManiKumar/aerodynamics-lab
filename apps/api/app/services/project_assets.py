@@ -35,9 +35,13 @@ def asset_bytes(root: Path, relative_path: str, expected_sha256: str) -> bytes:
     if not path.is_relative_to(root_resolved) or not path.is_file():
         raise ValueError("Asset must be a regular file inside its project directory")
     with path.open("rb") as source:
-        content = source.read(MAX_ASSET_BYTES + 1)
-    if len(content) > MAX_ASSET_BYTES:
-        raise ValueError("Asset exceeds the prototype's 256 MiB file-work limit")
+        # Size the allocation to this open file. Request one extra byte to detect growth.
+        size = os.fstat(source.fileno()).st_size
+        if not 0 <= size <= MAX_ASSET_BYTES:
+            raise ValueError("Asset exceeds the prototype's 256 MiB file-work limit")
+        content = source.read(size + 1)
+    if len(content) != size:
+        raise ValueError(f"Asset size changed during read: {relative_path}")
     if sha256(content).hexdigest() != expected_sha256:
         raise ValueError(f"Asset SHA-256 mismatch for {relative_path}")
     return content

@@ -48,6 +48,37 @@ from desktop_worker.project_workflow import (  # noqa: E402
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "phase2_documents"
 
 
+@pytest.mark.parametrize("transient", [True, False])
+def test_recovery_directory_publication_lock(tmp_path: Path, monkeypatch, transient: bool) -> None:
+    from desktop_worker import io, project_workflow
+
+    doc = create_document_v2("Directory publication")
+    project = tmp_path / "project.json"
+    original = os.replace
+    attempts = []
+
+    def replace(src, dst):
+        if Path(src).name.startswith(".staging_"):
+            attempts.append(Path(dst))
+            if len(attempts) == 1 or not transient:
+                raise PermissionError("Acquisition failed")
+        return original(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(io, "_windows_access_lock", lambda exc: transient and isinstance(exc, PermissionError))
+    if transient:
+        project_workflow.write_recovery_snapshot_v2(doc, project, tmp_path)
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        pointer = json.loads((attempts[0].parent / "committed.v2.json").read_text(encoding="utf-8"))
+        assert pointer["generation_dir"] == attempts[0].name
+        assert (attempts[0] / "snapshot.v2.json").is_file()
+    else:
+        with pytest.raises(PermissionError, match="Acquisition failed"):
+            project_workflow.write_recovery_snapshot_v2(doc, project, tmp_path)
+        assert len(attempts) == 1 and not attempts[0].exists()
+        assert not (attempts[0].parent / "committed.v2.json").exists()
+
+
 def test_jcs_golden_vectors_match_rfc8785_and_cpp() -> None:
     vectors = json.loads((FIXTURES_DIR / "jcs_golden_vectors.json").read_text(encoding="utf-8"))
     for v in vectors:

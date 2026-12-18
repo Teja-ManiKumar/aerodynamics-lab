@@ -294,11 +294,23 @@ def _copy_v2_assets(doc: EngineeringDocumentV2, source_root: Path, destination: 
     copy_assets(SimpleNamespace(assets=doc.geometry.assets), source_root, destination)  # type: ignore[arg-type]
 
 
-def _write_jcs_file(destination: Path, payload_text: str) -> None:
+def _publish_record(source: str | Path, destination: Path) -> None:
+    """Retry transient Windows locks on either a record or a staged generation."""
     from desktop_worker.io import _windows_access_lock
-    import os
+
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as error:
+            if not _windows_access_lock(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _write_jcs_file(destination: Path, payload_text: str) -> None:
     import tempfile
-    import time
 
     descriptor, temporary = tempfile.mkstemp(prefix=".lab-docv2-", dir=destination.parent)
     try:
@@ -306,15 +318,7 @@ def _write_jcs_file(destination: Path, payload_text: str) -> None:
             stream.write(payload_text)
             stream.flush()
             os.fsync(stream.fileno())
-        deadline = time.monotonic() + 0.5
-        while True:
-            try:
-                os.replace(temporary, destination)
-                break
-            except OSError as error:
-                if not _windows_access_lock(error) or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
+        _publish_record(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -543,7 +547,7 @@ def write_recovery_snapshot_v2(
                 raise ProjectWorkflowError("recovery_conflict", f"Generation directory collision on {gen_name}")
             if fault_stage == "at_commit":
                 raise ProjectWorkflowError("recovery_fault", "Simulated fault at committed generation pointer")
-            os.replace(stage_dir, gen_dir)
+            _publish_record(stage_dir, gen_dir)
         except Exception:
             shutil.rmtree(stage_dir, ignore_errors=True)
             raise

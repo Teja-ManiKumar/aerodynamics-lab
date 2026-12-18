@@ -325,52 +325,63 @@ FlutterFractureResult evaluate_flutter_and_fracture(const FlutterFractureParams 
 
 AltPropulsionResult evaluate_alternative_propulsion(const AltPropulsionParams &p) {
     AltPropulsionResult out{};
-    if (p.vehicle_mass_kg <= 0.01 || p.rotor_count < 1.0 || p.ehd_gap_mm <= 1.0) {
+    const auto positive = [](double v) { return std::isfinite(v) && v > 0.0; };
+    if (!positive(p.vehicle_mass_kg) || p.vehicle_mass_kg <= 0.01 || p.mode < 0 || p.mode > 2) {
         return out;
     }
     const double w_n = p.vehicle_mass_kg * 9.80665;
+    if (!positive(w_n)) return out;
+    if (p.mode != 1 && (!positive(p.air_density_kg_m3) || !positive(p.rotor_count) ||
+                        p.rotor_count != std::floor(p.rotor_count))) return out;
     if (p.mode == 1) {
+        if (!positive(p.ehd_voltage_kv) || !positive(p.ehd_gap_mm) ||
+            p.ehd_gap_mm <= 1.0 || !positive(p.emitter_area_m2)) return out;
         // Electrohydrodynamic (EHD) Ion-Wind Thruster: F/P = d / (mu_ion * V), empirical efficiency eta_ehd~0.42
         constexpr double kIonMobility = 2.0e-4; // m^2 / (V*s) in sea-level air
-        const double v_volt = std::max(1000.0, p.ehd_voltage_kv * 1000.0);
-        const double gap_m = std::max(0.004, p.ehd_gap_mm * 0.001);
+        const double v_volt = p.ehd_voltage_kv * 1000.0;
+        const double gap_m = p.ehd_gap_mm * 0.001;
         out.ehd_field_kv_mm = p.ehd_voltage_kv / p.ehd_gap_mm;
         out.breakdown_safe = (out.ehd_field_kv_mm < 2.2); // Safe margin below 3.0 kV/mm dry-air corona sparkover
+        if (!out.breakdown_safe) return out;
         const double f_per_w_ideal = gap_m / (kIonMobility * v_volt);
         const double f_per_w = 0.42 * f_per_w_ideal;
         // Space-charge Child-Langmuir current density limits electric pressure to ~12 N/m^2 in air
         const double p_elec = std::min(16.0, 4.5 * std::pow(out.ehd_field_kv_mm, 2.0)) * p.emitter_area_m2;
-        out.thrust_n = out.breakdown_safe ? p_elec : 0.0;
-        out.power_w = out.thrust_n / std::max(1e-4, f_per_w);
-        out.thrust_to_power_n_kw = (out.power_w > 1.0) ? (out.thrust_n / (out.power_w / 1000.0)) : 0.0;
+        out.thrust_n = p_elec;
+        out.power_w = out.thrust_n / f_per_w;
         out.acoustic_delta_dba = -28.0; // Near-silent solid-state ionic wind
-        out.hover_feasible = out.breakdown_safe && (out.thrust_n >= w_n);
+        out.hover_feasible = out.thrust_n >= w_n;
     } else if (p.mode == 2) {
         // Cyclorotor pitching drum: tangential speed U = omega * R, cyclic lift coefficient Cl_cyc ~ 1.45 * sin(pitch)
-        const double omega = std::max(20.0, p.cyclorotor_rpm * (2.0 * kPi / 60.0));
-        const double u_tip = omega * std::max(0.04, p.cyclorotor_radius_m);
-        const double area_swept = p.rotor_count * (2.0 * std::max(0.04, p.cyclorotor_radius_m)) * std::max(0.08, p.cyclorotor_span_m);
-        const double cl_cyc = 1.65 * std::sin(std::clamp(p.pitch_amp_deg, 5.0, 38.0) * (kPi / 180.0));
-        out.thrust_n = 0.5 * 1.225 * u_tip * u_tip * area_swept * cl_cyc;
-        out.power_w = out.thrust_n * std::sqrt(out.thrust_n / (2.0 * 1.225 * std::max(0.02, area_swept))) / 0.68;
-        out.thrust_to_power_n_kw = (out.power_w > 1.0) ? (out.thrust_n / (out.power_w / 1000.0)) : 0.0;
+        if (!positive(p.cyclorotor_rpm) || !positive(p.cyclorotor_radius_m) ||
+            !positive(p.cyclorotor_span_m) || !(p.pitch_amp_deg >= 5.0 && p.pitch_amp_deg <= 38.0)) return out;
+        const double omega = p.cyclorotor_rpm * (2.0 * kPi / 60.0);
+        const double u_tip = omega * p.cyclorotor_radius_m;
+        const double area_swept = p.rotor_count * 2.0 * p.cyclorotor_radius_m * p.cyclorotor_span_m;
+        const double cl_cyc = 1.65 * std::sin(p.pitch_amp_deg * (kPi / 180.0));
+        out.thrust_n = 0.5 * p.air_density_kg_m3 * u_tip * u_tip * area_swept * cl_cyc;
+        out.power_w = out.thrust_n * std::sqrt(out.thrust_n / (2.0 * p.air_density_kg_m3 * area_swept)) / 0.68;
         out.cyclorotor_vector_angle_deg = 360.0;
         out.acoustic_delta_dba = -2.0;
         out.hover_feasible = (out.thrust_n >= w_n * 1.15);
     } else {
         // Conventional vs Toroidal (Neuronautics loop-tip) Propeller aerodynamic & acoustic deltas
-        const double r = std::max(0.04, p.prop_diameter_m * 0.5);
-        const double disk = std::max(0.01, p.rotor_count * kPi * r * r);
+        if (!positive(p.rotor_thrust_n) || !positive(p.prop_diameter_m) ||
+            !positive(p.required_hover_thrust_n) || p.required_hover_thrust_n < w_n) return out;
+        const double r = p.prop_diameter_m * 0.5;
+        const double disk = p.rotor_count * kPi * r * r;
         out.toroidal_ki_factor = p.toroidal_prop ? 0.86 : 1.0;  // Reduced tip vortex roll-up loss
         out.toroidal_cd0_factor = p.toroidal_prop ? 1.22 : 1.0; // Extra twin-leg wetted surface area
         out.acoustic_delta_dba = p.toroidal_prop ? -4.5 : 0.0;  // Psychoacoustic tip-vortex suppression
-        out.thrust_n = w_n * 2.05;
-        const double ideal_p = out.thrust_n * std::sqrt(out.thrust_n / (2.0 * 1.225 * disk));
+        out.thrust_n = p.rotor_thrust_n;
+        const double ideal_p = out.thrust_n * std::sqrt(out.thrust_n / (2.0 * p.air_density_kg_m3 * disk));
         const double eff = p.toroidal_prop ? 0.72 : 0.74; // Toroidal tip gain partially offset by higher profile drag
         out.power_w = ideal_p / eff;
-        out.thrust_to_power_n_kw = (out.power_w > 1.0) ? (out.thrust_n / (out.power_w / 1000.0)) : 0.0;
-        out.hover_feasible = true;
+        out.hover_feasible = out.thrust_n >= p.required_hover_thrust_n;
     }
+    if (!positive(out.thrust_n) || !positive(out.power_w)) return {};
+    out.thrust_to_power_n_kw = 1000.0 * (out.thrust_n / out.power_w);
+    if (!positive(out.thrust_to_power_n_kw)) return {};
     out.valid = true;
     return out;
 }

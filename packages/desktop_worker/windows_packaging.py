@@ -36,6 +36,7 @@ PACKAGE_TREE_ITEMS = (
     "apps/api/requirements.lock",
     "packages/engineering-core",
     "packages/desktop_worker",
+    "packages/aerolab",
     "packages/physics",
     "packages/geometry",
     "packages/optimization",

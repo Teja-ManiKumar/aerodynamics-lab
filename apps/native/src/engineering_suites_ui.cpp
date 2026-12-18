@@ -1343,9 +1343,23 @@ void draw_engineering_suites_window(
                 changed |= ImGui::SliderFloat("Cyclorotor RPM", &params.cyclorotor_rpm, 400.0f, 3600.0f, "%.0f");
             }
             const auto &ap = evidence.ext_alt_prop;
-            ImGui::Text("Alt Prop: Thrust=%.2f N | Power=%.0f W | dSPL=%.1f dBA | Hover=%s",
-                        ap.thrust_n, ap.power_w, ap.acoustic_delta_dba,
-                        ap.hover_feasible ? (ap.breakdown_safe ? "FEASIBLE" : "SPARKOVER") : "LOW T/W");
+            if (changed) {
+                ImGui::TextDisabled("Refreshing propulsion comparison...");
+            } else if (!ap.breakdown_safe) {
+                ImGui::TextWrapped("EHD result withheld. Field %.2f kV/mm exceeds the model range (<2.2 kV/mm).",
+                                   ap.ehd_field_kv_mm);
+            } else if (!ap.valid) {
+                ImGui::TextWrapped("%s", params.alt_prop_mode == 0
+                    ? "Requires an active multirotor drive and a supported thrust estimate."
+                    : "Propulsion comparison unavailable. Check model inputs.");
+            } else {
+                ImGui::TextWrapped("%s", params.alt_prop_mode == 0
+                    ? "UNVERIFIED_ESTIMATE | Installed thrust held fixed. Power and noise are comparative estimates."
+                    : "UNVERIFIED_ESTIMATE | Separate still-air concept. Does not change the installed drive.");
+                ImGui::TextWrapped("Thrust %.2f N | Power %.1f W | dSPL %.1f dBA | Thrust screen %s",
+                                   ap.thrust_n, ap.power_w, ap.acoustic_delta_dba,
+                                   ap.hover_feasible ? "meets model demand" : "below model demand");
+            }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Subsystems, Stealth & EMC")) {

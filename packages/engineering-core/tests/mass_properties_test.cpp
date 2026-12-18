@@ -501,7 +501,24 @@ int main() {
     lab::AltPropulsionParams ap_cyc; ap_cyc.mode = 2; ap_cyc.cyclorotor_rpm = 1800.0;
     const auto r_cyc = lab::evaluate_alternative_propulsion(ap_cyc);
     lab::AltPropulsionParams ap_tor; ap_tor.mode = 0; ap_tor.toroidal_prop = true;
+    const auto no_point = lab::evaluate_alternative_propulsion(ap_tor);
+    ap_tor.rotor_thrust_n = 25.0;
+    ap_tor.required_hover_thrust_n = 26.0;
+    ap_tor.air_density_kg_m3 = 1.0;
     const auto r_tor = lab::evaluate_alternative_propulsion(ap_tor);
+    const double expected_power = 25.0 * std::sqrt(25.0 / (2.0 * 4.0 * std::acos(-1.0) * 0.175 * 0.175)) / 0.72;
+    ap_cyc.cyclorotor_rpm = 0.0;
+    const auto stopped = lab::evaluate_alternative_propulsion(ap_cyc);
+    ap_tor.required_hover_thrust_n = 25.0;
+    const auto meets_demand = lab::evaluate_alternative_propulsion(ap_tor);
+    ap_tor.mode = 3;
+    const auto unsupported = lab::evaluate_alternative_propulsion(ap_tor);
+    if (no_point.valid || r_spark.valid || r_spark.hover_feasible || stopped.valid || unsupported.valid ||
+        r_tor.hover_feasible || !meets_demand.valid || !meets_demand.hover_feasible || r_tor.thrust_n != 25.0 ||
+        std::abs(r_tor.power_w - expected_power) > 1e-10) {
+        std::cerr << "Alternative propulsion operating point or refusal failed\n";
+        return 46;
+    }
     if (!r_ion.valid || !r_ion.breakdown_safe || r_ion.thrust_n <= 0.5 || r_spark.breakdown_safe || r_spark.thrust_n > 0.0 ||
         !r_cyc.valid || r_cyc.thrust_n <= 5.0 || !r_tor.valid || r_tor.acoustic_delta_dba >= 0.0 || r_tor.toroidal_ki_factor >= 1.0) {
         std::cerr << "Alternative propulsion (Ion/Cyclorotor/Toroidal) check failed\n";

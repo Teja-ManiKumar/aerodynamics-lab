@@ -158,6 +158,10 @@ struct AltPropulsionParams {
     double cyclorotor_rpm = 1650.0;
     double pitch_amp_deg = 24.0;
     double vehicle_mass_kg = 2.2;
+    // Mode 0 compares power at an explicit installed rotor operating point.
+    double rotor_thrust_n = 0.0;
+    double required_hover_thrust_n = 0.0;
+    double air_density_kg_m3 = 1.225;
 };
 
 struct AltPropulsionResult {

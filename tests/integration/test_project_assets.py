@@ -44,3 +44,52 @@ def test_asset_document_collision_is_refused(tmp_path):
     with pytest.raises(ValueError, match="conflicts with an asset"):
         copy_assets(project, tmp_path, tmp_path / "project.json")
     assert (tmp_path / "project.json").read_bytes() == original
+
+
+def test_asset_read_is_bounded_by_open_file_size(tmp_path, monkeypatch):
+    from app.services import project_assets
+
+    path = tmp_path / "part.step"
+    path.write_bytes(b"CAD")
+    original = Path.open
+    sizes = []
+
+    class MeasuredReader:
+        def __enter__(self):
+            self.file = original(path, "rb")
+            return self
+
+        def __exit__(self, *args):
+            self.file.close()
+
+        def fileno(self):
+            return self.file.fileno()
+
+        def read(self, size):
+            sizes.append(size)
+            return self.file.read(size)
+
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: MeasuredReader())
+    digest = sha256(b"CAD").hexdigest()
+    assert project_assets.asset_bytes(tmp_path, path.name, digest) == b"CAD"
+    assert sizes == [4]
+    monkeypatch.setattr(project_assets, "MAX_ASSET_BYTES", 3)
+    assert project_assets.asset_bytes(tmp_path, path.name, digest) == b"CAD"
+    monkeypatch.setattr(project_assets, "MAX_ASSET_BYTES", 2)
+    with pytest.raises(ValueError, match="exceeds"):
+        project_assets.asset_bytes(tmp_path, path.name, digest)
+    assert sizes == [4, 4]
+
+
+@pytest.mark.parametrize("reported", [2, 4])
+def test_asset_rejects_size_change_even_with_matching_digest(tmp_path, monkeypatch, reported):
+    from types import SimpleNamespace
+
+    from app.services import project_assets
+
+    path = tmp_path / "changing.step"
+    path.write_bytes(b"CAD")
+    with monkeypatch.context() as patch:
+        patch.setattr(project_assets.os, "fstat", lambda fd: SimpleNamespace(st_size=reported))
+        with pytest.raises(ValueError, match="size changed"):
+            project_assets.asset_bytes(tmp_path, path.name, sha256(b"CAD").hexdigest())

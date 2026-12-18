@@ -1451,24 +1451,30 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                     float u = dp[0]*wp.u_axis[0] + dp[1]*wp.u_axis[1] + dp[2]*wp.u_axis[2];
                     float v = dp[0]*wp.v_axis[0] + dp[1]*wp.v_axis[1] + dp[2]*wp.v_axis[2];
                     freeform_ui.active_snap_tag.clear();
+                    const float raw_u = u, raw_v = v;
                     float best_d2 = 0.008f * 0.008f;
                     for (const auto &ent : params.active_part.freeform_sketch.entities) {
                         const std::array<float, 2> ea{ent.x0, ent.y0};
                         const std::array<float, 2> eb{ent.x1, ent.y1};
                         for (const auto &pt : {ea, eb}) {
-                            const float d2 = (u - pt[0])*(u - pt[0]) + (v - pt[1])*(v - pt[1]);
+                            const float d2 = (raw_u - pt[0])*(raw_u - pt[0]) + (raw_v - pt[1])*(raw_v - pt[1]);
                             if (d2 < best_d2) { best_d2 = d2; u = pt[0]; v = pt[1]; freeform_ui.active_snap_tag = "END"; }
                         }
                         if (ent.kind == FreeformEntityKind::Line) {
                             const float mx_ = 0.5f * (ent.x0 + ent.x1);
                             const float my_ = 0.5f * (ent.y0 + ent.y1);
-                            const float d2 = (u - mx_)*(u - mx_) + (v - my_)*(v - my_);
+                            const float d2 = (raw_u - mx_)*(raw_u - mx_) + (raw_v - my_)*(raw_v - my_);
                             if (d2 < best_d2) { best_d2 = d2; u = mx_; v = my_; freeform_ui.active_snap_tag = "MID"; }
                         }
                     }
                     if (freeform_ui.active_snap_tag.empty() && !freeform_ui.pending_pts.empty()) {
                         const auto &p0 = freeform_ui.pending_pts.back();
-                        if (std::abs(u - p0[0]) < 0.006f) { u = p0[0]; freeform_ui.active_snap_tag = "VERT"; }
+                        // Repeated clicks in the start cell must not turn grid rounding into a new edge.
+                        const float g = std::max(0.001f, freeform_ui.grid_step_m);
+                        if (freeform_ui.snap_grid && std::round(u / g) * g == p0[0] &&
+                            std::round(v / g) * g == p0[1]) {
+                            u = p0[0]; v = p0[1]; freeform_ui.active_snap_tag = "START";
+                        } else if (std::abs(u - p0[0]) < 0.006f) { u = p0[0]; freeform_ui.active_snap_tag = "VERT"; }
                         else if (std::abs(v - p0[1]) < 0.006f) { v = p0[1]; freeform_ui.active_snap_tag = "HORIZ"; }
                     }
                     if (freeform_ui.active_snap_tag.empty() && freeform_ui.snap_grid) {
@@ -1482,15 +1488,17 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyCtrl) {
                         if (freeform_ui.pending_pts.empty()) {
                             freeform_ui.pending_pts.push_back({u, v});
+                        } else if (const auto p0 = freeform_ui.pending_pts.back();
+                                   !(std::hypot(u - p0[0], v - p0[1]) >= 0.002f)) {
+                            export_banner = "Choose a second point at least 2 mm away.";
                         } else {
                             push_undo_snapshot();
-                            const auto p0 = freeform_ui.pending_pts.back();
                             FreeformSketchEntity ent;
                             ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
                             ent.kind = (freeform_ui.active_tool == SketchTool::DrawCircle) ? FreeformEntityKind::Circle : FreeformEntityKind::Line;
                             ent.x0 = p0[0]; ent.y0 = p0[1];
                             ent.x1 = u; ent.y1 = v;
-                            ent.radius = std::max(0.002f, std::hypot(u - p0[0], v - p0[1]));
+                            ent.radius = std::hypot(u - p0[0], v - p0[1]);
                             params.active_part.freeform_sketch.entities.push_back(ent);
                             params.active_part.freeform_mode = true;
                             params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
@@ -1744,28 +1752,39 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             }
         }
         if (ImGui::BeginPopup("##LiveSketchDimPopup")) {
-            ImGui::TextUnformatted("Direct Sketch Length (mm):");
-            ImGui::SetNextItemWidth(110.0f);
-            ImGui::InputFloat("##DimMM", &freeform_ui.dim_input_mm, 1.0f, 10.0f, "%.1f");
-            if (ImGui::Button("Apply") && !freeform_ui.pending_pts.empty() && freeform_ui.has_hover_uv) {
+            const bool circle = freeform_ui.active_tool == SketchTool::DrawCircle;
+            ImGui::TextUnformatted(circle ? "Radius (mm)" : "Length (mm)");
+            ImGui::SetNextItemWidth(135.0f);
+            ImGui::InputFloat("##DimMM", &freeform_ui.dim_input_mm, 1.0f, 10.0f, "%.3f");
+            const bool started = !freeform_ui.pending_pts.empty() && freeform_ui.has_hover_uv;
+            const auto p0 = started ? freeform_ui.pending_pts.back() : std::array<float, 2>{};
+            const float dx = freeform_ui.hover_sketch_uv[0] - p0[0];
+            const float dy = freeform_ui.hover_sketch_uv[1] - p0[1];
+            const float length = std::hypot(dx, dy);
+            const float target = freeform_ui.dim_input_mm * 0.001f;
+            const bool valid = started && std::isfinite(length) && length > 0.0f &&
+                               std::isfinite(target) && target >= 0.002f;
+            ImGui::BeginDisabled(!valid);
+            if (ImGui::Button("Apply")) {
+                const std::array<float, 2> p1{p0[0] + (dx / length) * target, p0[1] + (dy / length) * target};
                 push_undo_snapshot();
-                const auto p0 = freeform_ui.pending_pts.back();
-                const float dx = freeform_ui.hover_sketch_uv[0] - p0[0];
-                const float dy = freeform_ui.hover_sketch_uv[1] - p0[1];
-                const float l = std::max(1e-5f, std::hypot(dx, dy));
-                const float tgt_m = std::max(0.002f, freeform_ui.dim_input_mm * 0.001f);
-                const std::array<float, 2> p1{p0[0] + (dx / l) * tgt_m, p0[1] + (dy / l) * tgt_m};
                 FreeformSketchEntity ent;
                 ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
-                ent.kind = FreeformEntityKind::Line; ent.x0 = p0[0]; ent.y0 = p0[1]; ent.x1 = p1[0]; ent.y1 = p1[1]; ent.radius = tgt_m;
+                ent.kind = circle ? FreeformEntityKind::Circle : FreeformEntityKind::Line;
+                ent.x0 = p0[0]; ent.y0 = p0[1]; ent.x1 = p1[0]; ent.y1 = p1[1]; ent.radius = target;
                 params.active_part.freeform_sketch.entities.push_back(ent);
                 params.active_part.freeform_mode = true;
                 params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
+                if (params.family == VehicleFamily::Multirotor) params.attach_custom_part = true;
+                solve_sketch_constraints_cpp(params.active_part.freeform_sketch);
                 freeform_ui.pending_pts.clear();
-                freeform_ui.pending_pts.push_back(p1);
+                if (!circle) freeform_ui.pending_pts.push_back(p1);
                 rebuild_geometry();
                 ImGui::CloseCurrentPopup();
             }
+            ImGui::EndDisabled();
+            if (!started || !(length > 0.0f)) ImGui::TextUnformatted("Choose a start point and direction first.");
+            else if (!valid) ImGui::TextUnformatted("Enter a finite dimension of at least 2 mm.");
             ImGui::EndPopup();
         }
     }
@@ -2289,8 +2308,8 @@ void AppWorkbench::draw_simulation_panel() {
 
 void AppWorkbench::draw_results_panel() {
     ImGui::Begin("Results & Lineage");
-
-    ImGui::Text("Colormap & Range Presentation Controls");
+    ImGui::TextWrapped("Colormap & Range Presentation Controls");
+    ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Colormap LUT").x - ImGui::GetStyle().ItemInnerSpacing.x);
     const char *cmaps[] = {"ParaView Cool-Warm", "Viridis", "Plasma", "Turbo"};
     int cm_i = static_cast<int>(graphics.colormap);
     if (ImGui::Combo("Colormap LUT", &cm_i, cmaps, 4)) {
@@ -2298,9 +2317,10 @@ void AppWorkbench::draw_results_panel() {
         rebuild_geometry();
     }
     if (ImGui::Checkbox("Unlit Scientific Coloring", &graphics.unlit_scientific)) rebuild_geometry();
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("Unlit Scientific ColoringLock Manual Range").x + 3 * ImGui::GetFrameHeight()) ImGui::SameLine();
     if (ImGui::Checkbox("Lock Manual Range", &params.lock_scalar_range)) rebuild_geometry();
     if (params.lock_scalar_range) {
+        ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Disp Range").x - ImGui::GetStyle().ItemInnerSpacing.x);
         if (ImGui::DragFloatRange2("Disp Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -5.0f, 1000.0f, "%.2f", "%.2f")) {
             rebuild_geometry();
         }
@@ -2319,40 +2339,39 @@ void AppWorkbench::draw_results_panel() {
     if (ImGui::CollapsingHeader("Study Run History & Lineage", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (study_history.empty()) {
             ImGui::TextDisabled("No CFD or FEA studies executed in this project session yet.");
-        } else if (ImGui::BeginTable("##study_lineage_tbl", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollX)) {
-            ImGui::TableSetupColumn("Study", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-            ImGui::TableSetupColumn("Solver", ImGuiTableColumnFlags_WidthStretch, 1.8f);
-            ImGui::TableSetupColumn("Rev", ImGuiTableColumnFlags_WidthStretch, 0.5f);
-            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-            ImGui::TableSetupColumn("Lineage", ImGuiTableColumnFlags_WidthStretch, 1.6f);
-            ImGui::TableHeadersRow();
+        } else {
+            // The ordinary dock is narrower than five readable columns. Wrap full study and source IDs.
+            ImGui::PushTextWrapPos(0.0f);
             for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
-                const bool current = (it->engineering_input_sha256 == doc_meta.engineering_input_sha256);
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(it->kind.c_str());
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(it->solver_label.c_str());
-                ImGui::TableNextColumn(); ImGui::Text("r%d", it->document_revision);
-                ImGui::TableNextColumn();
-                ImGui::TextColored(current ? ImVec4(0.10f, 0.55f, 0.25f, 1.0f) : ImVec4(0.76f, 0.45f, 0.06f, 1.0f),
-                                   "%s", !current ? "STALE" : it->iterative_status == "NOT_APPLICABLE"
-                                       ? "DIRECT" : it->iterative_status == "UNKNOWN" ? "UNKNOWN"
-                                       : it->converged ? "CURRENT" : "NON-CONV");
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Execution %s\nIterative convergence %s\nField at publication %s\nPhysical acceptance unverified",
-                        it->execution_status.c_str(), it->iterative_status.c_str(),
-                        it->field_available ? "available" : "unconfirmed");
-                }
-                ImGui::TableNextColumn();
+                const bool current = !it->engineering_input_sha256.empty() &&
+                                     it->engineering_input_sha256 == doc_meta.engineering_input_sha256;
+                const char *method = it->iterative_status == "NOT_APPLICABLE" ? "DIRECT"
+                                   : it->iterative_status == "UNKNOWN" ? "UNKNOWN"
+                                   : it->converged ? "CONVERGED" : "NON-CONV";
+                const bool complete = current && it->execution_status == "COMPLETED";
+                const char *identity = it->engineering_input_sha256.empty() ? "NO INPUT ID"
+                                     : current ? "CURRENT" : "STALE";
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::TextColored(complete ? ImVec4(0.07f, 0.43f, 0.23f, 1.0f) : ImVec4(0.67f, 0.33f, 0.05f, 1.0f),
+                                   "r%d | %s | %s | %s", it->document_revision, identity,
+                                   it->execution_status.c_str(), method);
+                ImGui::TextUnformatted(it->kind.c_str());
+                ImGui::TextUnformatted(it->solver_label.c_str());
+                ImGui::Text("Study %s", it->study_id.c_str());
                 if (!it->cfd_source_study_id.empty()) {
-                    ImGui::Text("CFD->%s", short_sha(it->cfd_source_study_id).c_str());
-                } else {
-                    ImGui::Text("%s", short_sha(it->study_id).c_str());
+                    ImGui::Text("Source CFD %s", it->cfd_source_study_id.c_str());
+                }
+                ImGui::Text("Field at publication %s",
+                                    it->field_available ? "available" : "unconfirmed");
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Engineering input %s\\nPhysical acceptance unverified",
+                                      it->engineering_input_sha256.c_str());
                 }
             }
-            ImGui::EndTable();
+            ImGui::PopTextWrapPos();
         }
     }
-
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Virtual vs Real Evidence", ImGuiTreeNodeFlags_DefaultOpen)) {
         const ImVec4 badge_col = (evidence.validation_status == "FAIL")

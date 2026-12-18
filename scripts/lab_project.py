@@ -784,9 +784,14 @@ def main() -> int:
             from aerolab.sdk import AerolabSession, UnitConverter
 
             spec = read_request(args.input)
-            code = str(spec.get("code", "print('AerolabSession ready')"))
+            code = spec.get("code")
+            if not isinstance(code, str) or not code.strip():
+                raise ValueError("Python session requires non-empty script text")
             buf = io.StringIO()
-            session = AerolabSession(ROOT)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            session = AerolabSession(
+                ROOT, workspace_dir=Path(tempfile.mkdtemp(prefix="sdk-", dir=args.output.parent.resolve()))
+            )
             env_ns = {
                 "__builtins__": __builtins__,
                 "session": session,
@@ -794,8 +799,12 @@ def main() -> int:
                 "math": math,
                 "ROOT": ROOT,
             }
-            with contextlib.redirect_stdout(buf):
-                exec(compile(code, "<aerolab_console>", "exec"), env_ns, env_ns)
+            # User scripts run as local Python. Publish failures through the worker protocol.
+            try:
+                with contextlib.redirect_stdout(buf):
+                    exec(compile(code, "<aerolab_console>", "exec"), env_ns, env_ns)
+            except (Exception, SystemExit) as exc:
+                raise ValueError(f"Python session failed ({type(exc).__name__}): {exc}") from exc
             write_result(
                 args.output,
                 {
