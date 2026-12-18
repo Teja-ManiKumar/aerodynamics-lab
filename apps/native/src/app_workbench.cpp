@@ -1221,9 +1221,8 @@ void AppWorkbench::rebuild_geometry() {
     if (viewport_) {
         viewport_->upload_scene(scene);
         viewport_->set_hidden_solids(hidden_solid_ids);
-        if (params.show_isosurface && cfd_fea_cache.has_field) {
-            build_volume_marching_tets_isosurface(scene, params, cfd_fea_cache, viewport_.get());
-        }
+        // Upload empty buffers too, so invalidating a study clears its overlays.
+        rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
     }
     last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
     update_selection_presentation();
@@ -1270,6 +1269,7 @@ void AppWorkbench::trigger_freeform_occt_build() {
     // history panel. Publish the revision before taking a worker snapshot.
     if (compute_design_revision_hash(params) != last_engineering_rev_hash_) rebuild_geometry();
     cfd_fea_cache = EmbeddedCfdFeaCache{};
+    rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     if (const auto v2_parsed = lab::json::parse(
             WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
@@ -1315,6 +1315,7 @@ bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_
                         analysis_scene.custom_part_validity_reason + ")";
         cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
         cfd_fea_cache.status_summary = export_banner;
+        rebuild_geometry();
         return true;
     }
     return false;
@@ -1390,27 +1391,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
     }
     if (done.failed) {
         export_banner = done.export_banner;
-        cfd_fea_cache.has_field = false;
-        cfd_fea_cache.has_viscous_3d = false;
-        cfd_fea_cache.has_nonlinear_fea = false;
-        cfd_fea_cache.has_conformal_fea = false;
-        cfd_fea_cache.panel_cp.clear();
-        cfd_fea_cache.panel_vm_mpa.clear();
-        cfd_fea_cache.panel_cf.clear();
-        cfd_fea_cache.panel_y_plus.clear();
-        cfd_fea_cache.panel_damage_fi.clear();
-        cfd_fea_cache.panel_plastic_strain.clear();
-        cfd_fea_cache.result_sha256.clear();
-        cfd_fea_cache.computational_mesh_sha256.clear();
-        cfd_fea_cache.request_sha256.clear();
-        cfd_fea_cache.boundary_conditions_sha256.clear();
-        cfd_fea_cache.cfd_result_sha256.clear();
-        cfd_fea_cache.active_study_id.clear();
-        cfd_fea_cache.cfd_source_study_id.clear();
-        cfd_fea_cache.structural_loaded_from_cfd = false;
+        cfd_fea_cache = EmbeddedCfdFeaCache{};
         cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
         cfd_fea_cache.cfd_mesh_refusal_reason = done.export_banner;
         cfd_fea_cache.status_summary = done.export_banner;
+        rebuild_geometry();
         return;
     }
     cfd_fea_cache = std::move(done.updated_cache);
@@ -1525,7 +1510,6 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         record_macro_action(done.macro_stmt);
     }
     rebuild_geometry();
-    rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
 }
 
 void AppWorkbench::run_viscous_3d_cfd_cpp() {
@@ -1550,10 +1534,10 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     const auto surf_chk = lab::validate_cad_surface_integrity(v_pos, idx_copy, analysis_scene.tri_face_ids, false);
     if (!surf_chk.valid || surf_chk.has_degenerate_tris || !surf_chk.closed) {
         export_banner = "REFUSED 3D Viscous CFD (INVALID_MESH: " + surf_chk.detail + ")";
-        cfd_fea_cache.has_field = false;
-        cfd_fea_cache.has_viscous_3d = false;
+        cfd_fea_cache = EmbeddedCfdFeaCache{};
         cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
         cfd_fea_cache.status_summary = export_banner;
+        rebuild_geometry();
         return;
     }
 
@@ -2627,7 +2611,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
             control_edit_id_ = 0;
         }
     }
-    draw_y145_drawing_sheet_window(params, scene, ipc_.get(), export_banner);
+    draw_y145_drawing_sheet_window(drawing_sheet_, doc_meta.project_id, params, analysis_scene, ipc_.get(), export_banner);
     draw_parametric_variables_window(
         params,
         [this]() { push_undo_snapshot(); },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,9 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-NATIVE_EXE = ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe"
+NATIVE_EXE = Path(os.environ.get("AEROFORGE_NATIVE_EXE", ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe"))
+if "AEROFORGE_NATIVE_EXE" in os.environ and not NATIVE_EXE.is_file():
+    raise FileNotFoundError(f"Explicit native candidate not found at {NATIVE_EXE}")
 
 
 def test_all_python_worker_cli_commands_succeed(tmp_path: Path) -> None:

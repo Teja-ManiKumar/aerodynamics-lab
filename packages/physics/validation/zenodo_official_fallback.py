@@ -23,13 +23,14 @@ class _OnlyOfficialZenodoRedirects(HTTPRedirectHandler):
                 or not (new.path.startswith("/api/") or
                         new.path.startswith(f"/records/{RECORD_ID}/files/"))):
             raise ValueError("redirect outside pinned official Zenodo endpoints refused")
-        current = int(req.headers.get("X-Source-Redirect-Hop", "0"))
+        # Keep the per-request count local. urllib normalizes HTTP header keys.
+        current = getattr(req, "_zenodo_redirect_hops", 0)
         if current >= 3:
             raise ValueError("too many original-data redirects")
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is None:
             raise ValueError("provider download redirect cannot be followed safely")
-        redirected.add_header("X-Source-Redirect-Hop", str(current + 1))
+        redirected._zenodo_redirect_hops = current + 1
         return redirected
 
 

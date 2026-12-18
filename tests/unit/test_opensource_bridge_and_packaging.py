@@ -83,6 +83,31 @@ def test_xfoil_polar_and_flight_logs() -> None:
     assert abs(bb["vbat_min_v"] - 22.1) < 1e-2
 
 
+def test_polar_measurements_and_signed_extrema() -> None:
+    rows = [{"alpha_deg": 1, "cl": -.3, "cd": .01, "cm": -.04},
+            {"alpha_deg": 2, "cl": -.2, "cd": .01, "cm": -.03}]
+    result = parse_xfoil_polar(format_xfoil_polar("Wing", 1500000, .1, rows))
+    assert result["valid"] and result["rows"] == rows
+    assert result["ld_max"] == -20 and result["reynolds"] == 1500000
+    assert result["alpha_at_cl_max_deg"] == 2 and result["alpha_stall_deg"] is None
+    assert parse_xfoil_polar("Mach = 0.12 Re = 1.5 e 6 Ncrit = 9\n1 1 .01 .004 0")["reynolds"] == 1500000
+    for bad in ("0", "-1", "nan", "inf", "2bad"):
+        assert not parse_xfoil_polar("1 1 .01 0 0\n2 1 " + bad + " 0 0")["valid"]
+
+
+def test_explicit_log_clock_and_unavailable_channels() -> None:
+    assert parse_px4_log_csv("timestamp,alt\n1000,1\n1500,2")["duration_s"] == .0005
+    assert parse_px4_log_csv("time_s,alt\n125000,1\n145000,3")["duration_s"] == 20000
+    log = parse_px4_log_csv("TimeUS,z\n6000,-3\n8000,-5")
+    assert log["duration_s"] == .002 and log["max_altitude_m"] is None
+    for invalid in ("timestamp,time_s\n1,1\n2,2", "time_s,alt\n1,1\n1,2",
+                    "timestamp,alt\n1000,1\n800,2", "time_s,alt\n0,2\n800bad,1"):
+        assert not parse_px4_log_csv(invalid)["valid"]
+    assert not parse_betaflight_blackbox_csv("nonsense\n1\n2")["valid"]
+    bb = parse_betaflight_blackbox_csv("loopIteration,time (us),gyroADC[0]\n1,800,-4\n2,1300,4")
+    assert bb["loop_rate_hz"] == 2000 and bb["gyro_rms_dps"] == 4 and bb["vbat_min_v"] is None
+
+
 def test_paraview_pvd_and_worker_cli(tmp_path: Path) -> None:
     pvd_file = tmp_path / "sim_out.pvd"
     pvd_txt = export_paraview_pvd([(0.0, "f0.vtu"), (0.1, "f1.vtu")], pvd_file)
@@ -164,3 +189,19 @@ def test_offline_session_package_and_per_job_workspace(tmp_path: Path) -> None:
             assert proc.returncode == 2 and not result.exists() and not done.exists(), proc.stderr
             assert json.loads(error.read_text(encoding="utf-8"))["status"] == "failed"
     assert outputs[0] != outputs[1]
+
+
+def test_paraview_roundtrip_small_times_and_xml_attributes(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    import pytest
+
+    frames = [(1e-8, 'mesh & "α" <1>.vts'), (2e-8, "b.vts")]
+    target = tmp_path / "field.pvd"
+    xml = export_paraview_pvd(frames, target)
+    records = ET.fromstring(xml).findall(".//DataSet")
+    assert [(float(r.attrib["timestep"]), r.attrib["file"]) for r in records] == frames
+    for bad in [(float("inf"), "a"), (float("nan"), "b"), (0.0, "bad\x01"), (0.0, "")]:
+        with pytest.raises(ValueError):
+            export_paraview_pvd([bad], target)
+        assert target.read_text(encoding="utf-8") == xml

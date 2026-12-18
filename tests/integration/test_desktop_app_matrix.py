@@ -21,6 +21,11 @@ EXE_CANDIDATES = [
 
 
 def _find_native_exe() -> Path | None:
+    if "AEROFORGE_NATIVE_EXE" in os.environ:
+        candidate = Path(os.environ["AEROFORGE_NATIVE_EXE"])
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Explicit native candidate not found at {candidate}")
+        return candidate.resolve()
     return next((p for p in EXE_CANDIDATES if p.is_file()), None)
 
 

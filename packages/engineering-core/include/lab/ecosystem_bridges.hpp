@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -34,12 +35,13 @@ struct XfoilPolarRow {
 struct XfoilPolarSummary {
     bool valid = false;
     std::string airfoil;
-    double mach = 0.0;
-    double reynolds = 0.0;
+    double mach = std::numeric_limits<double>::quiet_NaN();
+    double reynolds = std::numeric_limits<double>::quiet_NaN();
     double cl_max = 0.0;
     double cd_min = 0.0;
     double ld_max = 0.0;
-    double alpha_stall_deg = 0.0;
+    double alpha_stall_deg = std::numeric_limits<double>::quiet_NaN(); // Not determined by a sampled maximum.
+    double alpha_at_cl_max_deg = 0.0;
     std::vector<XfoilPolarRow> rows;
 };
 
@@ -49,8 +51,8 @@ struct FlightLogSummary {
     int samples = 0;
     double duration_s = 0.0;
     double loop_rate_hz = 0.0;
-    double max_alt_or_gyro = 0.0;
-    double min_vbat_v = 0.0;
+    double max_alt_or_gyro = std::numeric_limits<double>::quiet_NaN();
+    double min_vbat_v = std::numeric_limits<double>::quiet_NaN();
     double roll_p = 0.0, pitch_p = 0.0, yaw_p = 0.0;
     std::map<std::string, double> params;
 };

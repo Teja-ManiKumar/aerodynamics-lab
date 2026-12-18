@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <string>
@@ -595,8 +596,10 @@ void build_verification_cylinder_mesh(
     std::vector<std::array<float, 3>> &out_verts,
     std::vector<std::uint32_t> &out_indices);
 
-// Export 3D volumetric FVM CFD field (Cp, Mach, Temperature_K, Velocity) to ParaView Legacy ASCII .vtk
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::string &vtk_path);
+// Cell-centred solver samples in metres, with explicit coordinates and solid mask.
+bool has_complete_viscous_field(const ViscousCfdResult &res);
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path);
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path);
 
 struct PoiseuilleValidationResult {
     bool valid = false;

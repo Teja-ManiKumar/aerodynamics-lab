@@ -269,10 +269,14 @@ void draw_engineering_suites_window(
                 std::error_code ec;
                 lab::create_directories_long_safe(vtk_dir, ec);
                 const auto vtk_path = vtk_dir / "viscous_3d_field.vtk";
-                if (lab::export_viscous_vtk_legacy(cfd_fea.viscous_res, vtk_path.string())) {
-                    export_banner = "Exported ParaView Legacy VTK field -> " + vtk_path.string();
+                if (!ec && cfd_fea.has_field && !cfd_fea.cfd_running &&
+                    cfd_fea.design_rev_hash == compute_design_revision_hash(params) &&
+                    !cfd_fea.cfd_result_sha256.empty() && !cfd_fea.engineering_input_sha256.empty() &&
+                    lab::export_viscous_vtk_legacy(cfd_fea.viscous_res, vtk_path)) {
+                    const auto label = vtk_path.u8string();
+                    export_banner = "Unvalidated ParaView VTK field at " + std::string(label.begin(), label.end());
                 } else {
-                    export_banner = "VTK export requires Medium/Coarse grid (<=24k cells)";
+                    export_banner = "VTK export failed. Check current volume data and writable export directory.";
                 }
             }
             ImGui::Separator();
@@ -1099,7 +1103,8 @@ void draw_engineering_suites_window(
                 rebuild_geometry();
             }
             const char *iso_fields[] = {"Local Mach Number", "Pressure Coefficient Cp"};
-            ImGui::Combo("Iso-Surface Field", &params.isosurface_field_kind, iso_fields, 2);
+            if (ImGui::Combo("Iso-Surface Field", &params.isosurface_field_kind, iso_fields, 2) &&
+                params.show_cfd_isosurface) rebuild_geometry();
             if (ImGui::SliderFloat("Iso Threshold", &params.isosurface_value, -0.45f, 0.90f, "%.3f")) {
                 if (params.show_cfd_isosurface) rebuild_geometry();
             }
@@ -1112,6 +1117,8 @@ void draw_engineering_suites_window(
                 if (prb.valid) {
                     ImGui::Text("Probe Sample: V=%.2f m/s | M=%.3f | Cp=%.3f | T=%.1f K | IsoTris=%d",
                                 prb.speed_m_s, prb.mach, prb.cp, prb.temp_k, iso.tri_count);
+                } else {
+                    ImGui::TextDisabled("Probe unavailable. A complete rectilinear fluid stencil is required.");
                 }
             } else {
                 ImGui::TextDisabled("Run Viscous 3D CFD to inspect volumetric iso-surfaces and probes.");

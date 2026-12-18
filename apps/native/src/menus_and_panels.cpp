@@ -218,47 +218,64 @@ void draw_polar_plot(const LiveEvidenceSummary &ev) {
     ImGui::Dummy(size);
 }
 
-bool draw_interactive_2d_sketch_canvas(CustomPartParams &part) {
-    bool modified = false;
-    ImGui::Text("Interactive 2D Sketch (Drag blue handle in XY):");
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const ImVec2 size(std::max(150.0f, avail.x), 116.0f);
+bool draw_interactive_2d_sketch_canvas(CustomPartParams &part, const std::function<void()> &before_edit) {
+    ImGui::TextWrapped(part.is_stadium() ? "Rounded plate (XY) - drag the blue handle" :
+                                         "Length and width envelope - drag the blue handle");
+    const ImVec2 size(std::max(100.0f, ImGui::GetContentRegionAvail().x), 140.0f);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-
     dl->AddRectFilled(p0, p1, IM_COL32(252, 253, 255, 255), 4.0f);
     dl->AddRect(p0, p1, IM_COL32(198, 208, 222, 255), 4.0f);
-    const float ox = p0.x + 26.0f;
+    const float ox = p0.x + 18.0f;
     const float oy = 0.5f * (p0.y + p1.y);
-    dl->AddLine(ImVec2(p0.x + 6.0f, oy), ImVec2(p1.x - 6.0f, oy), IM_COL32(226, 232, 240, 255), 1.0f);
-    dl->AddLine(ImVec2(ox, p0.y + 6.0f), ImVec2(ox, p1.y - 6.0f), IM_COL32(226, 232, 240, 255), 1.0f);
-
-    const float px_per_m = (size.x - 44.0f) / 0.62f;
-    const float len_px = std::clamp(part.length_m * px_per_m, 12.0f, size.x - 42.0f);
-    const float half_w_px = std::clamp(part.width_m * 0.5f * px_per_m, 6.0f, 44.0f);
-    const ImVec2 r0(ox, oy - half_w_px);
-    const ImVec2 r1(ox + len_px, oy + half_w_px);
-    dl->AddRectFilled(r0, r1, IM_COL32(219, 234, 254, 180), 3.0f);
-    dl->AddRect(r0, r1, IM_COL32(37, 99, 235, 255), 3.0f, 0, 1.8f);
-    if (part.hole_radius_m > 0.001f) {
-        dl->AddCircle(ImVec2(ox + len_px, oy), std::clamp(part.hole_radius_m * px_per_m, 3.0f, 22.0f),
-                      IM_COL32(220, 38, 38, 255), 16, 1.5f);
+    const float scale = std::min((size.x - 36.0f) / 0.60f, (size.y - 36.0f) / 0.25f);
+    const float length = part.length_m * scale;
+    const float half = 0.5f * part.width_m * scale;
+    const ImVec2 handle(ox + length, oy - half);
+    const auto *error = part.stadium_error();
+    dl->PushClipRect(p0, p1, true);
+    if (!error && std::isfinite(length) && std::isfinite(half) && length > 0 && half > 0) {
+        const ImVec2 lo(ox, oy - half), hi(ox + length, oy + half);
+        const float radius = part.is_stadium() ? half : 0.f;
+        dl->AddRectFilled(lo, hi, IM_COL32(219, 234, 254, 180), radius);
+        dl->AddRect(lo, hi, IM_COL32(37, 99, 235, 255), radius, 0, 1.8f);
+        if (part.is_stadium() && part.hole_radius_m > 0) {
+            dl->AddCircle(ImVec2(ox + 0.5f * length, oy), part.hole_radius_m * scale,
+                          IM_COL32(220, 38, 38, 255), 32, 1.5f);
+        }
+        dl->AddCircleFilled(handle, 5.5f, IM_COL32(37, 99, 235, 255));
     }
-    const ImVec2 handle(ox + len_px, oy - half_w_px);
-    dl->AddCircleFilled(handle, 5.5f, IM_COL32(37, 99, 235, 255));
-    char dim_lbl[64];
-    std::snprintf(dim_lbl, sizeof(dim_lbl), "%.0f x %.0f mm", part.length_m * 1000.0f, part.width_m * 1000.0f);
-    dl->AddText(ImVec2(p0.x + 8.0f, p1.y - 16.0f), IM_COL32(71, 85, 105, 255), dim_lbl);
-
+    dl->PopClipRect();
     ImGui::InvisibleButton("##sketch2d_canvas", size);
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const ImVec2 mp = ImGui::GetIO().MousePos;
-        part.length_m = std::clamp((mp.x - ox) / px_per_m, 0.04f, 0.60f);
-        part.width_m = std::clamp((std::abs(oy - mp.y) * 2.0f) / px_per_m, 0.015f, 0.25f);
-        modified = true;
+    auto *storage = ImGui::GetStateStorage();
+    const auto drag = ImGui::GetID("##sketch2d_drag");
+    const auto saved = ImGui::GetID("##sketch2d_saved");
+    if (ImGui::IsItemActivated()) {
+        const auto pos = ImGui::GetIO().MousePos;
+        storage->SetBool(drag, !error && std::hypot(pos.x - handle.x, pos.y - handle.y) <= 10.f);
+        storage->SetBool(saved, false);
     }
-    return modified;
+    bool changed = false;
+    if (ImGui::IsItemActive() && storage->GetBool(drag) && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const auto pos = ImGui::GetIO().MousePos;
+        const float l = std::clamp((pos.x - ox) / scale, 0.04f, 0.60f);
+        const float w = std::clamp(2.f * (oy - pos.y) / scale, 0.015f, 0.25f);
+        if (part.is_stadium() && (l < w || w <= 2.f * part.hole_radius_m)) {
+            ImGui::SetTooltip("Length must cover the width and the bore must fit inside the plate.");
+        } else if (part.length_m != l || part.width_m != w) {
+            if (!storage->GetBool(saved)) {
+                before_edit();
+                storage->SetBool(saved, true);
+            }
+            part.length_m = l;
+            part.width_m = w;
+            changed = true;
+        }
+    }
+    if (error) ImGui::TextWrapped("%s", error);
+    else ImGui::Text("%.2f x %.2f mm", part.length_m * 1000.0f, part.width_m * 1000.0f);
+    return changed;
 }
 
 bool draw_view_cube_and_triad(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size,
@@ -1989,12 +2006,13 @@ void AppWorkbench::draw_right_inspector() {
 
         if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
             ImGui::Separator();
-            changed |= draw_interactive_2d_sketch_canvas(params.active_part);
+            changed |= draw_interactive_2d_sketch_canvas(params.active_part, before_edit);
             ImGui::Text("Custom Part Sketch & Solid Feature:");
             const char *kinds[] = {"Rounded Arm/Plate", "Ring Duct", "NACA Airfoil Rib",
                                    "Hex Mount", "Custom Propeller", "Custom Body Shell", "Freeform OCCT B-Rep"};
             int k = static_cast<int>(params.active_part.sketch_kind);
             if (ImGui::Combo("Sketch Profile", &k, kinds, 7)) {
+                before_edit();
                 params.active_part.sketch_kind = static_cast<SketchShapeKind>(k);
                 params.active_part.freeform_mode = (params.active_part.sketch_kind == SketchShapeKind::FreeformBrep);
                 if (params.active_part.freeform_mode) init_default_freeform_sketch(params.active_part);

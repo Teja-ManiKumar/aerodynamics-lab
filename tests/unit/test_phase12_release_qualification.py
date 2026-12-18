@@ -388,7 +388,8 @@ def test_section14_safe_update_rollback_and_guards(tmp_path: Path) -> None:
         src_only = tmp_path / "src_only_checkout"
         for sub in (
             "apps/desktop", "apps/api/app/services", "packages/engineering-core", "packages/desktop_worker",
-            "packages/physics", "packages/geometry", "packages/optimization", "packages/shared-schemas/aeroforge_schemas",
+            "packages/aerolab", "packages/physics", "packages/geometry", "packages/optimization",
+            "packages/shared-schemas/aeroforge_schemas",
             "scripts", "data", "apps/native/src",
         ):
             src_p = REPO_ROOT / sub

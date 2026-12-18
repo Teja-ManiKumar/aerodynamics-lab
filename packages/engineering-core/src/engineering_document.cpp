@@ -1378,14 +1378,22 @@ std::filesystem::path resolve_writable_state_dir(
         std::error_code ec;
         create_directories_long_safe(dir, ec);
         if (ec) return false;
-        const auto probe = to_fs_path(dir / ".write_probe.tmp");
-        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) return false;
-        ofs << "ok";
-        ofs.close();
-        const bool good = !ofs.fail();
-        std::filesystem::remove(probe, ec);
-        return good;
+        // Never truncate an existing file or share a probe between callers.
+        const auto probe = to_fs_path(dir / (".write_probe." + generate_uuid_v4() + ".tmp"));
+#ifdef _WIN32
+        HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const bool good = WriteFile(h, "ok", 2, &written, nullptr) && written == 2;
+        return CloseHandle(h) && good;
+#else
+        const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0) return false;
+        const bool good = ::write(fd, "ok", 2) == 2;
+        const bool closed = ::close(fd) == 0;
+        return ::unlink(probe.c_str()) == 0 && closed && good;
+#endif
     };
 
 #ifdef _WIN32

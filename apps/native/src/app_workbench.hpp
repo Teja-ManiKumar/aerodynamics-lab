@@ -9,6 +9,7 @@
 #include "viewport_gl.hpp"
 #include "worker_ipc.hpp"
 #include "study_identity.hpp"
+#include "pro_panels_ui.hpp"
 
 #include <atomic>
 #include <array>
@@ -259,6 +260,7 @@ private:
     std::optional<PendingNativeSolve> pending_native_solve_;
     std::vector<lab::LiveRansProgress> pending_live_residuals_;
     float pending_progress_frac_ = 0.0f;
+    DrawingSheetState drawing_sheet_;
 };
 
 } // namespace aerolab

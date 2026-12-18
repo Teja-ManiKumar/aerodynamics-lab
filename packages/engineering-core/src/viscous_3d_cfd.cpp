@@ -7,7 +7,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include "lab/engineering_document.hpp"
 #include <fstream>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -3656,54 +3660,92 @@ void build_verification_cylinder_mesh(
     }
 }
 
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::string &vtk_path) {
-    if (!res.valid || res.nx < 2 || res.ny < 2 || res.nz < 2 ||
-        res.field_cp.size() != static_cast<std::size_t>(res.nx * res.ny * res.nz)) {
-        return false;
+bool has_complete_viscous_field(const ViscousCfdResult &r) {
+    if (!r.valid || r.nonfinite_detected) return false;
+    std::size_t count = 1;
+    for (int dim : {r.nx, r.ny, r.nz}) {
+        if (dim < 2 || count > static_cast<std::size_t>(std::numeric_limits<int>::max() / dim)) return false;
+        count *= dim;
     }
-    std::ofstream fout(vtk_path);
-    if (!fout.is_open()) {
-        return false;
+    if (r.cell_centroids_m.size() != count || r.field_solid.size() != count) return false;
+    for (const auto *f : {&r.field_cp, &r.field_mach, &r.field_p_pa, &r.field_u, &r.field_v,
+                          &r.field_w, &r.field_temp_k}) {
+        if (f->size() != count || !std::all_of(f->begin(), f->end(), [](float x) { return std::isfinite(x); }))
+            return false;
     }
-    const double dx = (res.domain_max_m[0] - res.domain_min_m[0]) / static_cast<double>(res.nx);
-    const double dy = (res.domain_max_m[1] - res.domain_min_m[1]) / static_cast<double>(res.ny);
-    const double dz = (res.domain_max_m[2] - res.domain_min_m[2]) / static_cast<double>(res.nz);
-    const int n_pts = res.nx * res.ny * res.nz;
-    fout << "# vtk DataFile Version 3.0\n";
-    fout << "Aerodynamics Lab 3D Viscous FVM Volumetric Field\n";
-    fout << "ASCII\n";
-    fout << "DATASET STRUCTURED_POINTS\n";
-    fout << "DIMENSIONS " << res.nx << " " << res.ny << " " << res.nz << "\n";
-    fout << "ORIGIN " << (res.domain_min_m[0] + 0.5 * dx) << " "
-         << (res.domain_min_m[1] + 0.5 * dy) << " "
-         << (res.domain_min_m[2] + 0.5 * dz) << "\n";
-    fout << "SPACING " << dx << " " << dy << " " << dz << "\n";
-    fout << "POINT_DATA " << n_pts << "\n";
+    for (const auto &pt : r.cell_centroids_m)
+        for (double x : pt)
+            if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<float>::max()) return false;
+    return true;
+}
 
-    auto write_scalar = [&](const char *name, const std::vector<float> &vec) {
-        fout << "SCALARS " << name << " float 1\nLOOKUP_TABLE default\n";
-        for (int k = 0; k < res.nz; ++k) {
-            for (int j = 0; j < res.ny; ++j) {
-                for (int i = 0; i < res.nx; ++i) {
-                    const std::size_t id = static_cast<std::size_t>((i * res.ny + j) * res.nz + k);
-                    fout << vec[id] << "\n";
-                }
-            }
-        }
-    };
-    write_scalar("Cp", res.field_cp);
-    write_scalar("Mach", res.field_mach);
-    write_scalar("Temperature_K", res.field_temp_k);
-    fout << "VECTORS Velocity_m_s float\n";
-    for (int k = 0; k < res.nz; ++k) {
-        for (int j = 0; j < res.ny; ++j) {
-            for (int i = 0; i < res.nx; ++i) {
-                const std::size_t id = static_cast<std::size_t>((i * res.ny + j) * res.nz + k);
-                fout << res.field_u[id] << " " << res.field_v[id] << " " << res.field_w[id] << "\n";
-            }
-        }
+namespace {
+
+// VTK uses x-fastest indexing. Solver storage is z-fastest. Preserve the actual
+// sample coordinates, including stretched grids and displaced cut-cell centroids.
+bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &path, bool xml) {
+    if (!has_complete_viscous_field(r)) return false;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    const std::string extent = "0 " + std::to_string(r.nx - 1) + " 0 " + std::to_string(r.ny - 1) +
+                               " 0 " + std::to_string(r.nz - 1);
+    const std::string status = r.converged ? "CONVERGED" : "NOT CONVERGED";
+    const auto n = r.field_cp.size();
+    if (xml) {
+        out << "<?xml version=\"1.0\"?>\n<!-- DEVELOPMENT | unvalidated | " << status << " -->\n"
+            << "<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+            << "<StructuredGrid WholeExtent=\"" << extent << "\"><Piece Extent=\"" << extent << "\">\n"
+            << "<Points>\n";
+    } else {
+        out << "# vtk DataFile Version 3.0\nAerodynamics Lab | DEVELOPMENT | unvalidated | " << status
+            << "\nASCII\nDATASET STRUCTURED_GRID\nDIMENSIONS " << r.nx << ' ' << r.ny << ' ' << r.nz
+            << "\nPOINTS " << n << " double\n";
     }
-    return static_cast<bool>(fout);
+    auto array = [&](const char *name, const char *type, int components, auto emit) {
+        if (xml) {
+            out << "<DataArray type=\"" << type << "\" Name=\"" << name << "\" NumberOfComponents=\""
+                << components << "\" format=\"ascii\">\n";
+        }
+        for (int k = 0; k < r.nz; ++k)
+            for (int j = 0; j < r.ny; ++j)
+                for (int i = 0; i < r.nx; ++i)
+                    emit((i * r.ny + j) * r.nz + k);
+        if (xml) out << "</DataArray>\n";
+    };
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    array("Coordinates_m", "Float64", 3, [&](int id) {
+        const auto &pt = r.cell_centroids_m[id];
+        out << pt[0] << ' ' << pt[1] << ' ' << pt[2] << '\n';
+    });
+    if (xml) out << "</Points>\n<PointData Scalars=\"Cp\" Vectors=\"Velocity_m_s\">\n";
+    else out << "POINT_DATA " << n << '\n';
+    out << std::setprecision(std::numeric_limits<float>::max_digits10);
+    auto scalar = [&](const char *name, const std::vector<float> &v) {
+        if (!xml) out << "SCALARS " << name << " float 1\nLOOKUP_TABLE default\n";
+        array(name, "Float32", 1, [&](int id) { out << v[id] << '\n'; });
+    };
+    scalar("Cp", r.field_cp);
+    scalar("Pressure_Pa", r.field_p_pa);
+    scalar("Mach", r.field_mach);
+    scalar("Temperature_K", r.field_temp_k);
+    if (!xml) out << "SCALARS Solid unsigned_char 1\nLOOKUP_TABLE default\n";
+    array("Solid", "UInt8", 1, [&](int id) { out << int(r.field_solid[id]) << '\n'; });
+    if (!xml) out << "VECTORS Velocity_m_s float\n";
+    array("Velocity_m_s", "Float32", 3, [&](int id) {
+        out << r.field_u[id] << ' ' << r.field_v[id] << ' ' << r.field_w[id] << '\n';
+    });
+    if (xml) out << "</PointData>\n</Piece></StructuredGrid></VTKFile>\n";
+    return out && atomic_write_file(path, out.str()).ok;
+}
+
+} // namespace
+
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path) {
+    return write_viscous_grid(res, path, false);
+}
+
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path) {
+    return write_viscous_grid(res, path, true);
 }
 
 PoiseuilleValidationResult validate_poiseuille_channel_bc(

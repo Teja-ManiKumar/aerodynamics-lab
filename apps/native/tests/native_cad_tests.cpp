@@ -130,6 +130,18 @@ static void run_phase11_native_tests() {
     const auto resolved_cache = lab::resolve_writable_state_dir(pkg_dir, "cache");
     LAB_CHECK(!resolved_cache.empty());
     LAB_CHECK(!std::filesystem::exists(pkg_dir / ".local"));
+    {
+        const auto subdir = "cache/check-" + lab::generate_uuid_v4();
+        const auto isolated = lab::resolve_writable_state_dir(pkg_dir, subdir);
+        const auto sentinel = isolated / ".write_probe.tmp";
+        LAB_CHECK(lab::atomic_write_file(sentinel, "keep").ok);
+        LAB_CHECK(lab::resolve_writable_state_dir(pkg_dir, subdir) == isolated);
+        std::string token;
+        std::ifstream(sentinel) >> token;
+        LAB_CHECK(token == "keep");
+        LAB_CHECK(std::filesystem::remove(sentinel));
+        LAB_CHECK(std::filesystem::remove(isolated));
+    }
     const std::string rc_str = resolved_cache.lexically_normal().string();
     const std::string pkg_str = pkg_dir.lexically_normal().string();
     LAB_CHECK(rc_str.rfind(pkg_str, 0) != 0);
@@ -3297,6 +3309,19 @@ static void run_audit_remediation_native_tests() {
         std::cerr << "CFD failed banner: " << wb->export_banner << "\n";
     }
     LAB_CHECK(wb->cfd_fea_cache.has_viscous_3d && wb->cfd_fea_cache.n_fluid_cells > 1000);
+
+    // An invalid follow-up must not leave the last successful field on screen.
+    wb->params.show_isosurface = true;
+    wb->rebuild_geometry();
+    aerolab::rebuild_isosurface_and_vectors(wb->scene, wb->params, wb->cfd_fea_cache, nullptr);
+    LAB_CHECK(!wb->cfd_fea_cache.velocity_cone_lines.empty());
+    wb->analysis_scene.indices[1] = wb->analysis_scene.indices[0];
+    wb->run_viscous_3d_cfd_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->export_banner.find("INVALID_MESH") != std::string::npos);
+    LAB_CHECK(!wb->cfd_fea_cache.has_field && wb->cfd_fea_cache.velocity_cone_lines.empty() &&
+              wb->cfd_fea_cache.isosurface_indices.empty() && wb->cfd_fea_cache.cfd_result_sha256.empty());
+    wb->params.show_isosurface = false;
 
     // D06 & D18: Opposing mates order-independence & duplicate mate redundant constraint count
     {

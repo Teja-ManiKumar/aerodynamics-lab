@@ -1,5 +1,7 @@
 #include "viewport_post_and_sharing.hpp"
 #include "pro_panels_ui.hpp"
+#include "cad_mesh_builder.hpp"
+#include "lab/industrial_extensions.hpp"
 #include "lab/ecosystem_bridges.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/peer_bundle.hpp"
@@ -195,18 +197,31 @@ void build_volume_marching_tets_isosurface(
     const float cg = std::clamp(1.0f - std::abs(tnorm - 0.5f) * 1.6f, 0.15f, 0.92f);
     const float cb = std::clamp(1.6f * (1.0f - tnorm), 0.1f, 0.95f);
 
-    // Prefer genuine 3D Volumetric Marching Tetrahedra when solved volume cells exist
-    if (cache.last_cfd_mesh.valid && cache.last_unstruct_rans.valid &&
-        cache.last_unstruct_rans.cell_p_pa.size() == cache.last_cfd_mesh.cells.size()) {
+    const bool current = params.show_isosurface && cache.has_field && std::isfinite(thr) &&
+                         cache.design_rev_hash == compute_design_revision_hash(params);
+    if (current && cache.has_viscous_3d) {
+        const auto iso = lab::extract_cfd_isosurface_marching_tets(cache.viscous_res, 1, thr);
+        for (std::size_t i = 0; i < iso.verts.size(); ++i) {
+            const auto &p = iso.verts[i];
+            const auto &n = iso.normals[i];
+            cache.isosurface_verts.push_back({p[0], p[1], p[2], n[0], n[1], n[2], cr, cg, cb, thr});
+        }
+        cache.isosurface_indices = iso.indices;
+    } else if (current && cache.last_cfd_mesh.valid && cache.last_unstruct_rans.valid &&
+               !cache.last_unstruct_rans.nonfinite_detected && params.airspeed_m_s >= 1.0f &&
+               cache.last_unstruct_rans.cell_p_pa.size() == cache.last_cfd_mesh.cells.size()) {
         const auto &mesh = cache.last_cfd_mesh;
         const auto &rans = cache.last_unstruct_rans;
         const std::size_t nn = mesh.nodes_m.size();
-        const float q_dyn = std::max(50.0f, 0.5f * 1.225f * params.airspeed_m_s * params.airspeed_m_s);
-
+        // Use the conformal study's freestream pressure and Mach definition, q = gamma p M² / 2.
+        const double p_inf = lab::UnstructuredCompRansConfig{}.static_pressure_pa;
+        const double temp = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
+        const double mach = params.airspeed_m_s / std::sqrt(1.4 * 287.052874 * temp);
+        const double q_dyn = 0.7 * p_inf * mach * mach;
         std::vector<float> node_cp(nn, 0.0f);
         std::vector<int> node_cnt(nn, 0);
         for (std::size_t ci = 0; ci < mesh.cells.size(); ++ci) {
-            const float cp_c = static_cast<float>((rans.cell_p_pa[ci] - 101325.0) / q_dyn);
+            const float cp_c = static_cast<float>((rans.cell_p_pa[ci] - p_inf) / q_dyn);
             for (auto nid : mesh.cells[ci].node_indices) {
                 if (nid < nn) {
                     node_cp[nid] += cp_c;
@@ -219,7 +234,9 @@ void build_volume_marching_tets_isosurface(
         }
 
         for (const auto &c : mesh.cells) {
-            if (c.node_indices.size() >= 8) {
+            if (std::any_of(c.node_indices.begin(), c.node_indices.end(),
+                            [&](auto id) { return id >= nn || !std::isfinite(node_cp[id]); })) continue;
+            if (c.node_indices.size() == 8) {
                 const std::uint32_t h[8]{
                     c.node_indices[0], c.node_indices[1], c.node_indices[2], c.node_indices[3],
                     c.node_indices[4], c.node_indices[5], c.node_indices[6], c.node_indices[7],
@@ -771,7 +788,7 @@ bool import_external_file_cpp(
     } else if (ext_l == ".pol") {
         const auto pol = lab::parse_xfoil_polar_cpp(txt);
         if (pol.valid) {
-            export_banner = "C++20 Imported XFOIL Polar (" + pol.airfoil + "): CLmax=" + std::to_string(pol.cl_max) + " L/Dmax=" + std::to_string(pol.ld_max);
+            export_banner = "Preview of supplied XFOIL samples (" + pol.airfoil + "): CLmax=" + std::to_string(pol.cl_max) + " L/Dmax=" + std::to_string(pol.ld_max);
             return true;
         }
     } else if (ext_l == ".param") {
@@ -783,7 +800,7 @@ bool import_external_file_cpp(
     } else if (ext_l == ".csv") {
         const auto lg = lab::parse_flight_telemetry_csv_cpp(txt);
         if (lg.valid) {
-            export_banner = "C++20 Imported " + lg.format + " (" + std::to_string(lg.samples) + " rows, rate=" + std::to_string(lg.loop_rate_hz) + " Hz)";
+            export_banner = "Log preview " + lg.format + " (" + std::to_string(lg.samples) + " rows, mean sample rate=" + std::to_string(lg.loop_rate_hz) + " Hz)";
             return true;
         }
     }

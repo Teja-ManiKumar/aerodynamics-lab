@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cad_types.hpp"
+#include "lab/live_aero_vlm_cad.hpp"
 #include "lab/control_compiler_pro.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "viewport_gl.hpp"
@@ -38,7 +39,19 @@ void draw_control_node_editor_window(
     WorkerIPC *ipc,
     std::string &export_banner);
 
+struct DrawingSheetState {
+    struct Balloon { std::string label; float nx, ny; };
+    std::string project_id;
+    char title[128]{};
+    std::vector<Balloon> balloons;
+    std::string projected_mesh;
+    float extent_m = 0;
+    std::array<std::vector<lab::HlrProjectedSegment>, 3> projections;
+};
+
 void draw_y145_drawing_sheet_window(
+    DrawingSheetState &sheet,
+    const std::string &project_id,
     AircraftDesignParams &params,
     const GeneratedCADScene &scene,
     WorkerIPC *ipc,
