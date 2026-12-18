@@ -2344,10 +2344,14 @@ void AppWorkbench::draw_results_panel() {
         }
     }
     if (cfd_fea_cache.has_field) {
+        const auto &study = cfd_fea_cache;
+        const char *load = study.has_conformal_fea ? study.last_conformal_fea_res.load_source_label.c_str()
+                         : study.has_nonlinear_fea ? study.nonlinear_res.load_source_label.c_str()
+                         : "Unavailable";
         ImGui::TextWrapped("Active CFD: %s | Structural: %s | Load Source: %s",
-                           cfd_fea_cache.aero_solver_label.c_str(),
-                           cfd_fea_cache.structural_solver_label.c_str(),
-                           cfd_fea_cache.structural_loaded_from_cfd ? "Coupled CFD Pressure" : "Analytical / Elliptical");
+                           study.aero_solver_label.empty() ? "Unavailable" : study.aero_solver_label.c_str(),
+                           study.structural_solver_label.empty() ? "Unavailable" : study.structural_solver_label.c_str(),
+                           load);
         if (!cfd_fea_cache.cfd_source_study_id.empty()) {
             ImGui::TextDisabled("Coupled from CFD Study: %s", short_sha(cfd_fea_cache.cfd_source_study_id).c_str());
         }

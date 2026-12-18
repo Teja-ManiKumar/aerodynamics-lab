@@ -3467,7 +3467,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         } else if (cfd_fea->has_conformal_fea) {
             summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
         } else {
-            summary.active_struct_solver_method = "C3D8 (Q1 Hex) FEM";
+            summary.active_struct_solver_method = "Not Solved";
         }
         if (std::isfinite(cfd_fea->structural_fos)) {
             if (params.family == VehicleFamily::CustomPart) {

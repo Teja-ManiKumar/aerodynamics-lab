@@ -4308,6 +4308,59 @@ static void run_f1_foundation_native_tests() {
         wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
         LAB_CHECK(wb->evidence.result_sha256.size() == 64 && wb->evidence.result_sha256 != tdig_1);
 
+        // A fluid field alone cannot supply an unavailable stress or load source.
+        wb->new_project(aerolab::VehicleFamily::Multirotor);
+        wb->params.prop_pitch_deg = 16.5f;
+        wb->rebuild_geometry();
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        wb->wait_for_native_solver();
+        {
+            const auto &partial = wb->cfd_fea_cache;
+            LAB_CHECK(partial.has_field && partial.last_unstruct_rans.valid && !partial.panel_cp.empty());
+            LAB_CHECK(!partial.has_conformal_fea && partial.panel_vm_mpa.empty());
+            LAB_CHECK(partial.structural_solver_label.empty() && !std::isfinite(partial.peak_vm_mpa));
+            LAB_CHECK(!std::isfinite(partial.max_disp_mm) && !partial.structural_loaded_from_cfd);
+            LAB_CHECK(wb->shading_mode == aerolab::ShadingMode::SurfaceCp);
+            LAB_CHECK(!wb->doc_meta.evidence_records.empty());
+            const auto &saved = wb->doc_meta.evidence_records.back();
+            LAB_CHECK(saved.summary.find("FEA unavailable") != std::string::npos);
+            LAB_CHECK(saved.summary.find("FEA VM=") == std::string::npos);
+            LAB_CHECK(!saved.metrics.find("load_source") && !saved.metrics.find("peak_vm_mpa"));
+            LAB_CHECK(!saved.metrics.find("mass_consistency_status") && !saved.metrics.find("max_disp_mm"));
+            LAB_CHECK(saved.metrics.find("structural_field_available") &&
+                      !saved.metrics.find("structural_field_available")->get_bool());
+            LAB_CHECK(saved.metrics.find("execution_status")->get_string() == "PARTIAL");
+
+            // Verify the direction against the published RANS field, not the potential-flow prepass.
+            LAB_CHECK(!partial.streamlines_3d.empty());
+            const auto &cells = partial.last_cfd_mesh.cells;
+            const auto &vel = partial.last_unstruct_rans.cell_vel_m_s;
+            LAB_CHECK(!cells.empty() && cells.size() == vel.size());
+            for (const auto &line : partial.streamlines_3d) {
+                LAB_CHECK(line.size() > 1);
+                const auto &p = line.front();
+                auto distance2 = [&](const auto &cell) {
+                    double sum = 0.0;
+                    for (int k = 0; k < 3; ++k) {
+                        const double delta = cell.centroid_m[k] - p[k];
+                        sum += delta * delta;
+                    }
+                    return sum;
+                };
+                const auto nearest = std::min_element(cells.begin(), cells.end(),
+                    [&](const auto &x, const auto &y) { return distance2(x) < distance2(y); });
+                const auto &u = vel[nearest - cells.begin()];
+                double dot = 0.0, du = 0.0, dx = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    const double step = line[1][k] - p[k];
+                    dot += u[k] * step;
+                    du += u[k] * u[k];
+                    dx += step * step;
+                }
+                LAB_CHECK(dot > 0 && dot / std::sqrt(du * dx) > 0.99999999);
+            }
+        }
+
         // 3. §30 Reloaded unconverged study history preserves converged=false + Conformal 3D C3D8I label & digest
         wb->new_project(aerolab::VehicleFamily::CustomPart);
         wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
@@ -4333,6 +4386,15 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(!wb->cfd_fea_cache.last_conformal_fea_res.structural_fos_available);
         LAB_CHECK(std::isnan(wb->cfd_fea_cache.structural_fos));
         LAB_CHECK(wb->cfd_fea_cache.structural_solver_label == "Native Conformal C3D8I FEM");
+        LAB_CHECK(wb->cfd_fea_cache.structural_loaded_from_cfd);
+        LAB_CHECK(wb->cfd_fea_cache.cfd_source_study_id.empty());
+        LAB_CHECK(wb->shading_mode == aerolab::ShadingMode::StressVonMises);
+        const auto &coupled_metrics = wb->doc_meta.evidence_records.back().metrics;
+        LAB_CHECK(coupled_metrics.find("load_source") && coupled_metrics.find("load_source")->get_string() ==
+                  wb->cfd_fea_cache.last_conformal_fea_res.load_source_label);
+        LAB_CHECK(coupled_metrics.find("structural_field_available") &&
+                  coupled_metrics.find("structural_field_available")->get_bool());
+        LAB_CHECK(coupled_metrics.find("peak_vm_mpa") && coupled_metrics.find("max_disp_mm"));
         const std::string conf_digest = wb->cfd_fea_cache.result_sha256;
         LAB_CHECK(conf_digest.size() == 64);
 

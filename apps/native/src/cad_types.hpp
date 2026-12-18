@@ -756,8 +756,8 @@ struct EmbeddedCfdFeaCache {
     double cfd_ref_dynamic_pressure_pa = 0.0;
     double cfd_ref_pressure_pa = 0.0;
     double peak_suction_cp = 0.0;
-    double peak_vm_mpa = 0.0;
-    double max_disp_mm = 0.0;
+    double peak_vm_mpa = std::numeric_limits<double>::quiet_NaN();
+    double max_disp_mm = std::numeric_limits<double>::quiet_NaN();
     double structural_fos = std::numeric_limits<double>::quiet_NaN();
     double min_y_plus_val = 0.0;
     double max_y_plus_val = 0.0;

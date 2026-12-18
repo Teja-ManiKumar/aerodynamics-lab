@@ -1420,20 +1420,27 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                                      done.kind == PendingNativeSolve::Kind::Conformal3D);
         const bool is_struct_study = (done.kind == PendingNativeSolve::Kind::NonlinearFea ||
                                       done.kind == PendingNativeSolve::Kind::Conformal3D);
-        if (is_fluid_study) {
+        if (is_fluid_study && cfd_fea_cache.n_fluid_cells > 0) {
             if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
             if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
             if (cfd_fea_cache.n_fluid_cells > 0) m.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
         }
-        if (is_struct_study) {
-            if (cfd_fea_cache.peak_vm_mpa > 0.0) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-            if (cfd_fea_cache.max_disp_mm > 0.0) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-            if (!cfd_fea_cache.nonlinear_res.load_source_label.empty()) {
-                m.set("load_source", cfd_fea_cache.nonlinear_res.load_source_label);
-            }
-            if (!cfd_fea_cache.nonlinear_res.equilibrium.mass_consistency_status.empty()) {
-                m.set("mass_consistency_status", cfd_fea_cache.nonlinear_res.equilibrium.mass_consistency_status);
-            }
+        const bool conformal = done.kind == PendingNativeSolve::Kind::Conformal3D;
+        if (conformal) {
+            m.set("fluid_field_available", !cfd_fea_cache.panel_cp.empty());
+            m.set("structural_field_available", cfd_fea_cache.has_conformal_fea);
+            m.set("structural_termination", cfd_fea_cache.last_conformal_fea_res.termination_reason);
+        }
+        if (is_struct_study && (!conformal || cfd_fea_cache.has_conformal_fea)) {
+            if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
+            if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
+            const auto record_structure = [&](const auto &result) {
+                if (!result.load_source_label.empty()) m.set("load_source", result.load_source_label);
+                if (!result.equilibrium.mass_consistency_status.empty())
+                    m.set("mass_consistency_status", result.equilibrium.mass_consistency_status);
+            };
+            if (conformal) record_structure(cfd_fea_cache.last_conformal_fea_res);
+            else record_structure(cfd_fea_cache.nonlinear_res);
         }
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
@@ -1499,7 +1506,7 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             ev.metrics = std::move(m);
             cfd_fea_cache.active_study_id = rec.study_id;
             cfd_fea_cache.cfd_source_study_id = rec.cfd_source_study_id;
-            cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();
+            if (!conformal) cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();
             rec.accepted = false;
             rec.summary = done.export_banner;
             study_history.push_back(std::move(rec));
@@ -1845,7 +1852,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfd_fea_cache.has_viscous_3d && cfd_fea_cache.viscous_res.valid &&
             cfd_fea_cache.viscous_res.spatial_convergence_qualified &&
             cfd_fea_cache.viscous_res.physical_validation_ok;
-        cfd_source_snap = cfd_fea_cache.structural_loaded_from_cfd
+        // A conformal run produces its own pressure. A separate FEA may inherit an upstream study.
+        cfd_source_snap = !cfd_fea_cache.cfd_source_study_id.empty()
             ? cfd_fea_cache.cfd_source_study_id : cfd_fea_cache.active_study_id;
     } else if (std::abs(evidence.lift_n) > 1e-12) {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
@@ -2147,7 +2155,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
         const double q_ref_cfd = 0.5 * air_density_snap * airspeed * airspeed;
-        if ((have_rans_cp || have_pot_cp) && q_ref_cfd > 0.0) {
+        if ((done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && q_ref_cfd > 0.0) {
             fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
             fea_cfg.tri_verts = v_pos;
             fea_cfg.tri_indices = idx_copy;
@@ -2205,10 +2213,13 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
             const bool fluid_conv = rans_ok ? done.updated_cache.last_unstruct_rans.converged
                                             : cfd_res.valid && cfd_res.converged;
-            const bool struct_conv = fea_res.valid && fea_res.converged;
+            const bool stress_available = fea_res.valid && !fea_res.nonfinite_detected &&
+                !fea_mesh.quad_faces.empty() && fea_res.quad_vm_mpa.size() == fea_mesh.quad_faces.size() &&
+                std::isfinite(fea_res.peak_von_mises_mpa) && std::isfinite(fea_res.max_disp_mm);
+            const bool struct_conv = stress_available && fea_res.converged;
             done.fluid_participant_ok = fluid_conv;
             done.struct_participant_ok = struct_conv;
-            done.updated_cache.has_field = cfd_res.valid || rans_ok || fea_res.valid;
+            done.updated_cache.has_field = cfd_res.valid || rans_ok || stress_available;
             done.updated_cache.cfd_mesh_refusal_reason.clear();
             if (!done.updated_cache.has_field) {
                 done.failed = true;
@@ -2239,9 +2250,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;
                     done.updated_cache.panel_cp = cfd_res.tri_cp;
                 }
-                if (cfd_res.valid) {
+                if (rans_ok || cfd_res.valid) {
+                    const auto &velocity = rans_ok ? done.updated_cache.last_unstruct_rans.cell_vel_m_s
+                                                   : cfd_res.cell_vel_m_s;
                     done.updated_cache.streamlines_3d.clear();
-                    if (!cfd_res.cell_vel_m_s.empty() && !cfd_mesh.cells.empty()) {
+                    if (velocity.size() == cfd_mesh.cells.size() && !velocity.empty()) {
                         std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
                         for (const auto &vp_pt : v_pos) {
                             for (int d = 0; d < 3; ++d) { bmin[d] = std::min<double>(bmin[d], vp_pt[d]); bmax[d] = std::max<double>(bmax[d], vp_pt[d]); }
@@ -2260,7 +2273,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                         const double d2 = (cc[0] - p[0]) * (cc[0] - p[0]) + (cc[1] - p[1]) * (cc[1] - p[1]) + (cc[2] - p[2]) * (cc[2] - p[2]);
                                         if (d2 < bd2) { bd2 = d2; best_c = ci; }
                                     }
-                                    const auto &uv = cfd_res.cell_vel_m_s[best_c];
+                                    const auto &uv = velocity[best_c];
                                     const double um = std::max(0.5, std::sqrt(uv[0] * uv[0] + uv[1] * uv[1] + uv[2] * uv[2]));
                                     const double ds = (0.09 * char_l) / um;
                                     p[0] += uv[0] * ds; p[1] += uv[1] * ds; p[2] += uv[2] * ds;
@@ -2270,7 +2283,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                         }
                     }
                 }
-                if (fea_res.valid && !fea_mesh.quad_faces.empty()) {
+                done.updated_cache.last_conformal_fea_res.termination_reason = fea_res.termination_reason;
+                if (stress_available) {
+                    done.updated_cache.structural_loaded_from_cfd =
+                        fea_cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure;
+                    done.updated_cache.structural_solver_label = "Native Conformal C3D8I FEM";
                     done.updated_cache.has_conformal_fea = true;
                     done.updated_cache.last_conformal_fea_res = fea_res;
                     done.updated_cache.n_solid_elems = fea_res.n_elements;
@@ -2303,26 +2320,37 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                         done.updated_cache.panel_vm_mpa[t] = fea_res.quad_vm_mpa[best_q];
                     }
                 }
-                char msg[300];
+                // Report only the fields actually produced by each participant.
                 const auto &rr = done.updated_cache.last_unstruct_rans;
+                auto &cache = done.updated_cache;
+                char fluid[240], structure[160];
                 if (rr.valid) {
-                    std::snprintf(msg, sizeof(msg),
-                                  "Comp-RANS Conformal [%s]: CL=%.3f CD=%.4f m_imb=%.2f%% clamps=%d | FEA VM=%.1f MPa",
-                                  rr.termination_reason.c_str(), rr.cl, rr.cd, rr.global_mass_imbalance_pct,
-                                  rr.clamp_activations, fea_res.peak_von_mises_mpa);
+                    cache.aero_solver_label = "Native Conformal Unstruct Comp-RANS";
+                    std::snprintf(fluid, sizeof(fluid), "Comp-RANS Conformal [%s] m_imb=%.2f%% clamps=%d",
+                                  rr.termination_reason.c_str(), rr.global_mass_imbalance_pct, rr.clamp_activations);
+                } else if (cfd_res.valid) {
+                    cache.aero_solver_label = "Native Conformal Potential Screening";
+                    std::snprintf(fluid, sizeof(fluid), "Potential Screening Conformal: CFD=%d cells", cfd_res.n_cells);
                 } else {
-                    std::snprintf(msg, sizeof(msg),
-                                  "Potential Screening Conformal: CFD=%d cells (CL=%.3f CD=%.4f) | FEA=%d elems (VM=%.1f MPa)",
-                                  cfd_res.n_cells, cfd_res.cl, cfd_res.cd, fea_res.n_elements,
-                                  fea_res.peak_von_mises_mpa);
+                    std::snprintf(fluid, sizeof(fluid), "CFD unavailable");
                 }
-                done.updated_cache.structural_material_id = fea_cfg.material_id;
-                done.updated_cache.structural_youngs_modulus_pa = fea_cfg.youngs_modulus_pa;
-                done.updated_cache.aero_solver_label = rr.valid ? "Native Conformal Unstruct Comp-RANS" : "Native Conformal Potential Screening";
-                done.updated_cache.structural_solver_label = "Native Conformal C3D8I FEM";
-                done.updated_cache.status_summary = msg;
-                done.export_banner = msg;
-                done.suggested_shading = ShadingMode::StressVonMises;
+                std::string summary = fluid;
+                if (std::isfinite(cache.integrated_cl) && std::isfinite(cache.integrated_cd)) {
+                    std::snprintf(fluid, sizeof(fluid), " CL=%.3f CD=%.4f", cache.integrated_cl, cache.integrated_cd);
+                    summary += fluid;
+                }
+                if (stress_available) {
+                    cache.structural_material_id = fea_cfg.material_id;
+                    cache.structural_youngs_modulus_pa = fea_cfg.youngs_modulus_pa;
+                    std::snprintf(structure, sizeof(structure), "FEA VM=%.5g MPa [%s]",
+                                  cache.peak_vm_mpa, fea_res.termination_reason.c_str());
+                } else {
+                    std::snprintf(structure, sizeof(structure), "FEA unavailable [%s]", fea_res.termination_reason.c_str());
+                }
+                cache.status_summary = summary + " | " + structure;
+                done.export_banner = cache.status_summary;
+                done.suggested_shading = stress_available ? ShadingMode::StressVonMises :
+                    (cache.panel_cp.empty() ? ShadingMode::ShadedEdges : ShadingMode::SurfaceCp);
             }
         }
         {
