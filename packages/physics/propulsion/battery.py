@@ -91,14 +91,18 @@ class BatteryPack:
         else:
             self._r_pack = spec.internal_resistance_ohm
 
-    def _require_r(self) -> float:
+    def _require_r(self, *, for_power: bool = False) -> float:
         if self._r_pack is None:
             raise PowertrainError(
                 f"battery {self.spec.id!r} has unknown internal resistance — "
                 "cannot compute voltage sag; supply a measured value"
             )
-        if not math.isfinite(self._r_pack) or self._r_pack <= 0:
-            raise ValueError("internal resistance must be finite and positive")
+        if not math.isfinite(self._r_pack) or self._r_pack < 0:
+            raise ValueError("internal resistance must be finite and nonnegative")
+        # A constrained current-replay fit may assign all sag to polarization.
+        # Only a positive series resistance defines a finite collapse boundary.
+        if for_power and self._r_pack == 0:
+            raise ValueError("constant-power model requires positive series resistance")
         return self._r_pack
 
     def _ocv_cell_in_support(self, soc_pct: float) -> float:
@@ -154,7 +158,7 @@ class BatteryPack:
         """The constant-power collapse boundary V_th^2 / (4 R) with
         V_th = V_oc(SOC) - V_rc: above it the quadratic V_bus^2 - V_th*V_bus
         + P*R = 0 has no real root (no feasible operating point)."""
-        r = self._require_r()
+        r = self._require_r(for_power=True)
         v_th = self._source_voltage(soc_pct, v_rc_v)
         # The quadratic bound assumes a positive source. With no positive
         # bus voltage there is no positive discharge operating point.
@@ -187,7 +191,7 @@ class BatteryPack:
             raise ValueError("discharge power must be finite")
         if power_w < 0.0:
             raise ValueError("constant-power solve covers discharge only (power_w >= 0)")
-        r = self._require_r()
+        r = self._require_r(for_power=True)
         v_th = self._source_voltage(soc_pct, v_rc_v)
         if power_w == 0.0:
             if v_th <= 0.0:

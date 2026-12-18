@@ -324,3 +324,18 @@ def test_positive_discharge_power_requires_positive_source_voltage():
     assert pack.soc_after(50., 1., 0.) == 50.
     with pytest.raises(ValueError):
         pack.soc_after(50., 1., -1.)
+
+
+def test_zero_series_fit_supports_current_replay_without_a_finite_power_limit():
+    # The SIT nonnegative calibration can place the instantaneous term on
+    # its zero bound. Polarization is calculated separately by the caller.
+    pack = BatteryPack(battery().model_copy(update={"internal_resistance_ohm": 0.0}))
+    assert pack.voltage_under_load(50., 2.) == pack.ocv_pack(50.)
+    with pytest.raises(ValueError):
+        pack.max_deliverable_power_w(50.)
+    with pytest.raises(ValueError):
+        pack.solve_constant_power(50., 2.)
+    for r in (-0.01, float("nan"), float("inf")):
+        invalid = BatteryPack(battery().model_copy(update={"internal_resistance_ohm": r}))
+        with pytest.raises(ValueError):
+            invalid.voltage_under_load(50., 2.)
