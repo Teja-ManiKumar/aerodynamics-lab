@@ -21,21 +21,25 @@ def box_inertia(mass_kg: float, sx: float, sy: float, sz: float) -> np.ndarray:
             raise ValueError("box dimensions must be finite and > 0")
     if mass_kg < 0.0 or not np.isfinite(mass_kg):
         raise ValueError("mass must be finite and >= 0")
-    return np.diag(
-        [
-            mass_kg / 12.0 * (sy * sy + sz * sz),
-            mass_kg / 12.0 * (sx * sx + sz * sz),
-            mass_kg / 12.0 * (sx * sx + sy * sy),
-        ]
+    moments = (
+        mass_kg / 12.0 * (sy * sy + sz * sz),
+        mass_kg / 12.0 * (sx * sx + sz * sz),
+        mass_kg / 12.0 * (sx * sx + sy * sy),
     )
+    if not np.all(np.isfinite(moments)):
+        raise ValueError("box inertia is outside the representable range")
+    return np.diag(moments)
 
 
 def cylinder_inertia_z(mass_kg: float, radius_m: float, height_m: float) -> np.ndarray:
     """Solid cylinder inertia about CoG axes, cylinder axis = z (diagonal 3x3)."""
-    if radius_m <= 0.0 or height_m <= 0.0 or not np.isfinite(mass_kg) or mass_kg < 0.0:
-        raise ValueError("cylinder dimensions and mass must be finite and > 0")
-    i_xx = mass_kg / 12.0 * (3.0 * radius_m**2 + height_m**2)
-    i_zz = 0.5 * mass_kg * radius_m**2
+    if not np.all(np.isfinite((radius_m, height_m, mass_kg))) or radius_m <= 0 or height_m <= 0 or mass_kg < 0:
+        raise ValueError("cylinder dimensions must be finite and positive and mass finite and nonnegative")
+    radius_sq = radius_m * radius_m
+    i_xx = mass_kg / 12.0 * (3.0 * radius_sq + height_m * height_m)
+    i_zz = 0.5 * mass_kg * radius_sq
+    if not np.isfinite(i_xx) or not np.isfinite(i_zz):
+        raise ValueError("cylinder inertia is outside the representable range")
     return np.diag([i_xx, i_xx, i_zz])
 
 

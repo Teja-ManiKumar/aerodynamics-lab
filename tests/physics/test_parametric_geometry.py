@@ -81,3 +81,17 @@ def test_geometry_roundtrips_through_snapshot_schema():
 def test_legacy_snapshot_remains_point_mass_when_geometry_missing():
     part = PartInstance(name="battery", mass_kg=.4, position_m=(.1, .1, 0))
     assert part.geometry is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf"), 1e200])
+def test_primitive_inertias_reject_nonfinite_geometry_or_overflow(bad):
+    for dims in ((bad, .5), (.5, bad)):
+        with pytest.raises(ValueError):
+            cylinder_inertia_z(1., *dims)
+    with pytest.raises(ValueError):
+        box_inertia(1., bad, .3, .2)
+
+
+def test_primitive_inertias_against_uniform_volume_moments():
+    np.testing.assert_allclose(box_inertia(12., 1., 2., 3.), np.diag([13., 10., 5.]), rtol=1e-14)
+    np.testing.assert_allclose(cylinder_inertia_z(12., 2., 3.), np.diag([21., 21., 24.]), rtol=1e-14)

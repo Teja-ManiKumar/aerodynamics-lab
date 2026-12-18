@@ -29,6 +29,7 @@
 #include <dwmapi.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include "profile_activation.hpp"
 
 static std::filesystem::path g_crash_log_dir;
 
@@ -227,30 +228,17 @@ int main(int argc, char **argv) {
     }
 
 #ifdef _WIN32
-    struct SingleInstanceGuard {
-        HANDLE handle = nullptr;
-        ~SingleInstanceGuard() {
-            if (handle) CloseHandle(handle);
-        }
-    } single_instance_guard;
+    aerolab::ProfileActivation activation;
     if (!smoke_test && !benchmark_200 && !allow_multi_instance) {
         const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
-        const std::u8string u8p = cfg_dir.lexically_normal().u8string();
-        std::uint64_t h = 14695981039346656037ULL;
-        for (unsigned char c : u8p) {
-            h ^= c;
-            h *= 1099511628211ULL;
-        }
-        wchar_t mname[96]{};
-        std::swprintf(mname, 96, L"Local\\AerodynamicsLab_Interactive_%016llX", static_cast<unsigned long long>(h));
-        single_instance_guard.handle = CreateMutexW(nullptr, FALSE, mname);
-        if (single_instance_guard.handle != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
-            if (HWND existing = FindWindowW(nullptr, L"Aerodynamics Lab — Engineering CAD & Flight Workbench")) {
-                ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
-                SetForegroundWindow(existing);
-            }
-            std::fprintf(stderr, "Single-instance policy: Aerodynamics Lab is already active for this profile.\n");
+        const auto result = activation.start(cfg_dir.lexically_normal().u8string());
+        if (result == aerolab::ProfileActivation::Result::notified) {
+            std::fprintf(stderr, "Activation requested for the existing workbench profile.\n");
             return 0;
+        }
+        if (result == aerolab::ProfileActivation::Result::failed) {
+            std::fprintf(stderr, "Cannot establish the workbench profile activation channel.\n");
+            return 1;
         }
     }
 #else
@@ -697,6 +685,12 @@ int main(int argc, char **argv) {
     bool exit_ok = true;
 
     while (!app.request_app_exit) {
+#ifdef _WIN32
+        if (activation.requested()) {
+            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) glfwRestoreWindow(window);
+            glfwFocusWindow(window);
+        }
+#endif
         if (glfwWindowShouldClose(window)) {
             if (!smoke_test && !benchmark_200 && app.has_unsaved_changes()) {
                 glfwSetWindowShouldClose(window, GLFW_FALSE);
