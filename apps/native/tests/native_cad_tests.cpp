@@ -7,6 +7,7 @@
 #include "logo_assets.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "stress_boundary_search.hpp"
+#include "pro_panels_ui.hpp"
 #include "worker_ipc.hpp"
 #include "flight_identity.hpp"
 #include "lab/ecosystem_bridges.hpp"
@@ -1844,7 +1845,7 @@ int main() {
             LAB_CHECK(rep_nom.failure_sequence[k].severity_ratio >= rep_nom.failure_sequence[k - 1].severity_ratio);
             LAB_CHECK(rep_nom.failure_sequence[k].sequence_order == static_cast<int>(k) + 1);
         }
-        // Mode 5 (20% mfg tol + aged R0 + poor cooling + N-1 rotor) must degrade minimum margin vs Mode 1 (Ideal)
+        // The supported degradation terms must reduce minimum margin vs Mode 1.
         LAB_CHECK(rep_nom.modes[4].min_margin_pct < rep_nom.modes[0].min_margin_pct);
 
         // Physical causality: heavier payload must shrink max safe headwind boundary
@@ -1854,6 +1855,40 @@ int main() {
         const auto rep_heavy = aerolab::run_progressive_environmental_boundary_search(q_heavy, q_heavy_scene, nullptr, false);
         LAB_CHECK(rep_heavy.valid && rep_heavy.wind_limit_m_s < rep_nom.wind_limit_m_s);
 
+        // A48/A49: no flight boundary for passive geometry, missing drives or nonfinite weather.
+        LAB_CHECK(!rep_nom.modes[4].passed);
+        LAB_CHECK(rep_nom.modes[4].tested_params.rotor_count == q_nom.rotor_count);
+        LAB_CHECK(rep_nom.modes[4].result.validation_status == "INCONCLUSIVE" ||
+                  rep_nom.modes[4].result.validation_status == "FAIL" ||
+                  rep_nom.modes[4].first_breaker.find("degradation alone") != std::string::npos);
+        LAB_CHECK(!rep_heavy.modes[4].passed && rep_heavy.modes[4].result.validation_status == "NOT_RUN");
+        for (int i = 0; i < 4; ++i) {
+            auto input = q_nom;
+            if (i == 0) input.family = aerolab::VehicleFamily::FixedWing;
+            if (i == 1) input.family = aerolab::VehicleFamily::CustomPart;
+            if (i == 2) input.wind_x_m_s = std::numeric_limits<float>::quiet_NaN();
+            if (i == 0 || i == 3) input.rotor_rpm = 0;
+            auto scene = aerolab::build_cad_scene(input);
+            auto report = aerolab::run_progressive_environmental_boundary_search(input, scene, nullptr);
+            LAB_CHECK(!report.valid && report.axis_boundaries.empty() && report.modes.empty());
+        }
+
+        // A50: the native console must reject invalid programs before touching any CSV.
+        for (auto script : {"sweep bananas 2 8 1", "sweep alpha 2 3 0", "sweep wingspan 3 2 0.1",
+                            "sweep alpha -4 14 0.1", "unsupported VLM", "sweep airspeed -2 4 2",
+                            "sweep alpha 1 3 -1", "sweep alpha 1 3 1\nsolve unknown",
+                            "sweep alpha 1 3 1\nexport csv extra", "sweep alpha 1 3 1\nsweep alpha 1 3 1",
+                            "sweep alpha nan 3 1", "sweep alpha 1 3 1\nset airspeed 350", ""}) {
+            const auto refused = aerolab::parse_wing_batch(q_nom, script);
+            LAB_CHECK(!refused.error.empty() && refused.samples.empty() && !refused.csv);
+        }
+        const auto batch = aerolab::parse_wing_batch(q_nom,
+            "# default\nset alpha 4.5\nsweep wingspan 1.10 2.70 0.20\nsolve vlm\nexport csv\n");
+        LAB_CHECK(batch.error.empty() && batch.csv && !batch.fsi && batch.samples.size() == 9);
+        LAB_CHECK(std::abs(batch.samples.back() - 2.7) < 1e-12);
+        const auto fsi_batch = aerolab::parse_wing_batch(q_nom, "sweep alpha -4 14 2\nsolve fsi\nexport csv");
+        LAB_CHECK(fsi_batch.error.empty() && fsi_batch.fsi && fsi_batch.samples.size() == 10);
+
         // Verify CSV report generation
         const std::string csv_tmp = (std::filesystem::temp_directory_path() / "aerolab_boundary_test.csv").string();
         LAB_CHECK(aerolab::export_boundary_report_csv(rep_nom, csv_tmp));
@@ -1862,6 +1897,16 @@ int main() {
             std::string csv_text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
             LAB_CHECK(csv_text.find("Mode,Mode 1: Ideal Specified") != std::string::npos);
             LAB_CHECK(csv_text.find("FailureSequence,#1") != std::string::npos);
+        }
+        auto quoted = rep_heavy;
+        quoted.modes[2].first_breaker = "comma, quote \"test\" and\nline";
+        LAB_CHECK(aerolab::export_boundary_report_csv(quoted, csv_tmp));
+        {
+            std::ifstream input(csv_tmp, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            LAB_CHECK(text.find("\"0 m/s wind, 0% gust, 0% mfg tol, 25 C sea level\"") != std::string::npos);
+            LAB_CHECK(text.find("\"comma, quote \"\"test\"\" and\nline\"") != std::string::npos);
+            LAB_CHECK(text.find(",,,,NOT_RUN,Optional mode disabled") != std::string::npos);
         }
         std::filesystem::remove(csv_tmp);
     }

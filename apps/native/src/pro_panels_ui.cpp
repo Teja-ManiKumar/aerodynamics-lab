@@ -16,6 +16,9 @@
 #include <map>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <sstream>
 #include <vector>
 
@@ -736,6 +739,80 @@ void draw_parametric_variables_window(
     ImGui::End();
 }
 
+WingBatchPlan parse_wing_batch(const AircraftDesignParams &params, const std::string &script) {
+    WingBatchPlan plan;
+    plan.span_m = params.wingspan_m;
+    plan.speed_m_s = params.airspeed_m_s;
+    plan.alpha_deg = params.alpha_deg;
+    plan.sweep_deg = params.sweep_deg;
+    int number = 0;
+    auto reject = [&](const std::string &reason) {
+        WingBatchPlan invalid;
+        invalid.error = "Native sweep refused at line " + std::to_string(number) + " - " + reason;
+        return invalid;
+    };
+    // Existing editor limits and the live polar's compressibility cap at its default atmosphere.
+    const auto within = [](const std::string &name, double value) {
+        if (!std::isfinite(value)) return false;
+        if (name == "airspeed") return value >= 2.0 && value <= 0.85 * std::sqrt(1.4 * 287.052874 * 288.15);
+        if (name == "alpha") return value >= -12.0 && value <= 22.0;
+        if (name == "wingspan") return value >= 0.2 && value <= 40.0;
+        if (name == "sweep") return value >= -20.0 && value <= 60.0;
+        return false;
+    };
+    std::istringstream input(script);
+    bool solved = false;
+    std::string line;
+    while (std::getline(input, line)) {
+        ++number;
+        std::istringstream tokens(line.substr(0, line.find('#')));
+        tokens.imbue(std::locale::classic());
+        std::string command, key, extra;
+        if (!(tokens >> command)) continue;
+        if (!(tokens >> key)) return reject("missing argument");
+        if (command == "set") {
+            double value;
+            if (!(tokens >> value) || !within(key, value)) return reject("unsupported setting or value");
+            if (key == "wingspan") plan.span_m = value;
+            if (key == "airspeed") plan.speed_m_s = value;
+            if (key == "alpha") plan.alpha_deg = value;
+            if (key == "sweep") plan.sweep_deg = value;
+        } else if (command == "sweep") {
+            if (!plan.variable.empty()) return reject("only one sweep per run");
+            double start, end, step;
+            if (!(tokens >> start >> end >> step) || !within(key, start) || !within(key, end) ||
+                !std::isfinite(step) || step <= 0.0 || start > end)
+                return reject("check variable, bounds and positive step");
+            plan.variable = key;
+            for (int i = 0; i <= 64; ++i) {
+                const double sample = start + i * step;
+                if (sample > end + 1e-12) break;
+                if (i == 64) return reject("more than 64 points");
+                const double v = std::min(end, sample);
+                if (i && v <= plan.samples.back()) return reject("step too small");
+                plan.samples.push_back(v);
+                if (v == end) break;
+            }
+        } else if (command == "solve") {
+            if (solved || (key != "vlm" && key != "fsi")) return reject("choose vlm or fsi once");
+            solved = true;
+            plan.fsi = key == "fsi";
+        } else if (command == "export" && key == "csv") {
+            plan.csv = true;
+        } else return reject("unsupported native instruction");
+        if (tokens >> extra) return reject("unexpected trailing argument");
+    }
+    if (plan.samples.empty()) return reject("missing sweep");
+    if ((plan.variable != "wingspan" && !within("wingspan", plan.span_m)) ||
+        (plan.variable != "alpha" && !within("alpha", plan.alpha_deg)) ||
+        (plan.variable != "sweep" && !within("sweep", plan.sweep_deg)) ||
+        (plan.variable != "airspeed" && !within("airspeed", plan.speed_m_s)) ||
+        !std::isfinite(params.root_chord_m) || params.root_chord_m < 0.02f ||
+        !std::isfinite(params.tip_chord_m) || params.tip_chord_m < 0.01f)
+        return reject("base wing inputs outside screening range");
+    return plan;
+}
+
 void draw_python_console_window(
     AircraftDesignParams &params,
     WorkerIPC *ipc,
@@ -760,78 +837,63 @@ void draw_python_console_window(
 
     if (ImGui::Button("Run Native C++20 Sweep (No-Python)")) {
         sweep_x.clear(); sweep_cl.clear(); sweep_cd.clear(); sweep_fsi_mm.clear();
-        double base_span = params.wingspan_m;
-        double base_alpha = params.alpha_deg;
-        double base_speed = params.airspeed_m_s;
-        double sw_start = base_span, sw_end = base_span, sw_step = 0.2;
-        std::string sw_var = "wingspan";
-        bool do_vlm = true, do_fsi = false, do_csv = false;
-
-        std::istringstream ss(script_buf);
-        std::string line;
-        while (std::getline(ss, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream ls(line);
-            std::string cmd;
-            ls >> cmd;
-            if (cmd == "set") {
-                std::string k; double v = 0.0;
-                if (ls >> k >> v) {
-                    if (k == "airspeed") base_speed = std::clamp(v, 2.0, 350.0);
-                    else if (k == "alpha") base_alpha = std::clamp(v, -12.0, 22.0);
-                    else if (k == "wingspan") base_span = std::clamp(v, 0.2, 40.0);
-                }
-            } else if (cmd == "sweep") {
-                if (ls >> sw_var >> sw_start >> sw_end >> sw_step) {
-                    sw_step = std::max(0.05, std::abs(sw_step));
-                }
-            } else if (cmd == "solve") {
-                std::string kind;
-                if (ls >> kind) {
-                    if (kind == "fsi") { do_fsi = true; do_vlm = true; }
-                    else if (kind == "vlm") do_vlm = true;
-                }
-            } else if (cmd == "export") {
-                do_csv = true;
-            }
-        }
-        sweep_var_label = sw_var;
-        if (do_vlm) {
-            std::ofstream cf;
-            if (do_csv) {
-                const auto ed = lab::resolve_writable_state_dir({}, "exports");
-                cf.open(lab::to_fs_path(ed / "batch_sweep_results.csv"), std::ios::trunc);
-                cf << sw_var << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm\n";
-            }
-            for (double v = sw_start; v <= sw_end + 1e-6 && sweep_x.size() < 64; v += sw_step) {
+        const auto plan = parse_wing_batch(params, script_buf);
+        last_run_note = plan.error;
+        if (plan.error.empty()) {
+            const auto &sw_var = plan.variable;
+            sweep_var_label = sw_var;
+            std::ostringstream data;
+            data.imbue(std::locale::classic());
+            const char *unit = sw_var == "wingspan" ? "m" : sw_var == "airspeed" ? "m_s" : "deg";
+            data << sw_var << "_" << unit << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm,FSI,Scope\n";
+            data << std::setprecision(std::numeric_limits<double>::max_digits10);
+            int failures = 0;
+            for (double v : plan.samples) {
                 lab::LiveVlmWingSpec ws;
-                ws.wingspan_m = (sw_var == "wingspan") ? v : base_span;
+                ws.wingspan_m = sw_var == "wingspan" ? v : plan.span_m;
                 ws.root_chord_m = params.root_chord_m;
                 ws.tip_chord_m = params.tip_chord_m;
-                ws.sweep_deg = (sw_var == "sweep") ? v : params.sweep_deg;
-                ws.airspeed_m_s = (sw_var == "airspeed") ? v : base_speed;
-                ws.alpha_deg = (sw_var == "alpha") ? v : base_alpha;
+                ws.sweep_deg = sw_var == "sweep" ? v : plan.sweep_deg;
+                ws.airspeed_m_s = sw_var == "airspeed" ? v : plan.speed_m_s;
+                ws.alpha_deg = sw_var == "alpha" ? v : plan.alpha_deg;
                 const auto r = lab::solve_vlm_live_polar(ws);
-                double tip_mm = 0.0;
-                if (do_fsi) {
-                    lab::CoupledFsiThermalConfig fcfg;
-                    fcfg.aero = ws;
-                    tip_mm = lab::solve_coupled_fsi_thermal_mission(fcfg).wingtip_deflection_mm;
+                if (!r.valid || !std::isfinite(r.cl) || !std::isfinite(r.cd_total) ||
+                    r.cd_total <= 0.0 || !std::isfinite(r.static_margin_pct)) {
+                    ++failures;
+                    data << v << ",,,,,,NOT_RUN,INVALID_POLAR\n";
+                    continue;
                 }
+                data << v << "," << r.cl << "," << r.cd_total << "," << r.cl / r.cd_total
+                     << "," << r.static_margin_pct << ",";
+                if (plan.fsi) {
+                    lab::CoupledFsiThermalConfig cfg;
+                    cfg.aero = ws;
+                    const auto result = lab::solve_coupled_fsi_thermal_mission(cfg);
+                    if (result.valid && result.fsi_converged && std::isfinite(result.wingtip_deflection_mm)) {
+                        data << result.wingtip_deflection_mm << ",CONVERGED";
+                        sweep_fsi_mm.push_back(static_cast<float>(result.wingtip_deflection_mm));
+                    } else {
+                        ++failures;
+                        data << ",INCONCLUSIVE";
+                    }
+                } else data << ",NOT_RUN";
+                data << ",DEVELOPMENT_WING_SCREEN\n";
                 sweep_x.push_back(static_cast<float>(v));
                 sweep_cl.push_back(static_cast<float>(r.cl));
                 sweep_cd.push_back(static_cast<float>(r.cd_total));
-                sweep_fsi_mm.push_back(static_cast<float>(tip_mm));
-                if (cf.is_open()) {
-                    cf << v << "," << r.cl << "," << r.cd_total << "," << (r.cl / std::max(1e-5, r.cd_total))
-                       << "," << r.static_margin_pct << "," << tip_mm << "\n";
-                }
             }
-            const auto ed = lab::resolve_writable_state_dir({}, "exports");
-            last_run_note = "Executed C++20 sweep (" + std::to_string(sweep_x.size()) + " pts over " + sw_var + ")" +
-                            (do_csv ? (" -> " + (ed / "batch_sweep_results.csv").string()) : "");
-            export_banner = last_run_note;
+            if (sweep_x.size() != plan.samples.size()) sweep_cl.clear();
+            last_run_note = "Wing screen (" + std::to_string(plan.samples.size()) + " pts over " + sw_var +
+                            ", " + std::to_string(failures) + " incomplete)";
+            if (plan.csv) {
+                const auto path = lab::resolve_writable_state_dir({}, "exports") / "batch_sweep_results.csv";
+                std::ofstream output(lab::to_fs_path(path), std::ios::trunc);
+                output << data.str();
+                output.close();
+                last_run_note += output ? " -> " + path.string() : " - CSV write failed";
+            }
         }
+        export_banner = last_run_note;
     }
     ImGui::SameLine();
     if (ImGui::Button("Run Python Script") && ipc) {
@@ -857,6 +919,8 @@ void draw_python_console_window(
                       "set wingspan %.2f\nset airspeed %.1f\nsweep alpha -4 14 2\nsolve fsi\nexport csv\n",
                       params.wingspan_m, params.airspeed_m_s);
     }
+    ImGui::TextWrapped("Development wing screen at default atmosphere. Native syntax and Python are separate. "
+                       "Native sweep requires a positive step and at most 64 points.");
     ImGui::TextWrapped("%s", last_run_note.c_str());
     if (!sweep_cl.empty()) {
         ImGui::PlotLines(("CL vs " + sweep_var_label).c_str(), sweep_cl.data(), static_cast<int>(sweep_cl.size()),

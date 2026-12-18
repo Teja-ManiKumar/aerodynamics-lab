@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
+#include <locale>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -52,7 +55,7 @@ std::string first_breach_label(const AircraftDesignParams &p,
         (void)p;
         return !s.status_detail.empty() ? s.status_detail : s.benchmark_source_tag;
     }
-    return "PASS - Within All Rated Limits";
+    return "DEVELOPMENT - no screened limit exceeded";
 }
 
 double min_margin_from_items(const std::vector<DesignLimitAuditItem> &items) {
@@ -144,7 +147,7 @@ AxisBoundaryResult sweep_single_axis(const char *name,
         res.survived_entire_range = true;
         res.max_safe_value = hi;
         res.first_fail_value = hi;
-        res.first_failure_mode = "Survived full sweep";
+        res.first_failure_mode = "No violation at sampled points";
     }
     return res;
 }
@@ -233,6 +236,32 @@ EnvironmentalBoundaryReport run_progressive_environmental_boundary_search(
     const EmbeddedCfdFeaCache *cfd_fea,
     bool include_mode5_optional) {
     EnvironmentalBoundaryReport rep;
+    const auto &p = base_params;
+    const bool finite = std::isfinite(p.wind_x_m_s) && std::isfinite(p.wind_y_m_s) &&
+                        std::isfinite(p.airspeed_m_s) && std::isfinite(p.oat_c) &&
+                        std::isfinite(p.turbulence_pct) && std::isfinite(p.altitude_asl_m) &&
+                        std::isfinite(p.rain_mm_h) && std::isfinite(p.mfg_tolerance_pct) &&
+                        std::isfinite(p.alpha_deg);
+    if (!finite || scene.assembly_parts.empty() || p.family == VehicleFamily::CustomPart ||
+        p.family == VehicleFamily::Benchmark200 || p.family == VehicleFamily::Benchmark2000 ||
+        p.family == VehicleFamily::RocketSpacecraft) {
+        rep.earliest_failure_summary = "INCONCLUSIVE - requires a supported aircraft and finite environment.";
+        return rep;
+    }
+    const auto initial = evaluate_candidate(p, scene, cfd_fea);
+    const auto limits = audit_design_limits(p, initial);
+    const bool missing_drive = (p.family == VehicleFamily::Multirotor && !multirotor_drive_available(p, scene)) ||
+                              (uses_wing_propeller(p.family) &&
+                               !(wing_static_thrust_estimate_n(p, scene, initial.air_density_kg_m3) > 0.0));
+    if (missing_drive || initial.validation_status == "UNAVAILABLE" ||
+        initial.validation_status == "UNSUPPORTED" || initial.validation_status == "INCONCLUSIVE" ||
+        !std::isfinite(initial.total_mass_kg) || initial.total_mass_kg <= 0.0 ||
+        std::any_of(limits.begin(), limits.end(), [](const auto &l) { return !std::isfinite(l.margin_pct); })) {
+        rep.earliest_failure_summary = initial.validation_status == "FAIL"
+            ? "FAIL - " + initial.status_detail + " Boundary search unavailable."
+            : "INCONCLUSIVE - missing propulsion or invalid screening data.";
+        return rep;
+    }
     rep.valid = true;
     rep.include_optional_mode5 = include_mode5_optional;
     rep.worst_boundary_params = base_params;
@@ -245,8 +274,13 @@ EnvironmentalBoundaryReport run_progressive_environmental_boundary_search(
         mv.tested_params = p_test;
         mv.result = evaluate_candidate(p_test, scene, cfd_fea);
         const auto items = audit_design_limits(p_test, mv.result);
-        mv.passed = !any_limit_failed(mv.result, items);
+        mv.passed = !any_limit_failed(mv.result, items) &&
+                    (mv.result.validation_status == "DEVELOPMENT" || mv.result.validation_status == "UNVALIDATED_CUSTOM");
         mv.first_breaker = first_breach_label(p_test, mv.result, items);
+        if (!mv.passed && !any_limit_failed(mv.result, items)) {
+            mv.result.validation_status = "INCONCLUSIVE";
+            mv.first_breaker = "Unavailable screening data";
+        }
         mv.min_margin_pct = min_margin_from_items(items);
         rep.modes.push_back(std::move(mv));
     };
@@ -357,7 +391,7 @@ EnvironmentalBoundaryReport run_progressive_environmental_boundary_search(
 
     // Mode 4: Design-Induced Component Limit Checking on current active parameters
     {
-        const auto e_cur = evaluate_candidate(base_params, scene, cfd_fea);
+        const auto &e_cur = initial;
         rep.mode4_limits = audit_design_limits(base_params, e_cur);
         ModeVerdictSummary mv4;
         mv4.mode_id = 4;
@@ -377,17 +411,28 @@ EnvironmentalBoundaryReport run_progressive_environmental_boundary_search(
         p5.mfg_tolerance_pct = 20.0f;
         p5.battery_r0_ohm = std::max(base_params.battery_r0_ohm * 1.8f, base_params.battery_r0_ohm + 0.04f);
         p5.motor_cooling_grade = 0;
+        // A missing drive on the same airframe is not a redesigned symmetric N-1 vehicle.
+        // Retain its mass and stations. Evaluate the supported degradation terms alone.
+        run_mode(5, "Mode 5: Optional Mfg/Fault", "20% mfg tol + aged R0 + poor cooling", p5);
+        auto &m = rep.modes.back();
         if (base_params.family == VehicleFamily::Multirotor && base_params.rotor_count >= 4) {
-            p5.rotor_count = base_params.rotor_count - 1; // N-1 rotor fault stress test
+            m.condition_desc += " (N-1 rotor loss unsupported)";
+            if (m.passed) {
+                m.passed = false;
+                m.result.validation_status = "INCONCLUSIVE";
+                m.first_breaker = "N-1 control authority unavailable. Degradation checks only.";
+            } else {
+                m.first_breaker += " (degradation alone, N-1 unavailable)";
+            }
         }
-        run_mode(5, "Mode 5: Optional Mfg/Fault", "20% mfg tol + aged R0 + poor cooling + (N-1) rotor", p5);
     } else {
         ModeVerdictSummary mv5;
         mv5.mode_id = 5;
         mv5.mode_name = "Mode 5: Optional Mfg/Fault";
         mv5.condition_desc = "Optional disabled by default (enable toggle above to run)";
-        mv5.passed = true;
-        mv5.first_breaker = "OPTIONAL (Not Forced)";
+        mv5.passed = false;
+        mv5.result.validation_status = "NOT_RUN";
+        mv5.first_breaker = "NOT_RUN";
         mv5.min_margin_pct = 0.0;
         mv5.tested_params = base_params;
         rep.modes.push_back(std::move(mv5));
@@ -398,7 +443,7 @@ EnvironmentalBoundaryReport run_progressive_environmental_boundary_search(
     } else if (!wind_axis.survived_entire_range) {
         rep.earliest_failure_summary = wind_axis.first_failure_mode;
     } else {
-        rep.earliest_failure_summary = "No limit broken across swept storm/altitude/temperature ranges.";
+        rep.earliest_failure_summary = "No storm sequence or headwind breach recorded. See individual axes.";
     }
 
     return rep;
@@ -408,31 +453,56 @@ bool export_boundary_report_csv(const EnvironmentalBoundaryReport &report, const
     if (!report.valid || csv_path.empty()) return false;
     std::ofstream ofs(csv_path, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return false;
-
+    ofs.imbue(std::locale::classic());
+    ofs << std::setprecision(std::numeric_limits<double>::max_digits10);
+    const auto field = [](const std::string &value) {
+        if (value.find_first_of(",\"\r\n") == std::string::npos) return value;
+        std::string quoted = "\"";
+        for (char ch : value) {
+            if (ch == '"') quoted += '"';
+            quoted += ch;
+        }
+        return quoted + '"';
+    };
     ofs << "Section,IndexOrName,RuleOrUnit,ActualOrSafeMax,LimitOrFailStart,MarginPct,Status,Detail\n";
     for (const auto &m : report.modes) {
-        ofs << "Mode," << m.mode_name << "," << m.condition_desc << ","
-            << m.result.thrust_to_weight << "," << m.result.loaded_bus_voltage_v << ","
-            << m.min_margin_pct << "," << (m.passed ? "PASS" : "FAIL") << ",\""
-            << m.first_breaker << "\"\n";
+        ofs << "Mode," << field(m.mode_name) << "," << field(m.condition_desc) << ",";
+        if ((m.mode_id == 5 && !report.include_optional_mode5) || m.result.validation_status == "NOT_RUN") {
+            ofs << ",,,NOT_RUN,Optional mode disabled\n";
+            continue;
+        }
+        if (m.result.validation_status == "INCONCLUSIVE") {
+            ofs << ",,,INCONCLUSIVE," << field(m.first_breaker) << "\n";
+            continue;
+        }
+        ofs << ",," << m.min_margin_pct << "," << (m.passed ? "PASS" : "FAIL") << ","
+            << field(m.first_breaker) << "\n";
+        ofs << "ModeValue," << field(m.mode_name) << ",Thrust/weight (1)," << m.result.thrust_to_weight
+            << ",,,DEVELOPMENT,Screening estimate\n";
+        ofs << "ModeValue," << field(m.mode_name) << ",Loaded bus (V)," << m.result.loaded_bus_voltage_v
+            << ",,,DEVELOPMENT,Screening estimate\n";
     }
     for (const auto &l : report.mode4_limits) {
-        ofs << "DesignLimit," << l.component_or_law << "," << l.limit_rule << ","
+        ofs << "DesignLimit," << field(l.component_or_law) << "," << field(l.limit_rule) << ","
             << l.actual_value << "," << l.limit_value << ","
             << l.margin_pct << "," << (l.violated ? "FAIL" : "PASS") << ",Mode4Audit\n";
     }
     for (const auto &ax : report.axis_boundaries) {
-        ofs << "AxisBoundary," << ax.axis_name << "," << ax.unit << ","
-            << ax.max_safe_value << "," << ax.first_fail_value << ","
-            << (ax.survived_entire_range ? 100.0 : 0.0) << ","
-            << (ax.survived_entire_range ? "SURVIVED" : "BOUNDARY_FOUND") << ",\""
-            << ax.first_failure_mode << "\"\n";
+        ofs << "AxisBoundary," << field(ax.axis_name) << "," << field(ax.unit) << ",";
+        if (ax.survived_entire_range || ax.first_fail_value > ax.sweep_min) ofs << ax.max_safe_value;
+        ofs << ",";
+        if (!ax.survived_entire_range) ofs << ax.first_fail_value;
+        ofs << ",," << (ax.survived_entire_range ? "NO_BREACH_SAMPLED" : "BOUNDARY_FOUND") << ","
+            << field(ax.first_failure_mode) << "\n";
     }
     for (const auto &ev : report.failure_sequence) {
-        ofs << "FailureSequence,#" << ev.sequence_order << ",Severity_" << ev.severity_ratio << ","
-            << ev.wind_m_s << "," << ev.oat_c << "," << ev.altitude_m << ",BREAK,\""
-            << ev.detail << "\"\n";
+        ofs << "FailureSequence,#" << ev.sequence_order << ",Severity (1)," << ev.severity_ratio
+            << ",,,BREAK," << field(ev.detail) << "\n";
+        ofs << "FailureValue,#" << ev.sequence_order << ",Wind (m/s)," << ev.wind_m_s << ",,,DEVELOPMENT,Storm ramp\n"
+            << "FailureValue,#" << ev.sequence_order << ",OAT (C)," << ev.oat_c << ",,,DEVELOPMENT,Storm ramp\n"
+            << "FailureValue,#" << ev.sequence_order << ",Altitude (m)," << ev.altitude_m << ",,,DEVELOPMENT,Storm ramp\n";
     }
+    ofs.close();
     return ofs.good();
 }
 
@@ -449,7 +519,7 @@ void draw_boundary_search_window(
     const std::function<void()> &rebuild_geometry) {
     if (!open_flag) return;
 
-    if (!report.valid || dirty_flag) {
+    if ((report.modes.empty() && report.earliest_failure_summary == "Not evaluated") || dirty_flag) {
         report = run_progressive_environmental_boundary_search(params, scene, cfd_fea, include_mode5);
         dirty_flag = false;
     }
@@ -461,17 +531,22 @@ void draw_boundary_search_window(
     }
 
     ImGui::TextWrapped(
-        "Discovers exact environmental failure boundaries (wind, gusts, hot/cold temperature, density altitude, rain) "
-        "and detects design-induced component overloads across Modes 1-4 (with optional Mfg/Fault stress in Mode 5).");
+        "Development screening only. Sampled environmental crossings are estimates. "
+        "No measured safety envelope or rotor-out control model is available.");
 
     if (ImGui::Button("Re-Run Boundary Search")) {
         report = run_progressive_environmental_boundary_search(params, scene, cfd_fea, include_mode5);
         dirty_flag = false;
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Enable Mode 5 (Optional Mfg Tol + Aged R0 + N-1 Rotor)", &include_mode5)) {
+    if (ImGui::Checkbox("Enable Mode 5 (Tolerance, aged R0 and cooling)", &include_mode5)) {
         report = run_progressive_environmental_boundary_search(params, scene, cfd_fea, include_mode5);
         dirty_flag = false;
+    }
+    if (!report.valid) {
+        ImGui::TextWrapped("%s", report.earliest_failure_summary.c_str());
+        ImGui::End();
+        return;
     }
     ImGui::SameLine();
     if (ImGui::Button("Export Boundary CSV...")) {
@@ -508,18 +583,21 @@ void draw_boundary_search_window(
                     ImGui::TextUnformatted(m.mode_name.c_str());
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", m.condition_desc.c_str());
                     ImGui::TableSetColumnIndex(1);
-                    if (m.mode_id == 5 && !include_mode5) {
-                        ImGui::TextDisabled("OPTIONAL");
+                    const bool skipped = m.mode_id == 5 && !include_mode5;
+                    const bool inconclusive = m.result.validation_status == "INCONCLUSIVE";
+                    if (skipped || inconclusive) {
+                        ImGui::TextDisabled("%s", skipped ? "NOT RUN" : "INCONCLUSIVE");
                     } else {
                         ImGui::TextColored(m.passed ? ImVec4(0.10f, 0.58f, 0.25f, 1.0f) : ImVec4(0.82f, 0.16f, 0.16f, 1.0f),
                                            m.passed ? "PASS" : "FAIL");
                     }
                     ImGui::TableSetColumnIndex(2);
-                    ImGui::Text("%.1f%%", m.min_margin_pct);
+                    if (skipped || inconclusive) ImGui::TextDisabled("N/A");
+                    else ImGui::Text("%.1f%%", m.min_margin_pct);
                     ImGui::TableSetColumnIndex(3);
                     ImGui::TextWrapped("%s", m.first_breaker.c_str());
                     ImGui::TableSetColumnIndex(4);
-                    if (m.mode_id != 5 || include_mode5) {
+                    if (!skipped && !inconclusive) {
                         std::string btn_id = "Load##m" + std::to_string(m.mode_id);
                         if (ImGui::SmallButton(btn_id.c_str())) {
                             push_undo();
@@ -537,7 +615,7 @@ void draw_boundary_search_window(
         if (ImGui::BeginTabItem("Boundaries & Failure Sequence")) {
             if (ImGui::BeginTable("AxisTable", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
                 ImGui::TableSetupColumn("Environmental Axis");
-                ImGui::TableSetupColumn("Safe Up To");
+                ImGui::TableSetupColumn("Last pass");
                 ImGui::TableSetupColumn("First Break");
                 ImGui::TableSetupColumn("Status");
                 ImGui::TableSetupColumn("First Limit Exceeded");
@@ -547,12 +625,14 @@ void draw_boundary_search_window(
                     ImGui::TableSetColumnIndex(0);
                     ImGui::Text("%s (%s)", ax.axis_name.c_str(), ax.unit.c_str());
                     ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%.2f %s", ax.max_safe_value, ax.unit.c_str());
+                    if (!ax.survived_entire_range && ax.first_fail_value <= ax.sweep_min) ImGui::TextDisabled("None");
+                    else ImGui::Text("%.2f %s", ax.max_safe_value, ax.unit.c_str());
                     ImGui::TableSetColumnIndex(2);
-                    ImGui::Text("%.2f %s", ax.first_fail_value, ax.unit.c_str());
+                    if (ax.survived_entire_range) ImGui::TextDisabled("None");
+                    else ImGui::Text("%.2f %s", ax.first_fail_value, ax.unit.c_str());
                     ImGui::TableSetColumnIndex(3);
                     ImGui::TextColored(ax.survived_entire_range ? ImVec4(0.10f, 0.58f, 0.25f, 1.0f) : ImVec4(0.85f, 0.45f, 0.08f, 1.0f),
-                                       ax.survived_entire_range ? "SURVIVED" : "BOUNDARY");
+                                       ax.survived_entire_range ? "NO BREACH" : "BOUNDARY");
                     ImGui::TableSetColumnIndex(4);
                     ImGui::TextWrapped("%s", ax.first_failure_mode.c_str());
                 }
@@ -560,9 +640,9 @@ void draw_boundary_search_window(
             }
 
             ImGui::Spacing();
-            ImGui::Text("Exact Ordered Failure Sequence (Coupled Storm Ramp 0 -> 2.0x):");
+            ImGui::Text("Sampled failure sequence (Coupled Storm Ramp 0 -> 2.0x):");
             if (report.failure_sequence.empty()) {
-                ImGui::TextColored(ImVec4(0.10f, 0.58f, 0.25f, 1.0f), "Design survived the full coupled storm sweep without breaking any limit.");
+                ImGui::TextColored(ImVec4(0.10f, 0.58f, 0.25f, 1.0f), "No ledger violation recorded at the sampled storm points.");
             } else if (ImGui::BeginTable("SeqTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
                 ImGui::TableSetupColumn("#");
                 ImGui::TableSetupColumn("Severity");

@@ -7,6 +7,7 @@
 #include "worker_ipc.hpp"
 
 #include <functional>
+#include <vector>
 #include <string>
 
 namespace aerolab {
@@ -47,6 +48,21 @@ void draw_parametric_variables_window(
     AircraftDesignParams &params,
     const std::function<void()> &push_undo_cb,
     const std::function<void()> &rebuild_cb);
+
+// Validate all native batch instructions before solving or opening the destination.
+struct WingBatchPlan {
+    std::string variable;
+    double span_m = 0.0;
+    double speed_m_s = 0.0;
+    double alpha_deg = 0.0;
+    double sweep_deg = 0.0;
+    std::vector<double> samples;
+    bool fsi = false;
+    bool csv = false;
+    std::string error;
+};
+
+WingBatchPlan parse_wing_batch(const AircraftDesignParams &params, const std::string &script);
 
 void draw_python_console_window(
     AircraftDesignParams &params,
