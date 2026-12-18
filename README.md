@@ -42,9 +42,11 @@ python -m pytest -q
 python scripts/check_master_plan.py --check
 python scripts/reconcile_registry.py --check
 python scripts/export_contracts.py --check
-python scripts/package_windows_app.py dist/AerodynamicsLab --bundle-cad-runtime --verify-runtime --zip dist/AerodynamicsLab-win64.zip
+python scripts/package_windows_app.py dist/AerodynamicsLab --native-executable apps/native/build/AerodynamicsLab.exe --bundle-cad-runtime --verify-runtime --zip dist/AerodynamicsLab-win64.zip
 python scripts/package_unix_app.py dist/unix --platform both
 ```
+
+For Windows releases, pass the path of the executable just built. Multi-configuration generators typically put it under `apps/native/build/Release`. Both Windows packaging commands accept `--native-executable`. The installer command requires it. A build found automatically is an unverified stage. The Git field describes the staged source files. Retain the compile log and compare the binary hash before distribution.
 
 ### Runtime Modes, Writable State & Hardware Qualification Scope
 

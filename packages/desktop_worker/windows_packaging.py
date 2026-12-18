@@ -637,6 +637,8 @@ def stage_standalone_package(
         not re.fullmatch(r"[0-9a-f]{40}", source_commit) or (checked_out and source_commit != checked_out)
     ):
         raise ValueError("Invalid source commit or mismatch with checked-out revision")
+    if release_id is not None and native_executable is None:
+        raise ValueError("A named release requires an explicit native executable")
     eff_commit = source_commit or checked_out
     dirty = _source_dirty(repo_root)
     if target_dir == repo_root or target_dir in repo_root.parents or any(
@@ -799,9 +801,18 @@ def stage_standalone_package(
         )
 
     staged_py_caps = ["exact_occt_brep", "step_export", "python_scientific_worker"] if has_occt_files else []
+    # The checkout identifies staged sources. A binary found in an ignored
+    # build directory may come from a completely different checkout.
+    distribution_kind = "source_payload_stage"
+    if native_binary_bundled:
+        distribution_kind = (
+            "runnable_release_candidate"
+            if native_executable is not None and binary_arch_info["valid"]
+            else "unverified_native_stage"
+        )
     supported_native = (
         ["v2_document", "parametric_cad", "native_vlm", "native_cfd", "native_fea", "native_rk4", "peer_bundle"]
-        if native_binary_bundled
+        if distribution_kind == "runnable_release_candidate"
         else []
     )
     if checked_out and (checked_out != _resolve_git_commit(repo_root) or dirty != _source_dirty(repo_root)):
@@ -810,7 +821,9 @@ def stage_standalone_package(
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
-        "distribution_kind": "runnable_release_candidate" if native_binary_bundled else "source_payload_stage",
+        "distribution_kind": distribution_kind,
+        "native_selection": "explicit" if native_executable else ("discovered" if native_binary_bundled else "absent"),
+        "source_commit_scope": "staged_sources_only",
         "source_commit": eff_commit,
         "source_worktree_dirty": dirty,
         "source_revision_origin": "git" if checked_out else ("declared" if eff_commit else "unknown"),

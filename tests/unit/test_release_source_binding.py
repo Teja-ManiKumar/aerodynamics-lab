@@ -38,3 +38,53 @@ def test_staging_uses_selected_binary_and_records_hash(tmp_path, monkeypatch):
     assert (stage / binary.name).read_bytes() == binary.read_bytes()
     assert manifest["native_executable_sha256"] == sha256(binary.read_bytes()).hexdigest()
     assert not packaging.verify_staged_package_integrity(stage, require_runnable=True)["integrity_ok"]
+
+
+def _header_fixture(path):
+    # Enough bytes for the architecture parser. Never run this fixture.
+    payload = bytearray(256)
+    payload[:2] = b"MZ"
+    payload[60:64] = (128).to_bytes(4, "little")
+    payload[128:134] = b"PE\0\0\x64\x86"
+    path.write_bytes(payload)
+
+
+def test_unselected_build_tree_binary_cannot_claim_release_provenance(tmp_path, monkeypatch):
+    repo = tmp_path / "checkout"
+    prior = repo / "apps/native/build/AerodynamicsLab.exe"
+    prior.parent.mkdir(parents=True)
+    _header_fixture(prior)
+    monkeypatch.setattr(packaging, "PACKAGE_TREE_ITEMS", ())
+    monkeypatch.setattr(packaging, "_resolve_git_commit", lambda _: "1" * 40)
+    stage = tmp_path / "stage"
+    packaging.stage_standalone_package(stage, repo_root=repo, bundle_sbom=False)
+    manifest = json.loads((stage / "package_manifest.json").read_bytes())
+    assert manifest["native_binary_bundled"]
+    assert manifest["distribution_kind"] == "unverified_native_stage"
+    assert manifest["supported_offline_native_capabilities"] == []
+    with pytest.raises(ValueError, match="explicit native executable"):
+        packaging.stage_standalone_package(tmp_path / "named", repo_root=repo, release_id="trial")
+
+
+def test_installer_keeps_shortcut_target_identical_to_selected_binary(tmp_path):
+    from scripts.build_windows_installer import build_release_bundle
+
+    selected = tmp_path / "selected.exe"
+    _header_fixture(selected)
+    stage = tmp_path / "installer"
+    result = build_release_bundle(stage, native_executable=selected)
+    manifest = json.loads((stage / "package_manifest.json").read_bytes())
+    assert result["native_exe_included"]
+    assert manifest["native_executable_sha256"] == sha256(selected.read_bytes()).hexdigest()
+    assert (stage / "bin/AerodynamicsLab.exe").read_bytes() == selected.read_bytes()
+    assert (stage / "AerodynamicsLab.exe").read_bytes() == selected.read_bytes()
+    assert packaging.verify_staged_package_integrity(stage, require_runnable=True)["integrity_ok"]
+
+
+def test_installer_does_not_archive_a_missing_explicit_binary(tmp_path):
+    from scripts.build_windows_installer import build_release_bundle
+
+    output = tmp_path / "bundle.zip"
+    with pytest.raises(FileNotFoundError):
+        build_release_bundle(tmp_path / "stage", native_executable=tmp_path / "missing.exe", zip_path=output)
+    assert not output.exists()
