@@ -2539,6 +2539,27 @@ int main() {
             LAB_CHECK(!partial.recovery_snapshot_saved);
             LAB_CHECK(!partial.conflict_detected);
 
+            // An external partial write has no canonical hash. Never overwrite it on Save.
+            const auto before_external_write = read_str(roundtrip_path);
+            for (const std::string external : {std::string("{\"incomplete\":"), std::string{}}) {
+                {
+                    std::ofstream file(roundtrip_path, std::ios::binary | std::ios::trunc);
+                    file << external;
+                    file.close();
+                    LAB_CHECK(file.good());
+                }
+                const auto blocked = wb_rt.save_project_file_detailed(roundtrip_path);
+                LAB_CHECK(blocked.status == lab::SaveStatus::Failed && blocked.conflict_detected);
+                LAB_CHECK(!blocked.main_document_saved && !blocked.recovery_snapshot_saved);
+                LAB_CHECK(read_str(roundtrip_path) == external);
+            }
+            {
+                std::ofstream file(roundtrip_path, std::ios::binary | std::ios::trunc);
+                file << before_external_write;
+                file.close();
+                LAB_CHECK(file.good());
+            }
+
             // Sequential stale-session safeguard: Session A saves RA; Session B from R0 MUST fail BEFORE modifying RA on disk
             aerolab::AppWorkbench wb_sess1, wb_sess2;
             wb_sess1.init_headless_for_tests(suite_root / "wb_shared_state");

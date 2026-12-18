@@ -3065,28 +3065,40 @@ bool check_project_write_conflict_cpp(
         }
     }
 
-    std::error_code ec;
-    if (!target_file_path.empty() && !expected_target_file_path.empty() &&
-        !expected_target_jcs_sha256.empty() && path_exists_long_safe(target_file_path, ec)) {
-        const auto p_tgt = std::filesystem::weakly_canonical(target_file_path, ec);
-        const auto p_exp = std::filesystem::weakly_canonical(std::filesystem::path(expected_target_file_path), ec);
-        if (!ec && p_tgt == p_exp) {
-            std::ifstream tfs(to_fs_path(target_file_path), std::ios::binary);
-            if (!tfs.is_open()) {
-                if (error_out) *error_out = "Cannot inspect existing project file for conflict check";
-                return false;
+    if (!target_file_path.empty() && !expected_target_file_path.empty() && !expected_target_jcs_sha256.empty()) {
+        auto conflict = [&](const char *detail) {
+            if (error_out) {
+                *error_out = "Stale-session primary file conflict on " + target_file_path.filename().string() +
+                             ": " + detail;
             }
-            std::string disk_text((std::istreambuf_iterator<char>(tfs)), std::istreambuf_iterator<char>());
-            if (const auto dp = json::parse(disk_text); dp.has_value()) {
-                const std::string disk_sha = json::jcs_sha256_hex(*dp);
-                if (disk_sha != expected_target_jcs_sha256) {
-                    if (error_out) {
-                        *error_out = "Stale-session primary file conflict on " + target_file_path.filename().string() +
-                                     ": on-disk document changed since loaded/last saved by this session";
-                    }
-                    return false;
-                }
-            }
+            return false;
+        };
+        std::error_code ec;
+        const auto target = to_fs_path(target_file_path);
+        const auto expected = to_fs_path(std::filesystem::path(expected_target_file_path));
+        const auto canonical_target = std::filesystem::weakly_canonical(target, ec);
+        if (ec) return conflict("cannot resolve the requested path");
+        const auto canonical_expected = std::filesystem::weakly_canonical(expected, ec);
+        if (ec) return conflict("cannot resolve the previously loaded path");
+        bool same_target = canonical_target == canonical_expected;
+        if (!same_target) {
+            // Also recognize aliases, including Windows paths with different case.
+            const bool target_exists = std::filesystem::exists(target, ec);
+            if (ec) return conflict("cannot inspect the requested path");
+            if (target_exists && std::filesystem::exists(expected, ec))
+                same_target = std::filesystem::equivalent(target, expected, ec);
+            if (ec) return conflict("cannot compare the document paths");
+        }
+        if (same_target) {
+            std::ifstream stream(target, std::ios::binary);
+            if (!stream) return conflict("cannot inspect the previously loaded document");
+            std::ostringstream bytes;
+            bytes << stream.rdbuf();
+            if (!bytes || stream.bad()) return conflict("empty or unreadable document on disk");
+            const auto disk = json::parse(bytes.str());
+            if (!disk) return conflict("document on disk is no longer valid JSON");
+            if (json::jcs_sha256_hex(*disk) != expected_target_jcs_sha256)
+                return conflict("on-disk document changed since loaded/last saved by this session");
         }
     }
     return true;
