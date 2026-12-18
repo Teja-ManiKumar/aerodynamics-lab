@@ -7,6 +7,65 @@ from pathlib import Path
 from aerolab import AerolabSession, UnitConverter
 
 
+def test_sdk_default_workspace_is_private_and_external_to_install(tmp_path: Path, monkeypatch) -> None:
+    install = tmp_path / "installed"
+    install.mkdir()
+    (install / "package_manifest.json").write_text("{}")
+    state = tmp_path / "state Ω"
+    monkeypatch.setenv("AEROFORGE_STATE_DIR", str(state))
+    first = AerolabSession(install)
+    second = AerolabSession(install)
+    assert first.workspace_dir != second.workspace_dir
+    assert first.workspace_dir.parent == second.workspace_dir.parent == state / "sdk_runs"
+    assert first.workspace_dir.is_dir() and second.workspace_dir.is_dir()
+    assert not (install / ".local").exists()
+    explicit = tmp_path / "explicit"
+    assert AerolabSession(install, workspace_dir=explicit).workspace_dir == explicit
+
+
+def test_sdk_default_workspace_without_state_override(tmp_path: Path, monkeypatch) -> None:
+    import sys
+
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "package_manifest.json").write_text("{}")
+    profile = tmp_path / "profile"
+    monkeypatch.delenv("AEROFORGE_STATE_DIR", raising=False)
+    for variable in ("LOCALAPPDATA", "HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(variable, str(profile))
+    session = AerolabSession(install)
+    if sys.platform == "win32":
+        expected = profile / "AerodynamicsLab"
+    elif sys.platform == "darwin":
+        expected = profile / "Library" / "Application Support" / "AerodynamicsLab"
+    else:
+        expected = profile / "aerodynamics-lab"
+    assert session.workspace_dir.parent == expected / "sdk_runs"
+    assert not (install / ".local").exists()
+
+
+def test_sdk_relative_workspace_and_worker_outputs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    session = AerolabSession(workspace_dir=Path("runs Ω"))
+    assert session.workspace_dir == tmp_path / "runs Ω"
+    result = session.export_html_report({"project_name": "Workspace check"}, Path("local.html"))
+    assert (tmp_path / "local.html").stat().st_size == result["size_bytes"]
+    assert len(session.history) == 1
+
+
+def test_sdk_rejects_nonlocal_request_names_before_dispatch(tmp_path: Path) -> None:
+    import pytest
+
+    session = AerolabSession(workspace_dir=tmp_path)
+    for name in ("nested/name", "nested\\name", "drive:name"):
+        with pytest.raises(ValueError, match="file name"):
+            session.run_worker_command("export-html-report", {}, tag=name)
+        with pytest.raises(ValueError, match="file name"):
+            session.run_worker_command(name, {})
+    assert not list(tmp_path.iterdir())
+    assert not session.history
+
+
 def test_empty_report_has_no_invented_verification_or_metrics(tmp_path: Path) -> None:
     from hashlib import sha256
     from desktop_worker.html_report import generate_traceable_html_report

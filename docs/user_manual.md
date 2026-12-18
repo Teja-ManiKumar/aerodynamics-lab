@@ -30,7 +30,7 @@ cmake --build apps/native/build -j
 - **3D Volumetric CFD Post-Processing:** Toggle live **Marching-Tetrahedra Iso-Surfaces** ($C_p$, Mach, or Temperature), interactive **Trilinear Point Probes** with 3D cyan crosshair, 3D streamlines, Q-criterion vortex cores, and **1-click Legacy ASCII `.vtk` export** (`export_viscous_vtk_legacy`) for ParaView / VisIt (`Viscous 3D CFD` tab -> `.local/tmp/viscous_3d_field.vtk`).
 - **Display Units (`DisplayUnitSystem`):** Switch live between `Metric (SI)` and `Aviation Imperial` (`ft`, `kts`, `lbm`, `lbf`, `ksi`) at the UI presentation boundary while internal solver storage remains strictly SI.
 - **Command Palette & Keymap:** Press `Ctrl+K` to filter and execute commands; customize bindings in `.local/config/keymap.json`.
-- **Crash Recovery & Macro Recording:** Corrupt session autosaves fall back cleanly via backup recovery; GUI edits append reproducible calls into saved `aerolab` Python macro scripts (`save_macro_script`).
+- **Recovery and macros.** Use the File menu to restore a saved version or the last recovery snapshot. Save Session Python Macro writes recorded viscous CFD speeds and angles to a Python script for DEVELOPMENT screening. The SDK supplies defaults for the remaining inputs. The script excludes geometry, mesh, native solver settings, convergence, results and other edits. Empty, invalid or over-limit journals leave the previous script intact.
 
 ---
 

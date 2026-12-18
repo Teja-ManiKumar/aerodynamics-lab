@@ -22,12 +22,12 @@ Explicit SI <-> Aviation Imperial conversion helpers at presentation/API boundar
 - `mpa_to_ksi(mpa: float) -> float`
 
 ### `AerolabSession(repo_root=None, *, workspace_dir=None)`
-Drives local engineering workers via JSON IPC (`scripts/lab_project.py`) and records call history in `.history`.
+Drives local engineering workers via JSON IPC (`scripts/lab_project.py`) and records call history in `.history`. By default each session gets a separate directory under `sdk_runs` in the application state directory. `AEROFORGE_STATE_DIR` overrides that root. A development checkout uses `.local`, and installed applications use the local user profile. Read `session.workspace_dir` for the exact path. An explicit workspace or output path resolves from the caller’s working directory.
 
 | Method | Signature | Description |
 | --- | --- | --- |
 | `run_worker_command` | `(command: str, payload: dict, *, tag: str \| None = None) -> dict` | Invoke any worker command synchronously via JSON input/output files. |
-| `solve_viscous_cfd` | `(airspeed_m_s=35.0, alpha_deg=4.0, wingspan_m=1.65, closure="RANS_KW_SST") -> dict` | Run 3D viscous FVM CFD + NASA TM-4074 benchmark check. |
+| `solve_viscous_cfd` | `(airspeed_m_s=35.0, alpha_deg=4.0, wingspan_m=1.65, closure="RANS_KW_SST") -> dict` | Run a quasi-3D screening correlation with an optional NASA TM-4074 reference comparison. This method excludes the native finite-volume solve. |
 | `solve_nonlinear_fea` | `(mode="progressive_composite_cdm", aero_lift_n=280.0, load_factor_g=4.5) -> dict` | Run nonlinear / composite progressive failure FEA. |
 | `build_class_a_surface` | `(length_m=1.25, width_m=0.45, crown_height_m=0.14, export_dir=None) -> dict` | Construct Class-A Gordon NURBS surface + $G^0/G^1/G^2$ audit + STEP export. |
 | `export_html_report` | `(spec: dict, output_html: Path \| None = None) -> dict` | Generate standalone SVG + tabular HTML V&V dossier. |
