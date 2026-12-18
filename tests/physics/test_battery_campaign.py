@@ -297,3 +297,30 @@ def test_sparse_real_time_samples_cannot_report_measured_energy_or_charge():
     assert prediction["measured_delivered_energy_wh"] is None
     assert not report["claimed_voltage_compatibility_only_samplewise"]
     assert report["decision_equivalent_to_physical_testing"] is False
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_battery_inputs_never_publish_feasible_state(bad):
+    pack = BatteryPack(battery())
+    for call in (
+        lambda: pack.status(50., bad),
+        lambda: pack.solve_constant_power(50., bad),
+        lambda: pack.solve_constant_power(50., 10., bad),
+        lambda: pack.max_deliverable_power_w(50., bad),
+        lambda: pack.crossing_time_below_cell_v(90., 10., 2., 1., bad),
+        lambda: pack.crossing_time_below_cell_v(90., 10., 2., bad, 3.5),
+        lambda: pack.soc_after(50., 1., bad),
+        lambda: pack.soc_after(bad, 1., 1.),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_positive_discharge_power_requires_positive_source_voltage():
+    pack = BatteryPack(battery())
+    assert pack.max_deliverable_power_w(50., 8.) == 0.
+    assert not pack.solve_constant_power(50., 1., 8.).feasible
+    assert pack.max_deliverable_power_w(50.) == pytest.approx(281.25)
+    assert pack.soc_after(50., 1., 0.) == 50.
+    with pytest.raises(ValueError):
+        pack.soc_after(50., 1., -1.)
