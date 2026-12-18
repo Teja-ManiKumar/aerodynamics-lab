@@ -239,14 +239,8 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         dec_rx = decode_mavlink_v2_frame(bytes(serial_rx))
         synthetic_heartbeat_valid = bool(dec_rx["crc_ok"] and dec_rx["msg_id"] == 0)
 
-    # Static caller-supplied rx bytes are synthetic packet injection, not an active OS serial read.
-    live_serial_transport_read = bool(spec.get("_verified_live_serial_handle", False))
-    mavlink_heartbeat_verified = bool(synthetic_heartbeat_valid and live_serial_transport_read)
-    board_connected = bool(mavlink_heartbeat_verified and len(ports) > 0 and mode == "live_serial")
-
-    if board_connected:
-        evidence_class = "verified_live_serial_handshake"
-    elif synthetic_heartbeat_valid:
+    # Port enumeration and caller-supplied frames cannot establish a hardware link.
+    if synthetic_heartbeat_valid:
         evidence_class = "synthetic_packet_injection"
     elif mode == "loopback":
         evidence_class = "software_loopback_codec_test"
@@ -258,8 +252,8 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         "schema_version": "1.0",
         "hil_mode": mode,
         "evidence_classification": evidence_class,
-        "physical_board_connected": board_connected,
-        "mavlink_heartbeat_verified": mavlink_heartbeat_verified,
+        "physical_board_connected": False,
+        "mavlink_heartbeat_verified": False,
         "synthetic_heartbeat_crc_ok": synthetic_heartbeat_valid,
         "physical_validation_status": "UNVALIDATED_HIL_SOFTWARE_PROBE",
         "serial_ports_detected": ports,
@@ -271,11 +265,11 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         "controls_unit": "normalized_[-1,1]_or_[0,1]_not_pwm_us",
         "note": (
             "Static serial_rx_bytes decoded cleanly as synthetic packet injection; no live serial port I/O performed."
-            if synthetic_heartbeat_valid and not live_serial_transport_read
+            if synthetic_heartbeat_valid
             else (
-                f"Detected {len(ports)} serial port(s); no live MAVLink HEARTBEAT handshake received (hardware link unconfirmed)."
+                f"Detected {len(ports)} serial port(s). No serial port opened or hardware link verified."
                 if ports
-                else "MAVLink v2 HIL software codec verified; zero USB Pixhawk/ArduPilot COM ports detected on host."
+                else "MAVLink v2 HIL software codec verified. No serial ports enumerated or hardware link verified."
             )
         ),
     }

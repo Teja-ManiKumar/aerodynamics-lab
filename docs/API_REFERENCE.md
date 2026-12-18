@@ -46,6 +46,7 @@ python scripts/lab_project.py <command> <input_json> <output_json>
 Key supported commands include:
 - CAD, Sheet Metal & PLM: `build-custom-part`, `class-a-surface`, `sheet-flat-pattern`, `plm-vault-eco`, `plm-vault-action`
 - Aerodynamics, Structures & Flight GNC: `aero-vlm-trim`, `conceptual-sizing`, `high-fidelity-cfd`, `viscous-3d-cfd`, `wingbox-fea`, `nonlinear-fea`, `modal-buckling-flutter`, `two-way-fsi`, `gnc-trim-lqr`, `gnc-tecs-l1-sim`, `gnc-hil-cosim`, `hil-probe`, `afc-x65-solve`, `invent-vehicle-sim`
+  - `hil-probe` lists serial ports and checks the MAVLink software codec. Even in `live_serial` mode it opens no ports. Caller-supplied heartbeat bytes remain synthetic. Physical board connection and live heartbeat verification are unavailable.
 - Verification & Reporting: `export-html-report`, `physical-vv-dossier`, `verify-release-bundle`
 - Open-Source Ecosystem & Pro Tools Bridges: `compile-control-graph`, `run-python-session`, `export-y145-svg`, `import-vsp3`, `export-pvd`
 

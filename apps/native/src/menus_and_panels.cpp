@@ -812,7 +812,7 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("adverse-weather", ipc_->build_project_payload_json(params));
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Physical Autopilot HIL (Pixhawk / ArduPilot USB COM)")) {
+        if (ImGui::MenuItem("HIL Software Probe (MAVLink Codec and Port List)")) {
             ipc_->launch_python_command("hil-probe", "{\"mode\": \"live_serial\", \"rc_throttle\": 0.58}");
             show_part_export_modal = true;
         }
