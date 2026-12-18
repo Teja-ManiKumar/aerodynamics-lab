@@ -563,9 +563,9 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Save Session Python Macro (.py)")) {
             const auto mpath = lab::resolve_writable_state_dir(repo_root_, "journals") / "session_macro.py";
-            export_banner = save_macro_script()
-                                ? ("Saved SDK Macro -> " + mpath.string())
-                                : "Failed writing session macro script";
+            if (save_macro_script(mpath, export_banner)) {
+                export_banner = "Saved SDK screening macro (CFD speed and angle only) -> " + mpath.string();
+            }
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit")) {

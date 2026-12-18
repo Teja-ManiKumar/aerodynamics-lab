@@ -194,9 +194,8 @@ public:
     FunctionKeys keys;
     void load_or_init_keymap();
     bool save_keymap() const;
-    void record_macro_action(const std::string &py_stmt);
-    bool save_macro_script() const;
-    std::vector<std::string> macro_journal_;
+    void record_cfd_macro(double airspeed_m_s, double alpha_deg);
+    bool save_macro_script(const std::filesystem::path &path, std::string &error) const;
     bool show_boundary_search_window = false;
     bool boundary_include_mode5 = false;
     bool boundary_dirty = true;
@@ -204,6 +203,12 @@ public:
     std::string export_banner;
 
 private:
+    struct CfdMacroInput {
+        double airspeed_m_s;
+        double alpha_deg;
+    };
+    std::vector<CfdMacroInput> macro_journal_;
+    bool macro_overflow_ = false;
     unsigned int appearance_edit_id_ = 0;
     unsigned int control_edit_id_ = 0;
     void draw_menu_bar();
@@ -251,7 +256,7 @@ private:
         std::string cfd_source_study_id;
         EmbeddedCfdFeaCache updated_cache;
         ShadingMode suggested_shading = ShadingMode::SurfaceCp;
-        std::string macro_stmt;
+        std::optional<CfdMacroInput> macro_input;
     };
     void apply_pending_native_solve(PendingNativeSolve &&done);
     std::mutex native_solver_mutex_;

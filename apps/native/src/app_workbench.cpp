@@ -15,7 +15,10 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace aerolab {
 
@@ -1513,8 +1516,8 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         }
         doc_meta.evidence_records.push_back(std::move(ev));
     }
-    if (!done.macro_stmt.empty()) {
-        record_macro_action(done.macro_stmt);
+    if (done.macro_input) {
+        record_cfd_macro(done.macro_input->airspeed_m_s, done.macro_input->alpha_deg);
     }
     rebuild_geometry();
 }
@@ -1636,8 +1639,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    const float airspeed_snap = params.airspeed_m_s;
-    const float alpha_snap = params.alpha_deg;
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -1653,8 +1654,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
 
     native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, source_snap, doc_rev_snap,
-                                          airspeed_snap, alpha_snap]() mutable {
+                                          mesh_sha_snap, source_snap, doc_rev_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
         cfg.progress_cb = [this, &cfg, &streamed_hist](const lab::ViscousIterDiag &d) -> bool {
             lab::LiveRansProgress lp;
@@ -1740,8 +1740,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = ShadingMode::SurfaceCp;
-                done.macro_stmt = "session.solve_viscous_cfd(airspeed_m_s=" + std::to_string(airspeed_snap) +
-                                  ", alpha_deg=" + std::to_string(alpha_snap) + ")";
+                done.macro_input = CfdMacroInput{cfg.airspeed_m_s, cfg.alpha_deg};
             }
         }
         {
@@ -2660,33 +2659,45 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     draw_modals();
 }
 
-void AppWorkbench::record_macro_action(const std::string &py_stmt) {
-    if (!py_stmt.empty() && macro_journal_.size() < 256) {
-        macro_journal_.push_back(py_stmt);
+void AppWorkbench::record_cfd_macro(double airspeed_m_s, double alpha_deg) {
+    if (macro_journal_.size() >= 256) {
+        macro_overflow_ = true;
+        return;
     }
+    macro_journal_.push_back({airspeed_m_s, alpha_deg});
 }
 
-bool AppWorkbench::save_macro_script() const {
-    const auto jdir = lab::resolve_writable_state_dir(repo_root_, "journals");
-    std::error_code ec;
-    lab::create_directories_long_safe(jdir, ec);
-    const auto dst = jdir / "session_macro.py";
-    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << "\"\"\"Recorded Aerodynamics Lab SDK Macro Journal.\"\"\"\n"
-        << "from aerolab import AerolabSession\n\n"
-        << "session = AerolabSession()\n";
+bool AppWorkbench::save_macro_script(const std::filesystem::path &path, std::string &error) const {
+    error.clear();
     if (macro_journal_.empty()) {
-        ofs << "res_cfd = session.solve_viscous_cfd(airspeed_m_s=" << params.airspeed_m_s << ", alpha_deg=" << params.alpha_deg << ")\n";
-        ofs << "res_fea = session.solve_nonlinear_fea()\n";
-    } else {
-        for (const auto &line : macro_journal_) {
-            ofs << line << "\n";
-        }
+        error = "No viscous CFD inputs recorded this session. No macro saved.";
+        return false;
     }
-    ofs << "session.export_html_report({'project_name': '" << params.project_name
-        << "', 'wingspan_m': " << params.wingspan_m << ", 'airspeed_m_s': " << params.airspeed_m_s << "})\n";
-    return ofs.good();
+    if (macro_overflow_) {
+        error = "Session exceeds the 256 CFD input limit. No partial macro saved.";
+        return false;
+    }
+    std::ostringstream script;
+    script.imbue(std::locale::classic());
+    script << std::setprecision(std::numeric_limits<double>::max_digits10)
+           << "# DEVELOPMENT screening only. Recorded session airspeeds and angles of attack.\n"
+           << "# SDK defaults supply the remaining inputs. Native geometry, mesh, solver settings,\n"
+           << "# convergence, results and other actions are excluded. This cannot replay a native study.\n"
+           << "from aerolab import AerolabSession\n\n"
+           << "session = AerolabSession()\n";
+    for (const auto &input : macro_journal_) {
+        if (!std::isfinite(input.airspeed_m_s) || input.airspeed_m_s <= 0 || !std::isfinite(input.alpha_deg)) {
+            error = "Recorded CFD inputs are outside SDK support. No macro saved.";
+            return false;
+        }
+        script << "session.solve_viscous_cfd(airspeed_m_s=" << input.airspeed_m_s
+               << ", alpha_deg=" << input.alpha_deg << ")\n";
+    }
+    if (!script || !lab::atomic_write_file(path, script.str()).ok) {
+        error = "Failed to save session macro.";
+        return false;
+    }
+    return true;
 }
 
 bool FunctionKeys::matches(const std::string &binding, const std::string &pressed, int modifiers) {

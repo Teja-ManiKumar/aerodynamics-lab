@@ -26,6 +26,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <set>
 #include <thread>
@@ -38,6 +40,45 @@ static void run_phase11_native_tests() {
     const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
     std::filesystem::remove_all(p11_suite);
     std::filesystem::create_directories(p11_suite);
+
+    // A journal may contain only recorded SDK inputs, even when a previous file exists.
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        const auto path = p11_suite / "session_macro.py";
+        std::string error;
+        LAB_CHECK(!wb->save_macro_script(path, error) && !std::filesystem::exists(path));
+        std::ofstream(path) << "# prior journal\n";
+        auto contents = [&]() {
+            std::ifstream in(path);
+            return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        };
+        LAB_CHECK(!wb->save_macro_script(path, error) && contents() == "# prior journal\n");
+        wb->params.project_name = "O'Brien\nSecond line";
+        wb->record_cfd_macro(18.125, -0.00000025);
+        wb->record_cfd_macro(27.25, 3.75);
+        LAB_CHECK(wb->save_macro_script(path, error) && error.empty());
+        const auto saved = contents();
+        LAB_CHECK(saved.find("screening") != std::string::npos);
+        LAB_CHECK(saved.find("O'Brien") == std::string::npos);
+        LAB_CHECK(saved.find("solve_nonlinear_fea") == std::string::npos);
+        LAB_CHECK(saved.find("export_html_report") == std::string::npos);
+        const auto first = saved.find("session.solve_viscous_cfd(airspeed_m_s=18.125, alpha_deg=");
+        const auto second = saved.find("session.solve_viscous_cfd(airspeed_m_s=27.25, alpha_deg=3.75)");
+        LAB_CHECK(first < second && second != std::string::npos);
+        LAB_CHECK(std::stod(saved.substr(saved.find("alpha_deg=", first) + 10)) == -0.00000025);
+        LAB_CHECK(wb->save_macro_script(path, error) && contents() == saved);
+        wb->record_cfd_macro(0, 2);
+        LAB_CHECK(!wb->save_macro_script(path, error) && contents() == saved);
+        wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->record_cfd_macro(18, std::numeric_limits<double>::quiet_NaN());
+        LAB_CHECK(!wb->save_macro_script(path, error) && contents() == saved);
+        wb = std::make_unique<aerolab::AppWorkbench>();
+        for (int i = 0; i < 256; ++i) wb->record_cfd_macro(18, 2);
+        LAB_CHECK(wb->save_macro_script(path, error));
+        const auto full = contents();
+        wb->record_cfd_macro(18, 3);
+        LAB_CHECK(!wb->save_macro_script(path, error) && contents() == full);
+    }
 
     // The numeric editor must preserve loaded values and reverse decimal steps.
     for (float original : {0.1f, 0.15f, -0.1f, 0.002f, 0.012345678f, 15600.0f}) {
