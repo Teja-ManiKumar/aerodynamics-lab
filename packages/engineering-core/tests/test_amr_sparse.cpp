@@ -1499,6 +1499,70 @@ int main() {
 
     // 14. F7 Credibility, Failed-Coupling Rollback & GCI Safeguards (§13, §27)
     {
+        // Very small but finite intervals must either execute or be rejected before allocation.
+        {
+            const auto huge = lab::solve_rc_series_transient(5., 1000., .001, 1., 1e-11, 0.);
+            CHECK(!huge.valid && huge.times_s.empty());
+            const auto short_rc = lab::solve_rc_series_transient(5., 1., 1e-15, 1e-15, 1e-15, 0.);
+            CHECK(short_rc.valid && short_rc.final_time_s == 1e-15);
+            CHECK(std::abs(short_rc.final_vc_v - 5. * (1. - std::exp(-1.))) < 1e-13);
+            const auto fine_rc = lab::solve_rc_series_transient(1., 1., 1., 1e-17, 1e-17, 0.);
+            CHECK(fine_rc.valid && std::abs(fine_rc.final_vc_v / 1e-17 - 1.) < 1e-12);
+            CHECK(!lab::solve_rc_series_transient(1., 1e200, 1e200, 1., 1., 0.).valid);
+            const auto weak = lab::integrate_lumped_thermal_body(200., 1e-22, 25., 25., 20., 10., "weak_sink");
+            CHECK(weak.valid && std::abs(weak.delta_temp_c - 1.) < 1e-12);
+            CHECK(!lab::integrate_lumped_thermal_body(200., 0., 25., 25., 1e308, 10., "overflow").valid);
+            lab::ElectroThermalCouplingConfig c;
+            c.macro_interval_h_s = 1e-11;
+            const auto huge_et = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(!huge_et.valid && huge_et.accepted_intervals == 0);
+            c.duration_s = 1e-13;
+            c.macro_interval_h_s = 1e-13;
+            const auto tiny = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(tiny.valid && tiny.final_time_s == c.duration_s && tiny.accepted_intervals == 1);
+            c.duration_s = 1.0;
+            c.macro_interval_h_s = 0.3;
+            c.thermal_cond_to_amb_w_k = -1.;
+            const auto refused = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(!refused.valid && refused.accepted_intervals == 0);
+            c.thermal_cond_to_amb_w_k = 0.;
+            c.use_finite_battery = true;
+            c.battery_capacity_ah = 1e12;
+            c.initial_soc_fraction = 5e-13;
+            const auto remaining = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(remaining.valid && !remaining.aborted_early && remaining.final_time_s == 1.);
+            CHECK(remaining.final_soc_fraction > 0. && remaining.accepted_intervals == 4);
+            c.battery_capacity_ah = .01;
+            c.initial_soc_fraction = .5;
+            c.duration_s = 12.;
+            c.macro_interval_h_s = 2.75;
+            const auto full = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(full.valid && full.aborted_early && full.final_time_s == 9.);
+            CHECK(std::abs(full.cumulative_heat_received_j - 180.) < 1e-11);
+            for (int trial : {0, 2, 3}) {
+                c.reject_trial_on_interval = trial;
+                const auto retry = lab::solve_dc_circuit_to_thermal_coupled(c);
+                CHECK(retry.valid && retry.rollbacks_executed == 1);
+                CHECK(retry.accepted_times_s == full.accepted_times_s && retry.accepted_socs == full.accepted_socs);
+                CHECK(retry.accepted_temps_k == full.accepted_temps_k);
+                CHECK(retry.cumulative_elec_energy_j == full.cumulative_elec_energy_j);
+            }
+            lab::TwoBodyThermalConfig pair;
+            pair.macro_interval_h_s = 1e-11;
+            const auto over = lab::solve_two_body_thermal_coupling(pair);
+            CHECK(!over.valid && !over.converged && over.accepted_times_s.empty());
+            pair.macro_interval_h_s = 0.3;
+            pair.duration_s = 1e-13;
+            const auto small = lab::solve_two_body_thermal_coupling(pair);
+            CHECK(small.valid && small.final_time_s == pair.duration_s && small.accepted_steps == 1);
+            pair.duration_s = 1.;
+            pair.cap_a_j_k = 1e308;
+            CHECK(!lab::solve_two_body_thermal_coupling(pair).valid);
+            pair.cap_a_j_k = 1.;
+            pair.initial_temp_b_k = -1.;
+            CHECK(!lab::solve_two_body_thermal_coupling(pair).valid);
+        }
+
         // Failed implicit coupling interval restores last accepted physical state without advancing time (§13)
         {
             lab::TwoBodyThermalConfig ok_cfg;

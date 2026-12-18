@@ -399,10 +399,13 @@ def solve_rc_series_transient(
     ):
         if not math.isfinite(val) or (pos and val <= 0.0):
             raise ValueError(f"RC transient parameter {name} invalid: {val}")
-    steps = max(1, int(math.ceil(duration_s / dt_s - 1e-12)))
-    if steps > 200000:
+    count = duration_s / dt_s
+    if not math.isfinite(count) or count > 200000:
         raise ValueError("RC transient step count exceeds 200000")
+    steps = max(1, math.ceil(count))
     tau_s = r_ohm * c_f
+    if not math.isfinite(tau_s) or tau_s <= 0:
+        raise ValueError("RC time constant is outside the representable range")
     vc = float(initial_vc_v)
     e_c0 = 0.5 * c_f * vc * vc
     e_src = 0.0
@@ -411,21 +414,24 @@ def solve_rc_series_transient(
     times_s = [0.0]
     vc_v = [vc]
     currents_a = [(source_voltage_v - vc) / r_ohm]
-    for _ in range(steps):
-        rem = duration_s - t
-        if rem <= 1e-14:
+    for i in range(1, steps + 1):
+        end = duration_s if i == steps else min(duration_s, i * dt_s)
+        if end <= t:
             break
-        h = min(dt_s, rem)
+        h = end - t
         u = h / tau_s
         dv = source_voltage_v - vc
         e_src += source_voltage_v * c_f * dv * (-math.expm1(-u))
         e_loss += 0.5 * c_f * dv * dv * (-math.expm1(-2.0 * u))
-        vc = source_voltage_v - dv * math.exp(-u)
-        t += h
+        vc = vc - dv * math.expm1(-u) if u < 0.5 else source_voltage_v - dv * math.exp(-u)
+        t = end
         times_s.append(t)
         vc_v.append(vc)
         currents_a.append((source_voltage_v - vc) / r_ohm)
     e_c1 = 0.5 * c_f * vc * vc
+    balance = abs(e_src - ((e_c1 - e_c0) + e_loss))
+    if t != duration_s or not all(map(math.isfinite, (vc, currents_a[0], currents_a[-1], balance))):
+        raise ValueError("RC transient result is outside the representable range")
     return {
         "schema_version": "1.0",
         "tau_s": tau_s,
@@ -435,7 +441,7 @@ def solve_rc_series_transient(
         "capacitor_energy_j": e_c1,
         "cumulative_source_energy_j": e_src,
         "cumulative_resistor_loss_j": e_loss,
-        "energy_balance_err_j": abs(e_src - ((e_c1 - e_c0) + e_loss)),
+        "energy_balance_err_j": balance,
         "times_s": times_s,
         "vc_v": vc_v,
         "currents_a": currents_a,

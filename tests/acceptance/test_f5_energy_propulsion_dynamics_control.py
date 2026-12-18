@@ -145,3 +145,54 @@ def test_f5_mass_inertia_control_stability_ewis_and_protocol() -> None:
     pkt[-1] ^= 0xFF
     with pytest.raises(ValueError):
         decode_mavlink_v2_frame(bytes(pkt))
+
+
+def test_rc_representable_short_steps_and_unrepresentable_inputs() -> None:
+    base = dict(source_voltage_v=5., r_ohm=1., c_f=1e-15, duration_s=1e-15, dt_s=1e-15)
+    short = solve_rc_series_transient(**base)
+    assert short["final_time_s"] == 1e-15
+    assert short["final_vc_v"] == pytest.approx(5 * (1 - math.exp(-1)), abs=1e-13)
+    fine = solve_rc_series_transient(**(base | dict(c_f=1., duration_s=1e-17)))
+    assert fine["final_vc_v"] == pytest.approx(5e-17, rel=1e-12, abs=0)
+    for invalid in (dict(dt_s=1e-310, duration_s=1e20), dict(c_f=1e-250, r_ohm=1e-200),
+                    dict(c_f=1e200, r_ohm=1e200), dict(source_voltage_v=1e308)):
+        with pytest.raises(ValueError):
+            solve_rc_series_transient(**(base | invalid))
+
+
+def test_thevenin_nearly_insulated_limit_and_tiny_intervals() -> None:
+    pack = Thevenin2RcParams(thermal_cond_w_k=1e-22)
+    loss = simulate_thevenin_2rc_discharge(pack, current_profile_a=[2.], dt_s=10.)
+    assert loss["final_temp_c"] == pytest.approx(
+        25. + loss["cumulative_resistor_loss_j"] / pack.thermal_cap_j_k, abs=1e-12, rel=0)
+    assert loss["thermal_energy_balance_err_j"] < 1e-10
+    tiny = simulate_thevenin_2rc_discharge(pack, current_profile_a=[1.], dt_s=1e-16)
+    assert tiny["duration_s"] == 1e-16 and math.isfinite(tiny["final_voltage_v"])
+
+
+def test_thevenin_remaining_charge_is_not_a_dimensionless_cutoff() -> None:
+    pack = Thevenin2RcParams(capacity_ah=1e12, cutoff_voltage_v=10.)
+    result = simulate_thevenin_2rc_discharge(
+        pack, current_profile_a=[2.], dt_s=1., initial_soc=5e-13)
+    assert result["status"] == "completed" and result["final_soc_pct"] > 0.
+    assert result["charge_removed_ah"] == pytest.approx(2 / 3600, abs=1e-15)
+
+
+@pytest.mark.parametrize("dt", [0.01, 0.1, 0.2, 0.3, 1.5, 3.0])
+def test_thevenin_charge_endpoint_is_stable_across_grids(dt: float) -> None:
+    pack = Thevenin2RcParams(capacity_ah=0.01, cutoff_voltage_v=8.)
+    profile = [1.] * round(18 / dt)
+    full = simulate_thevenin_2rc_discharge(pack, current_profile_a=profile, dt_s=dt, initial_soc=.5)
+    assert full["event_crossing_mode"] == "EXACT_ANALYTICAL_DEPLETION_SUBSTEP"
+    assert full["duration_s"] == 18. and full["final_soc_pct"] == 0.
+    assert full["charge_removed_ah"] == 0.005
+    remaining = simulate_thevenin_2rc_discharge(pack, current_profile_a=profile, dt_s=dt, initial_soc=.5 + 1e-13)
+    assert remaining["status"] == "completed" and remaining["final_soc_pct"] > 0.
+
+
+def test_thevenin_empty_at_start_has_finite_open_circuit_state() -> None:
+    pack = Thevenin2RcParams()
+    empty = simulate_thevenin_2rc_discharge(pack, current_profile_a=[2.], initial_soc=0.)
+    assert empty["status"] == "failed" and empty["duration_s"] == 0.
+    assert empty["final_voltage_v"] == pack.ocv_empty_v
+    assert empty["times_s"] == [] and empty["charge_removed_ah"] == 0.

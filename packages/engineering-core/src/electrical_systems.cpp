@@ -292,12 +292,17 @@ RcTransientResult solve_rc_series_transient(
         res.error_or_status = "INVALID_RC_TRANSIENT_PARAMETERS";
         return res;
     }
-    const int steps = std::max(1, static_cast<int>(std::ceil(duration_s / dt_s - 1e-12)));
-    if (steps > 200000) {
+    const double count = std::ceil(duration_s / dt_s);
+    if (!std::isfinite(count) || count > 200000) {
         res.error_or_status = "RC_TRANSIENT_STEP_BUDGET_EXCEEDED";
         return res;
     }
+    const int steps = std::max(1, static_cast<int>(count));
     const double tau = r_ohm * c_f;
+    if (!std::isfinite(tau) || tau <= 0.0) {
+        res.error_or_status = "UNREPRESENTABLE_RC_TIME_CONSTANT";
+        return res;
+    }
     res.tau_s = tau;
 
     double vc = initial_vc_v;
@@ -310,25 +315,32 @@ RcTransientResult solve_rc_series_transient(
     res.current_a.push_back((source_voltage_v - vc) / r_ohm);
 
     for (int i = 0; i < steps; ++i) {
-        const double rem = duration_s - t;
-        if (rem <= 1e-14) break;
-        const double h = std::min(dt_s, rem);
+        const double end = i + 1 == steps ? duration_s : std::min(duration_s, (i + 1) * dt_s);
+        if (end <= t) break;
+        const double h = end - t;
         const double u = h / tau;
-        const double e1 = std::exp(-u);
         const double dv = source_voltage_v - vc;
         // Exact analytical integral over [t, t+h]: i(s) = (V_src - vc)/R * exp(-s/tau)
         const double e_src_step = source_voltage_v * c_f * dv * (-std::expm1(-u));
         const double e_loss_step = 0.5 * c_f * dv * dv * (-std::expm1(-2.0 * u));
-        vc = source_voltage_v - dv * e1;
+        // Avoid losing the entire increment when h is much shorter than tau.
+        vc = u < 0.5 ? vc + dv * (-std::expm1(-u)) : source_voltage_v - dv * std::exp(-u);
         e_src_total += e_src_step;
         e_loss_total += e_loss_step;
-        t += h;
+        t = end;
         res.times_s.push_back(t);
         res.vc_v.push_back(vc);
         res.current_a.push_back((source_voltage_v - vc) / r_ohm);
     }
 
     const double e_c1 = 0.5 * c_f * vc * vc;
+    if (t != duration_s || !std::isfinite(e_c0) || !std::isfinite(e_c1) ||
+        !std::isfinite(e_src_total) || !std::isfinite(e_loss_total) ||
+        !std::isfinite(res.current_a.front()) || !std::isfinite(res.current_a.back()) ||
+        !std::isfinite(e_src_total - ((e_c1 - e_c0) + e_loss_total))) {
+        res.error_or_status = "UNREPRESENTABLE_RC_RESULT";
+        return res;
+    }
     res.final_time_s = t;
     res.final_vc_v = vc;
     res.final_current_a = (source_voltage_v - vc) / r_ohm;
@@ -362,24 +374,25 @@ LumpedThermalBodyResult integrate_lumped_thermal_body(
     }
 
     const double q_in_j = p_heat_w * duration_s;
-    double temp_final = initial_temp_c;
-    double q_rej_j = 0.0;
-    if (thermal_cond_w_k > 0.0) {
-        const double tau = thermal_cap_j_k / thermal_cond_w_k;
-        const double u = duration_s / tau;
-        const double t_ss = ambient_temp_c + p_heat_w / thermal_cond_w_k;
-        const double d_old = initial_temp_c - t_ss;
-        temp_final = t_ss + d_old * std::exp(-u);
-        const double int_excess_ds = (t_ss - ambient_temp_c) * duration_s + d_old * tau * (-std::expm1(-u));
-        q_rej_j = thermal_cond_w_k * int_excess_ds;
-    } else {
-        temp_final = initial_temp_c + q_in_j / thermal_cap_j_k;
+    // Exact constant-input solution, continuous at zero conductance.
+    // Form the rise directly so P/G cannot cancel a near-equal steady-state term.
+    const double u = (thermal_cond_w_k / thermal_cap_j_k) * duration_s;
+    const double decay_loss = -std::expm1(-u);
+    const double phi = u > 0.0 ? decay_loss / u : 1.0;
+    const double excess = initial_temp_c - ambient_temp_c;
+    const double rise = q_in_j / thermal_cap_j_k * phi - excess * decay_loss;
+    const double temp_final = initial_temp_c + rise;
+    const double d_e_stored = thermal_cap_j_k * rise;
+    const double q_rej_j = thermal_cap_j_k * excess * decay_loss + q_in_j * (1.0 - phi);
+    if (!std::isfinite(u) || !std::isfinite(q_in_j) || !std::isfinite(temp_final) ||
+        !std::isfinite(d_e_stored) || !std::isfinite(q_rej_j) ||
+        !std::isfinite(d_e_stored + q_rej_j) || temp_final <= -273.15) {
+        res.error_or_status = "UNREPRESENTABLE_THERMAL_RESULT";
+        return res;
     }
-
-    const double d_e_stored = thermal_cap_j_k * (temp_final - initial_temp_c);
     res.final_time_s = duration_s;
     res.final_temp_c = temp_final;
-    res.delta_temp_c = temp_final - initial_temp_c;
+    res.delta_temp_c = rise;
     res.total_heat_in_j = q_in_j;
     res.stored_energy_change_j = d_e_stored;
     res.heat_rejected_j = q_rej_j;

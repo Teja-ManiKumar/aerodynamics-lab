@@ -76,14 +76,15 @@ def _exact_rc_step(v_old: float, current_a: float, r_ohm: float, c_f: float, dt_
       int_0^dt (I * v(s)) ds = int_0^dt (v(s)^2 / R) ds + 0.5 * C * (v_new^2 - v_old^2).
     """
     tau = r_ohm * c_f
+    if not math.isfinite(tau) or tau <= 0:
+        raise ValueError("RC branch time constant is outside the representable range")
     a_val = current_a * r_ohm
     b_val = v_old - a_val
     u = dt_s / tau
     e1 = math.exp(-u)
-    e2 = e1 * e1
     one_minus_e1 = -math.expm1(-u)
     one_minus_e2 = -math.expm1(-2.0 * u)
-    v_new = a_val + b_val * e1
+    v_new = v_old - b_val * one_minus_e1 if u < 0.5 else a_val + b_val * e1
     int_v_ds = a_val * dt_s + b_val * tau * one_minus_e1
     int_v2_ds = (
         a_val * a_val * dt_s
@@ -135,10 +136,14 @@ def simulate_thevenin_2rc_discharge(
     cum_ocv_minus_v_i_j = 0.0
     cum_resistor_loss_j = 0.0
     cum_heat_rejected_j = 0.0
-    cum_q_removed_ah = 0.0
+    capacity_c = params.capacity_ah * 3600.0
+    available_c = initial_soc * capacity_c
+    if not math.isfinite(capacity_c) or (initial_soc > 0.0 and available_c == 0.0):
+        raise ValueError("Battery charge is outside the representable range")
+    removed_c = correction_c = 0.0
     e_rc_init = 0.5 * params.c1_f * v1 * v1 + 0.5 * params.c2_f * v2 * v2
 
-    for current_a in current_profile_a:
+    for index, current_a in enumerate(current_profile_a):
         if not math.isfinite(current_a) or current_a < 0.0:
             raise ValueError("Discharge current must be finite and >= 0")
 
@@ -148,63 +153,64 @@ def simulate_thevenin_2rc_discharge(
             event_crossing_mode = "EXACT_ANALYTICAL_DEPLETION_SUBSTEP"
             break
 
-        dq_ah = (current_a * dt_s) / 3600.0
-        dsoc = dq_ah / params.capacity_ah
-        exhausted_in_step = current_a > 0.0 and dsoc >= soc - 1e-12
+        # Compensate the coulomb sum across the profile. Repeatedly subtracting
+        # fractional SOC can move a depletion event across a sample boundary.
+        increment_c = current_a * dt_s - correction_c
+        proposed_c = removed_c + increment_c
+        exhausted_in_step = current_a > 0.0 and proposed_c >= available_c
+        end_s = (index + 1) * dt_s
+        h_step = dt_s
         if exhausted_in_step:
-            h_step = max(0.0, min(dt_s, (soc * params.capacity_ah * 3600.0) / current_a))
-            cum_q_removed_ah += soc * params.capacity_ah
+            if proposed_c > available_c:
+                remaining_c = (available_c - removed_c) + correction_c
+                h_step = min(dt_s, remaining_c / current_a)
+                end_s = elapsed_s + h_step
+            removed_c = available_c
             soc = 0.0
-        else:
-            h_step = dt_s
-            soc_next = max(0.0, soc - dsoc)
-            cum_q_removed_ah += (soc - soc_next) * params.capacity_ah
-            soc = soc_next
+        elif current_a > 0.0:
+            correction_c = (proposed_c - removed_c) - increment_c
+            removed_c = proposed_c
+            soc = (available_c - removed_c) / capacity_c
 
-        if h_step > 1e-15:
-            v1_new, int_v1_ds, e_r1_j = _exact_rc_step(v1, current_a, params.r1_ohm, params.c1_f, h_step)
-            v2_new, int_v2_ds, e_r2_j = _exact_rc_step(v2, current_a, params.r2_ohm, params.c2_f, h_step)
-            e_r0_j = (current_a * current_a * params.r0_ohm) * h_step
-            step_loss_j = e_r0_j + e_r1_j + e_r2_j
+        if h_step <= 0.0 or not math.isfinite(end_s) or end_s <= elapsed_s:
+            raise ValueError("Battery interval cannot advance the simulation clock")
+        v1_new, int_v1_ds, e_r1_j = _exact_rc_step(v1, current_a, params.r1_ohm, params.c1_f, h_step)
+        v2_new, int_v2_ds, e_r2_j = _exact_rc_step(v2, current_a, params.r2_ohm, params.c2_f, h_step)
+        e_r0_j = (current_a * current_a * params.r0_ohm) * h_step
+        step_loss_j = e_r0_j + e_r1_j + e_r2_j
 
-            # Exact circuit interval work difference over actual h_step: int_0^h_step (OCV - V_term) * I ds
-            cum_ocv_minus_v_i_j += e_r0_j + current_a * (int_v1_ds + int_v2_ds)
-            cum_resistor_loss_j += step_loss_j
+        # Exact circuit interval work difference over actual h_step: int_0^h_step (OCV - V_term) * I ds
+        cum_ocv_minus_v_i_j += e_r0_j + current_a * (int_v1_ds + int_v2_ds)
+        cum_resistor_loss_j += step_loss_j
 
-            v1, v2 = v1_new, v2_new
-            ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
-            v_term = ocv - current_a * params.r0_ohm - v1 - v2
+        v1, v2 = v1_new, v2_new
+        ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
+        v_term = ocv - current_a * params.r0_ohm - v1 - v2
 
-            # Instantaneous endpoint resistor Joule heating (0 in unpolarized R1/R2 at t=0+)
-            p_loss_end_w = (
-                current_a * current_a * params.r0_ohm
-                + (v1 * v1) / params.r1_ohm
-                + (v2 * v2) / params.r2_ohm
-            )
-            p_avg_w = step_loss_j / h_step
+        # Instantaneous endpoint resistor Joule heating (0 in unpolarized R1/R2 at t=0+)
+        p_loss_end_w = (
+            current_a * current_a * params.r0_ohm
+            + (v1 * v1) / params.r1_ohm
+            + (v2 * v2) / params.r2_ohm
+        )
 
-            # Exact ZOH affine ODE step for C_th * dT/dt = p_avg_w - G_th * (T - T_amb)
-            if params.thermal_cond_w_k > 0.0:
-                tau_th = params.thermal_cap_j_k / params.thermal_cond_w_k
-                u_th = h_step / tau_th
-                t_ss = ambient_temp_c + p_avg_w / params.thermal_cond_w_k
-                dtemp_old = temp_c - t_ss
-                temp_new = t_ss + dtemp_old * math.exp(-u_th)
-                int_excess_t_ds = (t_ss - ambient_temp_c) * h_step + dtemp_old * tau_th * (-math.expm1(-u_th))
-                cum_heat_rejected_j += params.thermal_cond_w_k * int_excess_t_ds
-                temp_c = temp_new
-            else:
-                temp_c += (p_avg_w * h_step) / params.thermal_cap_j_k
+        # Integrate the average heat input without subtracting two large P/G terms.
+        u_th = (params.thermal_cond_w_k / params.thermal_cap_j_k) * h_step
+        loss = -math.expm1(-u_th)
+        phi = loss / u_th if u_th > 0 else 1.0
+        cooling = (temp_c - ambient_temp_c) * loss
+        cum_heat_rejected_j += params.thermal_cap_j_k * cooling + step_loss_j * (1.0 - phi)
+        temp_c += step_loss_j / params.thermal_cap_j_k * phi - cooling
+        if not all(map(math.isfinite, (u_th, temp_c, v_term, p_loss_end_w, cum_heat_rejected_j,
+                                       cum_ocv_minus_v_i_j, cum_resistor_loss_j))):
+            raise ValueError("Battery interval result is outside the representable range")
 
-            elapsed_s += h_step
-            voltages.append(float(v_term))
-            temps.append(float(temp_c))
-            socs.append(float(soc * 100.0))
-            p_loss_series.append(float(p_loss_end_w))
-            times_s.append(float(elapsed_s))
-        else:
-            ocv = params.ocv_empty_v + (params.ocv_full_v - params.ocv_empty_v) * soc
-            v_term = ocv - current_a * params.r0_ohm - v1 - v2
+        elapsed_s = end_s
+        voltages.append(float(v_term))
+        temps.append(float(temp_c))
+        socs.append(float(soc * 100.0))
+        p_loss_series.append(float(p_loss_end_w))
+        times_s.append(float(elapsed_s))
 
         if v_term < params.cutoff_voltage_v:
             verdict = "FAIL"
@@ -229,6 +235,8 @@ def simulate_thevenin_2rc_discharge(
     thermal_stored_j = params.thermal_cap_j_k * (temp_c - temp0_c)
     thermal_balance_err_j = abs(cum_resistor_loss_j - (thermal_stored_j + cum_heat_rejected_j))
 
+    if not all(map(math.isfinite, (elec_balance_err_j, thermal_balance_err_j, params.ocv_empty_v - v1 - v2))):
+        raise ValueError("Battery energy or voltage is outside the representable range")
     return {
         "schema_version": "1.0",
         "model": "thevenin_2rc_electrothermal",
@@ -239,7 +247,7 @@ def simulate_thevenin_2rc_discharge(
         "event_crossing_mode": event_crossing_mode,
         "duration_s": float(elapsed_s),
         "times_s": times_s,
-        "final_voltage_v": voltages[-1] if voltages else float("nan"),
+        "final_voltage_v": voltages[-1] if voltages else params.ocv_empty_v - v1 - v2,
         "final_temp_c": temps[-1] if temps else float(temp0_c),
         "final_soc_pct": socs[-1] if socs else float(initial_soc * 100.0),
         "final_p_loss_w": p_loss_series[-1] if p_loss_series else 0.0,
@@ -254,6 +262,6 @@ def simulate_thevenin_2rc_discharge(
         "thermal_energy_stored_j": float(thermal_stored_j),
         "thermal_heat_rejected_j": float(cum_heat_rejected_j),
         "thermal_energy_balance_err_j": float(thermal_balance_err_j),
-        "charge_removed_ah": float(cum_q_removed_ah),
+        "charge_removed_ah": removed_c / 3600.0,
         "physical_validation_status": "UNVALIDATED",
     }
