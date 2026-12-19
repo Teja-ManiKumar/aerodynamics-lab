@@ -31,6 +31,11 @@
 #include <memory>
 #include <set>
 #include <thread>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 static void run_audit_remediation_native_tests();
 static void run_modernization_native_tests();
@@ -436,7 +441,46 @@ static void run_phase12_native_tests() {
     std::filesystem::remove_all(p12_suite);
 }
 
+static bool current_process_logged_session(const aerolab::WorkerIPC &ipc, const std::string &session) {
+#ifdef _WIN32
+    const auto pid = _getpid();
+#else
+    const auto pid = getpid();
+#endif
+    const auto path = ipc.log_dir() / ("aerolab_" + std::to_string(pid) + ".log");
+    std::ifstream log(lab::to_fs_path(path));
+    for (std::string line; std::getline(log, line);) {
+        if (line.ends_with(" | Session: " + session)) return true;
+    }
+    return false;
+}
+
+static void check_isolated_worker_log() {
+    const auto state = std::filesystem::temp_directory_path() / ("aerolab_log_" + lab::generate_uuid_v4());
+    LAB_CHECK(std::filesystem::create_directory(state));
+#ifdef _WIN32
+    LAB_CHECK(_wputenv_s(L"AEROFORGE_STATE_DIR", state.c_str()) == 0);
+#else
+    LAB_CHECK(setenv("AEROFORGE_STATE_DIR", state.c_str(), 1) == 0);
+#endif
+    {
+        aerolab::WorkerIPC ipc(aerolab::detect_repo_root());
+        LAB_CHECK(ipc.log_dir() == state / "logs");
+        LAB_CHECK(current_process_logged_session(ipc, ipc.session_id()));
+        LAB_CHECK(!current_process_logged_session(ipc, lab::generate_uuid_v4()));
+    }
+    // The rest of this test executable requires independent state roots for
+    // each synthetic project. A global override would alias those fixtures.
+#ifdef _WIN32
+    LAB_CHECK(_wputenv_s(L"AEROFORGE_STATE_DIR", L"") == 0);
+#else
+    LAB_CHECK(unsetenv("AEROFORGE_STATE_DIR") == 0);
+#endif
+    lab::remove_all_long_safe(state);
+}
+
 int main() {
+    check_isolated_worker_log();
     // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils (30 unique loop points, no duplicate TE)
     for (const std::string &code : {"2412", "0012", "4412", "23012", "6412"}) {
         const auto airfoil = aerolab::sample_naca4_airfoil(code, 16);
@@ -1730,17 +1774,7 @@ int main() {
 
         const auto repo = aerolab::detect_repo_root();
         aerolab::WorkerIPC ipc(repo);
-        bool has_pid_log = false;
-        if (std::filesystem::exists(repo / ".local" / "logs")) {
-            for (const auto &ent : std::filesystem::directory_iterator(repo / ".local" / "logs")) {
-                const auto fn = ent.path().filename().string();
-                if (fn.rfind("aerolab_", 0) == 0 && fn.size() > 12 && fn.compare(fn.size() - 4, 4, ".log") == 0) {
-                    has_pid_log = true;
-                    break;
-                }
-            }
-        }
-        LAB_CHECK(has_pid_log);
+        LAB_CHECK(current_process_logged_session(ipc, ipc.session_id()));
         LAB_CHECK(ipc.launch_python_command("viscous-3d-cfd", "{\"airspeed_m_s\": 45.0, \"alpha_deg\": 4.0, \"closure\": \"RANS_KW_SST\"}"));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         LAB_CHECK(ipc.snapshot_status().last_ok);
