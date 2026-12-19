@@ -1,0 +1,23 @@
+# F8 baseline product audit
+
+**Reject release qualification.** The second instance crashed on activation. A custom rounded plate was manufactured as a rectangle in the STEP export. A solved field was recorded as converged without a convergence decision. These findings concern real workflows even though all six [baseline CI jobs](https://github.com/Teja-ManiKumar/aerodynamics-lab/actions/runs/49850060212) succeeded.
+
+## Tested system
+
+Before source changes, clean main and origin/main agreed at 3cd987b6ce36a4e5071d58aff0aede76d293aeee. Production ffcaf82450d398bddc5258ab2cd114b15c04106e differs in the optional test guard. Windows 11 Home Single Language 10.0.26300, Core Ultra 7 155U, 16,246,392 KiB OS-visible RAM, Intel Graphics driver 32.0.101.6790. Local Release builds used Ninja and GNU 16.2.0. The extracted app used redirected state and a restricted search path. Windows file chooser history still reflected the host account. No clean OS or second machine is implied.
+
+The original AerodynamicsLab-F8-RC-win64.zip measures 1,221,171,640 bytes with SHA-256 26cbf7e4e2992d12861449c6e0779d9a49e46b304e871beb51ac517f5b3ef424. CRC and 12,794 listed payload digests checked among 12,796 entries. CycloneDX SHA-256 6adf1ff20755ab826652522587cb2d8031ba6b0718b4ce59fad38a8e48a98a3b. The manifest records capability_verified. Its source label ff09785281a42a6ff1bbea2ab15c61cdc152f9a0 conflicts with 21 packaged source files. All 344 compared files matched F8. Executable SHA-256 3ebf82279678b993c9a18c73e100aa56bc178553d0ea46dda464508e3b4f9495 matches the pre-existing local native build. Binary reproducibility remains unestablished. See baseline/identity.json and source_reconciliation.json.
+
+## Initial reach and limits
+
+The baseline/index tables inventory 1,764 tracked files, 610 direct ImGui candidates and 1,383 mixed entry candidates. Wrappers, aliases and visibility require reconciliation before calculating coverage. The baseline passed five governance checks, four targeted Python F8 cases, and the F8 and structural fast probes. See baseline/*.log and runs.jsonl. The bundled interpreter replayed 48 inputs, including 45 historical requests with redirected outputs. Tangency changed return code to 2. Exit parity alone establishes no scientific equivalence. See baseline/bundled/replay/dispatch.jsonl.
+
+## Observations before repair
+
+* On activation of explicit second window 1379068, PID 7532 failed with C0000005 at image offset 5682C4. Windows event 173474, baseline/events.json, crash-disassembly.txt and session/local/AerodynamicsLab/logs/crash_pid_7532.log agree. During modifier cleanup in _glfwPollEventsWin32, active HWND 1304F2 hex was the surviving PID 21884 window (session/first.jsonl). The GLFW property 172EE00F070 hex plus key index 154 hex and offset 98 hex equals the failing read address 172EE00F25C hex. Frame 42 shows the primary still drawing. It exited normally. This is an independent F8 reproduction of the S01/UI02 symptom. The historical binary had a different offset.
+* A 453 × 145 × 12 mm stadium with a centered 16 mm through bore at 1580 kg/m³ has volume 0.0007316632134672193 m³ and mass 1.1560278773 kg. The historical freeform slot agrees. The recipe gave 1.2415754658 kg, 85.55 g high. STEP readback agrees with the wrong rectangular formula accepted by the F8 test. See baseline/bundled/replay/plate.json.
+* The structural probe reported patch error 6.50521e-19 and three cantilever errors of 2.26224%, 1.248% and 0.833503%. This does not verify arbitrary distorted meshes. The F8 shape count of 10/10 needs a physical resolution check.
+* In baseline/session/screens, the light six-workspace surface was compact, with the bottom obscured initially. Maximizing helped. The rotorcraft F6 result explicitly flagged a mass mismatch, F4 refused unsupported geometry and a span edit changed the reported displacement and peak stress. This run used integrated loading. The positive Cp attribution case remains open.
+* Ctrl+S worked. Ctrl+O twice failed to open the chooser. Project Open loaded the historical trainer including 1.73 m span and 68.9 GPa modulus. VLM produced 64.5585 N. Its saved study says converged although the worker did not report convergence. See baseline/jobs and session/projects. The plate displayed faceted arcs, Cp and von Mises results. Trainer reopening showed its own history. These successful paths do not clear unrelated migration or stale-field risks.
+
+The frozen results describe software and synthetic tests. Physical acceptance stays at 0/20. Broader numerical, interface, persistence, recovery, stress and security tests remain open at this checkpoint.

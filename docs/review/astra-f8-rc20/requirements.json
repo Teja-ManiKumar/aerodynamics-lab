@@ -1,0 +1,1534 @@
+[
+  {
+    "section": 1,
+    "title": "1. Your assignment",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "Multiple local repair and retest cycles. Inventory coverage does not imply complete qualification."
+  },
+  {
+    "section": 2,
+    "title": "2. Product objective",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Standalone engineering workbench. Design freedom exceeds current physical support."
+  },
+  {
+    "section": 3,
+    "title": "3. Owner's established product decisions",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_LANGUAGE_DEPENDENCY_AND_ARCHITECTURE_AUDIT.md",
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md"
+    ],
+    "finding": "Native and local worker boundary retained. No new engine or service requirement."
+  },
+  {
+    "section": 4,
+    "title": "4. Approved programme boundary",
+    "status": "RECORDED",
+    "evidence": [
+      "ledger.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "Existing mechanisms and benign fixtures only. No actual mission or hardware deployment."
+  },
+  {
+    "section": 5,
+    "title": "5. Authoritative baseline",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "baseline/source_reconciliation.json"
+    ],
+    "finding": "Checkout, stamped artifact and executable are separate identities."
+  },
+  {
+    "section": 6,
+    "title": "6. Expected standalone package",
+    "status": "RECORDED",
+    "evidence": [
+      "baseline/identity.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md"
+    ],
+    "finding": "Original Windows archive examined independently of later stages."
+  },
+  {
+    "section": 7,
+    "title": "7. Preserved governance",
+    "status": "RECORDED",
+    "evidence": [
+      "rc20/check_master_plan.log",
+      "rc20/reconcile_registry.log"
+    ],
+    "finding": "Canonical task state, source inventory and acceptance boundary preserved."
+  },
+  {
+    "section": 8,
+    "title": "8. Authorized work",
+    "status": "RECORDED",
+    "evidence": [
+      "ledger.json",
+      "runs.jsonl"
+    ],
+    "finding": "Local changes on a dedicated branch. No publication or credential changes."
+  },
+  {
+    "section": 9,
+    "title": "9. Continuous work without repeated owner prompts",
+    "status": "RECORDED",
+    "evidence": [
+      "ledger.json",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Retained superseded and failed attempts. Separate local review gates."
+  },
+  {
+    "section": 10,
+    "title": "10. Persistent progress ledger",
+    "status": "RECORDED",
+    "evidence": [
+      "ledger.json",
+      "runs.jsonl"
+    ],
+    "finding": "Progress and command history. Interrupted runs without exit receipts carry no pass credit."
+  },
+  {
+    "section": 11,
+    "title": "11. Independence of evidence",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc18/reference-d/results.json"
+    ],
+    "finding": "Negative controls and independent equations. No independent physical custody claimed."
+  },
+  {
+    "section": 12,
+    "title": "12. Mandatory historical evidence",
+    "status": "SCOPED",
+    "evidence": [
+      "rc18/index/evidence.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Historical records retained. Missing scenarios are distinguished from direct reproductions."
+  },
+  {
+    "section": 13,
+    "title": "13. Full repository inventory",
+    "status": "RECORDED",
+    "evidence": [
+      "rc18/index/sources.csv",
+      "rc18/index/extensions.json"
+    ],
+    "finding": "Tracked file census. Cached dependencies and ignored payloads are outside the source denominator."
+  },
+  {
+    "section": 14,
+    "title": "14. Programming-language and technology inventory",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_LANGUAGE_DEPENDENCY_AND_ARCHITECTURE_AUDIT.md",
+      "rc18/index/extensions.json"
+    ],
+    "finding": "Languages, embedded sources, toolchains, legacy surfaces and build support."
+  },
+  {
+    "section": 15,
+    "title": "15. Complete production entry-point discovery",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "rc18/index/entries.csv",
+      "working/grouped.csv"
+    ],
+    "finding": "Static candidate discovery with grouped syntax, dynamic traces and test receipts. Reflection and conditional code can evade this inventory."
+  },
+  {
+    "section": 16,
+    "title": "16. Full user-interface discovery",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/ui-mapping/input-events.csv"
+    ],
+    "finding": "Control records include actual inputs, disabled items and OS actions. Dynamic menu contents are grouped."
+  },
+  {
+    "section": 17,
+    "title": "17. Capability inventory schema",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Entry sites share backends. Unisolated semantics and unmeasured outputs stay explicit."
+  },
+  {
+    "section": 18,
+    "title": "18. Coverage accounting",
+    "status": "SCOPED",
+    "evidence": [
+      "working/coverage.json",
+      "working/denominators.json"
+    ],
+    "finding": "Separate denominators. No single percentage represents product acceptance."
+  },
+  {
+    "section": 19,
+    "title": "19. Original D01–D19",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "D01–D19. Individual reproductions, existing regression checks and historical limitations are distinguished by ID."
+  },
+  {
+    "section": 20,
+    "title": "20. Improvements and suspected defects",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "I01–I02 and S01–S03. Individual reproductions, existing regression checks and historical limitations are distinguished by ID."
+  },
+  {
+    "section": 21,
+    "title": "21. Retest N01–N10",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "N01–N10. Individual reproductions, existing regression checks and historical limitations are distinguished by ID."
+  },
+  {
+    "section": 22,
+    "title": "22. Interface UI01–UI14",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "UI01–UI14. Individual reproductions, existing regression checks and historical limitations are distinguished by ID."
+  },
+  {
+    "section": 23,
+    "title": "23. F8-01 through F8-06",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "F8-01–F8-06. Individual reproductions, existing regression checks and historical limitations are distinguished by ID."
+  },
+  {
+    "section": 24,
+    "title": "24. Mandatory correction: Rounded-plate oracle",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "baseline/bundled/replay/plate.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "A02 and A05. Compare a curved stadium minus its bore against STEP readback. The historical rectangular reference missed the recipe failure."
+  },
+  {
+    "section": 25,
+    "title": "25. Mandatory correction: Weak CFD resolution predicate",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc18/f8.log"
+    ],
+    "finding": "N04 and A08. Count checks do not replace volume, area or actual solver convergence."
+  },
+  {
+    "section": 26,
+    "title": "26. Mandatory correction: Original CFD geometry discrepancy",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc18/f8.log"
+    ],
+    "finding": "Archived surface and new frame diagnostics. Historical byte-for-byte project recreation is unproven."
+  },
+  {
+    "section": 27,
+    "title": "27. Mandatory correction: Structural mass overrepresentation",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc18/structural.log"
+    ],
+    "finding": "N08, A09, A10, A17 and A30. Material attribution, distorted nodal moments and gravity checks are scoped. Inconsistent mass bars design credit."
+  },
+  {
+    "section": 28,
+    "title": "28. Mandatory verification: C3D8I implementation",
+    "status": "SCOPED",
+    "evidence": [
+      "rc18/structural.log",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "C3D8I beam, patch, folded-cell and condensation tests. No general certified element family."
+  },
+  {
+    "section": 29,
+    "title": "29. Mandatory correction: Complete scientific content identity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "A06, A13, A16 and A26 cover rotor forcing, history, changing inputs and stale jobs."
+  },
+  {
+    "section": 30,
+    "title": "30. Result identity negative controls",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc18/stale-confirm.log"
+    ],
+    "finding": "Negative mutations and active-project changes. No assertion of universal collision resistance."
+  },
+  {
+    "section": 31,
+    "title": "31. Mandatory correction: Physical evidence status honesty",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc8/campaigns.json",
+      "rc18/campaigns.json",
+      "rc18/sit-reader-results.xml"
+    ],
+    "finding": "A20, A29, A35, A49 and F8-01. Report assertions, generated examples and supplied claims cannot authenticate a physical measurement."
+  },
+  {
+    "section": 32,
+    "title": "32. Mandatory correction: Scientific study convergence",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/coupled-green/test.log"
+    ],
+    "finding": "A04 and A70. Direct solution, iteration limit and failed stiffness solve have distinct meanings."
+  },
+  {
+    "section": 33,
+    "title": "33. Research policy",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Research links, original equations and production source accompany scoped changes. Independent expert review remains external."
+  },
+  {
+    "section": 34,
+    "title": "34. Numerical verification principles",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/reference-d/results.json"
+    ],
+    "finding": "Numerical comparison has a reference, units and bounds only where established. A successful process is weaker evidence."
+  },
+  {
+    "section": 35,
+    "title": "35. Complete mathematics inventory",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/index/modules.csv"
+    ],
+    "finding": "Model-candidate census. Interface helpers, overloaded declarations and execution observations cannot all be classed as separately verified mathematics."
+  },
+  {
+    "section": 36,
+    "title": "36. Geometry mathematics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "Stadium, distorted-element, drawing and CAD checks. No guarantee for arbitrary topology."
+  },
+  {
+    "section": 37,
+    "title": "37. Physical mass and inertia",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Mass and centroid, density ownership and inertia tests. N08 limits downstream interpretation."
+  },
+  {
+    "section": 38,
+    "title": "38. Project types and templates",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "Starter designs and generic part interaction. Cross-product coverage of all templates and models is incomplete."
+  },
+  {
+    "section": 39,
+    "title": "39. Sketching",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/sketch-assert.log"
+    ],
+    "finding": "A31, A38, A54 and A64. Includes clear, numeric edit, dimensions and canvas behavior."
+  },
+  {
+    "section": 40,
+    "title": "40. Sketch constraints",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/sketch-confirm.log"
+    ],
+    "finding": "Constraint and dimensional controls exercised in instrumented frames. Arbitrary constraint systems remain unqualified."
+  },
+  {
+    "section": 41,
+    "title": "41. Workplanes",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "UI08 covers a failing profile. Workplane controls and all transformed offset-frame combinations have different evidence."
+  },
+  {
+    "section": 42,
+    "title": "42. Feature operations",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc20/cad-project.xml"
+    ],
+    "finding": "Rounded part, bore and direct-edit cases. No blanket success for every feature sequence."
+  },
+  {
+    "section": 43,
+    "title": "43. CAD topology and failure handling",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc20/cad-project.xml"
+    ],
+    "finding": "A41 and UI08 include failed CAD operations and meaningful refusal. Exact kernel topology governs inspection."
+  },
+  {
+    "section": 44,
+    "title": "44. Feature history",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/history-final.log"
+    ],
+    "finding": "History and undo/redo include edits and stale-result cases. No guarantee of arbitrary feature migration."
+  },
+  {
+    "section": 45,
+    "title": "45. Assemblies and components",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc20/cad-project.xml"
+    ],
+    "finding": "Assembly and component checks. Timing uses synthetic geometry only."
+  },
+  {
+    "section": 46,
+    "title": "46. Mechanical relationships",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "Mate controls and limited mechanics fixtures. Complete assembly constraint semantics have no end-to-end proof for every mate."
+  },
+  {
+    "section": 47,
+    "title": "47. Interoperability",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "rc18/drawing-confirm.log"
+    ],
+    "finding": "STEP readback, DXF scaling and PVD escaping. The old import_geometry command is a placeholder."
+  },
+  {
+    "section": 48,
+    "title": "48. Scientific capability discovery",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "Eligible scientific entry sites and equation probes are inventoried separately from product activities."
+  },
+  {
+    "section": 49,
+    "title": "49. Fluid mechanics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/coupled-green/test.log"
+    ],
+    "finding": "Finite-volume and conformal fields. A field can exist when residual convergence fails."
+  },
+  {
+    "section": 50,
+    "title": "50. Fluid numerical verification",
+    "status": "SCOPED",
+    "evidence": [
+      "rc18/f8.log",
+      "rc18/contract-check.log",
+      "rc18/sparse-check.log"
+    ],
+    "finding": "Manufactured and contract cases have specific geometries. Numerical order does not certify every fluid configuration."
+  },
+  {
+    "section": 51,
+    "title": "51. Turbulence and near-wall models",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "A71 corrects velocity selection. Wall treatment and turbulence closure require separate near-wall resolution and validation."
+  },
+  {
+    "section": 52,
+    "title": "52. Aerodynamic models",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc8/campaigns.json",
+      "rc18/campaigns.json",
+      "rc18/sit-reader-results.xml"
+    ],
+    "finding": "VLM, polar and propeller cases. Missing operating points remain restricted. A direct method has no iterative convergence proof."
+  },
+  {
+    "section": 53,
+    "title": "53. Atmospheric physics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "Atmospheric model coverage is limited to the supported input domain. No independently validated weather source."
+  },
+  {
+    "section": 54,
+    "title": "54. Environmental physics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Environmental parameters and boundaries reviewed. Unsupported conditions are outside the demonstrated domain."
+  },
+  {
+    "section": 55,
+    "title": "55. Materials",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "A18, A24 and A27 separate appearance, material attribution and engineering density. No supplier certification."
+  },
+  {
+    "section": 56,
+    "title": "56. Structural mechanics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/structural.log"
+    ],
+    "finding": "Analytical and workbench cases. Unresolved attribution and missing stress withhold strength conclusions."
+  },
+  {
+    "section": 57,
+    "title": "57. Structural numerical verification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/reference-d/results.json",
+      "rc18/structural.log"
+    ],
+    "finding": "Analytical bar, eigen, thermal and patch comparisons. Distorted and singular cases bound applicability."
+  },
+  {
+    "section": 58,
+    "title": "58. Composite and damage integrity",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "UI11, D09 and I01 are global scalar display checks. They do not validate a spatial failure field or constitutive damage law."
+  },
+  {
+    "section": 59,
+    "title": "59. Thermal physics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "A73 and A75 cover state validity, short intervals and nearly insulated limits. Other transport models have narrower receipts."
+  },
+  {
+    "section": 60,
+    "title": "60. Thermal verification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/interval-green/test.log"
+    ],
+    "finding": "Conduction, free expansion, coupling and thermal rise checked. These are synthetic reference conditions."
+  },
+  {
+    "section": 61,
+    "title": "61. Electrical systems",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/electrical-python.json"
+    ],
+    "finding": "Series and transient networks checked across two APIs. No full aircraft harness certification."
+  },
+  {
+    "section": 62,
+    "title": "62. Electronics and stored energy",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/electric-green/test.log"
+    ],
+    "finding": "Charge event, remaining charge, extremely short step, zero-time stop and thermal balance. Profile voltage and temperature are sampled."
+  },
+  {
+    "section": 63,
+    "title": "63. Mechanical dynamics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "Mass, motion, passive mechanisms and dynamics have different levels of evidence. No universal multibody stability claim."
+  },
+  {
+    "section": 64,
+    "title": "64. Existing propulsion and energy-conversion integrity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc8/campaigns.json",
+      "rc18/campaigns.json",
+      "rc18/sit-reader-results.xml"
+    ],
+    "finding": "A43, A45 and A51. Missing drives, fixed-wing hover and voltage support distinguished from calibrated propulsion."
+  },
+  {
+    "section": 65,
+    "title": "65. Existing control and state-estimation integrity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/graph-check.log",
+      "rc18/detector/summary.json",
+      "rc14/linux-numeric/comparison.json"
+    ],
+    "finding": "A33 and A65. Controller generation, editor and detector replay do not establish external HIL or embedded qualification."
+  },
+  {
+    "section": 66,
+    "title": "66. Common physical-object authority",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "Shared engineering document and separate analytical paths distinguished. Independent examples do not acquire project authority by name."
+  },
+  {
+    "section": 67,
+    "title": "67. Physical state ownership",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/stale-confirm.log"
+    ],
+    "finding": "Project revision, material, trajectory and active-result isolation have targeted probes."
+  },
+  {
+    "section": 68,
+    "title": "68. Multiphysics classification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "A result handoff is distinct from feedback iteration. One-way pressure loading has no demonstrated converged two-way fluid-structure solution."
+  },
+  {
+    "section": 69,
+    "title": "69. Conservative transfer",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/both-green/test.log"
+    ],
+    "finding": "A10 and A70 cover mass moments and actual selected pressure loading. Conservation at arbitrary moving interfaces is unverified."
+  },
+  {
+    "section": 70,
+    "title": "70. Coupled time coordination",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/interval-green/test.log"
+    ],
+    "finding": "A15, A72–A74. Terminal substeps, rollback and depletion use the simulation clock in scoped models."
+  },
+  {
+    "section": 71,
+    "title": "71. Rollback",
+    "status": "SCOPED",
+    "evidence": [
+      "rc18/interval-green/test.log",
+      "tools/interval10.inc"
+    ],
+    "finding": "Three rejected interval positions replayed with matching histories and energy on the DC fixture."
+  },
+  {
+    "section": 72,
+    "title": "72. Coupling verification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/both-green/test.log",
+      "rc18/coupled-green/test.log"
+    ],
+    "finding": "Energy-transfer and pressure fixtures. An iteration-limited pressure field is not a physically accepted input."
+  },
+  {
+    "section": 73,
+    "title": "73. Universal invention",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "Generic geometry is supported within kernel limits. No universal simulation of novel physical principles."
+  },
+  {
+    "section": 74,
+    "title": "74. Experiment management",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "Experiments, study selection and result invalidation. Long-term project migration needs independent validation."
+  },
+  {
+    "section": 75,
+    "title": "75. Scientific credibility",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "rc8/campaigns.json",
+      "rc18/campaigns.json",
+      "rc18/sit-reader-results.xml"
+    ],
+    "finding": "No prospective acceptance receipts. Detector replay has two healthy false alarms and strict equality fails."
+  },
+  {
+    "section": 76,
+    "title": "76. Uncertainty",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/reference-d/results.json"
+    ],
+    "finding": "Linear correlated uncertainty and a zero-derivative counterexample. First-order variance fails for the latter."
+  },
+  {
+    "section": 77,
+    "title": "77. Monte Carlo and failed outcomes",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "A44 covers zero successes and percentage presentation. Population-level accuracy and rare-event probabilities are unestablished."
+  },
+  {
+    "section": 78,
+    "title": "78. Numerical convergence and GCI",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/reference-d/results.json"
+    ],
+    "finding": "Synthetic convergence and GCI checked separately from a real mesh-refinement study."
+  },
+  {
+    "section": 79,
+    "title": "79. Evidence security",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "Evidence identity, inconsistent project and unsupported physical claims reviewed. Local hashes alone cannot authenticate a custodian."
+  },
+  {
+    "section": 80,
+    "title": "80. Visual and usability research",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md",
+      "baseline/session/screens/10-lineage.jpeg",
+      "rc14/session/screens/12-resize.jpeg",
+      "rc14/session/screens/74-lineage.jpeg"
+    ],
+    "finding": "Before and after native views support direct observations. Reference material and inspected workflows do not establish professional parity."
+  },
+  {
+    "section": 81,
+    "title": "81. All workspaces",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/ui-mapping/input-events.csv"
+    ],
+    "finding": "Workspace-specific interaction receipts. Counts include instrumented input and OS actions, with separate evidence per row."
+  },
+  {
+    "section": 82,
+    "title": "82. Menus and command access",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "A03 and A34 cover modifier dispatch and close. Disabled controls remain separate."
+  },
+  {
+    "section": 83,
+    "title": "83. Numeric and text input",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "A38 and A54 include precision, undo and negative-coordinate cases. Invalid edits are not covered for every numeric field."
+  },
+  {
+    "section": 84,
+    "title": "84. Layout and accessibility",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/graph-check.log",
+      "rc18/visible-fit.json"
+    ],
+    "finding": "A65 and UI12 cover clipped content and graph access. No accessibility or multi-DPI certification."
+  },
+  {
+    "section": 85,
+    "title": "85. Viewport interaction",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/canvas-assert.log"
+    ],
+    "finding": "A64 distinguishes center drag from handle drag. Other viewport modalities have partial evidence."
+  },
+  {
+    "section": 86,
+    "title": "86. Selection and measurement",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "Picking and measurement interactions inventoried. No quantified picking error across all views."
+  },
+  {
+    "section": 87,
+    "title": "87. Appearance",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "A24 covers finish ownership and reload. Display appearance cannot verify structural properties."
+  },
+  {
+    "section": 88,
+    "title": "88. Rendering correctness",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "Observe actual recorded views. Occlusion, z-fighting and GPU behavior have no universal negative proof."
+  },
+  {
+    "section": 89,
+    "title": "89. Graphics versus scientific invariance",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Display, exact geometry and solver data are distinct. No full cross-driver proof of graphics-setting invariance."
+  },
+  {
+    "section": 90,
+    "title": "90. Scientific visualization",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/both-green/test.log"
+    ],
+    "finding": "A57–A60 and A70–A71 cover missing frames, probe values, unsupported stress and streamline source."
+  },
+  {
+    "section": 91,
+    "title": "91. Colormaps",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Color displays and scalar labels exercised. Full perceptual accessibility and quantitative colormap calibration remain open."
+  },
+  {
+    "section": 92,
+    "title": "92. Scientific results and plots",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "A44, A48, A49 and A70. CSV consistency, percentages, optional results and failed structural fields."
+  },
+  {
+    "section": 93,
+    "title": "93. Complete project lifecycle",
+    "status": "SCOPED",
+    "evidence": [
+      "rc8/session/summary.json",
+      "rc18/session/summary.json",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Save, copy, fork, reopen and conflict paths. Session receipts distinguish performed actions."
+  },
+  {
+    "section": 94,
+    "title": "94. Persistence fidelity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/conflict-check/test.log"
+    ],
+    "finding": "A13, A24 and A69. Includes unreadable external writes and current revision protection."
+  },
+  {
+    "section": 95,
+    "title": "95. Historical project compatibility",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/history-final.log"
+    ],
+    "finding": "A15 restricts incomplete legacy history. No blanket compatibility across every stored version."
+  },
+  {
+    "section": 96,
+    "title": "96. File and data failure testing",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc20/negative-suite.log",
+      "rc18/save-guard.log"
+    ],
+    "finding": "Corruption, conflict, checksum and invalid request cases. Only disposable inputs used."
+  },
+  {
+    "section": 97,
+    "title": "97. Worker lifecycle",
+    "status": "SCOPED",
+    "evidence": [
+      "rc20/workers.xml",
+      "rc20/cad-project.xml",
+      "rc20/worker-timing/observed.json",
+      "workspace-race-red/observation.json",
+      "workspace-race-green/observation.json"
+    ],
+    "finding": "Worker creation, reuse, resource admission, record locking and retirement cases. No claim across all host limits."
+  },
+  {
+    "section": 98,
+    "title": "98. Cancellation and concurrency",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/vol-more.log",
+      "rc20/workers.xml"
+    ],
+    "finding": "A16, A26, A32 and A36 cover stale or concurrent work. Cancellation timing depends on operation."
+  },
+  {
+    "section": 99,
+    "title": "99. Cross-language interface verification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc18/dispatch/cases.jsonl",
+      "rc18/bundled-dispatch/cases.jsonl"
+    ],
+    "finding": "A42 and A53. Invalid requests and runtime resolution. No universal malformed-response guarantee."
+  },
+  {
+    "section": 100,
+    "title": "100. Windows access violation",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "baseline/events.json"
+    ],
+    "finding": "S01 and UI02 share one reproduced activation failure. The original historical offset is not used to identify the new failing instruction."
+  },
+  {
+    "section": 101,
+    "title": "101. Memory and concurrency diagnostics",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json"
+    ],
+    "finding": "Fault records, source inspection and process metrics. No blanket sanitizer, race or leak clearance."
+  },
+  {
+    "section": 102,
+    "title": "102. Lifecycle stress verification",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc18/session/summary.json",
+      "rc20/native-equivalence.json",
+      "rc20/session/summary.json"
+    ],
+    "finding": "Ordinary launches, secondary activations and explicit windows counted separately. Exit codes alone do not prove interaction."
+  },
+  {
+    "section": 103,
+    "title": "103. Sustained application operation",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc18/session/summary.json",
+      "rc18/session/workers.jsonl"
+    ],
+    "finding": "One Windows host. Growth during interaction is not itself proof of an unbounded leak."
+  },
+  {
+    "section": 104,
+    "title": "104. Controlled performance benchmarks",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc20/workloads/results.json",
+      "rc20/backend-graphics/observation.json"
+    ],
+    "finding": "Display-paced throughput on the measured scenes and scoped workloads. The benchmark receipt includes both the loaded and quiet runs."
+  },
+  {
+    "section": 105,
+    "title": "105. Resource scalability",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc20/workers.xml"
+    ],
+    "finding": "Resource denial and count limits exercised. No second physical hardware tier."
+  },
+  {
+    "section": 106,
+    "title": "106. Dependency audit",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_LANGUAGE_DEPENDENCY_AND_ARCHITECTURE_AUDIT.md",
+      "rc18/audit-api.log",
+      "rc18/audit-cad.log",
+      "web-rc18/audit.log"
+    ],
+    "finding": "Locked dependency audits on this host. No general supply-chain authenticity or vulnerability-free claim."
+  },
+  {
+    "section": 107,
+    "title": "107. Local input and file security",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "rc20/negative-suite.log"
+    ],
+    "finding": "Local path handling, output protection and invalid input cases. Not a penetration test."
+  },
+  {
+    "section": 108,
+    "title": "108. Offline architecture",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_LANGUAGE_DEPENDENCY_AND_ARCHITECTURE_AUDIT.md",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc18/network-isolation/lf.json",
+      "rc18/disabled/verification.json"
+    ],
+    "finding": "Native graphics and local workers exercised with isolated state and restricted PATH. No OS-wide network isolation asserted."
+  },
+  {
+    "section": 109,
+    "title": "109. Build reproducibility",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc18/host.json"
+    ],
+    "finding": "Clean builds and executable comparison. Same-input restaging differs from independently reproducing a compiler output byte for byte."
+  },
+  {
+    "section": 110,
+    "title": "110. Packaging",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md",
+      "rc18/cli-platform/outcomes.json"
+    ],
+    "finding": "A01 and A76. Primary Windows package and separate installer staging. Unix staging has no native execution credit."
+  },
+  {
+    "section": 111,
+    "title": "111. Bundled runtime",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc20/runtime-suite.log"
+    ],
+    "finding": "Bundled interpreter, module locations and worker probes. Staged files alone receive no runtime credit."
+  },
+  {
+    "section": 112,
+    "title": "112. Clean installation",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc18/readonly.log"
+    ],
+    "finding": "Outside checkout in a Unicode location with isolated writable state. The host still has development tools and existing OS history."
+  },
+  {
+    "section": 113,
+    "title": "113. Package integrity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc20/archive-confirmed.json",
+      "rc20/negative-suite.log"
+    ],
+    "finding": "Archive and payload validation plus invalid controls. Checksums require an independently trusted reference."
+  },
+  {
+    "section": 114,
+    "title": "114. Install, update and recovery",
+    "status": "SCOPED",
+    "evidence": [
+      "select11/regression.xml",
+      "rc20/backend.xml",
+      "rc20/swap-test/report.json",
+      "rc20/versions/summary.json"
+    ],
+    "finding": "Staged replacement, recovery, rollback and two usable versioned installations. System uninstall and publisher signing remain open."
+  },
+  {
+    "section": 115,
+    "title": "115. Other supported platforms",
+    "status": "SCOPED",
+    "evidence": [
+      "rc18/cli-platform/unix.log",
+      "rc20/linux/native.xml",
+      "rc20/linux-smoke.log"
+    ],
+    "finding": "Ubuntu in WSL ran a native build, CTest and software graphics smoke tests. macOS staging only. No native installer qualification on either platform."
+  },
+  {
+    "section": 116,
+    "title": "116. Signing",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "No authorized signing or Apple notarization credentials were used."
+  },
+  {
+    "section": 117,
+    "title": "117. Independent analytical references",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "rc18/reference-d/results.json",
+      "rc18/electrical-python.json",
+      "rc18/extra-physics.json"
+    ],
+    "finding": "Thirty-three comparisons across the original analytical families and 19 additional references. The nonlinear counterexample exposes a first-order limitation."
+  },
+  {
+    "section": 118,
+    "title": "118. Numerical reference integrity",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "Explicit input, error and tolerance for reference comparisons. Other observed model calls have no assigned independent bound."
+  },
+  {
+    "section": 119,
+    "title": "119. Per-control testing protocol",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/ui-mapping/crosswalk.json",
+      "widgets/supplementrc18-assertions.json",
+      "widgets/valuesrc18-review.json",
+      "rc18/view-reversal.log",
+      "rc18/ui-mapping/input-events.csv",
+      "working/control-observations.csv",
+      "working/control-scope.csv",
+      "widgets/inspectionrc18-assertions.json",
+      "rc18/face-readback.json"
+    ],
+    "finding": "No universal 12-step sequence asserted. Rows with limited input remain partial."
+  },
+  {
+    "section": 120,
+    "title": "120. Test-case design",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json"
+    ],
+    "finding": "Positive, negative, repeated, failure and persistence cases selected by mechanism. The full state space is unbounded."
+  },
+  {
+    "section": 121,
+    "title": "121. Test quality review",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json",
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json"
+    ],
+    "finding": "Corrected geometric oracle, binary selection and related fixtures. Receipt counts include overlapping suites. No guarantee that every historical assertion is scientifically sufficient."
+  },
+  {
+    "section": 122,
+    "title": "122. Defect severity",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Severity assigned to defect records, distinct from remaining qualification risk."
+  },
+  {
+    "section": 123,
+    "title": "123. Root-cause correction",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md",
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Original failure and corrected cases linked by issue. Uncertain historical causes remain open."
+  },
+  {
+    "section": 124,
+    "title": "124. Repair status",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "Scoped statuses, including restrictions and partial repairs. Refusal does not supply a missing method."
+  },
+  {
+    "section": 125,
+    "title": "125. Automatic iteration",
+    "status": "RECORDED",
+    "evidence": [
+      "ledger.json",
+      "runs.jsonl"
+    ],
+    "finding": "Repair iterations retained, including interrupted candidate attempts. No promotion from superseded runs."
+  },
+  {
+    "section": 126,
+    "title": "126. Complete software regression",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md",
+      "rc20/linux/native.xml",
+      "rc20/cad-attempts.json",
+      "rc20/cad-acceptance-skips.xml",
+      "rc20/external-probes.xml",
+      "rc14/linux-numeric/live.xml",
+      "rc14/linux-numeric/live311.xml",
+      "rc20/legacy/wsl-retry2-browser.log",
+      "rc20/legacy/final-auth.log"
+    ],
+    "finding": "Terminal suites, skip reasons, reruns in the CAD environment, legacy service integration and platform limits."
+  },
+  {
+    "section": 127,
+    "title": "127. Governance commands",
+    "status": "RECORDED",
+    "evidence": [
+      "rc20/check_master_plan.log",
+      "rc20/reconcile_registry.log",
+      "rc20/export_contracts.log",
+      "rc20/build_scientific_dossier.log",
+      "rc20/generate_capability_matrix.log"
+    ],
+    "finding": "All five local governance checks used the locked backend interpreter."
+  },
+  {
+    "section": 128,
+    "title": "128. Exact-source CI",
+    "status": "RESTRICTED",
+    "evidence": [
+      "rc20/ci.json"
+    ],
+    "finding": "No matching pull-request or push runs. All six remote jobs remain required. No push, release or merge."
+  },
+  {
+    "section": 129,
+    "title": "129. Complete ordinary workflows",
+    "status": "SCOPED",
+    "evidence": [
+      "working/workflows.csv",
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv",
+      "rc18/session/actions.jsonl",
+      "rc18/face-readback.json",
+      "rc20/session/summary.json",
+      "rc20/worker-timing/observed.json"
+    ],
+    "finding": "Complete workflow credit is separate from backend and input-only evidence."
+  },
+  {
+    "section": 130,
+    "title": "130. Final visual evidence",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md",
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md",
+      "rc18/session/actions.jsonl",
+      "rc20/session/screens/02-actual.jpeg",
+      "rc20/session/screens/39-results.jpeg",
+      "rc20/session/screens/45-studies-restored.jpeg"
+    ],
+    "finding": "Retained actual application views and action traces. Private host dialogs are excluded."
+  },
+  {
+    "section": 131,
+    "title": "131. Final package",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md",
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+      "rc20/archive-confirmed.json"
+    ],
+    "finding": "Distinct Windows ZIP. No other platform, system-wide installation or signing credit."
+  },
+  {
+    "section": 132,
+    "title": "132. Baseline audit report",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_BASELINE_PRODUCT_AUDIT.md"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 133,
+    "title": "133. Consolidated defect register",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_DEFECT_REGISTER.json"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 134,
+    "title": "134. Complete product capability matrix",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 135,
+    "title": "135. Complete interface control matrix",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 136,
+    "title": "136. Complete scientific evidence matrix",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_COMPLETE_SCIENTIFIC_CAPABILITY_EVIDENCE_MATRIX.csv"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 137,
+    "title": "137. Language and technology audit",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_LANGUAGE_DEPENDENCY_AND_ARCHITECTURE_AUDIT.md"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 138,
+    "title": "138. Verification results",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_FINAL_VERIFICATION_RESULTS.json"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 139,
+    "title": "139. Repair implementation report",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 140,
+    "title": "140. Final product acceptance report",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 141,
+    "title": "141. Final reproduction guide",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md"
+    ],
+    "finding": "See the corresponding deliverable. The scope and limitations in that file apply."
+  },
+  {
+    "section": 142,
+    "title": "142. Final evidence bundle",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_FINAL_REPRODUCTION_GUIDE.md"
+    ],
+    "finding": "Check the included manifest and external SHA-256 receipt. The candidate distribution is separate."
+  },
+  {
+    "section": 143,
+    "title": "143. Conditions for completing the assignment",
+    "status": "SCOPED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md",
+      "working/denominators.json"
+    ],
+    "finding": "Use the evidence-backed restricted verdict. This audit does not establish complete feature exercise or absence of unknown defects."
+  },
+  {
+    "section": 144,
+    "title": "144. External requirements",
+    "status": "RESTRICTED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "External experiments, custody, review, hardware tiers, platforms and signatures cannot be replaced by local verification."
+  },
+  {
+    "section": 145,
+    "title": "145. Owner-facing final summary",
+    "status": "RECORDED",
+    "evidence": [
+      "ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md"
+    ],
+    "finding": "Owner summary references the reports, evidence archive, qualification boundaries and distribution."
+  }
+]
