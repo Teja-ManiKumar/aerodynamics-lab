@@ -29,5 +29,11 @@ It contains the linked observations, logs, fixtures and scripts.
 The next candidate's evidence is in the
 [RC21 qualification report](../../acceptance/ASTRA-F8-FOLLOWUP.md) and
 [additional local checks](../../acceptance/ASTRA-F8-RC21-LOCAL-CHECKS.md).
+The [exact detector replay report](../../acceptance/ASTRA-F8-RC21-REPLAY.md)
+records the later successful strict reproduction and the remaining native
+portability restriction. The final consolidated ZIP is
+`.local/results/astra-f8-followup/ASTRA_EVIDENCE_RC21_FINAL_5b030133.zip`.
+Its verified SHA-256 and payload counts are in the
+[final receipt](../../acceptance/ASTRA-F8-RC21-REPLAY.json).
 The original archive and the newer RC21 archives are retained in the local
 workspace with their verified checksums.
