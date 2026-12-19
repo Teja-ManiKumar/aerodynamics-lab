@@ -1,3 +1,4 @@
+import errno
 import math
 import os
 from pathlib import Path
@@ -62,17 +63,20 @@ def test_workspace_scan_keeps_counting_when_cad_scratch_disappears(tmp_path, mon
     (committed / "asset.step").write_bytes(b"12345")
 
     real_scandir = os.scandir
-    retired_solid = tmp_path / "retired-solid"
+    removed_paths = []
 
     def scandir_during_cleanup(path):
         if Path(path) == temporary_solid:
-            temporary_solid.rename(retired_solid)
+            # Simulate removal after enumeration, before opening the directory.
+            # Renaming a real directory here is susceptible to Windows file locks.
+            removed_paths.append(Path(path))
+            raise FileNotFoundError(errno.ENOENT, "CAD scratch removed", path)
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir_during_cleanup)
 
     assert workspace_size(session) == 8
-    assert (retired_solid / "solid.step").read_bytes() == b"temporary"
+    assert removed_paths == [temporary_solid]
 
 
 def test_workspace_scan_refuses_missing_root(tmp_path):
