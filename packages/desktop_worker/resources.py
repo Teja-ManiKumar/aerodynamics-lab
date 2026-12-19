@@ -106,13 +106,26 @@ def capacity_snapshot(directory: Path) -> dict:
 
 
 def workspace_size(directory: Path) -> int:
+    """Measure live workspace files while allowing temporary descendants to disappear."""
     total = 0
-    for path in directory.rglob("*"):
+    pending = [directory]
+    while pending:
+        current = pending.pop()
         try:
-            if path.is_file():
-                total += path.stat().st_size
-        except FileNotFoundError:  # a native temporary file can disappear during observation
-            pass
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file():
+                            total += entry.stat().st_size
+                    except FileNotFoundError:
+                        # The engine can remove scratch files during this sample.
+                        continue
+        except FileNotFoundError:
+            if current == directory:
+                raise
+            # The engine can remove a scratch directory before we open it.
     return total
 
 
