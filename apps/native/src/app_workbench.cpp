@@ -245,6 +245,22 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     }
 }
 
+void AppWorkbench::prepare_project_replacement(const std::string &project_id) {
+    if (project_id == doc_meta.project_id) {
+        push_undo_snapshot();
+    } else {
+        // These stacks contain only parameters and cannot restore project ownership.
+        undo_stack_.clear();
+        redo_stack_.clear();
+    }
+    reset_transient_results_and_replay(true);
+    picked_tri_idx = -1;
+    picked_face_id_view = -1;
+    picked_solid_id_view = 0;
+    hidden_solid_ids.clear();
+    isolated_solid_idx = -1;
+}
+
 bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     std::string text;
@@ -267,13 +283,19 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
         export_banner = "Recovery validation failed: " + err;
         return false;
     }
-    push_undo_snapshot();
-    reset_transient_results_and_replay(true);
+    prepare_project_replacement(loaded_meta.project_id);
     loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                           ? doc_meta.recovery_session_id
                                           : lab::generate_uuid_v4();
     loaded_meta.recovery_generation = rec_gen;
-    loaded_meta.active_file_path = (doc_meta.project_id == loaded_meta.project_id) ? doc_meta.active_file_path : "";
+    if (doc_meta.project_id == loaded_meta.project_id) {
+        loaded_meta.active_file_path = doc_meta.active_file_path;
+        loaded_meta.loaded_target_file_path = doc_meta.loaded_target_file_path;
+        loaded_meta.loaded_target_jcs_sha256 = doc_meta.loaded_target_jcs_sha256;
+    } else {
+        last_saved_doc_sha_.clear();
+    }
+    restored_without_saved_baseline_ = last_saved_doc_sha_.empty();
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     if (ipc_) {
@@ -285,6 +307,7 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
     rebuild_geometry();
+    restore_study_history();
     export_banner = "Restored recovery snapshot for project " + doc_meta.project_id;
     return true;
 }
@@ -314,8 +337,9 @@ bool AppWorkbench::restore_last_session() {
     DocumentIdentityMeta loaded_meta{};
     std::string err;
     if (!text.empty() && WorkerIPC::load_document_v2_json(text, loaded, loaded_meta, nullptr, nullptr, nullptr, nullptr, &err)) {
-        push_undo_snapshot();
-        reset_transient_results_and_replay(true);
+        prepare_project_replacement(loaded_meta.project_id);
+        last_saved_doc_sha_.clear();
+        restored_without_saved_baseline_ = true;
         loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                               ? doc_meta.recovery_session_id
                                               : lab::generate_uuid_v4();
@@ -326,6 +350,7 @@ bool AppWorkbench::restore_last_session() {
         }
         last_engineering_rev_hash_ = compute_design_revision_hash(params);
         rebuild_geometry();
+        restore_study_history();
         export_banner = "Restored and migrated legacy autosave session cleanly.";
         return true;
     }
@@ -353,6 +378,7 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     last_autosaved_rev_ = 0;
     last_autosaved_doc_sha_.clear();
     last_saved_doc_sha_.clear();
+    restored_without_saved_baseline_ = false;
     study_history.clear();
     hidden_solid_ids.clear();
     isolated_solid_idx = -1;
@@ -392,7 +418,7 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         export_banner = "Open failed (" + (err.empty() ? std::string("corrupt or unsupported JSON") : err) + "): " + path.string();
         return false;
     }
-    push_undo_snapshot();
+    prepare_project_replacement(loaded_meta.project_id);
     loaded_meta.active_file_path = path.string();
     loaded_meta.loaded_target_file_path = path.string();
     if (const auto raw_disk = lab::json::parse(text); raw_disk.has_value()) {
@@ -404,8 +430,6 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
                                           : lab::generate_uuid_v4();
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     loaded_meta.recovery_generation = read_committed_recovery_gen(state_dir, loaded_meta.project_id);
-    reset_transient_results_and_replay(true);
-    study_history.clear();
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     if (ipc_) {
@@ -417,6 +441,23 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
     rebuild_geometry();
+    restore_study_history();
+    // Change detection uses the in-memory serialization. The conflict guard
+    // separately keeps the original file digest, including for migrated files.
+    const std::string saved = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    last_saved_doc_sha_.clear();
+    if (const auto parsed = lab::json::parse(saved)) {
+        last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
+    }
+    restored_without_saved_baseline_ = false;
+    export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
+    return true;
+}
+
+void AppWorkbench::restore_study_history() {
+    study_history.clear();
+    study_history.reserve(doc_meta.evidence_records.size());
     for (const auto &ev : doc_meta.evidence_records) {
         StudyLineageRecord rec;
         rec.study_id = ev.evidence_id;
@@ -454,6 +495,15 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         // Preserve the original stored record without promoting that flag.
         if (ev.solver_id == "python_vlm_fea_screening") {
             rec.iterative_status = "NOT_APPLICABLE";
+        } else if (const auto *status = ev.metrics.find("iterative_convergence_status")) {
+            const auto value = status->get_string();
+            const auto *converged = ev.metrics.find("converged");
+            if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE") {
+                rec.iterative_status = value;
+            } else if (value == "CONVERGED" && (!converged || converged->get_bool())) {
+                rec.iterative_status = value;
+                rec.converged = true;
+            }
         } else if (const auto *cv = ev.metrics.find("converged"); cv && cv->is_bool()) {
             rec.converged = cv->get_bool();
             rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
@@ -463,17 +513,6 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         rec.summary = "[Saved History] " + ev.summary;
         study_history.push_back(std::move(rec));
     }
-    if (!loaded_meta.loaded_target_jcs_sha256.empty()) {
-        last_saved_doc_sha_ = loaded_meta.loaded_target_jcs_sha256;
-    } else {
-        const std::string txt = WorkerIPC::build_document_v2_json(
-            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
-        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
-            last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
-        }
-    }
-    export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
-    return true;
 }
 
 lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
@@ -553,6 +592,8 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     }
 
     out.main_document_saved = true;
+    last_saved_doc_sha_ = doc_sha;
+    restored_without_saved_baseline_ = false;
     doc_meta.active_file_path = path.string();
     doc_meta.loaded_target_file_path = path.string();
     doc_meta.loaded_target_jcs_sha256 = doc_sha;
@@ -579,7 +620,6 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     doc_meta.recovery_generation = new_gen;
     last_autosaved_rev_ = compute_design_revision_hash(params);
     last_autosaved_doc_sha_ = doc_sha;
-    last_saved_doc_sha_ = doc_sha;
     out.status = lab::SaveStatus::CompleteSuccess;
     out.recovery_snapshot_saved = true;
     out.detail = "Main document, assets, and recovery snapshot verified";
@@ -710,8 +750,19 @@ bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &ent
     const std::string prev_loaded_target = doc_meta.loaded_target_file_path;
     const std::string prev_loaded_sha = doc_meta.loaded_target_jcs_sha256;
     const std::string prev_pid = doc_meta.project_id;
+    const std::string prev_saved_doc_sha = last_saved_doc_sha_;
+    const bool prev_restored_without_baseline = restored_without_saved_baseline_;
     if (!open_project_file(full_path)) {
         return false;
+    }
+    // Compare the working version against the primary document's saved state.
+    // A detached restore still needs saving, even before the first edit.
+    if (prev_pid == doc_meta.project_id) {
+        last_saved_doc_sha_ = prev_saved_doc_sha;
+        restored_without_saved_baseline_ = prev_restored_without_baseline || prev_saved_doc_sha.empty();
+    } else {
+        last_saved_doc_sha_.clear();
+        restored_without_saved_baseline_ = true;
     }
     // Critical safety invariant: restoring a historical version MUST NOT set active_file_path
     // to the immutable snapshot file inside versions/<project_id>/.
@@ -2763,6 +2814,7 @@ bool AppWorkbench::export_viewport_png(const std::string &path) {
 }
 
 bool AppWorkbench::has_unsaved_changes() const {
+    if (restored_without_saved_baseline_) return true;
     if (!last_saved_doc_sha_.empty()) {
         const std::string cur_txt = WorkerIPC::build_document_v2_json(
             params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);

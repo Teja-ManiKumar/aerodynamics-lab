@@ -480,7 +480,102 @@ static void check_isolated_worker_log() {
     lab::remove_all_long_safe(state);
 }
 
+static void check_project_replacement_isolation() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_recovery_" + lab::generate_uuid_v4());
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(root);
+        wb->set_no_python_mode(true);
+        const auto source_path = root / "source.json";
+        const auto restored_path = root / "restored.json";
+        const auto add_study = [&](const char *iterative_status, bool converged) {
+            lab::DocumentEvidenceRecord record;
+            record.evidence_id = lab::generate_uuid_v4();
+            record.solver_id = "lab_core_conformal_3d";
+            record.document_revision = wb->doc_meta.document_revision;
+            record.revision_id = wb->doc_meta.revision_id;
+            record.engineering_input_sha256 = wb->doc_meta.engineering_input_sha256;
+            record.metrics.set("converged", converged);
+            record.metrics.set("iterative_convergence_status", iterative_status);
+            record.metrics.set("field_available", true);
+            record.metrics.set("execution_status", "PARTIAL");
+            wb->doc_meta.evidence_records.push_back(record);
+            return record.evidence_id;
+        };
+
+        wb->new_project(aerolab::VehicleFamily::FixedWing);
+        const auto restored_id = wb->doc_meta.project_id;
+        const auto restored_study = add_study("NOT_CONVERGED", true);
+        LAB_CHECK(wb->save_project_file(restored_path));
+
+        wb->new_project(aerolab::VehicleFamily::Multirotor);
+        const auto source_id = wb->doc_meta.project_id;
+        const auto source_study = add_study("CONVERGED", true);
+        LAB_CHECK(wb->save_project_file(source_path));
+        LAB_CHECK(wb->open_project_file(source_path));
+        LAB_CHECK(wb->study_history.size() == 1 && wb->study_history.front().study_id == source_study);
+        wb->push_undo_snapshot();
+        wb->hidden_solid_ids.insert(42);
+        wb->picked_face_id_view = 8;
+        wb->cfd_fea_cache.has_field = true;
+        wb->evidence.playing = true;
+
+        LAB_CHECK(wb->restore_recovery_for_project(restored_id));
+        LAB_CHECK(wb->doc_meta.project_id == restored_id);
+        LAB_CHECK(wb->study_history.size() == 1 && wb->study_history.front().study_id == restored_study);
+        LAB_CHECK(wb->study_history.front().iterative_status == "NOT_CONVERGED");
+        LAB_CHECK(!wb->study_history.front().converged && !wb->study_history.front().accepted);
+        LAB_CHECK(wb->study_history.front().field_available && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(!wb->evidence.playing && wb->hidden_solid_ids.empty() && wb->picked_face_id_view == -1);
+        LAB_CHECK(wb->has_unsaved_changes());
+        wb->undo();
+        LAB_CHECK(wb->doc_meta.project_id == restored_id && wb->params.family == aerolab::VehicleFamily::FixedWing);
+
+        LAB_CHECK(wb->open_project_file(source_path));
+        wb->undo();
+        LAB_CHECK(wb->doc_meta.project_id == source_id && wb->params.family == aerolab::VehicleFamily::Multirotor);
+        LAB_CHECK(wb->study_history.size() == 1 && wb->study_history.front().study_id == source_study);
+        LAB_CHECK(!wb->has_unsaved_changes());
+        const auto target_digest = wb->doc_meta.loaded_target_jcs_sha256;
+        const float saved_arm_length = wb->params.arm_length_m;
+        wb->params.arm_length_m += 0.025f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->autosave_session());
+        LAB_CHECK(wb->open_project_file(source_path) && !wb->has_unsaved_changes());
+        LAB_CHECK(wb->restore_recovery_for_project(source_id));
+        LAB_CHECK(wb->params.arm_length_m > saved_arm_length);
+        LAB_CHECK(!target_digest.empty() && wb->doc_meta.loaded_target_jcs_sha256 == target_digest);
+        LAB_CHECK(wb->has_unsaved_changes());
+        LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
+
+        LAB_CHECK(wb->save_version_snapshot("Before second arm edit"));
+        const auto versions = wb->list_versions();
+        LAB_CHECK(versions.size() == 1);
+        const float historical_arm_length = wb->params.arm_length_m;
+        wb->params.arm_length_m += 0.04f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
+        const auto current_on_disk = wb->doc_meta.loaded_target_jcs_sha256;
+        LAB_CHECK(wb->restore_version_snapshot(versions.front()));
+        LAB_CHECK(wb->has_unsaved_changes());
+        LAB_CHECK(wb->params.arm_length_m == historical_arm_length);
+        LAB_CHECK(wb->doc_meta.active_file_path == source_path.string());
+        LAB_CHECK(wb->doc_meta.loaded_target_jcs_sha256 == current_on_disk);
+        LAB_CHECK(wb->open_project_file(source_path));
+        LAB_CHECK(!wb->has_unsaved_changes() && wb->params.arm_length_m > historical_arm_length);
+        LAB_CHECK(wb->restore_version_snapshot(versions.front()));
+        LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
+
+        wb->new_project(aerolab::VehicleFamily::FixedWing);
+        LAB_CHECK(wb->restore_version_snapshot(versions.front()));
+        LAB_CHECK(wb->doc_meta.project_id == source_id && wb->doc_meta.active_file_path.empty());
+        LAB_CHECK(wb->has_unsaved_changes());
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+
 int main() {
+    check_project_replacement_isolation();
     check_isolated_worker_log();
     {
         using aerolab::fit_startup_window_axis;
