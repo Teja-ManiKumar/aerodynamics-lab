@@ -27,3 +27,5 @@ data/benchmarks/public/openfast_naca64_poststall/** -text
 data/benchmarks/public/zenodo_naca4412_re100k/** -text
 data/benchmarks/public/zenodo_ife_64ah_thermal/** -text
 data/benchmarks/public/phase2_human_scale_2026/** -text
+# The archived replay helper runs under Bash, including on Windows WSL checkouts.
+docs/acceptance/reproduce_p0a011_x86_v4.sh text eol=lf
