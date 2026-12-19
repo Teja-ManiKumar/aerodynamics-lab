@@ -1,0 +1,2 @@
+8ca43d3f7d7e396d17f66a29335245de29fe1a8c013fc59646a18c7bffbd5b5f  dist/AerodynamicsLab-F8-Astra-RC21-5b030133-win64.zip
+a06dd7b082c5af3e228bfaa10e5fa699dd167b89e39f9adfddc930a723347582  .local/results/astra-f8-followup/ASTRA_EVIDENCE_RC21_5b030133.zip
