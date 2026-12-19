@@ -1,0 +1,158 @@
+{
+  "production_source": "5b03013350da7db895fd41f358413db7822c4ae7",
+  "linux_executable_sha256": "ab35220f3b9ddd00d0e19a4f177a01eaafbba41a490b5333a7ccce79e859ef45",
+  "wsl_ctest": {
+    "total_passed": 17,
+    "core_passed": 16,
+    "native_cad_passed": 1,
+    "core_seconds": 676.0,
+    "native_cad_seconds": 1057.0
+  },
+  "wsl_network_isolation": {
+    "production_source": "5b03013350da7db895fd41f358413db7822c4ae7",
+    "executable_sha256": "ab35220f3b9ddd00d0e19a4f177a01eaafbba41a490b5333a7ccce79e859ef45",
+    "platform": "Ubuntu WSL",
+    "host_user_id": "1000",
+    "host_network_namespace": "net:[4026531840]",
+    "test_network_namespace": "net:[4026532227]",
+    "interfaces": [
+      [
+        1,
+        "lo"
+      ]
+    ],
+    "ipv4_routes": 0,
+    "native_screenshot_sha256": "14f73d786e8705ae07c1a903bdbcdbe69fbd31d08c2ad198ecdfba8da9047585",
+    "project_sha256": "6c980e5855b7fd3f99490a5d46fc91f6dbd915524da52d4c0b4b43e1bc1bb9ae",
+    "repeat_solve_sha256": "af267ab040f8e285dfeddb2ead735ba1d5a929335cdfe29d61b6b8447023ea91",
+    "report_sha256": "bf54f4814e4db722e212940dfbcdce6ae004188da275da8733f5f00907c4bd65",
+    "exported_report_sha256": "41d5c167bea405e8e8fe11b42d93238e00c8304ea5aceaa2d74d76dbd643ee9a",
+    "solver_fidelity": "QUASI_3D_CORRELATION_MODEL",
+    "report_validation": "DEVELOPMENT"
+  },
+  "wsl_offline_frame": {
+    "width": 1600,
+    "height": 960,
+    "rgb_stddev": 26.11323244084722,
+    "sha256": "14f73d786e8705ae07c1a903bdbcdbe69fbd31d08c2ad198ecdfba8da9047585"
+  },
+  "a82_train_only": [
+    {
+      "case": "unset-blas-limit",
+      "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+      "libc": [
+        "glibc",
+        "2.43"
+      ],
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "openblas_coretype": null,
+      "blas_threads": null,
+      "numpy_disabled": null,
+      "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+      "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+      "exact_train_calibration": false,
+      "differing_thresholds": 5,
+      "max_threshold_absolute_delta": 6.661338147750939e-15
+    },
+    {
+      "case": "blas-threads-2",
+      "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+      "libc": [
+        "glibc",
+        "2.43"
+      ],
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "openblas_coretype": null,
+      "blas_threads": "2",
+      "numpy_disabled": null,
+      "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+      "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+      "exact_train_calibration": false,
+      "differing_thresholds": 5,
+      "max_threshold_absolute_delta": 6.661338147750939e-15
+    },
+    {
+      "case": "blas-threads-4",
+      "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+      "libc": [
+        "glibc",
+        "2.43"
+      ],
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "openblas_coretype": null,
+      "blas_threads": "4",
+      "numpy_disabled": null,
+      "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+      "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+      "exact_train_calibration": false,
+      "differing_thresholds": 5,
+      "max_threshold_absolute_delta": 6.661338147750939e-15
+    },
+    {
+      "case": "ubuntu-26.04-base-libc",
+      "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+      "libc": [
+        "glibc",
+        "2.43"
+      ],
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "openblas_coretype": null,
+      "blas_threads": "1",
+      "numpy_disabled": null,
+      "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+      "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+      "exact_train_calibration": false,
+      "differing_thresholds": 5,
+      "max_threshold_absolute_delta": 6.661338147750939e-15
+    },
+    {
+      "case": "libm-no-avx-fma",
+      "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+      "libc": [
+        "glibc",
+        "2.43"
+      ],
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "openblas_coretype": null,
+      "blas_threads": "1",
+      "numpy_disabled": null,
+      "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+      "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+      "exact_train_calibration": false,
+      "differing_thresholds": 5,
+      "max_threshold_absolute_delta": 6.661338147750939e-15
+    }
+  ],
+  "a82_libm_dispatch": [
+    {
+      "glibc_tunables": null,
+      "libm_function_offsets": {
+        "sin": 675920,
+        "cos": 677856,
+        "sincos": 682032
+      }
+    },
+    {
+      "glibc_tunables": "glibc.cpu.hwcaps=-AVX,-AVX2,-FMA,-FMA4",
+      "libm_function_offsets": {
+        "sin": 498992,
+        "cos": 501184,
+        "sincos": 503520
+      }
+    }
+  ],
+  "qualification": "restricted engineering evaluation",
+  "earlier_evidence_archive": "ASTRA_EVIDENCE_RC21_5b030133.zip",
+  "earlier_evidence_sha256": "a06dd7b082c5af3e228bfaa10e5fa699dd167b89e39f9adfddc930a723347582",
+  "supplement": {
+    "file": "ASTRA_EVIDENCE_RC21_LOCAL_SUPPLEMENT_5b030133.zip",
+    "bytes": 211637,
+    "sha256": "ef9f8f3d7bb09082625adcb911e0941f83aa1a2159f004852eab0d8a6e75bc0d",
+    "verified_payloads": 38
+  }
+}
