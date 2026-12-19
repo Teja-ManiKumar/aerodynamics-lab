@@ -5,6 +5,7 @@
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "logo_assets.hpp"
+#include "startup_window.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "stress_boundary_search.hpp"
 #include "pro_panels_ui.hpp"
@@ -481,6 +482,19 @@ static void check_isolated_worker_log() {
 
 int main() {
     check_isolated_worker_log();
+    {
+        using aerolab::fit_startup_window_axis;
+        constexpr auto x = fit_startup_window_axis({233, 1924}, {0, 1920}, 9, 9);
+        constexpr auto y = fit_startup_window_axis({231, 1175}, {0, 1140}, 38, 9);
+        static_assert(x.position == 9 && x.size == 1902);
+        static_assert(y.position == 38 && y.size == 1093);
+        constexpr auto left = fit_startup_window_axis({-600, 900}, {-1920, 1920}, 8, 8);
+        static_assert(left.position == -908 && left.size == 900);
+        constexpr auto normal = fit_startup_window_axis({50, 840}, {0, 1080}, 32, 8);
+        static_assert(normal.position == 50 && normal.size == 840);
+        constexpr auto unknown = fit_startup_window_axis({100, 960}, {0, 0}, 32, 8);
+        static_assert(unknown.position == 100 && unknown.size == 960);
+    }
     // 1. NACA 4-digit closed airfoil generator across all 5 selectable airfoils (30 unique loop points, no duplicate TE)
     for (const std::string &code : {"2412", "0012", "4412", "23012", "6412"}) {
         const auto airfoil = aerolab::sample_naca4_airfoil(code, 16);
@@ -1917,6 +1931,11 @@ int main() {
 
         // 9. Zero-Python --no-python WorkerIPC guard, Ray-Picked Gizmo Axis, Volume Marching-Tets & Nav Presets
         aerolab::WorkerIPC ipc_nopy(aerolab::detect_repo_root());
+        const auto enabled_summary = ipc_nopy.snapshot_status().summary_line;
+        ipc_nopy.set_no_python_mode(true);
+        LAB_CHECK(ipc_nopy.snapshot_status().summary_line.find("Python worker disabled") != std::string::npos);
+        ipc_nopy.set_no_python_mode(false);
+        LAB_CHECK(ipc_nopy.snapshot_status().summary_line == enabled_summary);
         ipc_nopy.set_no_python_mode(true);
         LAB_CHECK(ipc_nopy.no_python_mode());
         LAB_CHECK(!ipc_nopy.launch_python_command("viscous-3d-cfd", "{}"));
@@ -1924,6 +1943,15 @@ int main() {
             const auto st_nopy = ipc_nopy.snapshot_status();
             LAB_CHECK(!st_nopy.last_ok && st_nopy.skipped_no_python &&
                       st_nopy.lifecycle_state == aerolab::WorkerLifecycleState::ResourceAdmissionRefused);
+            ipc_nopy.set_no_python_mode(false);
+            LAB_CHECK(ipc_nopy.snapshot_status().summary_line == st_nopy.summary_line);
+        }
+        {
+            auto wb_mode = std::make_unique<aerolab::AppWorkbench>();
+            wb_mode->set_no_python_mode(true);
+            LAB_CHECK(wb_mode->export_banner.find("unavailable") != std::string::npos);
+            wb_mode->set_no_python_mode(false);
+            LAB_CHECK(wb_mode->export_banner.find("--no-python") == std::string::npos);
         }
 
         aerolab::AircraftDesignParams pro_p;

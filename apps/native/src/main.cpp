@@ -1,6 +1,7 @@
 #include "app_workbench.hpp"
 #include "gl_core_33.hpp"
 #include "logo_assets.hpp"
+#include "startup_window.hpp"
 #include "lab/engineering_document.hpp"
 
 #include "imgui.h"
@@ -255,7 +256,8 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_SAMPLES, 0);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-    if (smoke_test) {
+    const bool fit_startup_window = !smoke_test && !benchmark_200 && glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+    if (smoke_test || fit_startup_window) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
 
@@ -280,6 +282,30 @@ int main(int argc, char **argv) {
             {aerolab::kLogoIcon32Size, aerolab::kLogoIcon32Size, const_cast<unsigned char *>(aerolab::logo_icon_32_rgba())},
         };
         glfwSetWindowIcon(window, 2, win_icons);
+    }
+    if (fit_startup_window) {
+        int x = 0, y = 0, count = 0;
+        glfwGetWindowPos(window, &x, &y);
+        GLFWmonitor **monitors = glfwGetMonitors(&count);
+        // Keep the window on the screen selected by the window manager.
+        // GLFW lists the primary monitor first, so use it as the fallback.
+        if (monitors && count > 0) {
+            int wx = 0, wy = 0, ww = 0, wh = 0;
+            for (int i = count - 1; i >= 0; --i) {
+                glfwGetMonitorWorkarea(monitors[i], &wx, &wy, &ww, &wh);
+                if (x >= wx && x < wx + ww && y >= wy && y < wy + wh) break;
+            }
+            int w = 0, h = 0, left = 0, top = 0, right = 0, bottom = 0;
+            glfwGetWindowSize(window, &w, &h);
+            glfwGetWindowFrameSize(window, &left, &top, &right, &bottom);
+            const auto horizontal = aerolab::fit_startup_window_axis({x, w}, {wx, ww}, left, right);
+            const auto vertical = aerolab::fit_startup_window_axis({y, h}, {wy, wh}, top, bottom);
+            if (w != horizontal.size || h != vertical.size)
+                glfwSetWindowSize(window, horizontal.size, vertical.size);
+            if (x != horizontal.position || y != vertical.position)
+                glfwSetWindowPos(window, horizontal.position, vertical.position);
+        }
+        glfwShowWindow(window);
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(0);

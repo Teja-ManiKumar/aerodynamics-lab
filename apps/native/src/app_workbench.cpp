@@ -1251,9 +1251,9 @@ void AppWorkbench::set_no_python_mode(bool enabled) {
     if (ipc_) {
         ipc_->set_no_python_mode(enabled);
     }
-    if (enabled) {
-        export_banner = "Zero-Python C++20 Mode Active (--no-python): CAD, VLM, CFD, FEA, Controls & Sharing 100% Native.";
-    }
+    export_banner = enabled
+        ? "Native-only mode (--no-python). Python worker actions are unavailable."
+        : "Native-only mode off. Python actions require a working local runtime.";
 }
 
 void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {

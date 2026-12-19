@@ -1894,8 +1894,8 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 }
 
 void AppWorkbench::draw_right_inspector() {
-    ImGui::Begin("Parameters & Evidence");
-
+    ImGui::Begin("Parameters & Evidence", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PushTextWrapPos(0.0f);
     if (selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
         const auto &sel = scene.assembly_parts[selected_part_idx];
         ImGui::TextColored(ImVec4(0.14f, 0.38f, 0.90f, 1.0f), "Selected Body: %s", sel.name.c_str());
@@ -2110,7 +2110,7 @@ void AppWorkbench::draw_right_inspector() {
                 }
                 changed = true;
             }
-            ImGui::TextDisabled("Airframe Material (%s): E=%.2f GPa, Sy=%.0f MPa | Active Solid Body rho=%.0f kg/m3 [%s]%s",
+            ImGui::Text("Airframe Material (%s)\nE=%.2f GPa, Sy=%.0f MPa\nActive Solid Body rho=%.0f kg/m3\n[%s]%s",
                                 params.structural_material_id.c_str(),
                                 params.structural_youngs_modulus_pa * 1e-9,
                                 params.structural_yield_mpa,
@@ -2123,6 +2123,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= ImGui::Combo("Joint Screw", &params.screw_size_idx, screw_sizes, 6);
             changed |= edit_checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
             changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14, before_edit);
+            ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Explode (Presentation Only)").x - ImGui::GetStyle().ItemInnerSpacing.x);
             ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
             changed |= edit_precision_float("RF Range", &params.rf_distance_km, 0.2f, 25.0f, 0.5f, "km", "%.1f", "User", 2.0f, &undo_done, before_edit);
             changed |= edit_checkbox("Stealth RCS Shaping", &params.stealth_shaping);
@@ -2136,6 +2137,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Nose Heatshield R", &params.rocket_nose_radius_m, 0.15f, 1.60f, 0.05f, "m", "%.2f", "User", 0.45f, &undo_done, before_edit);
             changed |= edit_precision_float("Re-entry", &params.reentry_speed_km_s, 2.0f, 11.2f, 0.2f, "km/s", "%.2f", "User", 7.8f, &undo_done, before_edit);
+            ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Explode (Presentation Only)").x - ImGui::GetStyle().ItemInnerSpacing.x);
             ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
         }
     }
@@ -2183,7 +2185,7 @@ void AppWorkbench::draw_right_inspector() {
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? (evidence.wind_speed_m_s * 1.94384) : evidence.wind_speed_m_s,
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? "kts" : "m/s",
                     rho_buf, use_study ? "Yield ratio" : "Est. FoS", fos_buf);
-        ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx) | Wire: %.2fV [<=%.0fA, x%.2f]",
+        ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx)\nWire: %.2fV [<=%.0fA, x%.2f]",
                     evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
                     evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
         ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
@@ -2273,14 +2275,14 @@ void AppWorkbench::draw_right_inspector() {
         changed |= edit_precision_float("OAT", &params.oat_c, -20.0f, 45.0f, 1.0f, "C", "%.0f", "User", 25.0f, &undo_done, before_edit);
     }
 
-    if (changed) {
-        rebuild_geometry();
-    }
+    if (changed) rebuild_geometry();
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 
 void AppWorkbench::draw_simulation_panel() {
-    ImGui::Begin("Simulation Setup");
+    ImGui::Begin("Simulation Setup", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::Text("Authoritative Analysis Mesh & Pre-Flight Checks");
     ImGui::TextDisabled("Analysis SHA: %s | Engineering SHA: %s",
                         short_sha(analysis_scene.analysis_mesh_sha256).c_str(),
@@ -2298,6 +2300,8 @@ void AppWorkbench::draw_simulation_panel() {
     ImGui::Separator();
 
     bool sim_changed = false;
+    ImGui::PushItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x -
+        ImGui::CalcTextSize("CFD Turbulence Closure").x - ImGui::GetStyle().ItemInnerSpacing.x));
     const char *closures[] = {"Laminar", "RANS k-omega SST", "DDES SST (Transient)", "LES Smagorinsky"};
     sim_changed |= ImGui::Combo("CFD Turbulence Closure", &params.viscous_cfd_closure, closures, 4);
     const char *tiers[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
@@ -2305,6 +2309,7 @@ void AppWorkbench::draw_simulation_panel() {
     sim_changed |= ImGui::Checkbox("Include Rotor Actuator Disks", &params.cfd_include_rotors);
     const char *fea_modes[] = {"Total Lagrangian (Isotropic)", "J2 Elasto-Plasticity", "Progressive Composite CDM"};
     sim_changed |= ImGui::Combo("Nonlinear FEA Law", &params.nonlinear_fea_mode, fea_modes, 3);
+    ImGui::PopItemWidth();
     ImGui::Separator();
 
     ImGui::TextDisabled("Select Exact Solver Workflow (No Mislabeling):");
@@ -2321,6 +2326,7 @@ void AppWorkbench::draw_simulation_panel() {
     }
 
     if (sim_changed) rebuild_geometry();
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 

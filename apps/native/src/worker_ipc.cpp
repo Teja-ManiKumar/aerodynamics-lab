@@ -408,7 +408,10 @@ bool WorkerIPC::cancel_active_job() {
 
 WorkerJobStatus WorkerIPC::snapshot_status() const {
     std::lock_guard lock(mu_);
-    return status_;
+    auto snapshot = status_;
+    if (snapshot.lifecycle_state == WorkerLifecycleState::Idle && no_python_mode())
+        snapshot.summary_line = "Ready (local C++20 lab_core, Python worker disabled)";
+    return snapshot;
 }
 
 void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
