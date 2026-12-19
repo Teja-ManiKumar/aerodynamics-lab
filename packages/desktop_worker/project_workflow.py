@@ -37,7 +37,7 @@ from aeroforge_schemas.project import (
     Family,
     import_legacy_project,
 )
-from app.services.project_assets import asset_bytes, copy_assets, verify_assets
+from app.services.project_assets import copy_assets, verify_asset, verify_assets
 from desktop_worker.io import write_result
 
 SUPPORTED_DOCUMENT_VERSION = "1.0"
@@ -119,7 +119,7 @@ def _verify_assets_classified(project: Any, asset_root: Path) -> None:
     assets = project.geometry.assets if hasattr(project, "geometry") else project.assets
     for asset in assets:
         try:
-            asset_bytes(asset_root, asset.path, asset.sha256)
+            verify_asset(asset_root, asset.path, asset.sha256)
         except FileNotFoundError as exc:
             raise ProjectWorkflowError("missing_asset", f"Missing project asset {asset.path}: {exc}") from exc
         except ValueError as exc:

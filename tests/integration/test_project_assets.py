@@ -46,6 +46,58 @@ def test_asset_document_collision_is_refused(tmp_path):
     assert (tmp_path / "project.json").read_bytes() == original
 
 
+def test_project_asset_verification_and_copy_use_bounded_reads(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    payload = (b"CAD-data" * 300_000) + b"end"
+    (source / "part.step").write_bytes(payload)
+    project = EngineeringProject(
+        id=uuid4(), name="CAD", aircraft_family="fixed_wing", vehicle=AssemblyVehicle(),
+        assets=[GeometryAsset(id="part", path="part.step",
+                              sha256=sha256(payload).hexdigest(), role="exact_geometry")],
+    )
+    real_open = Path.open
+    requested = []
+
+    class MeasuredReader:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.file.close()
+
+        def fileno(self):
+            return self.file.fileno()
+
+        def read(self, size):
+            requested.append(size)
+            return self.file.read(size)
+
+    def measure_asset_reads(path, *args, **kwargs):
+        file = real_open(path, *args, **kwargs)
+        return MeasuredReader(file) if path.name == "part.step" and args == ("rb",) else file
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", measure_asset_reads)
+        verify_assets(project, source)
+        assert len(requested) >= 3 and max(requested) <= 1024 * 1024
+        requested.clear()
+        copy_assets(project, source, target / "project.json")
+        assert len(requested) >= 3 and max(requested) <= 1024 * 1024
+    assert (target / "part.step").read_bytes() == payload
+
+    (source / "part.step").write_bytes(b"corrupt")
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="SHA-256"):
+        copy_assets(project, source, other / "project.json")
+    assert not list(other.iterdir())
+
+
 def test_asset_read_is_bounded_by_open_file_size(tmp_path, monkeypatch):
     from app.services import project_assets
 
