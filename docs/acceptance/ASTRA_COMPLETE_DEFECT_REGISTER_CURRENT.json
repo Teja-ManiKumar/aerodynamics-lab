@@ -1,12 +1,12 @@
 {
-  "source": "e91e5530ba43193b8ad2fc587cc63f11e7f5d0d2",
+  "source": "f0e7e138d1a07e2e8a020be788bd553cfc628ea6",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -31,11 +31,12 @@
     "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md",
     "ASTRA-F8-LEGEND-REPLAY.md",
     "ASTRA-F8-SAVE-SHORTCUT-REPLAY.md",
-    "ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md"
+    "ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md",
+    "ASTRA-F8-RADIAL-PRESET-GEOMETRY.md"
   ],
   "status_counts": {
     "NOT_REPRODUCED": 1,
-    "FIXED_AND_REGRESSION_VERIFIED": 139,
+    "FIXED_AND_REGRESSION_VERIFIED": 140,
     "PARTIALLY_REPAIRED": 12,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -2732,6 +2733,15 @@
         "observed": "Actual worker request, native exact cache and independent STEP volume and mass agreed for the 453 x 145 x 12 mm rounded plate using supplied density 1550 kg/m3.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_8085ab2_CATALOG_REPLAY.zip",
         "archive_sha256": "91e9ae76f2d74bc80c6d419991ea976acba55d76eef2610bec289e8391abcdec"
+      },
+      "radial_preset_followup": {
+        "reports": [
+          "ASTRA-F8-RADIAL-PRESET-GEOMETRY.md"
+        ],
+        "verified_source": "f0e7e138d1a07e2e8a020be788bd553cfc628ea6",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_f0e7e13_RADIAL_PRESETS.zip",
+        "archive_sha256": "0fcf94f8452c449bbe4e3800ddd65f832c7d71a55067a6aeb8814ab5a04307d6",
+        "scope": "Two radial presets and two material densities. Procedural, exact, and reopened mass agreement. Eight unqualified FEA runs with less than 0.23 percent participating mesh mass discrepancy. Broader topology and physical stiffness qualification remain open."
       }
     },
     {
@@ -4172,6 +4182,15 @@
         "observed": "Actual worker request, native exact cache and independent STEP volume and mass agreed for the 453 x 145 x 12 mm rounded plate using supplied density 1550 kg/m3.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_8085ab2_CATALOG_REPLAY.zip",
         "archive_sha256": "91e9ae76f2d74bc80c6d419991ea976acba55d76eef2610bec289e8391abcdec"
+      },
+      "radial_preset_followup": {
+        "reports": [
+          "ASTRA-F8-RADIAL-PRESET-GEOMETRY.md"
+        ],
+        "verified_source": "f0e7e138d1a07e2e8a020be788bd553cfc628ea6",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_f0e7e13_RADIAL_PRESETS.zip",
+        "archive_sha256": "0fcf94f8452c449bbe4e3800ddd65f832c7d71a55067a6aeb8814ab5a04307d6",
+        "scope": "Two radial presets and two material densities. Procedural, exact, and reopened mass agreement. Eight unqualified FEA runs with less than 0.23 percent participating mesh mass discrepancy. Broader topology and physical stiffness qualification remain open."
       }
     },
     {
@@ -6002,6 +6021,15 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Native material/mesh checks passed; arbitrary partial-cell stiffness remains screening."
+      },
+      "radial_preset_followup": {
+        "reports": [
+          "ASTRA-F8-RADIAL-PRESET-GEOMETRY.md"
+        ],
+        "verified_source": "f0e7e138d1a07e2e8a020be788bd553cfc628ea6",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_f0e7e13_RADIAL_PRESETS.zip",
+        "archive_sha256": "0fcf94f8452c449bbe4e3800ddd65f832c7d71a55067a6aeb8814ab5a04307d6",
+        "scope": "Two radial presets and two material densities. Procedural, exact, and reopened mass agreement. Eight unqualified FEA runs with less than 0.23 percent participating mesh mass discrepancy. Broader topology and physical stiffness qualification remain open."
       }
     },
     {
@@ -10033,6 +10061,47 @@
       "archive_sha256": {
         "ASTRA_EVIDENCE_cb1defb_STRUCTURAL_SUBSET.zip": "4f92b427d0926a5e4cfa5ed44c28ae20a17fbf8fa7f6a6876c48e8f22911ff8d",
         "ASTRA_EVIDENCE_e91e553_RESULTS_SCALE.zip": "dfd18b5cf7de72fa5d3edfcd80101318e122f0a73bbbd8423462c7633b12ec5f"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A110",
+      "severity": "High",
+      "origin": "Astra additional part preset geometry replay",
+      "description": "Ring duct and hex mount procedural solids publish authoritative mass inconsistent with their exact OCCT builds.",
+      "reproduction": "Create each radial preset at 120 mm width, 240 mm length, 30 mm thickness, 25 mm bore. Compare procedural geometry with exact worker result for aluminium and CFRP; save and reopen.",
+      "expected_result": "Closed procedural mesh and analytical mass match the corresponding exact radial extrusion and circular bore at the selected density.",
+      "baseline_actual_result": "For aluminium the ring was reported at 6.412619 kg instead of 0.757045 kg and hex mount at 2.173757 kg instead of 0.598556 kg. Both incorrectly declared authoritative procedural mass.",
+      "root_cause": "The procedural ring used width as radius and a length-derived axial span; the hex mount fell through to arm geometry. Neither matched the corresponding exact sketch-and-bore definition.",
+      "source_locations": [
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/src/freeform_sketch_cad.cpp",
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Build closed circular and regular-hexagonal extrusions with consistent circular bore and exact analytic volume.",
+        "Share the effective radial bore dimensions between the two paths and refuse unsupported radial patterns or invalid hex bore intersections."
+      ],
+      "relevant_commit": [
+        "f0e7e138d1a07e2e8a020be788bd553cfc628ea6"
+      ],
+      "post_repair_result": "Four paired procedural/OCCT/reopened masses match to better than 0.00001 percent. Eight nonlinear studies pass mesh mass check with less than 0.23 percent discrepancy and withhold unqualified ratios. Native suite passes.",
+      "regression_test": [
+        "before/probe.log",
+        "current/probe.log",
+        "solvers/probe.log",
+        "final.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The tested radial extrusions have analytically defined volumes and local screening fields. Arbitrary shapes, coupled load transfer and physical stiffness remain unvalidated.",
+      "evidence": [
+        "ASTRA-F8-RADIAL-PRESET-GEOMETRY.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_f0e7e13_RADIAL_PRESETS.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_f0e7e13_RADIAL_PRESETS.zip": "0fcf94f8452c449bbe4e3800ddd65f832c7d71a55067a6aeb8814ab5a04307d6"
       },
       "historical_claim": {}
     }
