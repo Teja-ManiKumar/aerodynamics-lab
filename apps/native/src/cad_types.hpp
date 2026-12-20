@@ -389,6 +389,43 @@ struct CustomPartParams {
                (sketch_kind == SketchShapeKind::RingDuct || sketch_kind == SketchShapeKind::HexMount);
     }
 
+    bool is_revolved_preset() const {
+        return revolve_360 && sketch_kind != SketchShapeKind::CustomPropeller &&
+               sketch_kind != SketchShapeKind::CustomBodyShell && sketch_kind != SketchShapeKind::FreeformBrep;
+    }
+
+    float revolution_outer_radius_m() const {
+        return std::max(0.02f, std::max(0.01f, width_m) * 0.5f + std::max(0.02f, length_m) * 0.25f);
+    }
+
+    float revolution_inner_radius_m() const {
+        return std::clamp(hole_radius_m, 0.002f, revolution_outer_radius_m() * 0.8f);
+    }
+
+    const char* extrusion_or_revolution_error() const {
+        if (!is_revolved_preset() && sketch_kind != SketchShapeKind::AirfoilSection) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            length_m <= 0.0f || width_m <= 0.0f || thickness_m <= 0.0f ||
+            !std::isfinite(hole_radius_m) || hole_radius_m < 0.0f)
+            return "Part requires positive dimensions and a nonnegative bore radius";
+        if (circular_pattern_count != 1)
+            return "Overlapping part patterns require explicit placement before exact build";
+        if (!revolve_360 && hole_radius_m > 0.0f && hole_radius_m <= 0.00005f)
+            return "Airfoil rib bore radius must exceed 0.05 mm";
+        return nullptr;
+    }
+
+    const char* unavailable_exact_preset() const {
+        if (sketch_kind == SketchShapeKind::CustomPropeller)
+            return "Custom propeller is a screening model; exact CAD requires authored blade and hub geometry";
+        if (sketch_kind == SketchShapeKind::CustomBodyShell)
+            return "Custom body shell is a screening model; exact CAD requires authored outer and inner surfaces";
+        if (sketch_kind == SketchShapeKind::FreeformBrep &&
+            (!freeform_mode || (freeform_features.empty() && freeform_sketch.entities.empty())))
+            return "Freeform exact CAD requires an authored sketch or feature";
+        return nullptr;
+    }
+
     float radial_bore_radius_m() const {
         const float w = std::max(0.01f, width_m);
         const float l = std::max(0.02f, length_m);
@@ -421,6 +458,12 @@ struct CustomPartParams {
         if (!std::isfinite(hole_radius_m) || hole_radius_m < 0 || hole_radius_m >= width_m * 0.5f)
             return "Rounded plate requires 0 <= bore radius < half the width";
         return nullptr;
+    }
+
+    const char* parametric_input_error() const {
+        if (const char* error = stadium_error()) return error;
+        if (const char* error = radial_extrusion_error()) return error;
+        return extrusion_or_revolution_error();
     }
 };
 

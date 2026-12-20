@@ -1071,7 +1071,7 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     wp.preset = "XY";
     synth.active_workplane = wp;
 
-    if (part.stadium_error() || part.radial_extrusion_error() ||
+    if (part.parametric_input_error() || part.unavailable_exact_preset() ||
         (part.is_stadium() && part.circular_pattern_count != 1)) return {};
     const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
     const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
@@ -1085,7 +1085,27 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     boss.angle_deg = 360.0f;
     boss.sketch.workplane = wp;
 
-    if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
+    if (part.is_revolved_preset()) {
+        // Workplane U is the axial coordinate along world Z; V is radius along X.
+        // Revolve about U, keeping the complete rectangle away from the axis.
+        wp.preset = "CUSTOM";
+        wp.normal = {0.0f, 1.0f, 0.0f};
+        wp.u_axis = {0.0f, 0.0f, 1.0f};
+        wp.v_axis = {1.0f, 0.0f, 0.0f};
+        boss.sketch.workplane = wp;
+        const float ri = part.revolution_inner_radius_m();
+        const float ro = part.revolution_outer_radius_m();
+        boss.sketch.entities = {
+            {"annulus_0", FreeformEntityKind::Line, false, true, 0.0f, ri, t, ri},
+            {"annulus_1", FreeformEntityKind::Line, false, true, t, ri, t, ro},
+            {"annulus_2", FreeformEntityKind::Line, false, true, t, ro, 0.0f, ro},
+            {"annulus_3", FreeformEntityKind::Line, false, true, 0.0f, ro, 0.0f, ri},
+        };
+        synth.active_workplane = wp;
+        synth.freeform_sketch = boss.sketch;
+        synth.freeform_features.push_back(std::move(boss));
+        return build_freeform_cad_payload_json(synth, mesh_out_path, export_dir, design_rev_hash);
+    } else if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
         FreeformSketchEntity s;
         s.id = "slot_profile";
         s.kind = l == w ? FreeformEntityKind::Circle : FreeformEntityKind::Slot;
@@ -1109,27 +1129,15 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
         hex.radius = 0.5f * w;
         hex.sides = 6;
         boss.sketch.entities.push_back(std::move(hex));
-    } else if (part.sketch_kind == SketchShapeKind::AirfoilSection ||
-               part.sketch_kind == SketchShapeKind::CustomPropeller ||
-               part.sketch_kind == SketchShapeKind::CustomBodyShell) {
-        FreeformSketchEntity sp;
-        sp.id = "parametric_outline";
-        sp.kind = FreeformEntityKind::Spline;
-        sp.closed = true;
-        const int n_pts = 16;
-        for (int i = 0; i <= n_pts; ++i) {
-            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
-            const float x = (0.5f - u) * l;
-            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
-            sp.spline_pts.push_back({x, std::max(0.0005f, yt)});
+    } else if (part.sketch_kind == SketchShapeKind::AirfoilSection) {
+        const auto profile = airfoil_rib_profile(part);
+        if (profile.empty()) return {};
+        for (std::size_t i = 0; i < profile.size(); ++i) {
+            const auto &a = profile[i];
+            const auto &b = profile[(i + 1) % profile.size()];
+            boss.sketch.entities.push_back({"rib_" + std::to_string(i), FreeformEntityKind::Line,
+                                            false, true, a[0], a[1], b[0], b[1]});
         }
-        for (int i = n_pts - 1; i >= 1; --i) {
-            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
-            const float x = (0.5f - u) * l;
-            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
-            sp.spline_pts.push_back({x, -std::max(0.0005f, yt)});
-        }
-        boss.sketch.entities.push_back(std::move(sp));
     } else {
         const float hx = 0.5f * l, hy = 0.5f * w;
         boss.sketch.entities = {
@@ -1142,9 +1150,11 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     synth.freeform_sketch = boss.sketch;
     synth.freeform_features.push_back(std::move(boss));
 
-    const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct || part.is_radial_extrusion())
-                            ? part.radial_bore_radius_m() : hr;
-    if (cut_r > (part.is_stadium() || part.is_radial_extrusion() ? 0.0f : 1e-4f)) {
+    const bool airfoil_rib = part.sketch_kind == SketchShapeKind::AirfoilSection;
+    const float cut_r = airfoil_rib ? part.hole_radius_m
+                        : (part.sketch_kind == SketchShapeKind::RingDuct || part.is_radial_extrusion())
+                              ? part.radial_bore_radius_m() : hr;
+    if (cut_r > (part.is_stadium() || part.is_radial_extrusion() || airfoil_rib ? 0.0f : 1e-4f)) {
         FreeformCadFeature hole;
         hole.op = FreeformOpKind::ExtrudeCut;
         hole.depth_m = t * 1.25f;

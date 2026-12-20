@@ -1074,6 +1074,42 @@ int main() {
         }
     }
 
+    for (const bool revolve : {false, true}) {
+        aerolab::AircraftDesignParams part_model;
+        part_model.family = aerolab::VehicleFamily::CustomPart;
+        auto &part = part_model.active_part;
+        part.sketch_kind = revolve ? aerolab::SketchShapeKind::RoundedPlate : aerolab::SketchShapeKind::AirfoilSection;
+        part.revolve_360 = revolve;
+        part.width_m = 0.12f;
+        part.length_m = 0.24f;
+        part.thickness_m = 0.03f;
+        for (const float bore : {0.0f, 0.008f}) {
+            part.hole_radius_m = bore;
+            const auto scene = aerolab::build_cad_analysis_scene(part_model);
+            std::vector<std::array<float, 3>> vertices;
+            for (const auto &v : scene.vertices) vertices.push_back({v.px, v.py, v.pz});
+            const auto surface = lab::validate_cad_surface_integrity(vertices, scene.indices, scene.tri_face_ids, false);
+            LAB_CHECK(surface.valid && surface.closed && !surface.has_degenerate_tris);
+            LAB_CHECK(scene.has_authoritative_custom_mass && scene.all_solid_materials_resolved);
+            LAB_CHECK(std::abs(surface.cad_solid_volume_m3 / scene.custom_part_volume_m3 - 1.0) < 0.01);
+            LAB_CHECK(!aerolab::build_part_occt_cad_payload_json(part, {}, {}, 1).empty());
+        }
+        if (!revolve) {
+            part.hole_radius_m = 0.060f;
+            LAB_CHECK(aerolab::build_cad_analysis_scene(part_model).has_approximate_preview_geometry);
+            LAB_CHECK(aerolab::build_part_occt_cad_payload_json(part, {}, {}, 1).empty());
+        }
+    }
+    for (const auto shape : {aerolab::SketchShapeKind::CustomPropeller, aerolab::SketchShapeKind::CustomBodyShell}) {
+        aerolab::AircraftDesignParams part_model;
+        part_model.family = aerolab::VehicleFamily::CustomPart;
+        part_model.active_part.sketch_kind = shape;
+        const auto scene = aerolab::build_cad_analysis_scene(part_model);
+        LAB_CHECK(!scene.indices.empty());
+        LAB_CHECK(!scene.has_authoritative_custom_mass && scene.has_approximate_preview_geometry);
+        LAB_CHECK(aerolab::build_part_occt_cad_payload_json(part_model.active_part, {}, {}, 1).empty());
+    }
+
     aerolab::AircraftDesignParams roundtrip_in;
     roundtrip_in.family = aerolab::VehicleFamily::VTOL;
     roundtrip_in.wind_x_m_s = 11.5f;

@@ -2283,7 +2283,10 @@ void AppWorkbench::draw_simulation_panel() {
     const bool geom_ready = !analysis_scene.has_approximate_preview_geometry && !analysis_scene.indices.empty();
     ImGui::TextColored(geom_ready ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
                        "1. Geometry Authority: %s",
-                       geom_ready ? "Authoritative Assembled CAD Ready" : "Preview Only (Build OCCT B-Rep first)");
+                       geom_ready ? "Authoritative Assembled CAD Ready" : "Preview Only");
+    if (!geom_ready && !analysis_scene.custom_part_validity_reason.empty()) {
+        ImGui::TextWrapped("%s", analysis_scene.custom_part_validity_reason.c_str());
+    }
     lab::StructuralMaterialSpec material{};
     if (lab::lookup_structural_material(params.structural_material_id, material)) {
         ImGui::TextColored(ImVec4(0.10f, 0.55f, 0.26f, 1.0f), "2. Structural Material: %s (E=%.2f GPa)",

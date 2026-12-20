@@ -1435,9 +1435,11 @@ void AppWorkbench::trigger_freeform_occt_build() {
         params.active_part, occt_out_p, ipc_->exports_dir(), rev_hash);
     std::string failure;
     if (payload.empty()) {
-        const auto stadium_error = params.active_part.stadium_error();
-        const auto error = stadium_error ? stadium_error : params.active_part.radial_extrusion_error();
-        failure = error ? error : "Overlapping plate patterns require explicit placement before exact build";
+        if (const auto error = params.active_part.parametric_input_error()) failure = error;
+        else if (const auto unavailable = params.active_part.unavailable_exact_preset()) failure = unavailable;
+        else if (params.active_part.sketch_kind == SketchShapeKind::AirfoilSection)
+            failure = "Airfoil rib bore must fit completely inside the profile";
+        else failure = "Overlapping plate patterns require explicit placement before exact build";
     } else if (ipc_->launch_python_command("freeform-cad", payload, "", &ctx)) {
         return;
     } else {

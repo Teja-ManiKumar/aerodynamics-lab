@@ -462,8 +462,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
-    const char* stadium_error = part.stadium_error();
-    if (const char* error = stadium_error ? stadium_error : part.radial_extrusion_error()) {
+    if (const char* error = part.parametric_input_error()) {
         out.custom_part_validity = GeometryValidityStatus::Failed;
         out.custom_part_validity_reason = error;
         out.has_authoritative_custom_mass = false;
@@ -471,7 +470,8 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         return;
     }
     // Use exact OCCT B-Rep mesh and authoritative volume/mass for BOTH freeform parts AND parametric OCCT presets (N03).
-    if (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+    const char* unavailable_exact = part.unavailable_exact_preset();
+    if (!unavailable_exact && brep && brep->has_occt_mesh && brep->occt_exact_brep &&
         brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
         !brep->vertices.empty() && !brep->indices.empty()) {
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
@@ -566,6 +566,12 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         return;
     }
     const int n_pat = std::max(1, part.circular_pattern_count);
+    if (unavailable_exact) {
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+        out.custom_part_validity_reason = unavailable_exact;
+    }
     if (part.is_stadium() && n_pat > 1) {
         // These copies rotate about a common centre and necessarily overlap.
         out.has_authoritative_custom_mass = false;
@@ -587,27 +593,71 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         add_fuselage_loft(out, offset_m, std::max(0.20f, l * 2.2f), std::max(0.025f, w * 1.1f), 0.24f, 0.54f, 0.86f);
         // Thin-walled hollow composite fairing shell of wall thickness t
         unit_vol = 0.45 * 2.0 * kPi * (w * 1.1) * (l * 2.2) * std::min(static_cast<double>(t), 0.006);
-    } else if (part.revolve_360) {
-        const float r_outer = std::max(0.02f, w * 0.5f + l * 0.25f);
-        const float r_inner = std::clamp(part.hole_radius_m, 0.002f, r_outer * 0.8f);
-        add_cylinder_z(out, offset_m, r_outer, t, 28, 0.72f, 0.78f, 0.86f, 0.1f);
-        add_cylinder_z(out, offset_m, r_inner, t * 1.04f, 20, 0.35f, 0.40f, 0.48f, -0.2f);
-        unit_vol = kPi * (r_outer * r_outer - r_inner * r_inner) * t;
+    } else if (part.is_revolved_preset()) {
+        const float r_outer = part.revolution_outer_radius_m();
+        const float r_inner = part.revolution_inner_radius_m();
+        const int segs = compute_chordal_circle_segments(r_outer, 0.0001f, tess_scale, 48, 256);
+        add_hollow_duct(out, offset_m + Vec3{0.0f, 0.0f, t * 0.5f},
+                        r_inner, r_outer, t, segs, 0.72f, 0.78f, 0.86f);
+        unit_vol = std::acos(-1.0) * (static_cast<double>(r_outer) * r_outer - static_cast<double>(r_inner) * r_inner) * t;
     } else if (part.sketch_kind == SketchShapeKind::AirfoilSection) {
-        const auto sec = sample_naca4_airfoil("2412", 16);
-        const int n = static_cast<int>(sec.size());
-        std::vector<Vec3> bot(n), top(n);
-        for (int i = 0; i < n; ++i) {
-            bot[i] = {offset_m.x + (sec[i].x - 0.5f) * l, offset_m.y + sec[i].z * l * 1.4f, offset_m.z - t * 0.5f};
-            top[i] = {bot[i].x, bot[i].y, offset_m.z + t * 0.5f};
+        const auto profile = airfoil_rib_profile(part);
+        if (profile.empty()) {
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            out.custom_part_validity = GeometryValidityStatus::Failed;
+            out.custom_part_validity_reason = "Airfoil rib bore must fit completely inside the profile";
+            return;
         }
-        for (int i = 0; i < n; ++i) {
-            const int in = (i + 1) % n;
-            push_quad(out, bot[i], bot[in], top[in], top[i], 0.25f, 0.55f, 0.88f, -0.5f, false);
-            push_edge(out, top[i], top[in]);
-            push_edge(out, bot[i], bot[in]);
+        const double pi = std::acos(-1.0);
+        const double bore = part.hole_radius_m;
+        std::vector<std::array<float, 2>> perimeter;
+        double twice_area = 0.0;
+        const double max_angle = 2.0 * pi / compute_chordal_circle_segments(
+            static_cast<float>(bore), 0.0001f, tess_scale, 48, 256);
+        for (std::size_t i = 0; i < profile.size(); ++i) {
+            const auto &a = profile[i];
+            const auto &b = profile[(i + 1) % profile.size()];
+            const double cross = static_cast<double>(a[0]) * b[1] - static_cast<double>(a[1]) * b[0];
+            twice_area += cross;
+            const int count = bore > 0.0 ? std::max(1, static_cast<int>(std::ceil(
+                std::atan2(cross, static_cast<double>(a[0]) * b[0] + static_cast<double>(a[1]) * b[1]) / max_angle))) : 1;
+            for (int j = 0; j < count; ++j) {
+                const float f = static_cast<float>(j) / count;
+                perimeter.push_back({a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])});
+            }
         }
-        unit_vol = 0.65 * l * (l * 0.12) * t;
+        const auto point = [&](std::size_t i, bool inner, bool top) {
+            const auto &p = perimeter[i % perimeter.size()];
+            const double scale = inner ? bore / std::hypot(static_cast<double>(p[0]), static_cast<double>(p[1])) : 1.0;
+            return offset_m + Vec3{static_cast<float>(p[0] * scale), static_cast<float>(p[1] * scale), top ? t : 0.0f};
+        };
+        const auto cap = [&](Vec3 a, Vec3 b, Vec3 c, float normal_z) {
+            const auto base = static_cast<std::uint32_t>(out.vertices.size());
+            for (const auto p : {a, b, c})
+                out.vertices.push_back({p.x, p.y, p.z, 0.0f, 0.0f, normal_z, 0.25f, 0.55f, 0.88f, 0.0f});
+            push_tri_idx(out, base, base + 1, base + 2);
+        };
+        for (std::size_t i = 0; i < perimeter.size(); ++i) {
+            const Vec3 ob0 = point(i, false, false), ob1 = point(i + 1, false, false);
+            const Vec3 ot0 = point(i, false, true), ot1 = point(i + 1, false, true);
+            push_quad(out, ob0, ob1, ot1, ot0, 0.25f, 0.55f, 0.88f, 0.0f, false);
+            push_edge(out, ob0, ob1);
+            push_edge(out, ot0, ot1);
+            if (bore > 0.0) {
+                const Vec3 ib0 = point(i, true, false), ib1 = point(i + 1, true, false);
+                const Vec3 it0 = point(i, true, true), it1 = point(i + 1, true, true);
+                push_quad(out, ib1, ib0, it0, it1, 0.20f, 0.43f, 0.68f, 0.0f, false);
+                push_quad(out, it0, ot0, ot1, it1, 0.25f, 0.55f, 0.88f, 0.0f, false);
+                push_quad(out, ib0, ib1, ob1, ob0, 0.25f, 0.55f, 0.88f, 0.0f, false);
+                push_edge(out, ib0, ib1);
+                push_edge(out, it0, it1);
+            } else {
+                cap(offset_m + Vec3{0.0f, 0.0f, t}, ot0, ot1, 1.0f);
+                cap(offset_m, ob1, ob0, -1.0f);
+            }
+        }
+        unit_vol = (0.5 * twice_area - pi * bore * bore) * t;
     } else if (part.is_radial_extrusion()) {
         // Match the OCCT circle/regular-hexagon boss and circular through-bore.
         const bool hex = part.sketch_kind == SketchShapeKind::HexMount;
@@ -817,6 +867,31 @@ std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, i
     const int lower_end = closed_te ? (n - 1) : n;
     for (int i = 1; i < lower_end; ++i) closed.push_back(lower[i]);
     return closed;
+}
+
+std::vector<std::array<float, 2>> airfoil_rib_profile(const CustomPartParams &part) {
+    if (part.sketch_kind != SketchShapeKind::AirfoilSection || part.revolve_360 || part.parametric_input_error()) return {};
+    const auto section = sample_naca4_airfoil("2412", 32);
+    float xmin = section.front().x, xmax = xmin, zmin = section.front().z, zmax = zmin;
+    for (const auto &q : section) {
+        xmin = std::min(xmin, q.x); xmax = std::max(xmax, q.x);
+        zmin = std::min(zmin, q.z); zmax = std::max(zmax, q.z);
+    }
+    const float sx = std::max(0.02f, part.length_m) / (xmax - xmin);
+    const float sy = std::max(0.01f, part.width_m) / (zmax - zmin);
+    std::vector<std::array<float, 2>> profile;
+    profile.reserve(section.size());
+    for (const auto &q : section) {
+        profile.push_back({(q.x - 0.5f * (xmin + xmax)) * sx, (q.z - 0.5f * (zmin + zmax)) * sy});
+    }
+    for (std::size_t i = 0; i < profile.size(); ++i) {
+        const auto &a = profile[i];
+        const auto &b = profile[(i + 1) % profile.size()];
+        const double cross = static_cast<double>(a[0]) * b[1] - static_cast<double>(a[1]) * b[0];
+        const double length = std::hypot(static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1]);
+        if (!(length > 0.0) || cross <= length * part.hole_radius_m) return {};
+    }
+    return profile;
 }
 
 std::string compute_scene_mesh_sha256(const GeneratedCADScene &scene) {
@@ -1761,6 +1836,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             const double unit_vol = static_cast<double>(blades) * (0.45 * prop_d * 0.5) * params.active_part.width_m * params.active_part.thickness_m;
             out.custom_part_volume_m3 = unit_vol;
             out.custom_part_mass_kg = out.custom_part_volume_m3 * static_cast<double>(params.active_part.density_kg_m3);
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+            out.custom_part_validity_reason = params.active_part.unavailable_exact_preset();
             out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned Props)", params.active_part.material_name,
                                           out.custom_part_mass_kg, {0.0, 0.0, 0.015}, true});
         } else {
