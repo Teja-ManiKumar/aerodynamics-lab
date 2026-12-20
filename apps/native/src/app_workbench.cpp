@@ -836,6 +836,7 @@ bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &ent
     const std::string prev_loaded_target = doc_meta.loaded_target_file_path;
     const std::string prev_loaded_sha = doc_meta.loaded_target_jcs_sha256;
     const std::string prev_pid = doc_meta.project_id;
+    const auto prev_recovery_generation = doc_meta.recovery_generation;
     const std::string prev_saved_doc_sha = last_saved_doc_sha_;
     const bool prev_restored_without_baseline = restored_without_saved_baseline_;
     if (!open_project_file_checked(full_path, &entry)) {
@@ -844,6 +845,8 @@ bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &ent
     // Compare the working version against the primary document's saved state.
     // A detached restore still needs saving, even before the first edit.
     if (prev_pid == doc_meta.project_id) {
+        // Restoring history does not adopt recovery edits committed by another session.
+        doc_meta.recovery_generation = prev_recovery_generation;
         last_saved_doc_sha_ = prev_saved_doc_sha;
         restored_without_saved_baseline_ = prev_restored_without_baseline || prev_saved_doc_sha.empty();
     } else {

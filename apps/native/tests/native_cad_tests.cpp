@@ -681,6 +681,51 @@ static void check_project_replacement_isolation() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_version_restore_preserves_recovery_conflict() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_version_conflict_" + lab::generate_uuid_v4());
+    {
+        auto first = std::make_unique<aerolab::AppWorkbench>();
+        auto second = std::make_unique<aerolab::AppWorkbench>();
+        first->init_headless_for_tests(root);
+        second->init_headless_for_tests(root);
+        first->set_no_python_mode(true);
+        second->set_no_python_mode(true);
+        const auto path = root / "shared.json";
+        LAB_CHECK(first->new_project(aerolab::VehicleFamily::FixedWing));
+        LAB_CHECK(first->save_project_file(path));
+        LAB_CHECK(first->save_version_snapshot("Before concurrent autosave"));
+        const auto versions = first->list_versions();
+        first->params.wingspan_m += 0.10f;
+        first->rebuild_geometry();
+        LAB_CHECK(first->save_project_file(path));
+        LAB_CHECK(versions.size() == 1 && second->open_project_file(path));
+        const auto base_generation = first->doc_meta.recovery_generation;
+        const auto original_digest = first->doc_meta.loaded_target_jcs_sha256;
+        second->params.wingspan_m += 0.25f;
+        second->rebuild_geometry();
+        const auto newer_sha = second->doc_meta.engineering_input_sha256;
+        LAB_CHECK(second->autosave_session());
+        const auto newer_generation = second->doc_meta.recovery_generation;
+        LAB_CHECK(newer_generation > base_generation);
+
+        LAB_CHECK(first->restore_version_snapshot(versions.front()));
+        LAB_CHECK(first->doc_meta.loaded_target_jcs_sha256 == original_digest);
+        LAB_CHECK(first->doc_meta.recovery_generation == base_generation);
+        LAB_CHECK(!first->autosave_session());
+        const auto refused_save = first->save_project_file_detailed(path);
+        LAB_CHECK(!refused_save.main_document_saved && refused_save.conflict_detected);
+        LAB_CHECK(refused_save.detail.find("Stale-session conflict") != std::string::npos);
+
+        LAB_CHECK(first->open_project_file(path));
+        LAB_CHECK(first->doc_meta.loaded_target_jcs_sha256 == original_digest);
+        LAB_CHECK(first->restore_recovery_for_project(second->doc_meta.project_id));
+        LAB_CHECK(first->doc_meta.recovery_generation == newer_generation);
+        LAB_CHECK(first->doc_meta.engineering_input_sha256 == newer_sha);
+        LAB_CHECK(first->save_project_file(path));
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+
 #ifdef _WIN32
 static void check_native_solve_handle_reuse() {
     const auto root = std::filesystem::temp_directory_path() / ("aerolab_solve_handles_" + lab::generate_uuid_v4());
@@ -719,6 +764,7 @@ static void check_native_solve_handle_reuse() {
 #endif
 
 int main() {
+    check_version_restore_preserves_recovery_conflict();
 #ifdef _WIN32
     check_native_solve_handle_reuse();
 #endif
