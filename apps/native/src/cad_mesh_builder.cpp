@@ -1255,29 +1255,49 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     } else if (params.family == VehicleFamily::Multirotor) {
         const float fw = params.frame_width_m;
         const float hh = params.hub_height_m;
+        lab::StructuralMaterialSpec frame_material, standoff_material;
+        lab::lookup_structural_material(params.structural_material_id, frame_material);
+        lab::lookup_structural_material("alu_6061_t6", standoff_material);
+        const auto frame_region = [&](std::string role, const lab::StructuralMaterialSpec &material) {
+            const bool resolved = !material.id.empty();
+            out.solid_regions.push_back({out.active_solid_id, std::move(role), material.id,
+                                         material.density_kg_m3, material.youngs_modulus_pa, material.poisson_ratio,
+                                         material.thermal_expansion_per_k, true,
+                                         resolved ? material.provenance_status : "UNRESOLVED_UNKNOWN_MATERIAL_ID",
+                                         resolved});
+        };
+        const auto excluded_region = [&](std::string role) {
+            out.solid_regions.push_back({out.active_solid_id, std::move(role), "", 0.0, 0.0, 0.0, 0.0,
+                                         false, "OUTSIDE_FRAME_SCREENING", false});
+        };
         // Upper & lower carbon fiber plates with 4 corner Aluminum standoffs + ISO 4762 bolts
         const float z_lo = -hh * 0.30f;
         const float z_hi = hh * 0.30f + 0.04f * explode;
         add_oriented_box(out, {0.0f, 0.0f, z_lo}, {fw, fw * 1.15f, 0.008f}, 0.0f,
                          is_sel(0) ? 0.25f : 0.22f, is_sel(0) ? 0.55f : 0.25f, is_sel(0) ? 0.90f : 0.30f);
+        frame_region("lower_frame_plate", frame_material);
         add_oriented_box(out, {0.0f, 0.0f, z_hi}, {fw * 0.94f, fw * 1.08f, 0.008f}, 0.0f,
                          is_sel(0) ? 0.25f : 0.62f, is_sel(0) ? 0.55f : 0.66f, is_sel(0) ? 0.90f : 0.72f);
+        frame_region("upper_frame_plate", frame_material);
         for (float sx : {-fw * 0.36f, fw * 0.36f}) {
             for (float sy : {-fw * 0.42f, fw * 0.42f}) {
                 add_cylinder_z(out, {sx, sy, 0.0f}, 0.0045f, hh * 0.58f, 10, 0.78f, 0.82f, 0.88f);
+                frame_region("frame_standoff", standoff_material);
                 add_cylinder_z(out, {sx, sy, z_hi + 0.006f}, 0.0055f, 0.005f, 8, 0.42f, 0.46f, 0.52f);
+                excluded_region("fastener_head");
             }
         }
         const float z_bat = z_hi + hh * 0.42f + 0.16f * explode;
         const float z_dome = -hh * 0.62f - 0.14f * explode;
         add_oriented_box(out, {0.0f, 0.0f, z_bat}, {fw * 0.78f, fw * 0.52f, hh * 0.65f}, 0.0f,
                          0.94f, 0.78f, 0.16f); // Top high-visibility LiPo pack
-        out.solid_regions.push_back({out.active_solid_id, "battery_lipo_pack", "lipo_cell_pack", 2100.0, 5.0e9, 0.35, 2.5e-5, false});
+        excluded_region("battery_lipo_pack");
         add_oriented_box(out, {0.0f, 0.0f, z_bat + hh * 0.06f}, {fw * 0.20f, fw * 0.56f, hh * 0.70f}, 0.0f,
                          0.16f, 0.18f, 0.22f); // Kevlar battery strap
+        excluded_region("battery_strap");
         add_oriented_box(out, {0.0f, 0.0f, z_dome}, {fw * 0.42f, fw * 0.42f, hh * 0.38f}, 0.0f,
                          0.20f, 0.52f, 0.84f); // Bottom flight stack / optical pod
-        out.solid_regions.push_back({out.active_solid_id, "avionics_optical_pod", "abs_enclosure", 1250.0, 2.4e9, 0.37, 8.0e-5, false});
+        excluded_region("avionics_optical_pod");
         if (explode > 0.02f) {
             add_explode_guide(out, {0.0f, 0.0f, z_hi}, {0.0f, 0.0f, z_bat});
             add_explode_guide(out, {0.0f, 0.0f, z_lo}, {0.0f, 0.0f, z_dome});
@@ -1319,24 +1339,34 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             if (nr > 1) {
                 // Dual-spar slotted truss arm + mid-boom green BLHeli ESC
                 add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z + 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                frame_region("upper_arm_spar", frame_material);
                 add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z - 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                frame_region("lower_arm_spar", frame_material);
                 for (float u : {0.28f, 0.52f, 0.76f}) {
                     add_oriented_box(out, {tip.x * u, tip.y * u, arm_c.z}, {0.012f, 0.020f, 0.018f}, angle, 0.62f, 0.66f, 0.72f);
+                    frame_region("arm_web", frame_material);
                 }
                 add_oriented_box(out, {arm_c.x * 1.15f, arm_c.y * 1.15f, arm_c.z + 0.014f}, {0.052f, 0.026f, 0.010f}, angle, 0.14f, 0.56f, 0.28f); // Green arm ESC
+                excluded_region("arm_speed_controller");
             } else {
                 // Single-rotor coax/monocopter mast
                 add_cylinder_z(out, {0.0f, 0.0f, z_hi + 0.014f}, 0.014f, 0.036f, 14, 0.34f, 0.38f, 0.44f);
+                frame_region("rotor_mast", frame_material);
             }
             // Visible copper stator core + anodized blue motor bell + silver spinner nut
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z - 0.004f}, 0.021f, 0.014f, 16, 0.82f, 0.44f, 0.14f);
-            out.solid_regions.push_back({out.active_solid_id, "motor_stator_" + std::to_string(i + 1), "copper_winding", 8960.0, 110.0e9, 0.34, 1.7e-5, true});
+            excluded_region("motor_stator");
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z + 0.009f}, 0.024f, 0.013f, 18, 0.16f, 0.44f, 0.78f);
-            out.solid_regions.push_back({out.active_solid_id, "motor_bell_" + std::to_string(i + 1), "alu_6061_t6", 2700.0, 68.9e9, 0.33, 2.3e-5, true});
+            excluded_region("motor_bell");
+            const auto first_propeller_solid = out.active_solid_id + 1;
             add_twisted_propeller(out, prop_c, active_prop_d,
                                   params.prop_pitch_deg, active_blades, 0.0f,
                                   is_sel(3 + i) || (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller),
                                   0.0f, (i % 2 == 0 ? spin : -spin));
+            for (auto sid = first_propeller_solid; sid <= out.active_solid_id; ++sid) {
+                out.solid_regions.push_back({sid, sid == first_propeller_solid ? "propeller_hub" : "propeller_blade",
+                                             "", 0.0, 0.0, 0.0, 0.0, false, "OUTSIDE_FRAME_SCREENING", false});
+            }
             out.installed_rotors.push_back({
                 "rotor_" + std::to_string(i + 1),
                 {static_cast<double>(prop_c.x), static_cast<double>(prop_c.y), static_cast<double>(prop_c.z)},
@@ -2011,7 +2041,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.has_unrecognized_material_fallback = false;
         for (const auto &sr : out.solid_regions) {
             tagged_sids.insert(sr.solid_id);
-            if (!sr.material_resolved) {
+            if (sr.participate_structural && !sr.material_resolved) {
                 out.all_solid_materials_resolved = false;
                 out.has_unrecognized_material_fallback = true;
             }

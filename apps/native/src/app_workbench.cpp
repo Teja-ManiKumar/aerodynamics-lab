@@ -46,6 +46,8 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
     ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
+    if (params.family == VehicleFamily::Multirotor)
+        params.nonlinear_fea_mode = static_cast<int>(lab::NonlinearFeaMode::TotalLagrangianElastic);
     init_default_mates_for_params(params);
     load_or_init_keymap();
     apply_light_cad_theme();
@@ -335,6 +337,8 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     const DisplayUnitSystem keep_units = params.unit_system;
     params = AircraftDesignParams{};
     params.unit_system = keep_units;
+    if (family == VehicleFamily::Multirotor)
+        params.nonlinear_fea_mode = static_cast<int>(lab::NonlinearFeaMode::TotalLagrangianElastic);
     freeform_ui = FreeformSketchUiState{};
     undo_stack_.clear();
     redo_stack_.clear();
@@ -1679,7 +1683,8 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             rec.kind = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
                            ? "Viscous 3D CFD"
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
-                                  ? "Nonlinear C3D8 FEA"
+                                  ? (params.family == VehicleFamily::Multirotor
+                                         ? "Multirotor frame screening" : "Nonlinear C3D8 FEA")
                                   : "Conformal 3D Coupled");
             rec.solver_label = (done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                    ? cfd_fea_cache.structural_solver_label
@@ -1976,6 +1981,15 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
 
     lab::NonlinearFeaConfig cfg;
     cfg.mode = static_cast<lab::NonlinearFeaMode>(std::clamp(params.nonlinear_fea_mode, 0, 3));
+    const bool multirotor_frame = params.family == VehicleFamily::Multirotor;
+    if (multirotor_frame && cfg.mode != lab::NonlinearFeaMode::TotalLagrangianElastic) {
+        export_banner = "Refused multirotor frame screening. Select Total Lagrangian (Isotropic) for the mixed-material frame.";
+        return;
+    }
+    if (multirotor_frame && !analysis_scene.all_solid_materials_resolved) {
+        export_banner = "Refused multirotor frame screening. A participating solid has no structural material assignment.";
+        return;
+    }
     cfg.load_factor_g = static_cast<double>(params.fea_load_factor_g);
     cfg.aero_lift_n = 0.0; // Never combine gravity (total_mass * g) into upward aerodynamic lift; populated explicitly below
     cfg.impact_velocity_m_s = static_cast<double>(params.bird_velocity_m_s);
@@ -1999,7 +2013,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
             if (!analysis_scene.solid_regions.empty()) {
                 for (const auto &sr : analysis_scene.solid_regions) {
-                    if (!sr.material_resolved) continue; // Never substitute fallback properties as resolved material (§12)
+                    if (sr.participate_structural && !sr.material_resolved) continue;
                     lab::SolidRegionMaterialSpec reg;
                     reg.solid_id = static_cast<int>(sr.solid_id);
                     reg.material_id = sr.material_id;
@@ -2042,7 +2056,10 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             : 0.0; // Non-custom assemblies compare structural mesh mass against participating CAD solid volume * density (not battery/payload total mass)
     cfg.expected_assembly_mass_kg = cfg.participating_structural_mass_kg;
     cfg.nonstructural_lumped_mass_kg = evidence.nonstructural_lumped_mass_kg;
-    if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
+    if (multirotor_frame) {
+        // The template supplies frame materials, but no rotor, payload, or joint load transfer.
+        cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+    } else if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
         cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
         cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {
         cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
@@ -2087,7 +2104,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     export_banner = "Running Nonlinear FEA asynchronously...";
     start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, source_snap, doc_rev_snap, cfd_source_snap,
+                                          mesh_sha_snap, source_snap, doc_rev_snap, cfd_source_snap, multirotor_frame,
                                           base_cache = std::move(base_cache)]() mutable {
         const auto r = lab::solve_nonlinear_fea_and_composites(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
@@ -2161,8 +2178,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                                   (r.authoritative_result_accepted ? "" : "|UNQUALIFIED"),
                               r.peak_von_mises_mpa, r.max_disp_mm,
                               fos_buf, fpf_buf, lpf_buf, r.peak_contact_force_n);
-                done.updated_cache.status_summary = msg;
-                done.export_banner = msg;
+                done.export_banner = multirotor_frame ? std::string("Frame screening: ") + msg : msg;
+                done.updated_cache.status_summary = done.export_banner;
                 done.suggested_shading = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||
                                           cfg.mode == lab::NonlinearFeaMode::J2ElastoPlastic)
                                              ? ShadingMode::PlasticCompositeDamage
@@ -2225,6 +2242,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     auto cfd_out = params.cfd_outlet_face_ids;
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
+    const bool structure_supported = params.family != VehicleFamily::Multirotor;
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     const double ambient_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
     const double alpha_deg = static_cast<double>(params.alpha_deg);
@@ -2251,7 +2269,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap]() mutable {
+                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
+                                          structure_supported]() mutable {
         const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
             v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
 
@@ -2323,8 +2342,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             }
             return;
         }
-        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
-            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
+        const auto fea_mesh = structure_supported
+            ? lab::generate_conformal_solid_fea_mesh(v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz)
+            : lab::ConformalFeaMesh{};
         if (cfd_cancel_flag.load()) {
             done.canceled = true;
             done.export_banner = "Conformal 3D CFD/FEA solve canceled by user.";
@@ -2351,7 +2371,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
         const double q_ref_cfd = 0.5 * air_density_snap * airspeed * airspeed;
-        if ((done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && q_ref_cfd > 0.0) {
+        if (structure_supported &&
+            (done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && q_ref_cfd > 0.0) {
             fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
             fea_cfg.tri_verts = v_pos;
             fea_cfg.tri_indices = idx_copy;
@@ -2363,16 +2384,21 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             fea_cfg.cfd_provenance.solver_name = have_rans_cp ? "Unstructured_Comp_RANS" : "Conformal_Potential";
             // Converged exploratory CFD is never automatically upgraded to independent physical qualification.
             fea_cfg.cfd_provenance.cfd_qualified = false;
-        } else {
+        } else if (structure_supported) {
             fea_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
             fea_cfg.total_force_n = {0.0, 0.0, lift_n};
             fea_cfg.body_accel_m_s2 = {0.0, 0.0, -9.80665};
         }
-        const auto fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
+        lab::ArbitraryMeshFeaResult fea_res;
+        if (structure_supported) {
+            fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
+        } else {
+            fea_res.termination_reason = "multirotor assembly joint and load transfer unavailable";
+        }
         {
             lab::ScientificDigest mesh("conformal.mesh");
             mesh.field("fluid", cfd_mesh);
-            mesh.field("solid", fea_mesh);
+            if (structure_supported) mesh.field("solid", fea_mesh);
             done.content.mesh = mesh.finish();
             lab::ScientificDigest bc("conformal.boundary");
             bc.field("inlet", cfd_in);
@@ -2381,18 +2407,24 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             bc.field("alpha_deg", alpha_deg);
             bc.field("temperature_k", ambient_temp_k);
             bc.field("density", air_density_snap);
-            bc.field("fixed", fea_fix);
-            bc.field("loaded", fea_load);
-            bc.field("source", fea_cfg.load_source);
-            bc.field("surface_cp", fea_cfg.tri_cp);
-            bc.field("body_acceleration", fea_cfg.body_accel_m_s2);
-            bc.field("force", fea_cfg.total_force_n);
-            bc.field("thermal_delta_c", thermal_delta_snap);
+            if (structure_supported) {
+                bc.field("fixed", fea_fix);
+                bc.field("loaded", fea_load);
+                bc.field("source", fea_cfg.load_source);
+                bc.field("surface_cp", fea_cfg.tri_cp);
+                bc.field("body_acceleration", fea_cfg.body_accel_m_s2);
+                bc.field("force", fea_cfg.total_force_n);
+                bc.field("thermal_delta_c", thermal_delta_snap);
+            }
             done.content.boundary = bc.finish();
             lab::ScientificDigest config("conformal.config");
-            config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz, fea_nx, fea_ny, fea_nz});
+            if (structure_supported) {
+                config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz, fea_nx, fea_ny, fea_nz});
+            } else {
+                config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz});
+            }
             config.field("rans_config", rans_config);
-            config.field("structural_config", fea_cfg);
+            if (structure_supported) config.field("structural_config", fea_cfg);
             config.field("fluid_spacing", 0.004);
             done.content.config = config.finish();
             lab::ScientificDigest output("conformal.result");
@@ -2400,8 +2432,12 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             if (!rans_config.empty()) output.field("rans", done.updated_cache.last_unstruct_rans);
             output.field("structure", fea_res);
             done.content.output = output.finish();
-            done.content.units = "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; u:m; von Mises:MPa; mass:kg; energy:J";
-            done.content.support = "fluid cells and faces; H8 nodes and elements; boundary quads; surface triangles";
+            done.content.units = structure_supported
+                ? "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; u:m; von Mises:MPa; mass:kg; energy:J"
+                : "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K";
+            done.content.support = structure_supported
+                ? "fluid cells and faces; H8 nodes and elements; boundary quads; surface triangles"
+                : "fluid cells and faces; surface triangles";
         }
         done.canceled = canceled;
 

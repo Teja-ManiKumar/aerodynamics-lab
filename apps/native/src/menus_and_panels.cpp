@@ -2295,6 +2295,10 @@ void AppWorkbench::draw_simulation_panel() {
         ImGui::TextColored(ImVec4(0.84f, 0.22f, 0.14f, 1.0f), "2. Unknown Structural Material: %s",
                            params.structural_material_id.c_str());
     }
+    if (params.family == VehicleFamily::Multirotor) {
+        ImGui::TextWrapped("Nonlinear FEA screens only the frame under self-weight and uniform thermal loading. "
+                           "Material properties are estimates. Joint, payload, and propulsion loads are unavailable.");
+    }
     ImGui::TextColored(ImVec4(0.10f, 0.42f, 0.80f, 1.0f),
                        "3. Explode/Display Isolation: Active (solve uses assembled analysis_scene)");
     ImGui::Separator();

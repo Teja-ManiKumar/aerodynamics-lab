@@ -3845,6 +3845,38 @@ static void run_audit_remediation_native_tests() {
     wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
     LAB_CHECK(wb->evidence.has_trajectory && wb->evidence.max_altitude_m > 2.5);
 
+    // D01: the stock frame has full region coverage and view-invariant screening.
+    LAB_CHECK(wb->new_project(aerolab::VehicleFamily::Multirotor));
+    const auto &regions = wb->analysis_scene.solid_regions;
+    std::set<std::uint32_t> frame_ids(wb->analysis_scene.tri_solid_ids.begin(), wb->analysis_scene.tri_solid_ids.end());
+    LAB_CHECK(frame_ids.size() == 57 && regions.size() == frame_ids.size());
+    std::size_t participating = 0;
+    for (const auto &region : regions) {
+        LAB_CHECK(frame_ids.erase(region.solid_id) == 1);
+        if (region.participate_structural) {
+            LAB_CHECK(region.material_resolved && region.material_provenance == "UNVERIFIED_ESTIMATE");
+            ++participating;
+        }
+    }
+    LAB_CHECK(frame_ids.empty() && participating == 26);
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea && wb->study_history.size() == 1);
+    const auto &frame = wb->cfd_fea_cache.nonlinear_res;
+    LAB_CHECK(frame.valid && frame.equilibrium.all_regions_mapped);
+    LAB_CHECK(frame.load_source_label == "Explicit_Nodal_And_Body_Loads" && frame.tri_vm_mpa.empty());
+    LAB_CHECK(!frame.authoritative_result_accepted && !frame.structural_fos_available);
+    const double gravity_load = frame.equilibrium.structural_mass_kg * 9.80665 * wb->params.fea_load_factor_g;
+    LAB_CHECK(std::abs(frame.equilibrium.applied_force_total_n[2] + gravity_load) < 1e-7);
+    const auto frame_result_sha = wb->study_history.front().result_sha256;
+    LAB_CHECK(frame_result_sha.size() == 64 && wb->study_history.front().kind == "Multirotor frame screening");
+    wb->params.explode_factor = 1.0f;
+    wb->params.spin_phase_rad = 1.3f;
+    wb->rebuild_geometry();
+    wb->run_nonlinear_fea_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(wb->study_history.size() == 2 && wb->study_history.back().result_sha256 == frame_result_sha);
+
     // D15: Watertight Multirotor analysis_scene & converged 3D viscous CFD
     wb->new_project(aerolab::VehicleFamily::Multirotor);
     wb->rebuild_geometry();
@@ -4901,6 +4933,8 @@ static void run_f1_foundation_native_tests() {
             const auto &saved = wb->doc_meta.evidence_records.back();
             LAB_CHECK(saved.summary.find("FEA unavailable") != std::string::npos);
             LAB_CHECK(saved.summary.find("FEA VM=") == std::string::npos);
+            LAB_CHECK(partial.last_conformal_fea_res.termination_reason ==
+                      "multirotor assembly joint and load transfer unavailable");
             LAB_CHECK(!saved.metrics.find("load_source") && !saved.metrics.find("peak_vm_mpa"));
             LAB_CHECK(!saved.metrics.find("mass_consistency_status") && !saved.metrics.find("max_disp_mm"));
             LAB_CHECK(saved.metrics.find("structural_field_available") &&
