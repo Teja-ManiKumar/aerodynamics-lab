@@ -545,18 +545,7 @@ void AppWorkbench::draw_menu_bar() {
         }
         if (ImGui::MenuItem("Export Traceable HTML Engineering Report (.html)")) {
             const auto rep_p = lab::resolve_writable_state_dir(repo_root_, "reports") / "aerodynamics_lab_report.html";
-            lab::json::Value report{lab::json::Object{}};
-            report.set("project_name", params.project_name);
-            report.set("family", lab::classify_native_family_enum(static_cast<int>(params.family)).vehicle_family);
-            report.set("output_html", rep_p.generic_string());
-            if (params.family != VehicleFamily::CustomPart) report.set("wingspan_m", static_cast<double>(params.wingspan_m));
-            report.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
-            if (evidence.total_mass_kg > 0 && std::isfinite(evidence.total_mass_kg)) report.set("mass_kg", evidence.total_mass_kg);
-            if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
-            if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
-            if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos)) {
-                report.set("structural_fos", cfd_fea_cache.structural_fos);
-            }
+            const auto report = build_engineering_report_request(rep_p);
             export_banner = ipc_->launch_python_command("export-html-report", lab::json::serialize_pretty(report))
                 ? "Requested HTML engineering report -> " + rep_p.string()
                 : "Could not start HTML report export.";

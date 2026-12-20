@@ -48,6 +48,7 @@ public:
     void apply_light_cad_theme();
     void render_ui_and_scene(float dt_s, int fb_w, int fb_h);
     bool export_viewport_png(const std::string &path);
+    lab::json::Value build_engineering_report_request(const std::filesystem::path &output) const;
 
     // State manipulation + undo/redo + Phase 2 Document Lifecycle
     void switch_family(VehicleFamily family);

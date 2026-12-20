@@ -506,6 +506,15 @@ static void check_project_replacement_isolation() {
         wb->new_project(aerolab::VehicleFamily::FixedWing);
         const auto restored_id = wb->doc_meta.project_id;
         const auto restored_study = add_study("NOT_CONVERGED", true);
+        const std::string upstream_digest(64, 'a');
+        const std::string downstream_digest(64, 'b');
+        wb->doc_meta.evidence_records.back().metrics.set("result_sha256", upstream_digest);
+        const auto downstream_study = add_study("CONVERGED", true);
+        auto &downstream = wb->doc_meta.evidence_records.back();
+        downstream.solver_id = "lab_core_nonlinear_fea";
+        downstream.metrics.set("cfd_source_study_id", restored_study);
+        downstream.metrics.set("upstream_result_sha256", upstream_digest);
+        downstream.metrics.set("result_sha256", downstream_digest);
         LAB_CHECK(wb->save_project_file(restored_path));
 
         wb->new_project(aerolab::VehicleFamily::Multirotor);
@@ -539,10 +548,27 @@ static void check_project_replacement_isolation() {
 
         LAB_CHECK(wb->restore_recovery_for_project(restored_id));
         LAB_CHECK(wb->doc_meta.project_id == restored_id);
-        LAB_CHECK(wb->study_history.size() == 1 && wb->study_history.front().study_id == restored_study);
+        LAB_CHECK(wb->study_history.size() == 2 && wb->study_history.front().study_id == restored_study);
         LAB_CHECK(wb->study_history.front().iterative_status == "NOT_CONVERGED");
         LAB_CHECK(!wb->study_history.front().converged && !wb->study_history.front().accepted);
         LAB_CHECK(wb->study_history.front().field_available && !wb->cfd_fea_cache.has_field);
+        const auto report_path = root / "report.html";
+        const auto report = wb->build_engineering_report_request(report_path);
+        const auto *rows = report.find("vv_rows")->as_array();
+        LAB_CHECK(rows && rows->size() == 2);
+        const auto *source_row = rows->front().as_array();
+        const auto *structural_row = rows->back().as_array();
+        LAB_CHECK(source_row && source_row->size() == 3 && structural_row && structural_row->size() == 3);
+        LAB_CHECK((*source_row)[1].get_string() == "CURRENT");
+        const auto source_observation = (*source_row)[2].get_string();
+        const auto structural_observation = (*structural_row)[2].get_string();
+        LAB_CHECK(source_observation.find("Iterative convergence: NOT_CONVERGED") != std::string::npos);
+        LAB_CHECK(source_observation.find("Result SHA-256: " + upstream_digest) != std::string::npos);
+        LAB_CHECK(structural_observation.find("Study ID: " + downstream_study) != std::string::npos);
+        LAB_CHECK(structural_observation.find("Source CFD study ID: " + restored_study) != std::string::npos);
+        LAB_CHECK(structural_observation.find("Upstream result SHA-256: " + upstream_digest) != std::string::npos);
+        LAB_CHECK(structural_observation.find("Result SHA-256: " + downstream_digest) != std::string::npos);
+        LAB_CHECK(structural_observation.find(source_study) == std::string::npos);
         LAB_CHECK(!wb->evidence.playing && wb->hidden_solid_ids.empty() && wb->picked_face_id_view == -1);
         LAB_CHECK(wb->has_unsaved_changes());
         wb->undo();
@@ -557,6 +583,12 @@ static void check_project_replacement_isolation() {
         const float saved_arm_length = wb->params.arm_length_m;
         wb->params.arm_length_m += 0.025f;
         wb->rebuild_geometry();
+        const auto edited_report = wb->build_engineering_report_request(report_path);
+        const auto *edited_rows = edited_report.find("vv_rows")->as_array();
+        LAB_CHECK(edited_rows && edited_rows->size() == 1);
+        const auto *edited_row = edited_rows->front().as_array();
+        LAB_CHECK(edited_row && edited_row->size() == 3 && (*edited_row)[1].get_string() == "STALE");
+        LAB_CHECK((*edited_row)[2].get_string().find(restored_study) == std::string::npos);
         LAB_CHECK(wb->autosave_session());
         LAB_CHECK(wb->open_project_file(source_path) && !wb->has_unsaved_changes());
         LAB_CHECK(wb->restore_recovery_for_project(source_id));

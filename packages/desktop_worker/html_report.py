@@ -100,6 +100,8 @@ def generate_traceable_html_report(spec: dict[str, Any], output_html: Path) -> d
   table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
   th, td {{ border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; font-size: 14px; }}
   th {{ background: #f1f5f9; }}
+  tbody td {{ overflow-wrap: anywhere; vertical-align: top; }}
+  tbody td:nth-child(3) {{ white-space: pre-wrap; }}
   .badge {{ background: #e2e8f0; color: #334155; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 12px; }}
   code {{ background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 12px; }}
 </style>

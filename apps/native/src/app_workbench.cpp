@@ -19,6 +19,7 @@
 #include <limits>
 #include <locale>
 #include <sstream>
+#include <utility>
 
 namespace aerolab {
 
@@ -446,6 +447,92 @@ bool AppWorkbench::open_project_file_checked(const std::filesystem::path &path,
     return true;
 }
 
+namespace {
+
+std::string study_iterative_status(const lab::DocumentEvidenceRecord &record) {
+    // Historical Python screening stored field availability in "converged".
+    if (record.solver_id == "python_vlm_fea_screening") return "NOT_APPLICABLE";
+    const auto *converged = record.metrics.find("converged");
+    if (const auto *status = record.metrics.find("iterative_convergence_status")) {
+        const auto value = status->get_string();
+        if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE" ||
+            (value == "CONVERGED" && (!converged || converged->get_bool()))) {
+            return value;
+        }
+    } else if (converged && converged->is_bool()) {
+        return converged->get_bool() ? "CONVERGED" : "NOT_CONVERGED";
+    }
+    return "UNKNOWN";
+}
+
+} // namespace
+
+lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
+    lab::json::Value report{lab::json::Object{}};
+    report.set("project_name", params.project_name);
+    report.set("family", lab::classify_native_family_enum(static_cast<int>(params.family)).vehicle_family);
+    report.set("output_html", output.generic_string());
+    if (params.family != VehicleFamily::CustomPart) report.set("wingspan_m", static_cast<double>(params.wingspan_m));
+    report.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
+    if (evidence.total_mass_kg > 0 && std::isfinite(evidence.total_mass_kg)) report.set("mass_kg", evidence.total_mass_kg);
+    if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
+    if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
+    if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos)) {
+        report.set("structural_fos", cfd_fea_cache.structural_fos);
+    }
+
+    lab::json::Array rows;
+    rows.reserve(doc_meta.evidence_records.size());
+    for (const auto &record : doc_meta.evidence_records) {
+        std::string status = record.status;
+        if (status == "CURRENT" && (record.engineering_input_sha256.empty() ||
+                                    record.engineering_input_sha256 != doc_meta.engineering_input_sha256)) {
+            status = "STALE";
+        }
+
+        std::string observation;
+        const auto append = [&observation](const char *label, const std::string &value) {
+            if (value.empty()) return;
+            if (!observation.empty()) observation += '\n';
+            observation += std::string(label) + ": " + value;
+        };
+        append("Study ID", record.evidence_id);
+        append("Solver ID", record.solver_id);
+        append("Document revision", std::to_string(record.document_revision));
+        append("Revision ID", record.revision_id);
+        append("Engineering input SHA-256", record.engineering_input_sha256);
+        append("Iterative convergence", study_iterative_status(record));
+        append("Recorded summary", record.summary);
+        const std::pair<const char *, const char *> fields[]{
+            {"execution_status", "Execution"},
+            {"solver_label", "Solver"},
+            {"load_source", "Load source"},
+            {"cfd_source_study_id", "Source CFD study ID"},
+            {"upstream_result_sha256", "Upstream result SHA-256"},
+            {"result_sha256", "Result SHA-256"},
+            {"request_sha256", "Request SHA-256"},
+            {"analysis_mesh_sha256", "Analysis mesh SHA-256"},
+            {"computational_mesh_sha256", "Computational mesh SHA-256"},
+            {"boundary_conditions_sha256", "Boundary conditions SHA-256"},
+            {"configuration_sha256", "Configuration SHA-256"},
+            {"source_sha256", "Source SHA-256"},
+            {"output_sha256", "Output SHA-256"},
+        };
+        for (const auto &[key, label] : fields) {
+            if (const auto *value = record.metrics.find(key)) append(label, value->get_string());
+        }
+        int version = 0;
+        if (const auto *value = record.metrics.find("result_digest_version"); value && value->try_int(version)) {
+            append("Result digest version", std::to_string(version));
+        }
+        const auto *kind = record.metrics.find("kind_label");
+        rows.emplace_back(lab::json::Array{kind ? kind->get_string(record.solver_id) : record.solver_id,
+                                           std::move(status), std::move(observation)});
+    }
+    report.set("vv_rows", std::move(rows));
+    return report;
+}
+
 void AppWorkbench::restore_study_history() {
     study_history.clear();
     study_history.reserve(doc_meta.evidence_records.size());
@@ -482,23 +569,8 @@ void AppWorkbench::restore_study_history() {
             rec.execution_status = execution->get_string("UNKNOWN");
         if (const auto* field = ev.metrics.find("field_available"))
             rec.field_available = field->get_bool();
-        // Historical Python screening wrote field availability into "converged".
-        // Preserve the original stored record without promoting that flag.
-        if (ev.solver_id == "python_vlm_fea_screening") {
-            rec.iterative_status = "NOT_APPLICABLE";
-        } else if (const auto *status = ev.metrics.find("iterative_convergence_status")) {
-            const auto value = status->get_string();
-            const auto *converged = ev.metrics.find("converged");
-            if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE") {
-                rec.iterative_status = value;
-            } else if (value == "CONVERGED" && (!converged || converged->get_bool())) {
-                rec.iterative_status = value;
-                rec.converged = true;
-            }
-        } else if (const auto *cv = ev.metrics.find("converged"); cv && cv->is_bool()) {
-            rec.converged = cv->get_bool();
-            rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
-        }
+        rec.iterative_status = study_iterative_status(ev);
+        rec.converged = rec.iterative_status == "CONVERGED";
         // A project file cannot authenticate external physical approval.
         rec.accepted = false;
         rec.summary = "[Saved History] " + ev.summary;
