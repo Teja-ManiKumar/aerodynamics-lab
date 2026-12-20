@@ -14,13 +14,13 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 136 |
+| Fixed and regression-verified | 137 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 2 |
+| Historical retest did not reproduce failure | 1 |
 | Total across the expanded audit | 161 |
 
-The 136 verified fixes represent 84.5% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 137 verified fixes represent 85.1% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The latest Windows replays verified structural refusal for unassigned CustomPart solids (F8-03), the cantilever accuracy repair (F8-02), pitch presentation isolation (N01) and VTOL actuator placement (N10). The latest production source with targeted verification is `7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
@@ -43,6 +43,7 @@ The latest Windows replays verified structural refusal for unassigned CustomPart
 - [Pressure study attribution replay](ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md)
 - [Exact solid appearance and structural field replay](ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md)
 - [Scientific viewport legend replay](ASTRA-F8-LEGEND-REPLAY.md)
+- [Save shortcut and project state replay](ASTRA-F8-SAVE-SHORTCUT-REPLAY.md)
 
 ## Open requirements
 

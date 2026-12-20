@@ -6,7 +6,7 @@
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -29,11 +29,12 @@
     "ASTRA-F8-PITCH-AND-VTOL-FORCING.md",
     "ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md",
     "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md",
-    "ASTRA-F8-LEGEND-REPLAY.md"
+    "ASTRA-F8-LEGEND-REPLAY.md",
+    "ASTRA-F8-SAVE-SHORTCUT-REPLAY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 2,
-    "FIXED_AND_REGRESSION_VERIFIED": 136,
+    "NOT_REPRODUCED": 1,
+    "FIXED_AND_REGRESSION_VERIFIED": 137,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -4026,7 +4027,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -4043,6 +4044,19 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-SAVE-SHORTCUT-REPLAY.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "baseline_source": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+        "repair_commit": "ffcaf82450d398bddc5258ab2cd114b15c04106e",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_SAVE_SHORTCUT.zip",
+        "archive_sha256": "48efa3101f4e622a120226d9561b51ab034d786420cb57b66907cbd6a837d29c",
+        "observed": "The historical Ctrl+S passed the wrong filename, filter and extension and displayed no state label. Current Ctrl+S supplies the correct dialog arguments; the header follows draft, saved, modified and saved as two actual project saves occur.",
+        "current_disposition_scope": "Normal production shortcut and project header, with the save dialog boundary replaced by a test wrapper returning a disposable local path."
       }
     },
     {
