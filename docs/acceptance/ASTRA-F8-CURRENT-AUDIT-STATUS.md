@@ -14,21 +14,22 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 94 |
-| Partially repaired | 13 |
+| Fixed and regression-verified | 96 |
+| Partially repaired | 12 |
 | Detected and restricted | 10 |
 | Historical retest did not reproduce failure | 38 |
-| Total across the expanded audit | 155 |
+| Total across the expanded audit | 156 |
 
-The 94 verified fixes represent 60.6% of this expanded defect register. This count does not quantify physical validity or the percentage of the entire product vision implemented. Twenty original findings retain a later audit's `NOT_REPRODUCED` disposition, three have verified repairs, and one remains partial. The original baseline's findings remain intact. Current passing regressions are recorded at the source and scope where they were actually observed.
+The 96 verified fixes represent 61.5% of this expanded defect register. This count does not quantify physical validity or the percentage of the entire product vision implemented. Twenty original findings retain a later audit's `NOT_REPRODUCED` disposition, three have verified repairs, and one remains partial. The original baseline's findings remain intact. Current passing regressions are recorded at the source and scope where they were actually observed.
 
-The recent verified local changes are recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), and complete Boolean-cut failure diagnostics (`A102`). The latest production source with targeted verification is `1f0d89805b2cc3c6b617379e967e9b03fa556f2b`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The recent verified local changes are recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`) and feature-wide failure diagnostics (`A103`). UI08's originally reported structured diagnostic requirement has also gained verified status across the tested worker and native paths. The latest production source with targeted verification is `fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
 - [Study report export](ASTRA-F8-STUDY-REPORT.md)
 - [Solver endurance and historical documents, including full Windows and WSL native regression](ASTRA-F8-SOLVER-ENDURANCE.md)
 - [CAD failure diagnostics, Windows and WSL worker evidence](ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md)
+- [CAD feature diagnostics and UI08 disposition](ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md)
 
 ## Open requirements
 
@@ -36,7 +37,7 @@ The recent verified local changes are recovery pointer and asset identity (`A99`
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
-| N03, UI08, UI14, A30 | Further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
+| N03, UI14, A30 | Further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
 | UI12 | Further dense-panel and display-scaling coverage. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |

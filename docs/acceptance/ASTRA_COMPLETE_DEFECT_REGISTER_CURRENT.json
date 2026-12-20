@@ -1,12 +1,12 @@
 {
-  "source": "1f0d89805b2cc3c6b617379e967e9b03fa556f2b",
+  "source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records are preserved verbatim with scoped post-RC23 annotations. A99-A102 add individually reproduced and verified local defects. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A103 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -15,7 +15,8 @@
     "ASTRA-F8-RECOVERY-LINEAGE.md",
     "ASTRA-F8-STUDY-REPORT.md",
     "ASTRA-F8-SOLVER-ENDURANCE.md",
-    "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md"
+    "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md",
+    "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md"
   ],
   "status_counts": {
     "NOT_REPRODUCED": 38,
@@ -3168,7 +3169,7 @@
           "resolved-out.json"
         ]
       ],
-      "final_status": "PARTIALLY_REPAIRED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Refusal tests and valid Loft only. Does not establish all possible face or profile combinations.",
       "evidence": [
         "widgets/failure-red.log",
@@ -3191,14 +3192,18 @@
       },
       "post_rc23_followup": {
         "reports": [
-          "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md"
+          "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md",
+          "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md"
         ],
-        "observed": "Actual complete-cut failure, feature ID and stage propagated through native IPC, cleared active mesh and exact rebuild after a reduced cut; WSL worker matched.",
-        "remaining_limitation": "Wider feature and profile combinations remain open.",
+        "observed": "Actual complete-cut failure, feature ID and stage propagated through native IPC, cleared active mesh and exact rebuild after a reduced cut; WSL worker matched. Five additional failing operations now retain feature IDs, operation, stage and detail on Windows and WSL. A conflicting-constraint request identified its sketch and reported a 0.03 m residual. The prior native inspector and IPC paths together with the exact Boolean rebuild and cross-platform worker cases verify the reported diagnostic defect.",
+        "remaining_limitation": "Wider CAD topology and scientific analysis combinations remain open under the relevant geometry and solver findings. No new interactive inspector run was performed on A103.",
         "related_verified_findings": [
-          "A102"
-        ]
-      }
+          "A102",
+          "A103"
+        ],
+        "current_disposition_scope": "UI08's original structured failure diagnostic requirement"
+      },
+      "rc23_final_status": "PARTIALLY_REPAIRED"
     },
     {
       "id": "UI09",
@@ -9094,6 +9099,43 @@
       "archive_sha256": {
         "ASTRA_EVIDENCE_1f0d898_CAD_FAILURE.zip": "279307eddb21faa32875f1cd7fc908b7d942cc6dd4532e4f5c08807d8a9b9103",
         "ASTRA_EVIDENCE_1f0d898_CAD_FAILURE_WSL.zip": "50a205c02b1155b2abf66991e6be5d7ca9e71f8fbb4c1270568278831dee52f0"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A103",
+      "severity": "Medium",
+      "origin": "Astra post-RC23 local follow-up",
+      "description": "CAD feature failures outside sketch and Boolean handlers omit the failed-feature identity.",
+      "reproduction": "Build a valid base plate and append a revolve with invalid angle, loft with zero offset, sweep with a one-point path, zero-radius fillet, or zero-thickness shell.",
+      "expected_result": "Refuse the invalid geometry and preserve the active feature ID, operation, stage and corrective error detail.",
+      "baseline_actual_result": "All five actual worker refusals had empty failed-feature, operation and stage fields.",
+      "root_cause": "Only selected CAD operations had a structured exception boundary.",
+      "source_locations": [
+        "packages/geometry/freeform_cad.py",
+        "tests/acceptance/test_f1_physical_object_foundation.py"
+      ],
+      "implemented_repair": [
+        "Wrap each feature execution with the shared structured diagnostic boundary, keeping existing detailed stage errors."
+      ],
+      "relevant_commit": [
+        "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb"
+      ],
+      "post_repair_result": "32 selected Windows CAD/acceptance tests passed. Five matching WSL worker receipts preserved feature identity and original messages. A direct conflicting-sketch request refused geometry.",
+      "regression_test": [
+        "red/cases.xml",
+        "green/cases.xml",
+        "wsl-final.log",
+        "constraint-check/mesh.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Worker-level evidence for the listed operations; no new interactive inspector run or exact-source package qualification.",
+      "evidence": [
+        "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_FEATURE_DIAGNOSTICS.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_fa7f64d_FEATURE_DIAGNOSTICS.zip": "6bbe790a9adc2abb231fa8c01e2b1a6da11853585220c68c977a675e7abaf2eb"
       },
       "historical_claim": {}
     }
