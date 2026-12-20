@@ -1232,11 +1232,27 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
                                     out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
             cps.solid_id = out.active_solid_id;
-            cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep)
+            cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+                            brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
+                            !brep->vertices.empty() && !brep->indices.empty())
                                ? ComponentValidityKind::ExactBrep
                                : ComponentValidityKind::ProceduralParametric;
             cps.provenance = (cps.validity == ComponentValidityKind::ExactBrep) ? "OCCT_BREP_EXACT" : "PARAMETRIC_PREVIEW";
             cps.half_extents_m = {params.active_part.length_m * 0.5f, params.active_part.width_m * 0.5f, params.active_part.thickness_m * 0.5f};
+            if (cps.validity == ComponentValidityKind::ExactBrep) {
+                cps.position_m = brep->cog_m;
+                cps.position_m[2] += 0.02;
+                auto lo = std::array{brep->vertices.front().px, brep->vertices.front().py, brep->vertices.front().pz};
+                auto hi = lo;
+                for (const auto &vertex : brep->vertices) {
+                    const std::array point{vertex.px, vertex.py, vertex.pz};
+                    for (int axis = 0; axis < 3; ++axis) {
+                        lo[axis] = std::min(lo[axis], point[axis]);
+                        hi[axis] = std::max(hi[axis], point[axis]);
+                    }
+                }
+                for (int axis = 0; axis < 3; ++axis) cps.half_extents_m[axis] = (hi[axis] - lo[axis]) * 0.5f;
+            }
             out.assembly_parts.push_back(std::move(cps));
         }
         out.reference_area_m2 = static_cast<double>(params.active_part.width_m * params.active_part.length_m);

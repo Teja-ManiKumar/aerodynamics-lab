@@ -1129,6 +1129,22 @@ int main() {
         LAB_CHECK(!scene.has_authoritative_custom_mass && scene.has_approximate_preview_geometry);
         LAB_CHECK(aerolab::build_part_occt_cad_payload_json(part_model.active_part, {}, {}, 1).empty());
     }
+    {
+        aerolab::CustomPartParams shell;
+        shell.sketch_kind = aerolab::SketchShapeKind::CustomBodyShell;
+        shell.thickness_m = shell.width_m;
+        LAB_CHECK(!aerolab::author_tapered_body_shell(shell));
+        LAB_CHECK(shell.sketch_kind == aerolab::SketchShapeKind::CustomBodyShell && shell.freeform_features.empty());
+        shell.thickness_m = 0.005f;
+        LAB_CHECK(aerolab::author_tapered_body_shell(shell));
+        LAB_CHECK(shell.freeform_mode && shell.sketch_kind == aerolab::SketchShapeKind::FreeformBrep);
+        LAB_CHECK(shell.freeform_sketch.entities.size() == 8 && shell.freeform_features.size() == 1);
+        LAB_CHECK(shell.freeform_features.front().op == aerolab::FreeformOpKind::Revolve);
+        LAB_CHECK(shell.freeform_features.front().sketch.entities.empty());
+        const auto payload = aerolab::build_part_occt_cad_payload_json(shell, {}, {}, 1);
+        LAB_CHECK(payload.find("\"op\": \"revolve\"") != std::string::npos);
+        LAB_CHECK(payload.find("shell_section_7") != std::string::npos);
+    }
 
     aerolab::AircraftDesignParams roundtrip_in;
     roundtrip_in.family = aerolab::VehicleFamily::VTOL;

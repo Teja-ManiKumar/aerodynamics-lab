@@ -419,7 +419,7 @@ struct CustomPartParams {
         if (sketch_kind == SketchShapeKind::CustomPropeller)
             return "Custom propeller is a screening model; exact CAD requires authored blade and hub geometry";
         if (sketch_kind == SketchShapeKind::CustomBodyShell)
-            return "Custom body shell is a screening model; exact CAD requires authored outer and inner surfaces";
+            return "Custom body shell is a preview. Open it as a standalone part and use Create Tapered Shell Sketch.";
         if (sketch_kind == SketchShapeKind::FreeformBrep &&
             (!freeform_mode || (freeform_features.empty() && freeform_sketch.entities.empty())))
             return "Freeform exact CAD requires an authored sketch or feature";

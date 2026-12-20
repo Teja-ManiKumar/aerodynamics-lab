@@ -2016,12 +2016,31 @@ void AppWorkbench::draw_right_inspector() {
             if (ImGui::Button("Build OCCT Solid")) {
                 trigger_freeform_occt_build();
             }
+            const bool shell_preview = params.family == VehicleFamily::CustomPart &&
+                                       params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell;
             changed |= edit_precision_float("Part Length", &params.active_part.length_m, 0.04f, 0.60f, 0.005f, "m", "%.4f", "User", 0.22f, &undo_done, before_edit);
-            changed |= edit_precision_float("Part Width", &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", 0.06f, &undo_done, before_edit);
-            changed |= edit_precision_float("Thickness", &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", 0.012f, &undo_done, before_edit);
-            changed |= edit_precision_float("Cut Hole R", &params.active_part.hole_radius_m, 0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.014f, &undo_done, before_edit);
-            changed |= edit_checkbox("360 deg Revolve", &params.active_part.revolve_360);
-            changed |= edit_precision_int("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8, "x", "User", 1, before_edit);
+            changed |= edit_precision_float(shell_preview ? "Maximum Diameter" : "Part Width", &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", 0.06f, &undo_done, before_edit);
+            changed |= edit_precision_float(shell_preview ? "Radial Wall Thickness" : "Thickness", &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", 0.012f, &undo_done, before_edit);
+            if (!shell_preview) {
+                changed |= edit_precision_float("Cut Hole R", &params.active_part.hole_radius_m, 0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.014f, &undo_done, before_edit);
+                changed |= edit_checkbox("360 deg Revolve", &params.active_part.revolve_360);
+                changed |= edit_precision_int("Circular Pattern", &params.active_part.circular_pattern_count, 1, 8, "x", "User", 1, before_edit);
+            }
+            if (shell_preview) {
+                ImGui::TextWrapped("Create an editable shell with two open ends from these dimensions.");
+                const auto *shell_error = tapered_body_shell_input_error(params.active_part);
+                if (shell_error) ImGui::TextWrapped("%s", shell_error);
+                ImGui::BeginDisabled(shell_error != nullptr);
+                if (ImGui::Button("Create Tapered Shell Sketch")) {
+                    before_edit();
+                    if (author_tapered_body_shell(params.active_part)) {
+                        freeform_ui = FreeformSketchUiState{};
+                        freeform_ui.open_window = true;
+                        changed = true;
+                    }
+                }
+                ImGui::EndDisabled();
+            }
             if (params.family == VehicleFamily::CustomPart && ImGui::Button("Test Part in Multirotor Sim")) {
                 push_undo_snapshot();
                 params.attach_custom_part = true;

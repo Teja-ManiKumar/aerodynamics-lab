@@ -55,6 +55,8 @@ struct PickedFaceResult {
 };
 
 void init_default_freeform_sketch(CustomPartParams &part);
+const char *tapered_body_shell_input_error(const CustomPartParams &part);
+bool author_tapered_body_shell(CustomPartParams &part);
 
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch);
 

@@ -312,6 +312,54 @@ void init_default_freeform_sketch(CustomPartParams &part) {
     }
 }
 
+const char *tapered_body_shell_input_error(const CustomPartParams &part) {
+    if (part.sketch_kind != SketchShapeKind::CustomBodyShell)
+        return "Select Custom Body Shell first.";
+    if (!std::isfinite(part.length_m) || !std::isfinite(part.width_m) || !std::isfinite(part.thickness_m) ||
+        part.length_m < 0.001f || part.width_m < 0.001f || part.thickness_m < 0.0001f)
+        return "Shell requires at least 1 mm length and diameter and 0.1 mm radial wall thickness.";
+    if (0.31f * part.width_m - part.thickness_m < 0.0001f)
+        return "Reduce radial wall thickness to leave a radius of at least 0.1 mm at the narrow end.";
+    return nullptr;
+}
+
+bool author_tapered_body_shell(CustomPartParams &part) {
+    if (tapered_body_shell_input_error(part)) return false;
+    const float radius = 0.5f * part.width_m;
+    const auto length = part.length_m;
+    const auto wall = part.thickness_m;
+    // Revolve a closed axial section about world X. Both end openings and
+    // both surfaces belong to the profile so the worker builds one solid.
+    const std::array<std::array<float, 2>, 8> section{{
+        {-0.50f*length, 0.70f*radius}, {-0.25f*length, 0.94f*radius},
+        { 0.22f*length,       radius}, { 0.50f*length, 0.62f*radius},
+        { 0.50f*length, 0.62f*radius-wall}, { 0.22f*length, radius-wall},
+        {-0.25f*length, 0.94f*radius-wall}, {-0.50f*length, 0.70f*radius-wall}
+    }};
+    FreeformSketchState sketch;
+    for (std::size_t i = 0; i < section.size(); ++i) {
+        const auto &a = section[i];
+        const auto &b = section[(i+1) % section.size()];
+        sketch.entities.push_back({"shell_section_" + std::to_string(i), FreeformEntityKind::Line,
+                                   false, true, a[0], a[1], b[0], b[1]});
+        const auto j = (i+1) % section.size();
+        sketch.constraints.push_back({FreeformConstraintKind::Coincident, "shell_section_" + std::to_string(i),
+                                       "shell_section_" + std::to_string(j), 1, 0, 0.0f});
+    }
+    FreeformCadFeature feature;
+    feature.op = FreeformOpKind::Revolve;
+    feature.angle_deg = 360.0f;
+    part.picked_face_id = -1;
+    part.sketch_kind = SketchShapeKind::FreeformBrep;
+    part.freeform_mode = true;
+    part.revolve_360 = false;
+    part.active_workplane = sketch.workplane;
+    part.freeform_sketch = std::move(sketch);
+    // The feature uses the working sketch so edits can rebuild the same shell.
+    part.freeform_features = {std::move(feature)};
+    return true;
+}
+
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
     const auto backup_entities = sketch.entities;
     std::unordered_map<std::string, std::size_t> by_id;
