@@ -573,7 +573,7 @@ static void check_project_replacement_isolation() {
         wb->rebuild_geometry();
         LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
         const auto current_on_disk = wb->doc_meta.loaded_target_jcs_sha256;
-        const auto version_path = root / ".local" / "state" / std::filesystem::path(versions.front().path);
+        const auto version_path = lab::resolve_writable_state_dir(root, "state") / std::filesystem::path(versions.front().path);
         const auto read_file = [](const std::filesystem::path &path) {
             std::ifstream stream(path, std::ios::binary);
             return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
