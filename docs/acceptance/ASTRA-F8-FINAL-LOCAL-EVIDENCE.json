@@ -1,0 +1,8 @@
+{
+  "production_source": "5b03013350da7db895fd41f358413db7822c4ae7",
+  "file": ".local/results/astra-f8-followup/ASTRA_EVIDENCE_RC21_CLOSEOUT_5b030133.zip",
+  "bytes": 478277286,
+  "sha256": "2309aaadd47e3ebdea8dbeb1daf41e972be531ed7ad978c44d62bed2ca20137b",
+  "verified_payloads": 4,
+  "nested_archive_sha256": "75b11d1ac559bbda61761abd2ec02693c0f8115701ce294771af74068a5ade91"
+}

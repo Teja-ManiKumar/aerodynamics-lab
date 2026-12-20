@@ -35,5 +35,11 @@ portability restriction. The final consolidated ZIP is
 `.local/results/astra-f8-followup/ASTRA_EVIDENCE_RC21_FINAL_5b030133.zip`.
 Its verified SHA-256 and payload counts are in the
 [final receipt](../../acceptance/ASTRA-F8-RC21-REPLAY.json).
+The [final local verdict](../../acceptance/ASTRA-F8-FINAL-LOCAL-VERDICT.md)
+and [combined defect register](../../acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC21.json)
+include the complete set of RC21 follow-up dispositions. The
+[closeout evidence receipt](../../acceptance/ASTRA-F8-FINAL-LOCAL-EVIDENCE.json)
+identifies the single verified archive containing the final register, verdict
+and preceding evidence chain.
 The original archive and the newer RC21 archives are retained in the local
 workspace with their verified checksums.
