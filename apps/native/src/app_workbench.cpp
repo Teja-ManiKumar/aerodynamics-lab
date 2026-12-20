@@ -1463,6 +1463,24 @@ bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_
     return false;
 }
 
+bool AppWorkbench::reject_unresolved_custom_structure(const char *solver_name) {
+    if (params.family != VehicleFamily::CustomPart || analysis_scene.all_solid_materials_resolved) {
+        return false;
+    }
+    const auto &regions = analysis_scene.solid_regions;
+    const auto unresolved = std::find_if(regions.begin(), regions.end(), [](const auto &region) {
+        return region.participate_structural && !region.material_resolved;
+    });
+    if (unresolved == regions.end()) return false;
+
+    const char *reason = unresolved->material_provenance == "UNRESOLVED_UNKNOWN_MATERIAL_ID"
+                             ? "unknown structural material for solid "
+                             : "unassigned structural material for solid ";
+    export_banner = std::string("Refused ") + solver_name + " (" + reason +
+                    std::to_string(unresolved->solid_id) + ", " + unresolved->material_provenance + ")";
+    return true;
+}
+
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
     if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
@@ -1472,6 +1490,7 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
         export_banner = "Screening refused. Supply an analysis surface with 4 to 12000 triangles.";
         return;
     }
+    if (reject_unresolved_custom_structure("3D CFD/FEA Launch")) return;
     if (const auto v2_parsed = lab::json::parse(
             WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
         doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
@@ -1935,6 +1954,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
     }
+    if (reject_unresolved_custom_structure("Nonlinear FEA")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(analysis_scene.vertices.size());
     for (const auto &v : analysis_scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -2154,6 +2174,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
     }
+    if (reject_unresolved_custom_structure("Arbitrary-3D Conformal Solve")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(analysis_scene.vertices.size());
     for (const auto &v : analysis_scene.vertices) v_pos.push_back({v.px, v.py, v.pz});

@@ -4761,6 +4761,17 @@ static void run_f1_foundation_native_tests() {
             }
         }
         LAB_CHECK(saw_unassigned);
+        const auto prior_studies = wb->study_history.size();
+        for (const auto solve : {&aerolab::AppWorkbench::trigger_embedded_cfd_fea_solve,
+                                 &aerolab::AppWorkbench::run_nonlinear_fea_cpp,
+                                 &aerolab::AppWorkbench::run_conformal_3d_arbitrary_solve_cpp}) {
+            wb->export_banner.clear();
+            (wb.get()->*solve)();
+            LAB_CHECK(wb->export_banner.find("unassigned structural material for solid ") != std::string::npos);
+            LAB_CHECK(wb->export_banner.find("UNASSIGNED_SOLID_GLOBAL_FALLBACK") != std::string::npos);
+            LAB_CHECK(!wb->cfd_fea_cache.cfd_running && !wb->worker()->is_busy());
+            LAB_CHECK(wb->study_history.size() == prior_studies);
+        }
 
         // 2. §28-29 Version 5 binds the effective flight request and sampled state.
         wb->new_project(aerolab::VehicleFamily::Multirotor);
