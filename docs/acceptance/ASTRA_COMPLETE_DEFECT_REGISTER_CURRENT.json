@@ -1,12 +1,12 @@
 {
-  "source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+  "source": "73232f83387954339ee153bc342b40fc84f6c537",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A103 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A104 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -17,11 +17,12 @@
     "ASTRA-F8-SOLVER-ENDURANCE.md",
     "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md",
     "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md",
-    "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+    "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md",
+    "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 31,
-    "FIXED_AND_REGRESSION_VERIFIED": 103,
+    "NOT_REPRODUCED": 24,
+    "FIXED_AND_REGRESSION_VERIFIED": 111,
     "PARTIALLY_REPAIRED": 12,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -143,7 +144,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -186,6 +187,19 @@
         "engineering_consequences": "Implies propulsion on a part without a defined installed propulsion system.",
         "suggested_bounded_correction": "Require explicit supported vehicle and propulsion binding before running. Keep part-only motion separate.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Two native requests on a detached exact rounded component refused aircraft flight. Saved component has zero evidence records. Native regression covers the detached Custom Part gate.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -221,7 +235,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -268,6 +282,19 @@
         "engineering_consequences": "Loads, export and mass can refer to the wrong design.",
         "suggested_bounded_correction": "Use the selected profile as build input. Compare bounds and design revision before replacing preview.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Interactively rebuilt STEP bounds were 240 x 145 x 12 mm and 453 x 145 x 12 mm. Both exact solids passed geometry, analytical volume and worker mass checks.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -923,7 +950,7 @@
           "history-ctest.log"
         ]
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "native identities, final regression and RC",
       "evidence": [
         "screening/red.log",
@@ -970,6 +997,19 @@
         "engineering_consequences": "Misstates the governing approximation and meaning of cell count.",
         "suggested_bounded_correction": "Use solver-reported method and distinguish display cells from solved panels.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "73232f83387954339ee153bc342b40fc84f6c537",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Storm Wind and Nominal trainer screening both displayed 3D VLM + BL/Wave and C3D8I FEM, matching the two preserved worker responses and direct-execution lineage.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -1005,7 +1045,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -1049,6 +1089,19 @@
         "engineering_consequences": "New baseline starts with prior collision.",
         "suggested_bounded_correction": "Initialize complete template and transient state before assigning a new identity.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "73232f83387954339ee153bc342b40fc84f6c537",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Creating a new multirotor from the original 29 mm project produced an independent 300 mm project with empty evidence history. Native clearance regression passed. A104 covers the separate stale worker message.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -1637,7 +1690,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -1684,6 +1737,19 @@
         "engineering_consequences": "Fastener choice replaces the stiffness assigned to the full structural model.",
         "suggested_bounded_correction": "Separate fastener and bulk material. Require explicit material or disclose homogeneous surrogate.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Three desktop trainer runs retained the 45 GPa CFRP airframe and identical displacement and stress with standard, titanium and restored standard fasteners.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -1739,7 +1805,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -1785,6 +1851,19 @@
         "engineering_consequences": "Summing nominal joint freedoms overstates mechanism mobility.",
         "suggested_bounded_correction": "Identify redundant constraints and derive mobility from independent constraints or label nominal joint-axis counts.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Default mate repeated twice produced free DOF 4, 3, 3, then 4 after reset with redundancy 0, 4, 9, 0. Native regression covers a compatible identical duplicate independently.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -1975,7 +2054,7 @@
       "regression_test": [
         "Review linked verification rc1/session/dialog-location.json for I02. First dialog evidence retained. Dialog opened in the previously used baseline/session/projects folder, outside the distribution. Cannot infer first use on a fresh OS profile."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc1/session/dialog-location.json"
@@ -2015,6 +2094,19 @@
         "engineering_consequences": "Writable extraction can mix application and user files.",
         "suggested_bounded_correction": "Default to user storage and show full saved path.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "First Save As opened the writable Documents/AerodynamicsLab/Projects folder. The saved multirotor document was verified at that path in the isolated profile.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
+        "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
+        "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
       }
     },
     {
@@ -9355,6 +9447,41 @@
         "ASTRA_EVIDENCE_fa7f64d_FEATURE_DIAGNOSTICS.zip": "6bbe790a9adc2abb231fa8c01e2b1a6da11853585220c68c977a675e7abaf2eb"
       },
       "historical_claim": {}
+    },
+    {
+      "id": "A104",
+      "severity": "Medium",
+      "origin": "Astra original desktop replay follow-up",
+      "description": "Worker Status can present the previous project’s terminal result after project replacement.",
+      "reproduction": "Run a flight in a quad and create a part, or request unsupported flight on a standalone part and create a trainer.",
+      "expected_result": "An idle or finished worker presents the new project’s ready status when the project changes. Session log history remains available.",
+      "baseline_actual_result": "The previous quad replay summary or standalone flight refusal remained visible on the unrelated project.",
+      "root_cause": "The project context change did not clear inactive terminal status when no response mailbox was pending.",
+      "source_locations": [
+        "apps/native/src/worker_ipc.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Reset inactive WorkerJobStatus on a different project ID while preserving the session identity and log."
+      ],
+      "relevant_commit": [
+        "73232f83387954339ee153bc342b40fc84f6c537"
+      ],
+      "post_repair_result": "Windows desktop showed the standalone-part refusal then Idle, OK and Ready on the new trainer. The Windows native test verified Open after refusal and New after completed replay.",
+      "regression_test": [
+        "worker-status-red-retest/ctest.xml",
+        "worker-status-green/ctest.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Windows development build and the stated terminal-status transitions. Exact-source package and remote CI unrun.",
+      "evidence": [
+        "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d"
+      },
+      "historical_claim": {}
     }
   ],
   "original_prompt_baseline": {
@@ -9374,8 +9501,8 @@
     "original_assignment_sections": 34,
     "original_report_sections": 29,
     "original_finding_dispositions_in_current_register": {
-      "NOT_REPRODUCED": 13,
-      "FIXED_AND_REGRESSION_VERIFIED": 10,
+      "NOT_REPRODUCED": 6,
+      "FIXED_AND_REGRESSION_VERIFIED": 17,
       "PARTIALLY_REPAIRED": 1
     },
     "scope": "Original audit observations are quoted as preserved evidence. NOT_REPRODUCED describes the later RC register's frozen-baseline retest and does not negate a confirmed observation on the original 71618ed/ceec0e3 candidate."

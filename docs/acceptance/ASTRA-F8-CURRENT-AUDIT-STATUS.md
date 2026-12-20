@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 103 |
+| Fixed and regression-verified | 111 |
 | Partially repaired | 12 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 31 |
-| Total across the expanded audit | 156 |
+| Historical retest did not reproduce failure | 24 |
+| Total across the expanded audit | 157 |
 
-The 103 verified fixes represent 66.0% of this expanded defect register. This count does not quantify physical validity or the percentage of the entire product vision implemented. Thirteen original findings retain a later audit's `NOT_REPRODUCED` disposition, ten have verified repairs, and one remains partial. The original baseline's findings remain intact. Current passing regressions are recorded at the source and scope where they were actually observed.
+The 111 verified fixes represent 70.7% of the expanded defect register. Of the 24 original findings, 17 have verified repairs, six retain the later audit's `NOT_REPRODUCED` disposition, and one remains partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The recent verified local changes are recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`) and feature-wide failure diagnostics (`A103`). UI08's originally reported structured diagnostic requirement has also gained verified status across the tested worker and native paths. The latest production source with targeted verification is `fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+Recent verified local changes include recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`), feature-wide failure diagnostics (`A103`) and clearing terminal worker status on project replacement (`A104`). Seven additional original desktop findings have Windows workflow verification. UI08's structured diagnostic requirement has verified status across the tested worker and native paths. The latest production source with targeted verification is `73232f83387954339ee153bc342b40fc84f6c537`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -31,6 +31,7 @@ The recent verified local changes are recovery pointer and asset identity (`A99`
 - [CAD failure diagnostics, Windows and WSL worker evidence](ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md)
 - [CAD feature diagnostics and UI08 disposition](ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md)
 - [Seven original worker findings replayed against the frozen package and current source](ASTRA-F8-ORIGINAL-WORKER-REPLAY.md)
+- [Seven original desktop findings and the worker status repair](ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md)
 
 ## Open requirements
 
