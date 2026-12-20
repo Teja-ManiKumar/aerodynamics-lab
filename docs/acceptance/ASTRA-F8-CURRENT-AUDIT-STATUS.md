@@ -14,13 +14,13 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 96 |
+| Fixed and regression-verified | 103 |
 | Partially repaired | 12 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 38 |
+| Historical retest did not reproduce failure | 31 |
 | Total across the expanded audit | 156 |
 
-The 96 verified fixes represent 61.5% of this expanded defect register. This count does not quantify physical validity or the percentage of the entire product vision implemented. Twenty original findings retain a later audit's `NOT_REPRODUCED` disposition, three have verified repairs, and one remains partial. The original baseline's findings remain intact. Current passing regressions are recorded at the source and scope where they were actually observed.
+The 103 verified fixes represent 66.0% of this expanded defect register. This count does not quantify physical validity or the percentage of the entire product vision implemented. Thirteen original findings retain a later audit's `NOT_REPRODUCED` disposition, ten have verified repairs, and one remains partial. The original baseline's findings remain intact. Current passing regressions are recorded at the source and scope where they were actually observed.
 
 The recent verified local changes are recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`) and feature-wide failure diagnostics (`A103`). UI08's originally reported structured diagnostic requirement has also gained verified status across the tested worker and native paths. The latest production source with targeted verification is `fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
@@ -30,6 +30,7 @@ The recent verified local changes are recovery pointer and asset identity (`A99`
 - [Solver endurance and historical documents, including full Windows and WSL native regression](ASTRA-F8-SOLVER-ENDURANCE.md)
 - [CAD failure diagnostics, Windows and WSL worker evidence](ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md)
 - [CAD feature diagnostics and UI08 disposition](ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md)
+- [Seven original worker findings replayed against the frozen package and current source](ASTRA-F8-ORIGINAL-WORKER-REPLAY.md)
 
 ## Open requirements
 

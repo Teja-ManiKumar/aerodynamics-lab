@@ -6,7 +6,7 @@
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A103 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A103 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -16,12 +16,13 @@
     "ASTRA-F8-STUDY-REPORT.md",
     "ASTRA-F8-SOLVER-ENDURANCE.md",
     "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md",
-    "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md"
+    "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md",
+    "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 38,
-    "FIXED_AND_REGRESSION_VERIFIED": 94,
-    "PARTIALLY_REPAIRED": 13,
+    "NOT_REPRODUCED": 31,
+    "FIXED_AND_REGRESSION_VERIFIED": 103,
+    "PARTIALLY_REPAIRED": 12,
     "DETECTED_AND_RESTRICTED": 10
   },
   "items": [
@@ -520,7 +521,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -565,6 +566,50 @@
         "engineering_consequences": "An impossible assembly can pass and alter pose by serialization order.",
         "suggested_bounded_correction": "Check rotational closure as well as translation on every extra edge. Reject incompatible drives before computing DOF.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Both opposing drive orders reproduced valid, contradictory poses on the original worker. Current both invalid with 180-degree rotational closure error, consistent diagnostic pose, unavailable reaction loads, and valid single-drive control.",
+        "independent_verification": {
+          "baseline": [
+            [
+              0.707107,
+              0.0,
+              0.0,
+              0.707107
+            ],
+            [
+              0.707107,
+              0.0,
+              0.0,
+              -0.707107
+            ]
+          ],
+          "current": [
+            [
+              0.707107,
+              0.0,
+              0.0,
+              0.707107
+            ],
+            [
+              0.707107,
+              0.0,
+              0.0,
+              0.707107
+            ]
+          ],
+          "rotational_residual_deg": 180.0
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -612,7 +657,7 @@
           ]
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/isolated-audit.xml",
@@ -654,6 +699,27 @@
         "engineering_consequences": "Invalid material input appears usable.",
         "suggested_bounded_correction": "Validate domains and report explicit provenance for any demonstration defaults.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Both negative moduli and the empty specification reproduced positive FoS on the original worker. Current refused all three. The 1 GPa control retained 12.955 mm deflection and withheld authoritative FoS when provenance was incomplete.",
+        "independent_verification": {
+          "negative_refusals": [
+            "E_pa must be finite and positive (got -1)",
+            "E_pa must be finite and positive (got -100000000.0)"
+          ],
+          "empty_refusal": "wingbox FEA specification must not be empty; provide geometry and material properties",
+          "floor": "UNVERIFIED_ESTIMATE_OMITTED_DEFAULTS"
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -693,7 +759,7 @@
           ]
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/isolated-audit.xml",
@@ -735,6 +801,28 @@
         "engineering_consequences": "Malformed configuration resembles a successful calculation.",
         "suggested_bounded_correction": "Check finite positive dimensions and supported closure enum before dispatch.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Negative cell counts -1280 and -320 and unsupported closure names reproduced on the original worker. All four current requests were specifically refused; the 87040-cell valid control retained quasi-3D screening fidelity.",
+        "independent_verification": {
+          "refusals": [
+            "nx must be within [4, 512] (got -4)",
+            "nx must be within [4, 512] (got -1)",
+            "Unsupported turbulence closure 'absent'; allowed: ['DDES_SA', 'DDES_SST', 'LES_SMAGORINSKY', 'RANS_KW_SST']",
+            "Unsupported turbulence closure 'BAD_CLOSURE'; allowed: ['DDES_SA', 'DDES_SST', 'LES_SMAGORINSKY', 'RANS_KW_SST']"
+          ],
+          "valid_grid_cells": 87040
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -1016,7 +1104,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -1060,6 +1148,42 @@
         "engineering_consequences": "Cross-runtime comparison loses currency despite no user change.",
         "suggested_bounded_correction": "Agree on explicit defaults and canonical hash. Test round trip before and after intentional edits. Retain conservative invalidation for real mismatches.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "All 15 original record occurrences became stale on the frozen worker. Current unchanged source, immutable version, recovery snapshot and version index retained the original identity and all records. A 25 mm arm-length control marked both records stale.",
+        "independent_verification": {
+          "unchanged": [
+            {
+              "project": "Quad sample 2",
+              "records": 2,
+              "engineering_sha256": "5354821145640296ae7395fba112701982ca4377dd81da7c4f2afd31db6367b1",
+              "version_document_sha256": "8b0bb44e6e9bd3186fdd11850e8ca61b1596de8168a5b6f95a1b8a060bccc824"
+            },
+            {
+              "project": "quad-static",
+              "records": 4,
+              "engineering_sha256": "5354821145640296ae7395fba112701982ca4377dd81da7c4f2afd31db6367b1",
+              "version_document_sha256": "07a136e609cd005657627658c3894dd27a6e4c17bb3a16252fb927d3f83a188a"
+            },
+            {
+              "project": "quad-latest",
+              "records": 9,
+              "engineering_sha256": "5354821145640296ae7395fba112701982ca4377dd81da7c4f2afd31db6367b1",
+              "version_document_sha256": "8beaecabd4c7f154b7008971b252f234a8ba2046d62bf9a3326aee9e8356d364"
+            }
+          ],
+          "edited_control_stale": 2
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -1099,7 +1223,7 @@
           ]
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/isolated-audit.xml",
@@ -1140,6 +1264,28 @@
         "engineering_consequences": "Invalid evidence inputs look numerically coherent.",
         "suggested_bounded_correction": "Require positive mass, validate ranges and separate supplied percentages from linked evidence.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Three nonpositive mass pairs and an invalid percentage reproduced on the original worker. All four current requests were refused; valid 95 percent control remained DEVELOPMENT and physical acceptance false.",
+        "independent_verification": {
+          "refusals": [
+            "cpp_mass_kg (-1.0) and python_mass_kg (-1.0) must be strictly positive",
+            "cpp_mass_kg (0.0) and python_mass_kg (0.0) must be strictly positive",
+            "cpp_mass_kg (-2.0) and python_mass_kg (-2.0) must be strictly positive",
+            "benchmark_twin_percent (999) must lie in [0, 100]"
+          ],
+          "valid_score_physical_acceptance": false
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -1179,7 +1325,7 @@
           ]
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/isolated-audit.xml",
@@ -1220,6 +1366,23 @@
         "engineering_consequences": "Absent engineering data reads as a successful check.",
         "suggested_bounded_correction": "Report applicability separately and require evaluable paths for compliance.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Both original empty representations returned true compliance flags. Both current empty representations returned NOT_EVALUATED_EMPTY_HARNESS and false flags. Positive one-wire control remained evaluated.",
+        "independent_verification": {
+          "empty": "NOT_EVALUATED_EMPTY_HARNESS",
+          "control": "one evaluated wire"
+        },
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -2031,7 +2194,7 @@
       "regression_test": [
         "RC14 instrumented workbench and STEP readback, tools/pick14.py and tools/readback14.py"
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc3/cad-project.xml",
@@ -2075,6 +2238,60 @@
         "engineering_consequences": "Degenerate or unintended result may pass validity checks.",
         "suggested_bounded_correction": "Check face, normal and nonzero solid effect.",
         "confidence": "Medium"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "fa7f64dffdbaa71c4add3b3c3544218d4d0f0bbb",
+        "initial_remediation_commit": "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "observed": "Original implicit pushes reproduced unchanged 0.000288 m3 volumes. Current imported STEP measured the analytic 0.0003024 and 0.0003168 m3, while explicit top-face control remained 0.00032 m3. Current mass and geometry agreed.",
+        "independent_verification": [
+          {
+            "case": "cad-direct_push_pull",
+            "baseline": {
+              "volume_m3": 0.000288,
+              "mass_kg": 0.45504,
+              "step_sha256": "935836d948d1759f60bd54f73ae8c3b05241f728ba2b31212cd5805da6adf5f7"
+            },
+            "current": {
+              "volume_m3": 0.00030240000000000003,
+              "mass_kg": 0.47779200000000005,
+              "step_sha256": "7a5b6a1fa43c739d7d1bac8788db2502581ad96529e21df3055210859968959d"
+            }
+          },
+          {
+            "case": "push-another",
+            "baseline": {
+              "volume_m3": 0.00028799999999999995,
+              "mass_kg": 0.45504,
+              "step_sha256": "505a2aa0d863a78f2aec48441e198fcec68b3bc209e64d48366be3d65db6a3b6"
+            },
+            "current": {
+              "volume_m3": 0.0003168,
+              "mass_kg": 0.500544,
+              "step_sha256": "4b6a8fc2d012b822c62e4c1a37490e533d11d986e8036524eed2b72511495762"
+            }
+          },
+          {
+            "case": "push-top",
+            "baseline": {
+              "volume_m3": 0.00032,
+              "mass_kg": 0.5056,
+              "step_sha256": "5026b2de30038343a1a653deef5908ef6b0def228f03e3f9897365199a53568b"
+            },
+            "current": {
+              "volume_m3": 0.00032,
+              "mass_kg": 0.5056,
+              "step_sha256": "f0e451c805e4813a4069013f98a9c3ffaae9ed92126bd84357428afca2bc134b"
+            }
+          }
+        ],
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_fa7f64d_ORIGINAL_WORKER_REPLAY.zip",
+        "archive_sha256": "a7d23253e627cab91e97194732f94beb3acb8d379fad6cf2681447599ebee1c1",
+        "current_disposition_scope": "Exact frozen original worker scenarios and the stated controls. The RC23 result remains source-specific. General applicability, interactive acceptance and physical validation remain separate."
       }
     },
     {
@@ -9157,8 +9374,8 @@
     "original_assignment_sections": 34,
     "original_report_sections": 29,
     "original_finding_dispositions_in_current_register": {
-      "NOT_REPRODUCED": 20,
-      "FIXED_AND_REGRESSION_VERIFIED": 3,
+      "NOT_REPRODUCED": 13,
+      "FIXED_AND_REGRESSION_VERIFIED": 10,
       "PARTIALLY_REPAIRED": 1
     },
     "scope": "Original audit observations are quoted as preserved evidence. NOT_REPRODUCED describes the later RC register's frozen-baseline retest and does not negate a confirmed observation on the original 71618ed/ceec0e3 candidate."
