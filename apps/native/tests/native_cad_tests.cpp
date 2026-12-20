@@ -33,7 +33,11 @@
 #include <set>
 #include <thread>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -645,7 +649,47 @@ static void check_project_replacement_isolation() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+#ifdef _WIN32
+static void check_native_solve_handle_reuse() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_solve_handles_" + lab::generate_uuid_v4());
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(root);
+        wb->set_no_python_mode(true);
+        const auto solve = [&] {
+            LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
+            wb->params.active_part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+            wb->params.structural_material_id = "alu_6061_t6";
+            wb->rebuild_geometry();
+            wb->run_conformal_3d_arbitrary_solve_cpp();
+            wb->wait_for_native_solver();
+            LAB_CHECK(wb->study_history.size() == 1 && wb->cfd_fea_cache.has_conformal_fea);
+        };
+
+        solve();
+        DWORD warmed_handles = 0;
+        LAB_CHECK(GetProcessHandleCount(GetCurrentProcess(), &warmed_handles));
+        for (int cycle = 0; cycle < 4; ++cycle) {
+            solve();
+        }
+        DWORD final_handles = 0;
+        LAB_CHECK(GetProcessHandleCount(GetCurrentProcess(), &final_handles));
+        std::cout << "[Native solver handles] warmed=" << warmed_handles << " final=" << final_handles << '\n';
+        LAB_CHECK(final_handles <= warmed_handles + 4);
+
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::FixedWing));
+        LAB_CHECK(!wb->is_native_solver_busy() && wb->study_history.empty());
+        solve();
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+#endif
+
 int main() {
+#ifdef _WIN32
+    check_native_solve_handle_reuse();
+#endif
     check_project_replacement_isolation();
     check_isolated_worker_log();
     {

@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <array>
+#include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -265,8 +267,13 @@ private:
         std::optional<CfdMacroInput> macro_input;
     };
     void apply_pending_native_solve(PendingNativeSolve &&done);
+    void start_native_solver(std::function<void()> job);
+    void wait_for_native_solver_idle();
+    void stop_native_solver();
     std::mutex native_solver_mutex_;
-    std::thread native_solver_thread_;
+    std::condition_variable_any native_solver_cv_;
+    std::function<void()> native_solver_job_;
+    std::jthread native_solver_thread_;
     std::atomic<bool> native_solver_busy_{false};
     std::optional<PendingNativeSolve> pending_native_solve_;
     std::vector<lab::LiveRansProgress> pending_live_residuals_;

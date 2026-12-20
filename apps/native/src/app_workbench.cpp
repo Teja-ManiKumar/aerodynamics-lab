@@ -85,10 +85,7 @@ void AppWorkbench::init_headless_for_tests(const std::filesystem::path &repo_roo
 }
 
 AppWorkbench::~AppWorkbench() {
-    cfd_cancel_flag.store(true);
-    if (native_solver_thread_.joinable()) {
-        native_solver_thread_.join();
-    }
+    stop_native_solver();
 }
 
 void AppWorkbench::shutdown() {
@@ -97,9 +94,7 @@ void AppWorkbench::shutdown() {
     if (ipc_) {
         ipc_->cancel_active_job();
     }
-    if (native_solver_thread_.joinable()) {
-        native_solver_thread_.join();
-    }
+    stop_native_solver();
     autosave_session();
     if (ipc_) {
         ipc_->shutdown_worker();
@@ -205,9 +200,7 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     queued_occt_.reset();
     if (cancel_jobs) {
         cfd_cancel_flag.store(true);
-        if (native_solver_thread_.joinable()) {
-            native_solver_thread_.join();
-        }
+        wait_for_native_solver_idle();
         std::lock_guard<std::mutex> lk(native_solver_mutex_);
         pending_native_solve_.reset();
         pending_live_residuals_.clear();
@@ -1470,10 +1463,46 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     }
 }
 
-void AppWorkbench::wait_for_native_solver() {
+void AppWorkbench::start_native_solver(std::function<void()> job) {
+    {
+        std::lock_guard lock(native_solver_mutex_);
+        if (!native_solver_thread_.joinable()) {
+            // Keep the OpenMP worker pool associated with one host thread across studies.
+            native_solver_thread_ = std::jthread([this](std::stop_token stop) {
+                std::unique_lock lock(native_solver_mutex_);
+                while (native_solver_cv_.wait(lock, stop, [this] { return static_cast<bool>(native_solver_job_); })) {
+                    auto work = std::exchange(native_solver_job_, {});
+                    lock.unlock();
+                    work();
+                    work = {};
+                    lock.lock();
+                    native_solver_busy_.store(false);
+                    native_solver_cv_.notify_all();
+                }
+            });
+        }
+        native_solver_job_ = std::move(job);
+        native_solver_busy_.store(true);
+    }
+    native_solver_cv_.notify_all();
+}
+
+void AppWorkbench::wait_for_native_solver_idle() {
+    std::unique_lock lock(native_solver_mutex_);
+    native_solver_cv_.wait(lock, [this] { return !native_solver_busy_.load(); });
+}
+
+void AppWorkbench::stop_native_solver() {
+    cfd_cancel_flag.store(true);
     if (native_solver_thread_.joinable()) {
+        wait_for_native_solver_idle();
+        native_solver_thread_.request_stop();
         native_solver_thread_.join();
     }
+}
+
+void AppWorkbench::wait_for_native_solver() {
+    wait_for_native_solver_idle();
     std::optional<PendingNativeSolve> ready;
     {
         std::lock_guard<std::mutex> lk(native_solver_mutex_);
@@ -1649,7 +1678,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
     if (reject_preview_custom_geometry_for_solver("Viscous 3D CFD")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -1772,9 +1800,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         pending_progress_frac_ = 0.0f;
     }
     export_banner = "Running 3D Viscous CFD asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
@@ -1869,7 +1895,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
 }
 
@@ -1878,7 +1903,6 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
     if (reject_preview_custom_geometry_for_solver("Nonlinear FEA")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -2002,9 +2026,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     cfd_fea_cache.cfd_running = true;
     cfd_fea_cache.cfd_progress_frac = 0.0f;
     export_banner = "Running Nonlinear FEA asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap, cfd_source_snap,
                                           base_cache = std::move(base_cache)]() mutable {
@@ -2092,7 +2114,6 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
 }
 
@@ -2101,7 +2122,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
     if (reject_preview_custom_geometry_for_solver("Arbitrary-3D Conformal Solve")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -2164,9 +2184,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         pending_progress_frac_ = 0.0f;
     }
     export_banner = "Running Conformal 3D CFD/FEA asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
                                           cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
@@ -2202,7 +2220,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
 
@@ -2244,7 +2261,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
         const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
@@ -2256,7 +2272,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
         lab::ConformalFeaLoadConfig fea_cfg;
@@ -2478,7 +2493,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
 }
 
