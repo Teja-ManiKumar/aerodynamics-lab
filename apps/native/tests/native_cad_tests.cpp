@@ -677,6 +677,26 @@ static void check_project_replacement_isolation() {
         const auto created = wb->worker()->snapshot_status();
         LAB_CHECK(created.lifecycle_state == aerolab::WorkerLifecycleState::Idle && created.last_ok);
         LAB_CHECK(created.summary_line != completed.summary_line && !wb->evidence.has_trajectory);
+
+        const auto retired_mesh_study = add_study("CONVERGED", true);
+        wb->doc_meta.evidence_records.back().metrics.set("analysis_mesh_sha256", std::string(64, 'a'));
+        const auto active_mesh_study = add_study("CONVERGED", true);
+        const auto current_mesh = wb->analysis_scene.analysis_mesh_sha256;
+        LAB_CHECK(current_mesh.size() == 64 && current_mesh != std::string(64, 'a'));
+        wb->doc_meta.evidence_records.back().metrics.set("analysis_mesh_sha256", current_mesh);
+        const auto engineering_input = wb->doc_meta.engineering_input_sha256;
+        const auto mesh_path = root / "mesh-history.json";
+        LAB_CHECK(wb->save_project_file(mesh_path));
+        LAB_CHECK(wb->open_project_file(mesh_path));
+        LAB_CHECK(!wb->cfd_fea_cache.has_field && wb->doc_meta.engineering_input_sha256 == engineering_input);
+        LAB_CHECK(wb->study_history.size() == 2 && wb->study_history[0].study_id == retired_mesh_study);
+        LAB_CHECK(wb->study_history[1].study_id == active_mesh_study);
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE" && wb->study_evidence_status(1) == "CURRENT");
+        const auto mesh_report = wb->build_engineering_report_request(report_path);
+        const auto *mesh_rows = mesh_report.find("vv_rows")->as_array();
+        LAB_CHECK(mesh_rows && mesh_rows->size() == 2);
+        LAB_CHECK((*(*mesh_rows)[0].as_array())[1].get_string() == "STALE");
+        LAB_CHECK((*(*mesh_rows)[1].as_array())[1].get_string() == "CURRENT");
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }

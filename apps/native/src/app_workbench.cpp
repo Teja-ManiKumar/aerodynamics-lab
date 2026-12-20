@@ -1354,12 +1354,20 @@ void AppWorkbench::rebuild_geometry() {
          cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
         (!cfd_fea_cache.analysis_mesh_sha256.empty() &&
          cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
-    if (cache_has_any && cache_stale) {
+    const bool discard_live_fields = cache_has_any && cache_stale;
+    if (discard_live_fields) {
         cfd_fea_cache = EmbeddedCfdFeaCache{};
-        for (auto &ev : doc_meta.evidence_records) {
-            if (ev.status == "CURRENT" && ev.engineering_input_sha256 != doc_meta.engineering_input_sha256) {
-                ev.status = "STALE";
-            }
+    }
+    // Exact CAD can replace a procedural mesh without changing the document inputs.
+    // Check saved studies even when there are no live fields, such as after Open.
+    for (auto &ev : doc_meta.evidence_records) {
+        if (ev.status != "CURRENT") continue;
+        const auto *digest = ev.metrics.find("analysis_mesh_sha256");
+        const auto recorded_mesh = digest ? digest->get_string() : std::string{};
+        const bool mesh_changed = !recorded_mesh.empty() && recorded_mesh != analysis_scene.analysis_mesh_sha256;
+        const bool input_changed = discard_live_fields && ev.engineering_input_sha256 != doc_meta.engineering_input_sha256;
+        if (mesh_changed || input_changed) {
+            ev.status = "STALE";
         }
     }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
