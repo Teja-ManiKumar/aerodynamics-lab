@@ -1,12 +1,12 @@
 {
-  "source": "73232f83387954339ee153bc342b40fc84f6c537",
+  "source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A104 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A105 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -18,12 +18,13 @@
     "ASTRA-F8-CAD-FAILURE-DIAGNOSTICS.md",
     "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md",
     "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md",
-    "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md"
+    "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md",
+    "ASTRA-F8-STUDY-STATUS.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 24,
-    "FIXED_AND_REGRESSION_VERIFIED": 111,
-    "PARTIALLY_REPAIRED": 12,
+    "NOT_REPRODUCED": 22,
+    "FIXED_AND_REGRESSION_VERIFIED": 113,
+    "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
   "items": [
@@ -109,6 +110,18 @@
         "engineering_consequences": "Design comparisons depend on presentation. Rounding masks the difference.",
         "suggested_bounded_correction": "Derive analysis mesh from frozen assembled geometry. Record its digest and add explode and replay invariance tests.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STUDY-STATUS.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
+        "observed": "The exact original quad completed flight replay. Three presentation states retained the same engineering and mesh identities. All three structural commands refused the incomplete participation map with no field or new evidence occurrence.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip",
+        "archive_sha256": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8",
+        "current_disposition_scope": "Legacy numerical A/B/A remains unavailable until that exact model admits structural analysis."
       }
     },
     {
@@ -450,7 +463,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -493,6 +506,18 @@
         "engineering_consequences": "Failure diagnosis is confounded with an artificial change to the plant.",
         "suggested_bounded_correction": "Separate preflight refusal and reason from physically supported derating. Compare plant inputs with other checks held constant.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STUDY-STATUS.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
+        "observed": "Changing only the aggregate label did not alter configuration or physical output in either the 29 mm quad or Storm Wind trainer. The quad retained the rotor-clearance failure and completed screening. The storm trainer retained the independent structural failure and same propulsion-demand termination.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip",
+        "archive_sha256": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8",
+        "current_disposition_scope": "Windows development-source flight entry point and the two stated model configurations. Static physical failures retain their original verdicts."
       }
     },
     {
@@ -1471,7 +1496,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "PARTIALLY_REPAIRED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -1512,6 +1537,18 @@
         "engineering_consequences": "No viscous solution for this supplied configuration.",
         "suggested_bounded_correction": "Preflight generated surface and locate offending facets before handoff. Keep rejection active.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STUDY-STATUS.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
+        "observed": "The fresh default quad surface is valid, closed, and free of degenerate triangles. Both repeated Medium F4 calls refused six multi-fragment cut cells. Fine refused the same condition in 22 cells. No CFD field or study was published.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip",
+        "archive_sha256": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8",
+        "current_disposition_scope": "The default quad still needs an admissible native viscous meshing workflow. These results cover the Medium and Fine settings."
       }
     },
     {
@@ -9482,6 +9519,44 @@
         "ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d"
       },
       "historical_claim": {}
+    },
+    {
+      "id": "A105",
+      "severity": "Medium",
+      "origin": "Astra original desktop replay follow-up",
+      "description": "Returning to earlier engineering inputs can make a stale study display as current in Results & Lineage.",
+      "reproduction": "Run the trainer screening with standard fasteners, switch to titanium and rerun, then restore standard fasteners and rerun. Open Results & Lineage and compare the first occurrence with saved evidence.",
+      "expected_result": "The earlier occurrence retains its saved stale state. A newly run occurrence with matching current engineering inputs can be current.",
+      "baseline_actual_result": "The Results panel labeled revisions 4 and 6 CURRENT. The saved revision 4 status and the report request both said STALE.",
+      "root_cause": "The panel only compared the engineering input digest and ignored each document evidence occurrence status.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Use the corresponding document evidence record and the same effective-status rule as the HTML report."
+      ],
+      "relevant_commit": [
+        "712e4fcfd4a2d9602c17f6ca23498765e86da874"
+      ],
+      "post_repair_result": "The same saved three-study trainer rendered CURRENT, STALE and STALE in descending revision order. Native Windows regression passed for returning to identical engineering inputs and a subsequent save and reopen.",
+      "regression_test": [
+        "red/ctest.xml",
+        "green/ctest.xml",
+        "red/rendered-panel.txt",
+        "green/rendered-panel.txt"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Headless ImGui production panel and Windows native regression. The rebuilt executable had no interactive retest.",
+      "evidence": [
+        "ASTRA-F8-STUDY-STATUS.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8"
+      },
+      "historical_claim": {}
     }
   ],
   "original_prompt_baseline": {
@@ -9501,9 +9576,9 @@
     "original_assignment_sections": 34,
     "original_report_sections": 29,
     "original_finding_dispositions_in_current_register": {
-      "NOT_REPRODUCED": 6,
-      "FIXED_AND_REGRESSION_VERIFIED": 17,
-      "PARTIALLY_REPAIRED": 1
+      "NOT_REPRODUCED": 4,
+      "FIXED_AND_REGRESSION_VERIFIED": 18,
+      "PARTIALLY_REPAIRED": 2
     },
     "scope": "Original audit observations are quoted as preserved evidence. NOT_REPRODUCED describes the later RC register's frozen-baseline retest and does not negate a confirmed observation on the original 71618ed/ceec0e3 candidate."
   }
