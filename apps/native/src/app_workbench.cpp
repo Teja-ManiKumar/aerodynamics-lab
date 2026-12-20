@@ -1298,10 +1298,14 @@ void AppWorkbench::update_selection_presentation() {
 void AppWorkbench::rebuild_geometry() {
     const auto t_reb0 = std::chrono::steady_clock::now();
     auto &part = params.active_part;
-    if ((params.family == VehicleFamily::CustomPart || params.attach_custom_part) &&
-        !part.custom_density_override && part.density_provenance.starts_with("material_catalog:")) {
-        lab::StructuralMaterialSpec material{};
-        if (lab::lookup_structural_material(params.structural_material_id, material)) {
+    lab::StructuralMaterialSpec material{};
+    if (lab::lookup_structural_material(params.structural_material_id, material)) {
+        // Saved v2 material scalars mirror the selection. Use the catalog before
+        // computing the new input identity so mismatched legacy studies go stale.
+        params.structural_youngs_modulus_pa = material.youngs_modulus_pa;
+        params.structural_yield_mpa = material.yield_strength_pa * 1e-6;
+        if ((params.family == VehicleFamily::CustomPart || params.attach_custom_part) &&
+            !part.custom_density_override && part.density_provenance.starts_with("material_catalog:")) {
             part.density_kg_m3 = static_cast<float>(material.density_kg_m3);
             part.density_provenance = "material_catalog:" + material.id;
             part.material_name = material.name;
@@ -1474,9 +1478,13 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     }
     std::error_code ec;
     const auto emb_dir = ipc_->exports_dir() / "embedded_3d_run";
-    lab::create_directories_long_safe(emb_dir, ec);
     const std::string payload = build_embedded_cfd_fea_payload_json(
         params, analysis_scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json", emb_dir);
+    if (payload.empty()) {
+        export_banner = "Screening refused (unknown structural material): " + params.structural_material_id;
+        return;
+    }
+    lab::create_directories_long_safe(emb_dir, ec);
     WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
     if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running Python VLM + Wingbox Screening...", &ctx)) {
         export_banner = "Running Python VLM + Wingbox Screening...";

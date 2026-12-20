@@ -2078,7 +2078,7 @@ void AppWorkbench::draw_right_inspector() {
                 "Nylon PA12 (E=1.65 GPa, 1010 kg/m3)",
                 "PLA Polymer (E=3.5 GPa, 1240 kg/m3)"
             };
-            int mat_idx = 0;
+            int mat_idx = -1;
             for (int mi = 0; mi < 6; ++mi) {
                 if (params.structural_material_id == mat_ids[mi]) { mat_idx = mi; break; }
             }
@@ -2087,8 +2087,6 @@ void AppWorkbench::draw_right_inspector() {
                 params.structural_material_id = mat_ids[mat_idx];
                 lab::StructuralMaterialSpec ms{};
                 if (lab::lookup_structural_material(params.structural_material_id, ms)) {
-                    params.structural_youngs_modulus_pa = ms.youngs_modulus_pa;
-                    params.structural_yield_mpa = ms.yield_strength_pa * 1e-6;
                     params.active_part.material_name = ms.name;
                     if (!params.active_part.custom_density_override) {
                         params.active_part.density_kg_m3 = static_cast<float>(ms.density_kg_m3);
@@ -2100,13 +2098,17 @@ void AppWorkbench::draw_right_inspector() {
                 }
                 changed = true;
             }
-            ImGui::Text("Airframe Material (%s)\nE=%.2f GPa, Sy=%.0f MPa\nActive Solid Body rho=%.0f kg/m3\n[%s]%s",
-                                params.structural_material_id.c_str(),
-                                params.structural_youngs_modulus_pa * 1e-9,
-                                params.structural_yield_mpa,
-                                params.active_part.density_kg_m3,
-                                params.active_part.density_provenance.c_str(),
-                                (scene.solid_regions.size() > 1) ? " (Multi-Region)" : "");
+            lab::StructuralMaterialSpec active_material{};
+            if (lab::lookup_structural_material(params.structural_material_id, active_material)) {
+                ImGui::Text("Airframe Material (%s)\nE=%.2f GPa, Sy=%.0f MPa",
+                            active_material.id.c_str(), active_material.youngs_modulus_pa * 1e-9,
+                            active_material.yield_strength_pa * 1e-6);
+            } else {
+                ImGui::TextWrapped("Unknown airframe material: %s", params.structural_material_id.c_str());
+            }
+            ImGui::Text("Active Solid Body rho=%.0f kg/m3\n[%s]%s",
+                        params.active_part.density_kg_m3, params.active_part.density_provenance.c_str(),
+                        (scene.solid_regions.size() > 1) ? " (Multi-Region)" : "");
 
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
@@ -2282,9 +2284,14 @@ void AppWorkbench::draw_simulation_panel() {
     ImGui::TextColored(geom_ready ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
                        "1. Geometry Authority: %s",
                        geom_ready ? "Authoritative Assembled CAD Ready" : "Preview Only (Build OCCT B-Rep first)");
-    ImGui::TextColored(params.structural_youngs_modulus_pa > 1e5 ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
-                       "2. Structural Material: %s (E=%.2f GPa)",
-                       params.structural_material_id.c_str(), params.structural_youngs_modulus_pa * 1e-9);
+    lab::StructuralMaterialSpec material{};
+    if (lab::lookup_structural_material(params.structural_material_id, material)) {
+        ImGui::TextColored(ImVec4(0.10f, 0.55f, 0.26f, 1.0f), "2. Structural Material: %s (E=%.2f GPa)",
+                           material.id.c_str(), material.youngs_modulus_pa * 1e-9);
+    } else {
+        ImGui::TextColored(ImVec4(0.84f, 0.22f, 0.14f, 1.0f), "2. Unknown Structural Material: %s",
+                           params.structural_material_id.c_str());
+    }
     ImGui::TextColored(ImVec4(0.10f, 0.42f, 0.80f, 1.0f),
                        "3. Explode/Display Isolation: Active (solve uses assembled analysis_scene)");
     ImGui::Separator();

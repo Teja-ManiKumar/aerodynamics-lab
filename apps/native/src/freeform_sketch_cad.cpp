@@ -1,6 +1,7 @@
 #include "freeform_sketch_cad.hpp"
 #include "cad_mesh_builder.hpp"
 #include "lab/engineering_document.hpp"
+#include "lab/thermal_physics.hpp"
 
 #include "imgui.h"
 
@@ -1431,13 +1432,8 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
                                                 const std::filesystem::path &field_out_path,
                                                 const std::filesystem::path &export_dir) {
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    const double bulk_e_pa = (params.structural_youngs_modulus_pa > 0.0 && std::isfinite(params.structural_youngs_modulus_pa))
-                                 ? params.structural_youngs_modulus_pa
-                                 : 45.0e9;
-    const double bulk_yield_mpa = (params.structural_yield_mpa > 0.0 && std::isfinite(params.structural_yield_mpa))
-                                      ? params.structural_yield_mpa
-                                      : (params.family == VehicleFamily::CustomPart ? 275.0 : 500.0);
-    const std::string bulk_mat_id = !params.structural_material_id.empty() ? params.structural_material_id : "cfrp_quasi_iso";
+    lab::StructuralMaterialSpec material{};
+    if (!lab::lookup_structural_material(params.structural_material_id, material)) return {};
     std::ostringstream oss;
     oss << std::setprecision(std::numeric_limits<double>::max_digits10);
     oss << "{\n"
@@ -1453,11 +1449,11 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
         << "  \"air_density_kg_m3\": " << summary.air_density_kg_m3 << ",\n"
         << "  \"mach\": " << summary.mach << ",\n"
         << "  \"total_mass_kg\": " << std::max(0.1, summary.total_mass_kg) << ",\n"
-        << "  \"structural_material_id\": \"" << bulk_mat_id << "\",\n"
+        << "  \"structural_material_id\": \"" << material.id << "\",\n"
         << "  \"fastener_material\": \"" << (params.titanium_screws ? "Ti-6Al-4V" : "Steel_Class_12_9") << "\",\n"
         << "  \"constitutive_scope\": \"homogeneous_equivalent_isotropic_solid\",\n"
-        << "  \"youngs_modulus_pa\": " << bulk_e_pa << ",\n"
-        << "  \"yield_strength_mpa\": " << bulk_yield_mpa << ",\n"
+        << "  \"youngs_modulus_pa\": " << material.youngs_modulus_pa << ",\n"
+        << "  \"yield_strength_mpa\": " << material.yield_strength_pa * 1e-6 << ",\n"
         << "  \"mesh_resolution\": \"medium\",\n"
         << "  \"field_out_path\": \"" << field_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\"";

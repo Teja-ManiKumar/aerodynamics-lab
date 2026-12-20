@@ -763,7 +763,56 @@ static void check_native_solve_handle_reuse() {
 }
 #endif
 
+static void check_legacy_structural_material_consistency() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_material_" + lab::generate_uuid_v4());
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(root);
+        wb->set_no_python_mode(true);
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::FixedWing));
+        auto document = lab::json::parse(aerolab::WorkerIPC::build_document_v2_json(wb->params, wb->doc_meta));
+        LAB_CHECK(document.has_value());
+        auto *discipline = document->find_mut("discipline_params");
+        LAB_CHECK(discipline);
+        discipline->set("structural_material_id", "cfrp_quasi_iso");
+        discipline->set("structural_youngs_modulus_pa", 42e9);
+        discipline->set("structural_yield_mpa", 240.0);
+        const auto old_input = lab::compute_v2_engineering_input_sha256(*document);
+        lab::json::Value old_evidence{lab::json::Object{}};
+        old_evidence.set("evidence_id", lab::generate_uuid_v4());
+        old_evidence.set("engineering_input_sha256", old_input);
+        old_evidence.set("status", "CURRENT");
+        old_evidence.set("solver_id", "python_vlm_fea_screening");
+        old_evidence.set("document_revision", wb->doc_meta.document_revision);
+        old_evidence.set("revision_id", wb->doc_meta.revision_id);
+        document->set("evidence_records", lab::json::Array{old_evidence});
+        const auto input = root / "legacy-material.json";
+        LAB_CHECK(lab::atomic_write_file(input, lab::json::serialize_pretty(*document)).ok);
+        LAB_CHECK(wb->open_project_file(input));
+        LAB_CHECK(wb->params.structural_youngs_modulus_pa == 45e9);
+        LAB_CHECK(wb->params.structural_yield_mpa == 500.0);
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 != old_input);
+        LAB_CHECK(wb->doc_meta.evidence_records.size() == 1 && wb->doc_meta.evidence_records.front().status == "STALE");
+        const auto payload = lab::json::parse(aerolab::build_embedded_cfd_fea_payload_json(
+            wb->params, wb->analysis_scene, wb->evidence, root / "field.json", root));
+        double modulus = 0.0;
+        LAB_CHECK(payload && payload->find("youngs_modulus_pa")->try_double(modulus) && modulus == 45e9);
+        const auto normalized_input = wb->doc_meta.engineering_input_sha256;
+        LAB_CHECK(wb->save_project_file(input) && wb->open_project_file(input));
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == normalized_input);
+        LAB_CHECK(wb->doc_meta.evidence_records.front().engineering_input_sha256 == old_input);
+
+        wb->params.structural_material_id = "unresolved_material_for_regression";
+        wb->rebuild_geometry();
+        wb->trigger_embedded_cfd_fea_solve();
+        LAB_CHECK(wb->export_banner.find("unknown structural material") != std::string::npos);
+        LAB_CHECK(!wb->worker()->is_busy());
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+
 int main() {
+    check_legacy_structural_material_consistency();
     check_version_restore_preserves_recovery_conflict();
 #ifdef _WIN32
     check_native_solve_handle_reuse();

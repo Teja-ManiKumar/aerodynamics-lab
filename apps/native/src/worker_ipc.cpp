@@ -1980,9 +1980,22 @@ lab::json::Value build_owned_v2_doc_impl(
     dp.set("wing_asymmetry_diff", static_cast<double>(params.wing_asymmetry_diff));
     dp.set("tail_spread_pct", static_cast<double>(params.tail_spread_pct));
     dp.set("tail_tilt_rad", static_cast<double>(params.tail_tilt_deg) * kDeg2RadDoc);
-    if (!params.structural_material_id.empty() && params.structural_material_id != "cfrp_quasi_iso") {
+    const auto *saved_discipline = meta.has_authoritative_doc ? meta.authoritative_doc.find("discipline_params") : nullptr;
+    const auto was_explicit = [saved_discipline](const char *key) {
+        const auto *value = saved_discipline ? saved_discipline->find(key) : nullptr;
+        return value && !value->is_null();
+    };
+    const bool nondefault_material =
+        !params.structural_material_id.empty() && params.structural_material_id != "cfrp_quasi_iso";
+    // Keep the implicit default of older files, while updating catalog values
+    // that a saved document explicitly mirrors even for the default material.
+    if (nondefault_material || was_explicit("structural_material_id")) {
         dp.set("structural_material_id", params.structural_material_id);
+    }
+    if (nondefault_material || was_explicit("structural_youngs_modulus_pa")) {
         dp.set("structural_youngs_modulus_pa", params.structural_youngs_modulus_pa);
+    }
+    if (nondefault_material || was_explicit("structural_yield_mpa")) {
         dp.set("structural_yield_mpa", params.structural_yield_mpa);
     }
     doc.set("discipline_params", std::move(dp));
