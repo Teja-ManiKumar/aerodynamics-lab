@@ -599,7 +599,20 @@ static void check_project_replacement_isolation() {
         LAB_CHECK(wb->params.arm_length_m > saved_arm_length);
         LAB_CHECK(!target_digest.empty() && wb->doc_meta.loaded_target_jcs_sha256 == target_digest);
         LAB_CHECK(wb->has_unsaved_changes());
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE");
+        wb->params.arm_length_m = saved_arm_length;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == wb->study_history.front().engineering_input_sha256);
+        LAB_CHECK(wb->doc_meta.evidence_records.front().status == "STALE");
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE");
+        const auto repeated_study = add_study("CONVERGED", true);
         LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
+        LAB_CHECK(wb->open_project_file(source_path));
+        LAB_CHECK(wb->study_history.size() == 2);
+        LAB_CHECK(wb->study_history.front().study_id == source_study);
+        LAB_CHECK(wb->study_history.back().study_id == repeated_study);
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE");
+        LAB_CHECK(wb->study_evidence_status(1) == "CURRENT");
 
         LAB_CHECK(wb->save_version_snapshot("Before second arm edit"));
         const auto versions = wb->list_versions();

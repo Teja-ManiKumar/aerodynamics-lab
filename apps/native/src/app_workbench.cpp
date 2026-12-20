@@ -458,7 +458,32 @@ std::string study_iterative_status(const lab::DocumentEvidenceRecord &record) {
     return "UNKNOWN";
 }
 
+std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &record,
+                                           std::string_view active_input_sha256) {
+    if (record.status == "CURRENT" && (record.engineering_input_sha256.empty() ||
+                                       record.engineering_input_sha256 != active_input_sha256)) {
+        return "STALE";
+    }
+    return record.status;
+}
+
 } // namespace
+
+std::string_view AppWorkbench::study_evidence_status(std::size_t index) const {
+    // Both restore and publication append study rows in document evidence order.
+    if (index >= study_history.size() || index >= doc_meta.evidence_records.size()) {
+        return "UNKNOWN";
+    }
+    const auto &study = study_history[index];
+    const auto &record = doc_meta.evidence_records[index];
+    if (study.study_id != record.evidence_id || study.document_revision != record.document_revision) {
+        return "UNKNOWN";
+    }
+    if (record.engineering_input_sha256.empty()) {
+        return "NO INPUT ID";
+    }
+    return effective_evidence_status(record, doc_meta.engineering_input_sha256);
+}
 
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
@@ -477,11 +502,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
     lab::json::Array rows;
     rows.reserve(doc_meta.evidence_records.size());
     for (const auto &record : doc_meta.evidence_records) {
-        std::string status = record.status;
-        if (status == "CURRENT" && (record.engineering_input_sha256.empty() ||
-                                    record.engineering_input_sha256 != doc_meta.engineering_input_sha256)) {
-            status = "STALE";
-        }
+        std::string status(effective_evidence_status(record, doc_meta.engineering_input_sha256));
 
         std::string observation;
         const auto append = [&observation](const char *label, const std::string &value) {

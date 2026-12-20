@@ -2360,18 +2360,17 @@ void AppWorkbench::draw_results_panel() {
             // The ordinary dock is narrower than five readable columns. Wrap full study and source IDs.
             ImGui::PushTextWrapPos(0.0f);
             for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
-                const bool current = !it->engineering_input_sha256.empty() &&
-                                     it->engineering_input_sha256 == doc_meta.engineering_input_sha256;
+                const auto index = static_cast<std::size_t>(it.base() - study_history.begin() - 1);
+                const std::string_view identity = study_evidence_status(index);
                 const char *method = it->iterative_status == "NOT_APPLICABLE" ? "DIRECT"
                                    : it->iterative_status == "UNKNOWN" ? "UNKNOWN"
                                    : it->converged ? "CONVERGED" : "NON-CONV";
-                const bool complete = current && it->execution_status == "COMPLETED";
-                const char *identity = it->engineering_input_sha256.empty() ? "NO INPUT ID"
-                                     : current ? "CURRENT" : "STALE";
+                const bool complete = identity == "CURRENT" && it->execution_status == "COMPLETED";
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::TextColored(complete ? ImVec4(0.07f, 0.43f, 0.23f, 1.0f) : ImVec4(0.67f, 0.33f, 0.05f, 1.0f),
-                                   "r%d | %s | %s | %s", it->document_revision, identity,
+                                   "r%d | %.*s | %s | %s", it->document_revision,
+                                   static_cast<int>(identity.size()), identity.data(),
                                    it->execution_status.c_str(), method);
                 ImGui::TextUnformatted(it->kind.c_str());
                 ImGui::TextUnformatted(it->solver_label.c_str());
