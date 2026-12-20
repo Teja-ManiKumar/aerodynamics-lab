@@ -462,7 +462,8 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
-    if (const char* error = part.stadium_error()) {
+    const char* stadium_error = part.stadium_error();
+    if (const char* error = stadium_error ? stadium_error : part.radial_extrusion_error()) {
         out.custom_part_validity = GeometryValidityStatus::Failed;
         out.custom_part_validity_reason = error;
         out.has_authoritative_custom_mass = false;
@@ -607,22 +608,51 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             push_edge(out, bot[i], bot[in]);
         }
         unit_vol = 0.65 * l * (l * 0.12) * t;
-    } else if (part.sketch_kind == SketchShapeKind::RingDuct) {
-        const float r_out = std::max(0.03f, w);
-        const float r_in = std::clamp(r_out - t, 0.01f, r_out * 0.9f);
-        const int segs = 28;
+    } else if (part.is_radial_extrusion()) {
+        // Match the OCCT circle/regular-hexagon boss and circular through-bore.
+        const bool hex = part.sketch_kind == SketchShapeKind::HexMount;
+        const double r_out = 0.5 * static_cast<double>(w);
+        const double r_in = part.radial_bore_radius_m();
+        const double pi = std::acos(-1.0);
+        const double sector = pi / 3.0;
+        const int circle_segs = compute_chordal_circle_segments(static_cast<float>(r_out), 0.0001f, tess_scale, 48, 256);
+        const int segs = hex ? 6 * ((circle_segs + 5) / 6) : circle_segs;
+        const auto point = [&](int i, bool inner, bool top) {
+            const double angle = 2.0 * pi * (i % segs) / segs;
+            double radius = inner ? r_in : r_out;
+            if (hex && !inner) {
+                radius *= std::cos(sector * 0.5) / std::cos(std::fmod(angle, sector) - sector * 0.5);
+            }
+            return offset_m + Vec3{static_cast<float>(radius * std::cos(angle)),
+                                   static_cast<float>(radius * std::sin(angle)), top ? t : 0.0f};
+        };
+        const auto cap = [&](Vec3 a, Vec3 b, Vec3 c, float normal_z) {
+            const auto base = static_cast<std::uint32_t>(out.vertices.size());
+            for (const auto p : {a, b, c})
+                out.vertices.push_back({p.x, p.y, p.z, 0.0f, 0.0f, normal_z, 0.72f, 0.79f, 0.86f, 0.0f});
+            push_tri_idx(out, base, base + 1, base + 2);
+        };
         for (int i = 0; i < segs; ++i) {
-            const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(segs);
-            const float a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(segs);
-            const Vec3 p0o{offset_m.x + r_out * std::cos(a0), offset_m.y + r_out * std::sin(a0), offset_m.z - l * 0.25f};
-            const Vec3 p1o{offset_m.x + r_out * std::cos(a1), offset_m.y + r_out * std::sin(a1), offset_m.z - l * 0.25f};
-            const Vec3 p0t{p0o.x, p0o.y, offset_m.z + l * 0.25f};
-            const Vec3 p1t{p1o.x, p1o.y, offset_m.z + l * 0.25f};
-            push_quad(out, p0o, p1o, p1t, p0t, 0.72f, 0.79f, 0.86f, -0.3f, false);
-            push_edge(out, p0o, p1o);
-            push_edge(out, p0t, p1t);
+            const Vec3 ob0 = point(i, false, false), ob1 = point(i + 1, false, false);
+            const Vec3 ot0 = point(i, false, true), ot1 = point(i + 1, false, true);
+            push_quad(out, ob0, ob1, ot1, ot0, 0.72f, 0.79f, 0.86f, 0.0f, false);
+            push_edge(out, ob0, ob1);
+            push_edge(out, ot0, ot1);
+            if (r_in > 0.0) {
+                const Vec3 ib0 = point(i, true, false), ib1 = point(i + 1, true, false);
+                const Vec3 it0 = point(i, true, true), it1 = point(i + 1, true, true);
+                push_quad(out, ib1, ib0, it0, it1, 0.56f, 0.62f, 0.70f, 0.0f, false);
+                push_quad(out, it0, ot0, ot1, it1, 0.72f, 0.79f, 0.86f, 0.0f, false);
+                push_quad(out, ib0, ib1, ob1, ob0, 0.72f, 0.79f, 0.86f, 0.0f, false);
+                push_edge(out, ib0, ib1);
+                push_edge(out, it0, it1);
+            } else {
+                cap(offset_m + Vec3{0.0f, 0.0f, t}, ot0, ot1, 1.0f);
+                cap(offset_m, ob1, ob0, -1.0f);
+            }
         }
-        unit_vol = kPi * (r_out * r_out - r_in * r_in) * (l * 0.5f);
+        const double outer_area = (hex ? 1.5 * std::sqrt(3.0) : pi) * r_out * r_out;
+        unit_vol = (outer_area - pi * r_in * r_in) * t;
     } else if (part.sketch_kind == SketchShapeKind::RoundedPlate && !part.revolve_360) {
         // Exact stadium / rounded-rectangle slot profile of total length l, width w, thickness t, center bore hr.
         const float r_end = 0.5f * w;

@@ -16,6 +16,7 @@
 #include "lab/control_compiler_pro.hpp"
 #include "lab/engineering_document.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -381,6 +382,35 @@ struct CustomPartParams {
 
     bool is_stadium() const {
         return sketch_kind == SketchShapeKind::RoundedPlate && !revolve_360;
+    }
+
+    bool is_radial_extrusion() const {
+        return !revolve_360 &&
+               (sketch_kind == SketchShapeKind::RingDuct || sketch_kind == SketchShapeKind::HexMount);
+    }
+
+    float radial_bore_radius_m() const {
+        const float w = std::max(0.01f, width_m);
+        const float l = std::max(0.02f, length_m);
+        const float hr = std::clamp(hole_radius_m, 0.0f, 0.45f * std::min(w, l));
+        if (sketch_kind == SketchShapeKind::RingDuct) {
+            return std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w));
+        }
+        return hr > 1e-4f ? hr : 0.0f;
+    }
+
+    const char* radial_extrusion_error() const {
+        if (!is_radial_extrusion()) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            length_m <= 0.0f || width_m <= 0.0f || thickness_m <= 0.0f ||
+            !std::isfinite(hole_radius_m) || hole_radius_m < 0.0f)
+            return "Radial extrusion requires positive dimensions and a nonnegative bore radius";
+        if (circular_pattern_count != 1)
+            return "Overlapping radial extrusion patterns require explicit placement before exact build";
+        if (sketch_kind == SketchShapeKind::HexMount &&
+            radial_bore_radius_m() >= std::max(0.01f, width_m) * 0.4330127019f)
+            return "Hex mount bore must fit inside its six sides";
+        return nullptr;
     }
 
     const char* stadium_error() const {

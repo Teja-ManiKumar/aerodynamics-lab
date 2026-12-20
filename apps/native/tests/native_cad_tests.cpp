@@ -1032,6 +1032,48 @@ int main() {
         LAB_CHECK(!cs.vertices.empty() && cs.custom_part_mass_kg > 0.0);
     }
 
+    // The radial CAD presets use the same circle/hex profile and through-bore
+    // as the exact worker. A procedural solver mesh must represent that solid.
+    for (const auto shape : {aerolab::SketchShapeKind::RingDuct, aerolab::SketchShapeKind::HexMount}) {
+        aerolab::AircraftDesignParams cust;
+        cust.family = aerolab::VehicleFamily::CustomPart;
+        auto &part = cust.active_part;
+        part.sketch_kind = shape;
+        part.width_m = 0.12f;
+        part.length_m = 0.24f;
+        part.thickness_m = 0.03f;
+        for (const float bore : {0.0f, 0.025f}) {
+            part.hole_radius_m = bore;
+            const auto scene = aerolab::build_cad_analysis_scene(cust);
+            const bool hex = shape == aerolab::SketchShapeKind::HexMount;
+            const double pi = std::acos(-1.0);
+            const double radius = part.width_m * 0.5;
+            const double inner = part.radial_bore_radius_m();
+            const double area = (hex ? 1.5 * std::sqrt(3.0) : pi) * radius * radius - pi * inner * inner;
+            const double volume = area * part.thickness_m;
+            LAB_CHECK(scene.has_authoritative_custom_mass && !scene.has_approximate_preview_geometry);
+            LAB_CHECK(std::abs(scene.custom_part_volume_m3 - volume) < 1e-12);
+            LAB_CHECK(std::abs(scene.custom_part_mass_kg - volume * part.density_kg_m3) < 1e-9);
+            std::vector<std::array<float, 3>> vertices;
+            for (const auto &v : scene.vertices) vertices.push_back({v.px, v.py, v.pz});
+            const auto integrity = lab::validate_cad_surface_integrity(vertices, scene.indices, scene.tri_face_ids, false);
+            LAB_CHECK(integrity.valid && integrity.closed && !integrity.has_degenerate_tris);
+            LAB_CHECK(std::abs(integrity.cad_solid_volume_m3 - volume) / volume < 0.01);
+            LAB_CHECK(scene.all_solid_materials_resolved);
+        }
+        part.circular_pattern_count = 2;
+        const auto pattern = aerolab::build_cad_analysis_scene(cust);
+        LAB_CHECK(!pattern.has_authoritative_custom_mass && pattern.has_approximate_preview_geometry);
+        LAB_CHECK(aerolab::build_part_occt_cad_payload_json(part, {}, {}, 1).empty());
+        part.circular_pattern_count = 1;
+        if (shape == aerolab::SketchShapeKind::HexMount) {
+            part.hole_radius_m = 0.054f;
+            const auto invalid = aerolab::build_cad_analysis_scene(cust);
+            LAB_CHECK(!invalid.has_authoritative_custom_mass && invalid.has_approximate_preview_geometry);
+            LAB_CHECK(aerolab::build_part_occt_cad_payload_json(part, {}, {}, 1).empty());
+        }
+    }
+
     aerolab::AircraftDesignParams roundtrip_in;
     roundtrip_in.family = aerolab::VehicleFamily::VTOL;
     roundtrip_in.wind_x_m_s = 11.5f;

@@ -1071,7 +1071,8 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     wp.preset = "XY";
     synth.active_workplane = wp;
 
-    if (part.stadium_error() || (part.is_stadium() && part.circular_pattern_count != 1)) return {};
+    if (part.stadium_error() || part.radial_extrusion_error() ||
+        (part.is_stadium() && part.circular_pattern_count != 1)) return {};
     const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
     const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
     const float t = part.is_stadium() ? part.thickness_m : std::max(0.003f, part.thickness_m);
@@ -1141,10 +1142,9 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     synth.freeform_sketch = boss.sketch;
     synth.freeform_features.push_back(std::move(boss));
 
-    if (part.sketch_kind == SketchShapeKind::RingDuct || hr > (part.is_stadium() ? 0.0f : 1e-4f)) {
-        const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct)
-                                ? std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w))
-                                : hr;
+    const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct || part.is_radial_extrusion())
+                            ? part.radial_bore_radius_m() : hr;
+    if (cut_r > (part.is_stadium() || part.is_radial_extrusion() ? 0.0f : 1e-4f)) {
         FreeformCadFeature hole;
         hole.op = FreeformOpKind::ExtrudeCut;
         hole.depth_m = t * 1.25f;
