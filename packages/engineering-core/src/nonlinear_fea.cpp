@@ -373,6 +373,11 @@ NonlinearFeaResult solve_nonlinear_fea_and_composites(
         result.tri_plastic_strain.clear();
         result.tri_damage_fi.clear();
         result.authoritative_result_accepted = false;
+        if (result.structural_fos_available) {
+            result.structural_fos_status = "UNAVAILABLE_INCOMPLETE_ASSEMBLY_LOADS";
+        }
+        result.structural_fos_available = false;
+        result.structural_fos = kNaN;
         result.warnings.push_back("Structural subset only. Loads from excluded components are unavailable.");
         return result;
     }

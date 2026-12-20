@@ -922,6 +922,8 @@ int main() {
         CHECK(body.equilibrium.region_masses_kg.count("mat_b") == 0);
         CHECK(body.equilibrium.lumped_nonstructural_mass_kg == 7.5);
         CHECK(!body.authoritative_result_accepted);
+        CHECK(!body.structural_fos_available && std::isnan(body.structural_fos));
+        CHECK(body.structural_fos_status == "UNAVAILABLE_INCOMPLETE_ASSEMBLY_LOADS");
         CHECK(body.tri_vm_mpa.empty());
         auto ambiguous = single;
         ambiguous.region_materials.erase(ambiguous.region_materials.begin());
