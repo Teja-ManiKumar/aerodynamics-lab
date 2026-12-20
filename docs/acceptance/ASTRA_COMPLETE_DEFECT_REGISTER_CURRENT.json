@@ -1,12 +1,12 @@
 {
-  "source": "269b8fe7ff53e2b23805730d959810138994a46e",
+  "source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A107 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -22,11 +22,12 @@
     "ASTRA-F8-STUDY-STATUS.md",
     "ASTRA-F8-CAD-AUTHORITY.md",
     "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md",
-    "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md"
+    "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md",
+    "ASTRA-F8-VERSION-CONFLICT.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 17,
-    "FIXED_AND_REGRESSION_VERIFIED": 120,
+    "NOT_REPRODUCED": 13,
+    "FIXED_AND_REGRESSION_VERIFIED": 125,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -3212,7 +3213,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3228,6 +3229,17 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-VERSION-CONFLICT.md"
+        ],
+        "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
+        "observed": "The archived trainer was edited with the catalogue aluminium inputs and reopened as alu_6061_t6 at 68.9 GPa with its project and engineering identities intact.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
+        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "current_disposition_scope": "Headless Windows project workflow with aluminium 6061-T6."
       }
     },
     {
@@ -3380,7 +3392,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3397,6 +3409,17 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-VERSION-CONFLICT.md"
+        ],
+        "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
+        "observed": "Alternating between the archived trainer and aluminium plate restored only the records from the open document, including original solver identities and convergence labels. Newly saved projects reproduced the same isolation.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
+        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "current_disposition_scope": "Archived and newly saved native project files on Windows."
       }
     },
     {
@@ -3417,7 +3440,7 @@
       "regression_test": [
         "Review linked verification rc1/session/screens/40-lineage.jpeg for UI05. Trainer Python result DIRECT immediately after completion."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc1/session/screens/40-lineage.jpeg"
@@ -3432,6 +3455,17 @@
       "rc22_retest": {
         "evidence": "RC22/gui-packaged/first-current.jpeg and second-current.jpeg",
         "scope": "Both bundled Python screening jobs became current immediately on publication. The first became stale only after an engineering edit."
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-VERSION-CONFLICT.md"
+        ],
+        "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
+        "observed": "A real Python VLM and wingbox run marked its new occurrence CURRENT immediately and after reopen, with matching engineering and result digests. The earlier occurrence stayed stale.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
+        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "current_disposition_scope": "Locked CAD worker and Windows trainer case."
       }
     },
     {
@@ -3524,7 +3558,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3540,6 +3574,17 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-VERSION-CONFLICT.md"
+        ],
+        "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
+        "observed": "A viscous solve following a structural solve saved fluid coefficients and omitted the earlier stress and displacement. Both occurrences retained separate result hashes when reopened.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
+        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "current_disposition_scope": "Native nonlinear and viscous solver sequence on a rounded plate and the saved project path."
       }
     },
     {
@@ -9721,6 +9766,43 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip": "df82ac3afc137a13d4badbf29b335f54bcd3a006295fe09739eed8b769a80b40"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A108",
+      "severity": "High",
+      "origin": "Astra historical project save follow-up",
+      "description": "An older session can overwrite a newer recovery snapshot after restoring an immutable version.",
+      "reproduction": "Open one saved project in two workbenches. Autosave edited inputs in the second. Restore an immutable older version in the first, then save.",
+      "expected_result": "The first session retains its expected recovery generation and the stale write is refused.",
+      "baseline_actual_result": "The older session silently adopted generation 2 and saved over it as generation 3 with the earlier engineering inputs.",
+      "root_cause": "The normal document open routine adopts the current recovery pointer. Same-project historical version restore preserved the primary digest without preserving the caller’s recovery base generation.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Preserve the expected recovery generation across same-project historical version restore."
+      ],
+      "relevant_commit": [
+        "4a11acf95096de070be1a7a5a4a11cdf09a11dba"
+      ],
+      "post_repair_result": "Stale save and autosave refused. The concurrent generation 2 pointer remained identical byte for byte. Explicit recovery adopted the newer generation and then saved successfully in the native regression.",
+      "regression_test": [
+        "red/test.xml",
+        "green-verified/test.xml",
+        "conflict-before/conflict.log",
+        "conflict-after/conflict.log"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Headless Windows tests with isolated concurrent workbench sessions and the stated local recovery operations.",
+      "evidence": [
+        "ASTRA-F8-VERSION-CONFLICT.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7"
       },
       "historical_claim": {}
     }
