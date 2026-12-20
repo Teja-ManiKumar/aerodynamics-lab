@@ -16,7 +16,7 @@ The workbench now keeps one native solver thread for its lifetime. Project repla
 
 The repaired probe ran for 146.99 s and reached a 44.6 MiB peak working set. Sampled private use peaked at 19.6 MiB. These are process measurements for one headless workload on the tested 12-core Intel Core Ultra 7 155U host. All 240 solves retained the expected status and result identities. Each child referred to its own upstream occurrence, and both result digests exactly matched the corresponding baseline results. Open and project replacement cleared live fields. The rebuilt Windows executable also completed a render smoke test. In its captured Results pane, the structural study displayed the upstream viscous CFD study that supplied its pressure loads.
 
-Ubuntu WSL built the same source. Its separate native probe passed six two-thread cycles of conformal CFD/FEA, pressure-fed nonlinear FEA, save and reopen, cancellation during project replacement, and reuse of the same workbench. WSL result hashes repeated within that probe and differed from the Windows hashes. The full WSL native CTest was still running when this receipt was prepared.
+Ubuntu WSL built the same source. Its separate native probe passed six two-thread cycles of conformal CFD/FEA, pressure-fed nonlinear FEA, save and reopen, cancellation during project replacement, and reuse of the same workbench. WSL result hashes repeated within that probe and differed from the Windows hashes. The full WSL native CTest subsequently passed in 838.77 s on the original source and worker inputs.
 
 ## Historical project compatibility
 
@@ -27,5 +27,7 @@ The current workbench opened and saved isolated copies of the original RC1 Train
 The local archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_2caf991_SOLVER_ENDURANCE.zip` contains 31 evidence files and a manifest. Its SHA-256 is `f1bdf6c1936ead30a7743818758436abc089da05d521749e6ca2c243228e8cdc`. Archive integrity and individual file digest checks passed. The archive includes the failing and passing native tests, sampled process measurements, historical inputs and round trips, and the source-bound Windows smoke frame.
 
 The separate WSL probe archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_2caf991_SOLVER_WSL_PROBE.zip` contains seven evidence files and a manifest with SHA-256 checks. Its SHA-256 is `513c71aee67b89fd19166a75812699c2280c52479a1f2eb8e6655a31f844d1a2`.
+
+The full WSL suite receipt `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_2caf991_SOLVER_WSL_CTEST.zip` contains the configure, build and test log, final CTest XML, source input hashes and test binary hash. Its SHA-256 is `9db725a1a976ebaf907412ed85ff7ad1048f1c4ae34c032f79836a13911b16dd`.
 
 A101 is fixed and regression-verified. The local tally is now 93 verified fixes, 13 partial findings, 10 restrictions and 38 historical findings that retain their original reproduction disposition, across 154 audit records. N06 and F8-04 have additional exact lineage, endurance and historical compatibility evidence within the tested workflows. Larger geometries, longer sessions, additional historical versions and broader target environments remain open. Physical qualification, independent review and release approval remain open. The RC23 Windows ZIP still identifies its earlier production source `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
