@@ -1,12 +1,12 @@
 {
-  "source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
+  "source": "b6bd39fe5b1fdce4d407f3925dfed4c5749bb894",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A105 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A106 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -19,11 +19,12 @@
     "ASTRA-F8-CAD-FEATURE-DIAGNOSTICS.md",
     "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md",
     "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md",
-    "ASTRA-F8-STUDY-STATUS.md"
+    "ASTRA-F8-STUDY-STATUS.md",
+    "ASTRA-F8-CAD-AUTHORITY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 22,
-    "FIXED_AND_REGRESSION_VERIFIED": 113,
+    "NOT_REPRODUCED": 21,
+    "FIXED_AND_REGRESSION_VERIFIED": 115,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -114,14 +115,16 @@
       "rc23_final_status": "NOT_REPRODUCED",
       "post_rc23_followup": {
         "reports": [
-          "ASTRA-F8-STUDY-STATUS.md"
+          "ASTRA-F8-STUDY-STATUS.md",
+          "ASTRA-F8-CAD-AUTHORITY.md"
         ],
         "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
         "verified_source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
         "observed": "The exact original quad completed flight replay. Three presentation states retained the same engineering and mesh identities. All three structural commands refused the incomplete participation map with no field or new evidence occurrence.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip",
         "archive_sha256": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8",
-        "current_disposition_scope": "Legacy numerical A/B/A remains unavailable until that exact model admits structural analysis."
+        "current_disposition_scope": "Legacy numerical A/B/A remains unavailable until that exact model admits structural analysis.",
+        "continued_investigation": "The archived project and a fresh default quad generated the same analysis mesh. Both had 47 unmapped material regions out of 57 solids. Complete participation mapping is required when other solids are excluded. A numerical replay still needs an admissible structural model."
       }
     },
     {
@@ -1541,14 +1544,16 @@
       "rc23_final_status": "NOT_REPRODUCED",
       "post_rc23_followup": {
         "reports": [
-          "ASTRA-F8-STUDY-STATUS.md"
+          "ASTRA-F8-STUDY-STATUS.md",
+          "ASTRA-F8-CAD-AUTHORITY.md"
         ],
         "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
         "verified_source": "712e4fcfd4a2d9602c17f6ca23498765e86da874",
         "observed": "The fresh default quad surface is valid, closed, and free of degenerate triangles. Both repeated Medium F4 calls refused six multi-fragment cut cells. Fine refused the same condition in 22 cells. No CFD field or study was published.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip",
         "archive_sha256": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8",
-        "current_disposition_scope": "The default quad still needs an admissible native viscous meshing workflow. These results cover the Medium and Fine settings."
+        "current_disposition_scope": "The default quad still needs an admissible native viscous meshing workflow. These results cover the Medium and Fine settings.",
+        "continued_investigation": "The mesher rejects cells when clipped open faces form multiple disconnected groups within one grid brick. The supported-surface precheck alone does not establish cut-cell admissibility."
       }
     },
     {
@@ -2259,7 +2264,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -2303,6 +2308,18 @@
         "engineering_consequences": "User cannot tell which shape received loads.",
         "suggested_bounded_correction": "Expose last-good revision and block or label downstream work pending rebuild.",
         "confidence": "Medium"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-CAD-AUTHORITY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "b6bd39fe5b1fdce4d407f3925dfed4c5749bb894",
+        "observed": "A complete circular Boolean cut identified feat_1 and its boolean_cut stage. Previous exact volume was retained in history while the active volume went to zero. All four desktop analysis paths refused the failed preview. Reducing the radius recovered the analytic volume. The detached fixed-wing control solved on its own mesh.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b6bd39f_CAD_AUTHORITY.zip",
+        "archive_sha256": "a9d5db24edf0667b4a908e3706b106e4f99cb6d569a0e365519126c1a2f60045",
+        "current_disposition_scope": "Windows development paths for the reconstructed circular cut and separate native family control. The original suspected classification and unknown first solver input are preserved."
       }
     },
     {
@@ -9557,6 +9574,44 @@
         "ASTRA_EVIDENCE_712e4fc_STUDY_STATUS.zip": "3122d244a1518580660f67d62ee5793ba320f85a23ec411bb3b01eaecf210dd8"
       },
       "historical_claim": {}
+    },
+    {
+      "id": "A106",
+      "severity": "High",
+      "origin": "Astra original circular cut follow-up",
+      "description": "Requesting an exact CAD rebuild at the same design revision can leave the previous B-Rep available as current analysis geometry while the worker is pending.",
+      "reproduction": "Build an exact freeform plate, request its exact rebuild without editing, and request native nonlinear FEA before the workbench consumes the replacement geometry.",
+      "expected_result": "Once the rebuild becomes pending, the earlier exact B-Rep is historical and unsupported preview geometry is refused by the solvers.",
+      "baseline_actual_result": "Simulation Setup still displayed Authoritative Assembled CAD Ready. Nonlinear FEA started and published a study using the previous geometry while the workbench had not yet consumed the new result.",
+      "root_cause": "The rebuild switched the cache to pending after a conditional scene refresh. When the design hash stayed the same, the assembled analysis scene kept its old authority and mesh.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Set pending state before rebuilding analysis and presentation scenes. Refresh failed admission state and derive Simulation Setup readiness from the analysis scene."
+      ],
+      "relevant_commit": [
+        "b6bd39fe5b1fdce4d407f3925dfed4c5749bb894"
+      ],
+      "post_repair_result": "The actual same-revision worker rebuild showed Preview Only and refused FEA before consuming the replacement. No pending or failed-cut study was published. Native regression also covers refused worker admission and historical B-Rep retention.",
+      "regression_test": [
+        "baseline-with-launch/probe.log",
+        "repaired/probe.log",
+        "ctest-retry/ctest.xml",
+        "cad-pytest.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Windows headless verification with production ImGui panel and local CAD worker. No exact-source packaged or interactive acceptance.",
+      "evidence": [
+        "ASTRA-F8-CAD-AUTHORITY.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b6bd39f_CAD_AUTHORITY.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_b6bd39f_CAD_AUTHORITY.zip": "a9d5db24edf0667b4a908e3706b106e4f99cb6d569a0e365519126c1a2f60045"
+      },
+      "historical_claim": {}
     }
   ],
   "original_prompt_baseline": {
@@ -9576,8 +9631,8 @@
     "original_assignment_sections": 34,
     "original_report_sections": 29,
     "original_finding_dispositions_in_current_register": {
-      "NOT_REPRODUCED": 4,
-      "FIXED_AND_REGRESSION_VERIFIED": 18,
+      "NOT_REPRODUCED": 3,
+      "FIXED_AND_REGRESSION_VERIFIED": 19,
       "PARTIALLY_REPAIRED": 2
     },
     "scope": "Original audit observations are quoted as preserved evidence. NOT_REPRODUCED describes the later RC register's frozen-baseline retest and does not negate a confirmed observation on the original 71618ed/ceec0e3 candidate."

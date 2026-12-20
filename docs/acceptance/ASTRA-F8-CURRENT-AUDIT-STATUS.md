@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 113 |
+| Fixed and regression-verified | 115 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 22 |
-| Total across the expanded audit | 158 |
+| Historical retest did not reproduce failure | 21 |
+| Total across the expanded audit | 159 |
 
-The 113 verified fixes represent 71.5% of the expanded defect register. Of the 24 original findings, 18 have verified repairs, four retain the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 115 verified fixes represent 72.3% of the expanded defect register. Of the 24 original findings, 19 have verified repairs, three retain the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-Recent verified local changes include recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`), feature-wide failure diagnostics (`A103`), clearing terminal worker status on project replacement (`A104`) and preserving stale study status when earlier settings return (`A105`). The two original D05 configurations verify that an aggregate failure label has no effect on modeled propulsion capacity. UI08's structured diagnostic requirement has verified status across the tested worker and native paths. The latest production source with targeted verification is `712e4fcfd4a2d9602c17f6ca23498765e86da874`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+Recent verified local changes include recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`), feature-wide failure diagnostics (`A103`), clearing terminal worker status on project replacement (`A104`), preserving stale study status when earlier settings return (`A105`), and withdrawing analysis authority from the previous exact geometry during a rebuild (`A106`). The circular-cut replay verified S02 across the four applicable desktop solver commands. The latest production source with targeted verification is `b6bd39fe5b1fdce4d407f3925dfed4c5749bb894`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -33,6 +33,7 @@ Recent verified local changes include recovery pointer and asset identity (`A99`
 - [Seven original worker findings replayed against the frozen package and current source](ASTRA-F8-ORIGINAL-WORKER-REPLAY.md)
 - [Seven original desktop findings and the worker status repair](ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md)
 - [Study history status and original native solver replay](ASTRA-F8-STUDY-STATUS.md)
+- [CAD rebuild authority, failed cut replay and quad solver limits](ASTRA-F8-CAD-AUTHORITY.md)
 
 ## Open requirements
 
@@ -41,7 +42,7 @@ Recent verified local changes include recovery pointer and asset identity (`A99`
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
 | N03, UI14, A30 | Further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
-| D01, D15 | Legacy quad structural participation and an admissible default quad native viscous mesh. |
+| D01, D15 | Explicit material and participation assignments for the default and legacy quad, and support for the quad's split cut cells. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
 | UI12 | Further dense-panel and display-scaling coverage. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
