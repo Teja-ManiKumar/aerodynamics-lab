@@ -16,7 +16,7 @@ constexpr double kPi = std::numbers::pi_v<double>;
 constexpr double kGravity = 9.80665;
 
 std::array<double, 3> norm3(std::array<double, 3> v) {
-    const double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    const double n = std::hypot(v[0], v[1], v[2]);
     if (n <= 1e-12) return {0.0, 0.0, 1.0};
     return {v[0] / n, v[1] / n, v[2] / n};
 }
@@ -653,6 +653,16 @@ MechanicalMatesSolution solve_mechanical_mates(
     double anim_time_s,
     double external_load_scale,
     const ClosedLoopTarget *loop_closure) {
+    for (const auto &mate : mates) {
+        if (mate.suppressed) continue;
+        const auto &axis = mate.axis_local;
+        const double norm = std::hypot(axis[0], axis[1], axis[2]);
+        if (!std::isfinite(norm) || norm <= 1e-12) {
+            MechanicalMatesSolution invalid;
+            invalid.summary = "Invalid axis_local on mate " + mate.id + ": expected a finite nonzero direction";
+            return invalid;
+        }
+    }
     std::string override_id;
     double override_val = 0.0;
     double loop_err_mm = 0.0;

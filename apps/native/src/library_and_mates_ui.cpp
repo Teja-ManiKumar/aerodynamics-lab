@@ -581,12 +581,17 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     char fos_str[32];
     if (has_fos) std::snprintf(fos_str, sizeof(fos_str), "%.2fx", min_fos > 50.0 ? 50.0 : min_fos);
     else std::snprintf(fos_str, sizeof(fos_str), "N/A (Kinematic)");
-    ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Mech %d, Unconstr %d | Redundant: %d) | Min FoS: %s | SAT Clr: %.1f mm (Swept %.1f mm)",
+    if (!sol.valid && sol.body_poses.empty()) {
+        ImGui::TextWrapped("%s", sol.summary.empty() ? "No kinematic solution available" : sol.summary.c_str());
+    } else {
+        ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Mech %d, Unconstr %d | Redundant: %d) | Min FoS: %s | SAT Clr: %.1f mm (Swept %.1f mm)",
                        sol.active_mates, sol.independent_dof, sol.mechanism_dof, sol.disconnected_free_dof,
                        sol.redundant_constraints, fos_str,
                        sol.min_clearance_mm, sol.swept_min_clearance_mm);
-    if (sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
-        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s",
+    }
+    if (!sol.valid || sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
+        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s%s",
+                           !sol.valid ? "Kinematic solution unavailable or invalid. " : "",
                            sol.has_inconsistent_loop ? "Conflicting kinematic loop! " : "",
                            (sol.redundant_constraints > 0) ? "Overconstrained / redundant mates! " : "",
                            sol.any_limit_violated ? "Joint stop limit exceeded! " : "",
@@ -698,7 +703,12 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         }
         ImGui::SetNextItemWidth(200.0f);
         ImGui::InputFloat3("Joint Axis", ui.new_axis, "%.2f");
+        const double axis_norm = std::hypot(static_cast<double>(ui.new_axis[0]),
+                                            static_cast<double>(ui.new_axis[1]),
+                                            static_cast<double>(ui.new_axis[2]));
+        const bool axis_valid = std::isfinite(axis_norm) && axis_norm > 1e-12;
         ImGui::SameLine();
+        ImGui::BeginDisabled(!axis_valid);
         if (ImGui::Button("Add Mate") && ui.new_parent_idx != ui.new_child_idx) {
             on_push_undo();
             lab::MechanicalMateSpec nm;
@@ -715,6 +725,8 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
             params.mechanical_mates.push_back(std::move(nm));
             changed = true;
         }
+        ImGui::EndDisabled();
+        if (!axis_valid) ImGui::TextDisabled("Joint axis must define a finite nonzero direction.");
     }
 
     if (changed) on_rebuild();

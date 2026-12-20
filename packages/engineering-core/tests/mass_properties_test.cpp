@@ -285,6 +285,19 @@ int main() {
         std::cerr << "Multi-Body Mechanical Mates FK/Gear/Rack check failed\n";
         return 28;
     }
+    for (const std::array<double, 3> axis : {
+             std::array<double, 3>{0.0, 0.0, 0.0},
+             std::array<double, 3>{std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0},
+             std::array<double, 3>{std::numeric_limits<double>::infinity(), 0.0, 1.0}}) {
+        auto invalid_mates = mb_mates;
+        invalid_mates[0].axis_local = axis;
+        const auto rejected = lab::solve_mechanical_mates(mb_bodies, invalid_mates);
+        if (rejected.valid || !rejected.body_poses.empty() ||
+            rejected.summary.find("axis_local") == std::string::npos) {
+            std::cerr << "Mechanical mate accepted undefined axis_local\n";
+            return 28;
+        }
+    }
 
     // 15-axis SAT OBB rotated bar interference check
     std::vector<lab::RigidBodyNode> sat_bodies = {

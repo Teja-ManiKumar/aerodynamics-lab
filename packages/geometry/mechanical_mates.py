@@ -7,7 +7,7 @@ from typing import Any
 
 
 def _norm3(v: list[float]) -> list[float]:
-    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    n = math.hypot(*v)
     if n <= 1e-12:
         return [0.0, 0.0, 1.0]
     return [v[0] / n, v[1] / n, v[2] / n]
@@ -189,6 +189,20 @@ def solve_mechanical_mates(spec: dict[str, Any]) -> dict[str, Any]:
     animate = bool(spec.get("animate", False))
     anim_time_s = float(spec.get("anim_time_s", 0.0))
     load_scale = max(0.2, float(spec.get("external_load_scale", 1.0)))
+
+    for mate in mates:
+        if mate.get("suppressed"):
+            continue
+        try:
+            raw_axis = mate.get("axis_local", [0.0, 0.0, 1.0])
+            if isinstance(raw_axis, (str, bytes, dict)):
+                raise ValueError("Expected three components")
+            axis = [float(value) for value in raw_axis]
+            norm = math.hypot(*axis)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Mate {mate.get('id')}: invalid axis_local") from exc
+        if len(axis) != 3 or not math.isfinite(norm) or norm <= 1e-12:
+            raise ValueError(f"Mate {mate.get('id')}: axis_local must define a finite nonzero direction")
 
     poses: dict[str, dict[str, Any]] = {}
     body_map: dict[str, dict[str, Any]] = {}
