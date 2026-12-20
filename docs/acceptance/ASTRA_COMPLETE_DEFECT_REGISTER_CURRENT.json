@@ -6,7 +6,7 @@
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -27,11 +27,12 @@
     "ASTRA-F8-CATALOG-REPLAY.md",
     "ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md",
     "ASTRA-F8-PITCH-AND-VTOL-FORCING.md",
-    "ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md"
+    "ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md",
+    "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 6,
-    "FIXED_AND_REGRESSION_VERIFIED": 132,
+    "NOT_REPRODUCED": 4,
+    "FIXED_AND_REGRESSION_VERIFIED": 134,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -3564,7 +3565,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3580,6 +3581,19 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "baseline_source": "88c241554247f41b27a76cf0b00c9548f28c5820",
+        "repair_commit": "a460ad445b8981a779d3bafdbb1a793da383d5e1",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_EXACT_APPEARANCE_AND_FIELD.zip",
+        "archive_sha256": "813a2671bb2e9267da816f2a7b99a6bac181275f5f140651b267428741907f44",
+        "observed": "The original source had 368 nonzero-range solved surface-stress samples but all 378 display vertices carried zero. The current source maps finite solved stress to 292 vertices with the same exact mesh identity.",
+        "current_disposition_scope": "Exact rounded-part von Mises display using an actual native solver result. Current solve flags mass mismatch and is physically unqualified."
       }
     },
     {
@@ -3816,7 +3830,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3832,6 +3846,19 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "baseline_source": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+        "repair_commit": "ffcaf82450d398bddc5258ab2cd114b15c04106e",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_EXACT_APPEARANCE_AND_FIELD.zip",
+        "archive_sha256": "813a2671bb2e9267da816f2a7b99a6bac181275f5f140651b267428741907f44",
+        "observed": "The original fixed camera frames were pixel-identical after isolated roughness and metalness edits. The current OpenGL render changed 43,203 and 43,638 RGB pixels respectively. Both versions reacted to tint and repeated the initial frame exactly; the analysis mesh did not change.",
+        "current_disposition_scope": "Exact rounded-part production appearance and viewport render. Hidden window and direct property edits rather than a new interactive walkthrough."
       }
     },
     {
