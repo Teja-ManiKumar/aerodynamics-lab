@@ -1,0 +1,128 @@
+{
+  "source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
+  "windows": {
+    "workbench": {
+      "file": "native-final.xml",
+      "sha256": "d830e3c4f9150c889bd02d3f77afab1fea0ddc88ea1664693d1e8ae1fa786786",
+      "total": 3,
+      "passed": 3,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "remaining_core": {
+      "file": "core-final.xml",
+      "sha256": "dbe44c9a91d08dcd997f9be7168d36f9b2462ec181b00b13ce72e1a23630d46a",
+      "total": 15,
+      "passed": 15,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "graphics": {
+      "file": "evidence/graphics.xml",
+      "sha256": "2c81d12e3550f27081336567c7297e3333da77708c71767f3f27f1c0072fe97e",
+      "total": 1,
+      "passed": 1,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "backend": {
+      "file": "evidence/backend.xml",
+      "sha256": "396c76e098fc8ede5836ecbb5ba5ef237cb507d00a9c8ad583c270813d81d122",
+      "total": 1741,
+      "passed": 1707,
+      "skipped": 34,
+      "failed": 0,
+      "errors": 0
+    }
+  },
+  "ubuntu_wsl": {
+    "candidate_workbench_and_document": {
+      "file": "linux-native.xml",
+      "sha256": "019938277b26033f013a2f7359c5c3044a55ac50e2ae56069e1453ff20140490",
+      "total": 2,
+      "passed": 2,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "candidate_document": {
+      "file": "linux-document.xml",
+      "sha256": "2371bdf3d4badc8d2e4458e1a41e38db8907ac6c8de5e556cb89ffd94922c600",
+      "total": 1,
+      "passed": 1,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "previous_16_core_and_unfixed_fixture": {
+      "file": "evidence/linux-full.xml",
+      "sha256": "d7191c3d704d034f224c3d515844070bee48c03ca4d700851f36d075c617ee90",
+      "total": 17,
+      "passed": 16,
+      "skipped": 0,
+      "failed": 1,
+      "errors": 0
+    },
+    "previous_corrected_fixture": {
+      "file": "linux-fixture-rerun/native.xml",
+      "sha256": "4b461cdac77cc06c718bbdb0e39ab74889b882d3be14fc84c1930951db4fcb9c",
+      "total": 1,
+      "passed": 1,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    }
+  },
+  "supplemental": {
+    "cad_and_assets": {
+      "file": "cad-full.xml",
+      "sha256": "f7effc9f3d6431f9f104625fbfb8d7f7c74a6fee0d035dec7469905c61f3a2d4",
+      "total": 79,
+      "passed": 79,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "worker_lifecycle": {
+      "file": "worker-full.xml",
+      "sha256": "d2a49cd6002ec153b7c61ea55c0e94174bdf59d45cc3fdbd927ac5623b18364e",
+      "total": 36,
+      "passed": 36,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    },
+    "combined_interop": {
+      "file": "schema-compat.xml",
+      "sha256": "9026070e8e1cba10bc5540f6f718dedcfb5229a04a20b2afa832eb0660609b02",
+      "total": 33,
+      "passed": 33,
+      "skipped": 0,
+      "failed": 0,
+      "errors": 0
+    }
+  },
+  "archive_sha256": "0e6c7c31549081b63a7ce50a6922b02b3f3fe005d127a6fa62a161573ab75c3f",
+  "windows_executable_sha256": "380c785626107a6e93cb30ccc9758ed7cbcb959f8107d572723a0cda3fc44b0a",
+  "linux_executable_sha256": "113b5908b5bf4c99f0842a195093e0dae9b3c33b1d2869aa973a6ff921b9f6e8",
+  "evidence_archive": {
+    "archive": ".local\\results\\astra-f8-remaining-rc23\\ASTRA_EVIDENCE_RC23_1e3850d6.zip",
+    "sha256": "5a769521d623f1b0f96e946b3854187b873fd64de173decd5c22d10314fb4294",
+    "bytes": 6056559,
+    "payload_entries": 134,
+    "verified": true
+  },
+  "package": {
+    "archive": "C:\\Users\\Simulation apps\\flights simulation\\dist\\AerodynamicsLab-F8-Astra-RC23-1e3850d6-win64.zip",
+    "install": "C:\\Users\\Simulation apps\\flights simulation\\.local\\results\\astra-f8-remaining-rc23\\Extracted RC23 Ω\\rc",
+    "head": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
+    "label": "F8-Astra-RC23-1e3850d6",
+    "binary_sha256": "380c785626107a6e93cb30ccc9758ed7cbcb959f8107d572723a0cda3fc44b0a",
+    "archive_sha256": "0e6c7c31549081b63a7ce50a6922b02b3f3fe005d127a6fa62a161573ab75c3f",
+    "signature": "NotSigned",
+    "elapsed_seconds": 1077.0411344
+  }
+}
