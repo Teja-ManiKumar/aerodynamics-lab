@@ -1856,7 +1856,15 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
 
         n_solids_step = len(solid.Solids()) if solid is not None else 0
         if solid is None or (n_solids_step == 0 and not allow_open_shell) or (n_solids_step > 0 and solid.Volume() <= 0.0):
-            raise ValueError(f"Feature #{f_idx} ({op}) produced invalid or non-manifold B-rep geometry (solids={n_solids_step})")
+            if op == "extrude_cut" and n_solids_step == 0:
+                raise FreeformFeatureBuildError(
+                    f_idx, feat_id, op, "boolean_cut",
+                    "The cut leaves no solid body. Reduce the cut depth or profile size.",
+                )
+            raise FreeformFeatureBuildError(
+                f_idx, feat_id, op, "brep_validation",
+                f"Produced invalid or non-manifold B-rep geometry (solids={n_solids_step})",
+            )
         pre_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
         if not pre_valid:
             pre_vol_m3 = float(solid.Volume()) * 1e-9 if n_solids_step > 0 else 0.0
