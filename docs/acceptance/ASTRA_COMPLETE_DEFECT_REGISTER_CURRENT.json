@@ -1,12 +1,12 @@
 {
-  "source": "8085ab24eacdbedfe2b864ee7c3d3a20e5c46607",
+  "source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -24,11 +24,12 @@
     "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md",
     "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md",
     "ASTRA-F8-VERSION-CONFLICT.md",
-    "ASTRA-F8-CATALOG-REPLAY.md"
+    "ASTRA-F8-CATALOG-REPLAY.md",
+    "ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 11,
-    "FIXED_AND_REGRESSION_VERIFIED": 127,
+    "NOT_REPRODUCED": 9,
+    "FIXED_AND_REGRESSION_VERIFIED": 129,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -4133,7 +4134,7 @@
       "regression_test": [
         "Review linked verification rc3/structural.log for F8-02. Existing repair retained. L/h=20 errors 2.26224, 1.248 and 0.833503 percent. Additional distorted-cell comparisons and invalid Jacobian controls in the brick evidence."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc3/structural.log"
@@ -4148,6 +4149,19 @@
       "rc22_retest": {
         "evidence": "RC22/structural-verification.json",
         "scope": "Direct Phase 6A cantilever and patch comparison passed, with finest L/h=20 error 0.833503% and 14/14 negative controls."
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_STRUCTURAL_ADMISSION_AND_BEAM.zip",
+        "archive_sha256": "8357151a3419c7900cbfc1c9783c155808496d2c0a5d21e02bf5218c8d7c4b58",
+        "baseline_source": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+        "repair_commit": "ffcaf82450d398bddc5258ab2cd114b15c04106e",
+        "observed": "The paired production verification routines measured 11.224462% fine-grid displacement error before the C3D8I change and 0.833503% on the current core. Affine patch verification and all 14 negative controls passed on both builds.",
+        "current_disposition_scope": "The analytical L/h=20 cantilever and associated Phase 6A patch and negative controls. Physical and arbitrary-geometry validation remain open."
       }
     },
     {
@@ -4168,7 +4182,7 @@
       "regression_test": [
         "Review linked verification widgets/failure-test.log for F8-03. native_cad_tests.cpp checks that a second unmapped solid has UNASSIGNED_SOLID_GLOBAL_FALLBACK and remains unresolved. This case passed in the native regression."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "widgets/failure-test.log"
@@ -4183,6 +4197,19 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_STRUCTURAL_ADMISSION_AND_BEAM.zip",
+        "archive_sha256": "8357151a3419c7900cbfc1c9783c155808496d2c0a5d21e02bf5218c8d7c4b58",
+        "baseline_source": "8085ab24eacdbedfe2b864ee7c3d3a20e5c46607",
+        "repair_commit": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "observed": "In the saved and reopened CustomPart assembly, native nonlinear FEA and embedded Python screening published structural fields with unresolved secondary solids. The conformal solve launched but its structural stage refused the disconnected body. The patched workbench refused all three before dispatch, preserved the assigned single-part result, and let fluid-only CFD reach the same mesh-resolution check.",
+        "current_disposition_scope": "Windows native workbench structural dispatch for CustomPart scenes. Historical study rows written by older builds are still readable. Assembly solving and physical validation remain open."
       }
     },
     {

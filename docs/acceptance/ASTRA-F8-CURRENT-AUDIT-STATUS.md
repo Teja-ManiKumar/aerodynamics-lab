@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 127 |
+| Fixed and regression-verified | 129 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 11 |
+| Historical retest did not reproduce failure | 9 |
 | Total across the expanded audit | 161 |
 
-The 127 verified fixes represent 78.9% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 129 verified fixes represent 80.1% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay repaired the native and Python catalogue material mismatch (N05) and verified the rounded-part axis case (UI09). The latest production source with targeted verification is `8085ab24eacdbedfe2b864ee7c3d3a20e5c46607`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified refusal across three structural entry points when CustomPart solids lack assignments (F8-03). A paired historical and current core build verified the recorded cantilever accuracy repair (F8-02). The latest production source with targeted verification is `7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -38,6 +38,7 @@ The latest Windows replay repaired the native and Python catalogue material mism
 - [Windows profile activation and path-alias replay](ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md)
 - [Historical version restore and study-file verification](ASTRA-F8-VERSION-CONFLICT.md)
 - [Catalogue material consistency and rounded-part axis replay](ASTRA-F8-CATALOG-REPLAY.md)
+- [Structural material admission and paired cantilever verification](ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md)
 
 ## Open requirements
 
