@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 141 |
+| Fixed and regression-verified | 142 |
 | Partially repaired | 12 |
 | Detected and restricted | 10 |
 | Historical retest did not reproduce failure | 1 |
-| Total across the expanded audit | 164 |
+| Total across the expanded audit | 165 |
 
-The 141 verified fixes represent 86.0% of the expanded defect register. The other 23 findings account for 14.0%. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 142 verified fixes represent 86.1% of the expanded defect register. The other 23 findings account for 13.9%. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay verified airfoil and revolved preset geometry and the refusal of unsupported exact propeller and shell builds (A111). The latest production source with targeted verification is `0fe42905b88ab14a0b327d3fa097efdbe191fd09`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replays verified part preset identity (A111) and study history after a change of analysis mesh (A112). The latest production source with targeted verification is `2cad58d35d606cb4901149f8d27ad8f3362ef636`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -47,6 +47,7 @@ The latest Windows replay verified airfoil and revolved preset geometry and the 
 - [Structural subset safety ratio and Results panel scaling](ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md)
 - [Ring duct and hex mount exact geometry consistency](ASTRA-F8-RADIAL-PRESET-GEOMETRY.md)
 - [Airfoil, revolved part and screening preset identity](ASTRA-F8-PART-PRESET-IDENTITY.md)
+- [Study status after a change in analysis mesh](ASTRA-F8-STUDY-MESH-IDENTITY.md)
 
 ## Open requirements
 
