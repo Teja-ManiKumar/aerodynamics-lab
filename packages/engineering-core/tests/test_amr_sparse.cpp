@@ -939,6 +939,53 @@ int main() {
         const auto none = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
         CHECK(!none.valid && none.termination_reason == "NO_PARTICIPATING_STRUCTURAL_SOLIDS");
 
+        // Two sheared vertical extrusions with different heights and densities cut the same grid.
+        // A carried body has no contribution to the integrated gravity force or moment.
+        {
+            std::vector<std::array<float, 3>> v;
+            std::vector<std::uint32_t> triangles;
+            std::vector<int> ids;
+            append_box(0, -0.0625f, 0, 0.125f, 0.0625f, 0.03125f, 101, v, triangles, ids);
+            append_box(0.125f, -0.03125f, 0, 0.375f, 0.0625f, 0.015625f, 202, v, triangles, ids);
+            append_box(0.5f, -0.0625f, 0, 0.75f, 0.0625f, 0.125f, 303, v, triangles, ids);
+            for (auto &p : v) p[0] += 0.5f * p[1];
+            auto carried = reg_b;
+            carried.solid_id = 303;
+            carried.participate_structural = false;
+            auto cfg = het_cfg;
+            cfg.participating_structural_mass_kg = 0.0;
+            cfg.tri_solid_ids = ids;
+            cfg.region_materials = {reg_a, reg_b, carried};
+            cfg.body_accel_m_s2 = {1, 2, -10};
+            constexpr double mass_a = 0.125 * 0.125 * 0.03125 * 1000.0;
+            constexpr double mass_b = 0.25 * 0.09375 * 0.015625 * 3000.0;
+            constexpr double mass = mass_a + mass_b;
+            constexpr std::array<double, 3> first_moment{
+                0.0625 * mass_a + 0.2578125 * mass_b,
+                0.015625 * mass_b,
+                0.015625 * mass_a + 0.0078125 * mass_b};
+            constexpr std::array<double, 3> moment{
+                -10 * first_moment[1] - 2 * first_moment[2],
+                first_moment[2] + 10 * first_moment[0],
+                2 * first_moment[0] - first_moment[1]};
+            for (const int count : {3, 6}) {
+                cfg.nx = cfg.ny = cfg.nz = count;
+                const auto frame = lab::solve_nonlinear_fea_and_composites(v, triangles, cfg);
+                const auto &eq = frame.equilibrium;
+                CHECK(frame.valid && !frame.model_within_applicability);
+                CHECK(eq.mass_consistency_status == "COMPONENT_MASS_INTEGRATED");
+                CHECK(std::abs(eq.structural_mass_kg - mass) < 1e-10);
+                CHECK(std::abs(eq.region_masses_kg.at("mat_a") - mass_a) < 1e-10);
+                CHECK(std::abs(eq.region_masses_kg.at("mat_b") - mass_b) < 1e-10);
+                for (int axis = 0; axis < 3; ++axis) {
+                    CHECK(std::abs(eq.center_of_mass_m[axis] * mass - first_moment[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_force_total_n[axis] - mass * cfg.body_accel_m_s2[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_moment_total_nm[axis] - moment[axis]) < 1e-10);
+                }
+                CHECK(!frame.structural_fos_available && !frame.authoritative_result_accepted && frame.tri_vm_mpa.empty());
+            }
+        }
+
         // (c) Service-temperature exceedance sets model_within_applicability=false even when enforce_material_temp_limits=false
         lab::NonlinearFeaConfig hot_cfg;
         hot_cfg.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;

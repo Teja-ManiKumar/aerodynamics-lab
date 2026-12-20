@@ -3866,6 +3866,10 @@ static void run_audit_remediation_native_tests() {
     LAB_CHECK(frame.valid && frame.equilibrium.all_regions_mapped);
     LAB_CHECK(frame.load_source_label == "Explicit_Nodal_And_Body_Loads" && frame.tri_vm_mpa.empty());
     LAB_CHECK(!frame.authoritative_result_accepted && !frame.structural_fos_available);
+    LAB_CHECK(std::abs(frame.equilibrium.structural_mass_kg - 1.10913520380977) < 1e-7);
+    LAB_CHECK(std::abs(frame.equilibrium.region_masses_kg.at("alu_6061_t6") - 0.01789396825435485) < 1e-8);
+    LAB_CHECK(std::abs(frame.equilibrium.center_of_mass_m[2] + 0.0004562738030046503) < 1e-9);
+    LAB_CHECK(frame.equilibrium.mass_consistency_status == "COMPONENT_MASS_INTEGRATED");
     const double gravity_load = frame.equilibrium.structural_mass_kg * 9.80665 * wb->params.fea_load_factor_g;
     LAB_CHECK(std::abs(frame.equilibrium.applied_force_total_n[2] + gravity_load) < 1e-7);
     const auto frame_result_sha = wb->study_history.front().result_sha256;

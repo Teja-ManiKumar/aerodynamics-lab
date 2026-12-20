@@ -525,6 +525,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
             {"execution_status", "Execution"},
             {"solver_label", "Solver"},
             {"load_source", "Load source"},
+            {"mass_consistency_status", "Mass integration"},
             {"cfd_source_study_id", "Source CFD study ID"},
             {"upstream_result_sha256", "Upstream result SHA-256"},
             {"result_sha256", "Result SHA-256"},
@@ -2179,6 +2180,9 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                               r.peak_von_mises_mpa, r.max_disp_mm,
                               fos_buf, fpf_buf, lpf_buf, r.peak_contact_force_n);
                 done.export_banner = multirotor_frame ? std::string("Frame screening: ") + msg : msg;
+                if (r.equilibrium.mass_consistency_status == "COMPONENT_MASS_INTEGRATED") {
+                    done.export_banner += " | Gravity: summed component mass";
+                }
                 done.updated_cache.status_summary = done.export_banner;
                 done.suggested_shading = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||
                                           cfg.mode == lab::NonlinearFeaMode::J2ElastoPlastic)
