@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 115 |
+| Fixed and regression-verified | 119 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 21 |
+| Historical retest did not reproduce failure | 17 |
 | Total across the expanded audit | 159 |
 
-The 115 verified fixes represent 72.3% of the expanded defect register. Of the 24 original findings, 19 have verified repairs, three retain the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 119 verified fixes represent 74.8% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-Recent verified local changes include recovery pointer and asset identity (`A99`), saved-study HTML lineage (`A100`), repeated solver handle use (`A101`), complete Boolean-cut failure diagnostics (`A102`), feature-wide failure diagnostics (`A103`), clearing terminal worker status on project replacement (`A104`), preserving stale study status when earlier settings return (`A105`), and withdrawing analysis authority from the previous exact geometry during a rebuild (`A106`). The circular-cut replay verified S02 across the four applicable desktop solver commands. The latest production source with targeted verification is `b6bd39fe5b1fdce4d407f3925dfed4c5749bb894`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows verification reproduced and repaired the damage-legend and small-result defects (D09 and I01). Historical worker replays also verified the stripped-environment CAD command (F8-05) and centered symmetric cut (F8-06). The latest production source with targeted verification is `b48de5549f2f07ac54ec2b7142814f89c129b19c`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -34,6 +34,7 @@ Recent verified local changes include recovery pointer and asset identity (`A99`
 - [Seven original desktop findings and the worker status repair](ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md)
 - [Study history status and original native solver replay](ASTRA-F8-STUDY-STATUS.md)
 - [CAD rebuild authority, failed cut replay and quad solver limits](ASTRA-F8-CAD-AUTHORITY.md)
+- [Scientific display and historical CAD worker replay](ASTRA-F8-SCALAR-AND-CAD-REPLAY.md)
 
 ## Open requirements
 

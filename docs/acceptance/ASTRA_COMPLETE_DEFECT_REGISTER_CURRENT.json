@@ -1,12 +1,12 @@
 {
-  "source": "b6bd39fe5b1fdce4d407f3925dfed4c5749bb894",
+  "source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A106 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A106 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -20,11 +20,12 @@
     "ASTRA-F8-ORIGINAL-WORKER-REPLAY.md",
     "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md",
     "ASTRA-F8-STUDY-STATUS.md",
-    "ASTRA-F8-CAD-AUTHORITY.md"
+    "ASTRA-F8-CAD-AUTHORITY.md",
+    "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 21,
-    "FIXED_AND_REGRESSION_VERIFIED": 115,
+    "NOT_REPRODUCED": 17,
+    "FIXED_AND_REGRESSION_VERIFIED": 119,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -898,7 +899,7 @@
       "regression_test": [
         "Review linked verification rc3/renders/damage.png for D09. Global damage is labelled Damage FI / EqP (-) and Global Scalar Only. Compare stress.png and quad_damage.png for stress and an unsolved field."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc3/renders/damage.png"
@@ -940,6 +941,19 @@
         "engineering_consequences": "Reader may interpret a failure index as pressure.",
         "suggested_bounded_correction": "Bind field, units, scalar mapping and legend to the same result descriptor.",
         "confidence": "High"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "initial_remediation_commit": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "observed": "The same real solved plate displayed Pressure Cp before the overlay priority repair. The fixed production viewport retained the global damage descriptor and nonzero failure index under an unchanged engineering and result digest.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "current_disposition_scope": "Shared Windows production renderer and an admissible exact rounded plate. The original quad still refuses structural analysis."
       }
     },
     {
@@ -2033,7 +2047,7 @@
       "regression_test": [
         "Review linked verification rc5/renders/damage.png for I01. Observed Peak FI 8.996e-12, global scalar only, with no fabricated per-face map. UI12 records the separate clipping case. No general DPI claim."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc5/renders/damage.png"
@@ -2047,10 +2061,15 @@
       },
       "post_rc23_followup": {
         "reports": [
-          "ASTRA-F8-RECOVERY-LINEAGE.md"
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
         ],
-        "observed": "Windows development smoke screenshot and OCR displayed Peak FI = 8.996e-12, Global Scalar Only and No per-face map.",
-        "remaining_limitation": "Historical reproduction disposition preserved. Other DPI and clipping cases belong to UI12."
+        "baseline_source": "ceec0e34245b709c4cb5fd7d98413334630baf47",
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "initial_remediation_commit": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "observed": "At 1360 x 840, the production suites panel showed 0.000 mm for a positive displacement of 0.0000328126453 mm before repair. After repair it showed 3.281e-05 mm and wrapped load, applicability, and failure disclosures.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "current_disposition_scope": "Tested Windows four-view results display and suites panel. Broader dock and display scaling coverage remains UI12."
       },
       "original_prompt_finding": {
         "id": "I01",
@@ -2076,7 +2095,8 @@
         "engineering_consequences": "Users may read rounded values as zero.",
         "suggested_bounded_correction": "Use adaptive precision, wrapping and expandable failure details.",
         "confidence": "High"
-      }
+      },
+      "rc23_final_status": "NOT_REPRODUCED"
     },
     {
       "id": "I02",
@@ -2949,6 +2969,16 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
+      },
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "observed": "The real viscosity result displayed the wall y+ scale alongside a separately labeled constant-Cp overlay.",
+        "current_disposition_scope": "Additional software verification for the named display path. The broader historical disposition remains recorded."
       }
     },
     {
@@ -3702,10 +3732,13 @@
       },
       "post_rc23_followup": {
         "reports": [
-          "ASTRA-F8-RECOVERY-LINEAGE.md"
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
         ],
-        "observed": "Windows development smoke screenshot and OCR displayed Peak FI = 8.996e-12, Global Scalar Only and No per-face map.",
-        "remaining_limitation": "Historical reproduction disposition preserved. Other DPI and clipping cases belong to UI12."
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "observed": "The real composite result rendered Peak FI = 6.529e-09 with Global Scalar Only and no local map.",
+        "current_disposition_scope": "Additional software verification for the named display path. The broader historical disposition remains recorded."
       }
     },
     {
@@ -4156,7 +4189,7 @@
       "regression_test": [
         "Review linked verification rc1/runtime/no-home.log for F8-05. Bundled interpreter ran the CLI help route with HOME and USERPROFILE stripped."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc1/runtime/no-home.log"
@@ -4171,6 +4204,19 @@
       "rc22_retest": {
         "evidence": "RC22/packaged-worker/receipt.json",
         "scope": "Extracted worker with HOME and USERPROFILE removed returned exact analytic mass and emitted both STEP and DXF using its bundled interpreter."
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "baseline_source": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "initial_remediation_commit": "ffcaf82450d398bddc5258ab2cd114b15c04106e",
+        "observed": "The pre-fix CLI failed in ezdxf after the home and profile variables were removed. The original repaired and current CLIs produced a readable STEP and DXF from isolated working directories under the same locked runtime.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "current_disposition_scope": "Historical CLI bytes tested alongside current supporting modules. This verifies the stripped-environment CAD command, not a newly packaged distribution."
       }
     },
     {
@@ -4191,7 +4237,7 @@
       "regression_test": [
         "Review linked verification rc1/inward/symmetric.log for F8-06. Reoriented the one-sided fixture into the solid. Both through-bores agree with the analytic result within 5.42e-20 cubic metres."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc1/inward/symmetric.log"
@@ -4206,6 +4252,19 @@
       "rc22_retest": {
         "evidence": "RC22/cad-full.xml",
         "scope": "Locked exact CAD regressions"
+      },
+      "rc23_final_status": "NOT_REPRODUCED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "baseline_source": "ff09785281a42a6ff1bbea2ab15c61cdc152f9a0",
+        "verified_source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+        "initial_remediation_commit": "ffcaf82450d398bddc5258ab2cd114b15c04106e",
+        "observed": "The historical symmetric midplane cut only removed half the bore. The historical repaired and current modules removed the whole bore, agreeing with the analytic volume. All one-sided controls kept the original half-bore response.",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_b48de55_SCALAR_AND_CAD_REPLAY.zip",
+        "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
+        "current_disposition_scope": "The exact circular midplane cut and one-sided controls, checked with independent STEP readback."
       }
     },
     {
@@ -9631,8 +9690,8 @@
     "original_assignment_sections": 34,
     "original_report_sections": 29,
     "original_finding_dispositions_in_current_register": {
-      "NOT_REPRODUCED": 3,
-      "FIXED_AND_REGRESSION_VERIFIED": 19,
+      "NOT_REPRODUCED": 1,
+      "FIXED_AND_REGRESSION_VERIFIED": 21,
       "PARTIALLY_REPAIRED": 2
     },
     "scope": "Original audit observations are quoted as preserved evidence. NOT_REPRODUCED describes the later RC register's frozen-baseline retest and does not negate a confirmed observation on the original 71618ed/ceec0e3 candidate."
