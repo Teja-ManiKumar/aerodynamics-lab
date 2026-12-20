@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 140 |
+| Fixed and regression-verified | 141 |
 | Partially repaired | 12 |
 | Detected and restricted | 10 |
 | Historical retest did not reproduce failure | 1 |
-| Total across the expanded audit | 163 |
+| Total across the expanded audit | 164 |
 
-The 140 verified fixes represent 85.9% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 141 verified fixes represent 86.0% of the expanded defect register. The other 23 findings account for 14.0%. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replays verified the incomplete assembly load ratio repair (A109), higher-scaling Results panel repair (UI12) and the ring and hex preset geometry and density repair (A110). The latest production source with targeted verification is `f0e7e138d1a07e2e8a020be788bd553cfc628ea6`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified airfoil and revolved preset geometry and the refusal of unsupported exact propeller and shell builds (A111). The latest production source with targeted verification is `0fe42905b88ab14a0b327d3fa097efdbe191fd09`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -46,6 +46,7 @@ The latest Windows replays verified the incomplete assembly load ratio repair (A
 - [Save shortcut and project state replay](ASTRA-F8-SAVE-SHORTCUT-REPLAY.md)
 - [Structural subset safety ratio and Results panel scaling](ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md)
 - [Ring duct and hex mount exact geometry consistency](ASTRA-F8-RADIAL-PRESET-GEOMETRY.md)
+- [Airfoil, revolved part and screening preset identity](ASTRA-F8-PART-PRESET-IDENTITY.md)
 
 ## Open requirements
 
@@ -53,8 +54,8 @@ The latest Windows replays verified the incomplete assembly load ratio repair (A
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
-| N03, UI14, A30 | Further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
-| D01, D15 | Explicit material and participation assignments for the default and legacy quad, and support for the quad's split cut cells. |
+| N03, UI14, A30 | Exact propeller and shell geometry, further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
+| D01, D15 | Explicit material and participation assignments for the default and legacy quad. Viscous analysis also needs support for the stock quad's split cut cells or a grid with sufficient solid-volume representation. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
 
