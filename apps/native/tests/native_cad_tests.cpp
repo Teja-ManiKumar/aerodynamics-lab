@@ -556,6 +556,28 @@ static void check_project_replacement_isolation() {
         wb->rebuild_geometry();
         LAB_CHECK(wb->save_project_file(source_path) && !wb->has_unsaved_changes());
         const auto current_on_disk = wb->doc_meta.loaded_target_jcs_sha256;
+        const auto version_path = root / ".local" / "state" / std::filesystem::path(versions.front().path);
+        const auto read_file = [](const std::filesystem::path &path) {
+            std::ifstream stream(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+        };
+        const auto version_bytes = read_file(version_path);
+        const auto newer_bytes = read_file(source_path);
+        LAB_CHECK(!version_bytes.empty() && version_bytes != newer_bytes);
+        LAB_CHECK(lab::atomic_write_file(version_path, newer_bytes).ok);
+        const auto current_arm_length = wb->params.arm_length_m;
+        LAB_CHECK(!wb->restore_version_snapshot(versions.front()));
+        LAB_CHECK(wb->params.arm_length_m == current_arm_length);
+        LAB_CHECK(wb->doc_meta.active_file_path == source_path.string());
+        LAB_CHECK(!wb->has_unsaved_changes());
+        LAB_CHECK(lab::atomic_write_file(version_path, version_bytes).ok);
+        auto bad_entry = versions.front();
+        bad_entry.path = source_path.string();
+        LAB_CHECK(!wb->restore_version_snapshot(bad_entry));
+        bad_entry = versions.front();
+        bad_entry.revision_id = lab::generate_uuid_v4();
+        LAB_CHECK(!wb->restore_version_snapshot(bad_entry));
+        LAB_CHECK(wb->params.arm_length_m == current_arm_length && !wb->has_unsaved_changes());
         LAB_CHECK(wb->restore_version_snapshot(versions.front()));
         LAB_CHECK(wb->has_unsaved_changes());
         LAB_CHECK(wb->params.arm_length_m == historical_arm_length);

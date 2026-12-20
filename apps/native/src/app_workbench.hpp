@@ -221,6 +221,8 @@ private:
     void draw_rc_hud();
     void draw_modals();
     void sync_feature_tree();
+    bool open_project_file_checked(const std::filesystem::path &path,
+                                   const lab::DocumentVersionEntry *version);
     void prepare_project_replacement(const std::string &project_id);
     void restore_study_history();
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);

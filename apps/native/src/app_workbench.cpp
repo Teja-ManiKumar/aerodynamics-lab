@@ -400,12 +400,23 @@ bool AppWorkbench::new_project(VehicleFamily family) {
 }
 
 bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
+    return open_project_file_checked(path, nullptr);
+}
+
+bool AppWorkbench::open_project_file_checked(const std::filesystem::path &path,
+                                             const lab::DocumentVersionEntry *version) {
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
         export_banner = "Open failed (cannot read file): " + path.string();
         return false;
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto raw_disk = lab::json::parse(text);
+    const std::string disk_digest = raw_disk ? lab::json::jcs_sha256_hex(*raw_disk) : std::string{};
+    if (version && (disk_digest.empty() || disk_digest != version->document_sha256)) {
+        export_banner = "Version restore failed: snapshot document digest does not match its index";
+        return false;
+    }
     AircraftDesignParams loaded{};
     DocumentIdentityMeta loaded_meta{};
     CameraOrbitState cam_cand = camera;
@@ -418,12 +429,16 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         export_banner = "Open failed (" + (err.empty() ? std::string("corrupt or unsupported JSON") : err) + "): " + path.string();
         return false;
     }
+    if (version && (loaded_meta.project_id != version->project_id ||
+                    loaded_meta.revision_id != version->revision_id ||
+                    loaded_meta.document_revision != version->document_revision)) {
+        export_banner = "Version restore failed: snapshot identity does not match its index";
+        return false;
+    }
     prepare_project_replacement(loaded_meta.project_id);
     loaded_meta.active_file_path = path.string();
     loaded_meta.loaded_target_file_path = path.string();
-    if (const auto raw_disk = lab::json::parse(text); raw_disk.has_value()) {
-        loaded_meta.loaded_target_jcs_sha256 = lab::json::jcs_sha256_hex(*raw_disk);
-    }
+    loaded_meta.loaded_target_jcs_sha256 = disk_digest;
     loaded_meta.source_asset_root = path.parent_path().string();
     loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                           ? doc_meta.recovery_session_id
@@ -745,14 +760,23 @@ std::vector<lab::DocumentVersionEntry> AppWorkbench::list_versions() const {
 
 bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &entry) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
-    const auto full_path = state_dir / std::filesystem::path(entry.path);
+    const std::filesystem::path id(entry.id);
+    const auto expected_path = std::filesystem::path("versions") / entry.project_id / id / "project.v2.json";
+    const auto full_path = state_dir / expected_path;
+    if (!lab::is_valid_uuid(entry.project_id) || id.empty() || id.has_root_path() ||
+        id.has_parent_path() || id == "." || id == ".." ||
+        std::filesystem::path(entry.path) != expected_path ||
+        !is_inside_immutable_versions_dir(state_dir, full_path)) {
+        export_banner = "Version restore failed: invalid snapshot path";
+        return false;
+    }
     const std::string prev_active = doc_meta.active_file_path;
     const std::string prev_loaded_target = doc_meta.loaded_target_file_path;
     const std::string prev_loaded_sha = doc_meta.loaded_target_jcs_sha256;
     const std::string prev_pid = doc_meta.project_id;
     const std::string prev_saved_doc_sha = last_saved_doc_sha_;
     const bool prev_restored_without_baseline = restored_without_saved_baseline_;
-    if (!open_project_file(full_path)) {
+    if (!open_project_file_checked(full_path, &entry)) {
         return false;
     }
     // Compare the working version against the primary document's saved state.
