@@ -275,6 +275,26 @@ def test_unset_structural_overrides_match_native_engineering_digest() -> None:
     assert legacy.engineering_input_sha256() != expected
 
 
+@pytest.mark.parametrize("field,value", [
+    ("generation", 2), ("document_revision", 2), ("revision_id", "24ec1360-b146-49b5-ba3d-718037f7a345"),
+])
+def test_recovery_refuses_a_pointer_with_mismatched_generation_identity(tmp_path, field, value) -> None:
+    project = tmp_path / "primary.v2.json"
+    doc = create_document_v2("Recovery generation identity")
+    saved = save_and_version_document_v2(doc, tmp_path, project)
+    pointer = Path(saved["recovery_path"]).parent.parent / "committed.v2.json"
+    original = pointer.read_bytes()
+    mutated = json.loads(original)
+    mutated[field] = value
+    pointer.write_text(json.dumps(mutated), encoding="utf-8")
+    restored_path = tmp_path / "restored.v2.json"
+    with pytest.raises(ProjectWorkflowError, match="mismatch") as err:
+        recover_last_valid_document_v2(project, restore_to=restored_path)
+    assert err.value.category == "corrupt_recovery" and not restored_path.exists()
+    pointer.write_bytes(original)
+    assert recover_last_valid_document_v2(project)["recovered"]
+
+
 def test_legacy_python_null_override_recovery_preserves_current_evidence(tmp_path: Path) -> None:
     doc = create_document_v2("Legacy Python recovery digest")
     legacy_digest = doc.legacy_null_materials_sha256()

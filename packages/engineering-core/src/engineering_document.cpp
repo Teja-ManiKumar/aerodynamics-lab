@@ -3489,7 +3489,8 @@ bool recover_project_snapshot_cpp(
     std::string *error_out,
     const std::filesystem::path &restore_assets_to_root,
     std::uint64_t *out_generation,
-    std::string *out_error_category) {
+    std::string *out_error_category,
+    std::filesystem::path *out_verified_asset_root) {
     auto fail = [&](const char *cat, const std::string &msg) -> bool {
         if (out_error_category) *out_error_category = cat;
         if (error_out) *error_out = msg;
@@ -3507,6 +3508,7 @@ bool recover_project_snapshot_cpp(
     std::filesystem::path man_path;
     std::string committed_doc_sha;
     std::string committed_rev_id;
+    int committed_doc_rev = 0;
     std::uint64_t gen_num = 0;
     bool has_committed_ptr = false;
 
@@ -3534,9 +3536,12 @@ bool recover_project_snapshot_cpp(
             return fail("corrupt_recovery", "Committed recovery pointer has invalid generation_dir");
         }
         std::int64_t g = 0;
-        if (cp->find("generation") && cp->find("generation")->try_i64(g) && g >= 1) {
-            gen_num = static_cast<std::uint64_t>(g);
+        if (!cp->find("generation") || !cp->find("generation")->try_i64(g) || g < 1 ||
+            !cp->find("document_revision") || !cp->find("document_revision")->try_int(committed_doc_rev) ||
+            committed_doc_rev < 1) {
+            return fail("corrupt_recovery", "Committed recovery pointer has invalid generation or document revision");
         }
+        gen_num = static_cast<std::uint64_t>(g);
         if (cp->find("document_sha256") && cp->find("document_sha256")->is_string()) {
             committed_doc_sha = cp->find("document_sha256")->get_string();
         }
@@ -3586,7 +3591,12 @@ bool recover_project_snapshot_cpp(
         return fail("corrupt_recovery", "Recovery manifest missing required digests or revision identity");
     }
     if (has_committed_ptr) {
-        if (committed_doc_sha != es_v->get_string() || (!committed_rev_id.empty() && committed_rev_id != rid_v->get_string())) {
+        std::int64_t manifest_generation = 0;
+        const auto *generation = mp->find("generation");
+        if (!generation || !generation->try_i64(manifest_generation) || manifest_generation < 1 ||
+            static_cast<std::uint64_t>(manifest_generation) != gen_num ||
+            committed_doc_sha != es_v->get_string() || committed_rev_id != rid_v->get_string() ||
+            committed_doc_rev != man_doc_rev) {
             return fail("corrupt_recovery", "Committed recovery pointer mismatches generation manifest");
         }
     }
@@ -3639,6 +3649,7 @@ bool recover_project_snapshot_cpp(
     }
 
     if (out_generation) *out_generation = gen_num;
+    if (out_verified_asset_root) *out_verified_asset_root = gen_dir;
     out_v2_json_text = std::move(text);
     return true;
 }

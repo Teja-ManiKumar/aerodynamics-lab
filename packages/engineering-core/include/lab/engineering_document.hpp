@@ -321,7 +321,8 @@ bool recover_project_snapshot_cpp(
     std::string *error_out = nullptr,
     const std::filesystem::path &restore_assets_to_root = {},
     std::uint64_t *out_generation = nullptr,
-    std::string *out_error_category = nullptr);
+    std::string *out_error_category = nullptr,
+    std::filesystem::path *out_verified_asset_root = nullptr);
 
 bool remove_all_long_safe(const std::filesystem::path &target);
 

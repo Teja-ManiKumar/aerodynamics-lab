@@ -458,20 +458,29 @@ def _verify_recovery_manifest_and_doc(
         raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing valid engineering_input_sha256", recoverable=False)
     if not expected_rev_id:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing revision_id", recoverable=False)
+    if committed_meta is not None:
+        generation = committed_meta.get("generation")
+        document_revision = committed_meta.get("document_revision")
+        if (type(generation) is not int or generation < 1 or
+                type(manifest.get("generation")) is not int or generation != manifest["generation"] or
+                type(document_revision) is not int or document_revision < 1 or
+                type(manifest.get("document_revision")) is not int or
+                document_revision != manifest["document_revision"] or
+                committed_meta.get("revision_id") != manifest.get("revision_id") or
+                committed_meta.get("document_sha256") != expected_sha):
+            raise ProjectWorkflowError("corrupt_recovery", "Committed pointer mismatches recovery manifest identity", recoverable=False)
 
     doc = inspect_and_validate_document_v2(snapshot_path.read_text(encoding="utf-8"), asset_root)
     if doc.metadata.project_id.lower() != expected_project_id.lower():
         raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot project_id mismatches requested project", recoverable=False)
     if doc.metadata.revision_id.lower() != expected_rev_id:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot revision_id mismatches manifest", recoverable=False)
+    if committed_meta is not None and doc.metadata.document_revision != manifest["document_revision"]:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot document_revision mismatches manifest", recoverable=False)
     if doc.fingerprint() != expected_sha:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
     if expected_eng_sha not in (doc.engineering_input_sha256(), doc.legacy_null_materials_sha256()):
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed engineering fingerprint check", recoverable=False)
-    if committed_meta is not None:
-        cmd_sha = committed_meta.get("document_sha256")
-        if not isinstance(cmd_sha, str) or cmd_sha != expected_sha:
-            raise ProjectWorkflowError("corrupt_recovery", "Committed pointer digest mismatches recovery manifest", recoverable=False)
     return doc, manifest
 
 

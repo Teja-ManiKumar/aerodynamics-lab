@@ -150,21 +150,6 @@ std::uint64_t read_committed_recovery_gen(const std::filesystem::path &state_dir
     return 0;
 }
 
-std::filesystem::path resolve_committed_recovery_dir(const std::filesystem::path &state_dir, const std::string &project_id) {
-    const auto rec_dir = state_dir / "recovery" / project_id;
-    const auto cpath = rec_dir / "committed.v2.json";
-    std::ifstream ifs(cpath, std::ios::binary);
-    if (ifs.is_open()) {
-        const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
-            if (const auto *gd = parsed->find("generation_dir"); gd && gd->is_string() && !gd->get_string().empty()) {
-                return rec_dir / gd->get_string();
-            }
-        }
-    }
-    return rec_dir;
-}
-
 } // namespace
 
 bool AppWorkbench::autosave_session() {
@@ -266,12 +251,11 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     std::string text;
     std::string err;
     std::uint64_t rec_gen = 0;
-    std::string err_cat;
-    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err, {}, &rec_gen, &err_cat)) {
+    std::filesystem::path gen_dir;
+    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err, {}, &rec_gen, nullptr, &gen_dir)) {
         export_banner = "Recovery failed: " + err;
         return false;
     }
-    const auto gen_dir = resolve_committed_recovery_dir(state_dir, project_id);
     AircraftDesignParams loaded{};
     DocumentIdentityMeta loaded_meta{};
     CameraOrbitState cam_cand = camera;
@@ -315,15 +299,9 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
 bool AppWorkbench::restore_last_session() {
     if (lab::is_valid_uuid(doc_meta.project_id)) {
         const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
-        std::string text;
-        std::string err;
-        if (lab::recover_project_snapshot_cpp(state_dir, doc_meta.project_id, text, &err)) {
-            return restore_recovery_for_project(doc_meta.project_id);
-        }
-        // Only fall back to legacy single-file autosave when no project-scoped generation or pointer existed at all
+        // Fall back to the legacy single-file autosave when there is no project-scoped store.
         if (std::filesystem::exists(state_dir / "recovery" / doc_meta.project_id)) {
-            export_banner = "Recovery failed: " + err;
-            return false;
+            return restore_recovery_for_project(doc_meta.project_id);
         }
     }
     const auto legacy_src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
