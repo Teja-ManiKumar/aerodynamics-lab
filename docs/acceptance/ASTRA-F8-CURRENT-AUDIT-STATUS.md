@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 143 verified fixes represent 86.7% of the expanded defect register. The other 22 findings account for 13.3%. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay verified frame screening and numerical presentation invariance on the original quad (D01). The latest production source with targeted verification is `86b9b81f076fd504c3a57bc97ed901c679e3ad12`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified component mass and gravity integration on the stock and archived quad frame (N08). The latest production source with targeted verification is `126626b0e4f266c8516f561ee78ac4164c4d626f`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -48,6 +48,7 @@ The latest Windows replay verified frame screening and numerical presentation in
 - [Airfoil, revolved part and screening preset identity](ASTRA-F8-PART-PRESET-IDENTITY.md)
 - [Study status after a change in analysis mesh](ASTRA-F8-STUDY-MESH-IDENTITY.md)
 - [Quad frame screening and presentation invariance](ASTRA-F8-QUAD-FRAME-SCREENING.md)
+- [Quad frame component mass and gravity integration](ASTRA-F8-QUAD-COMPONENT-MASS.md)
 
 ## Open requirements
 
@@ -56,7 +57,7 @@ The latest Windows replay verified frame screening and numerical presentation in
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
 | N03, UI14, A30 | Exact propeller and shell geometry, further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
-| D15, N08 | Viscous analysis needs support for the stock quad's split cut cells or a grid with sufficient solid-volume representation. Structural analysis needs a mass-consistent mesh, validated joints and assembly load transfer. |
+| D15, N08 | Viscous analysis needs support for the stock quad's split cut cells or a grid with sufficient solid-volume representation. Structural analysis needs resolved CAD overlaps, converged stiffness, validated joints and assembly load transfer. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
 
