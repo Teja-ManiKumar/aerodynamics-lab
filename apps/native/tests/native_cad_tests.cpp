@@ -1145,6 +1145,23 @@ int main() {
         LAB_CHECK(payload.find("\"op\": \"revolve\"") != std::string::npos);
         LAB_CHECK(payload.find("shell_section_7") != std::string::npos);
     }
+    {
+        aerolab::CustomPartParams propeller;
+        propeller.sketch_kind = aerolab::SketchShapeKind::CustomPropeller;
+        propeller.hole_radius_m = propeller.width_m;
+        LAB_CHECK(!aerolab::author_pitched_propeller(propeller, 18.0f));
+        LAB_CHECK(propeller.sketch_kind == aerolab::SketchShapeKind::CustomPropeller);
+        propeller.hole_radius_m = 0.008f;
+        propeller.circular_pattern_count = 4;
+        LAB_CHECK(aerolab::author_pitched_propeller(propeller, 18.0f));
+        LAB_CHECK(propeller.sketch_kind == aerolab::SketchShapeKind::FreeformBrep);
+        LAB_CHECK(propeller.freeform_features.size() == 6);
+        LAB_CHECK(propeller.freeform_features.front().op == aerolab::FreeformOpKind::ExtrudeBoss);
+        LAB_CHECK(propeller.freeform_features.back().op == aerolab::FreeformOpKind::ExtrudeCut);
+        for (std::size_t i = 1; i < 5; ++i)
+            LAB_CHECK(propeller.freeform_features[i].op == aerolab::FreeformOpKind::Loft);
+        LAB_CHECK(aerolab::build_part_occt_cad_payload_json(propeller, {}, {}, 1).find("shaft_bore") != std::string::npos);
+    }
 
     aerolab::AircraftDesignParams roundtrip_in;
     roundtrip_in.family = aerolab::VehicleFamily::VTOL;

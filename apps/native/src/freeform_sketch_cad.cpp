@@ -360,6 +360,99 @@ bool author_tapered_body_shell(CustomPartParams &part) {
     return true;
 }
 
+static float propeller_hub_radius(const CustomPartParams &part) {
+    return std::max(0.07f * part.length_m, 0.85f * part.width_m);
+}
+
+const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg) {
+    if (part.sketch_kind != SketchShapeKind::CustomPropeller)
+        return "Select Custom Propeller first.";
+    if (!std::isfinite(part.length_m) || !std::isfinite(part.width_m) || !std::isfinite(part.thickness_m) ||
+        part.length_m < 0.02f || part.width_m < 0.002f || part.thickness_m < 0.001f ||
+        part.width_m > 0.20f * part.length_m)
+        return "Use at least 20 mm diameter, 2 mm root chord, and 1 mm hub length. Chord may be up to one fifth of diameter.";
+    if (!std::isfinite(pitch_deg) || std::abs(pitch_deg) > 36.0f)
+        return "Blade section angle must be between -36 and 36 degrees.";
+    if (part.circular_pattern_count < 1 || part.circular_pattern_count > 6)
+        return "Choose two to six blades.";
+    const float bore = part.hole_radius_m;
+    if (!std::isfinite(bore) || bore < 0.0f || (bore > 0.0f && bore <= 0.00005f) ||
+        bore > 0.45f * propeller_hub_radius(part))
+        return "Use zero bore or a bore radius above 0.05 mm and within 45% of the hub radius.";
+    return nullptr;
+}
+
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg) {
+    if (pitched_propeller_input_error(part, pitch_deg)) return false;
+    const float hub_radius = propeller_hub_radius(part);
+    const float root_radius = 0.55f * hub_radius;
+    const float tip_radius = part.length_m * 0.5f;
+    const float tip_scale = 0.55f;
+    const float angle = pitch_deg * std::acos(-1.0f) / 180.0f;
+    std::vector<std::array<float, 2>> section;
+    float tangential_extent = 0.0f;
+    for (const auto &p : sample_naca4_airfoil("4412", 8)) {
+        const float x = (p.x - 0.5f) * part.width_m;
+        const float z = p.z * part.width_m;
+        const float tangential = x * std::cos(angle) - z * std::sin(angle);
+        section.push_back({tangential, x * std::sin(angle) + z * std::cos(angle)});
+        tangential_extent = std::max(tangential_extent, std::abs(tangential));
+    }
+    const float tip_offset = tangential_extent * tip_scale;
+    const float tip_station = std::sqrt(tip_radius * tip_radius - tip_offset * tip_offset);
+
+    FreeformSketchState hub;
+    hub.workplane.origin_m[2] = -0.5f * part.thickness_m;
+    hub.entities = {{"propeller_hub", FreeformEntityKind::Circle, false, true, 0, 0, 0, 0, hub_radius}};
+    FreeformCadFeature boss;
+    boss.op = FreeformOpKind::ExtrudeBoss;
+    boss.depth_m = part.thickness_m;
+    std::vector<FreeformCadFeature> features;
+    features.push_back(boss);
+
+    // Each closed pitched profile starts inside the hub. It lofts along a
+    // radial workplane normal before the CAD worker fuses it to the hub.
+    const int count = std::max(2, part.circular_pattern_count);
+    for (int blade = 0; blade < count; ++blade) {
+        const float azimuth = 2.0f * std::acos(-1.0f) * blade / count;
+        const float c = std::cos(azimuth), s = std::sin(azimuth);
+        FreeformCadFeature loft;
+        loft.op = FreeformOpKind::Loft;
+        loft.loft_offset_m = tip_station - root_radius;
+        loft.loft_scale = tip_scale;
+        auto &plane = loft.sketch.workplane;
+        plane.preset = "CUSTOM";
+        plane.origin_m = {root_radius*c, root_radius*s, 0};
+        plane.normal = {c, s, 0};
+        plane.u_axis = {-s, c, 0};
+        plane.v_axis = {0, 0, 1};
+        for (std::size_t i = 0; i < section.size(); ++i) {
+            const auto &a = section[i];
+            const auto &b = section[(i+1) % section.size()];
+            loft.sketch.entities.push_back({"blade_section_" + std::to_string(i), FreeformEntityKind::Line,
+                                            false, true, a[0], a[1], b[0], b[1]});
+        }
+        features.push_back(std::move(loft));
+    }
+    if (part.hole_radius_m > 0.0f) {
+        FreeformCadFeature bore;
+        bore.op = FreeformOpKind::ExtrudeCut;
+        bore.depth_m = 1.25f * part.thickness_m;
+        bore.sketch.workplane.origin_m[2] = 0.55f * part.thickness_m;
+        bore.sketch.entities = {{"shaft_bore", FreeformEntityKind::Circle, false, true, 0, 0, 0, 0,
+                                part.hole_radius_m}};
+        features.push_back(std::move(bore));
+    }
+    part.picked_face_id = -1;
+    part.sketch_kind = SketchShapeKind::FreeformBrep;
+    part.freeform_mode = true;
+    part.revolve_360 = false;
+    part.active_workplane = hub.workplane;
+    part.freeform_sketch = std::move(hub);
+    part.freeform_features = std::move(features);
+    return true;
+}
+
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
     const auto backup_entities = sketch.entities;
     std::unordered_map<std::string, std::size_t> by_id;
