@@ -14,13 +14,13 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 131 |
+| Fixed and regression-verified | 132 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
-| Historical retest did not reproduce failure | 7 |
+| Historical retest did not reproduce failure | 6 |
 | Total across the expanded audit | 161 |
 
-The 131 verified fixes represent 81.4% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 132 verified fixes represent 82.0% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The latest Windows replays verified structural refusal for unassigned CustomPart solids (F8-03), the cantilever accuracy repair (F8-02), pitch presentation isolation (N01) and VTOL actuator placement (N10). The latest production source with targeted verification is `7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
@@ -40,6 +40,7 @@ The latest Windows replays verified structural refusal for unassigned CustomPart
 - [Catalogue material consistency and rounded-part axis replay](ASTRA-F8-CATALOG-REPLAY.md)
 - [Structural material admission and paired cantilever verification](ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md)
 - [Pitch presentation and VTOL actuator input replay](ASTRA-F8-PITCH-AND-VTOL-FORCING.md)
+- [Pressure study attribution replay](ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md)
 
 ## Open requirements
 
