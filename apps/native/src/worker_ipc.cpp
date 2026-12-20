@@ -2279,7 +2279,6 @@ lab::json::Value build_owned_v2_doc_impl(
     prefs.set("open_tutorial_gallery", params.open_tutorial_gallery);
     prefs.set("open_polar_convergence", params.open_polar_convergence);
     prefs.set("open_peer_sharing", params.open_peer_sharing);
-    prefs.set("no_python_mode", params.no_python_mode);
     prefs.set("pdm_user", params.pdm_user);
     prefs.set("pdm_status_line", params.pdm_status_line);
     prefs.set("pick_face_action", params.pick_face_action);
@@ -3147,7 +3146,6 @@ bool WorkerIPC::load_document_v2_json(
         read_b(*prefs, "open_tutorial_gallery", cand.open_tutorial_gallery);
         read_b(*prefs, "open_polar_convergence", cand.open_polar_convergence);
         read_b(*prefs, "open_peer_sharing", cand.open_peer_sharing);
-        read_b(*prefs, "no_python_mode", cand.no_python_mode);
         if (const auto *pu = prefs->find("pdm_user"); pu && pu->is_string()) cand.pdm_user = pu->get_string();
         if (const auto *psl = prefs->find("pdm_status_line"); psl && psl->is_string()) cand.pdm_status_line = psl->get_string();
         read_i(*prefs, "pick_face_action", cand.pick_face_action);

@@ -360,10 +360,8 @@ bool AppWorkbench::restore_last_session() {
 
 bool AppWorkbench::new_project(VehicleFamily family) {
     reset_transient_results_and_replay(true);
-    const bool keep_no_py = params.no_python_mode;
     const DisplayUnitSystem keep_units = params.unit_system;
     params = AircraftDesignParams{};
-    params.no_python_mode = keep_no_py;
     params.unit_system = keep_units;
     freeform_ui = FreeformSketchUiState{};
     undo_stack_.clear();
@@ -1322,7 +1320,6 @@ void AppWorkbench::rebuild_geometry() {
 }
 
 void AppWorkbench::set_no_python_mode(bool enabled) {
-    params.no_python_mode = enabled;
     if (ipc_) {
         ipc_->set_no_python_mode(enabled);
     }

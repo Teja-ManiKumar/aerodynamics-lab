@@ -626,7 +626,6 @@ struct AircraftDesignParams {
     bool open_tutorial_gallery = false;
     bool open_polar_convergence = false;
     bool open_peer_sharing = false;
-    bool no_python_mode = false;
     CadNavPreset nav_preset = CadNavPreset::Standard;
     std::vector<VisualCtrlNodeState> ctrl_nodes{
         {0, "theta_ref", "input", 36.0f, 52.0f, 0.2, 0.0, 0.0, -1, -1, -1, -1},

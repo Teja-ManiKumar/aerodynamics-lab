@@ -867,7 +867,7 @@ void AppWorkbench::draw_menu_bar() {
             params.open_peer_sharing = !params.open_peer_sharing;
         }
         ImGui::Separator();
-        bool no_py = params.no_python_mode;
+        bool no_py = ipc_ && ipc_->no_python_mode();
         if (ImGui::MenuItem("Zero-Python C++20 Engine Mode (--no-python)", nullptr, &no_py)) {
             set_no_python_mode(no_py);
         }
