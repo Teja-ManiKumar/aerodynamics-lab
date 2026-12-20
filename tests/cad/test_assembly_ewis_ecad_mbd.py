@@ -65,6 +65,29 @@ def test_sat_obb_collision_sweep_exploded_and_xcaf_assembly_step(tmp_path: Path)
     assert "Propulsion_Left" in step_txt and "Tilt Boom" in step_txt
 
 
+@pytest.mark.parametrize("operation", ["sweep", "step"])
+def test_inconsistent_assembly_refuses_sweep_and_step_export(tmp_path: Path, operation: str) -> None:
+    spec = {
+        "bodies": [{"id": "base", "grounded": True}, {"id": "link"}],
+        "mates": [
+            {"id": "mount_a", "kind": "rigid", "parent_body": "base", "child_body": "link",
+             "anchor_parent_m": [0.3, 0.0, 0.0]},
+            {"id": "mount_b", "kind": "rigid", "parent_body": "base", "child_body": "link",
+             "anchor_parent_m": [0.5, 0.0, 0.0]},
+        ],
+    }
+    assert solve_mechanical_mates(spec)["valid"] is False
+    step_path = tmp_path / "invalid.step"
+    if operation == "step":
+        pytest.importorskip("cadquery")
+    with pytest.raises(ValueError, match="Invalid kinematic solution"):
+        if operation == "sweep":
+            sweep_mate_envelope(spec, steps=3)
+        else:
+            export_assembly_step_xcaf(spec, step_path)
+    assert not step_path.exists()
+
+
 def test_fastener_torque_preload_bearing_tearout_and_pattern_stacks() -> None:
     safe_j = evaluate_bolted_joint_mechanics({
         "thread_size": "M4",

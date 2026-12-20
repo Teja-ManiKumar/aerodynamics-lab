@@ -625,6 +625,8 @@ def sweep_mate_envelope(spec: dict[str, Any], steps: int = 9) -> dict[str, Any]:
         sub_spec["animate"] = True
         sub_spec["anim_time_s"] = t_anim
         sol = solve_mechanical_mates(sub_spec)
+        if not sol["valid"]:
+            raise ValueError(f"Invalid kinematic solution at envelope sample {s_idx}: inconsistent or disconnected mates")
         worst_clr = min(worst_clr, float(sol["min_clearance_mm"]))
         if sol["any_interference"]:
             collisions.append({"step": s_idx, "frac": round(frac, 3), "pairs": sol["interference_pairs"]})
@@ -652,6 +654,8 @@ def export_assembly_step_xcaf(spec: dict[str, Any], step_path) -> dict[str, Any]
     from OCP.gp import gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
 
     sol = solve_mechanical_mates(spec)
+    if not sol["valid"]:
+        raise ValueError("Invalid kinematic solution: inconsistent or disconnected mates; STEP export refused")
     pose_by_id = {p["body_id"]: p for p in sol["body_poses"]}
     bodies = spec.get("bodies", [])
     asm_name = str(spec.get("assembly_name", "AerodynamicsLab_Assembly")).strip() or "AerodynamicsLab_Assembly"
