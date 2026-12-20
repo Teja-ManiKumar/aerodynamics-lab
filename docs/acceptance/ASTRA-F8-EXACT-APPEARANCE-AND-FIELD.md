@@ -6,7 +6,7 @@ The paired workbench and renderer probes used the archived production OCCT worke
 
 The historical build at `88c241554247f41b27a76cf0b00c9548f28c5820` solved the exact solid, producing 368 surface stress values with a maximum of 0.0362688 MPa. Selecting von Mises shading produced 378 display vertices, all with zero scalar values. The custom-part branch returned before applying the surface fields.
 
-The current build produced 368 values with a maximum of 0.0357411 MPa. Its presentation scene had 292 finite positive stress values among the 378 display vertices, with maximum 0.0357411 MPa. The underlying solver flagged a mass mismatch and withheld its factor of safety. This verifies field transport for the exact solid and preserves the unqualified structural status.
+The current build produced 368 values with a maximum of 0.0357411 MPa. Its presentation scene had 292 finite positive stress values among the 378 display vertices, with maximum 0.0357411 MPa. The premature return was removed at `bc7db8ec2134266174100ba9ebfa864dcd0e6aba`. The underlying solver flagged a mass mismatch and withheld its factor of safety. This verifies field transport for the exact solid and preserves the unqualified structural status.
 
 ## UI10 finish controls
 

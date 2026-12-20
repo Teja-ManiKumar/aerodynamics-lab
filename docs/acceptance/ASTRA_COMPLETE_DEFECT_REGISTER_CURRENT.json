@@ -6,7 +6,7 @@
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -28,11 +28,12 @@
     "ASTRA-F8-STRUCTURAL-ADMISSION-AND-BEAM.md",
     "ASTRA-F8-PITCH-AND-VTOL-FORCING.md",
     "ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md",
-    "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md"
+    "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md",
+    "ASTRA-F8-LEGEND-REPLAY.md"
   ],
   "status_counts": {
-    "NOT_REPRODUCED": 4,
-    "FIXED_AND_REGRESSION_VERIFIED": 134,
+    "NOT_REPRODUCED": 2,
+    "FIXED_AND_REGRESSION_VERIFIED": 136,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -3000,7 +3001,7 @@
           "source": "see test assertions on that revision"
         }
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "frozen-test/baseline-native-isolated.log",
@@ -3017,7 +3018,8 @@
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Scalar transfer, geometry, material, study and appearance regressions"
       },
-      "post_rc23_followup": {
+      "rc23_final_status": "NOT_REPRODUCED",
+      "prior_scalar_replay": {
         "reports": [
           "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
         ],
@@ -3026,6 +3028,19 @@
         "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
         "observed": "The real viscosity result displayed the wall y+ scale alongside a separately labeled constant-Cp overlay.",
         "current_disposition_scope": "Additional software verification for the named display path. The broader historical disposition remains recorded."
+      },
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-LEGEND-REPLAY.md",
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "baseline_source": "88c241554247f41b27a76cf0b00c9548f28c5820",
+        "repair_commit": "a460ad445b8981a779d3bafdbb1a793da383d5e1",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_LEGEND_REPLAY.zip",
+        "archive_sha256": "523eb4d4aa49185a5b5ecbbc80e7400bec72cce24897be6082bdefe852c3e67f",
+        "observed": "A synthetic VTOL field containing values from 2.4 to 240 drew a fixed 0–120 legend historically. The current viewport drew the actual 2.4–240 range, midpoint 121.20 and zero clipped samples. An earlier real viscous replay verifies the active legend and separate pressure overlay.",
+        "current_disposition_scope": "Original VTOL y+ display boundary and prior actual scalar field replay. General aerodynamic qualification remains open."
       }
     },
     {
@@ -3589,7 +3604,7 @@
         ],
         "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
         "baseline_source": "88c241554247f41b27a76cf0b00c9548f28c5820",
-        "repair_commit": "a460ad445b8981a779d3bafdbb1a793da383d5e1",
+        "repair_commit": "bc7db8ec2134266174100ba9ebfa864dcd0e6aba",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_EXACT_APPEARANCE_AND_FIELD.zip",
         "archive_sha256": "813a2671bb2e9267da816f2a7b99a6bac181275f5f140651b267428741907f44",
         "observed": "The original source had 368 nonzero-range solved surface-stress samples but all 378 display vertices carried zero. The current source maps finite solved stress to 292 vertices with the same exact mesh identity.",
@@ -3879,7 +3894,7 @@
       "regression_test": [
         "Review linked verification rc3/renders/damage.png for UI11. Peak FI 8.996e-12 remains nonzero. Independent packaged smoke view. No local field asserted."
       ],
-      "final_status": "NOT_REPRODUCED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Historical report is preserved. A narrow or missing retest cannot close this finding.",
       "evidence": [
         "rc3/renders/damage.png"
@@ -3891,7 +3906,8 @@
         "status": "RESOLVED_VERIFIED",
         "resolution": "Replaced fixed %.4f truncation with adaptive fmt_compact (%.2e below 0.01), making Damage FI = 1.195e-07 legible."
       },
-      "post_rc23_followup": {
+      "rc23_final_status": "NOT_REPRODUCED",
+      "prior_scalar_replay": {
         "reports": [
           "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
         ],
@@ -3900,6 +3916,19 @@
         "archive_sha256": "c72b2cba651ff67df0762597e855cece9f580bee86579c9d212ed9c4ef232dc5",
         "observed": "The real composite result rendered Peak FI = 6.529e-09 with Global Scalar Only and no local map.",
         "current_disposition_scope": "Additional software verification for the named display path. The broader historical disposition remains recorded."
+      },
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-LEGEND-REPLAY.md",
+          "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+        ],
+        "verified_source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+        "baseline_source": "a460ad445b8981a779d3bafdbb1a793da383d5e1",
+        "repair_commit": "bc7db8ec2134266174100ba9ebfa864dcd0e6aba",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_LEGEND_REPLAY.zip",
+        "archive_sha256": "523eb4d4aa49185a5b5ecbbc80e7400bec72cce24897be6082bdefe852c3e67f",
+        "observed": "The historical global-damage legend rounded an injected positive 1.195e-07 to 0.000. The current production viewport drew 1.195e-07 and no per-face map. A previous actual composite calculation also demonstrated nonzero scientific notation.",
+        "current_disposition_scope": "Original small global failure-index formatting and disclosure. Synthetic paired fixture and separate actual composite solver display evidence."
       }
     },
     {
