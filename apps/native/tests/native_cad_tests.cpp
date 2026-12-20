@@ -3008,6 +3008,17 @@ int main() {
         LAB_CHECK(wb_p3.scene.has_authoritative_custom_mass);
         LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 1.35) < 1e-6);
 
+        // A same-revision rebuild that cannot start must immediately revoke analysis authority.
+        const auto before_retry = wb_p3.doc_meta.engineering_input_sha256;
+        wb_p3.trigger_freeform_occt_build();
+        LAB_CHECK(wb_p3.doc_meta.engineering_input_sha256 == before_retry);
+        LAB_CHECK(wb_p3.brep_cache.validity_status == aerolab::GeometryValidityStatus::Failed);
+        LAB_CHECK(!wb_p3.analysis_scene.has_authoritative_custom_mass);
+        LAB_CHECK(wb_p3.analysis_scene.has_approximate_preview_geometry);
+        LAB_CHECK(wb_p3.brep_cache.last_valid_available);
+        wb_p3.run_nonlinear_fea_cpp();
+        LAB_CHECK(wb_p3.export_banner.find("non-authoritative preview") != std::string::npos);
+
         const std::filesystem::path fail_mesh_p = p3_root / "fail_occt.json";
         {
             std::ofstream ofs(fail_mesh_p);

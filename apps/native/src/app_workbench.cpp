@@ -1404,18 +1404,13 @@ void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
 void AppWorkbench::trigger_freeform_occt_build() {
     if (!ipc_) return;
     queued_occt_.reset();
-    // Suppression, deletion and explicit rebuild can enter directly from the
-    // history panel. Publish the revision before taking a worker snapshot.
-    if (compute_design_revision_hash(params) != last_engineering_rev_hash_) rebuild_geometry();
     cfd_fea_cache = EmbeddedCfdFeaCache{};
-    rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
-    const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    if (const auto v2_parsed = lab::json::parse(
-            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
-        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
-    }
-    brep_cache.last_attempted_rev_hash = rev_hash;
     brep_cache.validity_status = GeometryValidityStatus::Pending;
+    // An explicit rebuild can use the same design revision. Refresh the analysis
+    // scene and revoke authority from the previous B-Rep before dispatching.
+    rebuild_geometry();
+    const std::uint64_t rev_hash = last_engineering_rev_hash_;
+    brep_cache.last_attempted_rev_hash = rev_hash;
     brep_cache.status_summary = "OCCT B-Rep rebuild pending...";
     WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
     if (ipc_->is_busy()) {
@@ -1431,20 +1426,21 @@ void AppWorkbench::trigger_freeform_occt_build() {
     std::filesystem::remove(occt_out_p, ec);
     const std::string payload = build_part_occt_cad_payload_json(
         params.active_part, occt_out_p, ipc_->exports_dir(), rev_hash);
+    std::string failure;
     if (payload.empty()) {
         const auto error = params.active_part.stadium_error();
-        brep_cache = FreeformBrepCache{};
-        brep_cache.validity_status = GeometryValidityStatus::Failed;
-        brep_cache.last_attempted_rev_hash = rev_hash;
-        brep_cache.failure_reason = error ? error : "Overlapping plate patterns require explicit placement before exact build";
-        export_banner = "OCCT build refused: " + brep_cache.failure_reason;
-        rebuild_geometry();
+        failure = error ? error : "Overlapping plate patterns require explicit placement before exact build";
+    } else if (ipc_->launch_python_command("freeform-cad", payload, "", &ctx)) {
         return;
+    } else {
+        failure = ipc_->snapshot_status().summary_line;
     }
-    if (!ipc_->launch_python_command("freeform-cad", payload, "", &ctx)) {
-        brep_cache.validity_status = GeometryValidityStatus::Failed;
-        export_banner = brep_cache.status_summary = ipc_->snapshot_status().summary_line;
-    }
+    load_occt_mesh_json({}, brep_cache, failure);
+    brep_cache.last_attempted_rev_hash = rev_hash;
+    last_failed_feature_id.clear();
+    last_failed_feature_msg.clear();
+    export_banner = brep_cache.status_summary;
+    rebuild_geometry();
 }
 
 bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {

@@ -1119,7 +1119,8 @@ void AppWorkbench::draw_left_feature_tree() {
         ImGui::TextWrapped("FAILED FEATURE [%s]: %s", last_failed_feature_id.c_str(), last_failed_feature_msg.c_str());
         ImGui::PopStyleColor();
         if (brep_cache.last_valid_available) {
-            ImGui::TextDisabled("Retaining last valid B-Rep (historical study fallback).");
+            ImGui::TextWrapped("Previous exact B-Rep retained as history (design %016llx).",
+                               static_cast<unsigned long long>(brep_cache.last_valid_rev_hash));
         }
         ImGui::Separator();
     }
@@ -2277,7 +2278,7 @@ void AppWorkbench::draw_simulation_panel() {
                         short_sha(analysis_scene.analysis_mesh_sha256).c_str(),
                         short_sha(doc_meta.engineering_input_sha256).c_str());
 
-    const bool geom_ready = (!params.active_part.freeform_mode && !scene.has_approximate_preview_geometry) || brep_cache.occt_exact_brep;
+    const bool geom_ready = !analysis_scene.has_approximate_preview_geometry && !analysis_scene.indices.empty();
     ImGui::TextColored(geom_ready ? ImVec4(0.10f, 0.55f, 0.26f, 1.0f) : ImVec4(0.84f, 0.22f, 0.14f, 1.0f),
                        "1. Geometry Authority: %s",
                        geom_ready ? "Authoritative Assembled CAD Ready" : "Preview Only (Build OCCT B-Rep first)");
