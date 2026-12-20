@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 119 |
+| Fixed and regression-verified | 120 |
 | Partially repaired | 13 |
 | Detected and restricted | 10 |
 | Historical retest did not reproduce failure | 17 |
-| Total across the expanded audit | 159 |
+| Total across the expanded audit | 160 |
 
-The 119 verified fixes represent 74.8% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 120 verified fixes represent 75.0% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows verification reproduced and repaired the damage-legend and small-result defects (D09 and I01). Historical worker replays also verified the stripped-environment CAD command (F8-05) and centered symmetric cut (F8-06). The latest production source with targeted verification is `b48de5549f2f07ac54ec2b7142814f89c129b19c`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified that exact, case-variant and junction paths to the same profile share an activation channel (A107). The historical crash findings remain partial. The latest production source with targeted verification is `269b8fe7ff53e2b23805730d959810138994a46e`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -35,6 +35,7 @@ The latest Windows verification reproduced and repaired the damage-legend and sm
 - [Study history status and original native solver replay](ASTRA-F8-STUDY-STATUS.md)
 - [CAD rebuild authority, failed cut replay and quad solver limits](ASTRA-F8-CAD-AUTHORITY.md)
 - [Scientific display and historical CAD worker replay](ASTRA-F8-SCALAR-AND-CAD-REPLAY.md)
+- [Windows profile activation and path-alias replay](ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md)
 
 ## Open requirements
 

@@ -1,12 +1,12 @@
 {
-  "source": "b48de5549f2f07ac54ec2b7142814f89c129b19c",
+  "source": "269b8fe7ff53e2b23805730d959810138994a46e",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A106 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A107 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -21,11 +21,12 @@
     "ASTRA-F8-ORIGINAL-NATIVE-REPLAY.md",
     "ASTRA-F8-STUDY-STATUS.md",
     "ASTRA-F8-CAD-AUTHORITY.md",
-    "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md"
+    "ASTRA-F8-SCALAR-AND-CAD-REPLAY.md",
+    "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md"
   ],
   "status_counts": {
     "NOT_REPRODUCED": 17,
-    "FIXED_AND_REGRESSION_VERIFIED": 119,
+    "FIXED_AND_REGRESSION_VERIFIED": 120,
     "PARTIALLY_REPAIRED": 13,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -2249,6 +2250,13 @@
         "engineering_consequences": "Concurrent work may be lost. Ordinary foregrounding unproven.",
         "suggested_bounded_correction": "Reproduce manually on a disposable host with crash diagnostics before assigning cause.",
         "confidence": "Medium for association, low for cause"
+      },
+      "profile_launch_followup": {
+        "report": "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md",
+        "verified_source": "269b8fe7ff53e2b23805730d959810138994a46e",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip",
+        "archive_sha256": "df82ac3afc137a13d4badbf29b335f54bcd3a006295fe09739eed8b769a80b40",
+        "observation": "Twelve duplicate launches across exact, case-variant, and junction paths returned clean activation receipts on one Windows host. The separate profile remained open. The historical access violation mechanism and cross-host disposition remain unchanged."
       }
     },
     {
@@ -3273,6 +3281,13 @@
         "title": "Second Windows instance can exit with an access violation",
         "status": "RESOLVED_VERIFIED",
         "resolution": "Single-instance guard clean early exit tested 20/20 on Windows without crash or access violation."
+      },
+      "profile_launch_followup": {
+        "report": "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md",
+        "verified_source": "269b8fe7ff53e2b23805730d959810138994a46e",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip",
+        "archive_sha256": "df82ac3afc137a13d4badbf29b335f54bcd3a006295fe09739eed8b769a80b40",
+        "observation": "Twelve duplicate launches across exact, case-variant, and junction paths returned clean activation receipts on one Windows host. The separate profile remained open. The historical access violation mechanism and cross-host disposition remain unchanged."
       }
     },
     {
@@ -9669,6 +9684,43 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_b6bd39f_CAD_AUTHORITY.zip": "a9d5db24edf0667b4a908e3706b106e4f99cb6d569a0e365519126c1a2f60045"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A107",
+      "severity": "Medium",
+      "origin": "Astra Windows activation follow-up",
+      "description": "A case-variant name for the same Windows profile directory opens a second primary workbench.",
+      "reproduction": "Launch the desktop app with a disposable profile. Launch it again with the same state directory in different letter case.",
+      "expected_result": "All aliases to the same profile indicate activation of the same primary. A distinct profile opens independently.",
+      "baseline_actual_result": "The exact-spelling launch exited 0 with the existing-profile activation message. The case-variant launch opened a second main window.",
+      "root_cause": "The activation event name depended on the lexical path rather than the normalized Windows path of the opened configuration directory.",
+      "source_locations": [
+        "apps/native/src/profile_activation.hpp",
+        "apps/native/src/main.cpp",
+        "apps/native/tests/win32_activation_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Resolve the configuration directory through its Windows handle before deriving the existing-profile activation channel."
+      ],
+      "relevant_commit": [
+        "269b8fe7ff53e2b23805730d959810138994a46e"
+      ],
+      "post_repair_result": "Twelve real launches using exact spelling, a case variant, or a junction all exited 0 with the activation receipt. A separate profile and a replacement primary opened. Native activation and render smoke passed.",
+      "regression_test": [
+        "repaired/test.xml",
+        "repaired/replay.json",
+        "repaired/smoke.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "One Windows host, development executable, and the stated aliases. Foreground delivery and the historical cross-host exception remain outside this verification.",
+      "evidence": [
+        "ASTRA-F8-WINDOWS-PROFILE-LAUNCH.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip": "df82ac3afc137a13d4badbf29b335f54bcd3a006295fe09739eed8b769a80b40"
       },
       "historical_claim": {}
     }

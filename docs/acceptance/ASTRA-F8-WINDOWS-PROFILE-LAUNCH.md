@@ -1,0 +1,11 @@
+# Windows profile activation and path aliases
+
+The repair is in `269b8fe7ff53e2b23805730d959810138994a46e`. The preceding Windows development executable accepted two different spellings of the same profile directory as separate activation channels. An exact-path duplicate exited with code 0 and requested activation of the primary. Changing only `DisposableProfile` to `disposableprofile` opened another main window on the same profile.
+
+The repaired launcher opens the configuration directory and derives the activation channel from the normalized NT path resolved by Windows. The path is resolved from the open directory and handles case and junction aliases without lowercasing names that may be distinct on a case-sensitive filesystem. The Windows API returns the resolved target of a directory link. [Microsoft Win32 documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
+
+The Windows native activation test passed. Twelve launches of the rebuilt desktop executable exited successfully and emitted the existing-profile activation receipt. The replay covered four exact-path launches, four case-variant launches and four junction launches while an unrelated profile remained open. A new primary opened after the replay harness ended the original test process. The same executable passed its normal render smoke command. Contract export, registry, master plan, scientific dossier and capability matrix checks passed.
+
+The process replay verified exit codes and independent windows. It did not verify foreground focus delivery through Computer Use. The Windows Computer Use session failed to initialize its local assets. The existing S01/UI02 crash findings remain partial, with other accounts, machines and driver configurations untested. This follow-up establishes a separate path-identity defect and its repair.
+
+The local archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_269b8fe_PROFILE_LAUNCH.zip` contains 26 evidence files and a manifest. SHA-256 `df82ac3afc137a13d4badbf29b335f54bcd3a006295fe09739eed8b769a80b40`. Entry digests and ZIP integrity passed. The archive preserves the baseline binary identity, repaired launch receipts, reproducible harness, and test results.
