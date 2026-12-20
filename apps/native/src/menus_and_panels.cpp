@@ -2329,23 +2329,31 @@ void AppWorkbench::draw_simulation_panel() {
 
 void AppWorkbench::draw_results_panel() {
     ImGui::Begin("Results & Lineage");
+    const auto available_width = ImGui::GetContentRegionAvail().x;
+    const float full_width = std::max(
+        ImGui::CalcTextSize("Study Run History & Lineage").x + ImGui::GetFrameHeight(),
+        ImGui::CalcTextSize("Run Boundary Search (Modes 1-5)").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+    const bool compact = available_width < full_width;
     ImGui::TextWrapped("Colormap & Range Presentation Controls");
     if (params.show_isosurface && !cfd_fea_cache.isosurface_indices.empty()) {
         ImGui::TextWrapped("Pressure isosurface: Cp = %.4g", params.iso_threshold);
     }
-    ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Colormap LUT").x - ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted("Colormap LUT");
+    ImGui::SetNextItemWidth(-1.0f);
     const char *cmaps[] = {"ParaView Cool-Warm", "Viridis", "Plasma", "Turbo"};
     int cm_i = static_cast<int>(graphics.colormap);
-    if (ImGui::Combo("Colormap LUT", &cm_i, cmaps, 4)) {
+    if (ImGui::Combo("##Colormap LUT", &cm_i, cmaps, 4)) {
         graphics.colormap = static_cast<ColormapPreset>(cm_i);
         rebuild_geometry();
     }
-    if (ImGui::Checkbox("Unlit Scientific Coloring", &graphics.unlit_scientific)) rebuild_geometry();
+    if (ImGui::Checkbox(compact ? "Unlit Scientific###Unlit Scientific Coloring" : "Unlit Scientific Coloring",
+                        &graphics.unlit_scientific)) rebuild_geometry();
     if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("Unlit Scientific ColoringLock Manual Range").x + 3 * ImGui::GetFrameHeight()) ImGui::SameLine();
     if (ImGui::Checkbox("Lock Manual Range", &params.lock_scalar_range)) rebuild_geometry();
     if (params.lock_scalar_range) {
-        ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Disp Range").x - ImGui::GetStyle().ItemInnerSpacing.x);
-        if (ImGui::DragFloatRange2("Disp Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -5.0f, 1000.0f, "%.2f", "%.2f")) {
+        ImGui::TextUnformatted("Disp Range");
+        ImGui::SetNextItemWidth(-ImGui::GetStyle().ItemInnerSpacing.x - 1.0f);
+        if (ImGui::DragFloatRange2("##Disp Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -5.0f, 1000.0f, "%.2f", "%.2f")) {
             rebuild_geometry();
         }
     }
@@ -2359,17 +2367,20 @@ void AppWorkbench::draw_results_panel() {
                            study.structural_solver_label.empty() ? "Unavailable" : study.structural_solver_label.c_str(),
                            load);
         if (!cfd_fea_cache.cfd_source_study_id.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextDisabled("Coupled from CFD Study: %s", short_sha(cfd_fea_cache.cfd_source_study_id).c_str());
+            ImGui::PopTextWrapPos();
         }
     }
     ImGui::Separator();
 
-    if (ImGui::CollapsingHeader("Study Run History & Lineage", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(compact ? "Study History###Study Run History & Lineage" :
+                                        "Study Run History & Lineage", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::PushTextWrapPos(0.0f);
         if (study_history.empty()) {
             ImGui::TextDisabled("No CFD or FEA studies executed in this project session yet.");
         } else {
             // The ordinary dock is narrower than five readable columns. Wrap full study and source IDs.
-            ImGui::PushTextWrapPos(0.0f);
             for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
                 const auto index = static_cast<std::size_t>(it.base() - study_history.begin() - 1);
                 const std::string_view identity = study_evidence_status(index);
@@ -2396,11 +2407,13 @@ void AppWorkbench::draw_results_panel() {
                                       it->engineering_input_sha256.c_str());
                 }
             }
-            ImGui::PopTextWrapPos();
         }
+        ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
-    if (ImGui::CollapsingHeader("Virtual vs Real Evidence", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(compact ? "Evidence###Virtual vs Real Evidence" : "Virtual vs Real Evidence",
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::PushTextWrapPos(0.0f);
         const ImVec4 badge_col = (evidence.validation_status == "FAIL")
                                      ? ImVec4(0.82f, 0.16f, 0.16f, 1.0f)
                                      : ((evidence.validation_status == "UNVALIDATED_CUSTOM" || evidence.validation_status == "OUT_OF_ENVELOPE")
@@ -2412,7 +2425,8 @@ void AppWorkbench::draw_results_panel() {
             const double fraction = static_cast<double>(evidence.monte_carlo_passed) / evidence.monte_carlo_trials;
             std::snprintf(ready_buf, sizeof(ready_buf), "Sampled Margin Check (%d/%d): %.1f%%",
                           evidence.monte_carlo_passed, evidence.monte_carlo_trials, 100.0 * fraction);
-            ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0f, 18.0f), ready_buf);
+            ImGui::TextUnformatted(ready_buf);
+            ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0f, ImGui::GetFrameHeight()), "");
         } else {
             ImGui::TextDisabled("Sampled margin check not run");
         }
@@ -2421,7 +2435,9 @@ void AppWorkbench::draw_results_panel() {
             ImGui::TextDisabled("Development template / no measured match calculated here");
         }
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
-        if (ImGui::Button("Run Boundary Search (Modes 1-5)")) {
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button(compact ? "Boundary Search###Run Boundary Search (Modes 1-5)" :
+                                  "Run Boundary Search (Modes 1-5)")) {
             show_boundary_search_window = true;
             boundary_dirty = true;
         }
