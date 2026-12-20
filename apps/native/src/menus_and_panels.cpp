@@ -2327,6 +2327,10 @@ void AppWorkbench::draw_simulation_panel() {
     if (busy) {
         ImGui::ProgressBar(cfd_fea_cache.cfd_progress_frac, ImVec2(-1.0f, 16.0f));
         if (ImGui::Button("Cancel Running Native Solver", ImVec2(-1.0f, 0.0f))) cfd_cancel_flag.store(true);
+    } else if (!cfd_fea_cache.viscous_mesh_failure_detail.empty()) {
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", cfd_fea_cache.cfd_mesh_refusal_reason.c_str());
+        ImGui::TextWrapped("%s", cfd_fea_cache.viscous_mesh_failure_detail.c_str());
     }
 
     if (sim_changed) rebuild_geometry();

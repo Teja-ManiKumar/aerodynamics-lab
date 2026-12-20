@@ -2176,6 +2176,9 @@ ConformalCfdMesh build_cutcell_cfd_mesh(
                     }
                     if (n_comp > 1) {
                         ++res.split_cell_fragments_detected;
+                        if (res.split_grid_bricks_sample.size() < 8) {
+                            res.split_grid_bricks_sample.push_back({i, j, k});
+                        }
                     }
                 }
 

@@ -628,6 +628,15 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.unresolved_component_count = cut_cmesh.unresolved_component_count;
         res.fluid_region_count = cut_cmesh.fluid_region_count;
         res.source_solid_ids = cut_cmesh.component_solid_ids;
+        for (const int component : cut_cmesh.unresolved_component_ids) {
+            const int solid_id = cut_cmesh.component_solid_ids[component];
+            if (solid_id > 0) res.unresolved_solid_ids.push_back(solid_id);
+        }
+        auto &unresolved = res.unresolved_solid_ids;
+        std::sort(unresolved.begin(), unresolved.end());
+        unresolved.erase(std::unique(unresolved.begin(), unresolved.end()), unresolved.end());
+        res.split_cell_fragments_detected = cut_cmesh.split_cell_fragments_detected;
+        res.split_grid_bricks_sample = cut_cmesh.split_grid_bricks_sample;
         res.geometry_accuracy_status = cut_cmesh.geometry_accuracy_status;
         res.volume_error_rel = cut_cmesh.volume_error_rel;
         res.area_error_rel = cut_cmesh.area_error_rel;

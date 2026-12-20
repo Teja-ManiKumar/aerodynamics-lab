@@ -3899,6 +3899,24 @@ static void run_audit_remediation_native_tests() {
     wb->wait_for_native_solver();
     LAB_CHECK(!wb->cfd_fea_cache.has_viscous_3d);
     LAB_CHECK(wb->export_banner.find("SEVERE_SOLID_VOLUME_UNDERREPRESENTATION") != std::string::npos);
+    LAB_CHECK(wb->study_history.empty());
+    auto &mesh_detail = wb->cfd_fea_cache.viscous_mesh_failure_detail;
+    LAB_CHECK(mesh_detail.find("Grid 24 x 14 x 12") != std::string::npos);
+    LAB_CHECK(mesh_detail.find("Affected CAD solid IDs") != std::string::npos);
+    const auto coarse_detail = mesh_detail;
+    wb->params.explode_factor = 1.0f;
+    wb->rebuild_geometry();
+    LAB_CHECK(mesh_detail == coarse_detail);
+    wb->params.viscous_cfd_res = 1;
+    wb->rebuild_geometry();
+    LAB_CHECK(mesh_detail.empty());
+    wb->run_viscous_3d_cfd_cpp();
+    wb->wait_for_native_solver();
+    LAB_CHECK(!wb->cfd_fea_cache.has_viscous_3d && wb->study_history.empty());
+    LAB_CHECK(wb->export_banner.find("MULTI_FRAGMENT_SPLIT_CELL_DETECTED") != std::string::npos);
+    LAB_CHECK(mesh_detail.find("Grid 32 x 18 x 14") != std::string::npos);
+    LAB_CHECK(mesh_detail.find("split fluid faces") != std::string::npos);
+    LAB_CHECK(mesh_detail.find("Cell (") != std::string::npos);
 
     // Geometrically resolved thick closed CustomPart -> admissible 3D viscous CFD passes cleanly
     wb->new_project(aerolab::VehicleFamily::CustomPart);

@@ -324,6 +324,9 @@ struct ViscousCfdResult {
     int unresolved_component_count = 0;
     int fluid_region_count = 0;
     std::vector<int> source_solid_ids{};
+    std::vector<int> unresolved_solid_ids;
+    int split_cell_fragments_detected = 0;
+    std::vector<std::array<int, 3>> split_grid_bricks_sample;
     std::string geometry_accuracy_status = "UNINITIALIZED";
     bool gross_volume_guard_passed = false;
     bool domain_geometry_resolved = false;

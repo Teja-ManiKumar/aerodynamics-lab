@@ -823,6 +823,7 @@ struct EmbeddedCfdFeaCache {
     int n_actual_prism_cells = 0;
     int n_solid_elems = 0;
     std::string cfd_mesh_refusal_reason{};
+    std::string viscous_mesh_failure_detail;
     double integrated_cl = std::numeric_limits<double>::quiet_NaN();
     double integrated_cd = std::numeric_limits<double>::quiet_NaN();
     double cfd_ref_dynamic_pressure_pa = 0.0;

@@ -321,6 +321,7 @@ struct ConformalCfdMesh {
     double bg_total_vol_m3 = 0.0;
     bool solid_contained_in_domain = false;
     int split_cell_fragments_detected = 0;
+    std::vector<std::array<int, 3>> split_grid_bricks_sample;
     int requested_nx = 0;
     int requested_ny = 0;
     int requested_nz = 0;

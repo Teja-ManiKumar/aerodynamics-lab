@@ -471,6 +471,43 @@ std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &re
     return record.status;
 }
 
+std::string viscous_mesh_failure_detail(const lab::ViscousCfdResult &result) {
+    std::ostringstream detail;
+    detail.imbue(std::locale::classic());
+    detail << std::fixed << std::setprecision(1);
+    detail << "Grid " << result.nx << " x " << result.ny << " x " << result.nz << ".";
+    if (std::isfinite(result.volume_error_rel) && std::isfinite(result.area_error_rel)) {
+        detail << " Solid-volume error " << 100.0 * result.volume_error_rel
+               << "% and wall-area error " << 100.0 * result.area_error_rel << "%.";
+    }
+    if (result.unresolved_component_count > 0) {
+        detail << "\n" << result.unresolved_component_count << " of " << result.total_component_count
+               << " components contain no interior grid point.";
+        if (!result.unresolved_solid_ids.empty()) {
+            detail << " Affected CAD solid IDs";
+            const auto shown = std::min<std::size_t>(result.unresolved_solid_ids.size(), 8);
+            for (std::size_t i = 0; i < shown; ++i) detail << ' ' << result.unresolved_solid_ids[i];
+            if (shown < result.unresolved_solid_ids.size()) detail << " and " << result.unresolved_solid_ids.size() - shown << " more";
+            detail << '.';
+        }
+    }
+    if (result.split_cell_fragments_detected > 0) {
+        detail << "\nThe mesh detected split fluid faces in " << result.split_cell_fragments_detected
+               << " grid cells. Inspect the gaps and overlapping surfaces near these cell centers.";
+        detail << std::setprecision(4);
+        for (const auto &[i, j, k] : result.split_grid_bricks_sample) {
+            detail << "\nCell (" << i << ", " << j << ", " << k << ") at ("
+                   << 0.5 * (result.x_coords_m[i] + result.x_coords_m[i+1]) << ", "
+                   << 0.5 * (result.y_coords_m[j] + result.y_coords_m[j+1]) << ", "
+                   << 0.5 * (result.z_coords_m[k] + result.z_coords_m[k+1]) << ") m.";
+        }
+        detail << "\nIncrease clearance or prepare a simplified watertight fluid boundary before retrying.";
+    } else if (result.unresolved_component_count > 0) {
+        detail << "\nTry a finer grid or simplify the unresolved thin parts in a copy of the project.";
+    }
+    return detail.str();
+}
+
 } // namespace
 
 std::string_view AppWorkbench::study_evidence_status(std::size_t index) const {
@@ -1362,6 +1399,9 @@ void AppWorkbench::rebuild_geometry() {
     const bool discard_live_fields = cache_has_any && cache_stale;
     if (discard_live_fields) {
         cfd_fea_cache = EmbeddedCfdFeaCache{};
+    } else if (cache_stale && !cfd_fea_cache.viscous_mesh_failure_detail.empty()) {
+        cfd_fea_cache.viscous_mesh_failure_detail.clear();
+        cfd_fea_cache.cfd_mesh_refusal_reason.clear();
     }
     // Exact CAD can replace a procedural mesh without changing the document inputs.
     // Check saved studies even when there are no live fields, such as after Open.
@@ -1610,6 +1650,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         export_banner = done.export_banner;
         cfd_fea_cache = EmbeddedCfdFeaCache{};
         cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
+        cfd_fea_cache.viscous_mesh_failure_detail = std::move(done.updated_cache.viscous_mesh_failure_detail);
+        cfd_fea_cache.design_rev_hash = cur_rev;
+        cfd_fea_cache.project_id = done.project_id;
+        cfd_fea_cache.engineering_input_sha256 = done.engineering_input_sha256;
+        cfd_fea_cache.analysis_mesh_sha256 = done.analysis_mesh_sha256;
         cfd_fea_cache.cfd_mesh_refusal_reason = done.export_banner;
         cfd_fea_cache.status_summary = done.export_banner;
         rebuild_geometry();
@@ -1905,6 +1950,9 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.failed = true;
                 done.export_banner = "REFUSED 3D Viscous CFD (" +
                                      std::string(lab::mesh_status_name(r.mesh_status)) + ": " + r.termination_reason + ")";
+                if (r.mesh_status != lab::MeshStatus::OK && r.total_component_count > 0) {
+                    done.updated_cache.viscous_mesh_failure_detail = viscous_mesh_failure_detail(r);
+                }
             } else {
                 done.fluid_participant_ok = r.valid && r.converged;
                 done.struct_participant_ok = true;
