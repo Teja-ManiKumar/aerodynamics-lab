@@ -14,15 +14,15 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 137 |
-| Partially repaired | 13 |
+| Fixed and regression-verified | 139 |
+| Partially repaired | 12 |
 | Detected and restricted | 10 |
 | Historical retest did not reproduce failure | 1 |
-| Total across the expanded audit | 161 |
+| Total across the expanded audit | 162 |
 
-The 137 verified fixes represent 85.1% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 139 verified fixes represent 85.8% of the expanded defect register. Of the 24 original findings, 21 have verified repairs, one retains the later audit's `NOT_REPRODUCED` disposition, and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replays verified structural refusal for unassigned CustomPart solids (F8-03), the cantilever accuracy repair (F8-02), pitch presentation isolation (N01) and VTOL actuator placement (N10). The latest production source with targeted verification is `7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replays verified withholding a structural yield ratio for incomplete assembly loads (A109) and repaired high-scaling Results panel clipping (UI12). The latest production source with targeted verification is `e91e5530ba43193b8ad2fc587cc63f11e7f5d0d2`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -44,6 +44,7 @@ The latest Windows replays verified structural refusal for unassigned CustomPart
 - [Exact solid appearance and structural field replay](ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md)
 - [Scientific viewport legend replay](ASTRA-F8-LEGEND-REPLAY.md)
 - [Save shortcut and project state replay](ASTRA-F8-SAVE-SHORTCUT-REPLAY.md)
+- [Structural subset safety ratio and Results panel scaling](ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md)
 
 ## Open requirements
 
@@ -54,7 +55,6 @@ The latest Windows replays verified structural refusal for unassigned CustomPart
 | N03, UI14, A30 | Further exact topology/edit combinations, material and mesh comparisons, and validated analysis of arbitrary geometries. |
 | D01, D15 | Explicit material and participation assignments for the default and legacy quad, and support for the quad's split cut cells. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
-| UI12 | Further dense-panel and display-scaling coverage. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.

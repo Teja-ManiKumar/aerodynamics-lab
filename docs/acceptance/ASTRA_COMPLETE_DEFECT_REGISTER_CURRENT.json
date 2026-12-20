@@ -1,12 +1,12 @@
 {
-  "source": "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66",
+  "source": "e91e5530ba43193b8ad2fc587cc63f11e7f5d0d2",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -30,12 +30,13 @@
     "ASTRA-F8-PRESSURE-LINEAGE-REPLAY.md",
     "ASTRA-F8-EXACT-APPEARANCE-AND-FIELD.md",
     "ASTRA-F8-LEGEND-REPLAY.md",
-    "ASTRA-F8-SAVE-SHORTCUT-REPLAY.md"
+    "ASTRA-F8-SAVE-SHORTCUT-REPLAY.md",
+    "ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md"
   ],
   "status_counts": {
     "NOT_REPRODUCED": 1,
-    "FIXED_AND_REGRESSION_VERIFIED": 137,
-    "PARTIALLY_REPAIRED": 13,
+    "FIXED_AND_REGRESSION_VERIFIED": 139,
+    "PARTIALLY_REPAIRED": 12,
     "DETECTED_AND_RESTRICTED": 10
   },
   "items": [
@@ -106,7 +107,7 @@
           "Inspect the last three saved evidence records"
         ],
         "expected": "Same assembled geometry, loading, mesh and response for all three.",
-        "actual": "204 → 216 → 204 elements. Displacement 0.0017627673 → 0.0004290796 → 0.0017627673 mm. Same input digest, revision and CURRENT status. Absolute values depend on stopped phase.",
+        "actual": "204 â†’ 216 â†’ 204 elements. Displacement 0.0017627673 â†’ 0.0004290796 â†’ 0.0017627673 mm. Same input digest, revision and CURRENT status. Absolute values depend on stopped phase.",
         "frequency": "One reversible A/B/A and two further variable pairs during playback. Two fixed-view repeats agreed.",
         "evidence": [
           "evidence/screenshots/121-assembled.jpeg",
@@ -117,7 +118,7 @@
           "test_projects/quad-latest.json",
           "evidence/logs/comparisons.json"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1388–1462 and 1871–1882, apps/native/src/cad_mesh_builder.cpp:607, apps/native/src/worker_ipc.cpp:1991",
+        "implementation": "apps/native/src/app_workbench.cpp:1388â€“1462 and 1871â€“1882, apps/native/src/cad_mesh_builder.cpp:607, apps/native/src/worker_ipc.cpp:1991",
         "engineering_consequences": "Design comparisons depend on presentation. Rounding masks the difference.",
         "suggested_bounded_correction": "Derive analysis mesh from frozen assembled geometry. Record its digest and add explode and replay invariance tests.",
         "confidence": "High"
@@ -209,7 +210,7 @@
           "evidence/screenshots/044-box-again.jpeg",
           "evidence/screenshots/045-swap.jpeg"
         ],
-        "implementation": "apps/native/src/worker_ipc.cpp:404–502, default rotary branch clamps rotor count to at least two",
+        "implementation": "apps/native/src/worker_ipc.cpp:404â€“502, default rotary branch clamps rotor count to at least two",
         "engineering_consequences": "Implies propulsion on a part without a defined installed propulsion system.",
         "suggested_bounded_correction": "Require explicit supported vehicle and propulsion binding before running. Keep part-only motion separate.",
         "confidence": "High"
@@ -293,7 +294,7 @@
           "Measure STEP or STL bounds"
         ],
         "expected": "Build displayed profile with current dimensions or request an explicit mode switch.",
-        "actual": "Preview .656 kg becomes a .455 kg six-face rectangular block. Rebuild unchanged. Export measures 80 × 100 × 36 mm.",
+        "actual": "Preview .656 kg becomes a .455 kg six-face rectangular block. Rebuild unchanged. Export measures 80 Ã— 100 Ã— 36 mm.",
         "frequency": "Two builds with different settings",
         "evidence": [
           "evidence/screenshots/036-width.jpeg",
@@ -304,7 +305,7 @@
           "evidence/exports/native_exports/custom_motor_arm.step",
           "test_projects/box.json"
         ],
-        "implementation": "apps/native/src/menus_and_panels.cpp:1432–1443 and apps/native/src/app_workbench.cpp near 1100",
+        "implementation": "apps/native/src/menus_and_panels.cpp:1432â€“1443 and apps/native/src/app_workbench.cpp near 1100",
         "engineering_consequences": "Loads, export and mass can refer to the wrong design.",
         "suggested_bounded_correction": "Use the selected profile as build input. Compare bounds and design revision before replacing preview.",
         "confidence": "High"
@@ -417,7 +418,7 @@
         "preconditions": "Windows RC, disposable user profile, default controls",
         "reproduction_steps": [
           "Run trainer flight then choose Multirotor",
-          "Separately run clean quad and open Δ Quad space.json during replay",
+          "Separately run clean quad and open Î” Quad space.json during replay",
           "Run embedded trainer solve then open Quad sample 2.json"
         ],
         "expected": "Remove or label old result with origin and freeze it separately.",
@@ -515,7 +516,7 @@
           "evidence/screenshots/099-storm.jpeg",
           "evidence/screenshots/100-storm-flight.jpeg"
         ],
-        "implementation": "apps/native/src/worker_ipc.cpp:437–464",
+        "implementation": "apps/native/src/worker_ipc.cpp:437â€“464",
         "engineering_consequences": "Failure diagnosis is confounded with an artificial change to the plant.",
         "suggested_bounded_correction": "Separate preflight refusal and reason from physically supported derating. Compare plant inputs with other checks held constant.",
         "confidence": "High"
@@ -618,8 +619,8 @@
           "Repeat with conflict-reverse.json",
           "Compare child quaternion, valid and loop flags"
         ],
-        "expected": "Reject simultaneous +90 and −90 degree drives on one shared axis.",
-        "actual": "Both valid, no inconsistent loop, two free DOF. Quaternion z changes from +.707107 to −.707107.",
+        "expected": "Reject simultaneous +90 and âˆ’90 degree drives on one shared axis.",
+        "actual": "Both valid, no inconsistent loop, two free DOF. Quaternion z changes from +.707107 to âˆ’.707107.",
         "frequency": "2/2 orders",
         "evidence": [
           "evidence/logs/cases/conflict.out.json",
@@ -752,7 +753,7 @@
           "Compare floor.json and no-material.json"
         ],
         "expected": "Reject nonpositive modulus. Flag assumptions and withhold unsupported margins.",
-        "actual": "−1 and −1e8 Pa give the same 12.955 mm and 395.567 FoS as 1 GPa. Empty input also returns FoS 22.813.",
+        "actual": "âˆ’1 and âˆ’1e8 Pa give the same 12.955 mm and 395.567 FoS as 1 GPa. Empty input also returns FoS 22.813.",
         "frequency": "2/2 invalid values plus empty object",
         "evidence": [
           "evidence/logs/cases/bad-modulus.out.json",
@@ -760,7 +761,7 @@
           "evidence/logs/cases/floor.out.json",
           "evidence/logs/cases/no-material.out.json"
         ],
-        "implementation": "packages/physics/structures/wingbox_fea_fsi.py:23–35",
+        "implementation": "packages/physics/structures/wingbox_fea_fsi.py:23â€“35",
         "engineering_consequences": "Invalid material input appears usable.",
         "suggested_bounded_correction": "Validate domains and report explicit provenance for any demonstration defaults.",
         "confidence": "High"
@@ -854,7 +855,7 @@
           "Repeat on invalid-closure.json and invalid-closure-reverse.json"
         ],
         "expected": "Refuse negative dimensions and unknown closures.",
-        "actual": "−1280 and −320 cells. Solver label echoes ABSENT or BAD_CLOSURE and coefficients are returned. Fidelity disclaimer is present.",
+        "actual": "âˆ’1280 and âˆ’320 cells. Solver label echoes ABSENT or BAD_CLOSURE and coefficients are returned. Fidelity disclaimer is present.",
         "frequency": "4/4 invalid cases",
         "evidence": [
           "evidence/logs/cases/invalid-grid.out.json",
@@ -862,7 +863,7 @@
           "evidence/logs/cases/invalid-closure.out.json",
           "evidence/logs/cases/invalid-closure-reverse.out.json"
         ],
-        "implementation": "packages/physics/aerodynamics/viscous_3d_cfd.py:16–96",
+        "implementation": "packages/physics/aerodynamics/viscous_3d_cfd.py:16â€“96",
         "engineering_consequences": "Malformed configuration resembles a successful calculation.",
         "suggested_bounded_correction": "Check finite positive dimensions and supported closure enum before dispatch.",
         "confidence": "High"
@@ -946,7 +947,7 @@
           "evidence/screenshots/116-refresh.jpeg",
           "evidence/screenshots/123-exploded.jpeg"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1504, apps/native/src/cad_mesh_builder.cpp:1328, apps/native/src/menus_and_panels.cpp:1277–1296, apps/native/src/viewport_gl.cpp:903",
+        "implementation": "apps/native/src/app_workbench.cpp:1504, apps/native/src/cad_mesh_builder.cpp:1328, apps/native/src/menus_and_panels.cpp:1277â€“1296, apps/native/src/viewport_gl.cpp:903",
         "engineering_consequences": "Reader may interpret a failure index as pressure.",
         "suggested_bounded_correction": "Bind field, units, scalar mapping and legend to the same result descriptor.",
         "confidence": "High"
@@ -1136,7 +1137,7 @@
           "evidence/screenshots/021-new.jpeg",
           "test_projects/project.v2.json"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:292–306 and 644–663",
+        "implementation": "apps/native/src/app_workbench.cpp:292â€“306 and 644â€“663",
         "engineering_consequences": "New baseline starts with prior collision.",
         "suggested_bounded_correction": "Initialize complete template and transient state before assigning a new identity.",
         "confidence": "High"
@@ -1248,7 +1249,7 @@
           "test_projects/Quad sample 2.json",
           "test_projects/roundtrip-Quad sample 2/same.json"
         ],
-        "implementation": "packages/shared-schemas/aeroforge_schemas/document_v2.py:514,854–869 and scripts/lab_project.py:813–825",
+        "implementation": "packages/shared-schemas/aeroforge_schemas/document_v2.py:514,854â€“869 and scripts/lab_project.py:813â€“825",
         "engineering_consequences": "Cross-runtime comparison loses currency despite no user change.",
         "suggested_bounded_correction": "Agree on explicit defaults and canonical hash. Test round trip before and after intentional edits. Retain conservative invalidation for real mismatches.",
         "confidence": "High"
@@ -1357,14 +1358,14 @@
           "Read parity and benchmark fields"
         ],
         "expected": "Reject invalid mass or out-of-range percentages.",
-        "actual": "DEVELOPMENT with parity_pass true for matching nonpositive masses. Echoes 999 or −5 percent. Physical acceptance stays false.",
+        "actual": "DEVELOPMENT with parity_pass true for matching nonpositive masses. Echoes 999 or âˆ’5 percent. Physical acceptance stays false.",
         "frequency": "3/3",
         "evidence": [
           "evidence/logs/cases/score-negative.out.json",
           "evidence/logs/cases/score-zero.out.json",
           "evidence/logs/cases/score-neg2.out.json"
         ],
-        "implementation": "packages/physics/validation/virtual_evidence_scorecard.py and scripts/lab_project.py:470–482",
+        "implementation": "packages/physics/validation/virtual_evidence_scorecard.py and scripts/lab_project.py:470â€“482",
         "engineering_consequences": "Invalid evidence inputs look numerically coherent.",
         "suggested_bounded_correction": "Require positive mass, validate ranges and separate supplied percentages from linked evidence.",
         "confidence": "High"
@@ -1466,7 +1467,7 @@
           "evidence/logs/cases/empty-wires.out.json",
           "evidence/logs/cases/wire-room.out.json"
         ],
-        "implementation": "packages/geometry/ewis_harness.py:92–202",
+        "implementation": "packages/geometry/ewis_harness.py:92â€“202",
         "engineering_consequences": "Absent engineering data reads as a successful check.",
         "suggested_bounded_correction": "Report applicability separately and require evaluable paths for compliance.",
         "confidence": "High"
@@ -1706,7 +1707,7 @@
           "Compare max_disp_mm and result_sha256"
         ],
         "expected": "An identifier presented as the result digest distinguishes results with different displacement.",
-        "actual": "Four displacements 0.00003, 0.00001, 0.00006 and 0.00002 mm share d75914cf…acc02. Only three counts, rounded CL and peak stress enter the digest.",
+        "actual": "Four displacements 0.00003, 0.00001, 0.00006 and 0.00002 mm share d75914cfâ€¦acc02. Only three counts, rounded CL and peak stress enter the digest.",
         "frequency": "Both pairs reproduced the collision in the summarized fields",
         "evidence": [
           "evidence/logs/material.txt",
@@ -1787,7 +1788,7 @@
           "Compare each captured job_in and job_out"
         ],
         "expected": "Fastener material affects fastener properties. A global equivalent stiffness requires a documented calculation and material basis.",
-        "actual": "Only design_rev_hash and global youngs_modulus_pa changed in the request. 42 → 110 → 42 GPa, displacement .00003 → .00001 → .00003 mm.",
+        "actual": "Only design_rev_hash and global youngs_modulus_pa changed in the request. 42 â†’ 110 â†’ 42 GPa, displacement .00003 â†’ .00001 â†’ .00003 mm.",
         "frequency": "Reversible desktop test plus direct worker variation",
         "evidence": [
           "evidence/screenshots/136-ti.jpeg",
@@ -1798,7 +1799,7 @@
           "evidence/logs/fastener.json",
           "evidence/logs/material.txt"
         ],
-        "implementation": "apps/native/src/freeform_sketch_cad.cpp:1306–1327",
+        "implementation": "apps/native/src/freeform_sketch_cad.cpp:1306â€“1327",
         "engineering_consequences": "Fastener choice replaces the stiffness assigned to the full structural model.",
         "suggested_bounded_correction": "Separate fastener and bulk material. Require explicit material or disclose homogeneous surrogate.",
         "confidence": "High"
@@ -2022,7 +2023,7 @@
           "Compare job_meta.json and actual requests in evidence/fastener"
         ],
         "expected": "Different engineering inputs must be distinguishable and unchanged inputs stable for one revision.",
-        "actual": "First trainer job reports the quad digest. Jobs 2 and 3 share 55de7ec3… despite different bulk E. Jobs 3 and 4 have identical payload and revision but 55de7ec3… vs 54f02893… metadata.",
+        "actual": "First trainer job reports the quad digest. Jobs 2 and 3 share 55de7ec3â€¦ despite different bulk E. Jobs 3 and 4 have identical payload and revision but 55de7ec3â€¦ vs 54f02893â€¦ metadata.",
         "frequency": "Two distinct mismatch patterns in one sequence. Exact timing relative to autosave may matter.",
         "evidence": [
           "evidence/screenshots/134-base.jpeg",
@@ -2032,7 +2033,7 @@
           "evidence/logs/fastener.json",
           "evidence/logs/digest.txt"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1127–1137 reads the cached document digest. Compare native live recomputation at 1447.",
+        "implementation": "apps/native/src/app_workbench.cpp:1127â€“1137 reads the cached document digest. Compare native live recomputation at 1447.",
         "engineering_consequences": "A recorded engineering digest cannot reliably attribute the job to the analyzed inputs.",
         "suggested_bounded_correction": "Compute the digest from the immutable launch snapshot. Record a distinct serialized request digest alongside it.",
         "confidence": "High"
@@ -2246,7 +2247,7 @@
           "Observe window then request activation through desktop automation"
         ],
         "expected": "Window remains available or orderly single-instance behavior.",
-        "actual": "Three extra windows disappeared, two recorded exit codes −1073741819 (0xC0000005). One had responded for about 48 s. No crash stack.",
+        "actual": "Three extra windows disappeared, two recorded exit codes âˆ’1073741819 (0xC0000005). One had responded for about 48 s. No crash stack.",
         "frequency": "2/2 instrumented exits, one earlier uninstrumented loss",
         "evidence": [
           "evidence/logs/third-exit.txt",
@@ -2409,14 +2410,14 @@
           "Compare push-top.json with explicit face and normal"
         ],
         "expected": "Require target face and compatible direction or produce a changed solid.",
-        "actual": "4 and 8 mm implicit pushes extend bounds yet volume stays .000288 m³. Explicit top push gives .000320 m³. Default direction may be tangent.",
+        "actual": "4 and 8 mm implicit pushes extend bounds yet volume stays .000288 mÂ³. Explicit top push gives .000320 mÂ³. Default direction may be tangent.",
         "frequency": "2 implicit vs 1 explicit",
         "evidence": [
           "evidence/logs/cases/cad-direct_push_pull.out.json",
           "evidence/logs/cases/push-another.out.json",
           "evidence/logs/cases/push-top.out.json"
         ],
-        "implementation": "packages/geometry/freeform_cad.py:1464–1489",
+        "implementation": "packages/geometry/freeform_cad.py:1464â€“1489",
         "engineering_consequences": "Degenerate or unintended result may pass validity checks.",
         "suggested_bounded_correction": "Check face, normal and nonzero solid effect.",
         "confidence": "Medium"
@@ -3040,7 +3041,7 @@
         "repair_commit": "a460ad445b8981a779d3bafdbb1a793da383d5e1",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_7a7fec4_LEGEND_REPLAY.zip",
         "archive_sha256": "523eb4d4aa49185a5b5ecbbc80e7400bec72cce24897be6082bdefe852c3e67f",
-        "observed": "A synthetic VTOL field containing values from 2.4 to 240 drew a fixed 0–120 legend historically. The current viewport drew the actual 2.4–240 range, midpoint 121.20 and zero clipped samples. An earlier real viscous replay verifies the active legend and separate pressure overlay.",
+        "observed": "A synthetic VTOL field containing values from 2.4 to 240 drew a fixed 0â€“120 legend historically. The current viewport drew the actual 2.4â€“240 range, midpoint 121.20 and zero clipped samples. An earlier real viscous replay verifies the active legend and separate pressure overlay.",
         "current_disposition_scope": "Original VTOL y+ display boundary and prior actual scalar field replay. General aerodynamic qualification remains open."
       }
     },
@@ -3975,7 +3976,7 @@
           "../widgets/historygreen2-1536/panel.png"
         ]
       ],
-      "final_status": "PARTIALLY_REPAIRED",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Synthetic display fixtures. Dense unrelated panels and other DPI settings require further review.",
       "evidence": [
         "widgets/historyred-1536/panel.png",
@@ -3992,6 +3993,19 @@
         "title": "Context and readability degrade on a working desktop",
         "status": "RESOLVED_VERIFIED",
         "resolution": "Widened Results table columns and improved docked viewport/inspector layout readability."
+      },
+      "rc23_final_status": "PARTIALLY_REPAIRED",
+      "post_rc23_followup": {
+        "reports": [
+          "ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md"
+        ],
+        "verified_source": "e91e5530ba43193b8ad2fc587cc63f11e7f5d0d2",
+        "baseline_source": "99f05e9d7d6cdc389b2cf0f1ad7e6146dfd8f305",
+        "repair_commit": "e91e5530ba43193b8ad2fc587cc63f11e7f5d0d2",
+        "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_e91e553_RESULTS_SCALE.zip",
+        "archive_sha256": "dfd18b5cf7de72fa5d3edfcd80101318e122f0a73bbbd8423462c7633b12ec5f",
+        "observed": "A real saved four-study panel at two narrow widths and three application font/style scales clipped titles, combo and result disclosures at 200 percent. Final direct render and manual-range/progress control cases had zero horizontal overflow and all study and source IDs in text receipts.",
+        "current_disposition_scope": "Original Results and Lineage panel case, including 100, 150 and 200 percent synthetic scaling. Other panels and actual monitor/driver coverage remain open."
       }
     },
     {
@@ -9108,7 +9122,7 @@
       "description": "Scaled startup could place window controls off screen",
       "reproduction": "At 125% scale and a 1920 by 1140 work area, start the regular window. Inspect the full frame, the material source, the wire line, the presentation slider and the Simulation panel. Resize, maximize and restore.",
       "expected_result": "Fit the decorated window and keep measured values and their provenance readable.",
-      "baseline_actual_result": "At 125% scale on 1920×1140 usable desktop, normal launch client at (233,231) sized 1924×1175. Window controls and inspector off-screen. Material provenance and wire values also cut off after maximizing.",
+      "baseline_actual_result": "At 125% scale on 1920Ã—1140 usable desktop, normal launch client at (233,231) sized 1924Ã—1175. Window controls and inspector off-screen. Material provenance and wire values also cut off after maximizing.",
       "root_cause": "Monitor scaling grew the requested client rectangle. The startup path never accounted for the taskbar or window frame. Inspector text and combo labels also exceeded the available column width.",
       "source_locations": [
         "apps/native/src/app_workbench.cpp",
@@ -9259,7 +9273,7 @@
       "id": "A90",
       "severity": "Medium",
       "origin": "Astra final regression",
-      "description": "RC19 validator source hash in the generated WP1–WP3 contract lock was stale.",
+      "description": "RC19 validator source hash in the generated WP1â€“WP3 contract lock was stale.",
       "reproduction": "Run the locked backend governance test and scripts/export_contracts.py --check on RC19.",
       "expected_result": "Generated source digest and the checked-in contract lock agree.",
       "baseline_actual_result": "RC19 contract export check and the corresponding backend test both failed with Contract lock differs: lock.json.",
@@ -9802,9 +9816,9 @@
       "id": "A104",
       "severity": "Medium",
       "origin": "Astra original desktop replay follow-up",
-      "description": "Worker Status can present the previous project’s terminal result after project replacement.",
+      "description": "Worker Status can present the previous projectâ€™s terminal result after project replacement.",
       "reproduction": "Run a flight in a quad and create a part, or request unsupported flight on a standalone part and create a trainer.",
-      "expected_result": "An idle or finished worker presents the new project’s ready status when the project changes. Session log history remains available.",
+      "expected_result": "An idle or finished worker presents the new projectâ€™s ready status when the project changes. Session log history remains available.",
       "baseline_actual_result": "The previous quad replay summary or standalone flight refusal remained visible on the unrelated project.",
       "root_cause": "The project context change did not clear inactive terminal status when no response mailbox was pending.",
       "source_locations": [
@@ -9954,7 +9968,7 @@
       "reproduction": "Open one saved project in two workbenches. Autosave edited inputs in the second. Restore an immutable older version in the first, then save.",
       "expected_result": "The first session retains its expected recovery generation and the stale write is refused.",
       "baseline_actual_result": "The older session silently adopted generation 2 and saved over it as generation 3 with the earlier engineering inputs.",
-      "root_cause": "The normal document open routine adopts the current recovery pointer. Same-project historical version restore preserved the primary digest without preserving the caller’s recovery base generation.",
+      "root_cause": "The normal document open routine adopts the current recovery pointer. Same-project historical version restore preserved the primary digest without preserving the callerâ€™s recovery base generation.",
       "source_locations": [
         "apps/native/src/app_workbench.cpp",
         "apps/native/tests/native_cad_tests.cpp"
@@ -9980,6 +9994,45 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A109",
+      "severity": "High",
+      "origin": "Astra structural participation follow-up",
+      "description": "A structural subset with unloaded excluded components can return a finite available assembly yield ratio.",
+      "reproduction": "Run the existing two-region body-and-lumped-equipment test with explicit exclusions and verified participating mass.",
+      "expected_result": "A subset without complete assembly load transfer must withhold the structural factor of safety.",
+      "baseline_actual_result": "The existing subset was nonauthoritative and omitted surface fields, but the recursive result retained an available finite ratio. A targeted assertion failed.",
+      "root_cause": "The subset wrapper revoked authoritative acceptance after the recursive solver had calculated and admitted an otherwise valid yield ratio.",
+      "source_locations": [
+        "packages/engineering-core/src/nonlinear_fea.cpp",
+        "packages/engineering-core/tests/test_amr_sparse.cpp"
+      ],
+      "implemented_repair": [
+        "Withhold the factor of safety when returning an incomplete assembly subset, preserving existing more specific refusal reasons."
+      ],
+      "relevant_commit": [
+        "cb1defb27b0db5f9295bf3a21a944ece173abd64"
+      ],
+      "post_repair_result": "The new assertion passes with UNAVAILABLE_INCOMPLETE_ASSEMBLY_LOADS. Incorrect mass retains UNAVAILABLE_UNVERIFIED_MESH_MASS. Native and engineering tests passed.",
+      "regression_test": [
+        "red.xml",
+        "green.xml",
+        "final.xml",
+        "dense-panels/exact.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Actual full quad joints, material participation, mount loads and assembly qualification remain open under D01, N08, A09 and A17.",
+      "evidence": [
+        "ASTRA-F8-STRUCTURAL-SUBSET-AND-RESULTS-SCALE.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_cb1defb_STRUCTURAL_SUBSET.zip",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_e91e553_RESULTS_SCALE.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_cb1defb_STRUCTURAL_SUBSET.zip": "4f92b427d0926a5e4cfa5ed44c28ae20a17fbf8fa7f6a6876c48e8f22911ff8d",
+        "ASTRA_EVIDENCE_e91e553_RESULTS_SCALE.zip": "dfd18b5cf7de72fa5d3edfcd80101318e122f0a73bbbd8423462c7633b12ec5f"
       },
       "historical_claim": {}
     }
