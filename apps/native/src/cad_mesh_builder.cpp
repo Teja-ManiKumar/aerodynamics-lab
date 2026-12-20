@@ -937,22 +937,7 @@ ScalarTransferFunction compute_scalar_transfer_function(
     ScalarTransferFunction tf;
     tf.unlit_scientific = gfx ? gfx->unlit_scientific : true;
     tf.preset = gfx ? gfx->colormap : ColormapPreset::ParaViewCoolWarm;
-    if (shading == ShadingMode::SurfaceCp || params.show_isosurface) {
-        tf.field = ScalarFieldId::Cp;
-        tf.field_label = "Pressure Cp";
-        tf.units_label = "-";
-        tf.data_min = -1.2f;
-        tf.data_max = 1.0f;
-        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_cp.empty()) {
-            float mn = std::numeric_limits<float>::infinity();
-            float mx = -std::numeric_limits<float>::infinity();
-            for (float v : cfd_fea->panel_cp) {
-                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
-                else ++tf.nan_count;
-            }
-            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
-        }
-    } else if (shading == ShadingMode::StressVonMises) {
+    if (shading == ShadingMode::StressVonMises) {
         tf.field = ScalarFieldId::StressVonMises;
         tf.field_label = "Von Mises";
         tf.units_label = "MPa";
@@ -1038,6 +1023,21 @@ ScalarTransferFunction compute_scalar_transfer_function(
         tf.data_min = -1.5f;
         tf.data_max = 1.5f;
         tf.available = true;
+    } else if (shading == ShadingMode::SurfaceCp || params.show_isosurface) {
+        tf.field = ScalarFieldId::Cp;
+        tf.field_label = "Pressure Cp";
+        tf.units_label = "-";
+        tf.data_min = -1.2f;
+        tf.data_max = 1.0f;
+        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_cp.empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->panel_cp) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
+        }
     }
     if (params.lock_scalar_range) {
         tf.disp_min = params.scalar_range_min;

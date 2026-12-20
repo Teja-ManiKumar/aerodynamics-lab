@@ -3907,6 +3907,22 @@ static void run_modernization_native_tests() {
             aerolab::ShadingMode::PlasticCompositeDamage, wb->params, &sc_cache);
         LAB_CHECK(tf_dmg.is_global_only && !tf_dmg.available);
 
+        auto overlay_params = wb->params;
+        overlay_params.show_isosurface = true;
+        sc_cache.panel_cp = {-0.5f, 0.25f};
+        sc_cache.panel_vm_mpa = {0.5f, 2.0f};
+        const auto dmg_with_overlay = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::PlasticCompositeDamage, overlay_params, &sc_cache);
+        LAB_CHECK(dmg_with_overlay.field == aerolab::ScalarFieldId::DamageGlobalSummary);
+        LAB_CHECK(dmg_with_overlay.is_global_only && !dmg_with_overlay.available);
+        const auto stress_with_overlay = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::StressVonMises, overlay_params, &sc_cache);
+        LAB_CHECK(stress_with_overlay.field == aerolab::ScalarFieldId::StressVonMises);
+        LAB_CHECK(stress_with_overlay.available && stress_with_overlay.disp_max == 2.0f);
+        const auto cp_overlay = aerolab::compute_scalar_transfer_function(
+            aerolab::ShadingMode::ShadedEdges, overlay_params, &sc_cache);
+        LAB_CHECK(cp_overlay.field == aerolab::ScalarFieldId::Cp && cp_overlay.available);
+
         for (auto cm : {aerolab::ColormapPreset::ParaViewCoolWarm, aerolab::ColormapPreset::Viridis,
                         aerolab::ColormapPreset::Plasma, aerolab::ColormapPreset::Turbo}) {
             const auto c0 = aerolab::eval_scientific_colormap(cm, 0.0f);

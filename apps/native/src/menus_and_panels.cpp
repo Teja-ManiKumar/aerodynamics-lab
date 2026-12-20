@@ -2323,6 +2323,9 @@ void AppWorkbench::draw_simulation_panel() {
 void AppWorkbench::draw_results_panel() {
     ImGui::Begin("Results & Lineage");
     ImGui::TextWrapped("Colormap & Range Presentation Controls");
+    if (params.show_isosurface && !cfd_fea_cache.isosurface_indices.empty()) {
+        ImGui::TextWrapped("Pressure isosurface: Cp = %.4g", params.iso_threshold);
+    }
     ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Colormap LUT").x - ImGui::GetStyle().ItemInnerSpacing.x);
     const char *cmaps[] = {"ParaView Cool-Warm", "Viridis", "Plasma", "Turbo"};
     int cm_i = static_cast<int>(graphics.colormap);

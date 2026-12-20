@@ -1766,7 +1766,10 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
             gl_->BlendFunc(gl33::GL_SRC_ALPHA_V, gl33::GL_ONE_MINUS_SRC_ALPHA_V);
             gl_->DepthMask(gl33::GL_FALSE_V);
         }
-        bind_mesh_common_uniforms(1, false, true, gcfg.enable_transparency ? 0.55f : 1.0f);
+        // The isosurface is a constant Cp shell. Its vertex tint remains
+        // available when the solid legend describes a different quantity.
+        const int iso_mode = tf.field == ScalarFieldId::Cp && tf.available ? 1 : 0;
+        bind_mesh_common_uniforms(iso_mode, false, true, gcfg.enable_transparency ? 0.55f : 1.0f);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 0);
         gl_->BindVertexArray(vao_iso_);
         gl_->DrawElements(gl33::GL_TRIANGLES_V, iso_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);

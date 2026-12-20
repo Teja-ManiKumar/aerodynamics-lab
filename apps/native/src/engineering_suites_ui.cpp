@@ -453,6 +453,7 @@ void draw_engineering_suites_window(
                 rebuild_geometry();
             }
             ImGui::Separator();
+            ImGui::PushTextWrapPos(0.0f);
             if (cfd_fea.has_nonlinear_fea) {
                 const auto &nf = cfd_fea.nonlinear_res;
                 ImGui::Text("Element: %s | Model: %s | Load: %s",
@@ -469,7 +470,7 @@ void draw_engineering_suites_window(
                             nf.equilibrium.reaction_force_total_n[1],
                             nf.equilibrium.reaction_force_total_n[2],
                             nf.equilibrium.energy_equilibrium_discrepancy_j);
-                ImGui::Text("Disp=%.3f mm (NL/Lin=%.3fx) | VM Gauss=%.1f / ElemAvg=%.1f / Nodal=%.1f MPa | EqP=%.5f",
+                ImGui::Text("Disp=%.4g mm (NL/Lin=%.3fx) | VM Gauss=%.4g / ElemAvg=%.4g / Nodal=%.4g MPa | EqP=%.4g",
                             nf.max_disp_mm, nf.geometric_nonlinear_ratio,
                             nf.equilibrium.peak_vm_gauss_mpa, nf.equilibrium.peak_vm_elem_avg_mpa,
                             nf.equilibrium.peak_vm_nodal_extrap_mpa, nf.peak_eq_plastic_strain);
@@ -492,12 +493,12 @@ void draw_engineering_suites_window(
                                        nf.used_synthetic_teaching_load ? " [SYNTHETIC_DEMO_LOAD]" : "");
                 }
                 if (nf.peak_contact_force_n > 0.0) {
-                    ImGui::Text("Impact Contact: Force=%.0f N | Peak Decel=%.1f g | Residual Dent=%.2f mm",
+                    ImGui::Text("Impact Contact: Force=%.0f N | Peak Decel=%.1f g | Residual Dent=%.4g mm",
                                 nf.peak_contact_force_n, nf.peak_impact_accel_g, nf.residual_dent_mm);
                 }
                 if (ImGui::BeginChild("##ply_tbl", ImVec2(0.0f, 125.0f), true)) {
                     for (const auto &pr : nf.ply_report) {
-                        ImGui::Text("#%d %s (%+.0f deg): s1=%.0f s2=%.0f MPa | TW=%.3f Hash=%.3f [%s]",
+                        ImGui::TextWrapped("#%d %s (%+.0f deg): s1=%.4g s2=%.4g MPa | TW=%.4g Hash=%.4g [%s]",
                                     pr.ply_index, pr.material.c_str(), pr.angle_deg,
                                     pr.sigma1_mpa, pr.sigma2_mpa, pr.tsai_wu_fi, pr.hashin_fi, pr.controlling_mode.c_str());
                     }
@@ -512,13 +513,14 @@ void draw_engineering_suites_window(
                             cf.termination_reason.c_str(), cf.equilibrium.structural_mass_kg,
                             cf.equilibrium.free_dof_rel_residual, cf.equilibrium.force_balance_discrepancy_n,
                             cf.equilibrium.equilibrium_verified ? "OK" : "FAIL");
-                ImGui::Text("Disp=%.3f mm | VM Gauss=%.1f / ElemAvg=%.1f / Nodal=%.1f MPa | Accepted=%s",
+                ImGui::Text("Disp=%.4g mm | VM Gauss=%.4g / ElemAvg=%.4g / Nodal=%.4g MPa | Accepted=%s",
                             cf.max_disp_mm, cf.equilibrium.peak_vm_gauss_mpa,
                             cf.equilibrium.peak_vm_elem_avg_mpa, cf.equilibrium.peak_vm_nodal_extrap_mpa,
                             cf.authoritative_result_accepted ? "YES" : "NO");
             } else {
                 ImGui::TextDisabled("Click 'Run Nonlinear / Composite FEA' to solve Total Lagrangian, J2 plasticity, Hashin CDM, or Bird-Strike.");
             }
+            ImGui::PopTextWrapPos();
             ImGui::EndTabItem();
         }
 
