@@ -352,8 +352,9 @@ void WorkerIPC::set_active_project_context(
     const std::string &revision_id,
     int doc_rev) {
     std::lock_guard lock(mu_);
+    const bool project_switched = !active_project_id_.empty() && active_project_id_ != project_id;
     const bool switched = !active_project_id_.empty() &&
-        (active_project_id_ != project_id || active_revision_id_ != revision_id || active_doc_revision_ != doc_rev);
+        (project_switched || active_revision_id_ != revision_id || active_doc_revision_ != doc_rev);
     active_project_id_ = project_id;
     active_revision_id_ = revision_id;
     active_doc_revision_ = doc_rev;
@@ -362,6 +363,12 @@ void WorkerIPC::set_active_project_context(
         const bool had_result = pending_result_.exchange(false);
         const bool had_mesh = pending_occt_mesh_.exchange(false);
         const bool had_field = pending_cfd_fea_.exchange(false);
+        if (project_switched && !busy_.load()) {
+            WorkerJobStatus ready;
+            ready.session_id = session_id_;
+            ready.log_lines = std::move(status_.log_lines);
+            status_ = std::move(ready);
+        }
         if (had_result || had_mesh || had_field) {
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             status_.result_superseded = true;

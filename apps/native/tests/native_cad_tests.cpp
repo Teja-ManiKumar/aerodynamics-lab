@@ -645,6 +645,25 @@ static void check_project_replacement_isolation() {
         LAB_CHECK(wb->restore_version_snapshot(versions.front()));
         LAB_CHECK(wb->doc_meta.project_id == source_id && wb->doc_meta.active_file_path.empty());
         LAB_CHECK(wb->has_unsaved_changes());
+
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
+        wb->set_no_python_mode(false);
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        const auto refusal = wb->worker()->snapshot_status();
+        LAB_CHECK(!refusal.last_ok && refusal.summary_line.find("6-DoF Sim Refused") != std::string::npos);
+        LAB_CHECK(wb->open_project_file(source_path));
+        const auto opened = wb->worker()->snapshot_status();
+        LAB_CHECK(opened.lifecycle_state == aerolab::WorkerLifecycleState::Idle && opened.last_ok);
+        LAB_CHECK(opened.summary_line.find("6-DoF Sim Refused") == std::string::npos);
+        LAB_CHECK(opened.session_id == refusal.session_id && opened.log_lines == refusal.log_lines);
+
+        wb->worker()->run_cpp_rk4_flight(wb->params, wb->evidence);
+        const auto completed = wb->worker()->snapshot_status();
+        LAB_CHECK(completed.last_ok && wb->evidence.has_trajectory);
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::FixedWing));
+        const auto created = wb->worker()->snapshot_status();
+        LAB_CHECK(created.lifecycle_state == aerolab::WorkerLifecycleState::Idle && created.last_ok);
+        LAB_CHECK(created.summary_line != completed.summary_line && !wb->evidence.has_trajectory);
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
