@@ -1563,6 +1563,13 @@ std::string compute_v2_engineering_input_sha256(const json::Value &doc_v2) {
                     }
                 }
                 subset.set(k, std::move(ps_norm));
+            } else if (std::string(k) == "discipline_params" && v->is_object()) {
+                json::Value dp_norm = *v;
+                std::erase_if(*std::get_if<json::Object>(&dp_norm.data), [](const auto &kv) {
+                    return kv.second.is_null() && (kv.first == "structural_material_id" ||
+                        kv.first == "structural_youngs_modulus_pa" || kv.first == "structural_yield_mpa");
+                });
+                subset.set(k, std::move(dp_norm));
             } else {
                 subset.set(k, *v);
             }
@@ -2182,12 +2189,12 @@ bool validate_v2_document_strict(
                 int iv = 0;
                 if (!v.try_int(iv)) return fail("invalid_project", "discipline_params." + k + " must be int");
             } else if (k == "structural_material_id") {
-                if (!v.is_string() || v.get_string().empty()) {
+                if (!v.is_null() && (!v.is_string() || v.get_string().empty())) {
                     return fail("invalid_project", "discipline_params.structural_material_id must be a non-empty string");
                 }
             } else if (k == "structural_youngs_modulus_pa" || k == "structural_yield_mpa") {
                 double d = 0.0;
-                if (!v.try_double(d) || d <= 0.0) {
+                if (!v.is_null() && (!v.try_double(d) || d <= 0.0)) {
                     return fail("invalid_project", "discipline_params." + k + " must be finite and > 0");
                 }
             } else {

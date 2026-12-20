@@ -3149,7 +3149,7 @@ bool WorkerIPC::load_document_v2_json(
         if (const auto *pu = prefs->find("pdm_user"); pu && pu->is_string()) cand.pdm_user = pu->get_string();
         if (const auto *psl = prefs->find("pdm_status_line"); psl && psl->is_string()) cand.pdm_status_line = psl->get_string();
         read_i(*prefs, "pick_face_action", cand.pick_face_action);
-        if (const auto *appearance = prefs->find("custom_part_appearance")) {
+        if (const auto *appearance = prefs->find("custom_part_appearance"); appearance && !appearance->is_null()) {
             auto &finish = cand.custom_part_appearance;
             const auto *preset = appearance->find("preset_id");
             const auto *color = appearance->find("base_color_srgb");

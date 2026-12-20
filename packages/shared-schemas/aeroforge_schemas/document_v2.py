@@ -773,6 +773,20 @@ class SectionCutV2(DocV2Model):
     flip: bool = False
 
 
+AppearanceChannel = Annotated[float, Field(ge=0.0, le=1.0, strict=True)]
+
+
+class CustomPartAppearanceV2(DocV2Model):
+    """Display-only PBR material authored by the native workbench."""
+
+    preset_id: str
+    base_color_srgb: tuple[AppearanceChannel, AppearanceChannel, AppearanceChannel]
+    metalness: AppearanceChannel
+    roughness: AppearanceChannel
+    f0: AppearanceChannel
+    opacity: AppearanceChannel
+
+
 class PresentationPreferencesV2(DocV2Model):
     unit_system: Literal["MetricSI", "AviationImperial"] = "MetricSI"
     nav_preset: Literal["Standard", "Fusion360", "SolidWorks", "Blender", "SiemensNX"] = "Standard"
@@ -808,6 +822,7 @@ class PresentationPreferencesV2(DocV2Model):
     pdm_user: str = "lead_eng"
     pdm_status_line: str = "Vault idle (Rev A IN_WORK)"
     pick_face_action: int = 0
+    custom_part_appearance: CustomPartAppearanceV2 | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 _DEFAULT_WORKPLANE_DICT = WorkplaneV2().model_dump(mode="json")
@@ -834,7 +849,7 @@ class EngineeringDocumentV2(DocV2Model):
     evidence_records: list[EvidenceRecordV2] = Field(default_factory=list)
     presentation_preferences: PresentationPreferencesV2 = Field(default_factory=PresentationPreferencesV2)
 
-    def engineering_input_payload(self) -> dict[str, Any]:
+    def engineering_input_payload(self, *, legacy_null_materials: bool = False) -> dict[str, Any]:
         """Authoritative engineering payload hashed for dependency invalidation.
         Excludes presentation_preferences, evidence_records, and mutable revision timestamps.
         """
@@ -842,6 +857,11 @@ class EngineeringDocumentV2(DocV2Model):
         ps = dict(full["part_studio"])
         if ps.get("active_workplane") == _DEFAULT_WORKPLANE_DICT:
             ps.pop("active_workplane", None)
+        discipline = full["discipline_params"]
+        if not legacy_null_materials:
+            for key in ("structural_material_id", "structural_youngs_modulus_pa", "structural_yield_mpa"):
+                if discipline[key] is None:
+                    del discipline[key]
         return {
             "schema_id": full["schema_id"],
             "document_version": full["document_version"],
@@ -850,7 +870,7 @@ class EngineeringDocumentV2(DocV2Model):
             "vehicle_params": full["vehicle_params"],
             "environment": full["environment"],
             "powertrain_selection": full["powertrain_selection"],
-            "discipline_params": full["discipline_params"],
+            "discipline_params": discipline,
             "part_studio": ps,
             "assembly": full["assembly"],
             "composite_layup": full["composite_layup"],
@@ -864,6 +884,10 @@ class EngineeringDocumentV2(DocV2Model):
     def engineering_input_sha256(self) -> str:
         return sha256(jcs_canonical_bytes(self.engineering_input_payload())).hexdigest()
 
+    def legacy_null_materials_sha256(self) -> str:
+        """Engineering digest used by earlier Python documents with unset overrides."""
+        return sha256(jcs_canonical_bytes(self.engineering_input_payload(legacy_null_materials=True))).hexdigest()
+
     def canonical_bytes(self) -> bytes:
         return jcs_canonical_bytes(self.model_dump(mode="json"))
 
@@ -871,9 +895,12 @@ class EngineeringDocumentV2(DocV2Model):
         return sha256(self.canonical_bytes()).hexdigest()
 
     def reconcile_evidence_staleness(self) -> "EngineeringDocumentV2":
-        cur_hash = self.engineering_input_sha256()
-        for ev in self.evidence_records:
-            if ev.status == "CURRENT" and ev.engineering_input_sha256 != cur_hash:
+        current = [ev for ev in self.evidence_records if ev.status == "CURRENT"]
+        if not current:
+            return self
+        accepted_hashes = {self.engineering_input_sha256(), self.legacy_null_materials_sha256()}
+        for ev in current:
+            if ev.engineering_input_sha256 not in accepted_hashes:
                 ev.status = "STALE"
         return self
 

@@ -466,7 +466,7 @@ def _verify_recovery_manifest_and_doc(
         raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot revision_id mismatches manifest", recoverable=False)
     if doc.fingerprint() != expected_sha:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
-    if doc.engineering_input_sha256() != expected_eng_sha:
+    if expected_eng_sha not in (doc.engineering_input_sha256(), doc.legacy_null_materials_sha256()):
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed engineering fingerprint check", recoverable=False)
     if committed_meta is not None:
         cmd_sha = committed_meta.get("document_sha256")

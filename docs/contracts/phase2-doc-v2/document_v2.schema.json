@@ -436,6 +436,73 @@
       "title": "ConventionsV2",
       "type": "object"
     },
+    "CustomPartAppearanceV2": {
+      "additionalProperties": false,
+      "description": "Display-only PBR material authored by the native workbench.",
+      "properties": {
+        "preset_id": {
+          "title": "Preset Id",
+          "type": "string"
+        },
+        "base_color_srgb": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            }
+          ],
+          "title": "Base Color Srgb",
+          "type": "array"
+        },
+        "metalness": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Metalness",
+          "type": "number"
+        },
+        "roughness": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Roughness",
+          "type": "number"
+        },
+        "f0": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "F0",
+          "type": "number"
+        },
+        "opacity": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Opacity",
+          "type": "number"
+        }
+      },
+      "required": [
+        "preset_id",
+        "base_color_srgb",
+        "metalness",
+        "roughness",
+        "f0",
+        "opacity"
+      ],
+      "title": "CustomPartAppearanceV2",
+      "type": "object"
+    },
     "CustomPartV2": {
       "additionalProperties": false,
       "properties": {
@@ -495,6 +562,19 @@
           "exclusiveMinimum": 0.0,
           "title": "Density Kg M3",
           "type": "number"
+        },
+        "density_override_source": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Density Override Source"
         },
         "freeform_mode": {
           "default": false,
@@ -782,6 +862,45 @@
           "default": 0.08726646259971647,
           "title": "Tail Tilt Rad",
           "type": "number"
+        },
+        "structural_material_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Structural Material Id"
+        },
+        "structural_youngs_modulus_pa": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Structural Youngs Modulus Pa"
+        },
+        "structural_yield_mpa": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Structural Yield Mpa"
         }
       },
       "title": "DisciplineParamsV2",
@@ -2059,6 +2178,17 @@
           "default": 0,
           "title": "Pick Face Action",
           "type": "integer"
+        },
+        "custom_part_appearance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomPartAppearanceV2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "PresentationPreferencesV2",

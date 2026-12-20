@@ -388,11 +388,21 @@ int main() {
         lab::json::Value v2_mat = *base_parsed;
         lab::json::Value v2_mat_norm;
         LAB_CHECK(lab::normalize_to_v2_document(v2_mat, v2_mat_norm).ok);
+        const auto unset_material_hash = lab::compute_v2_engineering_input_sha256(v2_mat_norm);
+        auto null_material = v2_mat_norm;
+        null_material.find_mut("discipline_params")->set("structural_material_id", nullptr);
+        null_material.find_mut("discipline_params")->set("structural_youngs_modulus_pa", nullptr);
+        null_material.find_mut("discipline_params")->set("structural_yield_mpa", nullptr);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(null_material) == unset_material_hash);
+        lab::json::Value normalized_null_material;
+        LAB_CHECK(lab::normalize_to_v2_document(null_material, normalized_null_material).ok);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(normalized_null_material) == unset_material_hash);
         v2_mat_norm.find_mut("discipline_params")->set("structural_material_id", "alu_6061_t6");
         v2_mat_norm.find_mut("discipline_params")->set("structural_youngs_modulus_pa", 68.9e9);
         v2_mat_norm.find_mut("discipline_params")->set("structural_yield_mpa", 276.0);
         lab::json::Value v2_out;
         LAB_CHECK(lab::normalize_to_v2_document(v2_mat_norm, v2_out).ok);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(v2_mat_norm) != unset_material_hash);
 
         lab::json::Value bad_mat = v2_mat_norm;
         bad_mat.find_mut("discipline_params")->set("structural_youngs_modulus_pa", -1.0);

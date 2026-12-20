@@ -230,6 +230,74 @@ def test_dependency_invalidation_preserves_evidence_and_ignores_presentation() -
     assert doc.evidence_records[0].summary == "Run 1 OK"
 
 
+def test_native_part_appearance_survives_worker_document_roundtrip(tmp_path: Path) -> None:
+    doc = create_document_v2("Native appearance compatibility")
+    expected_hash = doc.engineering_input_sha256()
+    native_payload = doc.model_dump(mode="json")
+    appearance = {
+        "preset_id": "custom", "base_color_srgb": [0.2, 0.5, 0.85],
+        "metalness": 0.18, "roughness": 0.61, "f0": 0.05, "opacity": 0.75,
+    }
+    native_payload["presentation_preferences"]["custom_part_appearance"] = appearance
+    loaded = inspect_and_validate_document_v2(json.dumps(native_payload))
+    assert loaded.engineering_input_sha256() == expected_hash
+    assert loaded.model_dump(mode="json")["presentation_preferences"]["custom_part_appearance"] == appearance
+
+    path = tmp_path / "appearance.v2.json"
+    save_and_version_document_v2(loaded, tmp_path, path)
+    reopened = inspect_and_validate_document_v2(path.read_text(encoding="utf-8"))
+    assert reopened.engineering_input_sha256() == expected_hash
+    assert reopened.model_dump(mode="json")["presentation_preferences"]["custom_part_appearance"] == appearance
+
+    native_payload["presentation_preferences"]["custom_part_appearance"]["opacity"] = 1.1
+    with pytest.raises(ProjectWorkflowError, match="opacity"):
+        inspect_and_validate_document_v2(json.dumps(native_payload))
+
+
+def test_unset_structural_overrides_match_native_engineering_digest() -> None:
+    doc = create_document_v2("Native optional-field identity")
+    native_payload = doc.model_dump(mode="json")
+    native_engineering = doc.engineering_input_payload()
+    fields = ("structural_material_id", "structural_youngs_modulus_pa", "structural_yield_mpa")
+    for key in fields:
+        native_payload["discipline_params"].pop(key, None)
+        native_engineering["discipline_params"].pop(key, None)
+    expected = sha256(jcs_canonical_bytes(native_engineering)).hexdigest()
+    loaded = EngineeringDocumentV2.model_validate(native_payload)
+    assert doc.engineering_input_sha256() == loaded.engineering_input_sha256() == expected
+    for key in fields:
+        native_payload["discipline_params"][key] = None
+    legacy = EngineeringDocumentV2.model_validate(native_payload)
+    assert legacy.engineering_input_sha256() == expected
+    legacy.discipline_params.structural_material_id = "alu_6061_t6"
+    legacy.discipline_params.structural_youngs_modulus_pa = 68.9e9
+    legacy.discipline_params.structural_yield_mpa = 276.0
+    assert legacy.engineering_input_sha256() != expected
+
+
+def test_legacy_python_null_override_recovery_preserves_current_evidence(tmp_path: Path) -> None:
+    doc = create_document_v2("Legacy Python recovery digest")
+    legacy_digest = doc.legacy_null_materials_sha256()
+    assert legacy_digest != doc.engineering_input_sha256()
+    doc.evidence_records.append(EvidenceRecordV2(
+        engineering_input_sha256=legacy_digest,
+        document_revision=doc.metadata.document_revision,
+        revision_id=doc.metadata.revision_id,
+    ))
+    project = tmp_path / "legacy.v2.json"
+    saved = save_and_version_document_v2(doc, tmp_path, project)
+    manifest_path = Path(saved["recovery_path"]).parent / "manifest.v2.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["engineering_input_sha256"] = legacy_digest
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    restored = recover_last_valid_document_v2(project)
+    assert restored["document"]["evidence_records"][0]["status"] == "CURRENT"
+    assert restored["document"]["evidence_records"][0]["engineering_input_sha256"] == legacy_digest
+    doc.vehicle_params.arm_length_m += 0.05
+    doc.reconcile_evidence_staleness()
+    assert doc.evidence_records[0].status == "STALE"
+
+
 def test_project_isolated_recovery_and_version_corruption_guard(tmp_path: Path) -> None:
     doc_a = create_document_v2("Proj A")
     doc_b = create_document_v2("Proj B")
