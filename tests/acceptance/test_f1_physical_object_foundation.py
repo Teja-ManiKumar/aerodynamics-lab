@@ -228,6 +228,60 @@ def test_f1_ui08_complete_boolean_cut_reports_feature_and_recovery_action(tmp_pa
     assert rebuilt["volume_m3"] == pytest.approx((0.06 * 0.04 - 0.02 * 0.01) * 0.012, rel=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("feature", "expected_stage", "detail"),
+    [
+        ({"op": "revolve", "angle_deg": 0.1}, "revolve", "angle_deg"),
+        ({"op": "loft", "loft_offset_m": 0.0}, "loft", "loft_offset_m"),
+        ({"op": "sweep", "path_points_m": [[0.0, 0.0, 0.0]]}, "sweep", "path_points_m"),
+        ({"op": "fillet", "radius_m": 0.0}, "fillet", "value must be"),
+        ({"op": "shell", "thickness_m": 0.0}, "shell", "wall thickness"),
+    ],
+    ids=["revolve-angle", "loft-offset", "sweep-path", "fillet-radius", "shell-thickness"],
+)
+def test_f1_ui08_feature_failure_retains_identity_through_worker(
+    tmp_path: Path, feature: dict, expected_stage: str, detail: str,
+) -> None:
+    pytest.importorskip("cadquery")
+    mesh = tmp_path / "occt_mesh.json"
+    exports = tmp_path / "exports"
+    sketch = {"entities": [
+        {"id": "profile", "kind": "rect", "center": [0.0, 0.0], "width_m": 0.06, "height_m": 0.04}
+    ]}
+    spec = {
+        "part_name": "CAD feature refusal",
+        "density_kg_m3": 2700.0,
+        "density_source": "analytical_verification_fixture",
+        "mesh_out_path": str(mesh),
+        "export_dir": str(exports),
+        "design_rev_hash": 871205,
+        "features": [
+            {"id": "base", "op": "extrude_boss", "depth_m": 0.012, "sketch": sketch},
+            {"id": "failed-feature", "sketch": sketch, **feature},
+        ],
+    }
+    inp = tmp_path / "request.json"
+    out = tmp_path / "result.json"
+    inp.write_text(json.dumps(spec), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "lab_project.py"), "freeform-cad", str(inp), str(out)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    failure = json.loads(mesh.read_text(encoding="utf-8"))
+    assert failure["ok"] is False and failure["status"] == "failed"
+    assert failure["design_rev_hash"] == 871205
+    assert failure["failed_feature"] == "failed-feature"
+    assert failure["failed_feature_idx"] == 1
+    assert failure["failed_op"] == feature["op"]
+    assert failure["failed_stage"] == expected_stage
+    assert detail in failure["error"]
+    assert not out.exists() and not exports.exists()
+
+
 def test_f1_uncertainty_and_omitted_material_fos_provenance() -> None:
     s_default = SourceInfo(source="Manufacturer summary sheet")
     assert s_default.uncertainty_source == "ASSUMED_DEFAULT"

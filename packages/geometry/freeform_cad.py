@@ -1213,9 +1213,11 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
         feat_id = str(feat.get("id") or f"feat_{f_idx}")
         history_builder: Any | None = None
 
-        if op in {"extrude_boss", "extrude_cut", "revolve"}:
-            stage = "sketch_constraints"
-            try:
+        # Preserve the active feature context for both explicit refusals and kernel exceptions.
+        stage = op
+        try:
+            if op in {"extrude_boss", "extrude_cut", "revolve"}:
+                stage = "sketch_constraints"
                 sk_spec = feat.get("sketch") or spec.get("sketch")
                 if not sk_spec:
                     raise ValueError(f"Feature #{f_idx} ({op}) missing sketch definition")
@@ -1235,673 +1237,676 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                 wire, origin_m, u_ax, v_ax, n_ax = _sketch_wire_cq(cq, solved["entities"], wp)
                 stage = "face_construction"
                 face = cq.Face.makeFromWires(wire)
-            except FreeformFeatureBuildError:
-                raise
-            except Exception as exc:
-                raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, str(exc)) from exc
 
-            if op in {"extrude_boss", "extrude_cut"}:
-                from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-                stage = "extrude_prism"
-                depth_m = float(feat.get("depth_m", 0.02))
-                if depth_m <= 1e-5:
-                    raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"{op} depth_m must be > 0.01 mm")
-                dir_sign = -1.0 if op == "extrude_cut" else 1.0
-                if bool(feat.get("flip_direction", False)):
-                    dir_sign *= -1.0
-                vec = n_ax * (dir_sign * depth_m * 1000.0)
-                if bool(feat.get("symmetric", False)) and op in {"extrude_boss", "extrude_cut"}:
-                    p_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(0.5 * vec).tolist())).Shape())
-                    n_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(-0.5 * vec).tolist())).Shape())
-                    prism = p_half.fuse(n_half)
-                else:
-                    maker = BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*vec.tolist()))
-                    maker.Build()
-                    prism = cq.Shape.cast(maker.Shape())
-                    history_builder = maker
-                if op == "extrude_boss":
-                    stage = "boolean_fuse"
-                    if solid is None:
-                        solid = prism
+                if op in {"extrude_boss", "extrude_cut"}:
+                    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+                    stage = "extrude_prism"
+                    depth_m = float(feat.get("depth_m", 0.02))
+                    if depth_m <= 1e-5:
+                        raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"{op} depth_m must be > 0.01 mm")
+                    dir_sign = -1.0 if op == "extrude_cut" else 1.0
+                    if bool(feat.get("flip_direction", False)):
+                        dir_sign *= -1.0
+                    vec = n_ax * (dir_sign * depth_m * 1000.0)
+                    if bool(feat.get("symmetric", False)) and op in {"extrude_boss", "extrude_cut"}:
+                        p_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(0.5 * vec).tolist())).Shape())
+                        n_half = cq.Shape.cast(BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*(-0.5 * vec).tolist())).Shape())
+                        prism = p_half.fuse(n_half)
                     else:
-                        fuser = BRepAlgoAPI_Fuse(solid.wrapped, prism.wrapped)
-                        fuser.Build()
-                        if not fuser.IsDone():
-                            raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean fuse failed in feature #{f_idx}")
-                        solid = cq.Shape.cast(fuser.Shape())
-                        history_builder = fuser
+                        maker = BRepPrimAPI_MakePrism(face.wrapped, gp_Vec(*vec.tolist()))
+                        maker.Build()
+                        prism = cq.Shape.cast(maker.Shape())
+                        history_builder = maker
+                    if op == "extrude_boss":
+                        stage = "boolean_fuse"
+                        if solid is None:
+                            solid = prism
+                        else:
+                            fuser = BRepAlgoAPI_Fuse(solid.wrapped, prism.wrapped)
+                            fuser.Build()
+                            if not fuser.IsDone():
+                                raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean fuse failed in feature #{f_idx}")
+                            solid = cq.Shape.cast(fuser.Shape())
+                            history_builder = fuser
+                    else:
+                        stage = "boolean_cut"
+                        if solid is None:
+                            raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, "extrude_cut requires an existing base solid body")
+                        cutter = BRepAlgoAPI_Cut(solid.wrapped, prism.wrapped)
+                        cutter.Build()
+                        if not cutter.IsDone():
+                            raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean cut failed in feature #{f_idx}")
+                        solid = cq.Shape.cast(cutter.Shape())
+                        history_builder = cutter
+                    feature_log.append(f"{op}:{depth_m*1000:.1f}mm")
+
+                elif op == "revolve":
+                    stage = "revolve"
+                    ang_deg = float(feat.get("angle_deg", 360.0))
+                    if not (0.5 <= ang_deg <= 360.0):
+                        raise ValueError("Revolve angle_deg must be within [0.5, 360.0]")
+                    ax_pt = feat.get("axis_origin_m", [0.0, 0.0])
+                    ax_dir2 = feat.get("axis_dir_2d", [1.0, 0.0])
+                    p3 = (origin_m + float(ax_pt[0]) * u_ax + float(ax_pt[1]) * v_ax) * 1000.0
+                    d3 = _norm3(float(ax_dir2[0]) * u_ax + float(ax_dir2[1]) * v_ax)
+                    ax1 = gp_Ax1(gp_Pnt(*p3.tolist()), gp_Dir(*d3.tolist()))
+                    try:
+                        maker = BRepPrimAPI_MakeRevol(face.wrapped, ax1, math.radians(ang_deg))
+                        maker.Build()
+                        if not maker.IsDone():
+                            raise ValueError("Open CASCADE did not complete the operation")
+                        rev = cq.Shape.cast(maker.Shape())
+                    except Exception as exc:
+                        raise FreeformFeatureBuildError(
+                            f_idx, feat_id, op, "revolve",
+                            f"Revolve failed. Check that the profile stays on one side of the axis. {exc}",
+                        ) from exc
+                    history_builder = maker
+                    solid = rev if solid is None else solid.fuse(rev)
+                    feature_log.append(f"revolve:{ang_deg:.0f}deg")
+
+            elif op in {"loft", "aero_loft"}:
+                stations = feat.get("stations") or []
+                aero_sections = feat.get("aero_sections") or []
+                wires_to_loft: list[Any] = []
+                if len(aero_sections) >= 2:
+                    # Parametric Class-A NACA airfoil sections positioned along span/sweep/dihedral
+                    from geometry.fixed_wing_cad import naca4_airfoil_coordinates
+                    for sec in aero_sections:
+                        code = str(sec.get("airfoil_code", "2412"))
+                        chord_mm = float(sec.get("chord_m", 0.25)) * 1000.0
+                        twist_rad = math.radians(float(sec.get("twist_deg", 0.0)))
+                        sx_mm = float(sec.get("x_m", 0.0)) * 1000.0
+                        sy_mm = float(sec.get("y_m", 0.0)) * 1000.0
+                        sz_mm = float(sec.get("z_m", 0.0)) * 1000.0
+                        coords = naca4_airfoil_coordinates(code, n_points_per_surface=18)
+                        pts3 = []
+                        ct, st = math.cos(twist_rad), math.sin(twist_rad)
+                        for xc_u, zc_u in coords[:-1]:
+                            xl = (0.25 - xc_u) * chord_mm
+                            zl = zc_u * chord_mm
+                            xr = xl * ct - zl * st + sx_mm
+                            zr = xl * st + zl * ct + sz_mm
+                            pts3.append(cq.Vector(xr, sy_mm, zr))
+                        edge = cq.Edge.makeSpline(pts3, periodic=True)
+                        wires_to_loft.append(cq.Wire.assembleEdges([edge]))
+                elif len(stations) >= 2:
+                    for st in stations:
+                        solved = solve_freeform_sketch(st)
+                        if not solved["converged"]:
+                            raise ValueError("Loft station sketch constraints did not converge")
+                        last_sketch_solved = solved
+                        wire, *_ = _sketch_wire_cq(cq, solved["entities"], st.get("workplane"))
+                        wires_to_loft.append(wire)
                 else:
-                    stage = "boolean_cut"
-                    if solid is None:
-                        raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, "extrude_cut requires an existing base solid body")
-                    cutter = BRepAlgoAPI_Cut(solid.wrapped, prism.wrapped)
-                    cutter.Build()
-                    if not cutter.IsDone():
-                        raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, f"Open CASCADE Boolean cut failed in feature #{f_idx}")
-                    solid = cq.Shape.cast(cutter.Shape())
-                    history_builder = cutter
-                feature_log.append(f"{op}:{depth_m*1000:.1f}mm")
-
-            elif op == "revolve":
-                ang_deg = float(feat.get("angle_deg", 360.0))
-                if not (0.5 <= ang_deg <= 360.0):
-                    raise ValueError("Revolve angle_deg must be within [0.5, 360.0]")
-                ax_pt = feat.get("axis_origin_m", [0.0, 0.0])
-                ax_dir2 = feat.get("axis_dir_2d", [1.0, 0.0])
-                p3 = (origin_m + float(ax_pt[0]) * u_ax + float(ax_pt[1]) * v_ax) * 1000.0
-                d3 = _norm3(float(ax_dir2[0]) * u_ax + float(ax_dir2[1]) * v_ax)
-                ax1 = gp_Ax1(gp_Pnt(*p3.tolist()), gp_Dir(*d3.tolist()))
-                try:
-                    maker = BRepPrimAPI_MakeRevol(face.wrapped, ax1, math.radians(ang_deg))
-                    maker.Build()
-                    if not maker.IsDone():
-                        raise ValueError("Open CASCADE did not complete the operation")
-                    rev = cq.Shape.cast(maker.Shape())
-                except Exception as exc:
-                    raise FreeformFeatureBuildError(
-                        f_idx, feat_id, op, "revolve",
-                        f"Revolve failed. Check that the profile stays on one side of the axis. {exc}",
-                    ) from exc
-                history_builder = maker
-                solid = rev if solid is None else solid.fuse(rev)
-                feature_log.append(f"revolve:{ang_deg:.0f}deg")
-
-        elif op in {"loft", "aero_loft"}:
-            stations = feat.get("stations") or []
-            aero_sections = feat.get("aero_sections") or []
-            wires_to_loft: list[Any] = []
-            if len(aero_sections) >= 2:
-                # Parametric Class-A NACA airfoil sections positioned along span/sweep/dihedral
-                from geometry.fixed_wing_cad import naca4_airfoil_coordinates
-                for sec in aero_sections:
-                    code = str(sec.get("airfoil_code", "2412"))
-                    chord_mm = float(sec.get("chord_m", 0.25)) * 1000.0
-                    twist_rad = math.radians(float(sec.get("twist_deg", 0.0)))
-                    sx_mm = float(sec.get("x_m", 0.0)) * 1000.0
-                    sy_mm = float(sec.get("y_m", 0.0)) * 1000.0
-                    sz_mm = float(sec.get("z_m", 0.0)) * 1000.0
-                    coords = naca4_airfoil_coordinates(code, n_points_per_surface=18)
-                    pts3 = []
-                    ct, st = math.cos(twist_rad), math.sin(twist_rad)
-                    for xc_u, zc_u in coords[:-1]:
-                        xl = (0.25 - xc_u) * chord_mm
-                        zl = zc_u * chord_mm
-                        xr = xl * ct - zl * st + sx_mm
-                        zr = xl * st + zl * ct + sz_mm
-                        pts3.append(cq.Vector(xr, sy_mm, zr))
-                    edge = cq.Edge.makeSpline(pts3, periodic=True)
-                    wires_to_loft.append(cq.Wire.assembleEdges([edge]))
-            elif len(stations) >= 2:
-                for st in stations:
-                    solved = solve_freeform_sketch(st)
+                    sk_spec = feat.get("sketch") or spec.get("sketch")
+                    if not sk_spec:
+                        raise ValueError("Loft requires either >=2 stations, >=2 aero_sections, or 1 base sketch + loft_offset_m")
+                    solved = solve_freeform_sketch(sk_spec)
                     if not solved["converged"]:
-                        raise ValueError("Loft station sketch constraints did not converge")
+                        raise ValueError("Loft base sketch failed constraints")
                     last_sketch_solved = solved
-                    wire, *_ = _sketch_wire_cq(cq, solved["entities"], st.get("workplane"))
-                    wires_to_loft.append(wire)
-            else:
-                sk_spec = feat.get("sketch") or spec.get("sketch")
-                if not sk_spec:
-                    raise ValueError("Loft requires either >=2 stations, >=2 aero_sections, or 1 base sketch + loft_offset_m")
-                solved = solve_freeform_sketch(sk_spec)
-                if not solved["converged"]:
-                    raise ValueError("Loft base sketch failed constraints")
-                last_sketch_solved = solved
-                wp0, _ = _resolve_face_plane(feat.get("workplane") or sk_spec.get("workplane"), cached_faces)
-                wire0, o0, u0, v0, n0 = _sketch_wire_cq(cq, solved["entities"], wp0)
-                offset_m = float(feat.get("loft_offset_m", 0.08))
-                scale_f = float(feat.get("loft_scale", 0.55))
-                if abs(offset_m) < 1e-4 or scale_f <= 0.05:
-                    raise ValueError("Invalid loft_offset_m or loft_scale")
-                wp1 = {"origin_m": (o0 + n0 * offset_m).tolist(), "normal": n0.tolist(), "u_axis": u0.tolist()}
-                scaled_ents = []
-                for e in solved["entities"]:
-                    se = dict(e)
-                    if e["kind"] == "line":
-                        se["p0"] = [e["p0"][0] * scale_f, e["p0"][1] * scale_f]
-                        se["p1"] = [e["p1"][0] * scale_f, e["p1"][1] * scale_f]
-                    elif e["kind"] in {"circle", "arc"}:
-                        se["center"] = [e["center"][0] * scale_f, e["center"][1] * scale_f]
-                        se["radius"] = e["radius"] * scale_f
-                    elif e["kind"] == "spline":
-                        se["points"] = [[pt[0] * scale_f, pt[1] * scale_f] for pt in e["points"]]
-                    scaled_ents.append(se)
-                wire1, *_ = _sketch_wire_cq(cq, scaled_ents, wp1)
-                wires_to_loft = [wire0, wire1]
+                    wp0, _ = _resolve_face_plane(feat.get("workplane") or sk_spec.get("workplane"), cached_faces)
+                    wire0, o0, u0, v0, n0 = _sketch_wire_cq(cq, solved["entities"], wp0)
+                    offset_m = float(feat.get("loft_offset_m", 0.08))
+                    scale_f = float(feat.get("loft_scale", 0.55))
+                    if abs(offset_m) < 1e-4 or scale_f <= 0.05:
+                        raise ValueError("Invalid loft_offset_m or loft_scale")
+                    wp1 = {"origin_m": (o0 + n0 * offset_m).tolist(), "normal": n0.tolist(), "u_axis": u0.tolist()}
+                    scaled_ents = []
+                    for e in solved["entities"]:
+                        se = dict(e)
+                        if e["kind"] == "line":
+                            se["p0"] = [e["p0"][0] * scale_f, e["p0"][1] * scale_f]
+                            se["p1"] = [e["p1"][0] * scale_f, e["p1"][1] * scale_f]
+                        elif e["kind"] in {"circle", "arc"}:
+                            se["center"] = [e["center"][0] * scale_f, e["center"][1] * scale_f]
+                            se["radius"] = e["radius"] * scale_f
+                        elif e["kind"] == "spline":
+                            se["points"] = [[pt[0] * scale_f, pt[1] * scale_f] for pt in e["points"]]
+                        scaled_ents.append(se)
+                    wire1, *_ = _sketch_wire_cq(cq, scaled_ents, wp1)
+                    wires_to_loft = [wire0, wire1]
 
-            guide_pts = feat.get("guide_points_m") or []
-            if len(guide_pts) >= 3 and len(wires_to_loft) >= 2:
-                # Sample intermediate guide midpoint modulation so the G2 loft tracks 3D guide splines
-                gp_mid = guide_pts[len(guide_pts) // 2]
-                wp_mid_info = stations[0].get("workplane") if stations else (feat.get("workplane") or {})
-                orig_g = np.array([float(gp_mid[0]), float(gp_mid[1]), float(gp_mid[2])], dtype=float)
-                mid_scale = max(0.25, float(feat.get("guide_mid_scale", 1.15)))
-                if stations:
-                    solved_g = solve_freeform_sketch(stations[0])
-                    if solved_g["converged"]:
-                        wp_g = dict(wp_mid_info or {})
-                        wp_g["origin_m"] = orig_g.tolist()
-                        scaled_g = []
-                        for e in solved_g["entities"]:
-                            se = dict(e)
-                            if e["kind"] == "line":
-                                se["p0"] = [e["p0"][0] * mid_scale, e["p0"][1] * mid_scale]
-                                se["p1"] = [e["p1"][0] * mid_scale, e["p1"][1] * mid_scale]
-                            elif e["kind"] in {"circle", "arc"}:
-                                se["center"] = [e["center"][0] * mid_scale, e["center"][1] * mid_scale]
-                                se["radius"] = e["radius"] * mid_scale
-                            elif e["kind"] == "spline":
-                                se["points"] = [[pt[0] * mid_scale, pt[1] * mid_scale] for pt in e["points"]]
-                            scaled_g.append(se)
-                        w_mid, *_ = _sketch_wire_cq(cq, scaled_g, wp_g)
-                        wires_to_loft.insert(1, w_mid)
+                guide_pts = feat.get("guide_points_m") or []
+                if len(guide_pts) >= 3 and len(wires_to_loft) >= 2:
+                    # Sample intermediate guide midpoint modulation so the G2 loft tracks 3D guide splines
+                    gp_mid = guide_pts[len(guide_pts) // 2]
+                    wp_mid_info = stations[0].get("workplane") if stations else (feat.get("workplane") or {})
+                    orig_g = np.array([float(gp_mid[0]), float(gp_mid[1]), float(gp_mid[2])], dtype=float)
+                    mid_scale = max(0.25, float(feat.get("guide_mid_scale", 1.15)))
+                    if stations:
+                        solved_g = solve_freeform_sketch(stations[0])
+                        if solved_g["converged"]:
+                            wp_g = dict(wp_mid_info or {})
+                            wp_g["origin_m"] = orig_g.tolist()
+                            scaled_g = []
+                            for e in solved_g["entities"]:
+                                se = dict(e)
+                                if e["kind"] == "line":
+                                    se["p0"] = [e["p0"][0] * mid_scale, e["p0"][1] * mid_scale]
+                                    se["p1"] = [e["p1"][0] * mid_scale, e["p1"][1] * mid_scale]
+                                elif e["kind"] in {"circle", "arc"}:
+                                    se["center"] = [e["center"][0] * mid_scale, e["center"][1] * mid_scale]
+                                    se["radius"] = e["radius"] * mid_scale
+                                elif e["kind"] == "spline":
+                                    se["points"] = [[pt[0] * mid_scale, pt[1] * mid_scale] for pt in e["points"]]
+                                scaled_g.append(se)
+                            w_mid, *_ = _sketch_wire_cq(cq, scaled_g, wp_g)
+                            wires_to_loft.insert(1, w_mid)
 
-            ruled = bool(feat.get("ruled", False))
-            thru = BRepOffsetAPI_ThruSections(True, ruled, 1e-4)
-            if not ruled:
-                thru.SetSmoothing(True)
-                thru.SetContinuity(GeomAbs_G2)
-                thru.SetParType(Approx_ParametrizationType.Approx_Centripetal)
-            for w in wires_to_loft:
-                thru.AddWire(w.wrapped)
-            thru.Build()
-            if not thru.IsDone():
+                ruled = bool(feat.get("ruled", False))
                 thru = BRepOffsetAPI_ThruSections(True, ruled, 1e-4)
-                thru.CheckCompatibility(True)
+                if not ruled:
+                    thru.SetSmoothing(True)
+                    thru.SetContinuity(GeomAbs_G2)
+                    thru.SetParType(Approx_ParametrizationType.Approx_Centripetal)
                 for w in wires_to_loft:
                     thru.AddWire(w.wrapped)
                 thru.Build()
-            if not thru.IsDone():
-                raise ValueError("Open CASCADE Loft (ThruSections) failed for these profiles")
-            loft_shape = cq.Shape.cast(thru.Shape())
-            solid = loft_shape if solid is None else solid.fuse(loft_shape)
-            feature_log.append(f"{op}:{'ruled' if ruled else 'G2_smooth'}{'+guide' if len(guide_pts) >= 3 else ''}")
+                if not thru.IsDone():
+                    thru = BRepOffsetAPI_ThruSections(True, ruled, 1e-4)
+                    thru.CheckCompatibility(True)
+                    for w in wires_to_loft:
+                        thru.AddWire(w.wrapped)
+                    thru.Build()
+                if not thru.IsDone():
+                    raise ValueError("Open CASCADE Loft (ThruSections) failed for these profiles")
+                loft_shape = cq.Shape.cast(thru.Shape())
+                solid = loft_shape if solid is None else solid.fuse(loft_shape)
+                feature_log.append(f"{op}:{'ruled' if ruled else 'G2_smooth'}{'+guide' if len(guide_pts) >= 3 else ''}")
 
-        elif op == "sweep":
-            sk_spec = feat.get("sketch") or spec.get("sketch")
-            path_pts = feat.get("path_points_m") or [[0.0, 0.0, 0.0], [0.05, 0.0, 0.06], [0.14, 0.02, 0.08]]
-            if not sk_spec or len(path_pts) < 2:
-                raise ValueError("Sweep requires profile sketch and >=2 3D path_points_m")
-            solved = solve_freeform_sketch(sk_spec)
-            if not solved["converged"]:
-                raise ValueError("Sweep profile sketch failed constraints")
-            last_sketch_solved = solved
-            wp0, _ = _resolve_face_plane(feat.get("workplane") or sk_spec.get("workplane"), cached_faces)
-            wire_prof, *_ = _sketch_wire_cq(cq, solved["entities"], wp0)
-            spine_vecs = [cq.Vector(float(p[0]) * 1000.0, float(p[1]) * 1000.0, float(p[2]) * 1000.0) for p in path_pts]
-            spine_edge = cq.Edge.makeSpline(spine_vecs) if len(spine_vecs) >= 3 else cq.Edge.makeLine(spine_vecs[0], spine_vecs[1])
-            spine_wire = BRepBuilderAPI_MakeWire(spine_edge.wrapped).Wire()
-            pipe = BRepOffsetAPI_MakePipeShell(spine_wire)
-            pipe.SetMode(bool(feat.get("frenet", False)))
-            pipe.Add(wire_prof.wrapped)
-            pipe.Build()
-            if not pipe.IsDone() or not pipe.MakeSolid():
-                raise ValueError("Open CASCADE Sweep (PipeShell) failed for profile/path")
-            swept = cq.Shape.cast(pipe.Shape())
-            solid = swept if solid is None else solid.fuse(swept)
-            feature_log.append(f"sweep:{len(path_pts)}pts")
+            elif op == "sweep":
+                sk_spec = feat.get("sketch") or spec.get("sketch")
+                path_pts = feat.get("path_points_m") or [[0.0, 0.0, 0.0], [0.05, 0.0, 0.06], [0.14, 0.02, 0.08]]
+                if not sk_spec or len(path_pts) < 2:
+                    raise ValueError("Sweep requires profile sketch and >=2 3D path_points_m")
+                solved = solve_freeform_sketch(sk_spec)
+                if not solved["converged"]:
+                    raise ValueError("Sweep profile sketch failed constraints")
+                last_sketch_solved = solved
+                wp0, _ = _resolve_face_plane(feat.get("workplane") or sk_spec.get("workplane"), cached_faces)
+                wire_prof, *_ = _sketch_wire_cq(cq, solved["entities"], wp0)
+                spine_vecs = [cq.Vector(float(p[0]) * 1000.0, float(p[1]) * 1000.0, float(p[2]) * 1000.0) for p in path_pts]
+                spine_edge = cq.Edge.makeSpline(spine_vecs) if len(spine_vecs) >= 3 else cq.Edge.makeLine(spine_vecs[0], spine_vecs[1])
+                spine_wire = BRepBuilderAPI_MakeWire(spine_edge.wrapped).Wire()
+                pipe = BRepOffsetAPI_MakePipeShell(spine_wire)
+                pipe.SetMode(bool(feat.get("frenet", False)))
+                pipe.Add(wire_prof.wrapped)
+                pipe.Build()
+                if not pipe.IsDone() or not pipe.MakeSolid():
+                    raise ValueError("Open CASCADE Sweep (PipeShell) failed for profile/path")
+                swept = cq.Shape.cast(pipe.Shape())
+                solid = swept if solid is None else solid.fuse(swept)
+                feature_log.append(f"sweep:{len(path_pts)}pts")
 
-        elif op in {"subdiv_shell", "tspline_cage"}:
-            # Organic Catmull-Clark subdivided closed quad hull converted to watertight B-Rep solid
-            length_m = max(0.04, float(feat.get("length_m", 0.36))) * 1000.0
-            width_m = max(0.02, float(feat.get("width_m", 0.14))) * 1000.0
-            height_m = max(0.02, float(feat.get("height_m", 0.10))) * 1000.0
-            n_subdiv = max(1, min(3, int(feat.get("subdiv_levels", 2))))
-            # 8-vertex tapered fuselage prism cage with optional camber
-            camber_mm = float(feat.get("camber_m", 0.015)) * 1000.0
-            hx, hy, hz = 0.5 * length_m, 0.5 * width_m, 0.5 * height_m
-            raw_v = np.array([
-                [-hx * 0.8, -hy * 0.5, -hz * 0.6],
-                [ hx,       -hy * 0.7, -hz * 0.5],
-                [ hx,        hy * 0.7, -hz * 0.5],
-                [-hx * 0.8,  hy * 0.5, -hz * 0.6],
-                [-hx * 0.7, -hy * 0.5,  hz * 0.6 + camber_mm],
-                [ hx,       -hy * 0.6,  hz * 0.8 + camber_mm],
-                [ hx,        hy * 0.6,  hz * 0.8 + camber_mm],
-                [-hx * 0.7,  hy * 0.5,  hz * 0.6 + camber_mm],
-            ], dtype=float)
-            raw_q = np.array([
-                [0, 3, 2, 1], [4, 5, 6, 7],
-                [0, 1, 5, 4], [1, 2, 6, 5],
-                [2, 3, 7, 6], [3, 0, 4, 7],
-            ], dtype=int)
-            sub_v, sub_q = _catmull_clark_subdivide(raw_v, raw_q, levels=n_subdiv)
-            # Sew subdivided smooth facets into watertight OCCT B-Rep solid
-            sewer = BRepBuilderAPI_Sewing(1e-2)
-            for quad in sub_q:
-                pts_q = [gp_Pnt(*sub_v[int(k)].tolist()) for k in quad]
-                # Make two smooth planar/ruled faces per quad for guaranteed watertightness on non-planar quads
-                for tri_ids in ((0, 1, 2), (0, 2, 3)):
-                    wb = BRepBuilderAPI_MakeWire()
-                    for m in range(3):
-                        pa = pts_q[tri_ids[m]]
-                        pb = pts_q[tri_ids[(m + 1) % 3]]
-                        if pa.Distance(pb) > 1e-4:
-                            wb.Add(cq.Edge.makeLine(cq.Vector(pa.X(), pa.Y(), pa.Z()), cq.Vector(pb.X(), pb.Y(), pb.Z())).wrapped)
-                    if wb.IsDone():
-                        f_face = BRepBuilderAPI_MakeFace(wb.Wire(), True)
-                        if f_face.IsDone():
-                            sewer.Add(f_face.Face())
-            sewer.Perform()
-            sewed = sewer.SewedShape()
-            sh_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
-            if not sh_exp.More():
-                raise ValueError("Subdivision cage sewing failed to enclose a shell")
-            msolid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(sh_exp.Current()))
-            if not msolid.IsDone():
-                raise ValueError("Subdivision cage failed solid closure")
-            s_cand = ShapeFix_Solid(msolid.Solid())
-            s_cand.Perform()
-            sub_solid = cq.Shape.cast(s_cand.Solid())
-            solid = sub_solid if solid is None else solid.fuse(sub_solid)
-            subdiv_mesh_stats = {"control_quads": len(raw_q), "subdivided_quads": len(sub_q), "subdiv_levels": n_subdiv}
-            feature_log.append(f"subdiv_shell:lvl{n_subdiv}({len(sub_q)}q)")
-
-        elif op == "direct_push_pull":
-            if solid is None:
-                raise ValueError("direct_push_pull requires an existing base solid body")
-            offset_m = float(feat.get("distance_m", feat.get("depth_m", 0.015)))
-            if not math.isfinite(offset_m) or abs(offset_m) < 1e-5:
-                raise ValueError("direct_push_pull distance_m must be finite and non-zero")
-            raw_wp = feat.get("workplane") or {}
-            has_explicit_face = ("face_id" in raw_wp) or bool(str(raw_wp.get("face_topo_id", "")).strip())
-            raw_dir = raw_wp.get("normal") if "normal" in raw_wp else raw_wp.get("direction")
-            wp, topo_status = _resolve_face_plane(raw_wp, cached_faces)
-            if feat.get("workplane"):
-                toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
-            if not has_explicit_face and raw_dir is not None:
-                raise ValueError("direct_push_pull requires target face_id or face_topo_id when direction/normal is given")
-            fid = int((wp or {}).get("resolved_face_id", raw_wp.get("face_id", 0 if not raw_wp else -1)))
-            if fid < 0 and has_explicit_face and "face_id" in raw_wp:
-                fid = int(raw_wp["face_id"])
-            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
-            all_faces = []
-            while f_exp.More():
-                all_faces.append(TopoDS.Face_s(f_exp.Current()))
-                f_exp.Next()
-            if not (0 <= fid < len(all_faces)):
-                raise ValueError(f"direct_push_pull target face {fid} out of range")
-            target_face = all_faces[fid]
-            from OCP.BRepGProp import BRepGProp_Face
-            from OCP.gp import gp_Pnt as _gp_Pnt, gp_Vec as _gp_Vec
-            bf = BRepGProp_Face(target_face)
-            u0, u1, v0, v1 = bf.Bounds()
-            gp_p = _gp_Pnt()
-            gp_n = _gp_Vec()
-            bf.Normal(0.5 * (u0 + u1), 0.5 * (v0 + v1), gp_p, gp_n)
-            face_n_mag = gp_n.Magnitude()
-            geom_normal = (
-                _norm3(np.array([gp_n.X(), gp_n.Y(), gp_n.Z()], dtype=float))
-                if face_n_mag > 1e-12
-                else np.array([0.0, 0.0, 1.0], dtype=float)
-            )
-            if raw_dir is not None:
-                if not isinstance(raw_dir, (list, tuple)) or len(raw_dir) != 3:
-                    raise ValueError(f"direct_push_pull direction/normal must be a 3-element vector (got {raw_dir!r})")
-                if any(isinstance(c, bool) or not math.isfinite(float(c)) for c in raw_dir):
-                    raise ValueError(f"direct_push_pull direction/normal contains non-finite values: {raw_dir!r}")
-                n_dir = _norm3(np.array([float(c) for c in raw_dir], dtype=float))
-                if abs(float(np.dot(n_dir, geom_normal))) < 0.05:
-                    raise ValueError(
-                        f"direct_push_pull direction {n_dir.tolist()} is nearly tangent to target face {fid} "
-                        f"(face normal {geom_normal.tolist()})"
-                    )
-            else:
-                n_dir = geom_normal
-            old_vol = abs(float(solid.Volume()))
-            push_vec = gp_Vec(*(n_dir * (offset_m * 1000.0)).tolist())
-            # Exact face extrusion/cut along target face normal directly on B-Rep without needing a sketch
-            prism = cq.Shape.cast(BRepPrimAPI_MakePrism(target_face, push_vec).Shape())
-            solid = solid.fuse(prism) if offset_m > 0.0 else solid.cut(prism)
-            new_vol = abs(float(solid.Volume()))
-            if abs(new_vol - old_vol) <= 1e-12:
-                raise ValueError("direct_push_pull produced zero solid volume change (check target face and direction)")
-            feature_log.append(f"direct_push_pull:{offset_m*1000:+.1f}mm")
-
-        elif op == "class_a_sculpt_face":
-            if solid is None:
-                raise ValueError("class_a_sculpt_face requires an existing base solid body")
-            from OCP.BRepAdaptor import BRepAdaptor_Surface
-            from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
-            from OCP.TColgp import TColgp_Array2OfPnt
-
-            wp, topo_status = _resolve_face_plane(feat.get("workplane"), cached_faces)
-            if feat.get("workplane"):
-                toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
-            fid = int((wp or {}).get("resolved_face_id", (feat.get("workplane") or {}).get("face_id", -1)))
-            if fid < 0 and cached_faces:
-                req_n = _norm3(np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float))
-                req_o = np.array((wp or {}).get("origin_m", [0.0, 0.0, 0.0]), dtype=float)
-                best_cf = max(
-                    cached_faces,
-                    key=lambda cf: float(np.dot(_norm3(np.array(cf["normal"], dtype=float)), req_n))
-                    - 0.25 * float(np.linalg.norm(np.array(cf["center_m"], dtype=float) - req_o)),
-                )
-                fid = int(best_cf["face_id"])
-            fid = max(0, fid)
-            bump_mm = float(feat.get("bump_mm", float(feat.get("bump_um", 250.0)) * 1e-3))
-
-            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
-            all_faces = []
-            while f_exp.More():
-                all_faces.append(TopoDS.Face_s(f_exp.Current()))
-                f_exp.Next()
-            if not (0 <= fid < len(all_faces)):
-                raise ValueError(f"class_a_sculpt_face target face {fid} out of range")
-            target_face = all_faces[fid]
-            adap = BRepAdaptor_Surface(target_face)
-            u0, u1 = adap.FirstUParameter(), adap.LastUParameter()
-            v0, v1 = adap.FirstVParameter(), adap.LastVParameter()
-            n_uv = 7
-            arr = TColgp_Array2OfPnt(1, n_uv, 1, n_uv)
-            n_dir = np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float)
-            n_dir = _norm3(n_dir)
-            for iu in range(n_uv):
-                su = iu / float(n_uv - 1)
-                uu = u0 + su * (u1 - u0)
-                for iv in range(n_uv):
-                    sv = iv / float(n_uv - 1)
-                    vv = v0 + sv * (v1 - v0)
-                    p = adap.Value(uu, vv)
-                    # Smooth C2 bell vanishing along all face boundary edges so sewing preserves G0 watertightness
-                    w_bell = (math.sin(math.pi * su) ** 2) * (math.sin(math.pi * sv) ** 2)
-                    disp = n_dir * (bump_mm * w_bell)
-                    arr.SetValue(iu + 1, iv + 1, gp_Pnt(p.X() + float(disp[0]), p.Y() + float(disp[1]), p.Z() + float(disp[2])))
-            bspline_surf = GeomAPI_PointsToBSplineSurface(arr, 3, 6, GeomAbs_G2, 1e-2).Surface()
-            sculpted_face = BRepBuilderAPI_MakeFace(bspline_surf, 1e-5).Face()
-            sewer = BRepBuilderAPI_Sewing(1e-2)
-            for idx_f, orig_f in enumerate(all_faces):
-                sewer.Add(sculpted_face if idx_f == fid else orig_f)
-            sewer.Perform()
-            sewed = sewer.SewedShape()
-            sh_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
-            if sh_exp.More():
+            elif op in {"subdiv_shell", "tspline_cage"}:
+                # Organic Catmull-Clark subdivided closed quad hull converted to watertight B-Rep solid
+                length_m = max(0.04, float(feat.get("length_m", 0.36))) * 1000.0
+                width_m = max(0.02, float(feat.get("width_m", 0.14))) * 1000.0
+                height_m = max(0.02, float(feat.get("height_m", 0.10))) * 1000.0
+                n_subdiv = max(1, min(3, int(feat.get("subdiv_levels", 2))))
+                # 8-vertex tapered fuselage prism cage with optional camber
+                camber_mm = float(feat.get("camber_m", 0.015)) * 1000.0
+                hx, hy, hz = 0.5 * length_m, 0.5 * width_m, 0.5 * height_m
+                raw_v = np.array([
+                    [-hx * 0.8, -hy * 0.5, -hz * 0.6],
+                    [ hx,       -hy * 0.7, -hz * 0.5],
+                    [ hx,        hy * 0.7, -hz * 0.5],
+                    [-hx * 0.8,  hy * 0.5, -hz * 0.6],
+                    [-hx * 0.7, -hy * 0.5,  hz * 0.6 + camber_mm],
+                    [ hx,       -hy * 0.6,  hz * 0.8 + camber_mm],
+                    [ hx,        hy * 0.6,  hz * 0.8 + camber_mm],
+                    [-hx * 0.7,  hy * 0.5,  hz * 0.6 + camber_mm],
+                ], dtype=float)
+                raw_q = np.array([
+                    [0, 3, 2, 1], [4, 5, 6, 7],
+                    [0, 1, 5, 4], [1, 2, 6, 5],
+                    [2, 3, 7, 6], [3, 0, 4, 7],
+                ], dtype=int)
+                sub_v, sub_q = _catmull_clark_subdivide(raw_v, raw_q, levels=n_subdiv)
+                # Sew subdivided smooth facets into watertight OCCT B-Rep solid
+                sewer = BRepBuilderAPI_Sewing(1e-2)
+                for quad in sub_q:
+                    pts_q = [gp_Pnt(*sub_v[int(k)].tolist()) for k in quad]
+                    # Make two smooth planar/ruled faces per quad for guaranteed watertightness on non-planar quads
+                    for tri_ids in ((0, 1, 2), (0, 2, 3)):
+                        wb = BRepBuilderAPI_MakeWire()
+                        for m in range(3):
+                            pa = pts_q[tri_ids[m]]
+                            pb = pts_q[tri_ids[(m + 1) % 3]]
+                            if pa.Distance(pb) > 1e-4:
+                                wb.Add(cq.Edge.makeLine(cq.Vector(pa.X(), pa.Y(), pa.Z()), cq.Vector(pb.X(), pb.Y(), pb.Z())).wrapped)
+                        if wb.IsDone():
+                            f_face = BRepBuilderAPI_MakeFace(wb.Wire(), True)
+                            if f_face.IsDone():
+                                sewer.Add(f_face.Face())
+                sewer.Perform()
+                sewed = sewer.SewedShape()
+                sh_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
+                if not sh_exp.More():
+                    raise ValueError("Subdivision cage sewing failed to enclose a shell")
                 msolid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(sh_exp.Current()))
-                if msolid.IsDone():
-                    sfix = ShapeFix_Solid(msolid.Solid())
-                    sfix.Perform()
-                    solid = cq.Shape.cast(sfix.Solid())
-            feature_log.append(f"class_a_sculpt:{bump_mm:+.3f}mm")
+                if not msolid.IsDone():
+                    raise ValueError("Subdivision cage failed solid closure")
+                s_cand = ShapeFix_Solid(msolid.Solid())
+                s_cand.Perform()
+                sub_solid = cq.Shape.cast(s_cand.Solid())
+                solid = sub_solid if solid is None else solid.fuse(sub_solid)
+                subdiv_mesh_stats = {"control_quads": len(raw_q), "subdivided_quads": len(sub_q), "subdiv_levels": n_subdiv}
+                feature_log.append(f"subdiv_shell:lvl{n_subdiv}({len(sub_q)}q)")
 
-        elif op == "sheet_metal_flange":
-            # Parametric multi-bend sheet metal with K-factor flat-pattern calculation & bend allowance DXF
-            base_w_m = max(0.01, float(feat.get("width_m", 0.12)))
-            base_l_m = max(0.01, float(feat.get("length_m", 0.08)))
-            t_m = max(0.0005, float(feat.get("thickness_m", 0.002)))
-            flange_m = max(0.005, float(feat.get("flange_length_m", 0.030)))
-            bend_deg = max(10.0, min(170.0, float(feat.get("bend_angle_deg", 90.0))))
-            bend_r_m = max(t_m * 0.5, float(feat.get("bend_radius_m", t_m * 1.5)))
-            k_factor = max(0.25, min(0.50, float(feat.get("k_factor", 0.44))))
-
-            w_mm, l_mm, t_mm = base_w_m * 1000.0, base_l_m * 1000.0, t_m * 1000.0
-            fl_mm, r_mm = flange_m * 1000.0, bend_r_m * 1000.0
-            base_plate = cq.Shape.cast(BRepPrimAPI_MakeBox(w_mm, l_mm, t_mm).Shape())
-            # Bent upright flange along X=w_mm edge angled at bend_deg
-            ang_rad = math.radians(bend_deg)
-            fl_box = cq.Shape.cast(BRepPrimAPI_MakeBox(t_mm, l_mm, fl_mm).Shape())
-            trsf = gp_Trsf()
-            rot_ax = gp_Ax1(gp_Pnt(w_mm, 0.0, 0.0), gp_Dir(0.0, 1.0, 0.0))
-            trsf.SetRotation(rot_ax, -(0.5 * math.pi - ang_rad) if bend_deg < 90.0 else (ang_rad - 0.5 * math.pi))
-            fl_rotated = fl_box.moved(cq.Location(trsf)).translate(cq.Vector(w_mm - t_mm, 0.0, 0.0))
-            bend_cyl = cq.Shape.cast(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(w_mm - t_mm * 0.5, 0.0, t_mm * 0.5), gp_Dir(0.0, 1.0, 0.0)), max(t_mm, r_mm * 0.6), l_mm).Shape())
-            sm_solid = base_plate.fuse(fl_rotated).fuse(bend_cyl)
-            solid = sm_solid if solid is None else solid.fuse(sm_solid)
-
-            # Developed Flat Pattern via Bend Allowance BA = pi * (R_inner + K * T) * (angle / 180)
-            bend_allowance_m = math.pi * (bend_r_m + k_factor * t_m) * (bend_deg / 180.0)
-            total_flat_w = base_w_m + flange_m + bend_allowance_m
-            flat_pattern_entities = [
-                {"id": "sm_outer_0", "kind": "line", "p0": [0.0, 0.0], "p1": [total_flat_w, 0.0], "construction": False},
-                {"id": "sm_outer_1", "kind": "line", "p0": [total_flat_w, 0.0], "p1": [total_flat_w, base_l_m], "construction": False},
-                {"id": "sm_outer_2", "kind": "line", "p0": [total_flat_w, base_l_m], "p1": [0.0, base_l_m], "construction": False},
-                {"id": "sm_outer_3", "kind": "line", "p0": [0.0, base_l_m], "p1": [0.0, 0.0], "construction": False},
-                {"id": "sm_bend_line", "kind": "line", "p0": [base_w_m + 0.5 * bend_allowance_m, 0.0], "p1": [base_w_m + 0.5 * bend_allowance_m, base_l_m], "construction": False},
-            ]
-            feature_log.append(f"sheet_metal:{bend_deg:.0f}deg_BA={bend_allowance_m*1000:.2f}mm")
-
-        elif op == "weldment_frame":
-            members = feat.get("members") or [
-                [[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]],
-                [[0.25, 0.0, 0.0], [0.25, 0.20, 0.0]],
-                [[0.25, 0.20, 0.0], [0.0, 0.20, 0.0]],
-                [[0.0, 0.20, 0.0], [0.0, 0.0, 0.0]],
-            ]
-            od_m = max(0.004, float(feat.get("tube_od_m", 0.016)))
-            r_mm = 0.5 * od_m * 1000.0
-            frame_solid = None
-            for m_idx, seg in enumerate(members):
-                p0 = np.array(seg[0], dtype=float) * 1000.0
-                p1 = np.array(seg[1], dtype=float) * 1000.0
-                dv = p1 - p0
-                ln_mm = float(np.linalg.norm(dv))
-                if ln_mm < 0.5:
-                    continue
-                ax = gp_Ax2(gp_Pnt(*p0.tolist()), gp_Dir(*(dv / ln_mm).tolist()))
-                cyl = cq.Shape.cast(BRepPrimAPI_MakeCylinder(ax, r_mm, ln_mm).Shape())
-                frame_solid = cyl if frame_solid is None else frame_solid.fuse(cyl)
-                vol_seg_m3 = math.pi * ((0.5 * od_m) ** 2) * (ln_mm * 1e-3)
-                cut_list.append({
-                    "member_id": m_idx,
-                    "profile": f"Tube_OD_{od_m*1000:.1f}mm",
-                    "length_mm": round(ln_mm, 2),
-                    "miter_start_deg": 45.0,
-                    "miter_end_deg": 45.0,
-                    "mass_kg": round(vol_seg_m3 * density, 5),
-                })
-            if frame_solid is None:
-                raise ValueError("weldment_frame produced no valid structural members")
-            solid = frame_solid if solid is None else solid.fuse(frame_solid)
-            feature_log.append(f"weldment:{len(cut_list)}members")
-
-        elif op == "mirror_solid":
-            if solid is None:
-                raise ValueError("mirror_solid requires an existing base solid body")
-            plane = str(feat.get("plane", "YZ")).upper()
-            normal_m = [1.0, 0.0, 0.0] if plane == "YZ" else ([0.0, 1.0, 0.0] if plane == "XZ" else [0.0, 0.0, 1.0])
-            mirrored = solid.mirror(plane)
-            if bool(feat.get("merge", True)):
-                solid = solid.fuse(mirrored)
-            else:
-                solid = mirrored
-            (void_n := normal_m)
-            del void_n
-            feature_log.append(f"mirror:{plane}")
-
-        elif op == "linear_pattern_3d":
-            if solid is None:
-                raise ValueError("linear_pattern_3d requires an existing base solid body")
-            cnt = max(2, int(feat.get("count", 3)))
-            dx_mm = float(feat.get("dx_m", 0.05)) * 1000.0
-            dy_mm = float(feat.get("dy_m", 0.0)) * 1000.0
-            dz_mm = float(feat.get("dz_m", 0.0)) * 1000.0
-            base_s = solid
-            for k in range(1, cnt):
-                inst = base_s.translate(cq.Vector(k * dx_mm, k * dy_mm, k * dz_mm))
-                solid = solid.fuse(inst)
-            feature_log.append(f"pattern3d:x{cnt}")
-
-        elif op in {"fillet", "chamfer"}:
-            if solid is None:
-                raise ValueError(f"{op} requires an existing base solid body")
-            val_mm = float(feat.get("radius_m" if op == "fillet" else "distance_m", 0.002)) * 1000.0
-            if val_mm <= 0.05:
-                raise ValueError(f"{op} value must be > 0.05 mm")
-            edge_indices = [int(i) for i in feat.get("edge_indices", [])]
-            e_exp = TopExp_Explorer(solid.wrapped, TopAbs_EDGE)
-            target_edges = []
-            idx_e = 0
-            while e_exp.More():
-                edge = TopoDS.Edge_s(e_exp.Current())
-                if not edge_indices or idx_e in edge_indices:
-                    target_edges.append(edge)
-                idx_e += 1
-                e_exp.Next()
-            if not target_edges:
-                raise ValueError(f"No edges selected for {op}")
-
-            if op == "fillet":
-                builder = BRepFilletAPI_MakeFillet(solid.wrapped)
-                r1_m = feat.get("radius_start_m")
-                r2_m = feat.get("radius_end_m")
-                if r1_m is not None and r2_m is not None:
-                    r1_mm = max(0.05, float(r1_m) * 1000.0)
-                    r2_mm = max(0.05, float(r2_m) * 1000.0)
-                    for edge in target_edges:
-                        builder.Add(r1_mm, r2_mm, edge)
-                else:
-                    for edge in target_edges:
-                        builder.Add(val_mm, edge)
-            else:
-                ef_map = TopTools_IndexedDataMapOfShapeListOfShape()
-                TopExp.MapShapesAndAncestors_s(solid.wrapped, TopAbs_EDGE, TopAbs_FACE, ef_map)
-                builder = BRepFilletAPI_MakeChamfer(solid.wrapped)
-                for edge in target_edges:
-                    if ef_map.Contains(edge):
-                        faces = ef_map.FindFromKey(edge)
-                        if not faces.IsEmpty():
-                            builder.Add(val_mm, val_mm, edge, TopoDS.Face_s(faces.First()))
-            builder.Build()
-            used_val_mm = val_mm
-            if (not builder.IsDone()) and op == "fillet" and bool(feat.get("auto_clamp_fallback", False)):
-                for scale_f in (0.6, 0.35, 0.15):
-                    try_r = max(0.06, val_mm * scale_f)
-                    builder = BRepFilletAPI_MakeFillet(solid.wrapped)
-                    for edge in target_edges:
-                        builder.Add(try_r, edge)
-                    builder.Build()
-                    if builder.IsDone():
-                        used_val_mm = try_r
-                        break
-            if not builder.IsDone():
-                raise ValueError(f"Open CASCADE {op} ({val_mm:.2f} mm) exceeds local edge curvature or fails geometry check")
-            history_builder = builder
-            solid = cq.Shape.cast(builder.Shape())
-            if op == "fillet" and feat.get("radius_start_m") is not None and feat.get("radius_end_m") is not None:
-                feature_log.append(f"fillet_var:{float(feat['radius_start_m'])*1000.0:.2f}->{float(feat['radius_end_m'])*1000.0:.2f}mm")
-            else:
-                feature_log.append(f"{op}:{used_val_mm:.2f}mm")
-
-        elif op == "draft":
-            if solid is None:
-                raise ValueError("draft requires an existing base solid body")
-            ang_deg = float(feat.get("angle_deg", 3.0))
-            if abs(ang_deg) < 0.05 or abs(ang_deg) > 45.0:
-                raise ValueError("draft angle_deg magnitude must be within [0.05, 45.0] deg")
-            pull = _norm3(np.array(feat.get("pull_direction", [0.0, 0.0, 1.0]), dtype=float))
-            n_orig = [float(v) * 1000.0 for v in feat.get("neutral_origin_m", [0.0, 0.0, 0.0])]
-            neutral_pln = gp_Pln(gp_Pnt(n_orig[0], n_orig[1], n_orig[2]), gp_Dir(pull[0], pull[1], pull[2]))
-            pull_dir = gp_Dir(pull[0], pull[1], pull[2])
-            face_indices = {int(i) for i in feat.get("face_indices", [])}
-            draft_builder = BRepOffsetAPI_DraftAngle(solid.wrapped)
-            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
-            idx_f = 0
-            added_cnt = 0
-            while f_exp.More():
-                f_shape = TopoDS.Face_s(f_exp.Current())
-                f_cq = cq.Face(f_shape)
-                nrm = f_cq.normalAt()
-                dot_p = abs(nrm.x * pull[0] + nrm.y * pull[1] + nrm.z * pull[2])
-                want = (idx_f in face_indices) if face_indices else (dot_p < 0.35)
-                if want:
-                    draft_builder.Add(f_shape, pull_dir, math.radians(ang_deg), neutral_pln, True)
-                    if draft_builder.AddDone():
-                        added_cnt += 1
-                    else:
-                        draft_builder.Remove(f_shape)
-                idx_f += 1
-                f_exp.Next()
-            if added_cnt == 0:
-                raise ValueError("Draft angle did not apply to any planar/cylindrical side face")
-            draft_builder.Build()
-            if not draft_builder.IsDone():
-                raise ValueError(f"Open CASCADE draft angle ({ang_deg:.2f} deg) failed geometry check")
-            history_builder = draft_builder
-            solid = cq.Shape.cast(draft_builder.Shape())
-            feature_log.append(f"draft:{ang_deg:.2f}deg:{added_cnt}faces")
-
-        elif op == "shell":
-            if solid is None:
-                raise ValueError("shell requires an existing base solid body")
-            thick_mm = float(feat.get("thickness_m", 0.003)) * 1000.0
-            if thick_mm <= 0.1:
-                raise ValueError("Shell wall thickness must be > 0.1 mm")
-            face_indices = [int(i) for i in feat.get("face_indices", [])]
-            remove_list = TopTools_ListOfShape()
-            f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
-            all_faces = []
-            while f_exp.More():
-                all_faces.append(TopoDS.Face_s(f_exp.Current()))
-                f_exp.Next()
-            if not all_faces:
-                raise ValueError("Solid has no faces to shell")
-            if face_indices:
-                for fi in face_indices:
-                    if 0 <= fi < len(all_faces):
-                        remove_list.Append(all_faces[fi])
-            else:
-                best_i = max(range(len(cached_faces)), key=lambda i: cached_faces[i]["center_m"][2]) if cached_faces else (len(all_faces) - 1)
-                remove_list.Append(all_faces[min(best_i, len(all_faces) - 1)])
-
-            shell_builder = BRepOffsetAPI_MakeThickSolid()
-            shell_builder.MakeThickSolidByJoin(solid.wrapped, remove_list, -thick_mm, 1e-3)
-            shell_builder.Build()
-            if not shell_builder.IsDone():
-                raise ValueError(f"Open CASCADE Shell (-{thick_mm:.2f} mm) failed: wall thickness too large for geometry")
-            history_builder = shell_builder
-            solid = cq.Shape.cast(shell_builder.Shape())
-            feature_log.append(f"shell:{thick_mm:.2f}mm")
-
-        else:
-            raise ValueError(f"Unsupported CAD operation: {op!r}")
-
-        n_solids_step = len(solid.Solids()) if solid is not None else 0
-        if solid is None or (n_solids_step == 0 and not allow_open_shell) or (n_solids_step > 0 and solid.Volume() <= 0.0):
-            if op == "extrude_cut" and n_solids_step == 0:
-                raise FreeformFeatureBuildError(
-                    f_idx, feat_id, op, "boolean_cut",
-                    "The cut leaves no solid body. Reduce the cut depth or profile size.",
+            elif op == "direct_push_pull":
+                if solid is None:
+                    raise ValueError("direct_push_pull requires an existing base solid body")
+                offset_m = float(feat.get("distance_m", feat.get("depth_m", 0.015)))
+                if not math.isfinite(offset_m) or abs(offset_m) < 1e-5:
+                    raise ValueError("direct_push_pull distance_m must be finite and non-zero")
+                raw_wp = feat.get("workplane") or {}
+                has_explicit_face = ("face_id" in raw_wp) or bool(str(raw_wp.get("face_topo_id", "")).strip())
+                raw_dir = raw_wp.get("normal") if "normal" in raw_wp else raw_wp.get("direction")
+                wp, topo_status = _resolve_face_plane(raw_wp, cached_faces)
+                if feat.get("workplane"):
+                    toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
+                if not has_explicit_face and raw_dir is not None:
+                    raise ValueError("direct_push_pull requires target face_id or face_topo_id when direction/normal is given")
+                fid = int((wp or {}).get("resolved_face_id", raw_wp.get("face_id", 0 if not raw_wp else -1)))
+                if fid < 0 and has_explicit_face and "face_id" in raw_wp:
+                    fid = int(raw_wp["face_id"])
+                f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+                all_faces = []
+                while f_exp.More():
+                    all_faces.append(TopoDS.Face_s(f_exp.Current()))
+                    f_exp.Next()
+                if not (0 <= fid < len(all_faces)):
+                    raise ValueError(f"direct_push_pull target face {fid} out of range")
+                target_face = all_faces[fid]
+                from OCP.BRepGProp import BRepGProp_Face
+                from OCP.gp import gp_Pnt as _gp_Pnt, gp_Vec as _gp_Vec
+                bf = BRepGProp_Face(target_face)
+                u0, u1, v0, v1 = bf.Bounds()
+                gp_p = _gp_Pnt()
+                gp_n = _gp_Vec()
+                bf.Normal(0.5 * (u0 + u1), 0.5 * (v0 + v1), gp_p, gp_n)
+                face_n_mag = gp_n.Magnitude()
+                geom_normal = (
+                    _norm3(np.array([gp_n.X(), gp_n.Y(), gp_n.Z()], dtype=float))
+                    if face_n_mag > 1e-12
+                    else np.array([0.0, 0.0, 1.0], dtype=float)
                 )
-            raise FreeformFeatureBuildError(
-                f_idx, feat_id, op, "brep_validation",
-                f"Produced invalid or non-manifold B-rep geometry (solids={n_solids_step})",
+                if raw_dir is not None:
+                    if not isinstance(raw_dir, (list, tuple)) or len(raw_dir) != 3:
+                        raise ValueError(f"direct_push_pull direction/normal must be a 3-element vector (got {raw_dir!r})")
+                    if any(isinstance(c, bool) or not math.isfinite(float(c)) for c in raw_dir):
+                        raise ValueError(f"direct_push_pull direction/normal contains non-finite values: {raw_dir!r}")
+                    n_dir = _norm3(np.array([float(c) for c in raw_dir], dtype=float))
+                    if abs(float(np.dot(n_dir, geom_normal))) < 0.05:
+                        raise ValueError(
+                            f"direct_push_pull direction {n_dir.tolist()} is nearly tangent to target face {fid} "
+                            f"(face normal {geom_normal.tolist()})"
+                        )
+                else:
+                    n_dir = geom_normal
+                old_vol = abs(float(solid.Volume()))
+                push_vec = gp_Vec(*(n_dir * (offset_m * 1000.0)).tolist())
+                # Exact face extrusion/cut along target face normal directly on B-Rep without needing a sketch
+                prism = cq.Shape.cast(BRepPrimAPI_MakePrism(target_face, push_vec).Shape())
+                solid = solid.fuse(prism) if offset_m > 0.0 else solid.cut(prism)
+                new_vol = abs(float(solid.Volume()))
+                if abs(new_vol - old_vol) <= 1e-12:
+                    raise ValueError("direct_push_pull produced zero solid volume change (check target face and direction)")
+                feature_log.append(f"direct_push_pull:{offset_m*1000:+.1f}mm")
+
+            elif op == "class_a_sculpt_face":
+                if solid is None:
+                    raise ValueError("class_a_sculpt_face requires an existing base solid body")
+                from OCP.BRepAdaptor import BRepAdaptor_Surface
+                from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
+                from OCP.TColgp import TColgp_Array2OfPnt
+
+                wp, topo_status = _resolve_face_plane(feat.get("workplane"), cached_faces)
+                if feat.get("workplane"):
+                    toponaming_report.append({"feature_idx": f_idx, "op": op, "resolution": topo_status})
+                fid = int((wp or {}).get("resolved_face_id", (feat.get("workplane") or {}).get("face_id", -1)))
+                if fid < 0 and cached_faces:
+                    req_n = _norm3(np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float))
+                    req_o = np.array((wp or {}).get("origin_m", [0.0, 0.0, 0.0]), dtype=float)
+                    best_cf = max(
+                        cached_faces,
+                        key=lambda cf: float(np.dot(_norm3(np.array(cf["normal"], dtype=float)), req_n))
+                        - 0.25 * float(np.linalg.norm(np.array(cf["center_m"], dtype=float) - req_o)),
+                    )
+                    fid = int(best_cf["face_id"])
+                fid = max(0, fid)
+                bump_mm = float(feat.get("bump_mm", float(feat.get("bump_um", 250.0)) * 1e-3))
+
+                f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+                all_faces = []
+                while f_exp.More():
+                    all_faces.append(TopoDS.Face_s(f_exp.Current()))
+                    f_exp.Next()
+                if not (0 <= fid < len(all_faces)):
+                    raise ValueError(f"class_a_sculpt_face target face {fid} out of range")
+                target_face = all_faces[fid]
+                adap = BRepAdaptor_Surface(target_face)
+                u0, u1 = adap.FirstUParameter(), adap.LastUParameter()
+                v0, v1 = adap.FirstVParameter(), adap.LastVParameter()
+                n_uv = 7
+                arr = TColgp_Array2OfPnt(1, n_uv, 1, n_uv)
+                n_dir = np.array((wp or {}).get("normal", [0.0, 0.0, 1.0]), dtype=float)
+                n_dir = _norm3(n_dir)
+                for iu in range(n_uv):
+                    su = iu / float(n_uv - 1)
+                    uu = u0 + su * (u1 - u0)
+                    for iv in range(n_uv):
+                        sv = iv / float(n_uv - 1)
+                        vv = v0 + sv * (v1 - v0)
+                        p = adap.Value(uu, vv)
+                        # Smooth C2 bell vanishing along all face boundary edges so sewing preserves G0 watertightness
+                        w_bell = (math.sin(math.pi * su) ** 2) * (math.sin(math.pi * sv) ** 2)
+                        disp = n_dir * (bump_mm * w_bell)
+                        arr.SetValue(iu + 1, iv + 1, gp_Pnt(p.X() + float(disp[0]), p.Y() + float(disp[1]), p.Z() + float(disp[2])))
+                bspline_surf = GeomAPI_PointsToBSplineSurface(arr, 3, 6, GeomAbs_G2, 1e-2).Surface()
+                sculpted_face = BRepBuilderAPI_MakeFace(bspline_surf, 1e-5).Face()
+                sewer = BRepBuilderAPI_Sewing(1e-2)
+                for idx_f, orig_f in enumerate(all_faces):
+                    sewer.Add(sculpted_face if idx_f == fid else orig_f)
+                sewer.Perform()
+                sewed = sewer.SewedShape()
+                sh_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
+                if sh_exp.More():
+                    msolid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(sh_exp.Current()))
+                    if msolid.IsDone():
+                        sfix = ShapeFix_Solid(msolid.Solid())
+                        sfix.Perform()
+                        solid = cq.Shape.cast(sfix.Solid())
+                feature_log.append(f"class_a_sculpt:{bump_mm:+.3f}mm")
+
+            elif op == "sheet_metal_flange":
+                # Parametric multi-bend sheet metal with K-factor flat-pattern calculation & bend allowance DXF
+                base_w_m = max(0.01, float(feat.get("width_m", 0.12)))
+                base_l_m = max(0.01, float(feat.get("length_m", 0.08)))
+                t_m = max(0.0005, float(feat.get("thickness_m", 0.002)))
+                flange_m = max(0.005, float(feat.get("flange_length_m", 0.030)))
+                bend_deg = max(10.0, min(170.0, float(feat.get("bend_angle_deg", 90.0))))
+                bend_r_m = max(t_m * 0.5, float(feat.get("bend_radius_m", t_m * 1.5)))
+                k_factor = max(0.25, min(0.50, float(feat.get("k_factor", 0.44))))
+
+                w_mm, l_mm, t_mm = base_w_m * 1000.0, base_l_m * 1000.0, t_m * 1000.0
+                fl_mm, r_mm = flange_m * 1000.0, bend_r_m * 1000.0
+                base_plate = cq.Shape.cast(BRepPrimAPI_MakeBox(w_mm, l_mm, t_mm).Shape())
+                # Bent upright flange along X=w_mm edge angled at bend_deg
+                ang_rad = math.radians(bend_deg)
+                fl_box = cq.Shape.cast(BRepPrimAPI_MakeBox(t_mm, l_mm, fl_mm).Shape())
+                trsf = gp_Trsf()
+                rot_ax = gp_Ax1(gp_Pnt(w_mm, 0.0, 0.0), gp_Dir(0.0, 1.0, 0.0))
+                trsf.SetRotation(rot_ax, -(0.5 * math.pi - ang_rad) if bend_deg < 90.0 else (ang_rad - 0.5 * math.pi))
+                fl_rotated = fl_box.moved(cq.Location(trsf)).translate(cq.Vector(w_mm - t_mm, 0.0, 0.0))
+                bend_cyl = cq.Shape.cast(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(w_mm - t_mm * 0.5, 0.0, t_mm * 0.5), gp_Dir(0.0, 1.0, 0.0)), max(t_mm, r_mm * 0.6), l_mm).Shape())
+                sm_solid = base_plate.fuse(fl_rotated).fuse(bend_cyl)
+                solid = sm_solid if solid is None else solid.fuse(sm_solid)
+
+                # Developed Flat Pattern via Bend Allowance BA = pi * (R_inner + K * T) * (angle / 180)
+                bend_allowance_m = math.pi * (bend_r_m + k_factor * t_m) * (bend_deg / 180.0)
+                total_flat_w = base_w_m + flange_m + bend_allowance_m
+                flat_pattern_entities = [
+                    {"id": "sm_outer_0", "kind": "line", "p0": [0.0, 0.0], "p1": [total_flat_w, 0.0], "construction": False},
+                    {"id": "sm_outer_1", "kind": "line", "p0": [total_flat_w, 0.0], "p1": [total_flat_w, base_l_m], "construction": False},
+                    {"id": "sm_outer_2", "kind": "line", "p0": [total_flat_w, base_l_m], "p1": [0.0, base_l_m], "construction": False},
+                    {"id": "sm_outer_3", "kind": "line", "p0": [0.0, base_l_m], "p1": [0.0, 0.0], "construction": False},
+                    {"id": "sm_bend_line", "kind": "line", "p0": [base_w_m + 0.5 * bend_allowance_m, 0.0], "p1": [base_w_m + 0.5 * bend_allowance_m, base_l_m], "construction": False},
+                ]
+                feature_log.append(f"sheet_metal:{bend_deg:.0f}deg_BA={bend_allowance_m*1000:.2f}mm")
+
+            elif op == "weldment_frame":
+                members = feat.get("members") or [
+                    [[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]],
+                    [[0.25, 0.0, 0.0], [0.25, 0.20, 0.0]],
+                    [[0.25, 0.20, 0.0], [0.0, 0.20, 0.0]],
+                    [[0.0, 0.20, 0.0], [0.0, 0.0, 0.0]],
+                ]
+                od_m = max(0.004, float(feat.get("tube_od_m", 0.016)))
+                r_mm = 0.5 * od_m * 1000.0
+                frame_solid = None
+                for m_idx, seg in enumerate(members):
+                    p0 = np.array(seg[0], dtype=float) * 1000.0
+                    p1 = np.array(seg[1], dtype=float) * 1000.0
+                    dv = p1 - p0
+                    ln_mm = float(np.linalg.norm(dv))
+                    if ln_mm < 0.5:
+                        continue
+                    ax = gp_Ax2(gp_Pnt(*p0.tolist()), gp_Dir(*(dv / ln_mm).tolist()))
+                    cyl = cq.Shape.cast(BRepPrimAPI_MakeCylinder(ax, r_mm, ln_mm).Shape())
+                    frame_solid = cyl if frame_solid is None else frame_solid.fuse(cyl)
+                    vol_seg_m3 = math.pi * ((0.5 * od_m) ** 2) * (ln_mm * 1e-3)
+                    cut_list.append({
+                        "member_id": m_idx,
+                        "profile": f"Tube_OD_{od_m*1000:.1f}mm",
+                        "length_mm": round(ln_mm, 2),
+                        "miter_start_deg": 45.0,
+                        "miter_end_deg": 45.0,
+                        "mass_kg": round(vol_seg_m3 * density, 5),
+                    })
+                if frame_solid is None:
+                    raise ValueError("weldment_frame produced no valid structural members")
+                solid = frame_solid if solid is None else solid.fuse(frame_solid)
+                feature_log.append(f"weldment:{len(cut_list)}members")
+
+            elif op == "mirror_solid":
+                if solid is None:
+                    raise ValueError("mirror_solid requires an existing base solid body")
+                plane = str(feat.get("plane", "YZ")).upper()
+                normal_m = [1.0, 0.0, 0.0] if plane == "YZ" else ([0.0, 1.0, 0.0] if plane == "XZ" else [0.0, 0.0, 1.0])
+                mirrored = solid.mirror(plane)
+                if bool(feat.get("merge", True)):
+                    solid = solid.fuse(mirrored)
+                else:
+                    solid = mirrored
+                (void_n := normal_m)
+                del void_n
+                feature_log.append(f"mirror:{plane}")
+
+            elif op == "linear_pattern_3d":
+                if solid is None:
+                    raise ValueError("linear_pattern_3d requires an existing base solid body")
+                cnt = max(2, int(feat.get("count", 3)))
+                dx_mm = float(feat.get("dx_m", 0.05)) * 1000.0
+                dy_mm = float(feat.get("dy_m", 0.0)) * 1000.0
+                dz_mm = float(feat.get("dz_m", 0.0)) * 1000.0
+                base_s = solid
+                for k in range(1, cnt):
+                    inst = base_s.translate(cq.Vector(k * dx_mm, k * dy_mm, k * dz_mm))
+                    solid = solid.fuse(inst)
+                feature_log.append(f"pattern3d:x{cnt}")
+
+            elif op in {"fillet", "chamfer"}:
+                if solid is None:
+                    raise ValueError(f"{op} requires an existing base solid body")
+                val_mm = float(feat.get("radius_m" if op == "fillet" else "distance_m", 0.002)) * 1000.0
+                if val_mm <= 0.05:
+                    raise ValueError(f"{op} value must be > 0.05 mm")
+                edge_indices = [int(i) for i in feat.get("edge_indices", [])]
+                e_exp = TopExp_Explorer(solid.wrapped, TopAbs_EDGE)
+                target_edges = []
+                idx_e = 0
+                while e_exp.More():
+                    edge = TopoDS.Edge_s(e_exp.Current())
+                    if not edge_indices or idx_e in edge_indices:
+                        target_edges.append(edge)
+                    idx_e += 1
+                    e_exp.Next()
+                if not target_edges:
+                    raise ValueError(f"No edges selected for {op}")
+
+                if op == "fillet":
+                    builder = BRepFilletAPI_MakeFillet(solid.wrapped)
+                    r1_m = feat.get("radius_start_m")
+                    r2_m = feat.get("radius_end_m")
+                    if r1_m is not None and r2_m is not None:
+                        r1_mm = max(0.05, float(r1_m) * 1000.0)
+                        r2_mm = max(0.05, float(r2_m) * 1000.0)
+                        for edge in target_edges:
+                            builder.Add(r1_mm, r2_mm, edge)
+                    else:
+                        for edge in target_edges:
+                            builder.Add(val_mm, edge)
+                else:
+                    ef_map = TopTools_IndexedDataMapOfShapeListOfShape()
+                    TopExp.MapShapesAndAncestors_s(solid.wrapped, TopAbs_EDGE, TopAbs_FACE, ef_map)
+                    builder = BRepFilletAPI_MakeChamfer(solid.wrapped)
+                    for edge in target_edges:
+                        if ef_map.Contains(edge):
+                            faces = ef_map.FindFromKey(edge)
+                            if not faces.IsEmpty():
+                                builder.Add(val_mm, val_mm, edge, TopoDS.Face_s(faces.First()))
+                builder.Build()
+                used_val_mm = val_mm
+                if (not builder.IsDone()) and op == "fillet" and bool(feat.get("auto_clamp_fallback", False)):
+                    for scale_f in (0.6, 0.35, 0.15):
+                        try_r = max(0.06, val_mm * scale_f)
+                        builder = BRepFilletAPI_MakeFillet(solid.wrapped)
+                        for edge in target_edges:
+                            builder.Add(try_r, edge)
+                        builder.Build()
+                        if builder.IsDone():
+                            used_val_mm = try_r
+                            break
+                if not builder.IsDone():
+                    raise ValueError(f"Open CASCADE {op} ({val_mm:.2f} mm) exceeds local edge curvature or fails geometry check")
+                history_builder = builder
+                solid = cq.Shape.cast(builder.Shape())
+                if op == "fillet" and feat.get("radius_start_m") is not None and feat.get("radius_end_m") is not None:
+                    feature_log.append(f"fillet_var:{float(feat['radius_start_m'])*1000.0:.2f}->{float(feat['radius_end_m'])*1000.0:.2f}mm")
+                else:
+                    feature_log.append(f"{op}:{used_val_mm:.2f}mm")
+
+            elif op == "draft":
+                if solid is None:
+                    raise ValueError("draft requires an existing base solid body")
+                ang_deg = float(feat.get("angle_deg", 3.0))
+                if abs(ang_deg) < 0.05 or abs(ang_deg) > 45.0:
+                    raise ValueError("draft angle_deg magnitude must be within [0.05, 45.0] deg")
+                pull = _norm3(np.array(feat.get("pull_direction", [0.0, 0.0, 1.0]), dtype=float))
+                n_orig = [float(v) * 1000.0 for v in feat.get("neutral_origin_m", [0.0, 0.0, 0.0])]
+                neutral_pln = gp_Pln(gp_Pnt(n_orig[0], n_orig[1], n_orig[2]), gp_Dir(pull[0], pull[1], pull[2]))
+                pull_dir = gp_Dir(pull[0], pull[1], pull[2])
+                face_indices = {int(i) for i in feat.get("face_indices", [])}
+                draft_builder = BRepOffsetAPI_DraftAngle(solid.wrapped)
+                f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+                idx_f = 0
+                added_cnt = 0
+                while f_exp.More():
+                    f_shape = TopoDS.Face_s(f_exp.Current())
+                    f_cq = cq.Face(f_shape)
+                    nrm = f_cq.normalAt()
+                    dot_p = abs(nrm.x * pull[0] + nrm.y * pull[1] + nrm.z * pull[2])
+                    want = (idx_f in face_indices) if face_indices else (dot_p < 0.35)
+                    if want:
+                        draft_builder.Add(f_shape, pull_dir, math.radians(ang_deg), neutral_pln, True)
+                        if draft_builder.AddDone():
+                            added_cnt += 1
+                        else:
+                            draft_builder.Remove(f_shape)
+                    idx_f += 1
+                    f_exp.Next()
+                if added_cnt == 0:
+                    raise ValueError("Draft angle did not apply to any planar/cylindrical side face")
+                draft_builder.Build()
+                if not draft_builder.IsDone():
+                    raise ValueError(f"Open CASCADE draft angle ({ang_deg:.2f} deg) failed geometry check")
+                history_builder = draft_builder
+                solid = cq.Shape.cast(draft_builder.Shape())
+                feature_log.append(f"draft:{ang_deg:.2f}deg:{added_cnt}faces")
+
+            elif op == "shell":
+                if solid is None:
+                    raise ValueError("shell requires an existing base solid body")
+                thick_mm = float(feat.get("thickness_m", 0.003)) * 1000.0
+                if thick_mm <= 0.1:
+                    raise ValueError("Shell wall thickness must be > 0.1 mm")
+                face_indices = [int(i) for i in feat.get("face_indices", [])]
+                remove_list = TopTools_ListOfShape()
+                f_exp = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+                all_faces = []
+                while f_exp.More():
+                    all_faces.append(TopoDS.Face_s(f_exp.Current()))
+                    f_exp.Next()
+                if not all_faces:
+                    raise ValueError("Solid has no faces to shell")
+                if face_indices:
+                    for fi in face_indices:
+                        if 0 <= fi < len(all_faces):
+                            remove_list.Append(all_faces[fi])
+                else:
+                    best_i = max(range(len(cached_faces)), key=lambda i: cached_faces[i]["center_m"][2]) if cached_faces else (len(all_faces) - 1)
+                    remove_list.Append(all_faces[min(best_i, len(all_faces) - 1)])
+
+                shell_builder = BRepOffsetAPI_MakeThickSolid()
+                shell_builder.MakeThickSolidByJoin(solid.wrapped, remove_list, -thick_mm, 1e-3)
+                shell_builder.Build()
+                if not shell_builder.IsDone():
+                    raise ValueError(f"Open CASCADE Shell (-{thick_mm:.2f} mm) failed: wall thickness too large for geometry")
+                history_builder = shell_builder
+                solid = cq.Shape.cast(shell_builder.Shape())
+                feature_log.append(f"shell:{thick_mm:.2f}mm")
+
+            else:
+                raise ValueError(f"Unsupported CAD operation: {op!r}")
+
+            stage = "brep_validation"
+            n_solids_step = len(solid.Solids()) if solid is not None else 0
+            if solid is None or (n_solids_step == 0 and not allow_open_shell) or (n_solids_step > 0 and solid.Volume() <= 0.0):
+                if op == "extrude_cut" and n_solids_step == 0:
+                    raise FreeformFeatureBuildError(
+                        f_idx, feat_id, op, "boolean_cut",
+                        "The cut leaves no solid body. Reduce the cut depth or profile size.",
+                    )
+                raise FreeformFeatureBuildError(
+                    f_idx, feat_id, op, "brep_validation",
+                    f"Produced invalid or non-manifold B-rep geometry (solids={n_solids_step})",
+                )
+            pre_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
+            if not pre_valid:
+                pre_vol_m3 = float(solid.Volume()) * 1e-9 if n_solids_step > 0 else 0.0
+                heal_tol_mm = float(feat.get("healing_tolerance_mm", 1e-2))
+                fixer = ShapeFix_Shape(solid.wrapped)
+                fixer.SetPrecision(heal_tol_mm)
+                fixer.Perform()
+                solid = cq.Shape.cast(fixer.Shape())
+                post_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
+                post_vol_m3 = float(solid.Volume()) * 1e-9 if len(solid.Solids()) > 0 else 0.0
+                healing_events.append({
+                    "feature_idx": f_idx,
+                    "op": op,
+                    "pre_check_valid": False,
+                    "post_check_valid": post_valid,
+                    "tolerance_mm": heal_tol_mm,
+                    "pre_volume_m3": pre_vol_m3,
+                    "post_volume_m3": post_vol_m3,
+                    "volume_delta_m3": post_vol_m3 - pre_vol_m3,
+                    "warning": "ShapeFix_Shape modified underlying B-Rep geometry/topology",
+                })
+            stage = "topology_tracking"
+            # Refresh per-face metadata & persistent topological lineage after every feature
+            tess_step, prev_faces_shapes = _tessellate_occt_shape(
+                solid,
+                deflection_mm=0.6,
+                prev_faces_with_shapes=prev_faces_shapes,
+                history_builder=history_builder,
+                feat_prefix=f"f{f_idx}_{op[:4]}",
+                topo_history=topo_history,
             )
-        pre_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
-        if not pre_valid:
-            pre_vol_m3 = float(solid.Volume()) * 1e-9 if n_solids_step > 0 else 0.0
-            heal_tol_mm = float(feat.get("healing_tolerance_mm", 1e-2))
-            fixer = ShapeFix_Shape(solid.wrapped)
-            fixer.SetPrecision(heal_tol_mm)
-            fixer.Perform()
-            solid = cq.Shape.cast(fixer.Shape())
-            post_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
-            post_vol_m3 = float(solid.Volume()) * 1e-9 if len(solid.Solids()) > 0 else 0.0
-            healing_events.append({
+            cached_faces = tess_step["faces"]
+            rollback_checkpoints.append({
                 "feature_idx": f_idx,
                 "op": op,
-                "pre_check_valid": False,
-                "post_check_valid": post_valid,
-                "tolerance_mm": heal_tol_mm,
-                "pre_volume_m3": pre_vol_m3,
-                "post_volume_m3": post_vol_m3,
-                "volume_delta_m3": post_vol_m3 - pre_vol_m3,
-                "warning": "ShapeFix_Shape modified underlying B-Rep geometry/topology",
+                "face_count": len(cached_faces),
+                "volume_m3": round(float(solid.Volume()) * 1e-9, 9),
             })
-        # Refresh per-face metadata & persistent topological lineage after every feature
-        tess_step, prev_faces_shapes = _tessellate_occt_shape(
-            solid,
-            deflection_mm=0.6,
-            prev_faces_with_shapes=prev_faces_shapes,
-            history_builder=history_builder,
-            feat_prefix=f"f{f_idx}_{op[:4]}",
-            topo_history=topo_history,
-        )
-        cached_faces = tess_step["faces"]
-        rollback_checkpoints.append({
-            "feature_idx": f_idx,
-            "op": op,
-            "face_count": len(cached_faces),
-            "volume_m3": round(float(solid.Volume()) * 1e-9, 9),
-        })
+        except FreeformFeatureBuildError:
+            raise
+        except Exception as exc:
+            raise FreeformFeatureBuildError(f_idx, feat_id, op, stage, str(exc)) from exc
 
     assert solid is not None
     brep_valid = bool(BRepCheck_Analyzer(solid.wrapped).IsValid())
