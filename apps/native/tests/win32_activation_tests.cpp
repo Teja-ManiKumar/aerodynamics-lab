@@ -5,6 +5,7 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include "../src/profile_activation.hpp"
 
@@ -12,10 +13,25 @@ namespace {
 bool check_profile_activation(GLFWwindow* window) {
     using Activation = aerolab::ProfileActivation;
     using Result = Activation::Result;
-    const auto suffix = std::to_string(GetCurrentProcessId());
-    const std::u8string id(suffix.begin(), suffix.end());
-    const auto primary = u8"activation-test/main-" + id;
-    const auto another = u8"activation-test/other-" + id;
+    const auto id = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto root = std::filesystem::temp_directory_path() / (L"aerolab-activation-" + id);
+    const auto primary = root / L"MainProfile";
+    const auto alias = root / L"mainprofile";
+    const auto another = root / L"OtherProfile";
+    struct Cleanup {
+        const std::filesystem::path &primary, &another, &root;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove(primary, error);
+            std::filesystem::remove(another, error);
+            std::filesystem::remove(root, error);
+        }
+    } cleanup{primary, another, root};
+    std::filesystem::create_directories(primary);
+    std::filesystem::create_directory(another);
+    if (!std::filesystem::equivalent(primary, alias)) return false;
+    Activation missing;
+    if (missing.start(root / L"missing") != Result::failed) return false;
     Activation other;
     if (other.start(another) != Result::primary) return false;
     {
@@ -23,7 +39,7 @@ bool check_profile_activation(GLFWwindow* window) {
         if (owner.start(primary) != Result::primary || owner.requested()) return false;
         for (int i = 0; i < 20; ++i) {
             Activation secondary;
-            if (secondary.start(primary) != Result::notified || other.requested()) return false;
+            if (secondary.start(i % 2 == 0 ? primary : alias) != Result::notified || other.requested()) return false;
             if (!owner.requested() || owner.requested() || secondary.requested()) return false;
         }
         glfwIconifyWindow(window);

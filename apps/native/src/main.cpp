@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
     aerolab::ProfileActivation activation;
     if (!smoke_test && !benchmark_200 && !allow_multi_instance) {
         const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
-        const auto result = activation.start(cfg_dir.lexically_normal().u8string());
+        const auto result = activation.start(lab::to_fs_path(cfg_dir));
         if (result == aerolab::ProfileActivation::Result::notified) {
             std::fprintf(stderr, "Activation requested for the existing workbench profile.\n");
             return 0;
