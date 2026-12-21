@@ -21,4 +21,8 @@ The core probe used the same 387,104-cell mesh, freestream and SST parameters as
 
 The two early stops met the configured residual thresholds. The longer run shows that the second-order threshold crossing was transient. Small force changes near the end also coincided with large residuals. The evidence supports retaining the restricted pressure-screening workflow. D15 remains partial for the original structured viscous solver and for sustained convergence of the stock geometry. Rotating-flow behavior, grid independence, and physical verification remain open.
 
+With the same restart state and CFL reduced from 1.15 to 0.35, all 17 saved residual samples from iteration 336 through 720 passed the original residual limits. The largest sampled mass, momentum, and energy residuals in that interval were 0.0004234, 0.0009154, and 0.0001059. The force coefficients still drifted. From iteration 480 through 720 sampled CL ranged from 0.03751 to 0.05442 and CD from 0.01890 to 0.05110. This diagnostic still reached its 10⁻⁴ stop criterion's iteration limit. It isolates a step-size effect on the residual growth and leaves integrated loads unverified.
+
 Local evidence archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_d011827_VISCOUS_REPAIR_ACTION.zip` contains 27 entries. ZIP integrity and every entry digest passed. SHA-256 `74c608a39ea4bd3cc0179a17ba492570dad59a01a062c5767006121309e48aa3`. RC26 remains the latest independently verified package and predates this source change.
+
+The reduced-CFL diagnostic and numerical check are in `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_d011827_LOW_CFL.zip`. ZIP integrity and the entry digests passed. SHA-256 `970f78b653630d077ad4f5cd99b6c672aa58d9bd471364ef9ae304740c513489`.
