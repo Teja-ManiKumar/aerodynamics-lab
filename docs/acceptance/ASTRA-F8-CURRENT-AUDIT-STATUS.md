@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 145 |
+| Fixed and regression-verified | 146 |
 | Partially repaired | 11 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 166 |
+| Total across the expanded audit | 167 |
 
-The 145 verified fixes represent 87.3% of the expanded defect register. The other 21 findings account for 12.7%. The added finding is the independently reproduced small-cell integration defect. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 146 verified fixes represent 87.4% of the expanded defect register. The other 21 findings account for 12.6%. The latest added finding is the independently reproduced Windows recovery replacement failure. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The latest production source with targeted verification is `bd4941b2ae5f866e76a4d3b72b35017878e6b37c`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC25 candidate from `e9c05757d3c6e14c4cf5ac8426f4f2354b30d2e1` passed independent ZIP integrity, runtime and study-history verification. A subsequent repair to Windows atomic replacement passed the injected error probe, 12 targeted workbench repetitions and the native CAD and engineering document suites. The latest production source with targeted verification is `136933e721713df665a3f846a9390785791efcbb`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -65,6 +65,7 @@ The latest replay verified reproducible ordering of standalone exact CAD meshes 
 - [Elastic stiffness over clipped extrusion cells](ASTRA-F8-CLIPPED-EXTRUSION-STIFFNESS.md)
 - [Rechecking exact CAD study meshes after opening a project](ASTRA-F8-EXACT-STUDY-MESH-RECHECK.md)
 - [Reproducible standalone exact mesh ordering](ASTRA-F8-PORTABLE-EXACT-MESH.md)
+- [RC25 package and Windows recovery replacement](ASTRA-F8-RC25-WINDOWS-RECOVERY.md)
 
 ## Open requirements
 
