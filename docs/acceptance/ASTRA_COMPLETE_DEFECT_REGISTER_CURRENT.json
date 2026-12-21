@@ -1,5 +1,5 @@
 {
-  "source": "19dcd497bbcb2b4d4e04681ac0a2d877fe1f35e6",
+  "source": "7970158448c4d7d54ee7b1b1ea54dfe2aa92710f",
   "latest_packaged_source": "fcc4192455976c16e9923084748682f37dc10c29",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -68,7 +68,8 @@
     "ASTRA-F8-RC29-OFFLINE-RECHECK.md",
     "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md",
     "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
-    "ASTRA-F8-RC30-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC30-OFFLINE-RECHECK.md",
+    "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,
@@ -3264,7 +3265,13 @@
         "source": "19dcd497bbcb2b4d4e04681ac0a2d877fe1f35e6",
         "report": "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
         "verified": "Windows and WSL exported all 948 retained potential screening cells exactly. The original study, field and mesh identity survived pressure-fed FEA and saved history. Changed fields, meshes and stale exports were refused.",
-        "remaining_limitation": "Transient volume histories and cross-platform assembly mesh portability remain open. The sampled fixed-wing assembly matched; the stock quad, VTOL and quad with an inserted motor had different analysis mesh digests."
+        "remaining_limitation": "Transient volume histories remain open. At this revision the sampled fixed-wing assembly matched; the stock quad, VTOL and quad with an inserted motor had different analysis mesh digests."
+      },
+      "assembly_mesh_portability_followup": {
+        "source": "7970158448c4d7d54ee7b1b1ea54dfe2aa92710f",
+        "report": "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md",
+        "verified": "Nine assembly meshes match on Windows and on Ubuntu WSL, including on reopen from the same Windows-authored projects. The new still-air Fine stock-quad study retained its current status, source identities and convergence. The older Windows study with a genuinely different recorded mesh stayed stale.",
+        "remaining_limitation": "Broader mesh fixtures and platforms, transient volume histories and physical qualification are open. RC30 predates the assembly repair."
       }
     },
     {

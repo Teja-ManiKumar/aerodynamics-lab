@@ -81,6 +81,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Static propulsion and battery resistance declaration isolation](ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md)
 - [Potential screening VTU and study lineage](ASTRA-F8-POTENTIAL-SCREENING-VTU.md)
 - [RC30 standalone package and potential screening replay](ASTRA-F8-RC30-OFFLINE-RECHECK.md)
+- [Cross-platform mesh identity for sampled aircraft assemblies](ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md)
 
 ## Open requirements
 
@@ -89,7 +90,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Project thrust now bounds the RPM-dependent screening estimate and the authoritative worker's aggregate allocation. A thrust-only declaration preserves the independent battery resistance margin. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Three of four sampled assembly mesh digests still differ across those platforms. Mesh portability, transient exports, additional historical versions and broader session and platform coverage remain open. |
+| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Nine sampled assembly meshes now match exactly, and the new stock-quad study stays current on WSL. Transient exports, other mesh and historical versions and broader session and platform coverage remain open. |
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
