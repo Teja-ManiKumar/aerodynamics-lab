@@ -99,7 +99,8 @@ void draw_unified_workflow_panel(
     std::string &export_banner,
     const std::function<void()> &rebuild_cb,
     const std::function<void()> &run_cfd_fea_cb,
-    const std::function<void()> &run_conformal_cb) {
+    const std::function<void()> &run_conformal_cb,
+    const std::function<void()> &export_viscous_pvd) {
     if (!params.open_unified_workflow) return;
     if (!ImGui::Begin("CAE Workflow & Post-Processor", &params.open_unified_workflow)) {
         ImGui::End();
@@ -213,31 +214,8 @@ void draw_unified_workflow_panel(
         }
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton("Export .pvd")) {
-        const auto &r = cache.viscous_res;
-        if (!cache.has_field || !cache.has_viscous_3d || cache.cfd_running ||
-            cache.design_rev_hash != compute_design_revision_hash(params) ||
-            cache.cfd_result_sha256.empty() || cache.engineering_input_sha256.empty() ||
-            !lab::has_complete_viscous_field(r)) {
-            export_banner = "PVD unavailable. Run a current Viscous 3D CFD study with a retained volume field.";
-        } else {
-            const auto dir = lab::resolve_writable_state_dir({}, "exports") / ("viscous-" + lab::generate_uuid_v4());
-            const auto grid = dir / "field.vts";
-            const auto manifest = dir / "field.pvd";
-            // A single untimed snapshot. Never manufacture a physical time axis.
-            const std::string collection =
-                "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
-                "  <!-- DEVELOPMENT | unvalidated | " + std::string(r.converged ? "CONVERGED" : "NOT CONVERGED") +
-                " | input " + cache.engineering_input_sha256 + " | result " + cache.cfd_result_sha256 +
-                " -->\n  <Collection><DataSet group=\"\" part=\"0\" file=\"field.vts\"/></Collection>\n</VTKFile>\n";
-            if (lab::export_viscous_vts(r, grid) && lab::atomic_write_file(manifest, collection).ok) {
-                const auto path = manifest.u8string();
-                export_banner = std::string("Unvalidated CFD snapshot ") + (r.converged ? "" : "(not converged) ") +
-                                std::string(path.begin(), path.end());
-            } else {
-                export_banner = "PVD export failed. Check the writable export directory and available space.";
-            }
-        }
+    if (ImGui::SmallButton("Export .pvd") && export_viscous_pvd) {
+        export_viscous_pvd();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export the retained viscous field as one untimed ParaView snapshot.");
     ImGui::SameLine();

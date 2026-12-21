@@ -603,6 +603,58 @@ bool AppWorkbench::study_mesh_recheck_pending(std::size_t index) const {
         mesh_recheck_pending(doc_meta.evidence_records[index]);
 }
 
+std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
+    const auto &cache = cfd_fea_cache;
+    const auto &field = cache.viscous_res;
+    export_banner = "CFD export requires a current viscous study with a retained volume field.";
+    if (!cache.has_field || !cache.has_viscous_3d || cache.cfd_running ||
+        cache.project_id != doc_meta.project_id || params.has_cad_flow_port_picks() ||
+        cache.design_rev_hash != compute_design_revision_hash(params) ||
+        cache.analysis_mesh_sha256.empty() || cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256 ||
+        cache.engineering_input_sha256.empty() || cache.engineering_input_sha256 != doc_meta.engineering_input_sha256 ||
+        cache.cfd_result_sha256.empty()) return {};
+
+    const auto document = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (!document || lab::compute_v2_engineering_input_sha256(*document) != cache.engineering_input_sha256) return {};
+
+    // A structural child can retain the field from its original CFD study.
+    const auto &source_id = cache.cfd_source_study_id.empty() ? cache.active_study_id : cache.cfd_source_study_id;
+    const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
+                                    [&](const auto &record) { return record.evidence_id == source_id; });
+    if (source == doc_meta.evidence_records.end() || source->solver_id != "lab_core_viscous_cfd" ||
+        source->status != "CURRENT" || source->engineering_input_sha256 != cache.engineering_input_sha256) return {};
+    const auto *mesh = source->metrics.find("analysis_mesh_sha256");
+    const auto *result = source->metrics.find("result_sha256");
+    if (!mesh || mesh->get_string() != cache.analysis_mesh_sha256 ||
+        !result || result->get_string() != cache.cfd_result_sha256) return {};
+
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto dir = exports / ("viscous-" + lab::generate_uuid_v4());
+    const auto output = dir / (collection ? "field.pvd" : "field.vtk");
+    const lab::ViscousFieldExportIdentity identity{
+        source->evidence_id, source->engineering_input_sha256, cache.cfd_result_sha256};
+    export_banner = "CFD export failed. Check the retained volume field and writable export directory.";
+    if (collection) {
+        const auto grid = dir / "field.vts";
+        if (!lab::export_viscous_vts(field, grid, identity)) return {};
+        // This collection represents one untimed sample.
+        const std::string manifest =
+            "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+            "  <!-- DEVELOPMENT | unvalidated | " + std::string(field.converged ? "CONVERGED" : "NOT CONVERGED") +
+            " | study " + source->evidence_id + " | input " + source->engineering_input_sha256 +
+            " | result " + cache.cfd_result_sha256 +
+            " -->\n  <Collection><DataSet group=\"\" part=\"0\" file=\"field.vts\"/></Collection>\n</VTKFile>\n";
+        if (!lab::atomic_write_file(output, manifest).ok) return {};
+    } else if (!lab::export_viscous_vtk_legacy(field, output, identity)) {
+        return {};
+    }
+    const auto label = output.u8string();
+    export_banner = std::string("Unvalidated CFD snapshot ") + (field.converged ? "" : "(not converged) ") +
+                    std::string(label.begin(), label.end());
+    return output;
+}
+
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
     report.set("project_name", params.project_name);
@@ -3086,12 +3138,14 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { run_viscous_3d_cfd_cpp(); },
         [this]() { run_nonlinear_fea_cpp(); },
         [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
+        [this]() { export_viscous_field(false); },
         &doc_meta);
     draw_unified_workflow_panel(
         params, scene, freeform_ui, cfd_fea_cache, shading_mode, viewport_.get(), ipc_.get(), export_banner,
         [this]() { rebuild_geometry(); },
         [this]() { trigger_embedded_cfd_fea_solve(); },
-        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
+        [this]() { export_viscous_field(true); });
     if (params.open_node_editor) {
         auto edited = params;
         draw_control_node_editor_window(edited, ipc_.get(), export_banner);

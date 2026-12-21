@@ -216,6 +216,7 @@ void draw_engineering_suites_window(
     const std::function<void()> &run_viscous_3d_cfd,
     const std::function<void()> &run_nonlinear_fea,
     const std::function<void()> &run_conformal_3d_solve,
+    const std::function<void()> &export_viscous_vtk,
     const DocumentIdentityMeta *doc_meta) {
     auto &verification = suite.verification;
     verification.poll();
@@ -264,20 +265,8 @@ void draw_engineering_suites_window(
                 shading_mode = ShadingMode::SurfaceCp;
                 rebuild_geometry();
             }
-            if (cfd_fea.has_viscous_3d && ImGui::Button("Export Volumetric .vtk (ParaView)")) {
-                const auto vtk_dir = ipc ? ipc->exports_dir() : lab::resolve_writable_state_dir({}, "exports");
-                std::error_code ec;
-                lab::create_directories_long_safe(vtk_dir, ec);
-                const auto vtk_path = vtk_dir / "viscous_3d_field.vtk";
-                if (!ec && cfd_fea.has_field && !cfd_fea.cfd_running &&
-                    cfd_fea.design_rev_hash == compute_design_revision_hash(params) &&
-                    !cfd_fea.cfd_result_sha256.empty() && !cfd_fea.engineering_input_sha256.empty() &&
-                    lab::export_viscous_vtk_legacy(cfd_fea.viscous_res, vtk_path)) {
-                    const auto label = vtk_path.u8string();
-                    export_banner = "Unvalidated ParaView VTK field at " + std::string(label.begin(), label.end());
-                } else {
-                    export_banner = "VTK export failed. Check current volume data and writable export directory.";
-                }
+            if (cfd_fea.has_viscous_3d && ImGui::Button("Export Volumetric .vtk (ParaView)") && export_viscous_vtk) {
+                export_viscous_vtk();
             }
             ImGui::Separator();
             if (!cfd_fea.cfd_mesh_refusal_reason.empty()) {

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <cstdio>
+#include <fstream>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED: %s (line %d)\n", #cond, __LINE__); return 1; } } while (0)
 
@@ -111,6 +112,21 @@ int main() {
     for (const auto &v : plane.verts) CHECK(std::abs(v[0] - 2) < 1e-6f);
     CHECK(!lab::extract_cfd_isosurface_marching_tets(f, 2, 2).valid);
     CHECK(lab::export_viscous_vts(f, "test_field.vts"));
+    const std::string input_digest(64, 'a'), result_digest(64, 'b');
+    const lab::ViscousFieldExportIdentity export_identity{
+        "a381f0a7-7edf-4dda-a3b7-46dd682f88d2", input_digest, result_digest};
+    CHECK(lab::export_viscous_vtk_legacy(f, "test_viscous_field.vtk", export_identity));
+    CHECK(lab::export_viscous_vts(f, "test_field.vts", export_identity));
+    CHECK(!lab::export_viscous_vts(f, "test_field.vts", {"bad--comment", input_digest, result_digest}));
+    for (const char *path : {"test_viscous_field.vtk", "test_field.vts"}) {
+        std::ifstream file(path);
+        std::string line;
+        CHECK(std::getline(file, line));
+        CHECK(std::getline(file, line));
+        CHECK(line.size() < 256 && line.find(export_identity.study_id) != std::string::npos);
+        CHECK(line.find(input_digest) != std::string::npos && line.find(result_digest) != std::string::npos);
+        CHECK(line.find("DEVELOPMENT | unvalidated | NOT CONVERGED") != std::string::npos);
+    }
     CHECK(!lab::export_viscous_vts(f, "test_field.vts/subdir/field.vts"));
     f.field_solid.back() = 1;
     CHECK(!lab::sample_cfd_point_probe(f, {2, 1, 1}).valid);

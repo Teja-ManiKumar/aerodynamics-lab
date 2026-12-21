@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lab {
@@ -600,9 +601,17 @@ void build_verification_cylinder_mesh(
     std::vector<std::uint32_t> &out_indices);
 
 // Cell-centred solver samples in metres, with explicit coordinates and solid mask.
+struct ViscousFieldExportIdentity {
+    std::string_view study_id;
+    std::string_view engineering_input_sha256;
+    std::string_view result_sha256;
+};
+
 bool has_complete_viscous_field(const ViscousCfdResult &res);
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path);
-bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path);
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path,
+                              ViscousFieldExportIdentity identity = {});
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path,
+                        ViscousFieldExportIdentity identity = {});
 
 struct PoiseuilleValidationResult {
     bool valid = false;

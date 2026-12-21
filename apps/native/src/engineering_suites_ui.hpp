@@ -56,6 +56,7 @@ void draw_engineering_suites_window(
     const std::function<void()> &run_viscous_3d_cfd,
     const std::function<void()> &run_nonlinear_fea,
     const std::function<void()> &run_conformal_3d_solve,
+    const std::function<void()> &export_viscous_vtk,
     const DocumentIdentityMeta *doc_meta);
 
 void draw_pfd_hud_overlay(

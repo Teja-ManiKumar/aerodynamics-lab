@@ -30,7 +30,8 @@ void draw_unified_workflow_panel(
     std::string &export_banner,
     const std::function<void()> &rebuild_cb,
     const std::function<void()> &run_cfd_fea_cb,
-    const std::function<void()> &run_conformal_cb);
+    const std::function<void()> &run_conformal_cb,
+    const std::function<void()> &export_viscous_pvd);
 
 lab::ControlCompileReport compile_active_controls(const AircraftDesignParams &params);
 

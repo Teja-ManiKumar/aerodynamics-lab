@@ -3692,8 +3692,23 @@ namespace {
 
 // VTK uses x-fastest indexing. Solver storage is z-fastest. Preserve the actual
 // sample coordinates, including stretched grids and displaced cut-cell centroids.
-bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &path, bool xml) {
+bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &path, bool xml,
+                        ViscousFieldExportIdentity identity) {
     if (!has_complete_viscous_field(r)) return false;
+    std::string lineage;
+    if (!identity.study_id.empty() || !identity.engineering_input_sha256.empty() || !identity.result_sha256.empty()) {
+        const auto hex_digest = [](std::string_view digest) {
+            return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+        };
+        if (!is_valid_uuid(std::string(identity.study_id)) ||
+            !hex_digest(identity.engineering_input_sha256) || !hex_digest(identity.result_sha256)) return false;
+        lineage = " | study ";
+        lineage += identity.study_id;
+        lineage += " | input ";
+        lineage += identity.engineering_input_sha256;
+        lineage += " | result ";
+        lineage += identity.result_sha256;
+    }
     std::ostringstream out;
     out.imbue(std::locale::classic());
     const std::string extent = "0 " + std::to_string(r.nx - 1) + " 0 " + std::to_string(r.ny - 1) +
@@ -3701,12 +3716,12 @@ bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &
     const std::string status = r.converged ? "CONVERGED" : "NOT CONVERGED";
     const auto n = r.field_cp.size();
     if (xml) {
-        out << "<?xml version=\"1.0\"?>\n<!-- DEVELOPMENT | unvalidated | " << status << " -->\n"
+        out << "<?xml version=\"1.0\"?>\n<!-- DEVELOPMENT | unvalidated | " << status << lineage << " -->\n"
             << "<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
             << "<StructuredGrid WholeExtent=\"" << extent << "\"><Piece Extent=\"" << extent << "\">\n"
             << "<Points>\n";
     } else {
-        out << "# vtk DataFile Version 3.0\nAerodynamics Lab | DEVELOPMENT | unvalidated | " << status
+        out << "# vtk DataFile Version 3.0\nAerodynamics Lab | DEVELOPMENT | unvalidated | " << status << lineage
             << "\nASCII\nDATASET STRUCTURED_GRID\nDIMENSIONS " << r.nx << ' ' << r.ny << ' ' << r.nz
             << "\nPOINTS " << n << " double\n";
     }
@@ -3749,12 +3764,14 @@ bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &
 
 } // namespace
 
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path) {
-    return write_viscous_grid(res, path, false);
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path,
+                              ViscousFieldExportIdentity identity) {
+    return write_viscous_grid(res, path, false, identity);
 }
 
-bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path) {
-    return write_viscous_grid(res, path, true);
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path,
+                        ViscousFieldExportIdentity identity) {
+    return write_viscous_grid(res, path, true, identity);
 }
 
 PoiseuilleValidationResult validate_poiseuille_channel_bc(
