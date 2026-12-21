@@ -963,6 +963,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.mesh_type_label = mesh.mesh_type_label;
         return res;
     }
+    // Use the validated geometric volume consistently in gradients,
+    // integrated sources, time advancement and conservative redistribution.
     for (const auto &c : mesh.cells) {
         if (!std::isfinite(c.volume_m3) || c.volume_m3 <= 0.0) {
             res.termination_reason = "INVALID_MESH_NONPOSITIVE_VOLUME";
@@ -1449,7 +1451,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             const int nvars = cfg.inviscid_euler_only ? 5 : 7;
             for (int i = 0; i < nc; ++i) {
-                const double inv_vol = 1.0 / std::max(1e-12, mesh.cells[i].volume_m3);
+                const double inv_vol = 1.0 / mesh.cells[i].volume_m3;
                 for (int v = 0; v < nvars; ++v) {
                     for (int d = 0; d < 3; ++d) grad_prim[i][v][d] *= inv_vol;
                 }
@@ -1759,7 +1761,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
 
         if (cfg.mms_source_cb) {
             for (int i = 0; i < nc; ++i) {
-                const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                const double vol = mesh.cells[i].volume_m3;
                 const auto src = cfg.mms_source_cb(mesh.cells[i].centroid_m);
                 for (int m = 0; m < 5; ++m) rhs[i][m] += vol * src[m];
             }
@@ -1776,7 +1778,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             } else {
                 for (int i = 0; i < nc; ++i) {
                     const PrimState &pr = prim_c[i];
-                    const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                    const double vol = mesh.cells[i].volume_m3;
                     const double h_c = std::cbrt(vol);
                     const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
                     const double dt_iso = cfl * h_c / std::max(10.0, eig);
@@ -1788,7 +1790,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         std::vector<double> k_diag_extra(nc, 0.0), o_diag_extra(nc, 0.0);
         for (int i = 0; i < nc; ++i) {
             const PrimState &pr = prim_c[i];
-            const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+            const double vol = mesh.cells[i].volume_m3;
             const double h_c = std::cbrt(vol);
             const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
             const double dt_iso = cfl * h_c / std::max(10.0, eig);
@@ -1867,7 +1869,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 for (const auto &[nbr, af] : cell_nbrs[i]) {
                     nbr_spec += 0.5 * (eig_cell[i] + (std::sqrt(prim_c[nbr].u * prim_c[nbr].u + prim_c[nbr].v * prim_c[nbr].v + prim_c[nbr].w * prim_c[nbr].w) + prim_c[nbr].c)) * af;
                 }
-                const double vol_i = std::max(1e-12, mesh.cells[i].volume_m3);
+                const double vol_i = mesh.cells[i].volume_m3;
                 lusgs_diag[i] = vol_i / std::max(1e-12, cell_dt_loc[i]) + 0.5 * nbr_spec + visc_spec_sum[i];
             }
             for (int i = 0; i < nc; ++i) {

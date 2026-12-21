@@ -79,6 +79,50 @@ int main() {
         LAB_CHECK(std::abs(split.represented_solid_volume_m3 - structured.represented_solid_volume_m3) < 1e-10);
     }
 
+    // A closed cell at rest has no advective mass flux. A uniform mass
+    // source must integrate over its physical volume even below 1e-12 m^3.
+    {
+        constexpr double side_m = 5e-5;
+        constexpr double volume_m3 = side_m * side_m * side_m;
+        constexpr double source_kg_m3_s = 2.0;
+        lab::ConformalCfdMesh closed_cell;
+        closed_cell.valid = closed_cell.watertight_sealed = true;
+        auto &cell = closed_cell.cells.emplace_back();
+        cell.volume_m3 = volume_m3;
+        for (int axis = 0; axis < 3; ++axis) {
+            for (const double sign : {-1.0, 1.0}) {
+                cell.face_indices.push_back(static_cast<int>(closed_cell.faces.size()));
+                auto &face = closed_cell.faces.emplace_back();
+                face.owner = 0;
+                face.patch = lab::PolyPatchType::Symmetry;
+                face.centroid_m[axis] = sign * side_m / 2.0;
+                face.area_m2 = side_m * side_m;
+                face.normal_area_m2[axis] = sign * face.area_m2;
+            }
+        }
+        lab::UnstructuredCompRansConfig cfg;
+        cfg.mach_freestream = 0.0;
+        cfg.max_iters = 1;
+        cfg.unsteady_global_dt = true;
+        cfg.fixed_dt_s = 1e-8;
+        cfg.inviscid_euler_only = true;
+        cfg.second_order_muscl = false;
+        cfg.implicit_block_jacobi = false;
+        cfg.mms_source_cb = [](const std::array<double, 3> &) {
+            return std::array<double, 5>{source_kg_m3_s, 0.0, 0.0, 0.0, 0.0};
+        };
+        for (const auto solver : {lab::RansLinearSolver::PointImplicit, lab::RansLinearSolver::BlockLusgs}) {
+            cfg.linear_solver = solver;
+            const auto result = lab::solve_unstructured_compressible_rans(closed_cell, {}, {}, cfg);
+            LAB_CHECK(result.valid && result.cell_rho_kg_m3.size() == 1);
+            LAB_CHECK(result.convergence_history.size() == 1);
+            const double integrated_source = source_kg_m3_s * volume_m3;
+            LAB_CHECK(std::abs(result.convergence_history.front().raw_mass_res - integrated_source) < 1e-22);
+            const double initial_rho = cfg.static_pressure_pa / (287.058 * cfg.static_temp_k);
+            LAB_CHECK(std::abs(result.cell_rho_kg_m3.front() - initial_rho - source_kg_m3_s * cfg.fixed_dt_s) < 1e-13);
+        }
+    }
+
     // 2. Arbitrary-mesh 3D FVM Combustion, Cell-Advected DPM Spray, Permeable FW-H & Zero-Disk In-Situ
     const auto tfm3 = lab::solve_tfm_combustion_flame_3d(cfd_mesh, 0.85, 620.0);
     LAB_CHECK(tfm3.valid && tfm3.fvm_cells == static_cast<int>(cfd_mesh.cells.size()) && tfm3.peak_flame_temp_k > 1700.0);
