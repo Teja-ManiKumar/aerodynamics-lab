@@ -20,6 +20,7 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -525,11 +526,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.aspect_ratio = std::max(2.0, (b * b) / s_ref);
         fw_cfg.span_efficiency = 0.82;
         if (summary.inertia_tensor_valid) {
-            fw_cfg.inertia_diag_kg_m2 = {
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[0]),
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[4]),
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[8]),
-            };
+            fw_cfg.inertia_tensor_kg_m2 = summary.inertia_about_cog_kg_m2;
         } else {
             // Explicit category screening inertia estimate when assembly part extents are unavailable
             fw_cfg.inertia_diag_kg_m2 = {
@@ -554,6 +551,9 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.pack_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
         fw_cfg.current_per_n_a = std::clamp(summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665), 0.15, 12.0);
         try {
+            if (summary.inertia_tensor_valid && !summary.inertia_mass_consistent) {
+                throw std::invalid_argument("Assembly mass and inertia refer to different mass distributions");
+            }
             summary.flight_config_sha256 = flight_digest(fw_cfg);
             res = lab::run_fixed_wing_rk4(fw_cfg);
         } catch (const std::exception &ex) {
@@ -747,6 +747,11 @@ std::string WorkerIPC::build_fixed_wing_flight_json(const AircraftDesignParams &
         if (!summary.inertia_mass_consistent) return {};
         const auto &tensor = summary.inertia_about_cog_kg_m2;
         request->set("inertia_diag_kg_m2", lab::json::Array{tensor[0], tensor[4], tensor[8]});
+        request->set("inertia_tensor_kg_m2", lab::json::Array{
+            lab::json::Array{tensor[0], tensor[1], tensor[2]},
+            lab::json::Array{tensor[3], tensor[4], tensor[5]},
+            lab::json::Array{tensor[6], tensor[7], tensor[8]},
+        });
     }
     return lab::json::serialize_pretty(*request);
 }

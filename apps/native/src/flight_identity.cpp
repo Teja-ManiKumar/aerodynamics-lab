@@ -39,7 +39,11 @@ std::string flight_digest(const lab::MultirotorSimConfig &x) {
 std::string flight_digest(const lab::FixedWingSimConfig &x) {
     ScientificDigest d("FixedWingSimConfig");
     d.field("mass_kg", x.mass_kg);
-    d.field("inertia_diag_kg_m2", x.inertia_diag_kg_m2);
+    if (x.inertia_tensor_kg_m2) {
+        d.field("inertia_tensor_kg_m2", *x.inertia_tensor_kg_m2);
+    } else {
+        d.field("inertia_diag_kg_m2", x.inertia_diag_kg_m2);
+    }
     d.field("wing_area_m2", x.wing_area_m2);
     d.field("wingspan_m", x.wingspan_m);
     d.field("mean_chord_m", x.mean_chord_m);

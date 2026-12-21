@@ -789,7 +789,9 @@ void AppWorkbench::draw_menu_bar() {
             const auto request = ipc_->build_fixed_wing_flight_json(params, evidence);
             if (request.empty()) export_banner = "Fixed-wing mission refused. Check assembly mass and inertia.";
             else if (ipc_->launch_python_command("6dof-fixed-wing", request)) {
-                export_banner = "Fixed-wing screening with diagonal inertia and estimated thrust and starting altitude.";
+                export_banner = evidence.inertia_tensor_valid
+                    ? "Fixed-wing screening with assembly inertia tensor, estimated thrust and starting altitude."
+                    : "Fixed-wing screening with estimated inertia, thrust and starting altitude.";
             } else export_banner = "Could not start fixed-wing worker.";
         }
         if (ImGui::MenuItem("Run VTOL Transition Corridor")) {

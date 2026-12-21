@@ -413,9 +413,12 @@ def main() -> int:
             speed = float(spec.get("initial_airspeed_m_s", spec.get("airspeed_m_s", 18.0)))
             if not math.isfinite(speed) or speed <= 0:
                 raise ValueError("Fixed-wing airspeed must be finite and positive")
-            inertia = spec.get("inertia_diag_kg_m2", [0.08, 0.11, 0.17])
-            if not isinstance(inertia, list) or len(inertia) != 3:
+            inertia = spec.get("inertia_diag_kg_m2")
+            if "inertia_diag_kg_m2" in spec and (not isinstance(inertia, list) or len(inertia) != 3):
                 raise ValueError("Expected three diagonal moments of inertia")
+            tensor = spec.get("inertia_tensor_kg_m2")
+            if "inertia_tensor_kg_m2" in spec and (not isinstance(tensor, list) or len(tensor) != 3):
+                raise ValueError("Expected a 3x3 body-frame inertia tensor")
             wing = ParametricWingSpec(
                 name=str(spec.get("name", "FixedWing")),
                 wingspan_m=float(spec.get("wingspan_m", 1.8)),
@@ -430,7 +433,8 @@ def main() -> int:
             payload = simulate_6dof_fixed_wing(
                 aero=build_derivatives_from_wing(wing, airspeed_ref_m_s=speed),
                 mass_kg=float(spec.get("mass_kg", 2.2)),
-                inertia_diag_kg_m2=tuple(float(v) for v in inertia),
+                inertia_diag_kg_m2=tuple(float(v) for v in inertia) if inertia is not None else None,
+                inertia_tensor_kg_m2=tensor,
                 initial_airspeed_m_s=speed,
                 initial_altitude_m=float(spec.get("initial_altitude_m", 40.0)),
                 aileron_rad=float(spec.get("aileron_rad", 0.0)),
@@ -442,7 +446,7 @@ def main() -> int:
             )
             payload["estimated_defaults"] = [
                 key for key in ("mass_kg", "inertia_diag_kg_m2", "initial_altitude_m", "thrust_n")
-                if key not in spec
+                if key not in spec and not (key == "inertia_diag_kg_m2" and tensor is not None)
             ]
             write_result(args.output, payload)
         elif args.command == "autorotation-sim":

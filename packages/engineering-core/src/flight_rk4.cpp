@@ -344,6 +344,7 @@ FixedWingAeroEval evaluate_fixed_wing_aero_frd(
 namespace {
 
 State compute_fixed_wing_derivs(const State &s, const FixedWingSimConfig &cfg,
+                                const std::array<double, 9> &inv_inertia,
                                 double thrust_n, double de_rad, double da_rad, double dr_rad) {
     if (!all_finite(s.data(), 13)) {
         throw std::runtime_error("Non-finite flight state in fixed-wing RK4 derivative");
@@ -375,28 +376,41 @@ State compute_fixed_wing_derivs(const State &s, const FixedWingSimConfig &cfg,
     const double dqy = 0.5 * (qw * oy - qx * oz + qz * ox);
     const double dqz = 0.5 * (qw * oz + qx * oy - qy * ox);
 
-    const double Ix = cfg.inertia_diag_kg_m2[0];
-    const double Iy = cfg.inertia_diag_kg_m2[1];
-    const double Iz = cfg.inertia_diag_kg_m2[2];
-    const double dox = (aero.torque_body_nm[0] - (Iz - Iy) * oy * oz) / Ix;
-    const double doy = (aero.torque_body_nm[1] - (Ix - Iz) * oz * ox) / Iy;
-    const double doz = (aero.torque_body_nm[2] - (Iy - Ix) * ox * oy) / Iz;
+    std::array<double, 3> domega{};
+    if (cfg.inertia_tensor_kg_m2) {
+        const auto gyroscopic = cross3(om, mat3_mul_vec(*cfg.inertia_tensor_kg_m2, om));
+        domega = mat3_mul_vec(inv_inertia, {
+            aero.torque_body_nm[0] - gyroscopic[0],
+            aero.torque_body_nm[1] - gyroscopic[1],
+            aero.torque_body_nm[2] - gyroscopic[2],
+        });
+    } else {
+        const double Ix = cfg.inertia_diag_kg_m2[0];
+        const double Iy = cfg.inertia_diag_kg_m2[1];
+        const double Iz = cfg.inertia_diag_kg_m2[2];
+        domega = {
+            (aero.torque_body_nm[0] - (Iz - Iy) * oy * oz) / Ix,
+            (aero.torque_body_nm[1] - (Ix - Iz) * oz * ox) / Iy,
+            (aero.torque_body_nm[2] - (Iy - Ix) * ox * oy) / Iz,
+        };
+    }
 
-    return {v_w[0], v_w[1], v_w[2], ax, ay, az, dqw, dqx, dqy, dqz, dox, doy, doz};
+    return {v_w[0], v_w[1], v_w[2], ax, ay, az, dqw, dqx, dqy, dqz, domega[0], domega[1], domega[2]};
 }
 
 State rk4_fixed_wing_step(const State &x, const FixedWingSimConfig &cfg,
+                          const std::array<double, 9> &inv_inertia,
                           double thrust_n, double de_rad, double da_rad, double dr_rad, double dt) {
-    const State k1 = compute_fixed_wing_derivs(x, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k1 = compute_fixed_wing_derivs(x, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x2{};
     for (std::size_t i = 0; i < 13; ++i) x2[i] = x[i] + 0.5 * dt * k1[i];
-    const State k2 = compute_fixed_wing_derivs(x2, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k2 = compute_fixed_wing_derivs(x2, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x3{};
     for (std::size_t i = 0; i < 13; ++i) x3[i] = x[i] + 0.5 * dt * k2[i];
-    const State k3 = compute_fixed_wing_derivs(x3, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k3 = compute_fixed_wing_derivs(x3, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x4{};
     for (std::size_t i = 0; i < 13; ++i) x4[i] = x[i] + dt * k3[i];
-    const State k4 = compute_fixed_wing_derivs(x4, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k4 = compute_fixed_wing_derivs(x4, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
 
     State out{};
     for (std::size_t i = 0; i < 13; ++i) {
@@ -430,9 +444,18 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         || !all_finite(cfg.wind_world_m_s.data(), 3)) {
         throw std::invalid_argument("Invalid physical parameters for C++20 RK4 fixed-wing simulation");
     }
-    for (double i_axis : cfg.inertia_diag_kg_m2) {
-        if (!std::isfinite(i_axis) || i_axis <= 0.0) {
-            throw std::invalid_argument("Inertia diagonal terms must be finite and positive");
+    std::array<double, 9> inv_inertia{};
+    if (cfg.inertia_tensor_kg_m2) {
+        const auto &I = *cfg.inertia_tensor_kg_m2;
+        if (!check_and_invert_spd_3x3(I, inv_inertia) ||
+            !validate_inertia_tensor_about_cog({I[0], I[4], I[8], I[1], I[2], I[5]})) {
+            throw std::invalid_argument("Fixed-wing inertia tensor must be symmetric, positive definite and physically admissible");
+        }
+    } else {
+        for (double i_axis : cfg.inertia_diag_kg_m2) {
+            if (!std::isfinite(i_axis) || i_axis <= 0.0) {
+                throw std::invalid_argument("Inertia diagonal terms must be finite and positive");
+            }
         }
     }
 
@@ -528,7 +551,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         }
         res.min_bus_voltage_v = std::min(res.min_bus_voltage_v, v_bus);
 
-        s = rk4_fixed_wing_step(s, cfg, thrust_cmd, de_rad, da_rad, dr_rad, h);
+        s = rk4_fixed_wing_step(s, cfg, inv_inertia, thrust_cmd, de_rad, da_rad, dr_rad, h);
         t += h;
         res.step_count += 1;
         res.final_time_s = t;

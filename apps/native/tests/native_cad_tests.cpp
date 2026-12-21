@@ -1191,11 +1191,14 @@ int main() {
         aerolab::LiveEvidenceSummary flight{};
         flight.total_mass_kg = 7.125;
         flight.inertia_tensor_valid = true;
-        flight.inertia_about_cog_kg_m2 = {0.25, 0, 0, 0, 0.375, 0, 0, 0, 0.5};
+        flight.inertia_about_cog_kg_m2 = {0.25, 0.0625, 0, 0.0625, 0.375, -0.03125, 0, -0.03125, 0.5};
         const auto request = lab::json::parse(ipc.build_fixed_wing_flight_json(roundtrip_in, flight));
         LAB_CHECK(request && request->find("mass_kg") && request->find("inertia_diag_kg_m2"));
         LAB_CHECK(lab::json::serialize_jcs(*request->find("mass_kg")) == "7.125");
         LAB_CHECK(lab::json::serialize_jcs(*request->find("inertia_diag_kg_m2")) == "[0.25,0.375,0.5]");
+        LAB_CHECK(request->find("inertia_tensor_kg_m2"));
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("inertia_tensor_kg_m2")) ==
+                  "[[0.25,0.0625,0],[0.0625,0.375,-0.03125],[0,-0.03125,0.5]]");
         flight.inertia_mass_consistent = false;
         LAB_CHECK(ipc.build_fixed_wing_flight_json(roundtrip_in, flight).empty());
     }
@@ -2150,6 +2153,23 @@ int main() {
         LAB_CHECK(fw_ev.traj_vel_world_m_s.size() == fw_ev.traj_t_s.size());
         LAB_CHECK(fw_ev.traj_omega_body_rad_s.size() == fw_ev.traj_t_s.size());
         LAB_CHECK(fw_ev.traj_soc_fraction.empty() && fw_ev.traj_pack_temperature_c.empty());
+
+        // Changing only products of inertia must affect the actual fixed-wing
+        // response and its configuration identity. The two tensors have equal diagonals.
+        auto uncoupled = fw_ev;
+        uncoupled.inertia_tensor_valid = true;
+        uncoupled.inertia_mass_consistent = true;
+        uncoupled.inertia_about_cog_kg_m2 = {0.45, 0, 0, 0, 0.5, 0, 0, 0, 0.65};
+        auto coupled = uncoupled;
+        coupled.inertia_about_cog_kg_m2 = {0.45, 0.03, 0.02, 0.03, 0.5, 0.04, 0.02, 0.04, 0.65};
+        ipc.run_cpp_rk4_flight(fw_fly, uncoupled);
+        ipc.run_cpp_rk4_flight(fw_fly, coupled);
+        LAB_CHECK(uncoupled.has_trajectory && coupled.has_trajectory);
+        LAB_CHECK(uncoupled.flight_config_sha256 != coupled.flight_config_sha256);
+        LAB_CHECK(std::abs(uncoupled.traj_omega_body_rad_s[1][0] - coupled.traj_omega_body_rad_s[1][0]) > 1e-5);
+        coupled.inertia_mass_consistent = false;
+        ipc.run_cpp_rk4_flight(fw_fly, coupled);
+        LAB_CHECK(!coupled.has_trajectory && coupled.result_sha256.empty());
 
         aerolab::AircraftDesignParams jet_fly;
         jet_fly.family = aerolab::VehicleFamily::Jet;

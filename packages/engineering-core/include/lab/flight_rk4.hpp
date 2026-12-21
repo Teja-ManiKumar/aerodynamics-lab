@@ -4,6 +4,7 @@
 
 #include <array>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,9 @@ struct FixedWingSimConfig {
     double nominal_bus_voltage_v = 15.4;
     double pack_r0_ohm = 0.018;
     double current_per_n_a = 1.1;
+    // Full row-major inertia about the CoG in the engineering body frame.
+    // When supplied, it supersedes the legacy diagonal estimate.
+    std::optional<std::array<double, 9>> inertia_tensor_kg_m2;
 };
 
 struct FixedWingAeroEval {

@@ -115,7 +115,8 @@ def compute_fixed_wing_wrench_body(
 def simulate_6dof_fixed_wing(
     *,
     mass_kg: float = 2.4,
-    inertia_diag_kg_m2: tuple[float, float, float] = (0.08, 0.11, 0.17),
+    inertia_diag_kg_m2: tuple[float, float, float] | None = None,
+    inertia_tensor_kg_m2: np.ndarray | list[list[float]] | None = None,
     aero: FixedWingAeroDerivatives | None = None,
     initial_airspeed_m_s: float = 18.0,
     initial_altitude_m: float = 40.0,
@@ -127,16 +128,29 @@ def simulate_6dof_fixed_wing(
     dt_s: float = 0.01,
 ) -> dict[str, Any]:
     """Integrate full 13-state 6-DoF rigid-body fixed-wing dynamics using RK4 and ISA atmosphere."""
-    if len(inertia_diag_kg_m2) != 3 or not all(
-        math.isfinite(x) and x > 0 for x in (mass_kg, *inertia_diag_kg_m2)
-    ):
-        raise ValueError("Expected positive finite mass and three positive finite moments")
+    if inertia_diag_kg_m2 is not None:
+        if len(inertia_diag_kg_m2) != 3 or not all(math.isfinite(x) and x > 0 for x in inertia_diag_kg_m2):
+            raise ValueError("Expected three positive finite moments of inertia")
+    if inertia_tensor_kg_m2 is None:
+        moments = (0.08, 0.11, 0.17) if inertia_diag_kg_m2 is None else inertia_diag_kg_m2
+        inertia = np.diag(moments)
+    else:
+        inertia = np.asarray(inertia_tensor_kg_m2, dtype=float)
+        if inertia.shape != (3, 3) or not np.all(np.isfinite(inertia)):
+            raise ValueError("Expected a finite 3x3 body-frame inertia tensor")
+        if not np.allclose(inertia, inertia.T, rtol=0.0, atol=1e-12):
+            raise ValueError("Inertia tensor must be symmetric")
+        if inertia_diag_kg_m2 is not None and not np.array_equal(np.diag(inertia), inertia_diag_kg_m2):
+            raise ValueError("Inertia diagonal and full tensor disagree")
+        moments = np.linalg.eigvalsh(inertia)
+        if moments[0] + moments[1] < moments[2] - 1e-9 * max(moments[2], 1.0):
+            raise ValueError("Inertia tensor violates the principal moment triangle inequality")
     if not all(math.isfinite(x) for x in (
         initial_airspeed_m_s, initial_altitude_m, aileron_rad, rudder_rad, elevator_rad, thrust_n
     )):
         raise ValueError("Nonfinite fixed-wing initial state or control")
     aero = aero or FixedWingAeroDerivatives(wing_area_m2=0.40, wingspan_m=1.8, mean_chord_m=0.22)
-    body = RigidBody(mass_kg=mass_kg, inertia_about_cog=np.diag(inertia_diag_kg_m2))
+    body = RigidBody(mass_kg=mass_kg, inertia_about_cog=inertia)
     state = make_state(
         r_world=np.array([0.0, 0.0, initial_altitude_m], dtype=float),
         v_world=np.array([initial_airspeed_m_s, 0.0, 0.0], dtype=float),
@@ -178,7 +192,8 @@ def simulate_6dof_fixed_wing(
         "aircraft_family": "fixed_wing",
         "effective_config": {
             "mass_kg": mass_kg,
-            "inertia_diag_kg_m2": list(inertia_diag_kg_m2),
+            "inertia_diag_kg_m2": np.diag(inertia).tolist(),
+            **({"inertia_tensor_kg_m2": inertia.tolist()} if inertia_tensor_kg_m2 is not None else {}),
             "aero": asdict(aero),
             "controls": controls,
             "initial_airspeed_m_s": initial_airspeed_m_s,

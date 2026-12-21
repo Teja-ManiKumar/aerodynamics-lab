@@ -12,6 +12,7 @@
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/spatial_bvh.hpp"
+#include "lab/test_assert.hpp"
 
 #include <array>
 #include <cmath>
@@ -91,6 +92,41 @@ int main() {
         return 9;
     }
     std::cout << "C++20 6-DoF RK4 multirotor kernel checks passed\n";
+
+    // The initial rate derivative must obey the full rigid-body angular
+    // momentum equation even when a pure pitch moment drives coupled axes.
+    {
+        lab::FixedWingSimConfig cfg;
+        cfg.target_altitude_m = cfg.initial_altitude_m;
+        cfg.duration_s = cfg.dt_s = 1e-6;
+        const std::array<double, 9> inertia{0.09, 0.015, 0.02, 0.015, 0.14, 0.01, 0.02, 0.01, 0.18};
+        cfg.inertia_tensor_kg_m2 = inertia;
+        const auto result = lab::run_fixed_wing_rk4(cfg);
+        LAB_CHECK(result.ok && !result.aborted && result.omegas_body_rad_s.size() == 2);
+        const auto &q0 = result.quaternions_wxyz.front();
+        const double alpha = -2.0 * std::atan2(q0[2], q0[0]);
+        const auto aero = lab::evaluate_fixed_wing_aero_frd(cfg,
+            {cfg.initial_airspeed_m_s * std::cos(alpha), 0.0, -cfg.initial_airspeed_m_s * std::sin(alpha)},
+            {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0);
+        LAB_CHECK(aero.applicable);
+        const auto &omega = result.omegas_body_rad_s.back();
+        for (int axis = 0; axis < 3; ++axis) {
+            const double angular_momentum_rate = (inertia[axis * 3] * omega[0] +
+                inertia[axis * 3 + 1] * omega[1] + inertia[axis * 3 + 2] * omega[2]) / cfg.dt_s;
+            LAB_CHECK(std::abs(angular_momentum_rate - aero.torque_body_nm[axis]) < 1e-5);
+        }
+        LAB_CHECK(std::abs(omega[0] / cfg.dt_s) > 0.01 && std::abs(omega[2] / cfg.dt_s) > 0.01);
+        // Explicit malformed or physically impossible tensors must fail before integration.
+        for (const auto &bad : {std::array<double, 9>{0.09, 0.1, 0, 0, 0.14, 0, 0, 0, 0.18},
+                                std::array<double, 9>{0.09, 0, 0, 0, 0, 0, 0, 0, 0.18},
+                                std::array<double, 9>{0.09, 0, 0, 0, 0.14, 0, 0, 0, 0.4}}) {
+            cfg.inertia_tensor_kg_m2 = bad;
+            bool refused = false;
+            try { (void)lab::run_fixed_wing_rk4(cfg); }
+            catch (const std::invalid_argument &) { refused = true; }
+            LAB_CHECK(refused);
+        }
+    }
 
     // Phase 1 C++20 bio-inspired strip BEMT convergence, morphing, flex aeroelastic, Savitsky, and 1S RK4 checks
     lab::FlappingParams fp16;
