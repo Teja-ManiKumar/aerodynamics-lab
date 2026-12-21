@@ -171,6 +171,7 @@ void append_science(ScientificDigest &d, const NonlinearFeaResult &x) {
 void append_science(ScientificDigest &d, const ConformalCfdSolveResult &x) {
     FIELD(valid); FIELD(converged); FIELD(n_cells); FIELD(n_faces); FIELD(mass_flux_imbalance_pct); FIELD(cl);
     FIELD(cd); FIELD(peak_suction_cp); FIELD(max_vel_m_s); FIELD(cell_p_pa); FIELD(cell_vel_m_s); FIELD(tri_cp);
+    FIELD(surface_cp_pressure_scale_pa);
 }
 
 void append_science(ScientificDigest &d, const UnstructuredCompRansConfig &x) {
@@ -197,6 +198,7 @@ void append_science(ScientificDigest &d, const UnstructuredCompRansResult &x) {
     FIELD(redistribution_abs_err); FIELD(correction_breakdown); FIELD(n_cells); FIELD(n_faces);
     FIELD(boundary_cut_cells); FIELD(wall_faces); FIELD(sharp_ridges_captured); FIELD(coeffs_available);
     FIELD(cl); FIELD(cd); FIELD(cy); FIELD(force_n); FIELD(moment_nm); FIELD(cm); FIELD(cl_tail_delta_5);
+    FIELD(surface_cp_pressure_scale_pa);
     FIELD(cd_tail_delta_5); FIELD(max_local_mach); FIELD(peak_temp_k); FIELD(mean_cf);
     FIELD(wall_y_plus_available); FIELD(wall_y_plus_unclamped); FIELD(wall_y_plus_min); FIELD(wall_y_plus_mean);
     FIELD(wall_y_plus_max); FIELD(wall_y_plus_median); FIELD(wall_y_plus_p95); FIELD(min_wall_distance_m);

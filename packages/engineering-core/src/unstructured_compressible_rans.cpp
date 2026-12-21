@@ -2205,7 +2205,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     for (const auto &f : mesh.faces) {
         if (f.neighbor < 0 && f.patch == PolyPatchType::Wall) wall_cells.push_back(f.owner);
     }
-    const double q_dyn = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
+    res.surface_cp_pressure_scale_pa = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
 
     // Map compressible Cp, Cf, T back onto arbitrary CAD surface triangles
     const std::size_t n_tris = surf_indices.size() / 3;
@@ -2224,7 +2224,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             const double d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bd2) { bd2 = d2; bc = wc; }
         }
-        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / q_dyn, -3.0, 2.0));
+        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / res.surface_cp_pressure_scale_pa, -3.0, 2.0));
         res.tri_temp_k[t] = static_cast<float>(res.cell_temp_k[bc]);
     }
 

@@ -5329,6 +5329,9 @@ static void run_f1_foundation_native_tests() {
         wb->params.structural_material_id = "alu_6061_t6";
         wb->params.nonlinear_fea_mode = 0;
         wb->params.fea_load_factor_g = 2.0f;
+        wb->params.altitude_asl_m = 3500.0f;
+        wb->params.oat_c = 20.0f;
+        wb->params.airspeed_m_s = 18.0f;
         wb->rebuild_geometry();
         wb->cfd_fea_cache.transient_cp_frames = {{-137.0f}};
         wb->cfd_fea_cache.transient_times_s = {23.0f};
@@ -5344,7 +5347,13 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->cfd_fea_cache.structural_loaded_from_cfd);
         LAB_CHECK(wb->cfd_fea_cache.cfd_source_study_id.empty());
         LAB_CHECK(wb->shading_mode == aerolab::ShadingMode::StressVonMises);
+        const double expected_cp_scale = 0.5 * 101325.0 * 18.0 * 18.0 / (287.052874 * 293.15);
+        LAB_CHECK(wb->cfd_fea_cache.last_unstruct_rans.valid);
+        LAB_CHECK(std::abs(wb->cfd_fea_cache.cfd_ref_dynamic_pressure_pa - expected_cp_scale) < 1e-8);
         const auto &coupled_metrics = wb->doc_meta.evidence_records.back().metrics;
+        const auto *saved_scale = coupled_metrics.find("surface_cp_pressure_scale_pa");
+        double scale = 0.0;
+        LAB_CHECK(saved_scale && saved_scale->try_double(scale) && std::abs(scale - expected_cp_scale) < 1e-8);
         LAB_CHECK(coupled_metrics.find("load_source") && coupled_metrics.find("load_source")->get_string() ==
                   wb->cfd_fea_cache.last_conformal_fea_res.load_source_label);
         LAB_CHECK(coupled_metrics.find("structural_field_available") &&

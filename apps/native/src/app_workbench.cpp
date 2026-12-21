@@ -517,6 +517,15 @@ std::string_view pressure_lineage_status(const std::vector<lab::DocumentEvidence
     const auto *study_mesh = study.metrics.find("analysis_mesh_sha256");
     if (source_mesh && study_mesh && !source_mesh->get_string().empty() && !study_mesh->get_string().empty() &&
         source_mesh->get_string() != study_mesh->get_string()) return "Source analysis mesh mismatch";
+    const auto *source_scale = source->metrics.find("surface_cp_pressure_scale_pa");
+    const auto *study_scale = study.metrics.find("surface_cp_pressure_scale_pa");
+    if (source_scale && study_scale) {
+        double parent = 0.0, child = 0.0;
+        if (!source_scale->try_double(parent) || !study_scale->try_double(child) ||
+            !std::isfinite(parent) || !std::isfinite(child) || parent <= 0.0 || parent != child) {
+            return "Source surface Cp pressure scale mismatch";
+        }
+    }
     return "Matches recorded source";
 }
 
@@ -647,6 +656,11 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         };
         for (const auto &[key, label] : fields) {
             if (const auto *value = record.metrics.find(key)) append(label, value->get_string());
+        }
+        double scale = 0.0;
+        if (const auto *value = record.metrics.find("surface_cp_pressure_scale_pa");
+            value && value->try_double(scale) && std::isfinite(scale) && scale > 0.0) {
+            append("Surface Cp pressure scale (Pa)", lab::json::serialize_jcs(*value));
         }
         int version = 0;
         if (const auto *value = record.metrics.find("result_digest_version"); value && value->try_int(version)) {
@@ -1812,6 +1826,10 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
         }
+        const double surface_cp_scale = cfd_fea_cache.cfd_ref_dynamic_pressure_pa;
+        if (!cfd_fea_cache.panel_cp.empty() && std::isfinite(surface_cp_scale) && surface_cp_scale > 0.0) {
+            m.set("surface_cp_pressure_scale_pa", surface_cp_scale);
+        }
         // Hash the dispatched source and completed solver objects only.
         // Study occurrence and project identifiers belong to lineage.
         done.content.publish(cfd_fea_cache, ev.solver_id, done.engineering_input_sha256,
@@ -2426,7 +2444,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
     const double lift_n = (params.family != VehicleFamily::CustomPart && std::isfinite(evidence.lift_n))
         ? evidence.lift_n : 0.0;
-    const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -2442,7 +2459,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
                                           cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
-                                          fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
+                                          fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
@@ -2563,16 +2580,18 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
-        const double q_ref_cfd = 0.5 * air_density_snap * airspeed * airspeed;
+        const double cp_scale_pa = done.updated_cache.last_unstruct_rans.valid
+            ? done.updated_cache.last_unstruct_rans.surface_cp_pressure_scale_pa : cfd_res.surface_cp_pressure_scale_pa;
+        const bool pressure_scale_available = airspeed > 0.0 && std::isfinite(cp_scale_pa) && cp_scale_pa > 0.0;
         if (structure_supported &&
-            (done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && q_ref_cfd > 0.0) {
+            (done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && pressure_scale_available) {
             fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
             fea_cfg.tri_verts = v_pos;
             fea_cfg.tri_indices = idx_copy;
             fea_cfg.tri_cp = have_rans_cp ? done.updated_cache.last_unstruct_rans.tri_cp : cfd_res.tri_cp;
             fea_cfg.cfd_provenance.source_design_rev_hash = rev_hash;
             fea_cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
-            fea_cfg.cfd_provenance.dynamic_pressure_pa = q_ref_cfd;
+            fea_cfg.cfd_provenance.dynamic_pressure_pa = cp_scale_pa;
             fea_cfg.cfd_provenance.reference_pressure_pa = 0.0;
             fea_cfg.cfd_provenance.solver_name = have_rans_cp ? "Unstructured_Comp_RANS" : "Conformal_Potential";
             // Converged exploratory CFD is never automatically upgraded to independent physical qualification.
@@ -2599,7 +2618,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             bc.field("airspeed_m_s", airspeed);
             bc.field("alpha_deg", alpha_deg);
             bc.field("temperature_k", ambient_temp_k);
-            bc.field("density", air_density_snap);
+            bc.field("surface_cp_pressure_scale_pa", pressure_scale_available ? cp_scale_pa : 0.0);
             if (structure_supported) {
                 bc.field("fixed", fea_fix);
                 bc.field("loaded", fea_load);
@@ -2662,7 +2681,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                          rr.momentum_conservation_available && rr.energy_conservation_available));
                     done.updated_cache.integrated_cl = show_coefficients ? rr.cl : std::numeric_limits<double>::quiet_NaN();
                     done.updated_cache.integrated_cd = show_coefficients ? rr.cd : std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = pressure_scale_available ? cp_scale_pa : 0.0;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
                     done.updated_cache.panel_cf = rr.tri_cf;
@@ -2675,7 +2694,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = cfd_res.cl;
                     done.updated_cache.integrated_cd = cfd_res.cd;
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = pressure_scale_available ? cp_scale_pa : 0.0;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;
                     done.updated_cache.panel_cp = cfd_res.tri_cp;

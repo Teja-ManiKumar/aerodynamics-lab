@@ -32,6 +32,7 @@ struct ConformalCfdSolveResult {
     double max_vel_m_s = 0.0;
     std::vector<double> cell_p_pa;
     std::vector<std::array<double, 3>> cell_vel_m_s;
+    double surface_cp_pressure_scale_pa = 0.0; // denominator used to form tri_cp
     std::vector<float> tri_cp; // mapped back onto arbitrary input surface triangles
 };
 

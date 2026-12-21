@@ -215,6 +215,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     }
 
     const double q_dyn = 0.5 * rho * u_inf * u_inf;
+    res.surface_cp_pressure_scale_pa = std::max(1.0, q_dyn);
     double fx_wall = 0.0, fz_wall = 0.0, area_wall = 0.0;
     for (const auto &f : mesh.faces) {
         if (f.patch == PolyPatchType::Inlet) {
@@ -266,7 +267,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
             const double d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < best_d2) { best_d2 = d2; best_c = wc; }
         }
-        const float cp = static_cast<float>(std::clamp((res.cell_p_pa[best_c] - 101325.0) / std::max(1.0, q_dyn), -2.5, 1.2));
+        const float cp = static_cast<float>(std::clamp((res.cell_p_pa[best_c] - 101325.0) / res.surface_cp_pressure_scale_pa, -2.5, 1.2));
         res.tri_cp[t] = cp;
         min_cp = std::min<double>(min_cp, cp);
     }
