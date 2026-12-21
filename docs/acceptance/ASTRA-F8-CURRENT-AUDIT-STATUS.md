@@ -14,12 +14,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 153 |
+| Fixed and regression-verified | 154 |
 | Partially repaired | 7 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 170 |
+| Total across the expanded audit | 171 |
 
-The 153 verified fixes represent 90% of the expanded defect register. The other 17 findings account for 10%. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS and PVD exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 154 verified fixes represent 90.1% of the expanded defect register. The other 17 findings account for 9.9%. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair.
 
@@ -73,6 +73,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [CAD flow boundary refusal and saved history](ASTRA-F8-CAD-FLOW-BOUNDARY-REFUSAL.md)
 - [Viscous CFD export lineage](ASTRA-F8-VISCOUS-EXPORT-LINEAGE.md)
 - [RC27 standalone Windows package and offline replay](ASTRA-F8-RC27-OFFLINE-RECHECK.md)
+- [Conformal RANS VTU export on Windows and WSL](ASTRA-F8-CONFORMAL-VTU-EXPORT.md)
 
 ## Open requirements
 
@@ -81,7 +82,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06, F8-04 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, export variants and broader session and platform coverage. |
+| N06, F8-04 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, transient and potential-only exports and broader session and platform coverage. |
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
