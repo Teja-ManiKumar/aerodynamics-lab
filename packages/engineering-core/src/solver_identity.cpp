@@ -29,6 +29,7 @@ void append_science(ScientificDigest &d, const ConformalCfdMesh &x) {
     FIELD(min_dx_m); FIELD(max_dx_m); FIELD(avg_dx_m); FIELD(min_dy_m); FIELD(max_dy_m); FIELD(avg_dy_m);
     FIELD(min_dz_m); FIELD(max_dz_m); FIELD(avg_dz_m); FIELD(bg_total_vol_m3); FIELD(solid_contained_in_domain);
     FIELD(split_cell_fragments_detected); FIELD(requested_nx); FIELD(requested_ny); FIELD(requested_nz);
+    if (x.split_bricks_partitioned > 0) FIELD(split_bricks_partitioned);
     FIELD(resolution_clamped); FIELD(total_component_count); FIELD(unresolved_component_count);
     FIELD(discretized_cutcell_solid_volume_m3); FIELD(subcell_solid_volume_m3); FIELD(geometry_accuracy_status);
     FIELD(component_solid_ids); FIELD(unresolved_component_ids); FIELD(cell_grid_ijk);

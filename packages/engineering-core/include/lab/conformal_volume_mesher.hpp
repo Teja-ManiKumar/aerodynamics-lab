@@ -80,7 +80,7 @@ struct CutCellMeshConfig {
     bool farfield_riemann_all_sides = false;  // true sets all 6 box sides to Inlet/Farfield (Riemann characteristics)
     bool flow_from_pos_x = true;              // +X -> -X freestream convention matching +X nose CAD
     bool allow_overlapping_multi_part = false;
-    bool reject_split_cell_fragments = true;
+    bool reject_split_cell_fragments = true; // Required by structured solvers with one state per brick
     double tiny_cell_vol_frac_threshold = 0.25;
     bool allow_grid_clamping = true;
     bool reject_unresolved_components = false;
@@ -88,6 +88,7 @@ struct CutCellMeshConfig {
     int union_subdivision_n = 8;
     std::vector<int> tri_solid_ids{};
     bool use_custom_axis_coords = false;
+    bool focus_cells_near_body = false;
     std::vector<double> custom_x_coords_m{};
     std::vector<double> custom_y_coords_m{};
     std::vector<double> custom_z_coords_m{};
@@ -321,6 +322,7 @@ struct ConformalCfdMesh {
     double bg_total_vol_m3 = 0.0;
     bool solid_contained_in_domain = false;
     int split_cell_fragments_detected = 0;
+    int split_bricks_partitioned = 0;
     std::vector<std::array<int, 3>> split_grid_bricks_sample;
     int requested_nx = 0;
     int requested_ny = 0;

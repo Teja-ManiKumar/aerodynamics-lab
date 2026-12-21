@@ -1733,7 +1733,8 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                   ? (params.family == VehicleFamily::Multirotor
                                          ? "Multirotor frame screening" : "Nonlinear C3D8 FEA")
-                                  : "Conformal 3D Coupled");
+                                  : (params.family == VehicleFamily::Multirotor
+                                         ? "Conformal 3D Flow" : "Conformal 3D Coupled"));
             rec.solver_label = (done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                    ? cfd_fea_cache.structural_solver_label
                                    : cfd_fea_cache.aero_solver_label;
@@ -1754,8 +1755,16 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                 rec.cfd_source_study_id.clear();
             } else {
                 // Coupled Conformal 3D requires EVERY active participant to converge (§30).
-                rec.converged = done.fluid_participant_ok && done.struct_participant_ok;
+                rec.converged = done.fluid_participant_ok &&
+                    (params.family == VehicleFamily::Multirotor || done.struct_participant_ok);
                 rec.cfd_source_study_id = done.cfd_source_study_id;
+                const auto &mesh = cfd_fea_cache.last_cfd_mesh;
+                if (mesh.split_bricks_partitioned > 0) {
+                    m.set("partitioned_background_bricks", mesh.split_bricks_partitioned);
+                    m.set("mesh_volume_error_rel", mesh.volume_error_rel);
+                    m.set("mesh_wall_area_error_rel", mesh.area_error_rel);
+                    m.set("mesh_geometry_status", mesh.geometry_accuracy_status);
+                }
             }
             m.set("converged", rec.converged);
             rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
@@ -2272,8 +2281,10 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
 
     int cfd_nx = 20, cfd_ny = 12, cfd_nz = 10;
     int fea_nx = 10, fea_ny = 6, fea_nz = 5;
+    const bool refined_frame_flow = params.family == VehicleFamily::Multirotor && params.conformal_mesh_tier == 2;
     if (params.conformal_mesh_tier == 0) { cfd_nx = 14; cfd_ny = 9; cfd_nz = 8; fea_nx = 7; fea_ny = 4; fea_nz = 4; }
     else if (params.conformal_mesh_tier == 2) { cfd_nx = 28; cfd_ny = 16; cfd_nz = 14; fea_nx = 14; fea_ny = 8; fea_nz = 6; }
+    if (refined_frame_flow) { cfd_nx = 96; cfd_ny = 64; cfd_nz = 64; }
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     const std::string project_id_snap = doc_meta.project_id;
@@ -2302,6 +2313,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
     const bool structure_supported = params.family != VehicleFamily::Multirotor;
+    std::vector<int> cfd_solid_ids;
+    if (refined_frame_flow) cfd_solid_ids.assign(analysis_scene.tri_solid_ids.begin(), analysis_scene.tri_solid_ids.end());
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     const double ambient_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
     const double alpha_deg = static_cast<double>(params.alpha_deg);
@@ -2330,9 +2343,23 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
-                                          structure_supported]() mutable {
-        const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
-            v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
+                                          structure_supported, refined_frame_flow,
+                                          cfd_solid_ids = std::move(cfd_solid_ids)]() mutable {
+        const auto cfd_mesh = [&] {
+            if (!refined_frame_flow) {
+                return lab::generate_conformal_cfd_volume_mesh(
+                    v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
+            }
+            lab::CutCellMeshConfig cfg;
+            cfg.nx = cfd_nx;
+            cfg.ny = cfd_ny;
+            cfg.nz = cfd_nz;
+            cfg.focus_cells_near_body = true;
+            cfg.allow_overlapping_multi_part = true;
+            cfg.reject_split_cell_fragments = false;
+            cfg.tri_solid_ids = std::move(cfd_solid_ids);
+            return lab::build_cutcell_cfd_mesh(v_pos, idx_copy, fids_copy, cfg);
+        }();
 
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::Conformal3D;
@@ -2351,10 +2378,13 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.updated_cache.analysis_mesh_sha256 = mesh_sha_snap;
         done.updated_cache.last_cfd_mesh = cfd_mesh;
 
-        if (!cfd_mesh.valid || cfd_mesh.mesh_status != lab::MeshStatus::OK) {
+        if (!cfd_mesh.valid || cfd_mesh.mesh_status != lab::MeshStatus::OK ||
+            (refined_frame_flow && cfd_mesh.geometry_accuracy_status != "DOMAIN_RESOLVED")) {
             done.failed = true;
-            done.export_banner = "REFUSED CFD Solve (" + std::string(lab::mesh_status_name(cfd_mesh.mesh_status)) +
-                                 ": " + cfd_mesh.status_detail + ")";
+            done.export_banner = cfd_mesh.valid && refined_frame_flow
+                ? "Refused Conformal 3D flow: " + cfd_mesh.geometry_accuracy_status
+                : "REFUSED CFD Solve (" + std::string(lab::mesh_status_name(cfd_mesh.mesh_status)) +
+                    ": " + cfd_mesh.status_detail + ")";
             {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
@@ -2362,12 +2392,12 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             return;
         }
 
-        const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
-            cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
+        const auto cfd_res = refined_frame_flow ? lab::ConformalCfdSolveResult{} :
+            lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
 
         std::string rans_config;
         bool canceled = cfd_cancel_flag.load();
-        if (!canceled && cfd_res.valid) {
+        if (!canceled && (refined_frame_flow || cfd_res.valid)) {
             lab::UnstructuredCompRansConfig rcfg;
             rcfg.linear_solver = lab::RansLinearSolver::BlockLusgs;
             rcfg.max_iters = 24;
@@ -2484,8 +2514,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz});
             }
             config.field("rans_config", rans_config);
+            if (refined_frame_flow) config.field("body_focused_fragments", true);
             if (structure_supported) config.field("structural_config", fea_cfg);
-            config.field("fluid_spacing", 0.004);
+            if (!refined_frame_flow) config.field("fluid_spacing", 0.004);
             done.content.config = config.finish();
             lab::ScientificDigest output("conformal.result");
             output.field("potential", cfd_res);
@@ -2515,15 +2546,19 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             done.updated_cache.cfd_mesh_refusal_reason.clear();
             if (!done.updated_cache.has_field) {
                 done.failed = true;
-                done.export_banner = "Arbitrary 3D Conformal Solve failed (" + fea_res.termination_reason + ")";
+                done.export_banner = "Arbitrary 3D Conformal Solve failed (" +
+                    (refined_frame_flow ? done.updated_cache.last_unstruct_rans.termination_reason : fea_res.termination_reason) + ")";
             } else {
                 if (rans_ok) {
                     const auto &rr = done.updated_cache.last_unstruct_rans;
                     done.updated_cache.n_fluid_cells = rr.n_cells;
                     done.updated_cache.n_boundary_cut_cells = rr.boundary_cut_cells;
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
-                    done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : std::numeric_limits<double>::quiet_NaN();
+                    const bool show_coefficients = rr.coeffs_available && (!refined_frame_flow ||
+                        (rr.converged && rr.mass_conservation_available && rr.global_mass_imbalance_pct < 2.0 &&
+                         rr.momentum_conservation_available && rr.energy_conservation_available));
+                    done.updated_cache.integrated_cl = show_coefficients ? rr.cl : std::numeric_limits<double>::quiet_NaN();
+                    done.updated_cache.integrated_cd = show_coefficients ? rr.cd : std::numeric_limits<double>::quiet_NaN();
                     done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
@@ -2630,6 +2665,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 if (std::isfinite(cache.integrated_cl) && std::isfinite(cache.integrated_cd)) {
                     std::snprintf(fluid, sizeof(fluid), " CL=%.3f CD=%.4f", cache.integrated_cl, cache.integrated_cd);
                     summary += fluid;
+                } else if (refined_frame_flow && rr.valid) {
+                    summary += " | Pressure screening field available";
                 }
                 if (stress_available) {
                     cache.structural_material_id = fea_cfg.material_id;

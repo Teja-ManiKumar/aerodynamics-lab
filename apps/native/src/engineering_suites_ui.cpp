@@ -793,12 +793,15 @@ void draw_engineering_suites_window(
                             examples.live_fsi_res.peak_battery_temp_c, examples.live_fsi_res.peak_motor_temp_c, examples.live_fsi_res.thrust_derate_pct);
             }
             ImGui::Separator();
-            const char *conf_tiers[] = {"Coarse (~8k cells)", "Medium (~25k adaptive)", "Fine (~70k)"};
+            const bool frame_flow = params.family == VehicleFamily::Multirotor;
+            const char *conf_tiers[] = {"Coarse (14x9x8)", "Medium (20x12x10)",
+                                      frame_flow ? "Fine (96x64x64)" : "Fine (28x16x14)"};
             ImGui::Combo("Conformal Mesh Budget", &params.conformal_mesh_tier, conf_tiers, 3);
             ImGui::Text("Picked Faces -> FEA SPC: %zu | FEA Load: %zu | CFD Inlet: %zu | CFD Outlet: %zu",
                         params.fea_fixed_face_ids.size(), params.fea_loaded_face_ids.size(),
                         params.cfd_inlet_face_ids.size(), params.cfd_outlet_face_ids.size());
-            if (ImGui::Button("Solve Arbitrary 3D CAD (Conformal Mesh -> CFD & FEA)") && run_conformal_3d_solve) {
+            if (ImGui::Button(frame_flow ? "Run Conformal 3D Flow" : "Solve Arbitrary 3D CAD (Conformal Mesh -> CFD & FEA)") &&
+                run_conformal_3d_solve) {
                 run_conformal_3d_solve();
             }
             ImGui::SameLine();
@@ -822,10 +825,11 @@ void draw_engineering_suites_window(
                 const auto &rr = cfd_fea.last_unstruct_rans;
                 const bool rr_qual = rr.converged && rr.mass_conservation_available && (rr.global_mass_imbalance_pct < 2.0) &&
                                      rr.momentum_conservation_available && rr.energy_conservation_available;
+                const bool has_coeffs = std::isfinite(cfd_fea.integrated_cl) && std::isfinite(cfd_fea.integrated_cd);
                 ImGui::Text("Conformal Comp-RANS [%s] (%s): CL=%s CD=%s | Cf=%.5f | Model=%s Wall=%s",
                             rr.termination_reason.c_str(), rr_qual ? "Residual and mass checks only" : "Unqualified",
-                            rr.coeffs_available ? std::to_string(rr.cl).c_str() : "N/A",
-                            rr.coeffs_available ? std::to_string(rr.cd).c_str() : "N/A",
+                            has_coeffs ? std::to_string(cfd_fea.integrated_cl).c_str() : "N/A",
+                            has_coeffs ? std::to_string(cfd_fea.integrated_cd).c_str() : "N/A",
                             rr.mean_cf, rr.turbulence_model_label.c_str(), rr.wall_treatment_label.c_str());
                 if (rr.wall_y_plus_available) {
                     ImGui::Text("  y+ (min/mean/p95/max)=%.1f/%.1f/%.1f/%.1f (dw=%.2e m) | M=(%.2f,%.2f,%.2f) N-m | Imb(m=%.2f%%,mom=%.2f%%,E=%.2f%%)",

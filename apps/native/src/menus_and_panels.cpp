@@ -2379,6 +2379,14 @@ void AppWorkbench::draw_simulation_panel() {
     const char *tiers[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
     sim_changed |= ImGui::Combo("CFD Mesh Resolution", &params.viscous_cfd_res, tiers, 3);
     sim_changed |= ImGui::Checkbox("Include Rotor Actuator Disks", &params.cfd_include_rotors);
+    const bool frame_flow = params.family == VehicleFamily::Multirotor;
+    if (frame_flow) {
+        const char *conformal_tiers[] = {"Coarse (14x9x8)", "Medium (20x12x10)", "Fine (96x64x64)"};
+        sim_changed |= ImGui::Combo("Conformal Mesh Budget", &params.conformal_mesh_tier, conformal_tiers, 3);
+        if (params.conformal_mesh_tier == 2) {
+            ImGui::TextWrapped("Fine conformal flow uses stationary CAD surfaces and separate cells for fluid fragments.");
+        }
+    }
     const char *fea_modes[] = {"Total Lagrangian (Isotropic)", "J2 Elasto-Plasticity", "Progressive Composite CDM"};
     sim_changed |= ImGui::Combo("Nonlinear FEA Law", &params.nonlinear_fea_mode, fea_modes, 3);
     ImGui::PopItemWidth();
@@ -2390,7 +2398,8 @@ void AppWorkbench::draw_simulation_panel() {
     if (ImGui::Button("Run Python VLM + Wingbox Screening", ImVec2(-1.0f, 0.0f))) trigger_embedded_cfd_fea_solve();
     if (ImGui::Button("Run Native 3D Viscous CFD (C++20 Cut-Cell FVM)", ImVec2(-1.0f, 0.0f))) run_viscous_3d_cfd_cpp();
     if (ImGui::Button("Run Native Nonlinear C3D8 FEA (C++20)", ImVec2(-1.0f, 0.0f))) run_nonlinear_fea_cpp();
-    if (ImGui::Button("Run Conformal 3D Coupled CFD + FEA", ImVec2(-1.0f, 0.0f))) run_conformal_3d_arbitrary_solve_cpp();
+    if (ImGui::Button(frame_flow ? "Run Conformal 3D Flow" : "Run Conformal 3D Coupled CFD + FEA", ImVec2(-1.0f, 0.0f)))
+        run_conformal_3d_arbitrary_solve_cpp();
     ImGui::EndDisabled();
     if (busy) {
         ImGui::ProgressBar(cfd_fea_cache.cfd_progress_frac, ImVec2(-1.0f, 16.0f));
@@ -2399,6 +2408,12 @@ void AppWorkbench::draw_simulation_panel() {
         ImGui::Separator();
         ImGui::TextWrapped("%s", cfd_fea_cache.cfd_mesh_refusal_reason.c_str());
         ImGui::TextWrapped("%s", cfd_fea_cache.viscous_mesh_failure_detail.c_str());
+    }
+    const auto &conformal_mesh = cfd_fea_cache.last_cfd_mesh;
+    if (conformal_mesh.split_bricks_partitioned > 0) {
+        ImGui::TextWrapped("Conformal mesh partitioned %d background cells. Volume error %.2f%%. Wall-area error %.2f%%.",
+                           conformal_mesh.split_bricks_partitioned, conformal_mesh.volume_error_rel * 100.0,
+                           conformal_mesh.area_error_rel * 100.0);
     }
 
     if (sim_changed) rebuild_geometry();

@@ -36,6 +36,49 @@ int main() {
     LAB_CHECK(cfd_sol.tri_cp.size() == indices.size() / 3);
     LAB_CHECK(cfd_sol.max_vel_m_s > 10.0);
 
+    // An oblique plate bisects a background brick while the farfield remains connected.
+    {
+        std::vector<std::array<float, 3>> plate;
+        for (const float z : {-0.11f, 0.63f}) {
+            for (const auto &sd : std::array<std::array<float, 2>, 4>{{
+                    {0.4f, -0.8f}, {0.6f, -0.8f}, {0.6f, 0.8f}, {0.4f, 0.8f}}}) {
+                plate.push_back({(sd[0] - sd[1]) / 2, (sd[0] + sd[1]) / 2, z});
+            }
+        }
+        lab::CutCellMeshConfig config;
+        config.nx = config.ny = config.nz = 8;
+        config.cluster_to_body = false;
+        config.use_custom_bounds = true;
+        config.dom_min_m = {-0.5, -0.5, -0.5};
+        config.dom_max_m = {1.5, 1.5, 1.5};
+        const auto structured = lab::build_cutcell_cfd_mesh(plate, indices, fids, config);
+        LAB_CHECK(!structured.valid && structured.split_cell_fragments_detected > 0);
+        LAB_CHECK(structured.split_bricks_partitioned == 0);
+        config.reject_split_cell_fragments = false;
+        const auto split = lab::build_cutcell_cfd_mesh(plate, indices, fids, config);
+        std::cout << "split plate mesh detail=" << split.status_detail
+                  << " detected=" << split.split_cell_fragments_detected
+                  << " partitioned=" << split.split_bricks_partitioned << '\n';
+        LAB_CHECK(split.valid && split.connectivity_valid && split.fluid_region_count == 1);
+        LAB_CHECK(split.split_bricks_partitioned == structured.split_cell_fragments_detected);
+        const std::array<int, 3> brick{2, 3, 3};
+        std::vector<int> pockets;
+        for (std::size_t i = 0; i < split.cell_grid_ijk.size(); ++i)
+            if (split.cell_grid_ijk[i] == brick) pockets.push_back(static_cast<int>(i));
+        LAB_CHECK(pockets.size() == 2);
+        for (const int cell_id : pockets) {
+            const auto &cell = split.cells[cell_id];
+            LAB_CHECK(std::abs(cell.volume_m3 - 0.0028125) < 1e-8);
+            LAB_CHECK(std::abs(cell.centroid_m[2] - 0.375) < 1e-8);
+            for (const int face_id : cell.face_indices) {
+                const auto &face = split.faces[face_id];
+                LAB_CHECK(!(face.owner == pockets.front() && face.neighbor == pockets.back()));
+                LAB_CHECK(!(face.owner == pockets.back() && face.neighbor == pockets.front()));
+            }
+        }
+        LAB_CHECK(std::abs(split.represented_solid_volume_m3 - structured.represented_solid_volume_m3) < 1e-10);
+    }
+
     // 2. Arbitrary-mesh 3D FVM Combustion, Cell-Advected DPM Spray, Permeable FW-H & Zero-Disk In-Situ
     const auto tfm3 = lab::solve_tfm_combustion_flame_3d(cfd_mesh, 0.85, 620.0);
     LAB_CHECK(tfm3.valid && tfm3.fvm_cells == static_cast<int>(cfd_mesh.cells.size()) && tfm3.peak_flame_temp_k > 1700.0);
