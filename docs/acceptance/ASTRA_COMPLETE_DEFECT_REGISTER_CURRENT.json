@@ -1,5 +1,5 @@
 {
-  "source": "35c0b4adc9e6250a72890a95c845597079ec155c",
+  "source": "0f9094f09369f2ddd4cd66c5bb991d612204e419",
   "latest_packaged_source": "073a9bafb31ce54edca706c3c59a745057120529",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -65,7 +65,8 @@
     "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
     "ASTRA-F8-RC28-OFFLINE-RECHECK.md",
     "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
-    "ASTRA-F8-RC29-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC29-OFFLINE-RECHECK.md",
+    "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,
@@ -2738,6 +2739,12 @@
         "repair_source": "35c0b4adc9e6250a72890a95c845597079ec155c",
         "report": "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
         "result": "A project ceiling of 10 N limits total allocated thrust to 10 N and the hover trim is infeasible. Individual catalogue maxima are unchanged. The static operating-point estimate retains RPM dependence. Windows native and Windows/WSL worker checks passed; matched hardware data remain open."
+      },
+      "bench_resistance_isolation": {
+        "source": "0f9094f09369f2ddd4cd66c5bb991d612204e419",
+        "report": "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md",
+        "status": "SCOPED_REPAIR_VERIFIED",
+        "result": "The same 89 N thrust declaration leaves the baseline electrical current and voltage unchanged in Windows and WSL. The independent resistance declaration retains its own effect. Measured calibration remains open."
       }
     },
     {
