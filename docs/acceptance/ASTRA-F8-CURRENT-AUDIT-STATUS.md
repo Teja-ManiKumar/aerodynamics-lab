@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and the current production tree has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC26 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 148 verified fixes represent 88.6% of the expanded defect register. The other 19 findings account for 11.4%. The latest added finding is the independently reproduced Windows recovery replacement failure. Fresh rechecks of the recorded A30 and A33 software defect criteria support their verified dispositions while broader structural and target-controller qualification remains open. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The Windows atomic replacement repair passed the injected error probe, 12 targeted workbench repetitions and the native CAD and engineering document suites. The latest production source is `136933e721713df665a3f846a9390785791efcbb`. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes that repair and passed independent ZIP integrity, runtime and study-history verification.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The newer production source `d0118275c73f46edc260aef4b4dee69e33f83fa4` adds the locally verified Fine Conformal Flow action to the structured viscous refusal panel.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -67,6 +67,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Reproducible standalone exact mesh ordering](ASTRA-F8-PORTABLE-EXACT-MESH.md)
 - [RC25 package and Windows recovery replacement](ASTRA-F8-RC25-WINDOWS-RECOVERY.md)
 - [RC26 package and A30/A33 individual defect rechecks](ASTRA-F8-RC26-SCOPED-RECHECK.md)
+- [Stock quad viscous refusal action and extended convergence tests](ASTRA-F8-VISCOUS-REPAIR-ACTION.md)
 
 ## Open requirements
 
