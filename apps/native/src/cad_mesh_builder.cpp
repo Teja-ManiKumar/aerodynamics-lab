@@ -33,6 +33,16 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
+// The single-precision libm results can differ across platforms. Evaluate
+// these geometry angles in double and round once to the mesh precision.
+float mesh_sin(float angle) {
+    return static_cast<float>(std::sin(static_cast<double>(angle)));
+}
+
+float mesh_cos(float angle) {
+    return static_cast<float>(std::cos(static_cast<double>(angle)));
+}
+
 float wing_propeller_diameter_m(const AircraftDesignParams &p) {
     const float scale = p.family == VehicleFamily::MorphingWing ? 0.68f :
                         p.family == VehicleFamily::FlyingWing ? 0.78f : 0.9f;
@@ -58,8 +68,8 @@ Vec3 normalize_v(Vec3 v) {
 }
 
 Vec3 rotate_z(Vec3 v, float rad) {
-    const float c = std::cos(rad);
-    const float s = std::sin(rad);
+    const float c = mesh_cos(rad);
+    const float s = mesh_sin(rad);
     return {v.x * c - v.y * s, v.x * s + v.y * c, v.z};
 }
 
@@ -257,15 +267,17 @@ void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, f
         for (int i = 0; i <= n_radial; ++i) {
             const float u = 0.14f + 0.86f * (static_cast<float>(i) / static_cast<float>(n_radial));
             const float r_pos = u * radius;
-            const float chord = radius * (0.14f + 0.11f * std::sin(u * kPi)) * (1.0f - 0.35f * u * u);
+            const float chord = radius * (0.14f + 0.11f * mesh_sin(u * kPi)) * (1.0f - 0.35f * u * u);
             const float local_twist_rad = (pitch_deg * kPi / 180.0f) * (1.35f - 0.72f * u);
+            const float twist_cos = mesh_cos(local_twist_rad);
+            const float twist_sin = mesh_sin(local_twist_rad);
             radial_cp[i] = -1.2f * std::sin(u * kPi * 0.9f);
 
             for (int j = 0; j < n_prof; ++j) {
                 const float xc = (airfoil[j].x - 0.32f) * chord;
                 const float zc = airfoil[j].z * chord * 0.85f;
-                const float cx_t = xc * std::cos(local_twist_rad) - zc * std::sin(local_twist_rad);
-                const float cz_t = xc * std::sin(local_twist_rad) + zc * std::cos(local_twist_rad);
+                const float cx_t = xc * twist_cos - zc * twist_sin;
+                const float cz_t = xc * twist_sin + zc * twist_cos;
                 Vec3 local{r_pos, cx_t, cz_t};
                 local = rotate_z(local, az0);
                 if (std::abs(tilt_y_rad) > 1e-5f) {
@@ -1435,7 +1447,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                                           : ((kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr));
             const Vec3 tip = (nr == 1)
                                  ? Vec3{0.0f, 0.0f, z_hi + 0.025f}
-                                 : Vec3{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015f};
+                                 : Vec3{params.arm_length_m * mesh_cos(angle),
+                                        params.arm_length_m * mesh_sin(angle), 0.015f};
             const Vec3 arm_c{tip.x * (0.5f + 0.14f * explode), tip.y * (0.5f + 0.14f * explode), 0.0f};
             const Vec3 m_pod = (nr == 1)
                                    ? Vec3{0.0f, 0.0f, z_hi + 0.032f + 0.10f * explode}
