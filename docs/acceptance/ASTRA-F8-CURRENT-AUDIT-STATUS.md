@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have additional scoped verification. The current source has no exact-source remote CI or new packaged acceptance receipt. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and the current production tree has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 146 |
-| Partially repaired | 11 |
+| Fixed and regression-verified | 148 |
+| Partially repaired | 9 |
 | Detected and restricted | 10 |
 | Total across the expanded audit | 167 |
 
-The 146 verified fixes represent 87.4% of the expanded defect register. The other 21 findings account for 12.6%. The latest added finding is the independently reproduced Windows recovery replacement failure. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 148 verified fixes represent 88.6% of the expanded defect register. The other 19 findings account for 11.4%. The latest added finding is the independently reproduced Windows recovery replacement failure. Fresh rechecks of the recorded A30 and A33 software defect criteria support their verified dispositions while broader structural and target-controller qualification remains open. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC25 candidate from `e9c05757d3c6e14c4cf5ac8426f4f2354b30d2e1` passed independent ZIP integrity, runtime and study-history verification. A subsequent repair to Windows atomic replacement passed the injected error probe, 12 targeted workbench repetitions and the native CAD and engineering document suites. The latest production source with targeted verification is `136933e721713df665a3f846a9390785791efcbb`.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The Windows atomic replacement repair passed the injected error probe, 12 targeted workbench repetitions and the native CAD and engineering document suites. The latest production source is `136933e721713df665a3f846a9390785791efcbb`. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes that repair and passed independent ZIP integrity, runtime and study-history verification.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -66,6 +66,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Rechecking exact CAD study meshes after opening a project](ASTRA-F8-EXACT-STUDY-MESH-RECHECK.md)
 - [Reproducible standalone exact mesh ordering](ASTRA-F8-PORTABLE-EXACT-MESH.md)
 - [RC25 package and Windows recovery replacement](ASTRA-F8-RC25-WINDOWS-RECOVERY.md)
+- [RC26 package and A30/A33 individual defect rechecks](ASTRA-F8-RC26-SCOPED-RECHECK.md)
 
 ## Open requirements
 
@@ -73,9 +74,10 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
-| N03, UI14, A30 | Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation. |
+| N03, UI14 | Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
 | N06, F8-04 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, export variants and broader session and platform coverage. |
-| A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
+
+Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
