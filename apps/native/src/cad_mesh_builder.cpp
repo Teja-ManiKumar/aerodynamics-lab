@@ -12,6 +12,7 @@
 #include "lab/controls_and_systems.hpp"
 #include "lab/engineering_document.hpp"
 #include "lab/peer_bundle.hpp"
+#include "lab/scientific_digest.hpp"
 #include "lab/subsystems_and_survivability.hpp"
 #include "lab/industrial_extensions.hpp"
 #include "lab/thermal_physics.hpp"
@@ -926,10 +927,67 @@ std::string compute_scene_mesh_sha256(const GeneratedCADScene &scene) {
     for (const auto &idx : scene.indices) {
         append_pod(idx);
     }
-    return lab::sha256_hex(raw.data(), raw.size());
+    const auto ordered_mesh = lab::sha256_hex(raw.data(), raw.size());
+    if (scene.surface_to_analysis_triangle.empty()) return ordered_mesh;
+    lab::ScientificDigest digest("native.analysis.standalone_occt.v1");
+    digest.field("ordered_mesh", ordered_mesh);
+    digest.field("face_ids", scene.tri_face_ids);
+    digest.field("solid_ids", scene.tri_solid_ids);
+    return digest.finish();
 }
 
-static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
+// Worker triangles can arrive in a different sequence or cyclic vertex order
+// on a different OCCT build. Retain the winding and the owning face of each.
+static bool has_exact_part_triangles(const GeneratedCADScene &scene) {
+    return scene.assembly_parts.size() == 1 &&
+        scene.assembly_parts.front().validity == ComponentValidityKind::ExactBrep &&
+        !scene.indices.empty() && scene.tri_face_ids.size() == scene.indices.size() / 3;
+}
+
+static bool order_exact_part_triangles(GeneratedCADScene &scene) {
+    if (!has_exact_part_triangles(scene)) return false;
+    using Position = std::array<float, 3>;
+    struct Triangle {
+        std::array<Position, 3> positions;
+        std::array<std::uint32_t, 3> indices;
+        int face;
+    };
+    std::vector<Triangle> triangles;
+    triangles.reserve(scene.tri_face_ids.size());
+    for (std::size_t i = 0; i < scene.tri_face_ids.size(); ++i) {
+        Triangle triangle{};
+        triangle.face = scene.tri_face_ids[i];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const auto index = scene.indices[3*i + corner];
+            const auto &v = scene.vertices[index];
+            const Position position{v.px, v.py, v.pz};
+            if (!std::all_of(position.begin(), position.end(), [](float value) { return std::isfinite(value); }))
+                return false;
+            triangle.positions[corner] = position;
+            triangle.indices[corner] = index;
+        }
+        const auto first = std::min_element(triangle.positions.begin(), triangle.positions.end());
+        std::rotate(triangle.indices.begin(), triangle.indices.begin() + (first - triangle.positions.begin()),
+                    triangle.indices.end());
+        std::rotate(triangle.positions.begin(), first, triangle.positions.end());
+        triangles.push_back(triangle);
+    }
+    std::sort(triangles.begin(), triangles.end(), [](const Triangle &a, const Triangle &b) {
+        return std::tie(a.face, a.positions) < std::tie(b.face, b.positions);
+    });
+    for (std::size_t i = 0; i < triangles.size(); ++i) {
+        std::copy(triangles[i].indices.begin(), triangles[i].indices.end(), scene.indices.begin() + 3*i);
+        scene.tri_face_ids[i] = triangles[i].face;
+    }
+    for (auto &v : scene.vertices) {
+        if (v.px == 0.0f) v.px = 0.0f;
+        if (v.py == 0.0f) v.py = 0.0f;
+        if (v.pz == 0.0f) v.pz = 0.0f;
+    }
+    return true;
+}
+
+static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene, bool map_surface_triangles = false) {
     if (scene.vertices.empty() || scene.indices.size() < 3) return;
     constexpr double kQ = 100000.0; // 0.01 mm spatial quantization
     std::map<std::tuple<long long, long long, long long, std::uint32_t>, std::uint32_t> pos_map;
@@ -943,6 +1001,8 @@ static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
     welded_s.reserve(scene.indices.size() / 3);
     std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> seen_tri;
     const std::size_t nt = scene.indices.size() / 3;
+    if (map_surface_triangles)
+        scene.surface_to_analysis_triangle.assign(nt, std::numeric_limits<std::uint32_t>::max());
     auto intern_vertex = [&](std::uint32_t orig_vi, std::uint32_t solid_id) -> std::uint32_t {
         const auto &v = scene.vertices[orig_vi];
         const std::tuple<long long, long long, long long, std::uint32_t> key{
@@ -969,6 +1029,8 @@ static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
         std::array<std::uint32_t, 3> sk{i0, i1, i2};
         std::sort(sk.begin(), sk.end());
         if (!seen_tri.insert({sk[0], sk[1], sk[2]}).second) continue;
+        if (map_surface_triangles)
+            scene.surface_to_analysis_triangle[t] = static_cast<std::uint32_t>(welded_i.size() / 3);
         welded_i.push_back(i0);
         welded_i.push_back(i1);
         welded_i.push_back(i2);
@@ -1185,6 +1247,19 @@ ScalarTransferFunction compute_scalar_transfer_function(
 GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params, const FreeformBrepCache *brep) {
     GeneratedCADScene s = build_cad_scene(
         params, -1, brep, nullptr, ShadingMode::ShadedEdges, SceneBuildPurpose::Analysis, nullptr);
+    if (params.family == VehicleFamily::CustomPart && has_exact_part_triangles(s)) {
+        GeneratedCADScene legacy;
+        legacy.vertices = s.vertices;
+        legacy.indices = s.indices;
+        legacy.tri_face_ids = s.tri_face_ids;
+        legacy.tri_solid_ids = s.tri_solid_ids;
+        if (order_exact_part_triangles(s)) {
+            weld_scene_vertices_for_analysis(legacy);
+            s.legacy_analysis_mesh_sha256 = std::move(legacy.analysis_mesh_sha256);
+            weld_scene_vertices_for_analysis(s, true);
+            return s;
+        }
+    }
     weld_scene_vertices_for_analysis(s);
     return s;
 }
@@ -2101,6 +2176,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
+    const bool ordered_exact_part = !is_analysis && params.family == VehicleFamily::CustomPart &&
+        order_exact_part_triangles(out);
     // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing (presentation overlay)
     if (!is_analysis && allow_decorative && params.show_class_a_gordon) {
         const auto gordon = lab::build_class_a_gordon_patch(
@@ -2141,17 +2218,23 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             std::vector<double> accum(out.vertices.size(), 0.0);
             std::vector<int> counts(out.vertices.size(), 0);
             for (std::size_t t = 0; t < n_tris; ++t) {
+                std::size_t field_index = t;
+                if (ordered_exact_part) {
+                    const auto &surface_map = cfd_fea->surface_to_analysis_triangle;
+                    if (t >= surface_map.size()) continue;
+                    field_index = surface_map[t];
+                }
                 float scalar = kNaNf;
                 if (shading == ShadingMode::StressVonMises) {
-                    if (t < cfd_fea->panel_vm_mpa.size()) scalar = cfd_fea->panel_vm_mpa[t];
+                    if (field_index < cfd_fea->panel_vm_mpa.size()) scalar = cfd_fea->panel_vm_mpa[field_index];
                 } else if (shading == ShadingMode::PlasticCompositeDamage) {
-                    if (t < cfd_fea->panel_damage_fi.size() && !out.scalar_tf.is_global_only) {
-                        scalar = cfd_fea->panel_damage_fi[t];
+                    if (field_index < cfd_fea->panel_damage_fi.size() && !out.scalar_tf.is_global_only) {
+                        scalar = cfd_fea->panel_damage_fi[field_index];
                     }
                 } else if (shading == ShadingMode::ViscousYPlusThermal) {
-                    if (t < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[t];
+                    if (field_index < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[field_index];
                 } else {
-                    if (t < cfd_fea->panel_cp.size()) scalar = cfd_fea->panel_cp[t];
+                    if (field_index < cfd_fea->panel_cp.size()) scalar = cfd_fea->panel_cp[field_index];
                 }
                 if (!std::isfinite(scalar)) continue;
                 for (int k = 0; k < 3; ++k) {

@@ -906,6 +906,56 @@ static void check_saved_exact_study_mesh_recheck() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_portable_exact_part_mesh() {
+    using namespace aerolab;
+    AircraftDesignParams params;
+    params.family = VehicleFamily::CustomPart;
+    FreeformBrepCache original;
+    original.has_occt_mesh = original.occt_exact_brep = true;
+    original.validity_status = GeometryValidityStatus::ValidAuthoritative;
+    original.volume_m3 = 0.001;
+    original.mass_kg = 2.7;
+    original.vertices = {{0,0,0}, {0.1f,0,0}, {0,0.1f,0}, {0,0,0.1f}, {0,0.1f,0.1f}};
+    original.indices = {0,1,1, 0,1,2, 2,3,4};
+    original.tri_face_ids = {1, 3, 5};
+    auto permuted = original;
+    std::reverse(permuted.vertices.begin(), permuted.vertices.end());
+    permuted.indices = {1,0,2, 3,3,4, 2,4,3};
+    permuted.tri_face_ids = {5, 1, 3};
+    const auto a = build_cad_analysis_scene(params, &original);
+    const auto b = build_cad_analysis_scene(params, &permuted);
+    LAB_CHECK(a.analysis_mesh_sha256 == b.analysis_mesh_sha256);
+    LAB_CHECK(a.analysis_mesh_sha256 == compute_scene_mesh_sha256(a));
+    LAB_CHECK(a.legacy_analysis_mesh_sha256 != b.legacy_analysis_mesh_sha256);
+    LAB_CHECK(a.indices == b.indices && a.tri_face_ids == b.tri_face_ids && a.tri_solid_ids == b.tri_solid_ids);
+    LAB_CHECK(a.indices.size() == 6 && a.surface_to_analysis_triangle.size() == 3);
+    LAB_CHECK(a.surface_to_analysis_triangle[0] == std::numeric_limits<std::uint32_t>::max());
+    LAB_CHECK(a.surface_to_analysis_triangle[1] == 0 && a.surface_to_analysis_triangle[2] == 1);
+    LAB_CHECK(a.surface_to_analysis_triangle == b.surface_to_analysis_triangle);
+
+    EmbeddedCfdFeaCache cache;
+    cache.has_nonlinear_fea = true;
+    cache.design_rev_hash = compute_design_revision_hash(params);
+    cache.surface_to_analysis_triangle = a.surface_to_analysis_triangle;
+    cache.panel_vm_mpa = {12.0f, 36.0f};
+    const auto display = build_cad_scene(params, -1, &permuted, &cache, ShadingMode::StressVonMises);
+    LAB_CHECK(display.tri_face_ids == std::vector<int>({1, 3, 5}));
+    LAB_CHECK(display.vertices[4].cp == 12.0f && display.vertices[0].cp == 36.0f);
+
+    auto overlay_params = params;
+    overlay_params.show_class_a_gordon = true;
+    const auto with_overlay = build_cad_scene(overlay_params, -1, &permuted, &cache, ShadingMode::StressVonMises);
+    LAB_CHECK(with_overlay.vertices.size() > display.vertices.size());
+    LAB_CHECK(with_overlay.vertices[4].cp == 12.0f && with_overlay.vertices[0].cp == 36.0f);
+    LAB_CHECK(std::isnan(with_overlay.vertices.back().cp));
+
+    permuted.tri_face_ids.back() = 4;
+    LAB_CHECK(build_cad_analysis_scene(params, &permuted).analysis_mesh_sha256 != a.analysis_mesh_sha256);
+    permuted.tri_face_ids.back() = 3;
+    permuted.vertices.back().px = 0.001f;
+    LAB_CHECK(build_cad_analysis_scene(params, &permuted).analysis_mesh_sha256 != a.analysis_mesh_sha256);
+}
+
 static void check_legacy_structural_material_consistency() {
     const auto root = std::filesystem::temp_directory_path() / ("aerolab_material_" + lab::generate_uuid_v4());
     {
@@ -955,6 +1005,7 @@ static void check_legacy_structural_material_consistency() {
 }
 
 int main() {
+    check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();
     check_legacy_structural_material_consistency();
     check_version_restore_preserves_recovery_conflict();

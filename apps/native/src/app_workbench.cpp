@@ -1480,6 +1480,9 @@ void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
         cfd_fea_cache.viscous_mesh_failure_detail.clear();
         cfd_fea_cache.cfd_mesh_refusal_reason.clear();
     }
+    if (cache_has_any && !discard_live_fields) {
+        cfd_fea_cache.surface_to_analysis_triangle = analysis_scene.surface_to_analysis_triangle;
+    }
     // Exact CAD can replace a procedural mesh without changing the document inputs.
     // Check saved studies even when there are no live fields, such as after Open.
     const bool can_rebuild_exact_part = params.family == VehicleFamily::CustomPart || params.attach_custom_part;
@@ -1493,7 +1496,10 @@ void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
         const auto recorded_mesh = digest ? digest->get_string() : std::string{};
         const bool same_input = !ev.engineering_input_sha256.empty() &&
             ev.engineering_input_sha256 == doc_meta.engineering_input_sha256;
-        const bool mesh_changed = !recorded_mesh.empty() && recorded_mesh != analysis_scene.analysis_mesh_sha256;
+        // A legacy order can recheck saved history. Live arrays and new
+        // requests are always bound to analysis_mesh_sha256 above.
+        const bool mesh_changed = !recorded_mesh.empty() && recorded_mesh != analysis_scene.analysis_mesh_sha256 &&
+            recorded_mesh != analysis_scene.legacy_analysis_mesh_sha256;
         if (pending) {
             const bool rechecked = same_input && !recorded_mesh.empty() && !mesh_changed && exact_part_valid;
             if (design_changed || !same_input || !can_rebuild_exact_part || rechecked) {

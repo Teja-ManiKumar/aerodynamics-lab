@@ -810,6 +810,7 @@ struct EmbeddedCfdFeaCache {
     std::string computational_mesh_sha256;
     std::string boundary_conditions_sha256;
     std::string analysis_mesh_sha256;
+    std::vector<std::uint32_t> surface_to_analysis_triangle;
     std::string active_study_id;
     std::string cfd_result_sha256;
     std::string cfd_source_study_id;
@@ -914,6 +915,8 @@ struct GeneratedCADScene {
     lab::MechanicalMatesSolution latest_mates_solution{};
     std::uint64_t geometry_version = 0;
     std::string analysis_mesh_sha256;
+    std::string legacy_analysis_mesh_sha256;
+    std::vector<std::uint32_t> surface_to_analysis_triangle;
     std::uint32_t active_solid_id = 0;
     std::vector<std::uint32_t> tri_solid_ids;
     std::vector<SolidRegionMeta> solid_regions;
