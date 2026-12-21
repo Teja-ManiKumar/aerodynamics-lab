@@ -1,5 +1,5 @@
 {
-  "source": "0f9094f09369f2ddd4cd66c5bb991d612204e419",
+  "source": "19dcd497bbcb2b4d4e04681ac0a2d877fe1f35e6",
   "latest_packaged_source": "073a9bafb31ce54edca706c3c59a745057120529",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -66,7 +66,8 @@
     "ASTRA-F8-RC28-OFFLINE-RECHECK.md",
     "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
     "ASTRA-F8-RC29-OFFLINE-RECHECK.md",
-    "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md"
+    "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md",
+    "ASTRA-F8-POTENTIAL-SCREENING-VTU.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,
@@ -3257,6 +3258,12 @@
         "related_verified_finding": "A119",
         "verified": "Four live convergence combinations and their persisted solver labels, mesh and result hashes passed in Windows and WSL. Both older and modern contradictory aggregate records reopened PARTIAL. Fresh multirotor and fixed-wing RK4 runs verified the v5 result identity, superseding the original v4 digest criterion.",
         "remaining_limitation": "Broader N06 study lineage, arbitrary geometry and cross-platform numerical reproducibility remain separate requirements."
+      },
+      "potential_screening_export_followup": {
+        "source": "19dcd497bbcb2b4d4e04681ac0a2d877fe1f35e6",
+        "report": "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
+        "verified": "Windows and WSL exported all 948 retained potential screening cells exactly. The original study, field and mesh identity survived pressure-fed FEA and saved history. Changed fields, meshes and stale exports were refused.",
+        "remaining_limitation": "Transient volume histories and cross-platform assembly mesh portability remain open. The sampled fixed-wing assembly matched; the stock quad, VTOL and quad with an inserted motor had different analysis mesh digests."
       }
     },
     {
