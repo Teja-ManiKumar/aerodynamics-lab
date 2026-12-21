@@ -1097,6 +1097,23 @@ int main() {
         LAB_CHECK(!cs.vertices.empty() && cs.custom_part_mass_kg > 0.0);
     }
 
+    // This saved Windows study must find the same solver mesh when reopened on Linux.
+    {
+        aerolab::AircraftDesignParams params;
+        params.family = aerolab::VehicleFamily::CustomPart;
+        auto &part = params.active_part;
+        part.freeform_mode = false;
+        part.sketch_kind = aerolab::SketchShapeKind::RoundedPlate;
+        part.length_m = 0.42f;
+        part.width_m = 0.24f;
+        part.thickness_m = 0.12f;
+        part.hole_radius_m = 0.008f;
+        const auto analysis = aerolab::build_cad_analysis_scene(params);
+        LAB_CHECK(analysis.vertices.size() == 456);
+        LAB_CHECK(analysis.indices.size() == 912 * 3);
+        LAB_CHECK(analysis.analysis_mesh_sha256 == "9521f1d47a57b4af5a37223f250926c00251b4522f010cd0e40baa7af2569d54");
+    }
+
     // The radial CAD presets use the same circle/hex profile and through-bore
     // as the exact worker. A procedural solver mesh must represent that solid.
     for (const auto shape : {aerolab::SketchShapeKind::RingDuct, aerolab::SketchShapeKind::HexMount}) {

@@ -711,23 +711,35 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         // Include both longitudinal extrema. Radial projection of the long
         // straight edges alone leaves two large, flat chords across the bore.
         const int arc_segs = 2 * ((compute_chordal_circle_segments(r_end, 0.0001f, tess_scale, 48, 256) + 3) / 4);
-        const float half_angle = std::atan2(flat_half, r_end);
+        // Round the wider trig results to mesh precision at the same points on
+        // each platform. The float libm paths can differ by one mesh ULP.
+        const auto sine = [](float angle) { return static_cast<float>(std::sin(static_cast<double>(angle))); };
+        const auto cosine = [](float angle) { return static_cast<float>(std::cos(static_cast<double>(angle))); };
+        const auto polar_angle = [](float y, float x) {
+            return static_cast<float>(std::atan2(static_cast<double>(y), static_cast<double>(x)));
+        };
+        const float half_angle = polar_angle(flat_half, r_end);
         const int side_segs = hr > 0 ? std::max(1, static_cast<int>(std::ceil(2 * half_angle * arc_segs / kPi))) : 1;
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
-            const auto xform = [&](Vec3 q) -> Vec3 { return offset_m + rotate_z(q, yaw); };
+            const float c = cosine(yaw);
+            const float s = sine(yaw);
+            const auto xform = [&](Vec3 q) -> Vec3 {
+                return offset_m + Vec3{q.x * c - q.y * s, q.x * s + q.y * c, q.z};
+            };
             std::vector<Vec3> loop_2d;
             loop_2d.reserve(2 * (arc_segs + side_segs));
             for (float sign : {1.0f, -1.0f}) {
                 for (int i = 0; i < arc_segs; ++i) {
                     const float a = kPi * (static_cast<float>(i) / arc_segs - 0.5f);
-                    const float x = i == 0 ? flat_half : flat_half + r_end * std::cos(a);
-                    loop_2d.push_back({sign * x, sign * r_end * std::sin(a), 0.0f});
+                    const float x = i == 0 ? flat_half : flat_half + r_end * cosine(a);
+                    loop_2d.push_back({sign * x, sign * r_end * sine(a), 0.0f});
                 }
                 if (flat_half > 0) {
                     for (int i = 0; i < side_segs; ++i) {
                         const float a = half_angle * (1 - 2.0f * i / side_segs);
-                        const float x = i == 0 ? flat_half : r_end * std::tan(a);
+                        const float x = i == 0 ? flat_half :
+                            r_end * static_cast<float>(std::tan(static_cast<double>(a)));
                         loop_2d.push_back({sign * x, sign * r_end, 0.0f});
                     }
                 }
@@ -749,12 +761,14 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             if (hr > 0) {
                 for (int i = 0; i < np; ++i) {
                     const int in = (i + 1) % np;
-                    const float ang0 = std::atan2(loop_2d[i].y, loop_2d[i].x);
-                    const float ang1 = std::atan2(loop_2d[in].y, loop_2d[in].x);
-                    const Vec3 hb0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_bot});
-                    const Vec3 hb1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_bot});
-                    const Vec3 ht0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_top});
-                    const Vec3 ht1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_top});
+                    const float ang0 = polar_angle(loop_2d[i].y, loop_2d[i].x);
+                    const float ang1 = polar_angle(loop_2d[in].y, loop_2d[in].x);
+                    const float x0 = hr * cosine(ang0), y0 = hr * sine(ang0);
+                    const float x1 = hr * cosine(ang1), y1 = hr * sine(ang1);
+                    const Vec3 hb0 = xform({x0, y0, z_bot});
+                    const Vec3 hb1 = xform({x1, y1, z_bot});
+                    const Vec3 ht0 = xform({x0, y0, z_top});
+                    const Vec3 ht1 = xform({x1, y1, z_top});
                     push_quad(out, hb1, hb0, ht0, ht1, 0.56f, 0.62f, 0.70f, 0.0f, false);
                     push_edge(out, ht0, ht1);
                     push_edge(out, hb0, hb1);
