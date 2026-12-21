@@ -887,6 +887,41 @@ int main() {
                 CHECK(!cut.structural_fos_available && !cut.authoritative_result_accepted);
                 CHECK(!cut.model_within_applicability);
             }
+
+            // Independent small-strain H8 integration over the triangular domain,
+            // with the same support and gravity but quadrature on the occupied half-cells.
+            struct ElasticReference {
+                double youngs, poisson, density;
+                int grid;
+                double displacement_mm, strain_energy_j;
+            };
+            for (const auto &ref : std::array{
+                    ElasticReference{68.9e9, 0.33, 2700, 3, 8.81117396689e-5, 4.88934478770e-6},
+                    ElasticReference{68.9e9, 0.33, 2700, 6, 1.12505669297e-3, 5.98839429537e-5},
+                    ElasticReference{68.9e9, 0.33, 2700, 9, 9.08152150833e-4, 3.89260837897e-5},
+                    ElasticReference{200e9, 0.29, 7850, 3, 9.04253334310e-5, 1.43744654875e-5},
+                    ElasticReference{200e9, 0.29, 7850, 6, 1.15541535849e-3, 1.80513016737e-4},
+                    ElasticReference{200e9, 0.29, 7850, 9, 9.30956380966e-4, 1.16984478420e-4}}) {
+                lab::NonlinearFeaConfig elastic;
+                elastic.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+                elastic.nx = elastic.ny = ref.grid;
+                elastic.nz = 2;
+                elastic.load_steps = 2;
+                elastic.youngs_modulus_pa = ref.youngs;
+                elastic.poisson_ratio = ref.poisson;
+                elastic.density_kg_m3 = ref.density;
+                elastic.load_factor_g = 1.0;
+                elastic.body_accel_m_s2 = {0,0,-10};
+                elastic.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+                const auto result = lab::solve_nonlinear_fea_and_composites(v, tri, elastic);
+                CHECK(result.valid && result.converged);
+                CHECK(std::abs(result.max_disp_mm / ref.displacement_mm - 1.0) < 1e-5);
+                CHECK(std::abs(result.equilibrium.strain_energy_element_j / ref.strain_energy_j - 1.0) < 1e-5);
+                CHECK(std::abs(result.equilibrium.structural_mass_kg - ref.density / 32.0) < 1e-9);
+                CHECK(result.element_type_label == "C3D8_TotalLagrangian_ClippedExtrusion");
+                CHECK(result.structural_fos_status == "UNQUALIFIED_CUT_CELL_STIFFNESS");
+                CHECK(!result.structural_fos_available && !result.authoritative_result_accepted);
+            }
         }
         // A sloping tetrahedron intersects cells at partial heights in all three grid directions.
         {

@@ -10,6 +10,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <span>
 
 namespace lab {
 namespace {
@@ -192,8 +193,39 @@ bool fit_structural_planes(const std::vector<std::array<float, 3>> &verts,
 // For a straight extrusion each end of a vertical edge gets half the integral.
 using CapWeights = std::array<double, 4>;
 using XY = std::array<double, 2>;
+using HexPoint = std::array<double, 4>; // xi, eta, zeta, reference volume weight
+using HexRule = std::vector<HexPoint>;
+struct CapTriangle {
+    std::array<XY, 3> vertices;
+    double projected_jacobian;
+};
 
-void integrate_cap_triangle(std::vector<XY> poly, CapWeights &w) {
+constexpr std::array<double, 3> kGauss3Points{-0.77459666924148338, 0.0, 0.77459666924148338};
+constexpr std::array<double, 3> kGauss3Weights{5.0/9, 8.0/9, 5.0/9};
+
+void append_extrusion_quadrature(const CapTriangle &triangle, HexRule &rule) {
+    constexpr double gp[]{0.046910077030668004, 0.23076534494715845, 0.5,
+                          0.76923465505284155, 0.95308992296933193};
+    constexpr double gw[]{0.11846344252809454, 0.23931433524968324, 0.28444444444444444,
+                          0.23931433524968324, 0.11846344252809454};
+    // Map a square to the clipped cap triangle, then extrude along z.
+    // The elastic H8 integrands have degree at most eight on the cap and
+    // four through the height, including the finite-strain tangent terms.
+    const auto &v = triangle.vertices;
+    for (int i = 0; i < 5; ++i) {
+        const double u = gp[i];
+        for (int j = 0; j < 5; ++j) {
+            const double t = (1.0 - u) * gp[j];
+            const double x = v[0][0] + u * (v[1][0] - v[0][0]) + t * (v[2][0] - v[0][0]);
+            const double y = v[0][1] + u * (v[1][1] - v[0][1]) + t * (v[2][1] - v[0][1]);
+            const double cap_weight = 4.0 * triangle.projected_jacobian * (1.0 - u) * gw[i] * gw[j];
+            for (std::size_t k = 0; k < kGauss3Points.size(); ++k)
+                rule.push_back({2.0*x - 1.0, 2.0*y - 1.0, kGauss3Points[k], cap_weight * kGauss3Weights[k]});
+        }
+    }
+}
+
+void integrate_cap_triangle(std::vector<XY> poly, CapWeights &w, std::vector<CapTriangle> *triangles) {
     for (int axis : {0, 1}) {
         for (int bound : {0, 1}) {
             if (poly.size() < 3) return;
@@ -217,9 +249,11 @@ void integrate_cap_triangle(std::vector<XY> poly, CapWeights &w) {
     // Triangulate the convex intersection. Three edge midpoints integrate
     // degree two exactly, including the xy term in each shape function.
     for (std::size_t i = 2; i < poly.size(); ++i) {
-        const XY v[] = {poly[0], poly[i-1], poly[i]};
-        const double weight = std::abs((v[1][0]-v[0][0])*(v[2][1]-v[0][1]) -
-                                       (v[1][1]-v[0][1])*(v[2][0]-v[0][0])) / 6.0;
+        const std::array v{poly[0], poly[i-1], poly[i]};
+        const double jacobian = std::abs((v[1][0]-v[0][0])*(v[2][1]-v[0][1]) -
+                                         (v[1][1]-v[0][1])*(v[2][0]-v[0][0]));
+        const double weight = jacobian / 6.0;
+        if (triangles && jacobian > 0.0) triangles->push_back({v, jacobian});
         for (int j = 0; j < 3; ++j) {
             const double x = (v[j][0] + v[(j+1)%3][0]) * 0.5;
             const double y = (v[j][1] + v[(j+1)%3][1]) * 0.5;
@@ -234,8 +268,11 @@ void integrate_cap_triangle(std::vector<XY> poly, CapWeights &w) {
 std::vector<CapWeights> extrusion_weights(
     const std::vector<std::array<float, 3>> &verts, const std::vector<std::uint32_t> &indices,
     const std::array<double, 3> &lo, const std::array<double, 3> &hi,
-    int nx, int ny, double dx, double dy, double volume, bool allow_grid_aligned = false) {
+    int nx, int ny, double dx, double dy, double volume, bool allow_grid_aligned = false,
+    std::vector<HexRule> *elastic_rules = nullptr) {
     std::vector<CapWeights> result(nx * ny);
+    std::vector<std::vector<CapTriangle>> clipped_triangles(elastic_rules ? result.size() : 0);
+    if (elastic_rules) elastic_rules->resize(result.size());
     int orientation = 0;
     for (std::size_t i = 0; i < indices.size(); i += 3) {
         int top = 0;
@@ -263,23 +300,45 @@ std::vector<CapWeights> extrusion_weights(
             for (int y = 0; y < ny; ++y) {
                 if (std::max({p[0][1],p[1][1],p[2][1]}) <= y ||
                     std::min({p[0][1],p[1][1],p[2][1]}) >= y+1) continue;
+                const auto cell = x*ny+y;
                 integrate_cap_triangle({{p[0][0]-x,p[0][1]-y}, {p[1][0]-x,p[1][1]-y},
-                                        {p[2][0]-x,p[2][1]-y}}, result[x*ny+y]);
+                                        {p[2][0]-x,p[2][1]-y}}, result[cell],
+                                       elastic_rules ? &clipped_triangles[cell] : nullptr);
             }
         }
     }
     double area = 0;
     bool cut = false;
-    for (auto &w : result) {
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        auto &w = result[i];
         const double fraction = std::accumulate(w.begin(), w.end(), 0.0);
         if (fraction > 1 + 1e-10) return {};
         if (fraction < 1e-13) w.fill(0);
         else if (fraction >= 1 - 1e-13) w.fill(0.25);
-        else cut = true;
+        else {
+            cut = true;
+            // Full cells use the regular tensor rule, even when the input
+            // cap happens to contain many small triangles.
+            if (elastic_rules)
+                for (const auto &triangle : clipped_triangles[i])
+                    append_extrusion_quadrature(triangle, (*elastic_rules)[i]);
+        }
         area += std::accumulate(w.begin(), w.end(), 0.0);
     }
     if ((!cut && !allow_grid_aligned) || std::abs(area*dx*dy*(hi[2]-lo[2]) - volume) > volume*1e-6) return {};
     return result;
+}
+
+template<std::size_t N>
+std::array<HexPoint, N*N*N> tensor_hex_quadrature(const std::array<double, N> &points,
+                                                 const std::array<double, N> &weights) {
+    std::array<HexPoint, N*N*N> rule;
+    std::size_t index = 0;
+    for (std::size_t x = 0; x < N; ++x)
+        for (std::size_t y = 0; y < N; ++y)
+            for (std::size_t z = 0; z < N; ++z)
+                rule[index++] = {points[x], points[y], points[z], weights[x]*weights[y]*weights[z]};
+    return rule;
 }
 
 struct CellMass {
@@ -747,13 +806,18 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                     [&](int id) { return id != cfg.tri_solid_ids.front(); }) &&
         fit_structural_planes(verts, indices, {nx, ny, nz}, axes);
     std::vector<CapWeights> cap;
+    std::vector<HexRule> elastic_extrusion_rules;
+    const bool elastic_mode = cfg.mode == NonlinearFeaMode::TotalLagrangianElastic;
     if (surf_info.closed && !surf_info.has_degenerate_tris && !has_mesh_indices(cfg) &&
         surf_info.cad_solid_volume_m3 > 1e-14 &&
         std::all_of(cfg.tri_solid_ids.begin(), cfg.tri_solid_ids.end(),
                     [&](int id) { return id == cfg.tri_solid_ids.front(); })) {
-        cap = extrusion_weights(verts, indices, bmin, bmax, nx, ny, dx, dy, surf_info.cad_solid_volume_m3);
+        cap = extrusion_weights(verts, indices, bmin, bmax, nx, ny, dx, dy,
+                                surf_info.cad_solid_volume_m3, false,
+                                elastic_mode ? &elastic_extrusion_rules : nullptr);
     }
     const bool cut_cells = !cap.empty();
+    const bool clipped_elastic_extrusion = cut_cells && elastic_mode;
     std::vector<CellMass> solid_mass;
     const bool single_material = cfg.region_materials.empty() ||
         (cfg.region_materials.size() == 1 && !cfg.tri_solid_ids.empty() &&
@@ -792,8 +856,11 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
             }
             std::fill_n(elem_active.begin() + i*nz, nz, fraction > 0);
         }
-        res.warnings.push_back("Extrusion mass integrated on clipped facets. Volume-weighted background "
-                               "stiffness and boundary stresses are screening only. No safety factor.");
+        res.warnings.push_back(clipped_elastic_extrusion
+            ? "Extrusion mass and elastic stiffness integrated over occupied material. "
+              "Background displacement and stress fields are screening only. No safety factor."
+            : "Extrusion mass integrated on clipped facets. Volume-weighted background "
+              "stiffness and boundary stresses are screening only. No safety factor.");
     } else if (integrated_solid_mass) {
         for (std::size_t i = 0; i < elem_active.size(); ++i)
             elem_active[i] = solid_mass[i].volume_m3 > 0.0;
@@ -915,6 +982,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         CapWeights weights{0.25, 0.25, 0.25, 0.25};
         double fraction = 1.0;
         const CellMass *integrated_mass = nullptr;
+        const HexRule *clipped_rule = nullptr;
         double nodal_mass(int a) const {
             return integrated_mass ? integrated_mass->nodal_mass_kg[a] : mass_kg * (weights[a%4] / fraction) * 0.5;
         }
@@ -976,6 +1044,8 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                 } else if (cut_cells) {
                     he.weights = cap[ix*ny+iy];
                     he.fraction = std::accumulate(he.weights.begin(), he.weights.end(), 0.0);
+                    if (clipped_elastic_extrusion && !elastic_extrusion_rules[ix*ny+iy].empty())
+                        he.clipped_rule = &elastic_extrusion_rules[ix*ny+iy];
                 }
                 std::array<double, 3> ctr{0, 0, 0};
                 for (int a = 0; a < 8; ++a) {
@@ -1001,6 +1071,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         mesh.field("elements", elems.size());
         for (const auto &e : elems) mesh.field("hex8", std::to_array(e.n));
         if (cut_cells) mesh.field("extrusion_integrals", cap);
+        if (clipped_elastic_extrusion) mesh.field("extrusion_elastic_quadrature", elastic_extrusion_rules);
         if (integrated_solid_mass) {
             for (const auto &e : elems) mesh.field("solid_nodal_mass_kg", e.integrated_mass->nodal_mass_kg);
         }
@@ -1678,7 +1749,9 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
 
     // 5. Solver Execution
     std::vector<double> u_tot(n_dof, 0.0);
-    const double gp[2] = {-1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
+    const double g2 = 1.0 / std::sqrt(3.0);
+    const auto standard_rule = tensor_hex_quadrature(std::array{-g2, g2}, std::array{1.0, 1.0});
+    const auto elastic_rule = tensor_hex_quadrature(kGauss3Points, kGauss3Weights);
     double peak_vm_gauss = 0.0;
     double peak_vm_elem_avg = 0.0;
 
@@ -1810,6 +1883,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
     } else {
         if (cfg.mode == NonlinearFeaMode::TotalLagrangianElastic) {
             res.solver_name = "TotalLagrangian_Nonlinear_C3D8";
+            if (clipped_elastic_extrusion) res.element_type_label = "C3D8_TotalLagrangian_ClippedExtrusion";
             res.constitutive_applicability_status = "LINEAR_AND_TL_ELASTIC_SMALL_STRAIN_QUALIFIED_SCOPE";
         } else if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
             res.solver_name = "SmallStrain_J2_RadialReturn_C3D8";
@@ -1904,222 +1978,224 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                 double elem_vm_gp_max = 0.0;
                 double elem_eq_p_max = 0.0;
                 double sig_sum[6]{}, eps_sum[6]{};
-                int gp_cnt = 0;
-                int gp_local = 0;
+                double sample_weight_sum = 0.0;
+                std::span<const HexPoint> rule = standard_rule;
+                if (clipped_elastic_extrusion) {
+                    rule = he.clipped_rule ? std::span<const HexPoint>(*he.clipped_rule)
+                                           : std::span<const HexPoint>(elastic_rule);
+                }
+                const double stiffness_fraction = clipped_elastic_extrusion ? 1.0 : he.fraction;
+                for (std::size_t gp_local = 0; gp_local < rule.size(); ++gp_local) {
+                    const auto [xi, eta, zeta, weight] = rule[gp_local];
+                    double dNdx[8][3], B_lin[6][24];
+                    const double detJ = weight * stiffness_fraction * hex_b_matrix(coords, xi, eta, zeta, dNdx, B_lin);
+                    const double sample_weight = clipped_elastic_extrusion ? weight : 1.0;
 
-                for (int gx = 0; gx < 2; ++gx) {
-                    for (int gy = 0; gy < 2; ++gy) {
-                        for (int gz = 0; gz < 2; ++gz) {
-                            const std::size_t gpid = ei * 8 + static_cast<std::size_t>(gp_local++);
-                            double dNdx[8][3], B_lin[6][24];
-                            const double detJ = he.fraction * hex_b_matrix(coords, gp[gx], gp[gy], gp[gz], dNdx, B_lin);
+                    double S[6]{};
+                    double dmat_ep[6][6];
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) dmat_ep[i][j] = dmat[i][j];
 
-                            double S[6]{};
-                            double dmat_ep[6][6];
-                            for (int i = 0; i < 6; ++i)
-                                for (int j = 0; j < 6; ++j) dmat_ep[i][j] = dmat[i][j];
+                    if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
+                        const std::size_t gpid = ei * standard_rule.size() + gp_local;
+                        // Small-strain incremental associative J2 radial-return plasticity
+                        double eps_tot[6]{};
+                        for (int i = 0; i < 6; ++i)
+                            for (int j = 0; j < 24; ++j) eps_tot[i] += B_lin[i][j] * ue[j];
 
-                            if (cfg.mode == NonlinearFeaMode::J2ElastoPlastic) {
-                                // Small-strain incremental associative J2 radial-return plasticity
-                                double eps_tot[6]{};
-                                for (int i = 0; i < 6; ++i)
-                                    for (int j = 0; j < 24; ++j) eps_tot[i] += B_lin[i][j] * ue[j];
+                        double eps_e_tr[6]{};
+                        for (int i = 0; i < 6; ++i) {
+                            eps_e_tr[i] = eps_tot[i] - E_th[i] - gp_eps_p_comm[gpid][i];
+                            eps_sum[i] += eps_tot[i];
+                        }
+                        double sig_tr[6]{};
+                        for (int i = 0; i < 6; ++i)
+                            for (int j = 0; j < 6; ++j) sig_tr[i] += dmat[i][j] * eps_e_tr[j];
 
-                                double eps_e_tr[6]{};
-                                for (int i = 0; i < 6; ++i) {
-                                    eps_e_tr[i] = eps_tot[i] - E_th[i] - gp_eps_p_comm[gpid][i];
-                                    eps_sum[i] += eps_tot[i];
+                        const double mu_s = 0.5 * e_eff_elem / (1.0 + cfg.poisson_ratio);
+                        const double kappa_s = e_eff_elem / (3.0 * (1.0 - 2.0 * cfg.poisson_ratio));
+                        const double p_tr = (sig_tr[0] + sig_tr[1] + sig_tr[2]) / 3.0;
+                        const double s_tr[6]{
+                            sig_tr[0] - p_tr, sig_tr[1] - p_tr, sig_tr[2] - p_tr,
+                            sig_tr[3], sig_tr[4], sig_tr[5]};
+                        const double s_norm2 = s_tr[0]*s_tr[0] + s_tr[1]*s_tr[1] + s_tr[2]*s_tr[2] +
+                                               2.0 * (s_tr[3]*s_tr[3] + s_tr[4]*s_tr[4] + s_tr[5]*s_tr[5]);
+                        const double s_norm = std::sqrt(s_norm2);
+                        const double q_tr = std::sqrt(1.5) * s_norm;
+
+                        const double sig_y0 = std::max(0.0, cfg.yield_strength_mpa) * 1e6;
+                        const double h_pa = std::max(0.0, cfg.hardening_modulus_mpa) * 1e6;
+                        const double sig_y_n = sig_y0 + h_pa * gp_eq_p_comm[gpid];
+                        const double f_tr = q_tr - sig_y_n;
+
+                        double eps_e_fin[6]{};
+                        for (int i = 0; i < 6; ++i) eps_e_fin[i] = eps_e_tr[i];
+
+                        if (sig_y0 > 0.0 && f_tr > 1e-8 * std::max(1.0, sig_y_n) && q_tr > 1e-12) {
+                            const double d_ep = f_tr / (3.0 * mu_s + h_pa);
+                            const double eq_p_new = gp_eq_p_comm[gpid] + d_ep;
+                            const double sig_y_new = sig_y0 + h_pa * eq_p_new;
+                            const double theta = std::clamp(1.0 - (3.0 * mu_s * d_ep) / q_tr, 0.0, 1.0);
+                            const double n_hat[6]{
+                                s_tr[0] / s_norm, s_tr[1] / s_norm, s_tr[2] / s_norm,
+                                s_tr[3] / s_norm, s_tr[4] / s_norm, s_tr[5] / s_norm};
+
+                            S[0] = p_tr + theta * s_tr[0];
+                            S[1] = p_tr + theta * s_tr[1];
+                            S[2] = p_tr + theta * s_tr[2];
+                            S[3] = theta * s_tr[3];
+                            S[4] = theta * s_tr[4];
+                            S[5] = theta * s_tr[5];
+
+                            for (int i = 0; i < 6; ++i) {
+                                const double eng_scale = (i >= 3) ? 2.0 : 1.0;
+                                const double dep_i = d_ep * std::sqrt(1.5) * n_hat[i] * eng_scale;
+                                gp_eps_p_trial[gpid][i] = gp_eps_p_comm[gpid][i] + dep_i;
+                                eps_e_fin[i] -= dep_i;
+                            }
+                            gp_eq_p_trial[gpid] = eq_p_new;
+                            gp_diss_trial[gpid] = gp_diss_comm[gpid] + 0.5 * (sig_y_n + sig_y_new) * d_ep;
+                            ++active_plastic_gps;
+
+                            const double vm_ret = compute_von_mises_from_cauchy(S);
+                            max_yield_err_mpa = std::max(max_yield_err_mpa, std::abs(vm_ret - sig_y_new) * 1e-6);
+
+                            // Consistent elastoplastic tangent modulus C_ep
+                            const double c_slope = theta - (h_pa / (3.0 * mu_s + h_pa));
+                            for (int i = 0; i < 6; ++i) {
+                                for (int j = 0; j < 6; ++j) {
+                                    double pdev = 0.0;
+                                    if (i < 3 && j < 3) pdev = (i == j ? 1.0 : 0.0) - (1.0 / 3.0);
+                                    else if (i >= 3 && i == j) pdev = 0.5;
+                                    const double k_vol = (i < 3 && j < 3) ? kappa_s : 0.0;
+                                    dmat_ep[i][j] = k_vol + 2.0 * mu_s * (theta * pdev - c_slope * n_hat[i] * n_hat[j]);
                                 }
-                                double sig_tr[6]{};
-                                for (int i = 0; i < 6; ++i)
-                                    for (int j = 0; j < 6; ++j) sig_tr[i] += dmat[i][j] * eps_e_tr[j];
+                            }
+                        } else {
+                            for (int i = 0; i < 6; ++i) S[i] = sig_tr[i];
+                        }
 
-                                const double mu_s = 0.5 * e_eff_elem / (1.0 + cfg.poisson_ratio);
-                                const double kappa_s = e_eff_elem / (3.0 * (1.0 - 2.0 * cfg.poisson_ratio));
-                                const double p_tr = (sig_tr[0] + sig_tr[1] + sig_tr[2]) / 3.0;
-                                const double s_tr[6]{
-                                    sig_tr[0] - p_tr, sig_tr[1] - p_tr, sig_tr[2] - p_tr,
-                                    sig_tr[3], sig_tr[4], sig_tr[5]};
-                                const double s_norm2 = s_tr[0]*s_tr[0] + s_tr[1]*s_tr[1] + s_tr[2]*s_tr[2] +
-                                                       2.0 * (s_tr[3]*s_tr[3] + s_tr[4]*s_tr[4] + s_tr[5]*s_tr[5]);
-                                const double s_norm = std::sqrt(s_norm2);
-                                const double q_tr = std::sqrt(1.5) * s_norm;
+                        const double vm = compute_von_mises_from_cauchy(S);
+                        elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
+                        elem_eq_p_max = std::max(elem_eq_p_max, gp_eq_p_trial[gpid]);
+                        for (int i = 0; i < 6; ++i) sig_sum[i] += sample_weight * S[i];
+                        sample_weight_sum += sample_weight;
 
-                                const double sig_y0 = std::max(0.0, cfg.yield_strength_mpa) * 1e6;
-                                const double h_pa = std::max(0.0, cfg.hardening_modulus_mpa) * 1e6;
-                                const double sig_y_n = sig_y0 + h_pa * gp_eq_p_comm[gpid];
-                                const double f_tr = q_tr - sig_y_n;
+                        double gp_el_en = 0.0, gp_th_en = 0.0;
+                        for (int i = 0; i < 6; ++i) {
+                            gp_el_en += 0.5 * S[i] * eps_e_fin[i];
+                            gp_th_en += 0.5 * S[i] * (E_th[i] + gp_eps_p_trial[gpid][i]);
+                        }
+                        strain_energy_elem += gp_el_en * detJ;
+                        thermal_energy_elem += gp_th_en * detJ;
+                        plastic_diss_total += gp_diss_trial[gpid] * detJ;
 
-                                double eps_e_fin[6]{};
-                                for (int i = 0; i < 6; ++i) eps_e_fin[i] = eps_e_tr[i];
+                        for (int j = 0; j < 24; ++j) {
+                            double sum = 0.0;
+                            for (int i = 0; i < 6; ++i) sum += B_lin[i][j] * S[i];
+                            fe[j] += sum * detJ;
+                        }
+                        double d_b[6][24]{};
+                        for (int i = 0; i < 6; ++i)
+                            for (int j = 0; j < 24; ++j)
+                                for (int m = 0; m < 6; ++m)
+                                    d_b[i][j] += dmat_ep[i][m] * B_lin[m][j];
+                        for (int a = 0; a < 24; ++a) {
+                            for (int b = a; b < 24; ++b) {
+                                double km = 0.0;
+                                for (int i = 0; i < 6; ++i) km += B_lin[i][a] * d_b[i][b];
+                                ke[a][b] += km * detJ;
+                            }
+                        }
+                    } else {
+                        // Total Lagrangian Elastic / Composite CDM with exact consistent thermoelasticity
+                        double F[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+                        for (int a = 0; a < 8; ++a) {
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j)
+                                    F[i][j] += ue[3 * a + i] * dNdx[a][j];
+                        }
+                        double C[3][3]{};
+                        for (int i = 0; i < 3; ++i)
+                            for (int j = 0; j < 3; ++j)
+                                for (int k = 0; k < 3; ++k)
+                                    C[i][j] += F[k][i] * F[k][j];
+                        const double E_gl[6] = {
+                            0.5 * (C[0][0] - 1.0), 0.5 * (C[1][1] - 1.0), 0.5 * (C[2][2] - 1.0),
+                            C[0][1], C[1][2], C[0][2],
+                        };
+                        double E_el[6]{};
+                        for (int i = 0; i < 6; ++i) {
+                            E_el[i] = E_gl[i] - E_th[i];
+                            eps_sum[i] += sample_weight * E_gl[i];
+                        }
 
-                                if (sig_y0 > 0.0 && f_tr > 1e-8 * std::max(1.0, sig_y_n) && q_tr > 1e-12) {
-                                    const double d_ep = f_tr / (3.0 * mu_s + h_pa);
-                                    const double eq_p_new = gp_eq_p_comm[gpid] + d_ep;
-                                    const double sig_y_new = sig_y0 + h_pa * eq_p_new;
-                                    const double theta = std::clamp(1.0 - (3.0 * mu_s * d_ep) / q_tr, 0.0, 1.0);
-                                    const double n_hat[6]{
-                                        s_tr[0] / s_norm, s_tr[1] / s_norm, s_tr[2] / s_norm,
-                                        s_tr[3] / s_norm, s_tr[4] / s_norm, s_tr[5] / s_norm};
+                        double B_nl[6][24]{};
+                        for (int a = 0; a < 8; ++a) {
+                            const int col = 3 * a;
+                            for (int i = 0; i < 3; ++i) {
+                                B_nl[0][col + i] = F[i][0] * dNdx[a][0];
+                                B_nl[1][col + i] = F[i][1] * dNdx[a][1];
+                                B_nl[2][col + i] = F[i][2] * dNdx[a][2];
+                                B_nl[3][col + i] = F[i][0] * dNdx[a][1] + F[i][1] * dNdx[a][0];
+                                B_nl[4][col + i] = F[i][1] * dNdx[a][2] + F[i][2] * dNdx[a][1];
+                                B_nl[5][col + i] = F[i][0] * dNdx[a][2] + F[i][2] * dNdx[a][0];
+                            }
+                        }
 
-                                    S[0] = p_tr + theta * s_tr[0];
-                                    S[1] = p_tr + theta * s_tr[1];
-                                    S[2] = p_tr + theta * s_tr[2];
-                                    S[3] = theta * s_tr[3];
-                                    S[4] = theta * s_tr[4];
-                                    S[5] = theta * s_tr[5];
+                        for (int i = 0; i < 6; ++i)
+                            for (int j = 0; j < 6; ++j) S[i] += dmat[i][j] * E_el[j];
 
-                                    for (int i = 0; i < 6; ++i) {
-                                        const double eng_scale = (i >= 3) ? 2.0 : 1.0;
-                                        const double dep_i = d_ep * std::sqrt(1.5) * n_hat[i] * eng_scale;
-                                        gp_eps_p_trial[gpid][i] = gp_eps_p_comm[gpid][i] + dep_i;
-                                        eps_e_fin[i] -= dep_i;
-                                    }
-                                    gp_eq_p_trial[gpid] = eq_p_new;
-                                    gp_diss_trial[gpid] = gp_diss_comm[gpid] + 0.5 * (sig_y_n + sig_y_new) * d_ep;
-                                    ++active_plastic_gps;
+                        const double vm = compute_von_mises_from_cauchy(S);
+                        elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
+                        for (int i = 0; i < 6; ++i) sig_sum[i] += sample_weight * S[i];
+                        sample_weight_sum += sample_weight;
 
-                                    const double vm_ret = compute_von_mises_from_cauchy(S);
-                                    max_yield_err_mpa = std::max(max_yield_err_mpa, std::abs(vm_ret - sig_y_new) * 1e-6);
+                        double gp_energy = 0.0, gp_th = 0.0;
+                        for (int i = 0; i < 6; ++i) {
+                            gp_energy += 0.5 * S[i] * E_el[i];
+                            gp_th += 0.5 * S[i] * E_th[i];
+                        }
+                        strain_energy_elem += gp_energy * detJ;
+                        thermal_energy_elem += gp_th * detJ;
 
-                                    // Consistent elastoplastic tangent modulus C_ep
-                                    const double c_slope = theta - (h_pa / (3.0 * mu_s + h_pa));
-                                    for (int i = 0; i < 6; ++i) {
-                                        for (int j = 0; j < 6; ++j) {
-                                            double pdev = 0.0;
-                                            if (i < 3 && j < 3) pdev = (i == j ? 1.0 : 0.0) - (1.0 / 3.0);
-                                            else if (i >= 3 && i == j) pdev = 0.5;
-                                            const double k_vol = (i < 3 && j < 3) ? kappa_s : 0.0;
-                                            dmat_ep[i][j] = k_vol + 2.0 * mu_s * (theta * pdev - c_slope * n_hat[i] * n_hat[j]);
-                                        }
-                                    }
-                                } else {
-                                    for (int i = 0; i < 6; ++i) S[i] = sig_tr[i];
+                        for (int j = 0; j < 24; ++j) {
+                            double sum = 0.0;
+                            for (int i = 0; i < 6; ++i) sum += B_nl[i][j] * S[i];
+                            fe[j] += sum * detJ;
+                        }
+
+                        double d_b[6][24]{};
+                        for (int i = 0; i < 6; ++i)
+                            for (int j = 0; j < 24; ++j)
+                                for (int m = 0; m < 6; ++m)
+                                    d_b[i][j] += dmat_ep[i][m] * B_nl[m][j];
+
+                        const double s_ten[3][3] = {{S[0], S[3], S[5]}, {S[3], S[1], S[4]}, {S[5], S[4], S[2]}};
+                        for (int a = 0; a < 24; ++a) {
+                            for (int b = a; b < 24; ++b) {
+                                double km = 0.0;
+                                for (int i = 0; i < 6; ++i) km += B_nl[i][a] * d_b[i][b];
+                                if ((a % 3) == (b % 3)) {
+                                    const int na = a / 3, nb = b / 3;
+                                    double kg = 0.0;
+                                    for (int r = 0; r < 3; ++r)
+                                        for (int c = 0; c < 3; ++c)
+                                            kg += dNdx[na][r] * s_ten[r][c] * dNdx[nb][c];
+                                    km += kg;
                                 }
-
-                                const double vm = compute_von_mises_from_cauchy(S);
-                                elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
-                                elem_eq_p_max = std::max(elem_eq_p_max, gp_eq_p_trial[gpid]);
-                                for (int i = 0; i < 6; ++i) sig_sum[i] += S[i];
-                                ++gp_cnt;
-
-                                double gp_el_en = 0.0, gp_th_en = 0.0;
-                                for (int i = 0; i < 6; ++i) {
-                                    gp_el_en += 0.5 * S[i] * eps_e_fin[i];
-                                    gp_th_en += 0.5 * S[i] * (E_th[i] + gp_eps_p_trial[gpid][i]);
-                                }
-                                strain_energy_elem += gp_el_en * detJ;
-                                thermal_energy_elem += gp_th_en * detJ;
-                                plastic_diss_total += gp_diss_trial[gpid] * detJ;
-
-                                for (int j = 0; j < 24; ++j) {
-                                    double sum = 0.0;
-                                    for (int i = 0; i < 6; ++i) sum += B_lin[i][j] * S[i];
-                                    fe[j] += sum * detJ;
-                                }
-                                double d_b[6][24]{};
-                                for (int i = 0; i < 6; ++i)
-                                    for (int j = 0; j < 24; ++j)
-                                        for (int m = 0; m < 6; ++m)
-                                            d_b[i][j] += dmat_ep[i][m] * B_lin[m][j];
-                                for (int a = 0; a < 24; ++a) {
-                                    for (int b = a; b < 24; ++b) {
-                                        double km = 0.0;
-                                        for (int i = 0; i < 6; ++i) km += B_lin[i][a] * d_b[i][b];
-                                        ke[a][b] += km * detJ;
-                                    }
-                                }
-                            } else {
-                                // Total Lagrangian Elastic / Composite CDM with exact consistent thermoelasticity
-                                double F[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-                                for (int a = 0; a < 8; ++a) {
-                                    for (int i = 0; i < 3; ++i)
-                                        for (int j = 0; j < 3; ++j)
-                                            F[i][j] += ue[3 * a + i] * dNdx[a][j];
-                                }
-                                double C[3][3]{};
-                                for (int i = 0; i < 3; ++i)
-                                    for (int j = 0; j < 3; ++j)
-                                        for (int k = 0; k < 3; ++k)
-                                            C[i][j] += F[k][i] * F[k][j];
-                                const double E_gl[6] = {
-                                    0.5 * (C[0][0] - 1.0), 0.5 * (C[1][1] - 1.0), 0.5 * (C[2][2] - 1.0),
-                                    C[0][1], C[1][2], C[0][2],
-                                };
-                                double E_el[6]{};
-                                for (int i = 0; i < 6; ++i) {
-                                    E_el[i] = E_gl[i] - E_th[i];
-                                    eps_sum[i] += E_gl[i];
-                                }
-
-                                double B_nl[6][24]{};
-                                for (int a = 0; a < 8; ++a) {
-                                    const int col = 3 * a;
-                                    for (int i = 0; i < 3; ++i) {
-                                        B_nl[0][col + i] = F[i][0] * dNdx[a][0];
-                                        B_nl[1][col + i] = F[i][1] * dNdx[a][1];
-                                        B_nl[2][col + i] = F[i][2] * dNdx[a][2];
-                                        B_nl[3][col + i] = F[i][0] * dNdx[a][1] + F[i][1] * dNdx[a][0];
-                                        B_nl[4][col + i] = F[i][1] * dNdx[a][2] + F[i][2] * dNdx[a][1];
-                                        B_nl[5][col + i] = F[i][0] * dNdx[a][2] + F[i][2] * dNdx[a][0];
-                                    }
-                                }
-
-                                for (int i = 0; i < 6; ++i)
-                                    for (int j = 0; j < 6; ++j) S[i] += dmat[i][j] * E_el[j];
-
-                                const double vm = compute_von_mises_from_cauchy(S);
-                                elem_vm_gp_max = std::max(elem_vm_gp_max, vm * 1e-6);
-                                for (int i = 0; i < 6; ++i) sig_sum[i] += S[i];
-                                ++gp_cnt;
-
-                                double gp_energy = 0.0, gp_th = 0.0;
-                                for (int i = 0; i < 6; ++i) {
-                                    gp_energy += 0.5 * S[i] * E_el[i];
-                                    gp_th += 0.5 * S[i] * E_th[i];
-                                }
-                                strain_energy_elem += gp_energy * detJ;
-                                thermal_energy_elem += gp_th * detJ;
-
-                                for (int j = 0; j < 24; ++j) {
-                                    double sum = 0.0;
-                                    for (int i = 0; i < 6; ++i) sum += B_nl[i][j] * S[i];
-                                    fe[j] += sum * detJ;
-                                }
-
-                                double d_b[6][24]{};
-                                for (int i = 0; i < 6; ++i)
-                                    for (int j = 0; j < 24; ++j)
-                                        for (int m = 0; m < 6; ++m)
-                                            d_b[i][j] += dmat_ep[i][m] * B_nl[m][j];
-
-                                const double s_ten[3][3] = {{S[0], S[3], S[5]}, {S[3], S[1], S[4]}, {S[5], S[4], S[2]}};
-                                for (int a = 0; a < 24; ++a) {
-                                    for (int b = a; b < 24; ++b) {
-                                        double km = 0.0;
-                                        for (int i = 0; i < 6; ++i) km += B_nl[i][a] * d_b[i][b];
-                                        if ((a % 3) == (b % 3)) {
-                                            const int na = a / 3, nb = b / 3;
-                                            double kg = 0.0;
-                                            for (int r = 0; r < 3; ++r)
-                                                for (int c = 0; c < 3; ++c)
-                                                    kg += dNdx[na][r] * s_ten[r][c] * dNdx[nb][c];
-                                            km += kg;
-                                        }
-                                        ke[a][b] += km * detJ;
-                                    }
-                                }
+                                ke[a][b] += km * detJ;
                             }
                         }
                     }
                 }
                 he.vm_gauss_mpa = elem_vm_gp_max;
                 he.eq_p = elem_eq_p_max;
-                if (gp_cnt > 0) {
+                if (sample_weight_sum > 0.0) {
                     for (int i = 0; i < 6; ++i) {
-                        sig_sum[i] /= static_cast<double>(gp_cnt);
+                        sig_sum[i] /= sample_weight_sum;
                         he.avg_stress_pa[i] = sig_sum[i];
-                        he.avg_strain[i] = eps_sum[i] / static_cast<double>(gp_cnt);
+                        he.avg_strain[i] = eps_sum[i] / sample_weight_sum;
                     }
                     he.vm_elem_avg_mpa = compute_von_mises_from_cauchy(sig_sum) * 1e-6;
                 }

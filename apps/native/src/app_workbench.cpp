@@ -617,6 +617,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
             {"solver_label", "Solver"},
             {"load_source", "Load source"},
             {"mass_consistency_status", "Mass integration"},
+            {"structural_element_type", "Structural discretization"},
             {"cfd_source_study_id", "Source CFD study ID"},
             {"upstream_result_sha256", "Upstream result SHA-256"},
             {"result_sha256", "Result SHA-256"},
@@ -1755,8 +1756,13 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                 if (!result.equilibrium.mass_consistency_status.empty())
                     m.set("mass_consistency_status", result.equilibrium.mass_consistency_status);
             };
-            if (conformal) record_structure(cfd_fea_cache.last_conformal_fea_res);
-            else record_structure(cfd_fea_cache.nonlinear_res);
+            if (conformal) {
+                record_structure(cfd_fea_cache.last_conformal_fea_res);
+            } else {
+                const auto &result = cfd_fea_cache.nonlinear_res;
+                record_structure(result);
+                m.set("structural_element_type", result.element_type_label);
+            }
         }
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
