@@ -128,6 +128,36 @@ def test_invention_authoritative_evidence_integrity() -> None:
     assert asym["document_revision"] == 9 and asym["geometry_revision"] == "rev-asym-9"
 
 
+@pytest.mark.parametrize("limit", [10.0, 40.0, 89.0])
+def test_invention_shared_thrust_ceiling(limit: float) -> None:
+    effectors = [
+        {"id": f"rotor_{i}", "kind": "rotor", "pos_m": [x, y, 0.0],
+         "force_dir": [0.0, 0.0, 1.0], "mass_kg": 0.1, "min_force_n": 0.0,
+         "max_force_n": 24.5, "yaw_torque_per_n": spin * 0.025}
+        for i, (x, y, spin) in enumerate([
+            (0.3, 0.3, 1), (-0.3, 0.3, -1), (-0.3, -0.3, 1), (0.3, -0.3, -1)])
+    ]
+    spec = {"name": "SharedLimitQuad", "experiment_mode": "authoritative_project",
+            "fuselage_mass_kg": 3.0, "effectors": effectors, "surfaces": [],
+            "airspeed_m_s": 0.0, "duration_s": 0.5,
+            "declared_total_propulsion_thrust_limit_n": limit}
+    result = synthesize_and_test_invention(spec)
+    assert result["status"] == "COMPLETED_REDUCED_ORDER_EXPLORATION"
+    assert result["declared_total_propulsion_thrust_limit_n"] == limit
+    assert result["max_allocated_propulsion_n"] <= limit + 1e-8
+    assert sum(result["effector_trim_commands"]) <= limit + 0.002
+    assert all(command <= 24.5 for command in result["effector_trim_commands"])
+    assert result["trim_feasible"] == (limit >= 40.0)
+    if limit == 10.0:
+        assert result["max_allocated_propulsion_n"] == pytest.approx(10.0)
+        for invalid in (-1, 0, True, float("nan")):
+            rejected = synthesize_and_test_invention({**spec, "declared_total_propulsion_thrust_limit_n": invalid})
+            assert rejected["status"] == "UNSUPPORTED_DECLARED_TOTAL_PROPULSION_LIMIT"
+        effectors[0]["min_force_n"] = -1.0
+        rejected = synthesize_and_test_invention(spec)
+        assert rejected["status"] == "UNSUPPORTED_DECLARED_TOTAL_PROPULSION_LIMIT"
+
+
 # 3. All 10 Monte Carlo UQ outcome accounting fixtures (Section 16)
 def test_uq_zero_feasible_does_not_zero_pad() -> None:
     res = monte_carlo_endurance(

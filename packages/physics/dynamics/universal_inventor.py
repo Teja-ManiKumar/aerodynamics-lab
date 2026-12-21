@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 import numpy as np
-from scipy.optimize import lsq_linear
+from scipy.optimize import lsq_linear, minimize
 
 from physics.constants import STANDARD_GRAVITY
 from physics.dynamics.quaternion import conjugate, normalize, rotate, rotation_matrix
@@ -135,17 +135,48 @@ def _solve_bounded_allocation(
     u_min: np.ndarray,
     u_max: np.ndarray,
     moment_ref_len_m: float,
+    propulsion_budget: tuple[np.ndarray, float] | None = None,
 ) -> tuple[np.ndarray, bool, float, float]:
-    """Solve min ||S(B u - w_target)||_2 s.t. u_min <= u <= u_max without post-hoc clipping."""
+    """Minimize weighted wrench residual subject to individual and optional shared limits."""
     scale = np.array([1.0, 1.0, 1.0, 1.0 / moment_ref_len_m, 1.0 / moment_ref_len_m, 1.0 / moment_ref_len_m], dtype=float)
     A_s = B_alloc * scale[:, None]
     b_s = w_target * scale
     res = lsq_linear(A_s, b_s, bounds=(u_min, u_max), method="trf", lsmr_tol="auto")
     u_sol = np.asarray(res.x, dtype=float)
+    success = bool(res.success)
+    if propulsion_budget is not None:
+        mask, limit = propulsion_budget
+        lower_total = float(mask @ u_min)
+        if float(mask @ u_sol) > limit:
+            # Start inside both the individual bounds and the aggregate constraint.
+            fraction = (limit - lower_total) / (float(mask @ u_sol) - lower_total)
+            start = u_min + max(0.0, min(1.0, fraction)) * (u_sol - u_min)
+
+            # Scale the quadratic objective without changing its minimizer.
+            scale_factor = max(1.0, float(np.linalg.norm(b_s)))
+            A_scaled, b_scaled = A_s / scale_factor, b_s / scale_factor
+            def objective(u: np.ndarray) -> float:
+                residual = A_scaled @ u - b_scaled
+                return float(0.5 * (residual @ residual))
+
+            constrained = minimize(
+                objective, start,
+                jac=lambda u: A_scaled.T @ (A_scaled @ u - b_scaled),
+                method="SLSQP", bounds=list(zip(u_min, u_max, strict=True)),
+                constraints={"type": "ineq", "fun": lambda u: limit - float(mask @ u),
+                             "jac": lambda u: -mask},
+                options={"ftol": 1e-12, "maxiter": 100},
+            )
+            u_sol = np.asarray(constrained.x, dtype=float)
+            success = bool(constrained.success)
+        success = success and bool(
+            np.all(np.isfinite(u_sol)) and np.all(u_sol >= u_min - 1e-9)
+            and np.all(u_sol <= u_max + 1e-9)
+            and float(mask @ u_sol) <= limit + 1e-9 * max(1.0, limit))
     wrench = B_alloc @ u_sol
     f_res_n = float(np.linalg.norm(wrench[0:3] - w_target[0:3]))
     m_res_nm = float(np.linalg.norm(wrench[3:6] - w_target[3:6]))
-    return u_sol, bool(res.success), f_res_n, m_res_nm
+    return u_sol, success, f_res_n, m_res_nm
 
 
 def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
@@ -504,6 +535,30 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         u_max[j] = umax_j
         u_min[j] = umin_j
 
+    propulsion_budget = None
+    raw_budget = cfg.get("declared_total_propulsion_thrust_limit_n")
+    if raw_budget is not None:
+        # The declaration applies to the sum of nonnegative rotor/jet commands.
+        # Reversible thrust and mixed prescribed actuators need a distinct contract.
+        mask = np.array([float(str(e.get("kind", "")).strip() in {"rotor", "jet_engine"}) for e in effectors])
+        try:
+            limit = float(raw_budget)
+        except (TypeError, ValueError):
+            limit = math.nan
+        if (isinstance(raw_budget, bool) or not math.isfinite(limit) or limit <= 0.0 or
+                not mask.any() or prescribed_actuators or np.any(u_min[mask != 0] < 0.0) or
+                float(mask @ u_min) > limit):
+            return _failure_result(
+                name=name, status="UNSUPPORTED_DECLARED_TOTAL_PROPULSION_LIMIT",
+                input_valid=False, geometry_valid=True, physical_model_available=False,
+                surface_count=len(surfaces), effector_count=n_eff,
+                notes=["A finite positive aggregate limit requires supported nonnegative propulsion commands."],
+                extra={**trace_extra, "component_identities": component_identities},
+            )
+        propulsion_budget = (mask, limit)
+        trace_extra["declared_total_propulsion_thrust_limit_n"] = limit
+        trace_extra["total_propulsion_limit_provenance"] = "USER_DECLARED_PROJECT_BENCH_CAPACITY"
+
     moment_ref_len_m = max(ref_chord if ref_chord is not None else 0.5, max_arm_m, 0.25)
     att_rows = B_alloc[[2, 3, 4, 5], :]
     rank_6dof = int(np.linalg.matrix_rank(B_alloc, tol=1e-4))
@@ -522,8 +577,15 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
     w_target = np.array([drag_n, 0.0, max(0.0, weight_n - aero_lift_trim), 0.0, 0.0, 0.0], dtype=float)
 
     u_trim, lsq_ok, f_res_n, m_res_nm = _solve_bounded_allocation(
-        B_alloc, w_target, u_min, u_max, moment_ref_len_m
+        B_alloc, w_target, u_min, u_max, moment_ref_len_m, propulsion_budget
     )
+    if propulsion_budget is not None and not lsq_ok:
+        return _failure_result(
+            name=name, status="PROPULSION_BUDGET_ALLOCATION_FAILED",
+            input_valid=True, geometry_valid=True, physical_model_available=True,
+            surface_count=len(surfaces), effector_count=n_eff,
+            extra={**trace_extra, "component_identities": component_identities},
+        )
     dimless_trim_err = math.hypot(
         f_res_n / max(1.0, weight_n),
         m_res_nm / max(1.0, weight_n * moment_ref_len_m),
@@ -547,6 +609,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
     h_sub = dt_s / sub_steps
     steps = max(1, math.ceil(duration_s / dt_s))
     max_alt_err = 0.0
+    max_allocated_propulsion_n = (float(propulsion_budget[0] @ u_trim)
+                                  if propulsion_budget is not None else 0.0)
     limit_events: list[str] = []
     if prescribed_actuators:
         limit_events.append(f"prescribed_mathematical_actuators:{','.join(prescribed_actuators)}")
@@ -567,7 +631,17 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
             [2.5 * (v_cruise - float(vw_0[0])), 0.0, fz_cmd0, tau_pd0[0], tau_pd0[1], tau_pd0[2]],
             dtype=float,
         )
-        u_cmd, _, _, _ = _solve_bounded_allocation(B_alloc, w_ctrl, u_min, u_max, moment_ref_len_m)
+        u_cmd, allocation_ok, _, _ = _solve_bounded_allocation(
+            B_alloc, w_ctrl, u_min, u_max, moment_ref_len_m, propulsion_budget)
+        if propulsion_budget is not None:
+            if not allocation_ok:
+                return _failure_result(
+                    name=name, status="PROPULSION_BUDGET_ALLOCATION_FAILED",
+                    input_valid=True, geometry_valid=True, physical_model_available=True,
+                    surface_count=len(surfaces), effector_count=n_eff,
+                    extra={**trace_extra, "component_identities": component_identities},
+                )
+            max_allocated_propulsion_n = max(max_allocated_propulsion_n, float(propulsion_budget[0] @ u_cmd))
         w_act = B_alloc @ u_cmd
 
         def _rhs(_t: float, x_cur: np.ndarray, w_step: np.ndarray = w_act) -> np.ndarray:
@@ -632,7 +706,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "solver": "Universal_Invention_6DoF_Bounded_Allocator",
-        "allocation_solver": "scipy.optimize.lsq_linear_bounded",
+        "allocation_solver": ("scipy.optimize.bounded_lsq_with_aggregate_limit"
+                              if propulsion_budget is not None else "scipy.optimize.lsq_linear_bounded"),
         "source_mode": source_mode,
         **trace_extra,
         "invention_name": name,
@@ -674,6 +749,8 @@ def synthesize_and_test_invention(spec: dict[str, Any]) -> dict[str, Any]:
         "trim_residual_norm": round(dimless_trim_err, 6),
         "trim_feasible": trim_feasible,
         "effector_trim_commands": [round(float(v), 3) for v in u_trim],
+        **({"max_allocated_propulsion_n": max_allocated_propulsion_n}
+           if propulsion_budget is not None else {}),
         "flight_max_alt_error_m": round(max_alt_err, 3),
         "final_altitude_m": round(float(state[2]), 2),
         "invention_flyable": bool(trim_feasible and tracking_within_tolerance),

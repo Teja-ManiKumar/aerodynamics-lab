@@ -2183,7 +2183,9 @@ int main() {
         aerolab::evaluate_live_physics_and_curves(bench, bench_scene, cal_ev);
         LAB_CHECK(cal_ev.bench_calibrated);
         LAB_CHECK(std::abs(cal_ev.total_mass_kg - 2.95) < 1e-4);
-        LAB_CHECK(cal_ev.monte_carlo_passed >= uncal_ev.monte_carlo_passed);
+        LAB_CHECK(cal_ev.ext_alt_prop.valid && uncal_ev.ext_alt_prop.valid);
+        LAB_CHECK(std::abs(cal_ev.ext_alt_prop.thrust_n -
+                           std::min(74.0, uncal_ev.ext_alt_prop.thrust_n)) < 1e-8);
 
         const auto bp_svg = std::filesystem::temp_directory_path() / "aerolab_blueprint_test.svg";
         LAB_CHECK(aerolab::export_vehicle_blueprint_svg(bench, bench_scene, cal_ev, bp_svg.string()));
@@ -2273,7 +2275,7 @@ int main() {
             rotor.cal_measured_max_thrust_n = 40.0f;
             rotor.wind_x_m_s = 30.0f;
             refresh();
-            LAB_CHECK(comparison.valid && comparison.thrust_n == 40.0 && !comparison.hover_feasible);
+            LAB_CHECK(comparison.valid && std::abs(comparison.thrust_n - nominal / 4.0) < 1e-8 && !comparison.hover_feasible);
             rotor.rotor_rpm = 0.0f;
             refresh();
             LAB_CHECK(!comparison.valid && !comparison.hover_feasible);
@@ -3956,6 +3958,19 @@ int main() {
         LAB_CHECK((*effs_a)[0].find("model_id")->get_string("") == "motor_mn3508_kv380");
         LAB_CHECK((*effs_a)[0].find("data_source")->get_string("") == "DEVELOPMENT_BENCH_NOMINAL");
 
+        // A project thrust declaration constrains the aggregate, without replacing catalogue limits.
+        asym_p.use_bench_calibration = true;
+        asym_p.cal_measured_max_thrust_n = 10.0f;
+        const auto budget_json = lab::json::parse(ipc.build_custom_invention_payload_json(asym_p, &asym_meta, 0.8));
+        LAB_CHECK(budget_json.has_value());
+        double limit = 0.0;
+        LAB_CHECK(read_dbl(&*budget_json, "declared_total_propulsion_thrust_limit_n", limit) && limit == 10.0);
+        for (const auto &eff : *budget_json->find("effectors")->as_array()) {
+            double cap = 0.0;
+            LAB_CHECK(read_dbl(&eff, "max_force_n", cap) && cap == 24.5);
+        }
+        asym_p.use_bench_calibration = false;
+
         // Verify exact asymmetric positions and force directions preserved in payload
         const auto *pos0 = (*effs_a)[0].find("pos_m")->as_array();
         const auto *dir1 = (*effs_a)[1].find("force_dir")->as_array();
@@ -3989,6 +4004,8 @@ int main() {
         miss_p.project_name = "MissingPropDataQuad";
         miss_p.rotor_count = 4;
         miss_p.active_propulsion_part_id = "unregistered_custom_motor_xyz";
+        miss_p.use_bench_calibration = true;
+        miss_p.cal_measured_max_thrust_n = 89.0f;
         const std::string p_miss = ipc.build_custom_invention_payload_json(miss_p, &asym_meta, 0.8);
         LAB_CHECK(ipc.launch_python_command("invent-vehicle-sim", p_miss));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -4847,7 +4864,8 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(high.thrust_to_weight == 0.0);
         p.rotor_rpm = rpm;
         aerolab::evaluate_live_physics_and_curves(p, scene, high);
-        LAB_CHECK(std::abs(high.thrust_to_weight * high.total_mass_kg * 9.80665 - 10.0) < 1e-8);
+        LAB_CHECK(std::abs(high.thrust_to_weight * high.total_mass_kg * 9.80665 -
+                           std::min(10.0, low.thrust_to_weight * low.total_mass_kg * 9.80665)) < 1e-8);
         for (auto &part : scene.assembly_parts) {
             if (part.name == "propulsion_pack" || part.name == "pusher_propulsion" ||
                 part.name == "morph_propulsion") part.suppressed = true;
@@ -4901,6 +4919,8 @@ static void run_f1_foundation_native_tests() {
         const auto scene = aerolab::build_cad_scene(p);
         LAB_CHECK(aerolab::wing_static_thrust_estimate_n(p, scene, 1.225) == 24.5);
         p.active_propulsion_part_id.clear();
+        p.use_bench_calibration = true;
+        p.cal_measured_max_thrust_n = 89.0f;
         LAB_CHECK(aerolab::wing_static_thrust_estimate_n(p, scene, 1.225) == 0.0);
     }
 

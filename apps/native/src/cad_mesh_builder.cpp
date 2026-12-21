@@ -2783,6 +2783,13 @@ bool uses_wing_propeller(VehicleFamily family) {
            family == VehicleFamily::FlyingWing || family == VehicleFamily::MorphingWing;
 }
 
+static double apply_project_thrust_limit(const AircraftDesignParams &p, double estimated_thrust_n) {
+    if (!p.use_bench_calibration || p.cal_measured_max_thrust_n == 0.0f) return estimated_thrust_n;
+    const double limit = p.cal_measured_max_thrust_n;
+    if (!std::isfinite(limit) || limit <= 0.0) return 0.0;
+    return std::min(estimated_thrust_n, limit);
+}
+
 double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const GeneratedCADScene &scene,
                                      double density_kg_m3) {
     const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
@@ -2800,8 +2807,6 @@ double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const Genera
     } else if (p.family == VehicleFamily::FlyingWing) {
         if (!present("pusher_propulsion") || !present("battery_pack")) return 0.0;
     } else if (!present("propulsion_pack")) return 0.0;
-    if (p.use_bench_calibration && p.cal_measured_max_thrust_n != 0.0f)
-        return positive(p.cal_measured_max_thrust_n) ? p.cal_measured_max_thrust_n : 0.0;
     std::string motor_id;
     switch (p.hardware_catalog_idx) {
     case 0: motor_id = p.active_propulsion_part_id; break;
@@ -2819,7 +2824,7 @@ double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const Genera
     const double pitch = std::clamp(p.prop_pitch_deg / 16.0, 0.5, 1.8);
     const double derating = 1.0 - std::clamp(p.mfg_tolerance_pct / 100.0, 0.0, 0.35);
     const double thrust = 0.016 * density_kg_m3 * pi * radius * radius * tip * tip * pitch * derating;
-    return positive(thrust) ? std::min(thrust, motor->max_thrust_n) : 0.0;
+    return positive(thrust) ? apply_project_thrust_limit(p, std::min(thrust, motor->max_thrust_n)) : 0.0;
 }
 
 namespace {
@@ -3415,9 +3420,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         // Scale available actuator thrust realistically for human-scale multirotor (~2.1x nominal weight at 2250 RPM / 1.05m prop)
         const double scale_t_per_rotor = (0.018 * rho * kPi * std::pow(hp.rotor_diameter_m * 0.5, 2.0) *
                                           std::pow(std::max(80.0, hp.rotor_rpm * (2.0 * kPi / 60.0) * hp.rotor_diameter_m * 0.5), 2.0));
-        hp.max_total_thrust_n = (params.use_bench_calibration && params.cal_measured_max_thrust_n > 10.0f)
-                                    ? static_cast<double>(params.cal_measured_max_thrust_n)
-                                    : std::max(500.0, static_cast<double>(hp.rotor_count) * scale_t_per_rotor * tol_factor);
+        hp.max_total_thrust_n = apply_project_thrust_limit(params,
+            std::max(500.0, static_cast<double>(hp.rotor_count) * scale_t_per_rotor * tol_factor));
         hp.battery_voltage_v = static_cast<double>(std::max(6, params.battery_cells_s)) * 28.0; // HV eVTOL bus (~392-400V at 14S module)
         hp.battery_capacity_ah = std::max(1.0, static_cast<double>(params.battery_capacity_ah));
         hp.brs_canopy_area_m2 = std::max(10.0, static_cast<double>(params.brs_canopy_area_m2));
@@ -3626,13 +3630,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     // Helicopter lower-solidity single rotor operates near C_T ~ 0.0028 vs high-solidity drone props
     const double ct_coeff = (params.family == VehicleFamily::Helicopter) ? 0.0028 : 0.016;
     const double duct_gain = (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::RingDuct) ? 1.12 : 1.0;
-    // Max available thrust reduced by manufacturing tolerance / unbalance loss (or replaced by bench thrust stand data)
+    // Static screening is limited by user-declared project capacity when supplied.
     const bool missing_drive = params.family == VehicleFamily::Multirotor &&
                                !multirotor_drive_available(params, scene);
     const double max_rotor_thrust_n = missing_drive ? 0.0 : wing_prop ? wing_thrust_n :
-                                      (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.0f)
-                                          ? static_cast<double>(params.cal_measured_max_thrust_n)
-                                          : (ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
+        apply_project_thrust_limit(params, ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
     // Wind + turbulence tilt drag increases required thrust vector magnitude sqrt(W^2 + F_wind_gust^2)
     const double f_wind_gust_n = 0.5 * rho * (0.28 + 0.08 * s_ref) * peak_wind * peak_wind;
     const double req_hover_thrust_n = std::hypot(weight_n, f_wind_gust_n);

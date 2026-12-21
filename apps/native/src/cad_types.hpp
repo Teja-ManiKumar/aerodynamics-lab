@@ -591,7 +591,7 @@ struct AircraftDesignParams {
     // Bench-Calibrated Measured Hardware Overrides (mass scale, thrust stand, R0 IR meter)
     bool use_bench_calibration = false;
     float cal_measured_mass_kg = 0.0f;
-    float cal_measured_max_thrust_n = 0.0f;
+    float cal_measured_max_thrust_n = 0.0f; // Project-wide thrust ceiling in N; zero means no declaration.
     float cal_measured_r0_ohm = 0.0f;
     float cal_measured_hover_a = 0.0f;
 

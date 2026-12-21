@@ -1163,23 +1163,10 @@ struct ResolvedRotorCapability {
 };
 
 ResolvedRotorCapability resolve_authoritative_rotor_capability(
-    const AircraftDesignParams &params,
     const std::string &part_id,
     double fallback_mass_kg) {
     ResolvedRotorCapability out;
     out.mass_kg = (fallback_mass_kg > 0.0) ? fallback_mass_kg : 0.1;
-    if (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.0f) {
-        out.data_available = true;
-        out.max_force_n = static_cast<double>(params.cal_measured_max_thrust_n);
-        out.model_id = part_id.empty() ? "user_bench_thrust_stand" : part_id;
-        out.data_source = "BENCH_CALIBRATION_OVERRIDE";
-        if (!part_id.empty()) {
-            if (const auto *cat = lab::find_standard_part_by_id(part_id); cat && cat->mass_kg > 0.0) {
-                out.mass_kg = cat->mass_kg;
-            }
-        }
-        return out;
-    }
     if (!part_id.empty()) {
         if (const auto *cat = lab::find_standard_part_by_id(part_id); cat != nullptr && cat->max_thrust_n > 0.0) {
             out.data_available = true;
@@ -1303,6 +1290,16 @@ std::string WorkerIPC::build_custom_invention_payload_json(
 
     // Authoritative Current Project Mode: never invent rotors from 0, never scale thrust from weight,
     // never fabricate circular positions or pusher thrusters absent from the project.
+    // The project thrust-stand capacity is shared by the propulsion effectors.
+    // Individual force limits still require explicit or catalogue data.
+    if (params.use_bench_calibration && params.cal_measured_max_thrust_n != 0.0f) {
+        const double total = params.cal_measured_max_thrust_n;
+        if (!std::isfinite(total) || total <= 0.0) {
+            oss << "  \"declared_total_propulsion_thrust_limit_n\": -1,\n";
+        } else {
+            oss << "  \"declared_total_propulsion_thrust_limit_n\": " << total << ",\n";
+        }
+    }
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     oss << "  \"payload_pos_m\": [0.0, 0.0, 0.0],\n"
         << "  \"airspeed_m_s\": " << airspeed << ",\n"
@@ -1389,7 +1386,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
                     cap.data_source = drv->get_string();
                 }
             } else {
-                cap = resolve_authoritative_rotor_capability(params, part_id, explicit_mass);
+                cap = resolve_authoritative_rotor_capability(part_id, explicit_mass);
             }
 
             emit_comma_if_needed();
@@ -1415,7 +1412,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             const std::array<double, 3> fdir = ip->has_orientation_quat
                 ? rotate_z_by_quat_wxyz(ip->orientation_wxyz)
                 : rotate_z_by_euler_deg(ip->rot_deg);
-            const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(params, ip->catalog_id, ip->mass_kg);
+            const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(ip->catalog_id, ip->mass_kg);
             const std::string eid = !ip->instance_id.empty() ? ip->instance_id : ("inserted_motor_" + std::to_string(i));
             const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
             emit_comma_if_needed();
@@ -1445,7 +1442,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             : 0.0;
         const std::array<double, 3> fdir{std::sin(tilt_rad), 0.0, std::cos(tilt_rad)};
         const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(
-            params, params.active_propulsion_part_id, static_cast<double>(params.motor_mass_kg));
+            params.active_propulsion_part_id, static_cast<double>(params.motor_mass_kg));
         for (int i = 0; i < nr; ++i) {
             const double ang = (nr == 1)
                 ? 0.0
