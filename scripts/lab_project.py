@@ -98,6 +98,7 @@ from physics.autonomy.gnc_autopilot_hil import (  # noqa: E402
 from physics.dynamics.assembly_layout import build_multirotor_layout_and_bom  # noqa: E402
 from physics.dynamics.slung_load_and_tailsitter import evaluate_failure_atlas_cases, import_electrophysics_powerpack  # noqa: E402
 from physics.environment.adverse_weather import evaluate_icing_and_shedding, evaluate_rain_wet_effects  # noqa: E402
+from physics.environment.isa_atmosphere import isa_atmosphere_1976  # noqa: E402
 from physics.propulsion.loader import ComponentLibrary  # noqa: E402
 from physics.scenarios.desktop_runner import run_authoritative_desktop_simulation  # noqa: E402
 from physics.scenarios.mission_authoring import author_mission, run_authored_mission  # noqa: E402
@@ -419,6 +420,15 @@ def main() -> int:
             tensor = spec.get("inertia_tensor_kg_m2")
             if "inertia_tensor_kg_m2" in spec and (not isinstance(tensor, list) or len(tensor) != 3):
                 raise ValueError("Expected a 3x3 body-frame inertia tensor")
+            initial_altitude = float(spec.get("initial_altitude_m", 40.0))
+            site_altitude = float(spec.get("altitude_asl_m", 0.0))
+            # Match the desktop's existing OAT/altitude lapse convention: OAT
+            # specifies the sea-level temperature relative to ISA's 15 °C.
+            temperature_offset = float(spec.get("oat_c", 15.0)) - 15.0
+            reference_atmosphere = None
+            if "altitude_asl_m" in spec or "oat_c" in spec:
+                reference_atmosphere = isa_atmosphere_1976(site_altitude + initial_altitude,
+                                                           temperature_offset_k=temperature_offset)
             wing = ParametricWingSpec(
                 name=str(spec.get("name", "FixedWing")),
                 wingspan_m=float(spec.get("wingspan_m", 1.8)),
@@ -431,12 +441,17 @@ def main() -> int:
                 airfoil_code=str(spec.get("airfoil_code", "2412")),
             )
             payload = simulate_6dof_fixed_wing(
-                aero=build_derivatives_from_wing(wing, airspeed_ref_m_s=speed),
+                aero=build_derivatives_from_wing(wing, airspeed_ref_m_s=speed,
+                                                reference_atmosphere=reference_atmosphere),
                 mass_kg=float(spec.get("mass_kg", 2.2)),
                 inertia_diag_kg_m2=tuple(float(v) for v in inertia) if inertia is not None else None,
                 inertia_tensor_kg_m2=tensor,
                 initial_airspeed_m_s=speed,
-                initial_altitude_m=float(spec.get("initial_altitude_m", 40.0)),
+                initial_altitude_m=initial_altitude,
+                wind_world_m_s=(float(spec.get("wind_x_m_s", 0.0)), float(spec.get("wind_y_m_s", 0.0)), 0.0),
+                turbulence_pct=float(spec.get("turbulence_pct", 0.0)),
+                site_altitude_asl_m=site_altitude,
+                temperature_offset_k=temperature_offset,
                 aileron_rad=float(spec.get("aileron_rad", 0.0)),
                 rudder_rad=float(spec.get("rudder_rad", 0.0)),
                 elevator_rad=float(spec.get("elevator_rad", -0.02)),
@@ -444,6 +459,11 @@ def main() -> int:
                 duration_s=float(spec.get("duration_s", 1.2)),
                 dt_s=float(spec.get("dt_s", 0.01)),
             )
+            if reference_atmosphere is not None:
+                payload["effective_config"]["polar_reference_atmosphere"] = {
+                    "density_kg_m3": reference_atmosphere.density_kg_m3,
+                    "dynamic_viscosity_pa_s": reference_atmosphere.dynamic_viscosity_pa_s,
+                }
             payload["estimated_defaults"] = [
                 key for key in ("mass_kg", "inertia_diag_kg_m2", "initial_altitude_m", "thrust_n")
                 if key not in spec and not (key == "inertia_diag_kg_m2" and tensor is not None)

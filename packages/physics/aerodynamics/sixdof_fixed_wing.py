@@ -13,7 +13,7 @@ from physics.aerodynamics.airfoil_polars import generate_airfoil_polar
 from physics.constants import STANDARD_GRAVITY
 from physics.dynamics.quaternion import conjugate, normalize, rotate
 from physics.dynamics.rigid_body import RigidBody, make_state, unpack_state
-from physics.environment.isa_atmosphere import isa_atmosphere_1976
+from physics.environment.isa_atmosphere import AtmosphereState, isa_atmosphere_1976
 from physics.integration.rk4 import rk4_step
 
 
@@ -126,6 +126,10 @@ def simulate_6dof_fixed_wing(
     thrust_n: float = 3.2,
     duration_s: float = 1.5,
     dt_s: float = 0.01,
+    wind_world_m_s: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    turbulence_pct: float = 0.0,
+    site_altitude_asl_m: float = 0.0,
+    temperature_offset_k: float = 0.0,
 ) -> dict[str, Any]:
     """Integrate full 13-state 6-DoF rigid-body fixed-wing dynamics using RK4 and ISA atmosphere."""
     if inertia_diag_kg_m2 is not None:
@@ -149,11 +153,25 @@ def simulate_6dof_fixed_wing(
         initial_airspeed_m_s, initial_altitude_m, aileron_rad, rudder_rad, elevator_rad, thrust_n
     )):
         raise ValueError("Nonfinite fixed-wing initial state or control")
+    requested_wind = np.asarray(wind_world_m_s, dtype=float)
+    if requested_wind.shape != (3,) or not np.all(np.isfinite(requested_wind)):
+        raise ValueError("Fixed-wing world-frame wind must be a finite three-vector")
+    if not math.isfinite(turbulence_pct) or not 0.0 <= turbulence_pct <= 100.0:
+        raise ValueError("Fixed-wing turbulence percentage must be between 0 and 100")
+    # Match the desktop's steady wind screening multiplier. No stochastic
+    # turbulence time history is available in this derivative model.
+    wind = requested_wind * (1.0 + 0.5 * min(turbulence_pct / 100.0, 0.6))
+    if not np.all(np.isfinite(wind)):
+        raise ValueError("Fixed-wing effective wind must be finite")
+    # The flight state is local Z-up above the site datum. ISA uses geopotential MSL.
+    isa_atmosphere_1976(site_altitude_asl_m, temperature_offset_k=temperature_offset_k)
+    initial_atmosphere = isa_atmosphere_1976(site_altitude_asl_m + initial_altitude_m,
+                                             temperature_offset_k=temperature_offset_k)
     aero = aero or FixedWingAeroDerivatives(wing_area_m2=0.40, wingspan_m=1.8, mean_chord_m=0.22)
     body = RigidBody(mass_kg=mass_kg, inertia_about_cog=inertia)
     state = make_state(
         r_world=np.array([0.0, 0.0, initial_altitude_m], dtype=float),
-        v_world=np.array([initial_airspeed_m_s, 0.0, 0.0], dtype=float),
+        v_world=np.array([initial_airspeed_m_s, 0.0, 0.0], dtype=float) + wind,
         q_bw=np.array([1.0, 0.0, 0.0, 0.0], dtype=float),
         omega_body=np.zeros(3, dtype=float),
     )
@@ -169,11 +187,12 @@ def simulate_6dof_fixed_wing(
     times = [0.0]
 
     for idx in range(steps):
-        atm = isa_atmosphere_1976(float(state[2]))
+        atm = isa_atmosphere_1976(site_altitude_asl_m + float(state[2]),
+                                  temperature_offset_k=temperature_offset_k)
 
         def _rhs(_t: float, x: np.ndarray) -> np.ndarray:
             _, v_w, q, om = unpack_state(x)
-            v_b = rotate(conjugate(q), v_w)
+            v_b = rotate(conjugate(q), v_w - wind)
             f_b, t_b, _ = compute_fixed_wing_wrench_body(aero, vel_body_m_s=v_b, omega_body_rad_s=om, rho_kg_m3=atm.density_kg_m3, controls=controls)
             return body.derivs(x, f_b, t_b, gravity=True)
 
@@ -198,6 +217,17 @@ def simulate_6dof_fixed_wing(
             "controls": controls,
             "initial_airspeed_m_s": initial_airspeed_m_s,
             "initial_altitude_m": initial_altitude_m,
+            "site_altitude_asl_m": site_altitude_asl_m,
+            "atmosphere_altitude_reference": initial_atmosphere.altitude_reference,
+            "temperature_offset_k": temperature_offset_k,
+            "initial_air_density_kg_m3": initial_atmosphere.density_kg_m3,
+            "initial_air_temperature_k": initial_atmosphere.temperature_k,
+            "initial_air_pressure_pa": initial_atmosphere.pressure_pa,
+            "initial_air_dynamic_viscosity_pa_s": initial_atmosphere.dynamic_viscosity_pa_s,
+            "requested_wind_world_m_s": requested_wind.tolist(),
+            "wind_world_m_s": wind.tolist(),
+            "turbulence_pct": turbulence_pct,
+            "wind_model": "STEADY_TURBULENCE_SCALED_SCREENING",
             "duration_s": duration_s,
             "dt_s": dt_s,
             "atmosphere": "isa_atmosphere_1976",
@@ -228,12 +258,15 @@ def build_derivatives_from_wing(
     wing: ParametricWingSpec,
     *,
     airspeed_ref_m_s: float = 18.0,
+    reference_atmosphere: AtmosphereState | None = None,
 ) -> FixedWingAeroDerivatives:
     """Couple CAD ParametricWingSpec + viscous airfoil polar directly into 6-DoF stability derivatives."""
     props = compute_wing_geometry_properties(wing)
     ar = props["aspect_ratio"]
     mac = props["mean_aerodynamic_chord_m"]
-    polar = generate_airfoil_polar(wing.airfoil_code, reynolds=max(3.0e4, 1.225 * airspeed_ref_m_s * mac / 1.789e-5))
+    density = reference_atmosphere.density_kg_m3 if reference_atmosphere is not None else 1.225
+    viscosity = reference_atmosphere.dynamic_viscosity_pa_s if reference_atmosphere is not None else 1.789e-5
+    polar = generate_airfoil_polar(wing.airfoil_code, reynolds=max(3.0e4, density * airspeed_ref_m_s * mac / viscosity))
     # Finite-wing Helmholtz/Prandtl lift-slope reduction 2*pi * AR / (AR + 2)
     cl_alpha_3d = 2.0 * math.pi * ar / (ar + 2.0)
     cl0_row = min(polar["rows"], key=lambda r: abs(r["alpha_deg"]))

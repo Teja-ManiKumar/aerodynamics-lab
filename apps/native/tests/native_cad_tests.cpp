@@ -2154,6 +2154,27 @@ int main() {
         LAB_CHECK(fw_ev.traj_omega_body_rad_s.size() == fw_ev.traj_t_s.size());
         LAB_CHECK(fw_ev.traj_soc_fraction.empty() && fw_ev.traj_pack_temperature_c.empty());
 
+        auto weather_params = fw_fly;
+        weather_params.wind_x_m_s = -3.0f;
+        weather_params.wind_y_m_s = 4.0f;
+        weather_params.turbulence_pct = 20.0f;
+        weather_params.altitude_asl_m = 1800.0f;
+        weather_params.oat_c = 35.0f;
+        aerolab::LiveEvidenceSummary weather_ev;
+        aerolab::evaluate_live_physics_and_curves(weather_params, aerolab::build_cad_scene(weather_params), weather_ev);
+        LAB_CHECK(weather_ev.air_density_kg_m3 < fw_ev.air_density_kg_m3);
+        ipc.run_cpp_rk4_flight(weather_params, weather_ev);
+        LAB_CHECK(weather_ev.has_trajectory && !weather_ev.traj_vel_world_m_s.empty());
+        LAB_CHECK(weather_ev.flight_config_sha256 != fw_ev.flight_config_sha256);
+        LAB_CHECK(std::abs(weather_ev.traj_vel_world_m_s.front()[0] - (18.0 - 3.3)) < 1e-12);
+        LAB_CHECK(std::abs(weather_ev.traj_vel_world_m_s.front()[1] - 4.4) < 1e-12);
+        const double wing_area = static_cast<double>(weather_params.wingspan_m) *
+            0.5 * (static_cast<double>(weather_params.root_chord_m) + weather_params.tip_chord_m);
+        const double trim_cl = weather_ev.total_mass_kg * 9.80665 /
+            (0.5 * weather_ev.air_density_kg_m3 * 18.0 * 18.0 * wing_area);
+        const double trim_alpha = std::clamp((trim_cl - 0.26) / 4.9, -0.15, 0.22);
+        LAB_CHECK(std::abs(weather_ev.traj_quat_wxyz.front()[2] - std::sin(-0.5 * trim_alpha)) < 1e-12);
+
         // Changing only products of inertia must affect the actual fixed-wing
         // response and its configuration identity. The two tensors have equal diagonals.
         auto uncoupled = fw_ev;

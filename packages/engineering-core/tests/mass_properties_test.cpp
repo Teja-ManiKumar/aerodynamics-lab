@@ -128,6 +128,31 @@ int main() {
         }
     }
 
+    // A uniform horizontal wind changes ground speed and displacement. The
+    // initial airspeed, air-relative trajectory and attitude remain identical.
+    {
+        lab::FixedWingSimConfig calm_cfg;
+        calm_cfg.duration_s = 0.2;
+        const auto calm = lab::run_fixed_wing_rk4(calm_cfg);
+        auto wind_cfg = calm_cfg;
+        wind_cfg.wind_world_m_s = {-3.0, 4.0, 0.0};
+        const auto wind = lab::run_fixed_wing_rk4(wind_cfg);
+        LAB_CHECK(calm.ok && wind.ok && !calm.aborted && !wind.aborted);
+        LAB_CHECK(calm.times_s == wind.times_s && calm.times_s.size() > 2);
+        for (std::size_t i = 0; i < calm.times_s.size(); ++i) {
+            for (int axis = 0; axis < 3; ++axis) {
+                LAB_CHECK(std::abs(wind.velocities_m_s[i][axis] - calm.velocities_m_s[i][axis]
+                                   - wind_cfg.wind_world_m_s[axis]) < 1e-10);
+                LAB_CHECK(std::abs(wind.positions_m[i][axis] - calm.positions_m[i][axis]
+                                   - wind_cfg.wind_world_m_s[axis] * calm.times_s[i]) < 1e-10);
+                LAB_CHECK(std::abs(wind.omegas_body_rad_s[i][axis] - calm.omegas_body_rad_s[i][axis]) < 1e-10);
+            }
+            for (int component = 0; component < 4; ++component) {
+                LAB_CHECK(std::abs(wind.quaternions_wxyz[i][component] - calm.quaternions_wxyz[i][component]) < 1e-10);
+            }
+        }
+    }
+
     // Phase 1 C++20 bio-inspired strip BEMT convergence, morphing, flex aeroelastic, Savitsky, and 1S RK4 checks
     lab::FlappingParams fp16;
     fp16.n_strips = 16;

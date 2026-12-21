@@ -469,9 +469,10 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     const double cl_trim0 = weight_n / std::max(1e-6, q0 * cfg.wing_area_m2);
     const double alpha_trim0 = std::clamp((cl_trim0 - cfg.cl0) / std::max(0.5, cfg.cl_alpha), -0.15, 0.22);
     const double half_th = 0.5 * (-alpha_trim0);
+    // The configured airspeed is relative to the air mass. The integrated velocity is ground-relative.
     State s = {
         0.0, 0.0, cfg.initial_altitude_m,
-        cfg.initial_airspeed_m_s, 0.0, 0.0,
+        cfg.initial_airspeed_m_s + cfg.wind_world_m_s[0], cfg.wind_world_m_s[1], cfg.wind_world_m_s[2],
         std::cos(half_th), 0.0, std::sin(half_th), 0.0,
         0.0, 0.0, 0.0,
     };

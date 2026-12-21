@@ -105,6 +105,56 @@ def test_fixed_wing_worker_retains_cross_axis_inertia(tmp_path):
     assert np.linalg.norm(acceleration - torque / np.diag(inertia)) > 0.1
 
 
+def test_fixed_wing_worker_uses_project_wind_site_and_temperature(tmp_path):
+    request = {
+        "mass_kg": 2.8, "airspeed_m_s": 23.0, "initial_altitude_m": 85.0,
+        "duration_s": 0.025, "dt_s": 0.006, "thrust_n": 3.5,
+        "wind_x_m_s": 0.0, "wind_y_m_s": 0.0, "turbulence_pct": 20.0,
+        "altitude_asl_m": 0.0, "oat_c": 15.0,
+    }
+
+    def run_case(case, **changes):
+        src, out = tmp_path / f"{case}-input.json", tmp_path / f"{case}-output.json"
+        src.write_text(json.dumps(dict(request, **changes)), encoding="utf-8")
+        subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "6dof-fixed-wing",
+                        str(src), str(out)], check=True, cwd=ROOT)
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    calm = run_case("calm")
+    wind = run_case("wind", wind_x_m_s=-3.0, wind_y_m_s=4.0)
+    high = run_case("high", altitude_asl_m=1800.0)
+    warm = run_case("warm", oat_c=35.0)
+
+    # Project wind plus the existing deterministic turbulence multiplier is
+    # a uniform world-frame velocity. Air-relative states should be unchanged.
+    delivered_wind = np.array([-3.3, 4.4, 0.0])
+    assert wind["effective_config"]["wind_world_m_s"] == pytest.approx(delivered_wind)
+    assert wind["effective_config"]["initial_airspeed_m_s"] == 23.0
+    assert wind["times_s"] == calm["times_s"]
+    t = np.asarray(calm["times_s"])
+    for axis, pos, vel in zip(delivered_wind, ("x", "y", "z"), ("vx", "vy", "vz")):
+        assert np.asarray(wind["telemetry"][pos]) - calm["telemetry"][pos] == pytest.approx(axis * t, abs=1e-10)
+        assert np.asarray(wind["telemetry"][vel]) - calm["telemetry"][vel] == pytest.approx(axis, abs=1e-10)
+    assert np.asarray(wind["telemetry"]["q_wxyz"]) == pytest.approx(np.asarray(calm["telemetry"]["q_wxyz"]))
+    assert np.asarray(wind["telemetry"]["omega_body_rad_s"]) == pytest.approx(np.asarray(calm["telemetry"]["omega_body_rad_s"]))
+
+    for case, site, offset in ((calm, 0.0, 0.0), (high, 1800.0, 0.0), (warm, 0.0, 20.0)):
+        config = case["effective_config"]
+        assert config["site_altitude_asl_m"] == site
+        assert config["temperature_offset_k"] == offset
+        atmosphere = isa_atmosphere_1976(site + 85.0, temperature_offset_k=offset)
+        assert config["initial_air_density_kg_m3"] == pytest.approx(atmosphere.density_kg_m3)
+        assert config["initial_air_temperature_k"] == pytest.approx(atmosphere.temperature_k)
+        assert config["initial_air_pressure_pa"] == pytest.approx(atmosphere.pressure_pa)
+        assert config["polar_reference_atmosphere"] == pytest.approx({
+            "density_kg_m3": atmosphere.density_kg_m3,
+            "dynamic_viscosity_pa_s": atmosphere.dynamic_viscosity_pa_s,
+        })
+        assert case["telemetry"]["z"][0] == 85.0
+    assert high["final_velocity_m_s"][2] < calm["final_velocity_m_s"][2]
+    assert warm["final_velocity_m_s"][2] < calm["final_velocity_m_s"][2]
+
+
 @pytest.mark.parametrize("invalid", [
     {"mass_kg": float("nan")}, {"inertia_diag_kg_m2": (0.1, 0.0, 0.3)},
     {"elevator_rad": float("inf")}, {"initial_altitude_m": float("nan")},
@@ -113,6 +163,11 @@ def test_fixed_wing_worker_retains_cross_axis_inertia(tmp_path):
     {"inertia_tensor_kg_m2": np.diag([0.1, 0.2, 0.4])},
     {"inertia_tensor_kg_m2": np.diag([0.1, 0.2, 0.25]), "inertia_diag_kg_m2": (0.1, 0.21, 0.25)},
     {"inertia_tensor_kg_m2": [0.1, 0.2, 0.25]},
+    {"wind_world_m_s": (0.0, 0.0)},
+    {"wind_world_m_s": (0.0, float("nan"), 0.0)},
+    {"turbulence_pct": float("inf")}, {"turbulence_pct": -1.0}, {"turbulence_pct": 101.0},
+    {"site_altitude_asl_m": float("nan")}, {"site_altitude_asl_m": 33000.0},
+    {"temperature_offset_k": float("nan")},
 ])
 def test_fixed_wing_unusable_inputs_refused(invalid):
     with pytest.raises(ValueError):
