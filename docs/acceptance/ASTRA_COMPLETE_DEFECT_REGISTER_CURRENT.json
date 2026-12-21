@@ -1,12 +1,12 @@
 {
-  "source": "a56cd3fe1f55546fac90c733dc96006ff483a5a3",
+  "source": "5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d",
   "latest_packaged_source": "1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell. UI03, N06 and A09 have paired standalone-part gravity and pressure-lineage evidence, with the unsupported aircraft estimate absent from part outputs.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -40,7 +40,8 @@
     "ASTRA-F8-QUAD-VISCOUS-MESH-DIAGNOSTICS.md",
     "ASTRA-F8-TAPERED-SHELL-EXACT-CAD.md",
     "ASTRA-F8-FIXED-PITCH-PROPELLER-CAD.md",
-    "ASTRA-F8-CLIPPED-SOLID-MASS.md"
+    "ASTRA-F8-CLIPPED-SOLID-MASS.md",
+    "ASTRA-F8-STANDALONE-PART-LOADS.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 143,
@@ -252,6 +253,14 @@
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_73232f8_ORIGINAL_NATIVE_REPLAY.zip",
         "archive_sha256": "ae00a355271d75b64a3e3d70432a7ab3298084d43e5b34f7ddf199b823bd665d",
         "current_disposition_scope": "Listed Windows development-executable workflow and supporting native assertions. Original package observations and the later RC23 disposition are preserved."
+      },
+      "standalone_part_load_followup": {
+        "source": "5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d",
+        "report": "ASTRA-F8-STANDALONE-PART-LOADS.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_5c04e7b_STANDALONE_PART_LOADS.zip",
+        "archive_sha256": "7ea2b8a26f6e09702db9d06079ed5c4f7d92b9259baa247723a63f81d6e9ad27",
+        "verified": "Exact propeller and shell and an edited plate use 4.5-g body loads without the aircraft estimate. A fresh plate pressure study preserves its source study ID, digest and pressure-loaded force. Fixed-wing live estimates reproduce the baseline.",
+        "remaining_limitation": "This replay covers standalone loads. Broader assembly loads, physical qualification and historical coupled workflows remain open."
       }
     },
     {
@@ -3057,6 +3066,14 @@
         "report": "ASTRA-F8-STUDY-MESH-IDENTITY.md",
         "observed": "A 400 by 240 by 120 mm rounded plate progressed from Conformal 3D and pressure-fed FEA to the exact OCCT mesh and an uncoupled structural solve. Project and HTML rows match the selected mesh. Reopening clears live fields and retains stale history, convergence states and upstream digests.",
         "remaining_limitation": "Additional geometry combinations, historical project versions, platform coverage and longer sessions remain open."
+      },
+      "standalone_part_load_followup": {
+        "source": "5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d",
+        "report": "ASTRA-F8-STANDALONE-PART-LOADS.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_5c04e7b_STANDALONE_PART_LOADS.zip",
+        "archive_sha256": "7ea2b8a26f6e09702db9d06079ed5c4f7d92b9259baa247723a63f81d6e9ad27",
+        "verified": "Exact propeller and shell and an edited plate use 4.5-g body loads without the aircraft estimate. A fresh plate pressure study preserves its source study ID, digest and pressure-loaded force. Fixed-wing live estimates reproduce the baseline.",
+        "remaining_limitation": "This replay covers standalone loads. Broader assembly loads, physical qualification and historical coupled workflows remain open."
       }
     },
     {
@@ -3543,6 +3560,14 @@
         "archive_sha256": "12cbb46b2dbdaa3cf2ab8b0d277e2075a1b40d8c13e3239e93f6ed5c1d0c0da4",
         "observed": "The historical workbench credited a stale CFD occurrence even after clearing pressure and using integrated lift. The current workbench leaves the upstream ID empty in this case. Actual pressure loading on a subsequent fresh study binds the new fluid ID and digest in the saved evidence.",
         "current_disposition_scope": "Normal Windows workbench fluid and structural study workflow for the bore-free rounded part, including a geometry edit. Broader coupled solver validation remains open."
+      },
+      "standalone_part_load_followup": {
+        "source": "5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d",
+        "report": "ASTRA-F8-STANDALONE-PART-LOADS.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_5c04e7b_STANDALONE_PART_LOADS.zip",
+        "archive_sha256": "7ea2b8a26f6e09702db9d06079ed5c4f7d92b9259baa247723a63f81d6e9ad27",
+        "verified": "Exact propeller and shell and an edited plate use 4.5-g body loads without the aircraft estimate. A fresh plate pressure study preserves its source study ID, digest and pressure-loaded force. Fixed-wing live estimates reproduce the baseline.",
+        "remaining_limitation": "This replay covers standalone loads. Broader assembly loads, physical qualification and historical coupled workflows remain open."
       }
     },
     {
@@ -5101,7 +5126,15 @@
         "quad/mass-v1.log",
         "quad/mass-v1-bom.json"
       ],
-      "historical_claim": {}
+      "historical_claim": {},
+      "standalone_part_load_followup": {
+        "source": "5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d",
+        "report": "ASTRA-F8-STANDALONE-PART-LOADS.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_5c04e7b_STANDALONE_PART_LOADS.zip",
+        "archive_sha256": "7ea2b8a26f6e09702db9d06079ed5c4f7d92b9259baa247723a63f81d6e9ad27",
+        "verified": "Exact propeller and shell and an edited plate use 4.5-g body loads without the aircraft estimate. A fresh plate pressure study preserves its source study ID, digest and pressure-loaded force. Fixed-wing live estimates reproduce the baseline.",
+        "remaining_limitation": "This replay covers standalone loads. Broader assembly loads, physical qualification and historical coupled workflows remain open."
+      }
     },
     {
       "id": "A10",
