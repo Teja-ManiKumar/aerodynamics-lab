@@ -797,19 +797,19 @@ void draw_engineering_suites_window(
             const char *conf_tiers[] = {"Coarse (14x9x8)", "Medium (20x12x10)",
                                       frame_flow ? "Fine (96x64x64)" : "Fine (28x16x14)"};
             ImGui::Combo("Conformal Mesh Budget", &params.conformal_mesh_tier, conf_tiers, 3);
-            ImGui::Text("Picked Faces -> FEA SPC: %zu | FEA Load: %zu | CFD Inlet: %zu | CFD Outlet: %zu",
-                        params.fea_fixed_face_ids.size(), params.fea_loaded_face_ids.size(),
-                        params.cfd_inlet_face_ids.size(), params.cfd_outlet_face_ids.size());
+            ImGui::Text("Picked FEA Faces: %zu fixed, %zu loaded",
+                        params.fea_fixed_face_ids.size(), params.fea_loaded_face_ids.size());
+            if (params.has_cad_flow_port_picks()) {
+                ImGui::TextWrapped("Clear saved CFD face picks in Simulation Setup before running CFD.");
+            }
             if (ImGui::Button(frame_flow ? "Run Conformal 3D Flow" : "Solve Arbitrary 3D CAD (Conformal Mesh -> CFD & FEA)") &&
                 run_conformal_3d_solve) {
                 run_conformal_3d_solve();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Clear Picked BCs")) {
+            if (ImGui::Button("Clear FEA Face Picks")) {
                 params.fea_fixed_face_ids.clear();
                 params.fea_loaded_face_ids.clear();
-                params.cfd_inlet_face_ids.clear();
-                params.cfd_outlet_face_ids.clear();
             }
             if (!cfd_fea.cfd_mesh_refusal_reason.empty()) {
                 ImGui::TextColored(ImVec4(0.88f, 0.18f, 0.14f, 1.0f), "%s", cfd_fea.cfd_mesh_refusal_reason.c_str());

@@ -236,6 +236,7 @@ private:
     void restore_study_history();
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
     bool reject_unresolved_custom_structure(const char *solver_name);
+    bool reject_saved_cad_flow_port_picks();
     std::string last_saved_doc_sha_;
     bool restored_without_saved_baseline_ = false;
 

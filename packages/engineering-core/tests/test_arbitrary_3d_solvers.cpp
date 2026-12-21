@@ -27,7 +27,7 @@ int main() {
     };
     const std::vector<int> fids{0,0, 1,1, 2,2, 3,3, 4,4, 5,5};
 
-    // 1. Conformal CFD poly-hexcore + wall prism mesher + 3D FVM solve with CAD face overrides
+    // 1. External-flow conformal mesh and solve using the generated farfield.
     const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(verts, indices, fids, 36.0, 0.004, 16, 10, 8);
     LAB_CHECK(cfd_mesh.valid && cfd_mesh.watertight_sealed);
     LAB_CHECK(cfd_mesh.wall_faces > 0 && cfd_mesh.cut_cells > 0 && cfd_mesh.prism_bl_cells == 0);
@@ -35,6 +35,10 @@ int main() {
     LAB_CHECK(cfd_sol.valid && cfd_sol.converged);
     LAB_CHECK(cfd_sol.tri_cp.size() == indices.size() / 3);
     LAB_CHECK(cfd_sol.max_vel_m_s > 10.0);
+    const auto inlet_wall = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {4}, {}, 36.0, 5.0);
+    const auto outlet_wall = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {}, {5}, 36.0, 5.0);
+    LAB_CHECK(!inlet_wall.valid && inlet_wall.cell_p_pa.empty());
+    LAB_CHECK(!outlet_wall.valid && outlet_wall.cell_p_pa.empty());
 
     // An oblique plate bisects a background brick while the farfield remains connected.
     {

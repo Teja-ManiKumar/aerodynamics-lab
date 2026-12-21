@@ -111,7 +111,8 @@ WrappedMosaicMeshResult generate_wrapped_mosaic_mesh_from_surface(
     int dirty_gaps = 0);
 WrappedMosaicMeshResult generate_wrapped_mosaic_mesh(double chord_m = 0.30, int dirty_gaps = 4);
 
-// Arbitrary-Geometry 3D FVM Pressure-Velocity Solve with CAD Face-Picked Boundary Overrides
+// External-flow potential solve uses the generated mesh boundary patches.
+// Nonempty legacy CAD face override lists cause the solve to return an invalid result.
 ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     const ConformalCfdMesh &mesh,
     const std::vector<std::array<float, 3>> &surf_verts,

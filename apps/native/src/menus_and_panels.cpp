@@ -1049,9 +1049,9 @@ void AppWorkbench::draw_quick_toolstrip() {
             if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
         }
         ImGui::SameLine();
-        const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load", "CFD Inlet", "CFD Outlet"};
+        const char *pick_acts[] = {"Sketch", "FEA SPC", "FEA Load"};
         ImGui::SetNextItemWidth(98.0f);
-        ImGui::Combo("##PickBC", &params.pick_face_action, pick_acts, 5);
+        ImGui::Combo("##PickBC", &params.pick_face_action, pick_acts, IM_ARRAYSIZE(pick_acts));
     } else if (ui_context == UiContextMode::Results) {
         const struct { const char *lbl; ShadingMode m; } s_modes[] = {
             {"Shaded", ShadingMode::ShadedEdges},
@@ -1546,12 +1546,6 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 } else if (params.pick_face_action == 2) {
                     toggle_face(params.fea_loaded_face_ids);
                     export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as FEA Force Load";
-                } else if (params.pick_face_action == 3) {
-                    toggle_face(params.cfd_inlet_face_ids);
-                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as CFD Inlet";
-                } else if (params.pick_face_action == 4) {
-                    toggle_face(params.cfd_outlet_face_ids);
-                    export_banner = "Toggled Face #" + std::to_string(hit.face_id) + " as CFD Outlet";
                 } else {
                     params.active_part.picked_face_id = hit.face_id;
                     params.active_part.active_workplane = hit.workplane;
@@ -2407,6 +2401,18 @@ void AppWorkbench::draw_simulation_panel() {
     ImGui::TextDisabled("Select Exact Solver Workflow (No Mislabeling):");
     const bool busy = is_native_solver_busy();
     ImGui::BeginDisabled(busy);
+    if (params.has_cad_flow_port_picks()) {
+        ImGui::TextWrapped("This project has saved CAD inlet/outlet picks. External CFD uses the farfield boundary "
+                           "around the model. Clear the picks to run CFD.");
+        if (ImGui::Button("Clear Saved CFD Face Picks", ImVec2(-1.0f, 0.0f))) {
+            push_undo_snapshot();
+            params.cfd_inlet_face_ids.clear();
+            params.cfd_outlet_face_ids.clear();
+            rebuild_geometry();
+            export_banner = "Cleared saved CFD face picks.";
+            sim_changed = false;
+        }
+    }
     if (ImGui::Button("Run Python VLM + Wingbox Screening", ImVec2(-1.0f, 0.0f))) trigger_embedded_cfd_fea_solve();
     if (ImGui::Button("Run Native 3D Viscous CFD (C++20 Cut-Cell FVM)", ImVec2(-1.0f, 0.0f))) run_viscous_3d_cfd_cpp();
     if (ImGui::Button("Run Native Nonlinear C3D8 FEA (C++20)", ImVec2(-1.0f, 0.0f))) run_nonlinear_fea_cpp();
@@ -2516,6 +2522,9 @@ void AppWorkbench::draw_results_panel() {
                 ImGui::TextUnformatted(it->kind.c_str());
                 ImGui::TextUnformatted(it->solver_label.c_str());
                 ImGui::Text("Study %s", it->study_id.c_str());
+                if (identity == "BOUNDARY UNVERIFIED") {
+                    ImGui::TextWrapped("The recorded inputs contain unsupported CAD inlet/outlet picks.");
+                }
                 if (study_mesh_recheck_pending(index)) {
                     ImGui::TextWrapped("Rebuild exact CAD to check the recorded analysis mesh.");
                 }

@@ -674,12 +674,15 @@ struct AircraftDesignParams {
     std::string pdm_status_line = "Vault idle (Rev A IN_WORK)";
 
     // Arbitrary-3D Conformal Mesh & Viewport Face-Picked BC Assignments
-    int pick_face_action = 0; // 0=SketchPlane, 1=FeaFixedSPC, 2=FeaLoadFace, 3=CfdInlet, 4=CfdOutlet
+    int pick_face_action = 0; // 0=SketchPlane, 1=FeaFixedSPC, 2=FeaLoadFace
     int conformal_mesh_tier = 1; // 0=Coarse, 1=Medium (~25k adaptive), 2=Fine
     std::vector<int> fea_fixed_face_ids{};
     std::vector<int> fea_loaded_face_ids{};
     std::vector<int> cfd_inlet_face_ids{};
     std::vector<int> cfd_outlet_face_ids{};
+    bool has_cad_flow_port_picks() const {
+        return !cfd_inlet_face_ids.empty() || !cfd_outlet_face_ids.empty();
+    }
 
     // Interactive Post-Processing, Transform Gizmos & Pro Productivity Windows
     bool show_transform_gizmo = false;

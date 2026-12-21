@@ -463,7 +463,14 @@ std::string study_iterative_status(const lab::DocumentEvidenceRecord &record) {
 }
 
 std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &record,
-                                           std::string_view active_input_sha256) {
+                                           std::string_view active_input_sha256,
+                                           bool has_cad_port_picks) {
+    if (has_cad_port_picks && !active_input_sha256.empty() &&
+        record.engineering_input_sha256 == active_input_sha256 &&
+        (record.solver_id == "lab_core_conformal_3d" || record.solver_id == "lab_core_viscous_cfd" ||
+         record.solver_id == "python_vlm_fea_screening")) {
+        return "BOUNDARY UNVERIFIED";
+    }
     if (record.status == "CURRENT" && (record.engineering_input_sha256.empty() ||
                                        record.engineering_input_sha256 != active_input_sha256)) {
         return "STALE";
@@ -581,7 +588,7 @@ std::string_view AppWorkbench::study_evidence_status(std::size_t index) const {
     if (record.engineering_input_sha256.empty()) {
         return "NO INPUT ID";
     }
-    return effective_evidence_status(record, doc_meta.engineering_input_sha256);
+    return effective_evidence_status(record, doc_meta.engineering_input_sha256, params.has_cad_flow_port_picks());
 }
 
 std::string_view AppWorkbench::study_pressure_lineage_status(std::size_t index) const {
@@ -616,7 +623,8 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
     rows.reserve(doc_meta.evidence_records.size());
     for (std::size_t index = 0; index < doc_meta.evidence_records.size(); ++index) {
         const auto &record = doc_meta.evidence_records[index];
-        std::string status(effective_evidence_status(record, doc_meta.engineering_input_sha256));
+        std::string status(effective_evidence_status(
+            record, doc_meta.engineering_input_sha256, params.has_cad_flow_port_picks()));
 
         std::string observation;
         const auto append = [&observation](const char *label, std::string_view value) {
@@ -632,6 +640,9 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         append("Revision ID", record.revision_id);
         append("Engineering input SHA-256", record.engineering_input_sha256);
         append("Iterative convergence", study_iterative_status(record));
+        if (status == "BOUNDARY UNVERIFIED") {
+            append("Boundary conditions", "The recorded inputs contain unsupported CAD inlet/outlet picks.");
+        }
         if (mesh_recheck_pending(record)) {
             append("Analysis mesh status", "Rebuild exact CAD to check the recorded analysis mesh");
         }
@@ -1651,8 +1662,15 @@ bool AppWorkbench::reject_unresolved_custom_structure(const char *solver_name) {
     return true;
 }
 
+bool AppWorkbench::reject_saved_cad_flow_port_picks() {
+    if (!params.has_cad_flow_port_picks()) return false;
+    export_banner = "CFD refused. CAD inlet/outlet picks are unsupported. Clear saved CFD face picks in Simulation Setup.";
+    return true;
+}
+
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
     const auto triangles = analysis_scene.indices.size() / 3;
     if (analysis_scene.vertices.empty() || triangles < 4 || triangles > 12000 ||
@@ -1919,6 +1937,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("Viscous 3D CFD")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -2387,6 +2406,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("Arbitrary-3D Conformal Solve")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -2429,8 +2449,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     }
     auto idx_copy = analysis_scene.indices;
     auto fids_copy = analysis_scene.tri_face_ids;
-    auto cfd_in = params.cfd_inlet_face_ids;
-    auto cfd_out = params.cfd_outlet_face_ids;
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
     const bool structure_supported = params.family != VehicleFamily::Multirotor;
@@ -2456,8 +2474,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     }
     export_banner = "Running Conformal 3D CFD/FEA asynchronously...";
     start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
-                                          fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
-                                          cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
+                                          fids_copy = std::move(fids_copy), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
                                           fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
@@ -2513,7 +2530,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         }
 
         const auto cfd_res = refined_frame_flow ? lab::ConformalCfdSolveResult{} :
-            lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
+            lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, {}, {}, airspeed, alpha_deg);
 
         std::string rans_config;
         bool canceled = cfd_cancel_flag.load();
@@ -2613,8 +2630,9 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             if (structure_supported) mesh.field("solid", fea_mesh);
             done.content.mesh = mesh.finish();
             lab::ScientificDigest bc("conformal.boundary");
-            bc.field("inlet", cfd_in);
-            bc.field("outlet", cfd_out);
+            // Preserve the boundary identity of runs using the generated farfield.
+            bc.field("inlet", std::vector<int>{});
+            bc.field("outlet", std::vector<int>{});
             bc.field("airspeed_m_s", airspeed);
             bc.field("alpha_deg", alpha_deg);
             bc.field("temperature_k", ambient_temp_k);
