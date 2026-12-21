@@ -3764,11 +3764,13 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const int cells = std::clamp(params.battery_cells_s, 3, 14);
     const double v_nom = static_cast<double>(cells) * 3.85;
     summary.cutoff_voltage_v = static_cast<double>(cells) * 3.20;
-    // Manufacturing cell/wire scatter raises effective internal resistance (unless bench IR meter overrides)
-    const double base_r0 = (params.use_bench_calibration && params.cal_measured_r0_ohm > 0.001f)
+    // A declared resistance changes the resistance estimate; other bench inputs cannot reduce its margin.
+    const bool has_declared_r0 = params.use_bench_calibration &&
+        std::isfinite(params.cal_measured_r0_ohm) && params.cal_measured_r0_ohm > 0.001f;
+    const double base_r0 = has_declared_r0
                                ? static_cast<double>(params.cal_measured_r0_ohm)
                                : static_cast<double>(params.battery_r0_ohm);
-    const double r0 = std::max(0.002, base_r0 * (1.0 + (summary.bench_calibrated ? 0.25 : 1.5) * mfg_tol));
+    const double r0 = std::max(0.002, base_r0 * (1.0 + (has_declared_r0 ? 0.25 : 1.5) * mfg_tol));
     const double disc = v_nom * v_nom - 4.0 * r0 * power_req_w;
     if (disc >= 0.0) {
         summary.hover_or_cruise_current_a = (v_nom - std::sqrt(disc)) / (2.0 * r0);

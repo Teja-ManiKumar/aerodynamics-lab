@@ -48,7 +48,7 @@ static void run_f1_foundation_native_tests();
 
 static void run_phase11_native_tests() {
     const auto p11_suite = std::filesystem::temp_directory_path() / ("aerolab_p11_" + lab::generate_uuid_v4().substr(0, 8));
-    std::filesystem::remove_all(p11_suite);
+    LAB_CHECK(lab::remove_all_long_safe(p11_suite));
     std::filesystem::create_directories(p11_suite);
 
     // A journal may contain only recorded SDK inputs, even when a previous file exists.
@@ -346,7 +346,7 @@ static void run_phase11_native_tests() {
         LAB_CHECK(std::abs(wb_pres->evidence.structural_fos - fos0) < 1e-12);
     }
 
-    std::filesystem::remove_all(p11_suite);
+    LAB_CHECK(lab::remove_all_long_safe(p11_suite));
 }
 
 static void run_phase12_native_tests() {
@@ -2186,6 +2186,25 @@ int main() {
         LAB_CHECK(cal_ev.ext_alt_prop.valid && uncal_ev.ext_alt_prop.valid);
         LAB_CHECK(std::abs(cal_ev.ext_alt_prop.thrust_n -
                            std::min(74.0, uncal_ev.ext_alt_prop.thrust_n)) < 1e-8);
+
+        // A thrust-only declaration must not reduce the battery resistance margin.
+        aerolab::AircraftDesignParams electrical = nominal_quad;
+        electrical.mfg_tolerance_pct = 12.0f;
+        electrical.battery_r0_ohm = 0.022f;
+        electrical.wind_x_m_s = electrical.wind_y_m_s = 0.0f;
+        const auto electrical_scene = aerolab::build_cad_scene(electrical);
+        aerolab::LiveEvidenceSummary baseline, thrust_only, resistance_only;
+        aerolab::evaluate_live_physics_and_curves(electrical, electrical_scene, baseline);
+        electrical.use_bench_calibration = true;
+        electrical.cal_measured_max_thrust_n = 89.0f;
+        aerolab::evaluate_live_physics_and_curves(electrical, electrical_scene, thrust_only);
+        LAB_CHECK(std::abs(thrust_only.hover_or_cruise_current_a - baseline.hover_or_cruise_current_a) < 1e-12);
+        LAB_CHECK(std::abs(thrust_only.loaded_bus_voltage_v - baseline.loaded_bus_voltage_v) < 1e-12);
+        electrical.cal_measured_max_thrust_n = 0.0f;
+        electrical.cal_measured_r0_ohm = electrical.battery_r0_ohm;
+        aerolab::evaluate_live_physics_and_curves(electrical, electrical_scene, resistance_only);
+        LAB_CHECK(resistance_only.loaded_bus_voltage_v > baseline.loaded_bus_voltage_v);
+        LAB_CHECK(resistance_only.hover_or_cruise_current_a < baseline.hover_or_cruise_current_a);
 
         const auto bp_svg = std::filesystem::temp_directory_path() / "aerolab_blueprint_test.svg";
         LAB_CHECK(aerolab::export_vehicle_blueprint_svg(bench, bench_scene, cal_ev, bp_svg.string()));
