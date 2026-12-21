@@ -121,6 +121,8 @@ struct UnstructuredCompRansConfig {
     bool unsteady_global_dt = false;
     double fixed_dt_s = 0.0;
     double cfl_override = -1.0;
+    // Continuation requires the same mesh, surface and numerical configuration.
+    // Iteration limits, residual stopping criteria and write cadence may change.
     std::string checkpoint_in_path{};
     std::string checkpoint_out_path{};
     int checkpoint_every_iters = 0;
@@ -247,6 +249,8 @@ struct UnstructuredCompRansResult {
     std::vector<LiveRansProgress> convergence_history;
 };
 
+// Check the stored structure and checksum, including legacy snapshots.
+// The solver separately checks the source identities before restoring a state.
 bool inspect_rans_checkpoint(
     const std::string &path,
     int expected_cells,

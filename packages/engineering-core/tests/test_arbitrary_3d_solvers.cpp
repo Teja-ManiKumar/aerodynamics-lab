@@ -42,6 +42,51 @@ int main() {
     LAB_CHECK(!outlet_wall.valid && outlet_wall.cell_p_pa.empty());
 
     {
+        const auto checkpoint_path = std::filesystem::path("test_conformal_restart.ckpt");
+        lab::UnstructuredCompRansConfig config;
+        config.mach_freestream = 0.05;
+        config.max_iters = 4;
+        const auto full = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        auto writer = config;
+        writer.max_iters = 2;
+        writer.checkpoint_every_iters = 2;
+        writer.checkpoint_out_path = checkpoint_path.string();
+        const auto first_half = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, writer);
+        LAB_CHECK(first_half.valid && first_half.checkpoint_written);
+        std::string inspection_error;
+        LAB_CHECK(lab::inspect_rans_checkpoint(checkpoint_path.string(), static_cast<int>(cfd_mesh.cells.size()),
+                                               inspection_error));
+
+        config.checkpoint_in_path = checkpoint_path.string();
+        config.mass_res_tol *= 0.1;
+        const auto resumed = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(resumed.valid && resumed.checkpoint_resumed && resumed.cell_p_pa == full.cell_p_pa);
+        LAB_CHECK(resumed.cell_vel_m_s == full.cell_vel_m_s && resumed.cell_rho_kg_m3 == full.cell_rho_kg_m3);
+
+        auto changed_mesh = cfd_mesh;
+        changed_mesh.cells.front().volume_m3 *= 1.01;
+        const auto other_mesh = lab::solve_unstructured_compressible_rans(changed_mesh, verts, indices, config);
+        LAB_CHECK(!other_mesh.valid && !other_mesh.checkpoint_resumed && other_mesh.cell_p_pa.empty());
+        LAB_CHECK(other_mesh.checkpoint_error == "CHECKPOINT_INCOMPATIBLE_MESH");
+
+        auto changed_surface = verts;
+        changed_surface.front().front() += 0.001f;
+        const auto other_surface = lab::solve_unstructured_compressible_rans(cfd_mesh, changed_surface, indices, config);
+        LAB_CHECK(!other_surface.valid && other_surface.checkpoint_error == "CHECKPOINT_INCOMPATIBLE_MESH");
+
+        auto changed_config = config;
+        changed_config.mach_freestream *= 1.2;
+        const auto changed_flow = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, changed_config);
+        LAB_CHECK(!changed_flow.valid && !changed_flow.checkpoint_resumed && changed_flow.cell_p_pa.empty());
+        LAB_CHECK(changed_flow.checkpoint_error == "CHECKPOINT_INCOMPATIBLE_CONFIGURATION");
+
+        config.mms_source_cb = [](const auto &) { return std::array<double, 5>{}; };
+        const auto callback = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!callback.valid && callback.checkpoint_error == "CHECKPOINT_UNIDENTIFIED_MODEL_CALLBACK");
+        std::filesystem::remove(checkpoint_path);
+    }
+
+    {
         const std::string digest(64, 'a');
         const auto field_digest = lab::conformal_potential_field_sha256(cfd_mesh, cfd_sol);
         lab::ConformalFlowVtuIdentity identity{
