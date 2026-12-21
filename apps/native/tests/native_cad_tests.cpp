@@ -5427,6 +5427,10 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->cfd_fea_cache.last_unstruct_rans.valid);
         LAB_CHECK(std::abs(wb->cfd_fea_cache.cfd_ref_dynamic_pressure_pa - expected_cp_scale) < 1e-8);
         const auto &coupled_metrics = wb->doc_meta.evidence_records.back().metrics;
+        LAB_CHECK(wb->cfd_fea_cache.last_conformal_potential.valid);
+        const auto *potential_digest = coupled_metrics.find("potential_field_sha256");
+        LAB_CHECK(potential_digest && potential_digest->get_string() == lab::conformal_potential_field_sha256(
+            wb->cfd_fea_cache.last_cfd_mesh, wb->cfd_fea_cache.last_conformal_potential));
         const auto *saved_scale = coupled_metrics.find("surface_cp_pressure_scale_pa");
         double scale = 0.0;
         LAB_CHECK(saved_scale && saved_scale->try_double(scale) && std::abs(scale - expected_cp_scale) < 1e-8);
@@ -5454,6 +5458,7 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(wb->open_project_file(f8_unconv_path));
         LAB_CHECK(!wb->study_history.empty());
         LAB_CHECK(!wb->study_history.back().converged);
+        LAB_CHECK(!wb->cfd_fea_cache.last_conformal_potential.valid);
         auto& saved_screen = wb->doc_meta.evidence_records.back();
         saved_screen.solver_id = "python_vlm_fea_screening";
         saved_screen.metrics.set("converged", true); // Old files stored has_field here.

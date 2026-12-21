@@ -86,19 +86,28 @@ bool export_conformal_cfd_mesh_vtu(
     const std::vector<std::array<double, 3>> *cell_velocity_m_s = nullptr);
 
 struct UnstructuredCompRansResult;
+struct ConformalCfdSolveResult;
 
-struct ConformalRansVtuIdentity {
+struct ConformalFlowVtuIdentity {
     std::string_view study_id;
     std::string_view engineering_input_sha256;
     std::string_view result_sha256;
     std::string_view analysis_mesh_sha256;
     std::string_view computational_mesh_sha256;
+    std::string_view field_sha256{};
 };
+using ConformalRansVtuIdentity = ConformalFlowVtuIdentity;
 
 // Write the retained finite-volume state and its source study as VTU field data.
 bool export_conformal_rans_vtu(
     const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
     const std::filesystem::path &path, ConformalRansVtuIdentity identity);
+
+// Potential-flow screening exports carry the original study and retained field identity.
+std::string conformal_potential_field_sha256(const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field);
+bool export_conformal_potential_vtu(
+    const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field,
+    const std::filesystem::path &path, ConformalFlowVtuIdentity identity);
 
 struct VtuInspectionResult {
     bool valid = false;

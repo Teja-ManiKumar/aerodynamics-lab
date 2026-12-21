@@ -13,6 +13,7 @@
 #include "lab/industrial_extensions.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/control_compiler_pro.hpp"
 #include "lab/engineering_document.hpp"
 
@@ -858,6 +859,7 @@ struct EmbeddedCfdFeaCache {
     bool has_conformal_fea = false;
     lab::GordonSurfaceContinuity gordon_patch{};
     lab::ConformalCfdMesh last_cfd_mesh{};
+    lab::ConformalCfdSolveResult last_conformal_potential{};
     lab::UnstructuredCompRansResult last_unstruct_rans{};
     lab::LivePolarResult live_vlm_polar{};
     std::vector<lab::LiveRansProgress> live_residuals{};

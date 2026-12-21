@@ -731,31 +731,42 @@ std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
     return output;
 }
 
-std::filesystem::path AppWorkbench::export_conformal_flow_field() {
+std::filesystem::path AppWorkbench::export_conformal_flow_field(bool potential) {
     const auto &cache = cfd_fea_cache;
-    const auto &field = cache.last_unstruct_rans;
-    export_banner = "Export requires a current Conformal RANS study with a retained volume field.";
-    if (!field.valid) return {};
+    const auto &rans = cache.last_unstruct_rans;
+    const auto &screening = cache.last_conformal_potential;
+    const std::string solver = potential ? "Conformal Potential Screening" : "Conformal RANS";
+    export_banner = "Export requires a current " + solver + " study with a retained volume field.";
+    if (potential ? !screening.valid : !rans.valid) return {};
     const auto *source = current_retained_cfd_source("lab_core_conformal_3d");
     if (!source) return {};
     const auto *computational_mesh = source->metrics.find("computational_mesh_sha256");
     if (!computational_mesh) return {};
     const auto computational_mesh_sha = computational_mesh->get_string();
-    const lab::ConformalRansVtuIdentity identity{
+    std::string field_sha;
+    if (potential) {
+        const auto *recorded = source->metrics.find("potential_field_sha256");
+        if (!recorded) return {};
+        field_sha = recorded->get_string();
+    }
+    const lab::ConformalFlowVtuIdentity identity{
         source->evidence_id, source->engineering_input_sha256, cache.cfd_result_sha256,
-        cache.analysis_mesh_sha256, computational_mesh_sha};
+        cache.analysis_mesh_sha256, computational_mesh_sha, field_sha};
     const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
     const auto dir = exports / ("conformal-" + lab::generate_uuid_v4());
     const auto pending = dir / "field.vtu.partial";
     const auto output = dir / "field.vtu";
     const auto pending_path = lab::to_fs_path(pending);
     std::error_code ec;
-    if (lab::export_conformal_rans_vtu(cache.last_cfd_mesh, field, pending, identity)) {
+    const bool written = potential ? lab::export_conformal_potential_vtu(cache.last_cfd_mesh, screening, pending, identity)
+                                   : lab::export_conformal_rans_vtu(cache.last_cfd_mesh, rans, pending, identity);
+    if (written) {
         std::filesystem::rename(pending_path, lab::to_fs_path(output), ec);
         if (!ec) {
             const auto label = output.u8string();
-            export_banner = std::string("Unvalidated Conformal RANS snapshot ") +
-                (field.converged ? "" : "(fluid not converged) ") + std::string(label.begin(), label.end());
+            export_banner = "Unvalidated " + solver + " snapshot " +
+                ((potential ? screening.converged : rans.converged) ? "" : "(fluid not converged) ") +
+                std::string(label.begin(), label.end());
             return output;
         }
     }
@@ -827,6 +838,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
             {"request_sha256", "Request SHA-256"},
             {"analysis_mesh_sha256", "Analysis mesh SHA-256"},
             {"computational_mesh_sha256", "Computational mesh SHA-256"},
+            {"potential_field_sha256", "Potential field and mesh SHA-256"},
             {"boundary_conditions_sha256", "Boundary conditions SHA-256"},
             {"configuration_sha256", "Configuration SHA-256"},
             {"source_sha256", "Source SHA-256"},
@@ -1998,6 +2010,10 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                   done.fluid_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
             if (const auto &rans = cfd_fea_cache.last_unstruct_rans; rans.valid)
                 m.set("fluid_termination", rans.termination_reason);
+            if (const auto &potential = cfd_fea_cache.last_conformal_potential; potential.valid) {
+                m.set("potential_field_sha256", lab::conformal_potential_field_sha256(cfd_fea_cache.last_cfd_mesh, potential));
+                if (!cfd_fea_cache.last_unstruct_rans.valid) m.set("fluid_termination", "POTENTIAL_CONVERGED");
+            }
             m.set("structural_field_available", cfd_fea_cache.has_conformal_fea);
             m.set("structural_iterative_convergence_status", !structure_requested ? "NOT_APPLICABLE" :
                   !cfd_fea_cache.has_conformal_fea ? "UNAVAILABLE" :
@@ -2714,7 +2730,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             return;
         }
 
-        const auto cfd_res = refined_frame_flow ? lab::ConformalCfdSolveResult{} :
+        auto cfd_res = refined_frame_flow ? lab::ConformalCfdSolveResult{} :
             lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, {}, {}, airspeed, alpha_deg);
 
         std::string rans_config;
@@ -3005,6 +3021,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 done.export_banner = cache.status_summary;
                 done.suggested_shading = stress_available ? ShadingMode::StressVonMises :
                     (cache.panel_cp.empty() ? ShadingMode::ShadedEdges : ShadingMode::SurfaceCp);
+                if (cfd_res.valid) cache.last_conformal_potential = std::move(cfd_res);
             }
         }
         {

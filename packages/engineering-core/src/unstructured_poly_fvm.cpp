@@ -2,6 +2,8 @@
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/engineering_document.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
+#include "lab/solver_identity.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -416,13 +418,23 @@ bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string
 
 namespace {
 
+bool valid_conformal_vtu_identity(const ConformalFlowVtuIdentity &identity) {
+    const auto is_digest = [](std::string_view value) {
+        return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+    };
+    return is_valid_uuid(std::string(identity.study_id)) && is_digest(identity.engineering_input_sha256) &&
+        is_digest(identity.result_sha256) && is_digest(identity.analysis_mesh_sha256) &&
+        is_digest(identity.computational_mesh_sha256);
+}
+
 bool write_conformal_vtu(
     const ConformalCfdMesh &mesh,
     const std::filesystem::path &path,
     const std::vector<double> *cell_pressure_pa,
     const std::vector<std::array<double, 3>> *cell_velocity_m_s,
     const UnstructuredCompRansResult *rans = nullptr,
-    ConformalRansVtuIdentity identity = {}) {
+    ConformalFlowVtuIdentity identity = {},
+    const ConformalCfdSolveResult *potential = nullptr) {
     if (!mesh.valid || mesh.cells.empty() || mesh.nodes_m.empty()) {
         return false;
     }
@@ -478,7 +490,7 @@ bool write_conformal_vtu(
     fout << "    <FieldData>\n";
     fout << "      <DataArray type=\"Int32\" Name=\"MeshFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << n_faces << "</DataArray>\n";
     fout << "      <DataArray type=\"Int32\" Name=\"WallFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << mesh.wall_faces << "</DataArray>\n";
-    if (rans) {
+    if (rans || potential) {
         // VTK ASCII strings are serialized as null-terminated byte values.
         const auto write_string = [&](const char *name, std::string_view value) {
             fout << "      <Array type=\"String\" Name=\"" << name << "\" NumberOfTuples=\"1\" format=\"ascii\">";
@@ -490,12 +502,16 @@ bool write_conformal_vtu(
         write_string("ResultSha256", identity.result_sha256);
         write_string("AnalysisMeshSha256", identity.analysis_mesh_sha256);
         write_string("StudyComputationalMeshSha256", identity.computational_mesh_sha256);
-        write_string("Solver", "Conformal RANS");
+        write_string("Solver", rans ? "Conformal RANS" : "Conformal Potential Screening");
         write_string("QualificationState", "DEVELOPMENT");
         write_string("PhysicalValidationStatus", "UNVALIDATED");
-        write_string("FluidConvergenceStatus", rans->converged ? "CONVERGED" : "NOT_CONVERGED");
-        write_string("FluidTermination", rans->termination_reason);
+        write_string("FluidConvergenceStatus", (rans ? rans->converged : potential->converged) ? "CONVERGED" : "NOT_CONVERGED");
+        write_string("FluidTermination", rans ? std::string_view(rans->termination_reason) : std::string_view("CONVERGED"));
         write_string("PressureReference", "ABSOLUTE");
+        if (potential) {
+            write_string("FieldSha256", identity.field_sha256);
+            write_string("FlowModel", "Incompressible potential screening; density 1.225 kg/m3; reference pressure 101325 Pa");
+        }
     }
     fout << "    </FieldData>\n";
     fout << "    <Piece NumberOfPoints=\"" << n_nodes << "\" NumberOfCells=\"" << n_cells << "\">\n";
@@ -600,15 +616,27 @@ bool export_conformal_cfd_mesh_vtu(
 bool export_conformal_rans_vtu(
     const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
     const std::filesystem::path &path, ConformalRansVtuIdentity identity) {
-    const auto is_digest = [](std::string_view value) {
-        return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
-    };
     if (!field.valid || field.canceled_by_user || field.nonfinite_detected || field.n_cells <= 0 ||
         static_cast<std::size_t>(field.n_cells) != mesh.cells.size() || mesh.mesh_status != MeshStatus::OK ||
-        !is_valid_uuid(std::string(identity.study_id)) || !is_digest(identity.engineering_input_sha256) ||
-        !is_digest(identity.result_sha256) || !is_digest(identity.analysis_mesh_sha256) ||
-        !is_digest(identity.computational_mesh_sha256)) return false;
+        !valid_conformal_vtu_identity(identity)) return false;
     return write_conformal_vtu(mesh, path, &field.cell_p_pa, &field.cell_vel_m_s, &field, identity);
+}
+
+std::string conformal_potential_field_sha256(const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field) {
+    ScientificDigest digest("conformal.potential.field");
+    digest.field("mesh", mesh);
+    digest.field("state", field);
+    return digest.finish();
+}
+
+bool export_conformal_potential_vtu(
+    const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field,
+    const std::filesystem::path &path, ConformalFlowVtuIdentity identity) {
+    if (!field.valid || !field.converged || field.n_cells <= 0 ||
+        static_cast<std::size_t>(field.n_cells) != mesh.cells.size() || mesh.mesh_status != MeshStatus::OK ||
+        !valid_conformal_vtu_identity(identity) ||
+        identity.field_sha256 != conformal_potential_field_sha256(mesh, field)) return false;
+    return write_conformal_vtu(mesh, path, &field.cell_p_pa, &field.cell_vel_m_s, nullptr, identity, &field);
 }
 
 VtuInspectionResult inspect_vtu_file(const std::string &vtu_path, const ConformalCfdMesh *ref_mesh) {

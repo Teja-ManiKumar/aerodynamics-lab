@@ -42,6 +42,29 @@ int main() {
     LAB_CHECK(!outlet_wall.valid && outlet_wall.cell_p_pa.empty());
 
     {
+        const std::string digest(64, 'a');
+        const auto field_digest = lab::conformal_potential_field_sha256(cfd_mesh, cfd_sol);
+        lab::ConformalFlowVtuIdentity identity{
+            "3060461f-aa20-4698-b81f-2ba5ef683190", digest, digest, digest, digest, field_digest};
+        const std::filesystem::path path = "test_conformal_potential.vtu";
+        LAB_CHECK(lab::export_conformal_potential_vtu(cfd_mesh, cfd_sol, path, identity));
+        const auto inspection = lab::inspect_vtu_file(path.string(), &cfd_mesh);
+        LAB_CHECK(inspection.valid && inspection.has_pressure_field && inspection.has_velocity_field);
+        LAB_CHECK(inspection.n_polyhedron_cells > 0 && inspection.max_cell_volume_rel_diff < 1e-5);
+        const auto file_size = std::filesystem::file_size(path);
+        auto modified = cfd_sol;
+        modified.cell_p_pa.front() += 1.0;
+        LAB_CHECK(!lab::export_conformal_potential_vtu(cfd_mesh, modified, path, identity));
+        auto modified_mesh = cfd_mesh;
+        modified_mesh.cells.front().volume_m3 *= 1.01;
+        LAB_CHECK(!lab::export_conformal_potential_vtu(modified_mesh, cfd_sol, path, identity));
+        identity.field_sha256 = digest;
+        LAB_CHECK(!lab::export_conformal_potential_vtu(cfd_mesh, cfd_sol, path, identity));
+        LAB_CHECK(std::filesystem::file_size(path) == file_size);
+        std::filesystem::remove(path);
+    }
+
+    {
         lab::UnstructuredCompRansConfig config;
         config.mach_freestream = 0.05;
         config.max_iters = 2;
