@@ -1,5 +1,5 @@
 {
-  "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+  "source": "35c0b4adc9e6250a72890a95c845597079ec155c",
   "latest_packaged_source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -63,7 +63,8 @@
     "ASTRA-F8-RC27-OFFLINE-RECHECK.md",
     "ASTRA-F8-CONFORMAL-VTU-EXPORT.md",
     "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
-    "ASTRA-F8-RC28-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC28-OFFLINE-RECHECK.md",
+    "ASTRA-F8-SHARED-PROPULSION-LIMIT.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,
@@ -2728,11 +2729,14 @@
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Native propulsion capability and zero-thrust refusals; prospective measured propulsion remains open."
       },
-      "pending_bench_allocation_reproduction": {
+      "bench_allocation_reproduction": {
         "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
         "observed": "A declared 89 N project bench thrust was held constant at 4800, 2400 and 800 RPM. The authoritative invention payload assigned 89 N to each of the four effectors, totaling 356 N from a single declared project-level value.",
         "evidence": ".local/results/astra-f8-remaining/alternate-propulsion-operating-point/after-authoritative/probe.log",
-        "status": "REPRODUCED_REPAIR_PENDING"
+        "status": "SCOPED_REPAIR_VERIFIED",
+        "repair_source": "35c0b4adc9e6250a72890a95c845597079ec155c",
+        "report": "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
+        "result": "A project ceiling of 10 N limits total allocated thrust to 10 N and the hover trim is infeasible. Individual catalogue maxima are unchanged. The static operating-point estimate retains RPM dependence. Windows native and Windows/WSL worker checks passed; matched hardware data remain open."
       }
     },
     {
@@ -3482,11 +3486,14 @@
         "status": "RESOLVED_VERIFIED",
         "resolution": "Consistent rotor operating point / torque / thrust formulas shared across workbench views."
       },
-      "pending_bench_allocation_reproduction": {
+      "bench_allocation_reproduction": {
         "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
         "observed": "A declared 89 N project bench thrust was held constant at 4800, 2400 and 800 RPM. The authoritative invention payload assigned 89 N to each of the four effectors, totaling 356 N from a single declared project-level value.",
         "evidence": ".local/results/astra-f8-remaining/alternate-propulsion-operating-point/after-authoritative/probe.log",
-        "status": "REPRODUCED_REPAIR_PENDING"
+        "status": "SCOPED_REPAIR_VERIFIED",
+        "repair_source": "35c0b4adc9e6250a72890a95c845597079ec155c",
+        "report": "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
+        "result": "At 4800, 2400 and 800 RPM the shared 89 N ceiling preserves the existing estimated thrust of 75.246329, 18.811582 and 2.090176 N respectively. The stopped drive is unavailable. The Windows and WSL worker replay bounds aggregate thrust; actual operating maps and torque remain outstanding."
       }
     },
     {

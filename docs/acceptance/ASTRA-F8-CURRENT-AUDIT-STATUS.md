@@ -76,13 +76,14 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Conformal RANS VTU export on Windows and WSL](ASTRA-F8-CONFORMAL-VTU-EXPORT.md)
 - [Conformal participant convergence and saved history](ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md)
 - [RC28 standalone Windows package and offline replay](ASTRA-F8-RC28-OFFLINE-RECHECK.md)
+- [Project thrust ceiling and static operating-point screening](ASTRA-F8-SHARED-PROPULSION-LIMIT.md)
 
 ## Open requirements
 
 | Findings | Remaining evidence or capability |
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
-| N02, N09 | The bench-thrust RPM ambiguity and fourfold allocation of a declared project thrust require repair. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
+| N02, N09 | Project thrust now bounds the RPM-dependent screening estimate and the authoritative worker's aggregate allocation. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
 | N06 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, transient and potential-only exports and broader session and platform coverage. |
 
