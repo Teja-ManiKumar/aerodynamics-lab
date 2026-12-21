@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 143 |
+| Fixed and regression-verified | 144 |
 | Partially repaired | 12 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 165 |
+| Total across the expanded audit | 166 |
 
-The 143 verified fixes represent 86.7% of the expanded defect register. The other 22 findings account for 13.3%. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 144 verified fixes represent 86.7% of the expanded defect register. The other 22 findings account for 13.3%. The added finding is the independently reproduced small-cell integration defect. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay verified a refined conformal pressure screening path for the stock quad (D15, N04). The latest production source with targeted verification is `a0378c82d7a1f6733c6c9266eb658364434a3f91`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified geometric cell-volume integration and documented the stock quad iteration plateau (A113, D15, N04). The latest production source with targeted verification is `6eb9141496fa9b38d6556c70b5154ae58b7d3d28`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -56,6 +56,7 @@ The latest Windows replay verified a refined conformal pressure screening path f
 - [Standalone part structural loads and aerodynamic evidence](ASTRA-F8-STANDALONE-PART-LOADS.md)
 - [Exact propeller CAD with spanwise twist](ASTRA-F8-TWISTED-PROPELLER-CAD.md)
 - [Stock quad conformal flow with separate cut-cell fragments](ASTRA-F8-QUAD-CONFORMAL-FLOW.md)
+- [Stock quad RANS convergence diagnosis and small-cell integration](ASTRA-F8-QUAD-RANS-CONVERGENCE.md)
 
 ## Open requirements
 
