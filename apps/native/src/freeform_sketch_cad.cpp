@@ -176,6 +176,7 @@ const char *op_kind_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "shell";
     case FreeformOpKind::Sweep: return "sweep";
     case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::TwistedLoft: return "twisted_loft";
     case FreeformOpKind::SubdivShell: return "subdiv_shell";
     case FreeformOpKind::DirectPushPull: return "direct_push_pull";
     case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
@@ -197,6 +198,7 @@ const char *op_label_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "Shell";
     case FreeformOpKind::Sweep: return "Sweep";
     case FreeformOpKind::AeroLoft: return "Aero Loft";
+    case FreeformOpKind::TwistedLoft: return "Twisted Loft";
     case FreeformOpKind::SubdivShell: return "Subdiv Cage";
     case FreeformOpKind::DirectPushPull: return "Push/Pull";
     case FreeformOpKind::SheetMetalFlange: return "Sheet Flange";
@@ -364,15 +366,16 @@ static float propeller_hub_radius(const CustomPartParams &part) {
     return std::max(0.07f * part.length_m, 0.85f * part.width_m);
 }
 
-const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg) {
+const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg, float twist_deg) {
     if (part.sketch_kind != SketchShapeKind::CustomPropeller)
         return "Select Custom Propeller first.";
     if (!std::isfinite(part.length_m) || !std::isfinite(part.width_m) || !std::isfinite(part.thickness_m) ||
         part.length_m < 0.02f || part.width_m < 0.002f || part.thickness_m < 0.001f ||
         part.width_m > 0.20f * part.length_m)
         return "Use at least 20 mm diameter, 2 mm root chord, and 1 mm hub length. Chord may be up to one fifth of diameter.";
-    if (!std::isfinite(pitch_deg) || std::abs(pitch_deg) > 36.0f)
-        return "Blade section angle must be between -36 and 36 degrees.";
+    if (!std::isfinite(pitch_deg) || !std::isfinite(twist_deg) ||
+        std::abs(pitch_deg) > 36.0f || std::abs(pitch_deg + twist_deg) > 36.0f)
+        return "Root and tip section angles must be between -36 and 36 degrees.";
     if (part.circular_pattern_count < 1 || part.circular_pattern_count > 6)
         return "Choose two to six blades.";
     const float bore = part.hole_radius_m;
@@ -382,13 +385,14 @@ const char *pitched_propeller_input_error(const CustomPartParams &part, float pi
     return nullptr;
 }
 
-bool author_pitched_propeller(CustomPartParams &part, float pitch_deg) {
-    if (pitched_propeller_input_error(part, pitch_deg)) return false;
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg) {
+    if (pitched_propeller_input_error(part, pitch_deg, twist_deg)) return false;
     const float hub_radius = propeller_hub_radius(part);
     const float root_radius = 0.55f * hub_radius;
     const float tip_radius = part.length_m * 0.5f;
     const float tip_scale = 0.55f;
     const float angle = pitch_deg * std::acos(-1.0f) / 180.0f;
+    const float tip_angle = (pitch_deg + twist_deg) * std::acos(-1.0f) / 180.0f;
     std::vector<std::array<float, 2>> section;
     float tangential_extent = 0.0f;
     for (const auto &p : sample_naca4_airfoil("4412", 8)) {
@@ -396,7 +400,8 @@ bool author_pitched_propeller(CustomPartParams &part, float pitch_deg) {
         const float z = p.z * part.width_m;
         const float tangential = x * std::cos(angle) - z * std::sin(angle);
         section.push_back({tangential, x * std::sin(angle) + z * std::cos(angle)});
-        tangential_extent = std::max(tangential_extent, std::abs(tangential));
+        const float tip_tangential = x * std::cos(tip_angle) - z * std::sin(tip_angle);
+        tangential_extent = std::max(tangential_extent, std::abs(tip_tangential));
     }
     const float tip_offset = tangential_extent * tip_scale;
     const float tip_station = std::sqrt(tip_radius * tip_radius - tip_offset * tip_offset);
@@ -417,14 +422,19 @@ bool author_pitched_propeller(CustomPartParams &part, float pitch_deg) {
         const float azimuth = 2.0f * std::acos(-1.0f) * blade / count;
         const float c = std::cos(azimuth), s = std::sin(azimuth);
         FreeformCadFeature loft;
-        loft.op = FreeformOpKind::Loft;
+        if (twist_deg == 0.0f) {
+            loft.op = FreeformOpKind::Loft;
+        } else {
+            loft.op = FreeformOpKind::TwistedLoft;
+            loft.angle_deg = twist_deg;
+        }
         loft.loft_offset_m = tip_station - root_radius;
         loft.loft_scale = tip_scale;
         auto &plane = loft.sketch.workplane;
         plane.preset = "CUSTOM";
         plane.origin_m = {root_radius*c, root_radius*s, 0};
         plane.normal = {c, s, 0};
-        plane.u_axis = {-s, c, 0};
+        plane.u_axis = {s == 0.0f ? 0.0f : -s, c, 0};
         plane.v_axis = {0, 0, 1};
         for (std::size_t i = 0; i < section.size(); ++i) {
             const auto &a = section[i];
@@ -1544,6 +1554,7 @@ bool deserialize_freeform_part_json(const std::string &json_text, CustomPartPara
             else if (op == "shell") ft.op = FreeformOpKind::Shell;
             else if (op == "sweep") ft.op = FreeformOpKind::Sweep;
             else if (op == "aero_loft") ft.op = FreeformOpKind::AeroLoft;
+            else if (op == "twisted_loft") ft.op = FreeformOpKind::TwistedLoft;
             else if (op == "subdiv_shell" || op == "tspline_cage") ft.op = FreeformOpKind::SubdivShell;
             else if (op == "direct_push_pull") ft.op = FreeformOpKind::DirectPushPull;
             else if (op == "sheet_metal_flange") ft.op = FreeformOpKind::SheetMetalFlange;
@@ -2175,10 +2186,15 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
             on_build_occt();
         }
         ImGui::SameLine();
-        ImGui::Text("%d. %s (%.1fmm)", fi + 1, op_label_str(ft.op),
-                    (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer || ft.op == FreeformOpKind::Shell)
-                        ? ft.radius_m * 1000.0f
-                        : ft.depth_m * 1000.0f);
+        if (ft.op == FreeformOpKind::TwistedLoft) {
+            ImGui::Text("%d. %s (%.1f mm, %+.1f deg)", fi + 1, op_label_str(ft.op),
+                        ft.loft_offset_m * 1000.0f, ft.angle_deg);
+        } else {
+            ImGui::Text("%d. %s (%.1fmm)", fi + 1, op_label_str(ft.op),
+                        (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer || ft.op == FreeformOpKind::Shell)
+                            ? ft.radius_m * 1000.0f
+                            : ft.depth_m * 1000.0f);
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("Del") && part.freeform_features.size() > 1) {
             on_push_undo();

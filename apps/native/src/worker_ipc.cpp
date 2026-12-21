@@ -1570,6 +1570,7 @@ const char *op_kind_to_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "shell";
     case FreeformOpKind::Sweep: return "sweep";
     case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::TwistedLoft: return "twisted_loft";
     case FreeformOpKind::SubdivShell: return "subdiv_shell";
     case FreeformOpKind::DirectPushPull: return "direct_push_pull";
     case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
@@ -1589,6 +1590,7 @@ FreeformOpKind op_kind_from_str(const std::string &s) {
     if (s == "shell") return FreeformOpKind::Shell;
     if (s == "sweep") return FreeformOpKind::Sweep;
     if (s == "aero_loft") return FreeformOpKind::AeroLoft;
+    if (s == "twisted_loft") return FreeformOpKind::TwistedLoft;
     if (s == "subdiv_shell" || s == "tspline_cage") return FreeformOpKind::SubdivShell;
     if (s == "direct_push_pull") return FreeformOpKind::DirectPushPull;
     if (s == "sheet_metal_flange") return FreeformOpKind::SheetMetalFlange;

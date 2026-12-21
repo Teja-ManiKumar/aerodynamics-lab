@@ -40,6 +40,7 @@ struct FreeformSketchUiState {
     float op_radius_mm = 2.0f;
     float op_loft_offset_mm = 60.0f;
     float op_loft_scale = 0.55f;
+    float propeller_twist_deg = 0.0f;
     bool op_symmetric = false;
     int poly_sides = 6;
     float slot_width_mm = 16.0f;
@@ -57,8 +58,8 @@ struct PickedFaceResult {
 void init_default_freeform_sketch(CustomPartParams &part);
 const char *tapered_body_shell_input_error(const CustomPartParams &part);
 bool author_tapered_body_shell(CustomPartParams &part);
-const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg);
-bool author_pitched_propeller(CustomPartParams &part, float pitch_deg);
+const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
 
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch);
 

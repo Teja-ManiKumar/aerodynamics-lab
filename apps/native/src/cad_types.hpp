@@ -225,6 +225,7 @@ enum class FreeformOpKind {
     WeldmentFrame = 12,
     MirrorSolid = 13,
     LinearPattern3d = 14,
+    TwistedLoft = 15,
 };
 
 struct FreeformSketchEntity {
@@ -417,7 +418,7 @@ struct CustomPartParams {
 
     const char* unavailable_exact_preset() const {
         if (sketch_kind == SketchShapeKind::CustomPropeller)
-            return "Custom propeller is a preview. Open it as a standalone part and use Author Fixed-Pitch Propeller.";
+            return "Custom propeller is a preview. Open it as a standalone part and use Author Propeller.";
         if (sketch_kind == SketchShapeKind::CustomBodyShell)
             return "Custom body shell is a preview. Open it as a standalone part and use Create Tapered Shell Sketch.";
         if (sketch_kind == SketchShapeKind::FreeformBrep &&

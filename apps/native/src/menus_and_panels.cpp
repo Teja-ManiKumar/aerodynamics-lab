@@ -2049,20 +2049,22 @@ void AppWorkbench::draw_right_inspector() {
             if (propeller_preview) {
                 changed |= edit_precision_float("Shaft Bore Radius", &params.active_part.hole_radius_m,
                     0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.008f, &undo_done, before_edit);
-                changed |= edit_precision_float("Blade Section Angle", &params.prop_pitch_deg,
+                changed |= edit_precision_float("Root Section Angle", &params.prop_pitch_deg,
                     -36.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 18.0f, &undo_done, before_edit);
+                ImGui::SliderFloat("Root-to-Tip Twist", &freeform_ui.propeller_twist_deg, -72.0f, 72.0f, "%.1f deg");
+                ImGui::Text("Tip Section Angle: %.1f deg", params.prop_pitch_deg + freeform_ui.propeller_twist_deg);
                 int blade_count = std::max(2, params.active_part.circular_pattern_count);
                 if (edit_precision_int("Blade Count", &blade_count, 2, 6, "", "User", 2, before_edit)) {
                     params.active_part.circular_pattern_count = blade_count;
                     changed = true;
                 }
-                ImGui::TextWrapped("Author a tapered blade at a constant section angle and fuse each blade to the hub.");
-                const auto *propeller_error = pitched_propeller_input_error(params.active_part, params.prop_pitch_deg);
+                const auto *propeller_error = pitched_propeller_input_error(
+                    params.active_part, params.prop_pitch_deg, freeform_ui.propeller_twist_deg);
                 if (propeller_error) ImGui::TextWrapped("%s", propeller_error);
                 ImGui::BeginDisabled(propeller_error != nullptr);
-                if (ImGui::Button("Author Fixed-Pitch Propeller")) {
+                if (ImGui::Button("Author Propeller")) {
                     before_edit();
-                    if (author_pitched_propeller(params.active_part, params.prop_pitch_deg)) {
+                    if (author_pitched_propeller(params.active_part, params.prop_pitch_deg, freeform_ui.propeller_twist_deg)) {
                         freeform_ui = FreeformSketchUiState{};
                         freeform_ui.open_window = true;
                         changed = true;

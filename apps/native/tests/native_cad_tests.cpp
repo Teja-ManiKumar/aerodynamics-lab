@@ -1155,6 +1155,20 @@ int main() {
         LAB_CHECK(propeller.sketch_kind == aerolab::SketchShapeKind::CustomPropeller);
         propeller.hole_radius_m = 0.008f;
         propeller.circular_pattern_count = 4;
+        auto twisted = propeller;
+        LAB_CHECK(!aerolab::author_pitched_propeller(twisted, 30.0f, 10.0f));
+        LAB_CHECK(twisted.freeform_features.empty());
+        LAB_CHECK(aerolab::author_pitched_propeller(twisted, 26.0f, -38.0f));
+        LAB_CHECK(twisted.freeform_features.size() == 6);
+        for (std::size_t i = 1; i < 5; ++i) {
+            LAB_CHECK(twisted.freeform_features[i].op == aerolab::FreeformOpKind::TwistedLoft);
+            LAB_CHECK(twisted.freeform_features[i].angle_deg == -38.0f);
+        }
+        LAB_CHECK(!std::signbit(twisted.freeform_features[1].sketch.workplane.u_axis[0]));
+        aerolab::CustomPartParams restored;
+        LAB_CHECK(aerolab::deserialize_freeform_part_json(aerolab::serialize_freeform_part_json(twisted), restored));
+        LAB_CHECK(restored.freeform_features[1].op == aerolab::FreeformOpKind::TwistedLoft);
+        LAB_CHECK(restored.freeform_features[1].angle_deg == -38.0f);
         LAB_CHECK(aerolab::author_pitched_propeller(propeller, 18.0f));
         LAB_CHECK(propeller.sketch_kind == aerolab::SketchShapeKind::FreeformBrep);
         LAB_CHECK(propeller.freeform_features.size() == 6);

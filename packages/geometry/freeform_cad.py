@@ -1305,10 +1305,12 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                     solid = rev if solid is None else solid.fuse(rev)
                     feature_log.append(f"revolve:{ang_deg:.0f}deg")
 
-            elif op in {"loft", "aero_loft"}:
+            elif op in {"loft", "aero_loft", "twisted_loft"}:
                 stations = feat.get("stations") or []
                 aero_sections = feat.get("aero_sections") or []
                 wires_to_loft: list[Any] = []
+                if op == "twisted_loft" and (stations or aero_sections or feat.get("guide_points_m")):
+                    raise ValueError("Twisted loft requires a single base sketch without explicit stations or guides")
                 if len(aero_sections) >= 2:
                     # Parametric Class-A NACA airfoil sections positioned along span/sweep/dihedral
                     from geometry.fixed_wing_cad import naca4_airfoil_coordinates
@@ -1350,23 +1352,37 @@ def build_freeform_cad_model(spec: dict[str, Any], export_dir: Path | None = Non
                     wire0, o0, u0, v0, n0 = _sketch_wire_cq(cq, solved["entities"], wp0)
                     offset_m = float(feat.get("loft_offset_m", 0.08))
                     scale_f = float(feat.get("loft_scale", 0.55))
-                    if abs(offset_m) < 1e-4 or scale_f <= 0.05:
+                    if not (math.isfinite(offset_m) and math.isfinite(scale_f)) or abs(offset_m) < 1e-4 or scale_f <= 0.05:
                         raise ValueError("Invalid loft_offset_m or loft_scale")
-                    wp1 = {"origin_m": (o0 + n0 * offset_m).tolist(), "normal": n0.tolist(), "u_axis": u0.tolist()}
-                    scaled_ents = []
-                    for e in solved["entities"]:
-                        se = dict(e)
-                        if e["kind"] == "line":
-                            se["p0"] = [e["p0"][0] * scale_f, e["p0"][1] * scale_f]
-                            se["p1"] = [e["p1"][0] * scale_f, e["p1"][1] * scale_f]
-                        elif e["kind"] in {"circle", "arc"}:
-                            se["center"] = [e["center"][0] * scale_f, e["center"][1] * scale_f]
-                            se["radius"] = e["radius"] * scale_f
-                        elif e["kind"] == "spline":
-                            se["points"] = [[pt[0] * scale_f, pt[1] * scale_f] for pt in e["points"]]
-                        scaled_ents.append(se)
-                    wire1, *_ = _sketch_wire_cq(cq, scaled_ents, wp1)
-                    wires_to_loft = [wire0, wire1]
+                    if op == "twisted_loft":
+                        twist_deg = float(feat.get("angle_deg", math.nan))
+                        if not math.isfinite(twist_deg) or abs(twist_deg) > 72.0:
+                            raise ValueError("Twisted loft angle_deg must be within [-72, 72]")
+                        start_mm = cq.Vector(*(o0 * 1000.0))
+                        axis_point_mm = start_mm + cq.Vector(*n0)
+                        wires_to_loft.append(wire0)
+                        for fraction in (0.25, 0.50, 0.75, 1.0):
+                            scale = 1.0 + fraction * (scale_f - 1.0)
+                            advance = cq.Vector(*(n0 * (offset_m * fraction * 1000.0)))
+                            section = wire0.scale(scale).translate(start_mm * (1.0 - scale))
+                            section = section.rotate(start_mm, axis_point_mm, fraction * twist_deg)
+                            wires_to_loft.append(section.translate(advance))
+                    else:
+                        wp1 = {"origin_m": (o0 + n0 * offset_m).tolist(), "normal": n0.tolist(), "u_axis": u0.tolist()}
+                        scaled_ents = []
+                        for e in solved["entities"]:
+                            se = dict(e)
+                            if e["kind"] == "line":
+                                se["p0"] = [e["p0"][0] * scale_f, e["p0"][1] * scale_f]
+                                se["p1"] = [e["p1"][0] * scale_f, e["p1"][1] * scale_f]
+                            elif e["kind"] in {"circle", "arc"}:
+                                se["center"] = [e["center"][0] * scale_f, e["center"][1] * scale_f]
+                                se["radius"] = e["radius"] * scale_f
+                            elif e["kind"] == "spline":
+                                se["points"] = [[pt[0] * scale_f, pt[1] * scale_f] for pt in e["points"]]
+                            scaled_ents.append(se)
+                        wire1, *_ = _sketch_wire_cq(cq, scaled_ents, wp1)
+                        wires_to_loft = [wire0, wire1]
 
                 guide_pts = feat.get("guide_points_m") or []
                 if len(guide_pts) >= 3 and len(wires_to_loft) >= 2:
