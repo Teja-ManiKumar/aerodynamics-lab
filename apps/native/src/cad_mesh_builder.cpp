@@ -2725,6 +2725,83 @@ double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const Genera
     return positive(thrust) ? std::min(thrust, motor->max_thrust_n) : 0.0;
 }
 
+namespace {
+
+void summarize_studies_and_assembly(const AircraftDesignParams &params, const GeneratedCADScene &scene,
+                                    LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
+    const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
+    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
+        summary.cfd_fea_solved = true;
+        summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
+        summary.cfd_aero_panels = cfd_fea->n_aero_panels;
+        summary.fem_solid_elems = cfd_fea->n_solid_elems;
+        summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
+        summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
+        if (!cfd_fea->aero_solver_label.empty()) {
+            summary.active_cfd_solver_method = cfd_fea->aero_solver_label;
+        } else if (cfd_fea->has_viscous_3d) {
+            summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
+        } else if (cfd_fea->last_unstruct_rans.valid) {
+            summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
+        } else if (cfd_fea->n_aero_panels > 0 || !cfd_fea->panel_cp.empty()) {
+            summary.active_cfd_solver_method = "3D VLM + BL/Wave";
+        } else {
+            summary.active_cfd_solver_method = "Not Solved (Structural-Only)";
+        }
+        if (!cfd_fea->structural_solver_label.empty()) {
+            summary.active_struct_solver_method = cfd_fea->structural_solver_label;
+        } else if (cfd_fea->has_nonlinear_fea) {
+            summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
+        } else if (cfd_fea->has_conformal_fea) {
+            summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
+        } else {
+            summary.active_struct_solver_method = "Not Solved";
+        }
+        if (std::isfinite(cfd_fea->structural_fos)) {
+            if (params.family == VehicleFamily::CustomPart) {
+                summary.structural_fos = cfd_fea->structural_fos;
+            } else {
+                summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
+            }
+        }
+    } else {
+        summary.cfd_fea_solved = false;
+        summary.cfd_fluid_cells = 0;
+        summary.cfd_aero_panels = 0;
+        summary.fem_solid_elems = 0;
+        summary.fem_peak_vm_mpa = 0.0;
+        summary.fem_max_disp_mm = 0.0;
+        summary.active_cfd_solver_method = "Not Solved";
+        summary.active_struct_solver_method = params.family == VehicleFamily::CustomPart
+            ? "Not Solved" : "Analytical Beam Screening";
+    }
+
+    summary.library_parts_count = static_cast<int>(params.inserted_parts.size());
+    summary.library_parts_mass_kg = 0.0;
+    for (const auto &ip : params.inserted_parts) summary.library_parts_mass_kg += ip.mass_kg;
+
+    const auto &msol = scene.latest_mates_solution;
+    summary.mates_active_count = msol.active_mates;
+    summary.mates_free_dof = msol.total_free_dof;
+    summary.mates_min_clearance_mm = msol.min_clearance_mm;
+    summary.mates_limit_violated = msol.any_limit_violated;
+    summary.mates_interference = msol.any_interference;
+    summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
+    summary.mates_swept_interference = msol.swept_interference;
+    summary.mates_summary = msol.summary;
+    double mn_fos = std::numeric_limits<double>::infinity();
+    bool any_fos = false;
+    for (const auto &ms : msol.mate_states) {
+        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
+            mn_fos = std::min(mn_fos, ms.joint_fos);
+            any_fos = true;
+        }
+    }
+    summary.mates_min_fos = any_fos ? mn_fos : std::numeric_limits<double>::quiet_NaN();
+}
+
+} // namespace
+
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
     summary.monte_carlo_trials = 0;
@@ -2785,6 +2862,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             }
             m_objs.push_back(std::move(mo));
         }
+    }
+    if (params.family == VehicleFamily::CustomPart && pts.empty()) {
+        summary.total_mass_kg = 0.0;
+        summary.center_of_mass_m = {};
     }
     if (!pts.empty()) {
         const auto mp = lab::combine_mass_points(pts);
@@ -2870,10 +2951,28 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                              : 22632.06 * std::exp(-(alt_m - 11000.0) / 6341.62);
     const double rho = p_atm / (287.058 * t_kelvin);
     summary.air_density_kg_m3 = rho;
-    constexpr double mu = 1.789e-5;
-    const double a_sound = std::sqrt(1.4 * 287.058 * t_kelvin);
     const double wind_mag = std::hypot(static_cast<double>(params.wind_x_m_s), static_cast<double>(params.wind_y_m_s));
     summary.wind_speed_m_s = wind_mag;
+
+    if (params.family == VehicleFamily::CustomPart) {
+        const double unavailable = std::numeric_limits<double>::quiet_NaN();
+        summary.lift_n = summary.drag_n = summary.cl = summary.cd = summary.lift_to_drag = unavailable;
+        summary.thrust_to_weight = summary.hover_throttle_pct = summary.est_endurance_min = unavailable;
+        summary.hover_or_cruise_current_a = summary.loaded_bus_voltage_v = summary.motor_temp_c = unavailable;
+        summary.bolt_torque_nm = summary.modal_f1_hz = summary.structural_fos = unavailable;
+        summary.curve_alpha_deg.clear();
+        summary.curve_cl.clear();
+        summary.curve_cd.clear();
+        summary.predicted_readiness_pct = unavailable;
+        summary.benchmark_match_pct = -1.0;
+        summary.benchmark_source_tag.clear();
+        summary.validation_status = "UNVALIDATED_CUSTOM";
+        summary.status_detail = "Standalone part. Aerodynamic loads require a solved pressure field.";
+        summarize_studies_and_assembly(params, scene, summary, cfd_fea);
+        return;
+    }
+    constexpr double mu = 1.789e-5;
+    const double a_sound = std::sqrt(1.4 * 287.058 * t_kelvin);
     const double gust_frac = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.6);
     const double peak_wind = wind_mag * (1.0 + gust_frac);
     const double v = std::max(1.0, static_cast<double>(params.airspeed_m_s) + peak_wind * 0.35);
@@ -2897,7 +2996,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double wet_cl_scale = 1.0 - std::min(0.28, 0.03 * std::sqrt(rain));
     double custom_cd_delta = 0.0;
     double custom_cl_scale = 1.0;
-    if (params.attach_custom_part || params.family == VehicleFamily::CustomPart) {
+    if (params.attach_custom_part) {
         if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell ||
             params.active_part.sketch_kind == SketchShapeKind::RoundedPlate ||
             params.active_part.sketch_kind == SketchShapeKind::HexMount ||
@@ -3596,74 +3695,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double allowable_moment_nm = (params.family == VehicleFamily::CargoUAV) ? 45.0 : 26.0;
     // Manufacturing tolerance derates structural yield safety factor
     summary.structural_fos = (allowable_moment_nm * tol_factor) / root_moment_nm;
-    const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
-    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
-        summary.cfd_fea_solved = true;
-        summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
-        summary.cfd_aero_panels = cfd_fea->n_aero_panels;
-        summary.fem_solid_elems = cfd_fea->n_solid_elems;
-        summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
-        summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
-        if (!cfd_fea->aero_solver_label.empty()) {
-            summary.active_cfd_solver_method = cfd_fea->aero_solver_label;
-        } else if (cfd_fea->has_viscous_3d) {
-            summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
-        } else if (cfd_fea->last_unstruct_rans.valid) {
-            summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
-        } else if (cfd_fea->n_aero_panels > 0 || !cfd_fea->panel_cp.empty()) {
-            summary.active_cfd_solver_method = "3D VLM + BL/Wave";
-        } else {
-            summary.active_cfd_solver_method = "Not Solved (Structural-Only)";
-        }
-        if (!cfd_fea->structural_solver_label.empty()) {
-            summary.active_struct_solver_method = cfd_fea->structural_solver_label;
-        } else if (cfd_fea->has_nonlinear_fea) {
-            summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
-        } else if (cfd_fea->has_conformal_fea) {
-            summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
-        } else {
-            summary.active_struct_solver_method = "Not Solved";
-        }
-        if (std::isfinite(cfd_fea->structural_fos)) {
-            if (params.family == VehicleFamily::CustomPart) {
-                summary.structural_fos = cfd_fea->structural_fos;
-            } else {
-                summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
-            }
-        }
-    } else {
-        summary.cfd_fea_solved = false;
-        summary.cfd_fluid_cells = 0;
-        summary.cfd_aero_panels = 0;
-        summary.fem_solid_elems = 0;
-        summary.fem_peak_vm_mpa = 0.0;
-        summary.fem_max_disp_mm = 0.0;
-        summary.active_cfd_solver_method = "Not Solved";
-        summary.active_struct_solver_method = "Analytical Beam Screening";
-    }
-
-    summary.library_parts_count = static_cast<int>(params.inserted_parts.size());
-    summary.library_parts_mass_kg = 0.0;
-    for (const auto &ip : params.inserted_parts) summary.library_parts_mass_kg += ip.mass_kg;
-
-    const auto &msol = scene.latest_mates_solution;
-    summary.mates_active_count = msol.active_mates;
-    summary.mates_free_dof = msol.total_free_dof;
-    summary.mates_min_clearance_mm = msol.min_clearance_mm;
-    summary.mates_limit_violated = msol.any_limit_violated;
-    summary.mates_interference = msol.any_interference;
-    summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
-    summary.mates_swept_interference = msol.swept_interference;
-    summary.mates_summary = msol.summary;
-    double mn_fos = std::numeric_limits<double>::infinity();
-    bool any_fos = false;
-    for (const auto &ms : msol.mate_states) {
-        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
-            mn_fos = std::min(mn_fos, ms.joint_fos);
-            any_fos = true;
-        }
-    }
-    summary.mates_min_fos = any_fos ? mn_fos : std::numeric_limits<double>::quiet_NaN();
+    summarize_studies_and_assembly(params, scene, summary, cfd_fea);
 
     lab::FastenerHarnessParams fh;
     fh.screw_size_idx = params.screw_size_idx;
@@ -3708,13 +3740,13 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     }
 
     const bool battery_overload_fail = (summary.loaded_bus_voltage_v < summary.cutoff_voltage_v) || (summary.motor_temp_c > 95.0);
-    const bool tip_mach_fail = (params.family != VehicleFamily::CustomPart && params.family != VehicleFamily::FixedWing &&
+    const bool tip_mach_fail = (params.family != VehicleFamily::FixedWing &&
                                 params.family != VehicleFamily::Seaplane && params.family != VehicleFamily::FlyingWing && summary.rotor_tip_mach > 0.70);
-    const bool tw_fail = !missing_drive && (params.family != VehicleFamily::CustomPart && params.family != VehicleFamily::FixedWing &&
+    const bool tw_fail = !missing_drive && (params.family != VehicleFamily::FixedWing &&
                           params.family != VehicleFamily::Seaplane && params.family != VehicleFamily::FlyingWing && summary.thrust_to_weight < 1.05);
     const bool seaplane_fail = (params.family == VehicleFamily::Seaplane) && (!seaplane_hump_ok || seaplane_reserve_buoyancy < 1.80);
     const bool wing_load_fail = ((params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Seaplane || params.family == VehicleFamily::FlyingWing) && (summary.lift_n / weight_n) > 3.8);
-    const bool structural_fail = (params.family != VehicleFamily::CustomPart && summary.structural_fos < 1.25);
+    const bool structural_fail = summary.structural_fos < 1.25;
 
     if (!summary.clearance_ok) {
         summary.predicted_readiness_pct = 0.0;
@@ -3794,7 +3826,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.benchmark_source_tag = "User Bench Measurements Active (No matched whole-flight receipt)";
             summary.validation_status = "DEVELOPMENT";
             summary.status_detail = "User bench overrides active; run Twin Comparison against frozen source";
-        } else if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
+        } else if (params.attach_custom_part || !params.inserted_parts.empty()) {
             summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
             summary.validation_status = "UNVALIDATED_CUSTOM";
@@ -3829,7 +3861,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.status_detail = "Preloaded asset + Wind/Gust + Mfg Tolerance physics active";
         }
         const bool check_tip = (params.family != VehicleFamily::FixedWing && params.family != VehicleFamily::Seaplane &&
-                                params.family != VehicleFamily::FlyingWing && params.family != VehicleFamily::CustomPart);
+                                params.family != VehicleFamily::FlyingWing);
         if (missing_drive || (wing_prop && !(wing_thrust_n > 0.0))) {
             summary.validation_status = "UNAVAILABLE";
             summary.predicted_readiness_pct = 0.0;
@@ -4150,10 +4182,14 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
         << "  <text x=\"630\" y=\"398\" font-family=\"monospace\" font-size=\"12\" fill=\"#92400e\">SECTION A-A unavailable here. No hidden-line removal or GD&amp;T.</text>\n"
         << "  <text x=\"630\" y=\"422\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Bounds follow the displayed pose and level of detail.</text>\n"
         << "  <text x=\"630\" y=\"452\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Overall L x W x H: "
-        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm | Fastener T=" << summary.bolt_torque_nm << " Nm</text>\n"
+        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm";
+    if (std::isfinite(summary.bolt_torque_nm)) out << " | Fastener T=" << summary.bolt_torque_nm << " Nm";
+    out << "</text>\n"
         << "  <text x=\"630\" y=\"474\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">CoG (mm): ("
         << (summary.center_of_mass_m[0] * 1000.0) << ", " << (summary.center_of_mass_m[1] * 1000.0) << ", "
-        << (summary.center_of_mass_m[2] * 1000.0) << ") | 1st Bending f1: " << summary.modal_f1_hz << " Hz</text>\n"
+        << (summary.center_of_mass_m[2] * 1000.0) << ")";
+    if (std::isfinite(summary.modal_f1_hz)) out << " | 1st Bending f1: " << summary.modal_f1_hz << " Hz";
+    out << "</text>\n"
         << "  <text x=\"630\" y=\"496\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">BOM (" << scene.assembly_parts.size() << " Assemblies): ";
     for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
         if (i > 0) out << ", ";
@@ -4171,7 +4207,10 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
     out << "  <rect x=\"18\" y=\"640\" width=\"1164\" height=\"182\" fill=\"#f1f5f9\" stroke=\"#1e293b\" stroke-width=\"2\"/>\n"
         << "  <text x=\"36\" y=\"676\" font-family=\"monospace\" font-size=\"18\" font-weight=\"bold\" fill=\"#0f172a\">AERODYNAMICS LAB — ORTHOGRAPHIC PREVIEW / NOT FOR MANUFACTURE</text>\n"
         << "  <text x=\"36\" y=\"712\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">PROJECT: " << xml_text(params.project_name)
-        << "   | MASS: " << summary.total_mass_kg << " kg   | T/W: " << summary.thrust_to_weight << "x   | FoS: " << summary.structural_fos << "x</text>\n"
+        << "   | MASS: " << summary.total_mass_kg << " kg";
+    if (std::isfinite(summary.thrust_to_weight)) out << "   | T/W: " << summary.thrust_to_weight << "x";
+    if (std::isfinite(summary.structural_fos)) out << "   | FoS: " << summary.structural_fos << "x";
+    out << "</text>\n"
         << "  <text x=\"36\" y=\"742\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">SAMPLED MARGINS: ";
     if (summary.monte_carlo_trials > 0) {
         out << summary.monte_carlo_passed << "/" << summary.monte_carlo_trials;

@@ -1016,6 +1016,7 @@ std::string WorkerIPC::build_assembly_step_payload_json(const AircraftDesignPara
 }
 
 std::string WorkerIPC::build_ewis_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary, const std::filesystem::path &export_dir) const {
+    if (params.family == VehicleFamily::CustomPart || !std::isfinite(summary.hover_or_cruise_current_a)) return {};
     std::ostringstream oss;
     oss << "{\n"
         << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
@@ -1076,8 +1077,9 @@ std::string WorkerIPC::build_drawing_mbd_payload_json(const AircraftDesignParams
 }
 
 std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const {
+    const bool bus_available = params.family != VehicleFamily::CustomPart && std::isfinite(summary.loaded_bus_voltage_v);
     const double hover_ref = (summary.total_mass_kg > 0.1) ? summary.loaded_bus_voltage_v : 22.7;
-    const bool has_pinned_ref = (!params.attach_custom_part && params.family == VehicleFamily::Multirotor &&
+    const bool has_pinned_ref = (bus_available && !params.attach_custom_part && params.family == VehicleFamily::Multirotor &&
                                  params.hardware_catalog_idx == 0 && !params.use_bench_calibration);
     std::ostringstream oss;
     oss << "{\n"
@@ -1087,8 +1089,10 @@ std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &pa
         << "  \"source_available\": " << (has_pinned_ref ? "true" : "false") << ",\n"
         << "  \"frozen_run\": {\n"
         << "    \"telemetry\": {\n"
-        << "      \"t\": [0.0, 0.5, 1.0],\n"
-        << "      \"bus_voltage\": [" << hover_ref << ", " << (hover_ref - 0.15) << ", " << (hover_ref - 0.30) << "]\n"
+        << "      \"t\": [" << (bus_available ? "0.0, 0.5, 1.0" : "") << "],\n"
+        << "      \"bus_voltage\": [";
+    if (bus_available) oss << hover_ref << ", " << (hover_ref - 0.15) << ", " << (hover_ref - 0.30);
+    oss << "]\n"
         << "    }\n"
         << "  },\n"
         << "  \"source_record\": {\n";

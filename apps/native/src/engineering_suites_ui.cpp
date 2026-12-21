@@ -741,7 +741,8 @@ void draw_engineering_suites_window(
                             examples.t2_res.zero_drift_ok ? "ZERO" : "ERR");
             }
             ImGui::Separator();
-            if (ImGui::Button("Run Live Transition, Shock, Buckling, Fatigue & 2-Way FSI")) {
+            if (params.family != VehicleFamily::CustomPart &&
+                ImGui::Button("Run Live Transition, Shock, Buckling, Fatigue & 2-Way FSI")) {
                 const double t_amb_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
                 const double a_amb = std::sqrt(1.4 * 287.052874 * t_amb_k);
                 const double re_live = std::clamp(1.225 * std::max(2.0, static_cast<double>(params.airspeed_m_s)) * std::max(0.05, static_cast<double>(params.root_chord_m)) / 1.81e-5, 5.0e4, 2.5e7);

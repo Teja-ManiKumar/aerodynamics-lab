@@ -536,8 +536,9 @@ void AppWorkbench::draw_menu_bar() {
             }
         }
         if (ImGui::MenuItem("Export EWIS 3D Harness Bundle + Nailboard (SVG/DXF/STEP)")) {
-            ipc_->launch_python_command("ewis-harness",
-                                        ipc_->build_ewis_payload_json(params, evidence, ipc_->exports_dir() / "ewis"));
+            const auto payload = ipc_->build_ewis_payload_json(params, evidence, ipc_->exports_dir() / "ewis");
+            if (payload.empty()) export_banner = "Harness export requires an available current estimate.";
+            else ipc_->launch_python_command("ewis-harness", payload);
         }
         if (ImGui::MenuItem("Export ECAD IDF 3.0 (.emn/.emp) + 3D PCB STEP + DRC")) {
             ipc_->launch_python_command("ecad-mcad",
@@ -820,7 +821,7 @@ void AppWorkbench::draw_menu_bar() {
             show_boundary_search_window = true;
             boundary_dirty = true;
         }
-        if (ImGui::MenuItem("Run Twin % Source Comparison")) {
+        if (ImGui::MenuItem("Run Twin % Source Comparison", nullptr, false, params.family != VehicleFamily::CustomPart)) {
             ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
         }
         if (ImGui::MenuItem("Run Bounded Parameter Sweep")) {
@@ -2182,7 +2183,25 @@ void AppWorkbench::draw_right_inspector() {
     }
 
     ImGui::Spacing();
-    if (ImGui::CollapsingHeader("C++20 Physics & Electronics", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool standalone_part = params.family == VehicleFamily::CustomPart;
+    if (standalone_part) {
+        if (ImGui::CollapsingHeader("Part Properties", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (evidence.total_mass_kg > 0.0 && std::isfinite(evidence.total_mass_kg)) {
+                if (params.unit_system == DisplayUnitSystem::AviationImperial)
+                    ImGui::Text("Mass: %.4f lb", evidence.total_mass_kg * 2.20462);
+                else
+                    ImGui::Text("Mass: %.4f kg", evidence.total_mass_kg);
+            } else {
+                ImGui::TextDisabled("Mass unavailable");
+            }
+            ImGui::Text("Air density: %.3f kg/m3", evidence.air_density_kg_m3);
+            if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos))
+                ImGui::Text("Yield ratio: %.3fx", cfd_fea_cache.structural_fos);
+            else
+                ImGui::TextDisabled("Yield ratio unavailable");
+            ImGui::TextWrapped("Aerodynamic loads require a solved pressure field.");
+        }
+    } else if (ImGui::CollapsingHeader("C++20 Physics & Electronics", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto fmt_compact = [](char *buf, std::size_t cap, double v) {
             const double av = std::abs(v);
             if (!std::isfinite(v)) std::snprintf(buf, cap, "N/A");
@@ -2632,9 +2651,11 @@ void AppWorkbench::draw_modals() {
         ImGui::BulletText("C++20 lab_core: mass/CoG, tip clearance, and 6-DoF RK4 run natively.");
         ImGui::BulletText("Pinned Campaigns: SIT battery, UIUC propeller, QDrone, Fixed-Wing, Rotorcraft -> DEVELOPMENT.");
         ImGui::BulletText("Physical validation remains explicit until real matched test logs pass held-out criteria.");
+        ImGui::BeginDisabled(params.family == VehicleFamily::CustomPart);
         if (ImGui::Button("Run Twin % Source Comparison")) {
             ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Run Bounded Parameter Sweep")) {
             ipc_->launch_python_command("bounded-sweep", ipc_->build_project_payload_json(params));

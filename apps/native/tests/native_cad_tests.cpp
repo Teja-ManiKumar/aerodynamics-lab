@@ -925,10 +925,12 @@ int main() {
         aerolab::LiveEvidenceSummary ev;
         aerolab::evaluate_live_physics_and_curves(p, scene, ev);
         LAB_CHECK(ev.total_mass_kg > 0.01);
-        LAB_CHECK(ev.curve_alpha_deg.size() == 10);
         if (fam == aerolab::VehicleFamily::CustomPart) {
+            LAB_CHECK(ev.curve_alpha_deg.empty() && ev.curve_cl.empty() && ev.curve_cd.empty());
+            LAB_CHECK(ev.monte_carlo_trials == 0 && !std::isfinite(ev.predicted_readiness_pct));
             LAB_CHECK(ev.benchmark_match_pct < 0.0);
         } else {
+            LAB_CHECK(ev.curve_alpha_deg.size() == 10);
             if (ev.benchmark_match_pct <= 85.0) {
                 std::cerr << "FAIL fam=" << static_cast<int>(fam) << " status=" << ev.validation_status
                           << " detail=" << ev.status_detail << "\n";
@@ -2324,7 +2326,11 @@ int main() {
             const auto sc_main = aerolab::build_cad_scene(fp);
             aerolab::evaluate_live_physics_and_curves(fp, sc_main, ev);
             LAB_CHECK(std::isfinite(ev.total_mass_kg) && ev.total_mass_kg > 0.0);
-            LAB_CHECK(std::isfinite(ev.predicted_readiness_pct));
+            if (fam == aerolab::VehicleFamily::CustomPart) {
+                LAB_CHECK(ev.monte_carlo_trials == 0 && std::isnan(ev.predicted_readiness_pct));
+            } else {
+                LAB_CHECK(std::isfinite(ev.predicted_readiness_pct));
+            }
         }
 
         // Pathological solver boundaries must stay finite and crash-free
@@ -4882,10 +4888,23 @@ static void run_f1_foundation_native_tests() {
         wb->params.nonlinear_fea_mode = 0;
         wb->params.fea_load_factor_g = 3.0f;
         wb->rebuild_geometry();
+        LAB_CHECK(!std::isfinite(wb->evidence.lift_n) && !std::isfinite(wb->evidence.drag_n));
+        LAB_CHECK(!std::isfinite(wb->evidence.thrust_to_weight) && wb->evidence.curve_cl.empty());
+        const auto part_report = wb->build_engineering_report_request("part-report.html");
+        LAB_CHECK(!part_report.find("cl") && !part_report.find("cd"));
+        const auto part_cmp = lab::json::parse(wb->worker()->build_compare_payload_json(wb->params, wb->evidence));
+        LAB_CHECK(part_cmp && part_cmp->find("source_available") && !part_cmp->find("source_available")->get_bool());
+        const auto *frozen = part_cmp->find("frozen_run");
+        const auto *telemetry = frozen ? frozen->find("telemetry") : nullptr;
+        const auto *voltage = telemetry ? telemetry->find("bus_voltage") : nullptr;
+        LAB_CHECK(voltage && voltage->as_array() && voltage->as_array()->empty());
+        LAB_CHECK(wb->worker()->build_ewis_payload_json(wb->params, wb->evidence, f1_dir).empty());
         wb->run_nonlinear_fea_cpp();
         wb->wait_for_native_solver();
         LAB_CHECK(wb->cfd_fea_cache.has_nonlinear_fea);
         LAB_CHECK(!wb->cfd_fea_cache.panel_vm_mpa.empty());
+        const auto &eq = wb->cfd_fea_cache.nonlinear_res.equilibrium;
+        LAB_CHECK(std::abs(eq.applied_force_total_n[2] + eq.structural_mass_kg * 9.80665 * 3.0) < 1e-8);
         const std::string fea_hash_a = wb->cfd_fea_cache.result_sha256;
         LAB_CHECK(!fea_hash_a.empty());
 
@@ -4909,8 +4928,7 @@ static void run_f1_foundation_native_tests() {
             LAB_CHECK(wb->cfd_fea_cache.result_sha256.empty());
         }
 
-        // Uncoupled structural solve with lift=0, aero_panel empty must not inherit fluid arrays
-        wb->evidence.lift_n = 0.0;
+        // A standalone part without a pressure field uses only supported body loads.
         wb->cfd_fea_cache.has_viscous_3d = false;
         wb->cfd_fea_cache.panel_cp.clear();
         wb->run_nonlinear_fea_cpp();

@@ -534,8 +534,10 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
     if (params.family != VehicleFamily::CustomPart) report.set("wingspan_m", static_cast<double>(params.wingspan_m));
     report.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
     if (evidence.total_mass_kg > 0 && std::isfinite(evidence.total_mass_kg)) report.set("mass_kg", evidence.total_mass_kg);
-    if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
-    if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
+    if (params.family != VehicleFamily::CustomPart) {
+        if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
+        if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
+    }
     if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos)) {
         report.set("structural_fos", cfd_fea_cache.structural_fos);
     }
@@ -2125,7 +2127,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         // A conformal run produces its own pressure. A separate FEA may inherit an upstream study.
         cfd_source_snap = !cfd_fea_cache.cfd_source_study_id.empty()
             ? cfd_fea_cache.cfd_source_study_id : cfd_fea_cache.active_study_id;
-    } else if (std::abs(evidence.lift_n) > 1e-12) {
+    } else if (params.family != VehicleFamily::CustomPart &&
+               std::isfinite(evidence.lift_n) && std::abs(evidence.lift_n) > 1e-12) {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
         cfg.aero_lift_n = static_cast<double>(evidence.lift_n);
     } else {
@@ -2305,7 +2308,8 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const double ref_area_snap = (analysis_scene.reference_area_m2 > 1e-6) ? analysis_scene.reference_area_m2 : 0.0;
     const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
-    const double lift_n = static_cast<double>(evidence.lift_n);
+    const double lift_n = (params.family != VehicleFamily::CustomPart && std::isfinite(evidence.lift_n))
+        ? evidence.lift_n : 0.0;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
 
     cfd_cancel_flag.store(false);
