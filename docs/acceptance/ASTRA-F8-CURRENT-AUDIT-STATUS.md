@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 145 verified fixes represent 87.3% of the expanded defect register. The other 21 findings account for 12.7%. The added finding is the independently reproduced small-cell integration defect. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest replay verified saved pressure attribution, digest mismatch reporting and 240 Windows endurance cycles (N06, F8-04). Ubuntu WSL reproduced the lineage warning and exposed an analysis mesh difference when opening the archived Windows project. The latest production source with targeted verification is `4d8cf1aaf6bef27eb18fcc36b8ec4ab1a6b8f1cb`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest replay fixed a procedural rounded-plate mesh difference that marked three studies stale when an archived Windows project opened under Ubuntu WSL (N06, F8-04). The archived project now opens and round-trips with its original evidence statuses on both tested platforms. The latest production source with targeted verification is `10c136d146abb6ce7a3164d559990ec8d2ec3ab5`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -61,6 +61,7 @@ The latest replay verified saved pressure attribution, digest mismatch reporting
 - [Fixed-wing environmental inputs and air-relative initialization](ASTRA-F8-FIXED-WING-ENVIRONMENT.md)
 - [Custom control graph host verification](ASTRA-F8-CONTROL-HOST-STIMULUS.md)
 - [Pressure lineage validation after Save and Open](ASTRA-F8-PRESSURE-LINEAGE-VALIDATION.md)
+- [Rounded-plate study portability](ASTRA-F8-ROUNDED-PLATE-MESH-PORTABILITY.md)
 
 ## Open requirements
 
@@ -70,7 +71,7 @@ The latest replay verified saved pressure attribution, digest mismatch reporting
 | N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
 | N03, UI14, A30 | Broader propeller and shell topology edits, and validated stiffness and stress across materials and meshes. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06, F8-04 | Cross-platform analysis mesh reproducibility, additional historical versions, more varied coupled geometries, export variants and broader session and platform coverage. |
+| N06, F8-04 | Mesh reproducibility for other geometries, additional historical versions, export variants and broader session and platform coverage. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
