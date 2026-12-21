@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 144 verified fixes represent 86.7% of the expanded defect register. The other 22 findings account for 13.3%. The added finding is the independently reproduced small-cell integration defect. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay verified geometric cell-volume integration and documented the stock quad iteration plateau (A113, D15, N04). The latest production source with targeted verification is `6eb9141496fa9b38d6556c70b5154ae58b7d3d28`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified full fixed-wing assembly inertia in both flight solvers (A22) and reproduced omitted worker wind and site-altitude inputs. The latest production source with targeted verification is `89c1588582d97bb8a5c18b6f3a938e11b49d02ab`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -57,13 +57,14 @@ The latest Windows replay verified geometric cell-volume integration and documen
 - [Exact propeller CAD with spanwise twist](ASTRA-F8-TWISTED-PROPELLER-CAD.md)
 - [Stock quad conformal flow with separate cut-cell fragments](ASTRA-F8-QUAD-CONFORMAL-FLOW.md)
 - [Stock quad RANS convergence diagnosis and small-cell integration](ASTRA-F8-QUAD-RANS-CONVERGENCE.md)
+- [Full body-frame inertia in fixed-wing screening](ASTRA-F8-FIXED-WING-INERTIA.md)
 
 ## Open requirements
 
 | Findings | Remaining evidence or capability |
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
-| N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
+| N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing worker still ignores project wind and site altitude, and wider flight inputs need qualification. |
 | N03, UI14, A30 | Broader propeller and shell topology edits, and validated stiffness and stress across materials and meshes. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
