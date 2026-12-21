@@ -1,6 +1,6 @@
 {
   "source": "19dcd497bbcb2b4d4e04681ac0a2d877fe1f35e6",
-  "latest_packaged_source": "073a9bafb31ce54edca706c3c59a745057120529",
+  "latest_packaged_source": "fcc4192455976c16e9923084748682f37dc10c29",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -67,7 +67,8 @@
     "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
     "ASTRA-F8-RC29-OFFLINE-RECHECK.md",
     "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md",
-    "ASTRA-F8-POTENTIAL-SCREENING-VTU.md"
+    "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
+    "ASTRA-F8-RC30-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,

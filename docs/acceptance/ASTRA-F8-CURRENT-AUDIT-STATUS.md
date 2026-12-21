@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC29 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC30 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -80,6 +80,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [RC29 standalone package and shared thrust ceiling replay](ASTRA-F8-RC29-OFFLINE-RECHECK.md)
 - [Static propulsion and battery resistance declaration isolation](ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md)
 - [Potential screening VTU and study lineage](ASTRA-F8-POTENTIAL-SCREENING-VTU.md)
+- [RC30 standalone package and potential screening replay](ASTRA-F8-RC30-OFFLINE-RECHECK.md)
 
 ## Open requirements
 
