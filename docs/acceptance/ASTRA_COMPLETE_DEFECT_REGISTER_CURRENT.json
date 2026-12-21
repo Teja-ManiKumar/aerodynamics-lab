@@ -1,5 +1,5 @@
 {
-  "source": "7970158448c4d7d54ee7b1b1ea54dfe2aa92710f",
+  "source": "4e66d55949f0857d6f0e8756e770da57bcafa7e0",
   "latest_packaged_source": "fcc4192455976c16e9923084748682f37dc10c29",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -69,10 +69,11 @@
     "ASTRA-F8-BENCH-RESISTANCE-ISOLATION.md",
     "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
     "ASTRA-F8-RC30-OFFLINE-RECHECK.md",
-    "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md"
+    "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md",
+    "ASTRA-F8-RANS-RESTART-IDENTITY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 156,
+    "FIXED_AND_REGRESSION_VERIFIED": 157,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -1668,6 +1669,11 @@
         "archive_sha256": "c6daf92f7b1a334f790c683bd062ad2433f5713111c1800e7e1165c520852257",
         "verified": "Fine Conformal 3D Flow uses 387104 fluid cells with 188 partitioned bricks and no unresolved CAD components. The fresh and archived quad reproduce the same field and mesh digests. The solver produces 3676 pressure samples in 24 iterations and records a partial nonconverged study. The longer replay also reaches its iteration limit.",
         "remaining_limitation": "D15's original structured viscous path still refuses. This conformal result covers stationary CAD flow and requires convergence, grid independence and physical validation. Integrated coefficients are withheld for the nonconverged run."
+      },
+      "fresh_low_cfl_followup": {
+        "source": "e368035",
+        "report": "ASTRA-F8-RANS-RESTART-IDENTITY.md",
+        "observed": "Cold-start second-order Fine stock quad at 18 m/s and CFL 0.35 ran for 360 iterations. Zero iterations satisfied all original residual targets. The final momentum residual was 0.0017291 against a 0.001 target, and lift and drag continued to change."
       },
       "quad_rans_convergence_followup": {
         "source": "6eb9141496fa9b38d6556c70b5154ae58b7d3d28",
@@ -11032,6 +11038,32 @@
       "archive_sha256": {
         "ASTRA_EVIDENCE_1c15dad_PARTICIPANT_CONVERGENCE.zip": "6a809c602a7f9b7d61f60eb212132ac027187a7d3dc7cb6cb31076beed9cfee2"
       },
+      "historical_claim": {}
+    },
+    {
+      "id": "A120",
+      "severity": "High",
+      "origin": "N06 RANS restart identity replay",
+      "description": "A RANS checkpoint can be restored against a different mesh with the same cell and face counts.",
+      "reproduction": "Run the swept-prism RANS fixture for two iterations and save a checkpoint. Change only the first cell volume by one percent and request continuation to iteration four.",
+      "expected_result": "Reject the changed mesh before publishing a resumed field. Identical inputs reproduce the uninterrupted run.",
+      "baseline_actual_result": "The baseline resumed after the selected cell volume changed. The arbitrary 3D solver regression failed the refusal assertion.",
+      "root_cause": "The checkpoint reader used mesh counts as the only compatibility check and did not record a numerical configuration identity.",
+      "source_locations": [
+        "packages/engineering-core/src/unstructured_compressible_rans.cpp",
+        "packages/engineering-core/tests/test_arbitrary_3d_solvers.cpp"
+      ],
+      "implemented_repair": [
+        "Bind and verify the ordered solver mesh, source surface and numerical configuration in version 2 checkpoints.",
+        "Atomically replace checkpoint files and refuse legacy continuation without a source identity."
+      ],
+      "relevant_commit": ["4e66d55949f0857d6f0e8756e770da57bcafa7e0"],
+      "post_repair_result": "Windows and WSL reject edited meshes, source surfaces, Mach number and unidentified model callbacks. Same-input continuation matches uninterrupted pressure, velocity and density, including a 128-cell Windows-written checkpoint resumed on WSL. The archived stock-quad checkpoint remains inspectable and was refused for continuation.",
+      "regression_test": ["red-ctest.log", "native.xml", "wsl.xml", "cross-host-comparison.log"],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The version 2 replay covers the tested solver builds and identical inputs. Broader N06 lineage and D15 nonzero-speed convergence remain open.",
+      "evidence": ["ASTRA-F8-RANS-RESTART-IDENTITY.md", ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4e66d55_RANS_RESTART.zip"],
+      "archive_sha256": {"ASTRA_EVIDENCE_4e66d55_RANS_RESTART.zip": "1573af7d50604ac7e3accde78b867d956be560212b7930e5e985329b2bb62fdf"},
       "historical_claim": {}
     }
   ],
