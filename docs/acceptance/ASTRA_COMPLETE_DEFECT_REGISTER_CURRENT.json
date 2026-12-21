@@ -1,12 +1,12 @@
 {
-  "source": "6ead1e6dc64846eb0c45fd840965fd496588347f",
-  "latest_packaged_source": "854b4099f2dceac74aed31946e0853931adef12e",
+  "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+  "latest_packaged_source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell. UI03, N06 and A09 have paired standalone-part gravity and pressure-lineage evidence, with the unsupported aircraft estimate absent from part outputs. N03 and UI14 now have signed spanwise propeller twist authored and verified in exact solids with two through six blades. D15 gains a refined conformal route that partitions the stock quad's split cells and publishes an explicitly partial pressure field. Its structured viscous refusal and convergence requirements remain open. A113 adds the reproduced small-cell volume integration defect and its verified correction. Controlled 192-iteration tests retain the stock quad convergence restriction. A22 gains full assembly tensor transport and coupled rotational response in both fixed-wing screening paths. Independent worker replay reproduces the remaining wind and site-altitude input gap. A22 closes the scoped fixed-wing input transport defect after full inertia, actual worker environment, native air-relative initialization and a GUI request parity replay. A33 now verifies input variation for custom C99 control graphs and the independently replayed host notch export. N06 and F8-04 now detect conflicting recorded CFD pressure lineage in the Windows desktop and Windows and WSL HTML reports, with a 240-cycle Windows replay and a measured cross-platform mesh discrepancy. Rounded-plate analysis mesh identities match across the tested MinGW, MSVC and WSL builds. The previously stale Windows archive retains three current studies when reopened on WSL. A30, N03 and UI14 now have occupied-volume elastic stiffness verification for straight extrusions, with three non-extruded workbench controls retaining the prior screening rule. N06 and F8-04 recover the current status of saved exact-CAD studies after matching their rebuilt mesh, with a cross-platform negative control. N06 and F8-04 gain reproducible standalone exact-part mesh ordering and a paired Windows-to-WSL saved structural study recheck, with explicit presentation triangle mapping. RC25 has an independently extracted Windows package, exact CAD export, and six-study recovery and report replay. A114 reproduces the intermittent Windows recovery snapshot replacement error 1175 and verifies its bounded retry. The new recovery repair has targeted source verification; the RC25 archive precedes it. RC26 independently verifies the extracted package containing A114. A30 and A33 now meet their recorded software defect criteria in current-source rechecks; wider physical stiffness and target-control qualifications retain their existing gates. The stock quad structured viscous refusal now offers the independently replayed Fine conformal stationary pressure action. An extended second-order diagnostic demonstrated that early residual convergence was transient. D15 remains partial. N03 and UI14 meet their original rounded-plate transport and density-provenance criteria after paired native inspector replay, exact CAD, independent STEP reimport, save/reopen and structural refusal checks. Broader topology and physical stiffness remain open. A115 reproduces a conformal surface-pressure scale mismatch and verifies the corrected force, persisted scale and warning in the workbench and report. A116 reproduces and fixes a false CAD inlet/outlet boundary claim. Windows and WSL reject the picks, flag the matching saved study and recover the default farfield workflow. A117 binds standalone viscous VTK and VTS snapshots and their PVD index to the source CFD study. Windows and WSL retain the original occurrence through pressure-fed FEA and refuse stale or conflicting data. RC27 includes the scoped fixes after RC26, with independent extraction and offline replay. A118 adds traceable native conformal RANS VTU export. Windows and WSL retained every exported field value on the rounded plate and Fine stock quad.",
+  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell. UI03, N06 and A09 have paired standalone-part gravity and pressure-lineage evidence, with the unsupported aircraft estimate absent from part outputs. N03 and UI14 now have signed spanwise propeller twist authored and verified in exact solids with two through six blades. D15 gains a refined conformal route that partitions the stock quad's split cells and publishes an explicitly partial pressure field. Its structured viscous refusal and convergence requirements remain open. A113 adds the reproduced small-cell volume integration defect and its verified correction. Controlled 192-iteration tests retain the stock quad convergence restriction. A22 gains full assembly tensor transport and coupled rotational response in both fixed-wing screening paths. Independent worker replay reproduces the remaining wind and site-altitude input gap. A22 closes the scoped fixed-wing input transport defect after full inertia, actual worker environment, native air-relative initialization and a GUI request parity replay. A33 now verifies input variation for custom C99 control graphs and the independently replayed host notch export. N06 and F8-04 now detect conflicting recorded CFD pressure lineage in the Windows desktop and Windows and WSL HTML reports, with a 240-cycle Windows replay and a measured cross-platform mesh discrepancy. Rounded-plate analysis mesh identities match across the tested MinGW, MSVC and WSL builds. The previously stale Windows archive retains three current studies when reopened on WSL. A30, N03 and UI14 now have occupied-volume elastic stiffness verification for straight extrusions, with three non-extruded workbench controls retaining the prior screening rule. N06 and F8-04 recover the current status of saved exact-CAD studies after matching their rebuilt mesh, with a cross-platform negative control. N06 and F8-04 gain reproducible standalone exact-part mesh ordering and a paired Windows-to-WSL saved structural study recheck, with explicit presentation triangle mapping. RC25 has an independently extracted Windows package, exact CAD export, and six-study recovery and report replay. A114 reproduces the intermittent Windows recovery snapshot replacement error 1175 and verifies its bounded retry. The new recovery repair has targeted source verification; the RC25 archive precedes it. RC26 independently verifies the extracted package containing A114. A30 and A33 now meet their recorded software defect criteria in current-source rechecks; wider physical stiffness and target-control qualifications retain their existing gates. The stock quad structured viscous refusal now offers the independently replayed Fine conformal stationary pressure action. An extended second-order diagnostic demonstrated that early residual convergence was transient. D15 remains partial. N03 and UI14 meet their original rounded-plate transport and density-provenance criteria after paired native inspector replay, exact CAD, independent STEP reimport, save/reopen and structural refusal checks. Broader topology and physical stiffness remain open. A115 reproduces a conformal surface-pressure scale mismatch and verifies the corrected force, persisted scale and warning in the workbench and report. A116 reproduces and fixes a false CAD inlet/outlet boundary claim. Windows and WSL reject the picks, flag the matching saved study and recover the default farfield workflow. A117 binds standalone viscous VTK and VTS snapshots and their PVD index to the source CFD study. Windows and WSL retain the original occurrence through pressure-fed FEA and refuse stale or conflicting data. RC27 includes the scoped fixes after RC26, with independent extraction and offline replay. A118 adds traceable native conformal RANS VTU export. Windows and WSL retained every exported field value on the rounded plate and Fine stock quad. A119 corrects the reopened aggregate convergence status when the participant evidence disagrees. The tested convergence combinations, saved identities, historical records and RK4 v5 trajectory identity meet the original F8-04 software criteria. RC28 independently verifies the extracted offline package.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -61,11 +61,13 @@
     "ASTRA-F8-CAD-FLOW-BOUNDARY-REFUSAL.md",
     "ASTRA-F8-VISCOUS-EXPORT-LINEAGE.md",
     "ASTRA-F8-RC27-OFFLINE-RECHECK.md",
-    "ASTRA-F8-CONFORMAL-VTU-EXPORT.md"
+    "ASTRA-F8-CONFORMAL-VTU-EXPORT.md",
+    "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
+    "ASTRA-F8-RC28-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 154,
-    "PARTIALLY_REPAIRED": 7,
+    "FIXED_AND_REGRESSION_VERIFIED": 156,
+    "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
   "items": [
@@ -2725,6 +2727,12 @@
       "rc22_retest": {
         "evidence": "RC22/runtime-mode-green.xml (native_cad_tests)",
         "scope": "Native propulsion capability and zero-thrust refusals; prospective measured propulsion remains open."
+      },
+      "pending_bench_allocation_reproduction": {
+        "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+        "observed": "A declared 89 N project bench thrust was held constant at 4800, 2400 and 800 RPM. The authoritative invention payload assigned 89 N to each of the four effectors, totaling 356 N from a single declared project-level value.",
+        "evidence": ".local/results/astra-f8-remaining/alternate-propulsion-operating-point/after-authoritative/probe.log",
+        "status": "REPRODUCED_REPAIR_PENDING"
       }
     },
     {
@@ -3230,6 +3238,13 @@
         "related_verified_finding": "A118",
         "verified": "Windows and WSL exported the 948-cell plate and 387104-cell Fine quad as traced RANS VTU snapshots. An independent VTK reader matched every flow array to the retained state. The quad retains 188 partitioned bricks and a nonconverged development status.",
         "remaining_limitation": "Transient and potential-only volume export, converged quad flow, other assembly meshes and physical acceptance retain their existing scope."
+      },
+      "participant_convergence_followup": {
+        "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+        "report": "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
+        "related_verified_finding": "A119",
+        "verified": "Four live convergence combinations and their persisted solver labels, mesh and result hashes passed in Windows and WSL. Both older and modern contradictory aggregate records reopened PARTIAL. Fresh multirotor and fixed-wing RK4 runs verified the v5 result identity, superseding the original v4 digest criterion.",
+        "remaining_limitation": "Broader N06 study lineage, arbitrary geometry and cross-platform numerical reproducibility remain separate requirements."
       }
     },
     {
@@ -3466,6 +3481,12 @@
         "title": "Alternative thrust estimates and selected study configuration diverge",
         "status": "RESOLVED_VERIFIED",
         "resolution": "Consistent rotor operating point / torque / thrust formulas shared across workbench views."
+      },
+      "pending_bench_allocation_reproduction": {
+        "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+        "observed": "A declared 89 N project bench thrust was held constant at 4800, 2400 and 800 RPM. The authoritative invention payload assigned 89 N to each of the four effectors, totaling 356 N from a single declared project-level value.",
+        "evidence": ".local/results/astra-f8-remaining/alternate-propulsion-operating-point/after-authoritative/probe.log",
+        "status": "REPRODUCED_REPAIR_PENDING"
       }
     },
     {
@@ -4734,8 +4755,8 @@
           "study-v5.log"
         ]
       ],
-      "final_status": "PARTIALLY_REPAIRED",
-      "remaining_limitation": "Full workflow and export verification, long run memory, historical migration.",
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The named software convergence, reload and trajectory identity criteria are verified. Independent physical qualification, broader N06 study workflows and cross-platform numerical reproducibility remain open.",
       "evidence": [
         "study/race-red.log",
         "study/race-fixed.log",
@@ -4837,7 +4858,15 @@
         "related_verified_finding": "A118",
         "verified": "Windows and WSL exported the 948-cell plate and 387104-cell Fine quad as traced RANS VTU snapshots. An independent VTK reader matched every flow array to the retained state. The quad retains 188 partitioned bricks and a nonconverged development status.",
         "remaining_limitation": "Transient and potential-only volume export, converged quad flow, other assembly meshes and physical acceptance retain their existing scope."
-      }
+      },
+      "participant_convergence_followup": {
+        "source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+        "report": "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
+        "related_verified_finding": "A119",
+        "verified": "Four live convergence combinations and their persisted solver labels, mesh and result hashes passed in Windows and WSL. Both older and modern contradictory aggregate records reopened PARTIAL. Fresh multirotor and fixed-wing RK4 runs verified the v5 result identity, superseding the original v4 digest criterion.",
+        "remaining_limitation": "Broader N06 study lineage, arbitrary geometry and cross-platform numerical reproducibility remain separate requirements."
+      },
+      "previous_final_status": "PARTIALLY_REPAIRED"
     },
     {
       "id": "F8-05",
@@ -10932,6 +10961,46 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_6ead1e6_CONFORMAL_VTU.zip": "9672e24da3f91c64f5280cf2edbf67231c996d686e02d48a94701cbdb6e50558"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A119",
+      "severity": "High",
+      "origin": "F8-04 participant convergence and saved history replay",
+      "description": "A conflicting saved conformal record can present an aggregate COMPLETED / CONVERGED result despite an explicit active structural participant refusal.",
+      "reproduction": "Run a rounded plate with an invalid fixed-face ID and save its partial history. Set only its aggregate convergence and execution flags to success, then reopen and export the report.",
+      "expected_result": "The recorded failure constrains the aggregate status. Preserve solver, occurrence, mesh and result identities and the original raw record.",
+      "baseline_actual_result": "The live study correctly reported PARTIAL / NOT_CONVERGED. The same record reopened COMPLETED / CONVERGED despite UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS.",
+      "root_cause": "The workbench decoded aggregate flags independently of the recorded structural termination and availability.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp"
+      ],
+      "implemented_repair": [
+        "Persist participant outcomes and compute displayed status from known participant failures on reopen and HTML export."
+      ],
+      "relevant_commit": [
+        "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2"
+      ],
+      "post_repair_result": "The four coupled cases, old and current conflicting records, Windows fluid-only control, study identity, and RK4 v5 repeatability passed. Windows Results and Windows and WSL HTML report the failure. The raw record survives.",
+      "regression_test": [
+        "before/probe.log",
+        "after/probe.log",
+        "wsl.log",
+        "html-verification.log",
+        "html-wsl.log",
+        "native.xml",
+        "python.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Convergence evidence applies to the tested cases. Broader scientific qualification and N06 lineage scope remain open.",
+      "evidence": [
+        "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_1c15dad_PARTICIPANT_CONVERGENCE.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_1c15dad_PARTICIPANT_CONVERGENCE.zip": "6a809c602a7f9b7d61f60eb212132ac027187a7d3dc7cb6cb31076beed9cfee2"
       },
       "historical_claim": {}
     }

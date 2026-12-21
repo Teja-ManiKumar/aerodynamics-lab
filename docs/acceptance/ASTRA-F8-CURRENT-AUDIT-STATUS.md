@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC27 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC28 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 154 |
-| Partially repaired | 7 |
+| Fixed and regression-verified | 156 |
+| Partially repaired | 6 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 171 |
+| Total across the expanded audit | 172 |
 
-The 154 verified fixes represent 90.1% of the expanded defect register. The other 17 findings account for 9.9%. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 156 verified fixes represent 90.7% of the expanded defect register. The other 16 findings account for 9.3%. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -74,15 +74,17 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Viscous CFD export lineage](ASTRA-F8-VISCOUS-EXPORT-LINEAGE.md)
 - [RC27 standalone Windows package and offline replay](ASTRA-F8-RC27-OFFLINE-RECHECK.md)
 - [Conformal RANS VTU export on Windows and WSL](ASTRA-F8-CONFORMAL-VTU-EXPORT.md)
+- [Conformal participant convergence and saved history](ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md)
+- [RC28 standalone Windows package and offline replay](ASTRA-F8-RC28-OFFLINE-RECHECK.md)
 
 ## Open requirements
 
 | Findings | Remaining evidence or capability |
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
-| N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
+| N02, N09 | The bench-thrust RPM ambiguity and fourfold allocation of a declared project thrust require repair. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06, F8-04 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, transient and potential-only exports and broader session and platform coverage. |
+| N06 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, transient and potential-only exports and broader session and platform coverage. |
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
