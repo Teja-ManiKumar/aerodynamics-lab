@@ -826,6 +826,86 @@ static void check_native_solve_handle_reuse() {
 }
 #endif
 
+static void check_saved_exact_study_mesh_recheck() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_mesh_" + lab::generate_uuid_v4());
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(root);
+        wb->set_no_python_mode(true);
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
+        const auto mesh_payload = root / "occt.json";
+        LAB_CHECK(lab::atomic_write_file(mesh_payload, R"({
+            "ok": true, "is_valid": true, "brep_check_valid": true,
+            "volume_m3": 0.000166666666666667, "mass_kg": 0.45,
+            "vertices": [0,0,0,0,0,1,0, 0.1,0,0,0,0,1,0, 0,0.1,0,0,0,1,0, 0,0,0.1,0,0,1,0],
+            "indices": [0,2,1, 0,1,3, 0,3,2, 1,2,3]
+        })").ok);
+        const auto preview_mesh = wb->analysis_scene.analysis_mesh_sha256;
+        LAB_CHECK(aerolab::load_occt_mesh_json(mesh_payload, wb->brep_cache));
+        wb->rebuild_geometry();
+        const auto exact_mesh = wb->analysis_scene.analysis_mesh_sha256;
+        LAB_CHECK(!exact_mesh.empty() && preview_mesh != exact_mesh);
+
+        lab::DocumentEvidenceRecord study;
+        study.evidence_id = lab::generate_uuid_v4();
+        study.revision_id = wb->doc_meta.revision_id;
+        study.document_revision = wb->doc_meta.document_revision;
+        study.engineering_input_sha256 = wb->doc_meta.engineering_input_sha256;
+        study.solver_id = "lab_core_nonlinear_fea";
+        study.metrics.set("analysis_mesh_sha256", exact_mesh);
+        study.metrics.set("result_sha256", std::string(64, 'b'));
+        study.metrics.set("iterative_convergence_status", "CONVERGED");
+        wb->doc_meta.evidence_records.push_back(study);
+        auto historical = study;
+        historical.evidence_id = lab::generate_uuid_v4();
+        historical.status = "STALE";
+        wb->doc_meta.evidence_records.push_back(historical);
+
+        const auto project = root / "exact.json";
+        LAB_CHECK(wb->save_project_file(project) && wb->open_project_file(project));
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE" && wb->study_mesh_recheck_pending(0));
+        LAB_CHECK(wb->study_evidence_status(1) == "STALE" && !wb->study_mesh_recheck_pending(1));
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == preview_mesh);
+        const auto pending_report = wb->build_engineering_report_request(root / "report.html");
+        LAB_CHECK((*pending_report.find("vv_rows")->as_array()->front().as_array())[2].get_string().find(
+            "Analysis mesh status: Rebuild exact CAD") != std::string::npos);
+        const auto pending_copy = root / "pending.json";
+        LAB_CHECK(wb->save_project_copy_preserving_id(pending_copy) && wb->open_project_file(pending_copy));
+        LAB_CHECK(wb->study_mesh_recheck_pending(0) && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(aerolab::load_occt_mesh_json(mesh_payload, wb->brep_cache));
+        const auto exact_cache = wb->brep_cache;
+        wb->brep_cache.vertices[1].px += 0.01f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE" && wb->study_mesh_recheck_pending(0));
+        wb->brep_cache = exact_cache;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->study_evidence_status(0) == "CURRENT" && !wb->study_mesh_recheck_pending(0));
+        LAB_CHECK(wb->study_evidence_status(1) == "STALE" && !wb->study_mesh_recheck_pending(1));
+        LAB_CHECK(wb->study_history[0].study_id == study.evidence_id && wb->study_history[0].converged);
+        LAB_CHECK(wb->study_history[0].result_sha256 == std::string(64, 'b') && !wb->cfd_fea_cache.has_field);
+
+        LAB_CHECK(wb->save_version_snapshot("Exact mesh study"));
+        const auto versions = wb->list_versions();
+        LAB_CHECK(versions.size() == 1 && wb->restore_version_snapshot(versions.front()));
+        LAB_CHECK(wb->study_mesh_recheck_pending(0) && !wb->study_mesh_recheck_pending(1));
+        LAB_CHECK(wb->autosave_session() && wb->restore_recovery_for_project(wb->doc_meta.project_id));
+        LAB_CHECK(wb->study_mesh_recheck_pending(0) && !wb->cfd_fea_cache.has_field);
+
+        LAB_CHECK(wb->open_project_file(project) && wb->study_mesh_recheck_pending(0));
+        const float original_width = wb->params.active_part.width_m;
+        wb->params.active_part.width_m *= 0.9f;
+        wb->rebuild_geometry();
+        LAB_CHECK(!wb->study_mesh_recheck_pending(0));
+        wb->params.active_part.width_m = original_width;
+        wb->rebuild_geometry();
+        wb->brep_cache = exact_cache;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == exact_mesh);
+        LAB_CHECK(wb->study_evidence_status(0) == "STALE" && !wb->study_mesh_recheck_pending(0));
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+
 static void check_legacy_structural_material_consistency() {
     const auto root = std::filesystem::temp_directory_path() / ("aerolab_material_" + lab::generate_uuid_v4());
     {
@@ -875,6 +955,7 @@ static void check_legacy_structural_material_consistency() {
 }
 
 int main() {
+    check_saved_exact_study_mesh_recheck();
     check_legacy_structural_material_consistency();
     check_version_restore_preserves_recovery_conflict();
 #ifdef _WIN32

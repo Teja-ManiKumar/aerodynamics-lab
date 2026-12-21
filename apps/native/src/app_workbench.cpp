@@ -286,7 +286,7 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     shading_mode = sh_cand;
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
-    rebuild_geometry();
+    rebuild_geometry(true);
     restore_study_history();
     export_banner = "Restored recovery snapshot for project " + doc_meta.project_id;
     return true;
@@ -323,7 +323,7 @@ bool AppWorkbench::restore_last_session() {
             ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
         }
         last_engineering_rev_hash_ = compute_design_revision_hash(params);
-        rebuild_geometry();
+        rebuild_geometry(true);
         restore_study_history();
         export_banner = "Restored and migrated legacy autosave session cleanly.";
         return true;
@@ -429,7 +429,7 @@ bool AppWorkbench::open_project_file_checked(const std::filesystem::path &path,
     shading_mode = sh_cand;
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
-    rebuild_geometry();
+    rebuild_geometry(true);
     restore_study_history();
     // Change detection uses the in-memory serialization. The conflict guard
     // separately keeps the original file digest, including for migrated files.
@@ -469,6 +469,13 @@ std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &re
         return "STALE";
     }
     return record.status;
+}
+
+constexpr auto kMeshRecheckPending = "analysis_mesh_recheck_pending";
+
+bool mesh_recheck_pending(const lab::DocumentEvidenceRecord &record) {
+    const auto *pending = record.metrics.find(kMeshRecheckPending);
+    return record.status == "STALE" && pending && pending->get_bool();
 }
 
 std::string_view pressure_lineage_status(const std::vector<lab::DocumentEvidenceRecord> &records,
@@ -574,6 +581,12 @@ std::string_view AppWorkbench::study_pressure_lineage_status(std::size_t index) 
     return pressure_lineage_status(doc_meta.evidence_records, index);
 }
 
+bool AppWorkbench::study_mesh_recheck_pending(std::size_t index) const {
+    return index < study_history.size() && index < doc_meta.evidence_records.size() &&
+        study_history[index].study_id == doc_meta.evidence_records[index].evidence_id &&
+        mesh_recheck_pending(doc_meta.evidence_records[index]);
+}
+
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
     report.set("project_name", params.project_name);
@@ -610,6 +623,9 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         append("Revision ID", record.revision_id);
         append("Engineering input SHA-256", record.engineering_input_sha256);
         append("Iterative convergence", study_iterative_status(record));
+        if (mesh_recheck_pending(record)) {
+            append("Analysis mesh status", "Rebuild exact CAD to check the recorded analysis mesh");
+        }
         append("Pressure lineage", pressure_lineage_status(doc_meta.evidence_records, index));
         append("Recorded summary", record.summary);
         const std::pair<const char *, const char *> fields[]{
@@ -1393,6 +1409,10 @@ void AppWorkbench::update_selection_presentation() {
 }
 
 void AppWorkbench::rebuild_geometry() {
+    rebuild_geometry(false);
+}
+
+void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
     const auto t_reb0 = std::chrono::steady_clock::now();
     auto &part = params.active_part;
     lab::StructuralMaterialSpec material{};
@@ -1420,7 +1440,9 @@ void AppWorkbench::rebuild_geometry() {
         doc_meta.engineering_input_sha256.clear();
     }
     const bool engineering_changed = !previous_input.empty() && previous_input != doc_meta.engineering_input_sha256;
-    if (last_engineering_rev_hash_ != 0 && (cur_rev != last_engineering_rev_hash_ || engineering_changed)) {
+    const bool design_changed = last_engineering_rev_hash_ != 0 &&
+        (cur_rev != last_engineering_rev_hash_ || engineering_changed);
+    if (design_changed) {
         if (!doc_meta.revision_id.empty()) {
             doc_meta.parent_revision_id = doc_meta.revision_id;
         }
@@ -1460,14 +1482,31 @@ void AppWorkbench::rebuild_geometry() {
     }
     // Exact CAD can replace a procedural mesh without changing the document inputs.
     // Check saved studies even when there are no live fields, such as after Open.
+    const bool can_rebuild_exact_part = params.family == VehicleFamily::CustomPart || params.attach_custom_part;
+    const bool exact_part_valid = brep_cache.has_occt_mesh && brep_cache.occt_exact_brep &&
+        brep_cache.validity_status == GeometryValidityStatus::ValidAuthoritative &&
+        analysis_scene.has_authoritative_custom_mass;
     for (auto &ev : doc_meta.evidence_records) {
-        if (ev.status != "CURRENT") continue;
+        const bool pending = mesh_recheck_pending(ev);
+        if (ev.status != "CURRENT" && !pending) continue;
         const auto *digest = ev.metrics.find("analysis_mesh_sha256");
         const auto recorded_mesh = digest ? digest->get_string() : std::string{};
+        const bool same_input = !ev.engineering_input_sha256.empty() &&
+            ev.engineering_input_sha256 == doc_meta.engineering_input_sha256;
         const bool mesh_changed = !recorded_mesh.empty() && recorded_mesh != analysis_scene.analysis_mesh_sha256;
-        const bool input_changed = discard_live_fields && ev.engineering_input_sha256 != doc_meta.engineering_input_sha256;
-        if (mesh_changed || input_changed) {
+        if (pending) {
+            const bool rechecked = same_input && !recorded_mesh.empty() && !mesh_changed && exact_part_valid;
+            if (design_changed || !same_input || !can_rebuild_exact_part || rechecked) {
+                auto &metrics = std::get<lab::json::Object>(ev.metrics.data);
+                std::erase_if(metrics, [](const auto &field) { return field.first == kMeshRecheckPending; });
+                if (rechecked && !design_changed && can_rebuild_exact_part) ev.status = "CURRENT";
+            }
+        } else if (mesh_changed || (discard_live_fields && !same_input)) {
             ev.status = "STALE";
+            // Opening a project restores the recipe before its exact CAD mesh.
+            if (reopening_saved_project && mesh_changed && same_input && can_rebuild_exact_part) {
+                ev.metrics.set(kMeshRecheckPending, true);
+            }
         }
     }
     scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,

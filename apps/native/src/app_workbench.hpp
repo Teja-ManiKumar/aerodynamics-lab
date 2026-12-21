@@ -55,6 +55,7 @@ public:
     lab::json::Value build_engineering_report_request(const std::filesystem::path &output) const;
     std::string_view study_evidence_status(std::size_t index) const;
     std::string_view study_pressure_lineage_status(std::size_t index) const;
+    bool study_mesh_recheck_pending(std::size_t index) const;
 
     // State manipulation + undo/redo + Phase 2 Document Lifecycle
     void switch_family(VehicleFamily family);
@@ -210,6 +211,7 @@ public:
     std::string export_banner;
 
 private:
+    void rebuild_geometry(bool reopening_saved_project);
     struct CfdMacroInput {
         double airspeed_m_s;
         double alpha_deg;

@@ -2493,6 +2493,9 @@ void AppWorkbench::draw_results_panel() {
                 ImGui::TextUnformatted(it->kind.c_str());
                 ImGui::TextUnformatted(it->solver_label.c_str());
                 ImGui::Text("Study %s", it->study_id.c_str());
+                if (study_mesh_recheck_pending(index)) {
+                    ImGui::TextWrapped("Rebuild exact CAD to check the recorded analysis mesh.");
+                }
                 const auto pressure_lineage = study_pressure_lineage_status(index);
                 if (!pressure_lineage.empty()) {
                     ImGui::Text("Pressure lineage: %.*s", static_cast<int>(pressure_lineage.size()), pressure_lineage.data());
