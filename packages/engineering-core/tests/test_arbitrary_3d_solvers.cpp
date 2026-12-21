@@ -8,6 +8,7 @@
 
 #include "lab/test_assert.hpp"
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 
@@ -39,6 +40,28 @@ int main() {
     const auto outlet_wall = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {}, {5}, 36.0, 5.0);
     LAB_CHECK(!inlet_wall.valid && inlet_wall.cell_p_pa.empty());
     LAB_CHECK(!outlet_wall.valid && outlet_wall.cell_p_pa.empty());
+
+    {
+        lab::UnstructuredCompRansConfig config;
+        config.mach_freestream = 0.05;
+        config.max_iters = 2;
+        auto field = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(field.valid);
+        const std::string digest(64, 'a');
+        const lab::ConformalRansVtuIdentity identity{
+            "3060461f-aa20-4698-b81f-2ba5ef683190", digest, digest, digest, digest};
+        const std::filesystem::path path = "test_conformal_rans.vtu";
+        LAB_CHECK(lab::export_conformal_rans_vtu(cfd_mesh, field, path, identity));
+        const auto inspection = lab::inspect_vtu_file(path.string(), &cfd_mesh);
+        LAB_CHECK(inspection.valid && inspection.has_pressure_field && inspection.has_velocity_field);
+        LAB_CHECK(inspection.n_polyhedron_cells > 0 && inspection.max_cell_volume_rel_diff < 1e-5);
+        const auto file_size = std::filesystem::file_size(path);
+        field.cell_p_pa.pop_back();
+        LAB_CHECK(!lab::export_conformal_rans_vtu(cfd_mesh, field, path, identity));
+        LAB_CHECK(!lab::export_conformal_cfd_mesh_vtu(cfd_mesh, path.string(), &field.cell_p_pa, &field.cell_vel_m_s));
+        LAB_CHECK(std::filesystem::file_size(path) == file_size);
+        std::filesystem::remove(path);
+    }
 
     // An oblique plate bisects a background brick while the farfield remains connected.
     {

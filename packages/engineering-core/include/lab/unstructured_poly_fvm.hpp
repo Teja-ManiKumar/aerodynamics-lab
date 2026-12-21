@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lab {
@@ -82,6 +84,21 @@ bool export_conformal_cfd_mesh_vtu(
     const std::string &vtu_path,
     const std::vector<double> *cell_pressure_pa = nullptr,
     const std::vector<std::array<double, 3>> *cell_velocity_m_s = nullptr);
+
+struct UnstructuredCompRansResult;
+
+struct ConformalRansVtuIdentity {
+    std::string_view study_id;
+    std::string_view engineering_input_sha256;
+    std::string_view result_sha256;
+    std::string_view analysis_mesh_sha256;
+    std::string_view computational_mesh_sha256;
+};
+
+// Write the retained finite-volume state and its source study as VTU field data.
+bool export_conformal_rans_vtu(
+    const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
+    const std::filesystem::path &path, ConformalRansVtuIdentity identity);
 
 struct VtuInspectionResult {
     bool valid = false;

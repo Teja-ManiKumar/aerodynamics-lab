@@ -603,32 +603,39 @@ bool AppWorkbench::study_mesh_recheck_pending(std::size_t index) const {
         mesh_recheck_pending(doc_meta.evidence_records[index]);
 }
 
-std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
+const lab::DocumentEvidenceRecord *AppWorkbench::current_retained_cfd_source(std::string_view solver_id) const {
     const auto &cache = cfd_fea_cache;
-    const auto &field = cache.viscous_res;
-    export_banner = "CFD export requires a current viscous study with a retained volume field.";
-    if (!cache.has_field || !cache.has_viscous_3d || cache.cfd_running ||
+    if (!cache.has_field || cache.cfd_running ||
         cache.project_id != doc_meta.project_id || params.has_cad_flow_port_picks() ||
         cache.design_rev_hash != compute_design_revision_hash(params) ||
         cache.analysis_mesh_sha256.empty() || cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256 ||
         cache.engineering_input_sha256.empty() || cache.engineering_input_sha256 != doc_meta.engineering_input_sha256 ||
-        cache.cfd_result_sha256.empty()) return {};
+        cache.cfd_result_sha256.empty()) return nullptr;
 
     const auto document = lab::json::parse(
         WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    if (!document || lab::compute_v2_engineering_input_sha256(*document) != cache.engineering_input_sha256) return {};
+    if (!document || lab::compute_v2_engineering_input_sha256(*document) != cache.engineering_input_sha256) return nullptr;
 
     // A structural child can retain the field from its original CFD study.
     const auto &source_id = cache.cfd_source_study_id.empty() ? cache.active_study_id : cache.cfd_source_study_id;
     const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
                                     [&](const auto &record) { return record.evidence_id == source_id; });
-    if (source == doc_meta.evidence_records.end() || source->solver_id != "lab_core_viscous_cfd" ||
-        source->status != "CURRENT" || source->engineering_input_sha256 != cache.engineering_input_sha256) return {};
+    if (source == doc_meta.evidence_records.end() || source->solver_id != solver_id ||
+        source->status != "CURRENT" || source->engineering_input_sha256 != cache.engineering_input_sha256) return nullptr;
     const auto *mesh = source->metrics.find("analysis_mesh_sha256");
     const auto *result = source->metrics.find("result_sha256");
     if (!mesh || mesh->get_string() != cache.analysis_mesh_sha256 ||
-        !result || result->get_string() != cache.cfd_result_sha256) return {};
+        !result || result->get_string() != cache.cfd_result_sha256) return nullptr;
+    return &*source;
+}
 
+std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
+    const auto &cache = cfd_fea_cache;
+    const auto &field = cache.viscous_res;
+    export_banner = "CFD export requires a current viscous study with a retained volume field.";
+    if (!cache.has_viscous_3d) return {};
+    const auto *source = current_retained_cfd_source("lab_core_viscous_cfd");
+    if (!source) return {};
     const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
     const auto dir = exports / ("viscous-" + lab::generate_uuid_v4());
     const auto output = dir / (collection ? "field.pvd" : "field.vtk");
@@ -653,6 +660,39 @@ std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
     export_banner = std::string("Unvalidated CFD snapshot ") + (field.converged ? "" : "(not converged) ") +
                     std::string(label.begin(), label.end());
     return output;
+}
+
+std::filesystem::path AppWorkbench::export_conformal_flow_field() {
+    const auto &cache = cfd_fea_cache;
+    const auto &field = cache.last_unstruct_rans;
+    export_banner = "Export requires a current Conformal RANS study with a retained volume field.";
+    if (!field.valid) return {};
+    const auto *source = current_retained_cfd_source("lab_core_conformal_3d");
+    if (!source) return {};
+    const auto *computational_mesh = source->metrics.find("computational_mesh_sha256");
+    if (!computational_mesh) return {};
+    const auto computational_mesh_sha = computational_mesh->get_string();
+    const lab::ConformalRansVtuIdentity identity{
+        source->evidence_id, source->engineering_input_sha256, cache.cfd_result_sha256,
+        cache.analysis_mesh_sha256, computational_mesh_sha};
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto dir = exports / ("conformal-" + lab::generate_uuid_v4());
+    const auto pending = dir / "field.vtu.partial";
+    const auto output = dir / "field.vtu";
+    const auto pending_path = lab::to_fs_path(pending);
+    std::error_code ec;
+    if (lab::export_conformal_rans_vtu(cache.last_cfd_mesh, field, pending, identity)) {
+        std::filesystem::rename(pending_path, lab::to_fs_path(output), ec);
+        if (!ec) {
+            const auto label = output.u8string();
+            export_banner = std::string("Unvalidated Conformal RANS snapshot ") +
+                (field.converged ? "" : "(fluid not converged) ") + std::string(label.begin(), label.end());
+            return output;
+        }
+    }
+    std::filesystem::remove(pending_path, ec);
+    export_banner = "Conformal VTU export failed. Check the retained volume field and writable export directory.";
+    return {};
 }
 
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {

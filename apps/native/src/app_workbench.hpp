@@ -234,7 +234,9 @@ private:
                                    const lab::DocumentVersionEntry *version);
     void prepare_project_replacement(const std::string &project_id);
     void restore_study_history();
+    const lab::DocumentEvidenceRecord *current_retained_cfd_source(std::string_view solver_id) const;
     std::filesystem::path export_viscous_field(bool collection);
+    std::filesystem::path export_conformal_flow_field();
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
     bool reject_unresolved_custom_structure(const char *solver_name);
     bool reject_saved_cad_flow_port_picks();

@@ -2491,6 +2491,13 @@ void AppWorkbench::draw_results_panel() {
                            study.aero_solver_label.empty() ? "Unavailable" : study.aero_solver_label.c_str(),
                            study.structural_solver_label.empty() ? "Unavailable" : study.structural_solver_label.c_str(),
                            load);
+        if (study.last_unstruct_rans.valid && !study.cfd_result_sha256.empty()) {
+            ImGui::BeginDisabled(study.cfd_running);
+            if (ImGui::Button("Export Conformal Flow (.vtu)", ImVec2(-1.0f, 0.0f))) {
+                export_conformal_flow_field();
+            }
+            ImGui::EndDisabled();
+        }
         if (!cfd_fea_cache.cfd_source_study_id.empty()) {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextDisabled("Coupled from CFD Study: %s", short_sha(cfd_fea_cache.cfd_source_study_id).c_str());
