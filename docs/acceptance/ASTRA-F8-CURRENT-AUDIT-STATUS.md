@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 143 verified fixes represent 86.7% of the expanded defect register. The other 22 findings account for 13.3%. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest Windows replay verified standalone part gravity and fresh CFD pressure attribution (A09, N06, UI03). The latest production source with targeted verification is `5c04e7bf42c89111fe1ea11ccd3eb7d493a25b8d`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest Windows replay verified signed propeller blade twist, including STEP interchange and Save/Open (N03, UI14). The latest production source with targeted verification is `d018a1d9c92fb6a34b400131e20ce3a253f96fce`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -54,6 +54,7 @@ The latest Windows replay verified standalone part gravity and fresh CFD pressur
 - [Exact fixed-pitch propeller CAD and STEP interchange](ASTRA-F8-FIXED-PITCH-PROPELLER-CAD.md)
 - [Structural mass and gravity for exact single solids](ASTRA-F8-CLIPPED-SOLID-MASS.md)
 - [Standalone part structural loads and aerodynamic evidence](ASTRA-F8-STANDALONE-PART-LOADS.md)
+- [Exact propeller CAD with spanwise twist](ASTRA-F8-TWISTED-PROPELLER-CAD.md)
 
 ## Open requirements
 
@@ -61,7 +62,7 @@ The latest Windows replay verified standalone part gravity and fresh CFD pressur
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09, A22 | Matched hardware and measured propulsion, controller and flight-condition evidence, plus broader flight input qualification. |
-| N03, UI14, A30 | Propeller geometry with spanwise twist, broader shell and topology edits, and validated stiffness and stress across materials and meshes. |
+| N03, UI14, A30 | Broader propeller and shell topology edits, and validated stiffness and stress across materials and meshes. |
 | D15, N08 | The stock quad needs viscous meshing that resolves its split cells and adequately represents the wall surface. The workbench now identifies the affected areas. Structural analysis needs resolved CAD overlaps, converged stiffness, validated joints and assembly load transfer. |
 | N06, F8-04 | Additional historical versions, larger coupled geometries, export variants, longer sessions and other target environments. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
