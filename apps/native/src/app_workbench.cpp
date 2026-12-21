@@ -471,6 +471,48 @@ std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &re
     return record.status;
 }
 
+std::string_view pressure_lineage_status(const std::vector<lab::DocumentEvidenceRecord> &records,
+                                         std::size_t index) {
+    const auto &study = records[index];
+    const auto *source_id = study.metrics.find("cfd_source_study_id");
+    const auto *upstream = study.metrics.find("upstream_result_sha256");
+    const auto *load_source = study.metrics.find("load_source");
+    const bool pressure_loaded = load_source &&
+        load_source->get_string() == "CFD_Surface_Pressure_MomentConservingTransfer";
+    // Coupled runs can calculate their own pressure internally without a separate source study.
+    if (!source_id && !upstream && !(pressure_loaded && study.solver_id == "lab_core_nonlinear_fea")) return {};
+
+    const auto id = source_id ? source_id->get_string() : std::string{};
+    const auto digest = upstream ? upstream->get_string() : std::string{};
+    if (id.empty() || digest.empty()) return "Missing source study ID or result digest";
+    if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        return "Invalid source result digest";
+    }
+    if (id == study.evidence_id) return "Source points to this study";
+    const lab::DocumentEvidenceRecord *source = nullptr;
+    for (const auto &candidate : records) {
+        if (candidate.evidence_id != id) continue;
+        if (source) return "Duplicate source study ID";
+        source = &candidate;
+    }
+    if (!source) return "Source study missing from project";
+    if (source->solver_id != "lab_core_viscous_cfd" && source->solver_id != "lab_core_conformal_3d" &&
+        source->solver_id != "python_vlm_fea_screening") return "Source study does not produce pressure";
+    const auto *field = source->metrics.find("fluid_field_available");
+    if (!field) field = source->metrics.find("field_available");
+    if (field && field->is_bool() && !field->get_bool()) return "Source study has no pressure field";
+    const auto *source_result = source->metrics.find("result_sha256");
+    if (!source_result || source_result->get_string().empty()) return "Source study has no result digest";
+    if (source_result->get_string() != digest) return "Source result digest mismatch";
+    if (!study.engineering_input_sha256.empty() && !source->engineering_input_sha256.empty() &&
+        study.engineering_input_sha256 != source->engineering_input_sha256) return "Source engineering input mismatch";
+    const auto *source_mesh = source->metrics.find("analysis_mesh_sha256");
+    const auto *study_mesh = study.metrics.find("analysis_mesh_sha256");
+    if (source_mesh && study_mesh && !source_mesh->get_string().empty() && !study_mesh->get_string().empty() &&
+        source_mesh->get_string() != study_mesh->get_string()) return "Source analysis mesh mismatch";
+    return "Matches recorded source";
+}
+
 std::string viscous_mesh_failure_detail(const lab::ViscousCfdResult &result) {
     std::ostringstream detail;
     detail.imbue(std::locale::classic());
@@ -526,6 +568,12 @@ std::string_view AppWorkbench::study_evidence_status(std::size_t index) const {
     return effective_evidence_status(record, doc_meta.engineering_input_sha256);
 }
 
+std::string_view AppWorkbench::study_pressure_lineage_status(std::size_t index) const {
+    if (index >= study_history.size() || index >= doc_meta.evidence_records.size() ||
+        study_history[index].study_id != doc_meta.evidence_records[index].evidence_id) return {};
+    return pressure_lineage_status(doc_meta.evidence_records, index);
+}
+
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
     report.set("project_name", params.project_name);
@@ -544,14 +592,17 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
 
     lab::json::Array rows;
     rows.reserve(doc_meta.evidence_records.size());
-    for (const auto &record : doc_meta.evidence_records) {
+    for (std::size_t index = 0; index < doc_meta.evidence_records.size(); ++index) {
+        const auto &record = doc_meta.evidence_records[index];
         std::string status(effective_evidence_status(record, doc_meta.engineering_input_sha256));
 
         std::string observation;
-        const auto append = [&observation](const char *label, const std::string &value) {
+        const auto append = [&observation](const char *label, std::string_view value) {
             if (value.empty()) return;
             if (!observation.empty()) observation += '\n';
-            observation += std::string(label) + ": " + value;
+            observation += label;
+            observation += ": ";
+            observation += value;
         };
         append("Study ID", record.evidence_id);
         append("Solver ID", record.solver_id);
@@ -559,6 +610,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         append("Revision ID", record.revision_id);
         append("Engineering input SHA-256", record.engineering_input_sha256);
         append("Iterative convergence", study_iterative_status(record));
+        append("Pressure lineage", pressure_lineage_status(doc_meta.evidence_records, index));
         append("Recorded summary", record.summary);
         const std::pair<const char *, const char *> fields[]{
             {"execution_status", "Execution"},

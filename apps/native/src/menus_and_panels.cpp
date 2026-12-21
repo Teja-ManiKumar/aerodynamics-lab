@@ -2493,8 +2493,12 @@ void AppWorkbench::draw_results_panel() {
                 ImGui::TextUnformatted(it->kind.c_str());
                 ImGui::TextUnformatted(it->solver_label.c_str());
                 ImGui::Text("Study %s", it->study_id.c_str());
+                const auto pressure_lineage = study_pressure_lineage_status(index);
+                if (!pressure_lineage.empty()) {
+                    ImGui::Text("Pressure lineage: %.*s", static_cast<int>(pressure_lineage.size()), pressure_lineage.data());
+                }
                 if (!it->cfd_source_study_id.empty()) {
-                    ImGui::Text("Source CFD %s", it->cfd_source_study_id.c_str());
+                    ImGui::Text("Recorded source CFD %s", it->cfd_source_study_id.c_str());
                 }
                 ImGui::Text("Field at publication %s",
                                     it->field_available ? "available" : "unconfirmed");

@@ -569,6 +569,7 @@ static void check_project_replacement_isolation() {
         LAB_CHECK(source_observation.find("Iterative convergence: NOT_CONVERGED") != std::string::npos);
         LAB_CHECK(source_observation.find("Result SHA-256: " + upstream_digest) != std::string::npos);
         LAB_CHECK(structural_observation.find("Study ID: " + downstream_study) != std::string::npos);
+        LAB_CHECK(structural_observation.find("Pressure lineage: Matches recorded source") != std::string::npos);
         LAB_CHECK(structural_observation.find("Source CFD study ID: " + restored_study) != std::string::npos);
         LAB_CHECK(structural_observation.find("Upstream result SHA-256: " + upstream_digest) != std::string::npos);
         LAB_CHECK(structural_observation.find("Result SHA-256: " + downstream_digest) != std::string::npos);
@@ -697,6 +698,48 @@ static void check_project_replacement_isolation() {
         LAB_CHECK(mesh_rows && mesh_rows->size() == 2);
         LAB_CHECK((*(*mesh_rows)[0].as_array())[1].get_string() == "STALE");
         LAB_CHECK((*(*mesh_rows)[1].as_array())[1].get_string() == "CURRENT");
+
+        // Disagreeing pressure identities can survive an otherwise valid v2
+        // round trip. Keep the historical values and expose the disagreement.
+        LAB_CHECK(wb->open_project_file(restored_path));
+        wb->doc_meta.evidence_records.back().metrics.set("upstream_result_sha256", std::string(64, 'c'));
+        const auto conflict_path = root / "pressure-conflict.json";
+        LAB_CHECK(wb->save_project_file(conflict_path));
+        LAB_CHECK(wb->open_project_file(conflict_path));
+        LAB_CHECK(wb->study_history.back().cfd_source_study_id == restored_study);
+        LAB_CHECK(wb->study_history.back().upstream_result_sha256 == std::string(64, 'c'));
+        const auto conflict_report = wb->build_engineering_report_request(report_path);
+        const auto &conflict_row = *conflict_report.find("vv_rows")->as_array()->back().as_array();
+        LAB_CHECK(conflict_row[2].get_string().find("Pressure lineage: Source result digest mismatch") != std::string::npos);
+        LAB_CHECK(conflict_row[2].get_string().find("Upstream result SHA-256: " + std::string(64, 'c')) != std::string::npos);
+        LAB_CHECK(wb->study_history.back().iterative_status == "CONVERGED" && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source result digest mismatch");
+
+        auto &records = wb->doc_meta.evidence_records;
+        records[1].metrics.set("upstream_result_sha256", upstream_digest);
+        records[0].status = "STALE";
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Matches recorded source");
+        records[1].metrics.set("cfd_source_study_id", "");
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Missing source study ID or result digest");
+        records[1].metrics.set("cfd_source_study_id", source_study);
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source study missing from project");
+        records[1].metrics.set("cfd_source_study_id", downstream_study);
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source points to this study");
+        records[1].metrics.set("cfd_source_study_id", restored_study);
+        const auto duplicate_source = records[0];
+        records.push_back(duplicate_source);
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Duplicate source study ID");
+        records.pop_back();
+        records[0].metrics.set("fluid_field_available", false);
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source study has no pressure field");
+        records[0].metrics.set("fluid_field_available", true);
+        const auto source_input = records[0].engineering_input_sha256;
+        records[0].engineering_input_sha256 = std::string(64, 'd');
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source engineering input mismatch");
+        records[0].engineering_input_sha256 = source_input;
+        records[0].metrics.set("analysis_mesh_sha256", std::string(64, 'e'));
+        records[1].metrics.set("analysis_mesh_sha256", std::string(64, 'f'));
+        LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source analysis mesh mismatch");
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
