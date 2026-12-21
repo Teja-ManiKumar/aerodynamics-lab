@@ -2132,6 +2132,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
         cfg.aero_lift_n = 0.0;
     }
+    cfg.integrate_single_solid_mass = cfg.participating_structural_mass_kg > 0.0 &&
+        brep_cache.occt_exact_brep && cfg.mode == lab::NonlinearFeaMode::TotalLagrangianElastic;
     auto idx_copy = analysis_scene.indices;
     const std::string project_id_snap = doc_meta.project_id;
     const auto live_parsed_fea = lab::json::parse(
@@ -2230,6 +2232,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 done.export_banner = multirotor_frame ? std::string("Frame screening: ") + msg : msg;
                 if (r.equilibrium.mass_consistency_status == "COMPONENT_MASS_INTEGRATED") {
                     done.export_banner += " | Gravity: summed component mass";
+                } else if (r.equilibrium.mass_consistency_status == "CLIPPED_SOLID_MASS_INTEGRATED") {
+                    done.export_banner += " | Gravity: integrated solid mass";
                 }
                 done.updated_cache.status_summary = done.export_banner;
                 done.suggested_shading = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||

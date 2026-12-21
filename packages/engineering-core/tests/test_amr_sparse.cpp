@@ -888,6 +888,46 @@ int main() {
                 CHECK(!cut.model_within_applicability);
             }
         }
+        // A sloping tetrahedron intersects cells at partial heights in all three grid directions.
+        {
+            const std::vector<std::array<float, 3>> v{
+                {0.125f, -0.25f, 0.0625f}, {1.125f, -0.25f, 0.0625f},
+                {0.125f, 0.25f, 0.0625f}, {0.125f, -0.25f, 0.1875f}};
+            const std::vector<std::uint32_t> tri{0,2,1, 0,1,3, 0,3,2, 1,2,3};
+            constexpr double mass = 1000.0 / 96.0;
+            constexpr std::array<double, 3> center{0.375, -0.125, 0.09375};
+            constexpr std::array<double, 3> accel{1.25, 2.5, -10.0};
+            auto tetra = het_cfg;
+            tetra.integrate_single_solid_mass = true;
+            tetra.tri_solid_ids.assign(4, 101);
+            tetra.region_materials = {reg_a};
+            tetra.participating_structural_mass_kg = mass;
+            tetra.body_accel_m_s2 = accel;
+            for (const int count : {4, 7}) {
+                tetra.nx = tetra.ny = tetra.nz = count;
+                const auto cut = lab::solve_nonlinear_fea_and_composites(v, tri, tetra);
+                const auto &eq = cut.equilibrium;
+                std::printf("TETRA n=%d mass=%.12g Fz=%.12g status=%s\n", count,
+                    eq.structural_mass_kg, eq.applied_force_total_n[2], eq.mass_consistency_status.c_str());
+                CHECK(cut.valid && eq.mass_consistency_verified);
+                CHECK(std::abs(eq.structural_mass_kg - mass) < 1e-9);
+                CHECK(eq.region_masses_kg.size() == 1 && std::abs(eq.region_masses_kg.at("mat_a") - mass) < 1e-9);
+                CHECK(eq.mass_consistency_status == "CLIPPED_SOLID_MASS_INTEGRATED");
+                for (int axis = 0; axis < 3; ++axis) {
+                    const int j = (axis + 1) % 3, k = (axis + 2) % 3;
+                    const double moment = mass * (center[j] * accel[k] - center[k] * accel[j]);
+                    CHECK(std::abs(eq.center_of_mass_m[axis] - center[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_force_total_n[axis] - mass * accel[axis]) < 1e-9);
+                    CHECK(std::abs(eq.applied_moment_total_nm[axis] - moment) < 1e-9);
+                }
+                CHECK(!cut.structural_fos_available && !cut.authoritative_result_accepted);
+                CHECK(!cut.model_within_applicability);
+            }
+            tetra.participating_structural_mass_kg = mass * 1.2;
+            const auto mismatch = lab::solve_nonlinear_fea_and_composites(v, tri, tetra);
+            CHECK(std::abs(mismatch.equilibrium.structural_mass_kg - mass) < 1e-9);
+            CHECK(!mismatch.equilibrium.mass_consistency_verified && !mismatch.structural_fos_available);
+        }
         het_cfg.nonstructural_lumped_mass_kg = 1.5;
         het_cfg.complete_assembly_mass_kg = 9.5;
         het_cfg.participating_structural_mass_kg = 8.0;

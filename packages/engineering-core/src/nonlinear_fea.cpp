@@ -282,13 +282,13 @@ std::vector<CapWeights> extrusion_weights(
     return result;
 }
 
-struct ComponentCellMass {
+struct CellMass {
     std::array<double, 8> nodal_mass_kg{};
     double volume_m3 = 0.0;
 };
 
 struct ExtrudedComponentMass {
-    std::vector<ComponentCellMass> cells;
+    std::vector<CellMass> cells;
     std::map<std::string, double> by_material_kg;
 };
 
@@ -355,6 +355,118 @@ ExtrudedComponentMass integrate_extruded_component_mass(
         out.by_material_kg[region.material_id] += integrated_volume * region.density_kg_m3;
     }
     return out;
+}
+
+using Point3 = std::array<double, 3>;
+
+std::vector<Point3> clip_facet(const std::vector<Point3> &facet, int axis, double bound, bool keep_above) {
+    if (facet.size() < 3) return {};
+    const auto inside = [&](const Point3 &p) { return (p[axis] >= bound) == keep_above; };
+    std::vector<Point3> clipped;
+    clipped.reserve(facet.size() + 1);
+    auto previous = facet.back();
+    for (const auto &p : facet) {
+        if (inside(previous) != inside(p)) {
+            const double s = (bound - previous[axis]) / (p[axis] - previous[axis]);
+            Point3 crossing{};
+            for (int j = 0; j < 3; ++j) crossing[j] = std::lerp(previous[j], p[j], s);
+            crossing[axis] = bound;
+            clipped.push_back(crossing);
+        }
+        if (inside(p)) clipped.push_back(p);
+        previous = p;
+    }
+    return clipped;
+}
+
+// The signed projection of the boundary onto XY integrates vertical
+// primitives of the H8 shape functions. Facets above the cell contribute
+// the full vertical primitive. Bottom and top facets cancel in empty cells.
+void integrate_facet_mass(const std::vector<Point3> &facet, int ix, int iy, int iz,
+                          std::array<double, 8> &weights) {
+    constexpr double offset = 0.38729833462074169; // sqrt(3/5) / 2
+    constexpr double gp[]{0.5-offset, 0.5, 0.5+offset};
+    constexpr double gw[]{5.0/18, 4.0/9, 5.0/18};
+    for (std::size_t i = 2; i < facet.size(); ++i) {
+        Point3 du{}, dv{};
+        for (int j = 0; j < 3; ++j) {
+            du[j] = facet[i-1][j] - facet[0][j];
+            dv[j] = facet[i][j] - facet[0][j];
+        }
+        const double projected_jacobian = du[0]*dv[1] - du[1]*dv[0];
+        // A square-to-triangle map and 3-point Gauss in each direction
+        // integrate the degree-four facet polynomial, including the map Jacobian.
+        for (int a = 0; a < 3; ++a) {
+            for (int b = 0; b < 3; ++b) {
+                const double u = gp[a], v = (1-u)*gp[b];
+                const double x = facet[0][0] - ix + u*du[0] + v*dv[0];
+                const double y = facet[0][1] - iy + u*du[1] + v*dv[1];
+                const double h = std::clamp(facet[0][2] - iz + u*du[2] + v*dv[2], 0.0, 1.0);
+                const double dA = projected_jacobian * (1-u) * gw[a] * gw[b];
+                const double upper = h*h/2;
+                const double base[]{(1-x)*(1-y), x*(1-y), x*y, (1-x)*y};
+                for (int j = 0; j < 4; ++j) {
+                    weights[j] += dA * base[j] * (h-upper);
+                    weights[j+4] += dA * base[j] * upper;
+                }
+            }
+        }
+    }
+}
+
+std::vector<CellMass> integrate_single_solid_mass(
+    const std::vector<std::array<float, 3>> &verts, const std::vector<std::uint32_t> &indices,
+    const Point3 &origin, const Point3 &spacing, int nx, int ny, int nz,
+    double reference_volume, double density) {
+    std::vector<std::array<double, 8>> weights(nx*ny*nz);
+    for (std::size_t t = 0; t < indices.size(); t += 3) {
+        std::vector<Point3> facet(3);
+        for (int j = 0; j < 3; ++j)
+            for (int a = 0; a < 3; ++a)
+                facet[j][a] = (verts[indices[t+j]][a] - origin[a]) / spacing[a];
+        const auto cell_index = [](double v, int count) {
+            return std::clamp(static_cast<int>(v), 0, count-1);
+        };
+        const auto first = [&](int a, int count) {
+            return cell_index(std::min({facet[0][a], facet[1][a], facet[2][a]}), count);
+        };
+        const auto last = [&](int a, int count) {
+            return cell_index(std::max({facet[0][a], facet[1][a], facet[2][a]}), count);
+        };
+        const int x_last = last(0, nx), y_last = last(1, ny), z_last = last(2, nz);
+        for (int x = first(0, nx); x <= x_last; ++x) {
+            const auto strip = clip_facet(clip_facet(facet, 0, x, true), 0, x+1, false);
+            for (int y = first(1, ny); y <= y_last; ++y) {
+                const auto column = clip_facet(clip_facet(strip, 1, y, true), 1, y+1, false);
+                if (column.size() < 3) continue;
+                for (int z = 0; z <= z_last; ++z) {
+                    const auto above_bottom = clip_facet(column, 2, z, true);
+                    auto &w = weights[(x*ny+y)*nz+z];
+                    integrate_facet_mass(clip_facet(above_bottom, 2, z+1, false), x, y, z, w);
+                    integrate_facet_mass(clip_facet(above_bottom, 2, z+1, true), x, y, z, w);
+                }
+            }
+        }
+    }
+
+    const double full_volume = spacing[0]*spacing[1]*spacing[2];
+    double integrated_volume = 0.0;
+    std::vector<CellMass> cells(weights.size());
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        auto &w = weights[i];
+        for (auto &value : w) {
+            if (!std::isfinite(value) || value < -1e-10 || value > 0.125 + 1e-10) return {};
+            value = std::clamp(value, 0.0, 0.125);
+        }
+        const double fraction = std::accumulate(w.begin(), w.end(), 0.0);
+        if (fraction <= 1e-10) continue;
+        auto &cell = cells[i];
+        cell.volume_m3 = full_volume * fraction;
+        integrated_volume += cell.volume_m3;
+        for (int a = 0; a < 8; ++a) cell.nodal_mass_kg[a] = w[a] * full_volume * density;
+    }
+    if (std::abs(integrated_volume-reference_volume) > reference_volume * 1e-6) return {};
+    return cells;
 }
 
 NonlinearFeaResult solve_nonlinear_fea_impl(
@@ -642,6 +754,35 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         cap = extrusion_weights(verts, indices, bmin, bmax, nx, ny, dx, dy, surf_info.cad_solid_volume_m3);
     }
     const bool cut_cells = !cap.empty();
+    std::vector<CellMass> solid_mass;
+    const bool single_material = cfg.region_materials.empty() ||
+        (cfg.region_materials.size() == 1 && !cfg.tri_solid_ids.empty() &&
+         std::all_of(cfg.tri_solid_ids.begin(), cfg.tri_solid_ids.end(),
+                     [&](int id) { return id == cfg.region_materials.front().solid_id; }));
+    if (cfg.integrate_single_solid_mass && !fitted && !cut_cells && !has_mesh_indices(cfg) &&
+        single_material && cfg.mode == NonlinearFeaMode::TotalLagrangianElastic &&
+        surf_info.valid && surf_info.closed && surf_info.component_count == 1 &&
+        surf_info.cad_solid_volume_m3 > 1e-14) {
+        const double density = cfg.region_materials.empty()
+            ? cfg.density_kg_m3 : cfg.region_materials.front().density_kg_m3;
+        if (!std::isfinite(density) || density <= 0.0) {
+            res.termination_reason = "INVALID_ELEMENT_DENSITY";
+            return res;
+        }
+        solid_mass = integrate_single_solid_mass(verts, indices, bmin, {dx, dy, dz}, nx, ny, nz,
+                                                 surf_info.cad_solid_volume_m3, density);
+        if (solid_mass.empty()) {
+            res.termination_reason = "UNRESOLVED_CUT_SOLID_MASS";
+            return res;
+        }
+        const double full_threshold = dx*dy*dz * (1.0 - 1e-10);
+        if (std::none_of(solid_mass.begin(), solid_mass.end(), [&](const auto &cell) {
+                return cell.volume_m3 > 0.0 && cell.volume_m3 < full_threshold;
+            })) {
+            solid_mass.clear(); // Grid-aligned solids retain the ordinary full-cell solve.
+        }
+    }
+    const bool integrated_solid_mass = !solid_mass.empty();
     if (cut_cells) {
         for (int i = 0; i < nx * ny; ++i) {
             const double fraction = std::accumulate(cap[i].begin(), cap[i].end(), 0.0);
@@ -653,6 +794,11 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         }
         res.warnings.push_back("Extrusion mass integrated on clipped facets. Volume-weighted background "
                                "stiffness and boundary stresses are screening only. No safety factor.");
+    } else if (integrated_solid_mass) {
+        for (std::size_t i = 0; i < elem_active.size(); ++i)
+            elem_active[i] = solid_mass[i].volume_m3 > 0.0;
+        res.warnings.push_back("Gravity uses mass integrated inside the analysis surface. "
+                               "Volume-weighted background stiffness and surface stresses are screening only. No safety factor.");
     } else if (fitted) {
         // No boundary can cross a cell interior, so the center alone
         // determines occupancy. Shared faces produce shared H8 nodes.
@@ -744,12 +890,13 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
     }
 
     ExtrudedComponentMass component_mass;
-    if (structural_subset && !fitted && !cut_cells && surf_info.closed &&
+    if (structural_subset && !fitted && !cut_cells && !integrated_solid_mass && surf_info.closed &&
         cfg.mode == NonlinearFeaMode::TotalLagrangianElastic &&
         cfg.load_source == StructuralLoadSource::ExplicitNodalAndBodyLoads) {
         component_mass = integrate_extruded_component_mass(verts, indices, cfg, bmin, nx, ny, nz, dx, dy, dz);
     }
     const bool integrated_component_mass = !component_mass.cells.empty();
+    const auto &integrated_mass = integrated_solid_mass ? solid_mass : component_mass.cells;
     if (integrated_component_mass) {
         for (std::size_t i = 0; i < elem_active.size(); ++i)
             elem_active[i] = component_mass.cells[i].volume_m3 > 0.0;
@@ -767,9 +914,9 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         std::array<double, 3> center;
         CapWeights weights{0.25, 0.25, 0.25, 0.25};
         double fraction = 1.0;
-        const ComponentCellMass *component_mass = nullptr;
+        const CellMass *integrated_mass = nullptr;
         double nodal_mass(int a) const {
-            return component_mass ? component_mass->nodal_mass_kg[a] : mass_kg * (weights[a%4] / fraction) * 0.5;
+            return integrated_mass ? integrated_mass->nodal_mass_kg[a] : mass_kg * (weights[a%4] / fraction) * 0.5;
         }
         double vol_m3 = 0.0;
         double mass_kg = 0.0;
@@ -823,9 +970,9 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                     {ix, iy, iz+1}, {ix+1, iy, iz+1}, {ix+1, iy+1, iz+1}, {ix, iy+1, iz+1},
                 };
                 HexElem he;
-                if (integrated_component_mass) {
-                    he.component_mass = &component_mass.cells[(ix * ny + iy) * nz + iz];
-                    he.fraction = std::min(he.component_mass->volume_m3 / (dx * dy * dz), 1.0);
+                if (!integrated_mass.empty()) {
+                    he.integrated_mass = &integrated_mass[(ix * ny + iy) * nz + iz];
+                    he.fraction = std::min(he.integrated_mass->volume_m3 / (dx * dy * dz), 1.0);
                 } else if (cut_cells) {
                     he.weights = cap[ix*ny+iy];
                     he.fraction = std::accumulate(he.weights.begin(), he.weights.end(), 0.0);
@@ -854,8 +1001,11 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         mesh.field("elements", elems.size());
         for (const auto &e : elems) mesh.field("hex8", std::to_array(e.n));
         if (cut_cells) mesh.field("extrusion_integrals", cap);
+        if (integrated_solid_mass) {
+            for (const auto &e : elems) mesh.field("solid_nodal_mass_kg", e.integrated_mass->nodal_mass_kg);
+        }
         if (integrated_component_mass) {
-            for (const auto &e : elems) mesh.field("component_nodal_mass_kg", e.component_mass->nodal_mass_kg);
+            for (const auto &e : elems) mesh.field("component_nodal_mass_kg", e.integrated_mass->nodal_mass_kg);
         }
         res.computational_mesh_sha256 = mesh.finish();
     }
@@ -942,7 +1092,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         const SolidRegionMaterialSpec *reg_spec = nullptr;
         if (!tris_by_solid.empty()) {
             for (const auto &[sid, tlist] : tris_by_solid) {
-                if (cut_cells || std::abs(solid_angle_in(he.center, tlist)) >= 0.5) {
+                if (cut_cells || integrated_solid_mass || std::abs(solid_angle_in(he.center, tlist)) >= 0.5) {
                     reg_spec = region_by_solid[sid];
                     break;
                 }
@@ -966,18 +1116,20 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
             return res;
         }
         evol *= he.fraction;
-        if (he.component_mass) {
-            const auto &mass = he.component_mass->nodal_mass_kg;
-            he.vol_m3 = he.component_mass->volume_m3;
+        if (he.integrated_mass) {
+            const auto &mass = he.integrated_mass->nodal_mass_kg;
+            he.vol_m3 = he.integrated_mass->volume_m3;
             he.mass_kg = std::accumulate(mass.begin(), mass.end(), 0.0);
         } else {
             he.vol_m3 = evol;
             he.mass_kg = rho_el * evol;
+        }
+        if (!integrated_component_mass) {
             res.equilibrium.region_masses_kg[res.equilibrium.element_region_ids[ei]] += he.mass_kg;
         }
         total_mesh_vol += he.vol_m3;
         total_mass += he.mass_kg;
-        if (cut_cells || he.component_mass) {
+        if (cut_cells || he.integrated_mass) {
             for (int a = 0; a < 8; ++a)
                 for (int c = 0; c < 3; ++c) com_num[c] += he.nodal_mass(a) * xn[a][c];
         } else {
@@ -1100,8 +1252,9 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         res.equilibrium.tight_mesh_mass_verified = tight_ok;
         res.equilibrium.mass_consistency_verified = tight_ok;
         if (tight_ok) {
-            res.equilibrium.mass_consistency_status = integrated_component_mass
-                ? "COMPONENT_MASS_INTEGRATED" : "MESH_MASS_VERIFIED_WITHIN_5PCT";
+            if (integrated_component_mass) res.equilibrium.mass_consistency_status = "COMPONENT_MASS_INTEGRATED";
+            else if (integrated_solid_mass) res.equilibrium.mass_consistency_status = "CLIPPED_SOLID_MASS_INTEGRATED";
+            else res.equilibrium.mass_consistency_status = "MESH_MASS_VERIFIED_WITHIN_5PCT";
         } else if (gross_ok) {
             res.equilibrium.mass_consistency_status = used_thin_envelope_fallback
                 ? "UNRESOLVED_THIN_SHELL_ENVELOPE_GROSS_2X_ONLY"
@@ -2412,7 +2565,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         if (material_temp_out_of_range) res.constitutive_applicability_status = material_temp_err;
     }
 
-    if (cut_cells || integrated_component_mass) {
+    if (cut_cells || !integrated_mass.empty()) {
         res.model_within_applicability = false;
         res.structural_fos_available = false;
         res.structural_fos = kNaN;

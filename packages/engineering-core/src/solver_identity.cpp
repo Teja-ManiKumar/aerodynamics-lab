@@ -140,6 +140,7 @@ void append_science(ScientificDigest &d, const NonlinearFeaConfig &x) {
     FIELD(allow_displacement_clamp); FIELD(allow_large_displacement_linear_fallback); FIELD(load_source);
     FIELD(cfd_provenance); FIELD(body_accel_m_s2); FIELD(moment_ref_m); FIELD(fixed_node_indices);
     FIELD(prescribed_dofs); FIELD(nodal_forces_n); FIELD(plies); FIELD(tri_cp);
+    if (x.integrate_single_solid_mass) FIELD(integrate_single_solid_mass);
 }
 
 void append_science(ScientificDigest &d, const NonlinearFeaResult &x) {
