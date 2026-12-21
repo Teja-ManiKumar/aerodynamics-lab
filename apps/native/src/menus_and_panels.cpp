@@ -2409,6 +2409,19 @@ void AppWorkbench::draw_simulation_panel() {
     } else if (!cfd_fea_cache.viscous_mesh_failure_detail.empty()) {
         ImGui::Separator();
         ImGui::TextWrapped("%s", cfd_fea_cache.cfd_mesh_refusal_reason.c_str());
+        if (frame_flow && geom_ready) {
+            ImGui::TextWrapped("Fine conformal flow can mesh separate fluid fragments and screen pressure on stationary CAD surfaces. "
+                               "This excludes rotor actuator forcing and structural loads. Convergence is checked separately.");
+            if (ImGui::Button("Run Fine Conformal Flow (stationary CAD)", ImVec2(-1.0f, 0.0f))) {
+                if (params.conformal_mesh_tier != 2) {
+                    push_undo_snapshot();
+                    params.conformal_mesh_tier = 2;
+                }
+                rebuild_geometry();
+                sim_changed = false;
+                run_conformal_3d_arbitrary_solve_cpp();
+            }
+        }
         ImGui::TextWrapped("%s", cfd_fea_cache.viscous_mesh_failure_detail.c_str());
     }
     const auto &conformal_mesh = cfd_fea_cache.last_cfd_mesh;
