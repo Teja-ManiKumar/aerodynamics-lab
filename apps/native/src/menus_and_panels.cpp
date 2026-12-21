@@ -2120,7 +2120,8 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Airspeed", &params.airspeed_m_s, 0.5f, max_spd, 1.0f, "m/s", "%.1f", "User", 15.0f, &undo_done, before_edit);
 
             ImGui::Separator();
-            ImGui::TextDisabled("Authoritative Structural Material (Catalog):");
+            const bool standalone = params.family == VehicleFamily::CustomPart;
+            const bool has_part = standalone || params.attach_custom_part;
             const char *mat_ids[] = {"cfrp_quasi_iso", "alu_6061_t6", "ti_6al_4v", "steel_4130", "pa12_nylon", "pla_fdg"};
             const char *mat_labels[] = {
                 "CFRP Quasi-Iso (E=45 GPa, 1550 kg/m3)",
@@ -2134,16 +2135,12 @@ void AppWorkbench::draw_right_inspector() {
             for (int mi = 0; mi < 6; ++mi) {
                 if (params.structural_material_id == mat_ids[mi]) { mat_idx = mi; break; }
             }
-            if (ImGui::Combo("Airframe Material", &mat_idx, mat_labels, 6)) {
+            if (ImGui::Combo(standalone ? "Structural Material" : "Airframe Material", &mat_idx, mat_labels, 6)) {
                 push_undo_snapshot();
                 params.structural_material_id = mat_ids[mat_idx];
                 lab::StructuralMaterialSpec ms{};
                 if (lab::lookup_structural_material(params.structural_material_id, ms)) {
-                    params.active_part.material_name = ms.name;
-                    if (!params.active_part.custom_density_override) {
-                        params.active_part.density_kg_m3 = static_cast<float>(ms.density_kg_m3);
-                        params.active_part.density_provenance = "material_catalog:" + ms.id;
-                    }
+                    if (has_part) params.active_part.material_name = ms.name;
                     if (ms.category != "composite" && params.nonlinear_fea_mode == 2) {
                         params.nonlinear_fea_mode = 0;
                     }
@@ -2152,15 +2149,28 @@ void AppWorkbench::draw_right_inspector() {
             }
             lab::StructuralMaterialSpec active_material{};
             if (lab::lookup_structural_material(params.structural_material_id, active_material)) {
-                ImGui::Text("Airframe Material (%s)\nE=%.2f GPa, Sy=%.0f MPa",
+                ImGui::Text("%s (%s)\nE=%.2f GPa, Sy=%.0f MPa", standalone ? "Structural material" : "Airframe material",
                             active_material.id.c_str(), active_material.youngs_modulus_pa * 1e-9,
                             active_material.yield_strength_pa * 1e-6);
+                if (!standalone) {
+                    ImGui::TextWrapped("Airframe catalogue density: %.6g kg/m3", active_material.density_kg_m3);
+                }
             } else {
-                ImGui::TextWrapped("Unknown airframe material: %s", params.structural_material_id.c_str());
+                ImGui::TextWrapped("Unknown %s material: %s", standalone ? "structural" : "airframe",
+                                   params.structural_material_id.c_str());
             }
-            ImGui::Text("Active Solid Body rho=%.0f kg/m3\n[%s]%s",
-                        params.active_part.density_kg_m3, params.active_part.density_provenance.c_str(),
-                        (scene.solid_regions.size() > 1) ? " (Multi-Region)" : "");
+            if (has_part) {
+                const auto &part = params.active_part;
+                ImGui::TextWrapped("Custom part density: %.6g kg/m3", part.density_kg_m3);
+                ImGui::TextWrapped("Source: %s", part.density_source().c_str());
+            }
+            if (standalone && !analysis_scene.all_solid_materials_resolved) {
+                for (const auto &region : analysis_scene.solid_regions) {
+                    if (!region.participate_structural || region.material_resolved) continue;
+                    ImGui::TextWrapped("Unresolved structural material for solid %u (%s).",
+                                       region.solid_id, region.material_provenance.c_str());
+                }
+            }
 
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
