@@ -740,6 +740,43 @@ static void check_project_replacement_isolation() {
         records[0].metrics.set("analysis_mesh_sha256", std::string(64, 'e'));
         records[1].metrics.set("analysis_mesh_sha256", std::string(64, 'f'));
         LAB_CHECK(wb->study_pressure_lineage_status(1) == "Source analysis mesh mismatch");
+
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
+        auto &params = wb->params;
+        params.active_part.length_m = 0.42f;
+        params.active_part.width_m = 0.24f;
+        params.active_part.thickness_m = 0.12f;
+        params.active_part.hole_radius_m = 0.0f;
+        params.structural_material_id = "alu_6061_t6";
+        params.airspeed_m_s = 0.0f;
+        params.conformal_mesh_tier = 0;
+        params.fea_fixed_face_ids = {999999};
+        wb->rebuild_geometry();
+        wb->run_conformal_3d_arbitrary_solve_cpp();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 1 && wb->cfd_fea_cache.last_unstruct_rans.converged);
+        const auto live = wb->study_history.front();
+        LAB_CHECK(live.execution_status == "PARTIAL" && live.iterative_status == "NOT_CONVERGED");
+        LAB_CHECK(live.fluid_iterative_status == "CONVERGED" && live.structural_iterative_status == "UNAVAILABLE");
+        auto &summary = wb->doc_meta.evidence_records.front().metrics;
+        summary.set("converged", true);
+        summary.set("execution_status", "COMPLETED");
+        summary.set("iterative_convergence_status", "CONVERGED");
+        const auto inconsistent_path = root / "participant-conflict.json";
+        LAB_CHECK(wb->save_project_file(inconsistent_path) && wb->open_project_file(inconsistent_path));
+        const auto &reopened = wb->study_history.front();
+        LAB_CHECK(reopened.study_id == live.study_id && reopened.solver_label == live.solver_label &&
+                  reopened.analysis_mesh_sha256 == live.analysis_mesh_sha256);
+        LAB_CHECK(!reopened.converged && reopened.execution_status == "PARTIAL" && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(wb->doc_meta.evidence_records.front().metrics.find("converged")->get_bool());
+        const auto participant_report = wb->build_engineering_report_request(report_path);
+        const auto &participant_row = *participant_report.find("vv_rows")->as_array()->front().as_array();
+        const auto text = participant_row[2].get_string();
+        LAB_CHECK(text.find("Iterative convergence: NOT_CONVERGED") != std::string::npos &&
+                  text.find("Fluid convergence: CONVERGED") != std::string::npos &&
+                  text.find("Structural convergence: UNAVAILABLE") != std::string::npos &&
+                  text.find("Execution: PARTIAL") != std::string::npos &&
+                  text.find("Structural termination: UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS") != std::string::npos);
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }

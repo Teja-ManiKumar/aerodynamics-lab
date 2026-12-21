@@ -2528,6 +2528,16 @@ void AppWorkbench::draw_results_panel() {
                                    it->execution_status.c_str(), method);
                 ImGui::TextUnformatted(it->kind.c_str());
                 ImGui::TextUnformatted(it->solver_label.c_str());
+                if (!it->fluid_iterative_status.empty()) {
+                    ImGui::TextWrapped("Fluid convergence %s", it->fluid_iterative_status.c_str());
+                }
+                if (!it->structural_iterative_status.empty()) {
+                    ImGui::TextWrapped("Structural convergence %s", it->structural_iterative_status.c_str());
+                    if (it->structural_iterative_status != "CONVERGED" &&
+                        it->structural_iterative_status != "NOT_APPLICABLE" && !it->structural_termination.empty()) {
+                        ImGui::TextWrapped("Structural termination %s", it->structural_termination.c_str());
+                    }
+                }
                 ImGui::Text("Study %s", it->study_id.c_str());
                 if (identity == "BOUNDARY UNVERIFIED") {
                     ImGui::TextWrapped("The recorded inputs contain unsupported CAD inlet/outlet picks.");

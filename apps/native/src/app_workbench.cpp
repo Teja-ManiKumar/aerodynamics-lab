@@ -446,9 +446,66 @@ bool AppWorkbench::open_project_file_checked(const std::filesystem::path &path,
 
 namespace {
 
-std::string study_iterative_status(const lab::DocumentEvidenceRecord &record) {
+struct ConformalParticipantStates {
+    std::string_view fluid;
+    std::string_view structure;
+
+    bool incomplete() const {
+        return fluid == "NOT_CONVERGED" || fluid == "UNAVAILABLE" ||
+               structure == "NOT_CONVERGED" || structure == "UNAVAILABLE";
+    }
+};
+
+ConformalParticipantStates conformal_participant_states(const lab::DocumentEvidenceRecord &record) {
+    if (record.solver_id != "lab_core_conformal_3d") return {};
+    const auto text = [&](const char *key) {
+        const auto *value = record.metrics.find(key);
+        return value ? value->get_string() : std::string{};
+    };
+    const auto state = [&](const char *key) -> std::string_view {
+        const auto value = text(key);
+        if (value == "CONVERGED") return "CONVERGED";
+        if (value == "NOT_CONVERGED") return "NOT_CONVERGED";
+        if (value == "UNAVAILABLE") return "UNAVAILABLE";
+        if (value == "NOT_APPLICABLE") return "NOT_APPLICABLE";
+        return {};
+    };
+    const auto explicitly_unavailable = [&](const char *key) {
+        const auto *field = record.metrics.find(key);
+        return field && field->is_bool() && !field->get_bool();
+    };
+
+    ConformalParticipantStates participants{
+        state("fluid_iterative_convergence_status"), state("structural_iterative_convergence_status")};
+    if (explicitly_unavailable("fluid_field_available") || participants.fluid == "NOT_APPLICABLE") {
+        participants.fluid = "UNAVAILABLE";
+    } else if (const auto termination = text("fluid_termination"); !termination.empty()) {
+        if (termination != "CONVERGED") participants.fluid = "NOT_CONVERGED";
+        else if (participants.fluid.empty()) participants.fluid = "CONVERGED";
+    }
+    const auto kind = text("kind_label");
+    const auto termination = text("structural_termination");
+    // Older records describe a flow-only run by its omitted structural participant.
+    if (kind == "Conformal 3D Flow" || termination == "multirotor assembly joint and load transfer unavailable") {
+        participants.structure = "NOT_APPLICABLE";
+    } else if (explicitly_unavailable("structural_field_available") || participants.structure == "NOT_APPLICABLE") {
+        participants.structure = "UNAVAILABLE";
+    } else if (!termination.empty()) {
+        if (termination != "CONVERGED" && termination != "CONVERGED_ZERO_RHS" &&
+            termination != "CONVERGED_ALL_DOFS_PRESCRIBED") {
+            participants.structure = "NOT_CONVERGED";
+        } else if (participants.structure.empty()) {
+            participants.structure = "CONVERGED";
+        }
+    }
+    return participants;
+}
+
+std::string study_iterative_status(const lab::DocumentEvidenceRecord &record,
+                                  ConformalParticipantStates participants) {
     // Historical Python screening stored field availability in "converged".
     if (record.solver_id == "python_vlm_fea_screening") return "NOT_APPLICABLE";
+    if (participants.incomplete()) return "NOT_CONVERGED";
     const auto *converged = record.metrics.find("converged");
     if (const auto *status = record.metrics.find("iterative_convergence_status")) {
         const auto value = status->get_string();
@@ -460,6 +517,18 @@ std::string study_iterative_status(const lab::DocumentEvidenceRecord &record) {
         return converged->get_bool() ? "CONVERGED" : "NOT_CONVERGED";
     }
     return "UNKNOWN";
+}
+
+std::string study_execution_status(const lab::DocumentEvidenceRecord &record,
+                                   std::string_view iterative_status) {
+    const auto *execution = record.metrics.find("execution_status");
+    const auto status = execution ? execution->get_string("UNKNOWN") : "UNKNOWN";
+    if (status == "COMPLETED" && record.solver_id == "lab_core_conformal_3d" &&
+        iterative_status == "NOT_CONVERGED") {
+        const auto *field = record.metrics.find("field_available");
+        return field && field->get_bool() ? "PARTIAL" : "UNKNOWN";
+    }
+    return status;
 }
 
 std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &record,
@@ -731,7 +800,12 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         append("Document revision", std::to_string(record.document_revision));
         append("Revision ID", record.revision_id);
         append("Engineering input SHA-256", record.engineering_input_sha256);
-        append("Iterative convergence", study_iterative_status(record));
+        const auto participants = conformal_participant_states(record);
+        const auto iterative_status = study_iterative_status(record, participants);
+        append("Iterative convergence", iterative_status);
+        append("Fluid convergence", participants.fluid);
+        append("Structural convergence", participants.structure);
+        if (record.metrics.find("execution_status")) append("Execution", study_execution_status(record, iterative_status));
         if (status == "BOUNDARY UNVERIFIED") {
             append("Boundary conditions", "The recorded inputs contain unsupported CAD inlet/outlet picks.");
         }
@@ -741,8 +815,9 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         append("Pressure lineage", pressure_lineage_status(doc_meta.evidence_records, index));
         append("Recorded summary", record.summary);
         const std::pair<const char *, const char *> fields[]{
-            {"execution_status", "Execution"},
             {"solver_label", "Solver"},
+            {"fluid_termination", "Fluid termination"},
+            {"structural_termination", "Structural termination"},
             {"load_source", "Load source"},
             {"mass_consistency_status", "Mass integration"},
             {"structural_element_type", "Structural discretization"},
@@ -795,25 +870,28 @@ void AppWorkbench::restore_study_history() {
         if (const auto *am = ev.metrics.find("analysis_mesh_sha256"); am && am->is_string()) {
             rec.analysis_mesh_sha256 = am->get_string();
         }
-        auto read_digest = [&](const char *name) {
+        auto read_metric_text = [&](const char *name) {
             const auto *v = ev.metrics.find(name);
             return v ? v->get_string() : std::string{};
         };
-        rec.request_sha256 = read_digest("request_sha256");
-        rec.result_sha256 = read_digest("result_sha256");
-        rec.boundary_conditions_sha256 = read_digest("boundary_conditions_sha256");
-        rec.computational_mesh_sha256 = read_digest("computational_mesh_sha256");
-        rec.upstream_result_sha256 = read_digest("upstream_result_sha256");
+        rec.request_sha256 = read_metric_text("request_sha256");
+        rec.result_sha256 = read_metric_text("result_sha256");
+        rec.boundary_conditions_sha256 = read_metric_text("boundary_conditions_sha256");
+        rec.computational_mesh_sha256 = read_metric_text("computational_mesh_sha256");
+        rec.upstream_result_sha256 = read_metric_text("upstream_result_sha256");
         if (const auto *v = ev.metrics.find("result_digest_version")) v->try_int(rec.result_digest_version);
         rec.document_revision = ev.document_revision;
         if (const auto *cid = ev.metrics.find("cfd_source_study_id"); cid && cid->is_string()) {
             rec.cfd_source_study_id = cid->get_string();
         }
-        if (const auto* execution = ev.metrics.find("execution_status"))
-            rec.execution_status = execution->get_string("UNKNOWN");
+        const auto participants = conformal_participant_states(ev);
         if (const auto* field = ev.metrics.find("field_available"))
             rec.field_available = field->get_bool();
-        rec.iterative_status = study_iterative_status(ev);
+        rec.iterative_status = study_iterative_status(ev, participants);
+        rec.execution_status = study_execution_status(ev, rec.iterative_status);
+        rec.fluid_iterative_status = participants.fluid;
+        rec.structural_iterative_status = participants.structure;
+        rec.structural_termination = read_metric_text("structural_termination");
         rec.converged = rec.iterative_status == "CONVERGED";
         // A project file cannot authenticate external physical approval.
         rec.accepted = false;
@@ -1913,8 +1991,17 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         }
         const bool conformal = done.kind == PendingNativeSolve::Kind::Conformal3D;
         if (conformal) {
-            m.set("fluid_field_available", !cfd_fea_cache.panel_cp.empty());
+            const bool fluid_field = !cfd_fea_cache.panel_cp.empty();
+            const bool structure_requested = params.family != VehicleFamily::Multirotor;
+            m.set("fluid_field_available", fluid_field);
+            m.set("fluid_iterative_convergence_status", !fluid_field ? "UNAVAILABLE" :
+                  done.fluid_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
+            if (const auto &rans = cfd_fea_cache.last_unstruct_rans; rans.valid)
+                m.set("fluid_termination", rans.termination_reason);
             m.set("structural_field_available", cfd_fea_cache.has_conformal_fea);
+            m.set("structural_iterative_convergence_status", !structure_requested ? "NOT_APPLICABLE" :
+                  !cfd_fea_cache.has_conformal_fea ? "UNAVAILABLE" :
+                  done.struct_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
             m.set("structural_termination", cfd_fea_cache.last_conformal_fea_res.termination_reason);
         }
         if (is_struct_study && (!conformal || cfd_fea_cache.has_conformal_fea)) {
@@ -2009,6 +2096,12 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             m.set("solver_label", rec.solver_label);
             m.set("analysis_mesh_sha256", rec.analysis_mesh_sha256);
             ev.metrics = std::move(m);
+            if (conformal) {
+                const auto participants = conformal_participant_states(ev);
+                rec.fluid_iterative_status = participants.fluid;
+                rec.structural_iterative_status = participants.structure;
+                rec.structural_termination = cfd_fea_cache.last_conformal_fea_res.termination_reason;
+            }
             cfd_fea_cache.active_study_id = rec.study_id;
             cfd_fea_cache.cfd_source_study_id = rec.cfd_source_study_id;
             if (!conformal) cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();

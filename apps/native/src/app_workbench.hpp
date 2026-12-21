@@ -115,6 +115,9 @@ public:
         int document_revision = 1;
         std::string execution_status = "UNKNOWN";
         std::string iterative_status = "UNKNOWN";
+        std::string fluid_iterative_status;
+        std::string structural_iterative_status;
+        std::string structural_termination;
         bool field_available = false;
         bool converged = false;
         bool accepted = false;
