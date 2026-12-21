@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 148 |
-| Partially repaired | 9 |
+| Fixed and regression-verified | 150 |
+| Partially repaired | 7 |
 | Detected and restricted | 10 |
 | Total across the expanded audit | 167 |
 
-The 148 verified fixes represent 88.6% of the expanded defect register. The other 19 findings account for 11.4%. The latest added finding is the independently reproduced Windows recovery replacement failure. Fresh rechecks of the recorded A30 and A33 software defect criteria support their verified dispositions while broader structural and target-controller qualification remains open. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 150 verified fixes represent 89.8% of the expanded defect register. The other 17 findings account for 10.2%. The N03 and UI14 rechecks verified transport of the original exact rounded solid and clarified the part density and material assignment in the inspector. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The newer production source `d0118275c73f46edc260aef4b4dee69e33f83fa4` adds the locally verified Fine Conformal Flow action to the structured viscous refusal panel.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The newer source includes the Fine Conformal Flow action (`d011827`) and the material inspector repair (`f573774`).
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -68,6 +68,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [RC25 package and Windows recovery replacement](ASTRA-F8-RC25-WINDOWS-RECOVERY.md)
 - [RC26 package and A30/A33 individual defect rechecks](ASTRA-F8-RC26-SCOPED-RECHECK.md)
 - [Stock quad viscous refusal action and extended convergence tests](ASTRA-F8-VISCOUS-REPAIR-ACTION.md)
+- [Rounded part exact geometry and density verification](ASTRA-F8-ROUNDED-PART-DENSITY.md)
 
 ## Open requirements
 
@@ -75,10 +76,9 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | --- | --- |
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
-| N03, UI14 | Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
 | N06, F8-04 | Mesh reproducibility where tessellation geometry differs, additional historical versions, assembly meshes, export variants and broader session and platform coverage. |
 
-Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
+Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
