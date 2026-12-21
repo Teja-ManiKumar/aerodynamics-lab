@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC28 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC29 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 156 verified fixes represent 90.7% of the expanded defect register. The other 16 findings account for 9.3%. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay.
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -77,6 +77,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Conformal participant convergence and saved history](ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md)
 - [RC28 standalone Windows package and offline replay](ASTRA-F8-RC28-OFFLINE-RECHECK.md)
 - [Project thrust ceiling and static operating-point screening](ASTRA-F8-SHARED-PROPULSION-LIMIT.md)
+- [RC29 standalone package and shared thrust ceiling replay](ASTRA-F8-RC29-OFFLINE-RECHECK.md)
 
 ## Open requirements
 

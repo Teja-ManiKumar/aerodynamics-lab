@@ -1,6 +1,6 @@
 {
   "source": "35c0b4adc9e6250a72890a95c845597079ec155c",
-  "latest_packaged_source": "1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2",
+  "latest_packaged_source": "073a9bafb31ce54edca706c3c59a745057120529",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -64,7 +64,8 @@
     "ASTRA-F8-CONFORMAL-VTU-EXPORT.md",
     "ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md",
     "ASTRA-F8-RC28-OFFLINE-RECHECK.md",
-    "ASTRA-F8-SHARED-PROPULSION-LIMIT.md"
+    "ASTRA-F8-SHARED-PROPULSION-LIMIT.md",
+    "ASTRA-F8-RC29-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 156,
