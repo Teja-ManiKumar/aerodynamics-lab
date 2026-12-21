@@ -1128,7 +1128,11 @@ FileWriteResult atomic_write_file(
             }
             last_err = GetLastError();
         }
-        if ((last_err == ERROR_SHARING_VIOLATION || last_err == ERROR_ACCESS_DENIED) &&
+        // ERROR_UNABLE_TO_REMOVE_REPLACED also leaves both original names
+        // intact, so a temporary obstruction can be retried without losing
+        // the destination or the already flushed replacement.
+        if ((last_err == ERROR_SHARING_VIOLATION || last_err == ERROR_ACCESS_DENIED ||
+             last_err == ERROR_UNABLE_TO_REMOVE_REPLACED) &&
             std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
