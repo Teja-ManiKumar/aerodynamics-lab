@@ -21,7 +21,7 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 The 145 verified fixes represent 87.3% of the expanded defect register. The other 21 findings account for 12.7%. The added finding is the independently reproduced small-cell integration defect. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The latest replay verified elastic stiffness integration over the occupied portions of clipped extrusion cells (A30, N03, UI14). All six displacement and strain energy comparisons agreed with the independent numerical reference on the tested grids. The latest production source with targeted verification is `e1cce63fad50ddf91dd97973b165531690f270e2`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
+The latest replay restored saved exact-CAD study status after reproducing the recorded mesh and engineering inputs on Windows and Ubuntu WSL (N06, F8-04). A different cross-platform mesh order continued to hold the Windows study stale on WSL. The latest production source with targeted verification is `23c2cf97d0a4448c4f175e5d05ace87eb675f09c`. The latest packaged evaluation candidate remains the RC23 archive from `1e3850d6b04d5dde69d40645c6bc2ce2c2541bd8`.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -63,6 +63,7 @@ The latest replay verified elastic stiffness integration over the occupied porti
 - [Pressure lineage validation after Save and Open](ASTRA-F8-PRESSURE-LINEAGE-VALIDATION.md)
 - [Rounded-plate study portability](ASTRA-F8-ROUNDED-PLATE-MESH-PORTABILITY.md)
 - [Elastic stiffness over clipped extrusion cells](ASTRA-F8-CLIPPED-EXTRUSION-STIFFNESS.md)
+- [Rechecking exact CAD study meshes after opening a project](ASTRA-F8-EXACT-STUDY-MESH-RECHECK.md)
 
 ## Open requirements
 
@@ -72,7 +73,7 @@ The latest replay verified elastic stiffness integration over the occupied porti
 | N02, N09 | Matched hardware and measured propulsion, controller and flight-condition evidence. The fixed-wing screening input transport is verified under A22. |
 | N03, UI14, A30 | Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06, F8-04 | Mesh reproducibility for other geometries, additional historical versions, export variants and broader session and platform coverage. |
+| N06, F8-04 | Cross-platform exact mesh identity, mesh reproducibility for other geometries, additional historical versions, export variants and broader session and platform coverage. |
 | A33 | Actual target-controller behavior and independent MISRA-C/MC/DC assessment. |
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
