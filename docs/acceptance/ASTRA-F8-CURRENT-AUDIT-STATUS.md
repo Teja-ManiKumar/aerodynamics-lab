@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC26 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC27 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -14,14 +14,14 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 151 |
+| Fixed and regression-verified | 153 |
 | Partially repaired | 7 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 168 |
+| Total across the expanded audit | 170 |
 
-The 151 verified fixes represent 89.9% of the expanded defect register. The other 17 findings account for 10.1%. The latest added finding corrects the pressure scale carried from conformal CFD into structural loads and their saved lineage. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 153 verified fixes represent 90% of the expanded defect register. The other 17 findings account for 10%. The latest fixes preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS and PVD exports to their CFD source. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
-The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The newer source includes the Fine Conformal Flow action (`d011827`), the material inspector repair (`f573774`) and the conformal pressure scale repair (`d1810c7`).
+The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair.
 
 - [RC23 package, offline and regression verification](ASTRA-F8-RC23-REMAINING.md)
 - [Recovery identity and study lineage](ASTRA-F8-RECOVERY-LINEAGE.md)
@@ -70,6 +70,9 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Stock quad viscous refusal action and extended convergence tests](ASTRA-F8-VISCOUS-REPAIR-ACTION.md)
 - [Rounded part exact geometry and density verification](ASTRA-F8-ROUNDED-PART-DENSITY.md)
 - [Conformal surface pressure scale and structural lineage](ASTRA-F8-CONFORMAL-PRESSURE-SCALE.md)
+- [CAD flow boundary refusal and saved history](ASTRA-F8-CAD-FLOW-BOUNDARY-REFUSAL.md)
+- [Viscous CFD export lineage](ASTRA-F8-VISCOUS-EXPORT-LINEAGE.md)
+- [RC27 standalone Windows package and offline replay](ASTRA-F8-RC27-OFFLINE-RECHECK.md)
 
 ## Open requirements
 
