@@ -3809,6 +3809,31 @@ static void run_audit_remediation_native_tests() {
     wb->init_headless_for_tests(audit_dir);
     wb->set_no_python_mode(true);
 
+    // A33: The editor's exported graph must verify arbitrary input IDs, not
+    // merely the default flight controller's named channels.
+    {
+        aerolab::AircraftDesignParams controls;
+        controls.ctrl_nodes = {
+            {10, "custom_sensor", "input", 30, 40, 0, 0, 0, -1},
+            {20, "reference_channel", "input", 30, 150, 0, 0, 0, -1},
+            {30, "difference", "sum", 210, 90, 1, -1, 0, 10, 20},
+            {99, "custom_notch", "biquad_notch", 390, 90, 20, 2, 0, 30},
+        };
+        controls.ctrl_output_node_id = 99;
+        const auto checked = aerolab::compile_active_controls(controls);
+        LAB_CHECK(checked.inputs_checked == 2 && checked.inputs_varied == 2);
+        LAB_CHECK(checked.source_scan_passed && checked.header_h.find("double custom_sensor;") != std::string::npos);
+        if (checked.sil_compiled_executed) {
+            LAB_CHECK(checked.valid && checked.sil_verified);
+            LAB_CHECK(checked.summary.find("inputs varied=2/2") != std::string::npos);
+            LAB_CHECK(checked.summary.find("Host only") != std::string::npos);
+        }
+        controls.ctrl_nodes.back().kind = "gain";
+        controls.ctrl_nodes.back().p0 = std::numeric_limits<double>::max();
+        const auto unsafe = aerolab::compile_active_controls(controls);
+        LAB_CHECK(!unsafe.valid && unsafe.summary.find("Nonfinite control reference output") != std::string::npos);
+    }
+
     // D01 & Section 30: Presentation invariance (explode, camera, section cut, shading, selection, display flags, replay)
     wb->switch_family(aerolab::VehicleFamily::FixedWing);
     wb->params.explode_factor = 0.0f;

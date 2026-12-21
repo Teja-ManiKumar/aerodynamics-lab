@@ -478,31 +478,49 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         "cmake_minimum_required(VERSION 3.16)\nproject(aerolab_flight_fw C CXX)\n"
         "add_library(aerolab_ctrl_fw STATIC aero_ctrl_graph.c px4_aerolab_module.cpp stm32_hal_isr.c)\n";
 
-    // Run deterministic excitation trajectory in C++ reference evaluator
+    // Run deterministic excitation in the C++ reference evaluator. Keep the
+    // flight-gate scenarios for conventional names and exercise arbitrary
+    // input channels independently, then with a signed multilevel waveform.
     std::map<std::string, double> py_state;
     std::set<std::string> ref_branch_hits;
     std::vector<std::map<std::string, double>> traj;
     std::vector<double> ref_outputs;
     traj.reserve(260);
     ref_outputs.reserve(260);
+    const std::array<double, 8> waveform{0.0, 1.0, 2.0, 1.0, 0.0, -1.0, -2.0, -1.0};
+    rep.inputs_checked = static_cast<int>(input_blocks.size());
     for (int step = 0; step < 260; ++step) {
         std::map<std::string, double> vec;
-        for (const auto &ib : input_blocks) vec[ib.block_id] = ib.p0;
-        if (step < 85) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 3.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else if (step < 210) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? -4.2 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else if (step < 235) {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 3.0 : ((k == "fsm_enable") ? 1.0 : 0.0));
-        } else {
-            for (auto &[k, val] : vec) val = (k == "theta_ref") ? 0.08 : ((k == "airspeed") ? 20.0 : ((k == "fsm_enable") ? 0.0 : 0.0));
+        for (int i = 0; i < rep.inputs_checked; ++i) {
+            const auto &input = input_blocks[i];
+            const auto &name = input.block_id;
+            double value = input.p0;
+            if (name == "theta_ref") {
+                value = step < 85 ? 3.2 : (step < 210 ? -4.2 : 0.08);
+            } else if (name == "airspeed") {
+                value = (step >= 210 && step < 235) ? 3.0 : 20.0;
+            } else if (name == "fsm_enable") {
+                value = step < 235 ? 1.0 : 0.0;
+            } else if (step > 0 && step <= rep.inputs_checked) {
+                value = step == i + 1 ? 2.0 : 0.0;
+            } else if (step > rep.inputs_checked) {
+                const auto phase = static_cast<std::size_t>((step - rep.inputs_checked - 1) / 8 + i);
+                value = waveform[phase % waveform.size()];
+            }
+            vec.emplace(name, value);
         }
         traj.push_back(vec);
         ref_outputs.push_back(eval_block_step(ordered, out_id, dt, py_state, vec, ref_branch_hits));
         if (!std::isfinite(ref_outputs.back())) {
-            rep.summary = "Nonfinite control reference output";
+            rep.summary = "Nonfinite control reference output at host sample " + std::to_string(step + 1);
             return rep;
         }
+    }
+    for (const auto &input : input_blocks) {
+        const double first = traj.front().at(input.block_id);
+        if (std::any_of(traj.begin(), traj.end(), [&](const auto &sample) {
+                return sample.at(input.block_id) != first;
+            })) ++rep.inputs_varied;
     }
     rep.steps_verified = 0;
     rep.sil_compiled_executed = false;
@@ -649,7 +667,8 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
                         }
                         rep.tracked_branch_pct = 100.0 * static_cast<double>(hit_cnt) / static_cast<double>(tracked_branch_bits.size());
                     }
-                    rep.sil_verified = saw_mask && rep.source_scan_passed && (rep.max_abs_sil_err < 1e-10);
+                    rep.sil_verified = saw_mask && rep.source_scan_passed && (rep.max_abs_sil_err < 1e-10) &&
+                                       rep.inputs_checked == rep.inputs_varied;
                     rep.sil_status = rep.sil_verified ? "HOST_C99_OUTPUT_MATCH" : "COMPILED_SIL_MISMATCH";
                 }
             }
@@ -663,6 +682,7 @@ ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph) {
         << " | SIL=" << rep.sil_status;
     if (rep.sil_compiled_executed) {
         sum << " steps=" << rep.steps_verified << " max_err=" << rep.max_abs_sil_err;
+        sum << " inputs varied=" << rep.inputs_varied << '/' << rep.inputs_checked;
         if (rep.tracked_branch_pct >= 0) sum << " tracked branches=" << rep.tracked_branch_pct << "%";
     }
     sum << " | Host only. No MISRA, MC/DC or hardware qualification.";

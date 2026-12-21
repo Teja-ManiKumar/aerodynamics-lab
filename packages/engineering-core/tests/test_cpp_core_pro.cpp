@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #define CHECK(cond)                                                                                  \
@@ -142,6 +143,7 @@ int main() {
         const auto graph = lab::build_default_flight_control_graph();
         const auto rep = lab::compile_control_graph_c99(graph);
         CHECK(rep.source_scan_passed && !rep.source_c.empty());
+        CHECK(rep.inputs_checked == 5 && rep.inputs_varied == 5);
         if (rep.sil_compiled_executed) {
             CHECK(rep.valid && rep.wrapper_host_compiled && rep.sil_verified);
             CHECK(rep.max_abs_sil_err >= 0.0 && rep.max_abs_sil_err < 1e-10);
@@ -158,6 +160,20 @@ int main() {
         if (rep.sil_compiled_executed) CHECK(filter_result.sil_verified);
         CHECK(filter_result.summary.find("MISRA-C:2012 PASS") == std::string::npos);
         CHECK(filter_result.summary.find("MC/DC=") == std::string::npos);
+        lab::ControlGraphSpec custom_filter;
+        custom_filter.blocks = {
+            {"custom_sensor", "input", {}, 0.0},
+            {"reference_channel", "input", {}, 0.0},
+            {"difference", "sum", {"custom_sensor", "reference_channel"}, 1.0, -1.0},
+            {"filter", "biquad_notch", {"difference"}, 20.0, 2.0},
+        };
+        custom_filter.output_block_id = "filter";
+        const auto custom_result = lab::compile_control_graph_c99(custom_filter);
+        CHECK(custom_result.inputs_checked == 2 && custom_result.inputs_varied == 2);
+        if (rep.sil_compiled_executed) {
+            CHECK(custom_result.valid && custom_result.sil_verified);
+            CHECK(custom_result.summary.find("inputs varied=2/2") != std::string::npos);
+        }
         filtered.blocks.back().p0 = 100.0; // exactly Nyquist
         CHECK(!lab::compile_control_graph_c99(filtered).valid);
         filtered.blocks.back().kind = "unknown_filter";
@@ -165,6 +181,19 @@ int main() {
         filtered.blocks.back().kind = "gain";
         filtered.blocks.back().inputs.clear();
         CHECK(!lab::compile_control_graph_c99(filtered).valid);
+
+        // An arbitrary input ID must also receive nonzero host-test stimuli.
+        // This finite gain has a nonfinite response to a 2-unit input; a
+        // verification trajectory stuck at zero would incorrectly pass it.
+        lab::ControlGraphSpec unsafe_custom_input;
+        unsafe_custom_input.blocks = {
+            {"custom_sensor", "input", {}, 0.0},
+            {"overflow_gain", "gain", {"custom_sensor"}, std::numeric_limits<double>::max()},
+        };
+        unsafe_custom_input.output_block_id = "overflow_gain";
+        const auto unsafe_result = lab::compile_control_graph_c99(unsafe_custom_input);
+        CHECK(!unsafe_result.valid);
+        CHECK(unsafe_result.summary.find("Nonfinite control reference output") != std::string::npos);
 
         const auto lin = lab::linearize_aircraft_trim_abcd(3.2, 1.65, 0.22, 0.08, 22.0);
         CHECK(lin.valid && lin.short_period_wn_hz > 0.1 && lin.synth_kp_pitch > 0.5);
