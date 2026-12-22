@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC30 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC31 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -83,6 +83,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [RC30 standalone package and potential screening replay](ASTRA-F8-RC30-OFFLINE-RECHECK.md)
 - [Cross-platform mesh identity for sampled aircraft assemblies](ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md)
 - [RANS checkpoint restart identity and stock-quad convergence replay](ASTRA-F8-RANS-RESTART-IDENTITY.md)
+- [RC31 offline Windows candidate](ASTRA-F8-RC31-OFFLINE-RECHECK.md)
 
 ## Open requirements
 

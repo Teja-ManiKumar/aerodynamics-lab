@@ -23,3 +23,5 @@ An independent diagnostic reused the normal Fine stationary quad geometry at 18 
 | Drag coefficient | | 0.09444 | 0.09444 to 0.16648 |
 
 Zero iterations satisfied all three original residual thresholds. The force history continued to change over the final 48 iterations. This run isolates a fresh low-CFL start after the assembly-coordinate repair. It retains the nonconverged and unvalidated D15 result. Sustained convergence, mesh independence, rotating-flow behavior and matched physical data remain open.
+
+A matched fresh control used default CFL 1.15 and ran 192 iterations. No iteration passed all three original residual limits. The final momentum residual was 0.00347663. The canonical verification executable later reported `restart_v=1 restart_r=1 neg=1` for the checkpoint checks and `all=0` for the dossier. The separate stretched-wing and swept-transonic convergence findings remain open in that report.

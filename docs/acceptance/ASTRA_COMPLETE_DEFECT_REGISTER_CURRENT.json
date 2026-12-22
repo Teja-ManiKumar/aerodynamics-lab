@@ -1,6 +1,6 @@
 {
   "source": "4e66d55949f0857d6f0e8756e770da57bcafa7e0",
-  "latest_packaged_source": "fcc4192455976c16e9923084748682f37dc10c29",
+  "latest_packaged_source": "9e5fac19e4448cca9119d8b96f27c0b7bfc025d1",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -70,7 +70,8 @@
     "ASTRA-F8-POTENTIAL-SCREENING-VTU.md",
     "ASTRA-F8-RC30-OFFLINE-RECHECK.md",
     "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md",
-    "ASTRA-F8-RANS-RESTART-IDENTITY.md"
+    "ASTRA-F8-RANS-RESTART-IDENTITY.md",
+    "ASTRA-F8-RC31-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 157,
