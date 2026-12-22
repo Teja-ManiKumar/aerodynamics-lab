@@ -120,6 +120,7 @@ struct UnstructuredCompRansConfig {
     bool enable_positivity_floors = true;
     bool unsteady_global_dt = false;
     double fixed_dt_s = 0.0;
+    int transient_sample_stride = 0; // Retain completed global time steps for export. Zero disables sampling.
     double cfl_override = -1.0;
     // Continuation requires the same mesh, surface and numerical configuration.
     // Iteration limits, residual stopping criteria and write cadence may change.
@@ -147,6 +148,16 @@ struct CurvedPrismMeshResult {
     double estimated_y_plus = 1.0;
     double initial_y_plus_design_estimate = 1.0;
     ConformalCfdMesh mesh;
+};
+
+struct RansTransientSample {
+    int step = 0;
+    double time_s = 0.0;
+    std::vector<double> pressure_pa;
+    std::vector<double> density_kg_m3;
+    std::vector<double> temperature_k;
+    std::vector<double> mach;
+    std::vector<std::array<double, 3>> velocity_m_s;
 };
 
 struct UnstructuredCompRansResult {
@@ -247,6 +258,7 @@ struct UnstructuredCompRansResult {
     std::vector<float> tri_cf;
     std::vector<float> tri_temp_k;
     std::vector<LiveRansProgress> convergence_history;
+    std::vector<RansTransientSample> transient_samples;
 };
 
 // Check the stored structure and checksum, including legacy snapshots.

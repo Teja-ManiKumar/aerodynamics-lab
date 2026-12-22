@@ -20,6 +20,8 @@ void append_science(ScientificDigest &, const ConformalCfdSolveResult &);
 struct UnstructuredCompRansConfig;
 void append_science(ScientificDigest &, const UnstructuredCompRansConfig &);
 struct UnstructuredCompRansResult;
+struct RansTransientSample;
+void append_science(ScientificDigest &, const RansTransientSample &);
 void append_science(ScientificDigest &, const UnstructuredCompRansResult &);
 struct ConformalFeaLoadConfig;
 void append_science(ScientificDigest &, const ConformalFeaLoadConfig &);

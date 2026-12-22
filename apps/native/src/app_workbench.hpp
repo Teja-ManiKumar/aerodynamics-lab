@@ -176,6 +176,7 @@ public:
     void run_viscous_3d_cfd_cpp();
     void run_nonlinear_fea_cpp();
     void run_conformal_3d_arbitrary_solve_cpp();
+    void run_conformal_transient_flow();
     void wait_for_native_solver();
     bool is_native_solver_busy() const { return native_solver_busy_.load(); }
     void set_no_python_mode(bool enabled);
@@ -240,6 +241,8 @@ private:
     const lab::DocumentEvidenceRecord *current_retained_cfd_source(std::string_view solver_id) const;
     std::filesystem::path export_viscous_field(bool collection);
     std::filesystem::path export_conformal_flow_field(bool potential = false);
+    std::filesystem::path export_conformal_transient_flow();
+    void run_conformal_flow(bool transient);
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
     bool reject_unresolved_custom_structure(const char *solver_name);
     bool reject_saved_cad_flow_port_picks();
@@ -264,7 +267,7 @@ private:
 
     struct PendingNativeSolve {
         StudyContent content;
-        enum class Kind { ViscousCfd, NonlinearFea, Conformal3D } kind = Kind::ViscousCfd;
+        enum class Kind { ViscousCfd, NonlinearFea, Conformal3D, ConformalTransient } kind = Kind::ViscousCfd;
         std::string project_id;
         std::string engineering_input_sha256;
         std::string analysis_mesh_sha256;

@@ -246,6 +246,7 @@ RansCheckpointIdentity checkpoint_identity(const ConformalCfdMesh &mesh,
     // an unchanged calculation stops, not the meaning of its retained state.
     auto numerical_config = cfg;
     numerical_config.max_iters = numerical_config.checkpoint_every_iters = 0;
+    numerical_config.transient_sample_stride = 0;
     numerical_config.mass_res_tol = numerical_config.mom_res_tol = numerical_config.energy_res_tol = 0.0;
     return {geometry.finish(), solver_digest("rans.restart.configuration.v2", numerical_config)};
 }
@@ -1059,6 +1060,28 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
 
     const int nc = static_cast<int>(mesh.cells.size());
     const int nf = static_cast<int>(mesh.faces.size());
+    const int iters = std::max(1, cfg.max_iters);
+    const int sample_stride = cfg.transient_sample_stride;
+    std::vector<RansTransientSample> samples;
+    if (sample_stride != 0) {
+        // These snapshots represent elapsed time on the explicit global clock.
+        if (sample_stride < 1 || sample_stride >= iters || !cfg.unsteady_global_dt ||
+            cfg.implicit_block_jacobi || cfg.linear_solver != RansLinearSolver::PointImplicit || load_checkpoint ||
+            !std::isfinite(cfg.fixed_dt_s) || cfg.fixed_dt_s < 0.0) {
+            res.termination_reason = "UNSUPPORTED_TRANSIENT_SAMPLING_CONFIGURATION";
+            return res;
+        }
+        constexpr std::size_t max_samples = 64;
+        constexpr std::size_t max_sample_bytes = 64 * 1024 * 1024;
+        constexpr std::size_t bytes_per_sample_cell = 7 * sizeof(double);
+        const auto sample_count = static_cast<std::size_t>(1 + (iters - 1) / sample_stride);
+        if (sample_count > max_samples || static_cast<std::size_t>(nc) >
+            max_sample_bytes / (sample_count * bytes_per_sample_cell)) {
+            res.termination_reason = "TRANSIENT_SAMPLING_BUDGET_EXCEEDED";
+            return res;
+        }
+        samples.reserve(sample_count);
+    }
     res.n_cells = nc;
     res.n_faces = nf;
     res.boundary_cut_cells = mesh.cut_cells;
@@ -1294,7 +1317,6 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     std::vector<std::array<double, 7>> dq_star(nc), dq_final(nc);
     std::vector<double> cell_dt_loc(nc, 1e-5), cell_diag_d(nc, 1.0);
 
-    const int iters = std::max(1, cfg.max_iters);
     const double m_flux_ref = std::max(1e-9, rho_inf * u_ref * mean_face_area);
     const double mom_flux_ref = std::max(1e-9, (rho_inf * u_ref * u_ref + 0.05 * p_inf) * mean_face_area);
     const double e_flux_ref = std::max(1e-6, (kGamma / (kGamma - 1.0)) * p_inf * u_ref * mean_face_area);
@@ -1860,6 +1882,10 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 }
             }
         }
+        if (sample_stride > 0 && (!std::isfinite(global_dt) || global_dt < 1e-12 || global_dt >= 1e20)) {
+            res.termination_reason = "TRANSIENT_TIMESTEP_OUTSIDE_SUPPORTED_RANGE";
+            return res;
+        }
         std::vector<double> k_diag_extra(nc, 0.0), o_diag_extra(nc, 0.0);
         for (int i = 0; i < nc; ++i) {
             const PrimState &pr = prim_c[i];
@@ -2161,6 +2187,29 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             res.termination_reason = "CANCELLED";
             break;
         }
+        if (sample_stride > 0 && ((it + 1) % sample_stride == 0 || it + 1 == iters)) {
+            const double prior_time = samples.empty() ? 0.0 : samples.back().time_s;
+            if (!std::isfinite(sim_time_s) || sim_time_s <= prior_time) {
+                res.termination_reason = "TRANSIENT_CLOCK_DID_NOT_ADVANCE";
+                return res;
+            }
+            auto &sample = samples.emplace_back();
+            sample.step = it + 1;
+            sample.time_s = sim_time_s;
+            sample.pressure_pa.resize(nc);
+            sample.density_kg_m3.resize(nc);
+            sample.temperature_k.resize(nc);
+            sample.mach.resize(nc);
+            sample.velocity_m_s.resize(nc);
+            for (int i = 0; i < nc; ++i) {
+                const PrimState pr = cons_to_prim(q[i], cfg.enable_positivity_floors);
+                sample.pressure_pa[i] = pr.p;
+                sample.density_kg_m3[i] = pr.rho;
+                sample.temperature_k[i] = pr.T;
+                sample.mach[i] = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) / std::max(1.0, pr.c);
+                sample.velocity_m_s[i] = {pr.u, pr.v, pr.w};
+            }
+        }
         const double cur_m_res = r_mass_last / m_norm_den;
         const double cur_mom_res = r_mom_last / mom_norm_den;
         const double cur_e_res = r_en_last / e_norm_den;
@@ -2315,6 +2364,11 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     }
     res.valid = !res.canceled_by_user && !res.nonfinite_detected && !res.cell_p_pa.empty() &&
                 coeffs_finite_if_avail && std::isfinite(res.max_local_mach) && (res.peak_temp_k > 20.0);
+    if (sample_stride > 0 && res.valid) {
+        res.converged = false;
+        res.termination_reason = "TIME_WINDOW_COMPLETED";
+        res.transient_samples = std::move(samples);
+    }
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
     return res;
 }

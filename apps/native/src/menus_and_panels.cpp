@@ -2418,6 +2418,10 @@ void AppWorkbench::draw_simulation_panel() {
     if (ImGui::Button("Run Native Nonlinear C3D8 FEA (C++20)", ImVec2(-1.0f, 0.0f))) run_nonlinear_fea_cpp();
     if (ImGui::Button(frame_flow ? "Run Conformal 3D Flow" : "Run Conformal 3D Coupled CFD + FEA", ImVec2(-1.0f, 0.0f)))
         run_conformal_3d_arbitrary_solve_cpp();
+    if (ImGui::Button("Run Conformal Transient Flow", ImVec2(-1.0f, 0.0f)))
+        run_conformal_transient_flow();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Sample three time steps from stationary-geometry flow. DEVELOPMENT / UNVALIDATED.");
     ImGui::EndDisabled();
     if (busy) {
         ImGui::ProgressBar(cfd_fea_cache.cfd_progress_frac, ImVec2(-1.0f, 16.0f));
@@ -2491,7 +2495,11 @@ void AppWorkbench::draw_results_panel() {
                            study.aero_solver_label.empty() ? "Unavailable" : study.aero_solver_label.c_str(),
                            study.structural_solver_label.empty() ? "Unavailable" : study.structural_solver_label.c_str(),
                            load);
-        if (study.last_unstruct_rans.valid && !study.cfd_result_sha256.empty()) {
+        if (!study.last_unstruct_rans.transient_samples.empty() && !study.cfd_result_sha256.empty()) {
+            ImGui::BeginDisabled(study.cfd_running);
+            if (ImGui::Button("Export Transient Flow (.pvd)", ImVec2(-1.0f, 0.0f))) export_conformal_transient_flow();
+            ImGui::EndDisabled();
+        } else if (study.last_unstruct_rans.valid && !study.cfd_result_sha256.empty()) {
             ImGui::BeginDisabled(study.cfd_running);
             if (ImGui::Button("Export Conformal Flow (.vtu)", ImVec2(-1.0f, 0.0f))) {
                 export_conformal_flow_field();
@@ -2523,7 +2531,8 @@ void AppWorkbench::draw_results_panel() {
             for (auto it = study_history.rbegin(); it != study_history.rend(); ++it) {
                 const auto index = static_cast<std::size_t>(it.base() - study_history.begin() - 1);
                 const std::string_view identity = study_evidence_status(index);
-                const char *method = it->iterative_status == "NOT_APPLICABLE" ? "DIRECT"
+                const char *method = it->kind == "Conformal Transient Flow" ? "TIMED"
+                    : it->iterative_status == "NOT_APPLICABLE" ? "DIRECT"
                                    : it->iterative_status == "UNKNOWN" ? "UNKNOWN"
                                    : it->converged ? "CONVERGED" : "NON-CONV";
                 const bool complete = identity == "CURRENT" && it->execution_status == "COMPLETED";

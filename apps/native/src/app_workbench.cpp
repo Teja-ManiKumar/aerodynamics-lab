@@ -537,6 +537,7 @@ std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &re
     if (has_cad_port_picks && !active_input_sha256.empty() &&
         record.engineering_input_sha256 == active_input_sha256 &&
         (record.solver_id == "lab_core_conformal_3d" || record.solver_id == "lab_core_viscous_cfd" ||
+         record.solver_id == "lab_core_conformal_transient" ||
          record.solver_id == "python_vlm_fea_screening")) {
         return "BOUNDARY UNVERIFIED";
     }
@@ -775,6 +776,28 @@ std::filesystem::path AppWorkbench::export_conformal_flow_field(bool potential) 
     return {};
 }
 
+std::filesystem::path AppWorkbench::export_conformal_transient_flow() {
+    export_banner = "Export requires a current transient conformal study with retained time steps.";
+    const auto *source = current_retained_cfd_source("lab_core_conformal_transient");
+    if (!source) return {};
+    const auto *mesh = source->metrics.find("computational_mesh_sha256");
+    const auto *field = source->metrics.find("transient_field_sha256");
+    if (!mesh || !field) return {};
+    const auto mesh_sha = mesh->get_string();
+    const auto field_sha = field->get_string();
+    const auto &cache = cfd_fea_cache;
+    const lab::ConformalFlowVtuIdentity identity{source->evidence_id, source->engineering_input_sha256,
+        cache.cfd_result_sha256, cache.analysis_mesh_sha256, mesh_sha, field_sha};
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto destination = exports / ("transient-" + lab::generate_uuid_v4());
+    export_banner = "Transient export failed. Check the stored field identity and export directory.";
+    if (!lab::export_conformal_transient_pvd(cache.last_cfd_mesh, cache.last_unstruct_rans, destination, identity)) return {};
+    const auto file = destination / "flow.pvd";
+    const auto label = file.u8string();
+    export_banner = "Unvalidated transient flow series " + std::string(label.begin(), label.end());
+    return file;
+}
+
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
     report.set("project_name", params.project_name);
@@ -839,6 +862,7 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
             {"analysis_mesh_sha256", "Analysis mesh SHA-256"},
             {"computational_mesh_sha256", "Computational mesh SHA-256"},
             {"potential_field_sha256", "Potential field and mesh SHA-256"},
+            {"transient_field_sha256", "Transient fields and mesh SHA-256"},
             {"boundary_conditions_sha256", "Boundary conditions SHA-256"},
             {"configuration_sha256", "Configuration SHA-256"},
             {"source_sha256", "Source SHA-256"},
@@ -846,6 +870,9 @@ lab::json::Value AppWorkbench::build_engineering_report_request(const std::files
         };
         for (const auto &[key, label] : fields) {
             if (const auto *value = record.metrics.find(key)) append(label, value->get_string());
+        }
+        if (const auto *value = record.metrics.find("transient_end_time_s"); value && value->is_number()) {
+            append("Transient end time (s)", lab::json::serialize_jcs(*value));
         }
         double scale = 0.0;
         if (const auto *value = record.metrics.find("surface_cp_pressure_scale_pa");
@@ -1982,17 +2009,18 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         ev.evidence_id = lab::generate_uuid_v4();
         ev.status = "CURRENT";
         ev.qualification_state = "DEVELOPMENT";
+        const bool transient = done.kind == PendingNativeSolve::Kind::ConformalTransient;
         ev.solver_id = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
                            ? "lab_core_viscous_cfd"
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                   ? "lab_core_nonlinear_fea"
-                                  : "lab_core_conformal_3d");
+                                  : (transient ? "lab_core_conformal_transient" : "lab_core_conformal_3d"));
         ev.document_revision = doc_meta.document_revision;
         ev.revision_id = doc_meta.revision_id;
         ev.engineering_input_sha256 = done.engineering_input_sha256;
         ev.summary = done.export_banner;
         lab::json::Value m{lab::json::Object{}};
-        const bool is_fluid_study = (done.kind == PendingNativeSolve::Kind::ViscousCfd ||
+        const bool is_fluid_study = (transient || done.kind == PendingNativeSolve::Kind::ViscousCfd ||
                                      done.kind == PendingNativeSolve::Kind::Conformal3D);
         const bool is_struct_study = (done.kind == PendingNativeSolve::Kind::NonlinearFea ||
                                       done.kind == PendingNativeSolve::Kind::Conformal3D);
@@ -2002,6 +2030,13 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             if (cfd_fea_cache.n_fluid_cells > 0) m.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
         }
         const bool conformal = done.kind == PendingNativeSolve::Kind::Conformal3D;
+        if (transient) {
+            const auto &rans = cfd_fea_cache.last_unstruct_rans;
+            m.set("transient_field_sha256", lab::conformal_transient_field_sha256(cfd_fea_cache.last_cfd_mesh, rans));
+            m.set("transient_sample_count", static_cast<int>(rans.transient_samples.size()));
+            m.set("transient_end_time_s", rans.sim_time_s);
+            m.set("fluid_termination", rans.termination_reason);
+        }
         if (conformal) {
             const bool fluid_field = !cfd_fea_cache.panel_cp.empty();
             const bool structure_requested = params.family != VehicleFamily::Multirotor;
@@ -2062,7 +2097,7 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         {
             StudyLineageRecord rec;
             rec.study_id = ev.evidence_id;
-            rec.kind = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
+            rec.kind = transient ? "Conformal Transient Flow" : (done.kind == PendingNativeSolve::Kind::ViscousCfd)
                            ? "Viscous 3D CFD"
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                   ? (params.family == VehicleFamily::Multirotor
@@ -2087,7 +2122,7 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             } else if (done.kind == PendingNativeSolve::Kind::ViscousCfd) {
                 rec.converged = done.fluid_participant_ok && cfd_fea_cache.viscous_res.valid && cfd_fea_cache.viscous_res.converged;
                 rec.cfd_source_study_id.clear();
-            } else {
+            } else if (conformal) {
                 // Coupled Conformal 3D requires EVERY active participant to converge (§30).
                 rec.converged = done.fluid_participant_ok &&
                     (params.family == VehicleFamily::Multirotor || done.struct_participant_ok);
@@ -2101,9 +2136,9 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
                 }
             }
             m.set("converged", rec.converged);
-            rec.iterative_status = rec.converged ? "CONVERGED" : "NOT_CONVERGED";
+            rec.iterative_status = transient ? "NOT_APPLICABLE" : rec.converged ? "CONVERGED" : "NOT_CONVERGED";
             rec.field_available = cfd_fea_cache.has_field;
-            rec.execution_status = rec.converged ? "COMPLETED" : "PARTIAL";
+            rec.execution_status = (transient || rec.converged) ? "COMPLETED" : "PARTIAL";
             m.set("execution_status", rec.execution_status);
             m.set("field_available", rec.field_available);
             m.set("iterative_convergence_status", rec.iterative_status);
@@ -2460,7 +2495,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     if (multirotor_frame) {
         // The template supplies frame materials, but no rotor, payload, or joint load transfer.
         cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
-    } else if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
+    } else if (cfd_fea_cache.has_field && cfd_fea_cache.last_unstruct_rans.transient_samples.empty() &&
+        cfd_fea_cache.design_rev_hash == rev_hash &&
         cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
         cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {
         cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
@@ -2603,6 +2639,14 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
 }
 
 void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
+    run_conformal_flow(false);
+}
+
+void AppWorkbench::run_conformal_transient_flow() {
+    run_conformal_flow(true);
+}
+
+void AppWorkbench::run_conformal_flow(bool transient) {
     if (native_solver_busy_.load()) {
         export_banner = "Native 3D solver is already running...";
         return;
@@ -2612,7 +2656,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
     }
-    if (reject_unresolved_custom_structure("Arbitrary-3D Conformal Solve")) return;
+    if (!transient && reject_unresolved_custom_structure("Arbitrary-3D Conformal Solve")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(analysis_scene.vertices.size());
     for (const auto &v : analysis_scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -2641,7 +2685,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double thermal_delta_snap = static_cast<double>(params.oat_c) - 25.0;
     lab::StructuralMaterialSpec mat_spec{};
-    if (!lab::lookup_structural_material(params.structural_material_id, mat_spec)) {
+    if (!transient && !lab::lookup_structural_material(params.structural_material_id, mat_spec)) {
         export_banner = "REFUSED Conformal 3D solve (unknown structural material)";
         return;
     }
@@ -2652,7 +2696,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
     auto fids_copy = analysis_scene.tri_face_ids;
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
-    const bool structure_supported = params.family != VehicleFamily::Multirotor;
+    const bool structure_supported = !transient && params.family != VehicleFamily::Multirotor;
     std::vector<int> cfd_solid_ids;
     if (refined_frame_flow) cfd_solid_ids.assign(analysis_scene.tri_solid_ids.begin(), analysis_scene.tri_solid_ids.end());
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
@@ -2673,7 +2717,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         pending_live_residuals_.clear();
         pending_progress_frac_ = 0.0f;
     }
-    export_banner = "Running Conformal 3D CFD/FEA asynchronously...";
+    export_banner = transient ? "Running Conformal Transient Flow..." : "Running Conformal 3D CFD/FEA asynchronously...";
     start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           fids_copy = std::move(fids_copy), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
@@ -2681,7 +2725,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
-                                          structure_supported, refined_frame_flow,
+                                          structure_supported, refined_frame_flow, transient,
                                           cfd_solid_ids = std::move(cfd_solid_ids)]() mutable {
         const auto cfd_mesh = [&] {
             if (!refined_frame_flow) {
@@ -2700,7 +2744,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         }();
 
         PendingNativeSolve done;
-        done.kind = PendingNativeSolve::Kind::Conformal3D;
+        done.kind = transient ? PendingNativeSolve::Kind::ConformalTransient : PendingNativeSolve::Kind::Conformal3D;
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
@@ -2730,15 +2774,22 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             return;
         }
 
-        auto cfd_res = refined_frame_flow ? lab::ConformalCfdSolveResult{} :
+        auto cfd_res = (transient || refined_frame_flow) ? lab::ConformalCfdSolveResult{} :
             lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, {}, {}, airspeed, alpha_deg);
 
         std::string rans_config;
         bool canceled = cfd_cancel_flag.load();
-        if (!canceled && (refined_frame_flow || cfd_res.valid)) {
+        if (!canceled && (transient || refined_frame_flow || cfd_res.valid)) {
             lab::UnstructuredCompRansConfig rcfg;
             rcfg.linear_solver = lab::RansLinearSolver::BlockLusgs;
             rcfg.max_iters = 24;
+            if (transient) {
+                rcfg.linear_solver = lab::RansLinearSolver::PointImplicit;
+                rcfg.implicit_block_jacobi = false;
+                rcfg.unsteady_global_dt = true;
+                rcfg.max_iters = 12;
+                rcfg.transient_sample_stride = 4;
+            }
             rcfg.static_temp_k = ambient_temp_k;
             const double a_inf = std::sqrt(1.4 * 287.052874 * ambient_temp_k);
             rcfg.mach_freestream = std::max(0.0, airspeed / a_inf);
@@ -2864,10 +2915,10 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             if (!rans_config.empty()) output.field("rans", done.updated_cache.last_unstruct_rans);
             output.field("structure", fea_res);
             done.content.output = output.finish();
-            done.content.units = structure_supported
+            done.content.units = transient ? "time:s; p:Pa; velocity:m/s; density:kg/m3; temperature:K; Mach:1" : structure_supported
                 ? "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; u:m; von Mises:MPa; mass:kg; energy:J"
                 : "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K";
-            done.content.support = structure_supported
+            done.content.support = transient ? "timed volume fields on a stationary fluid mesh" : structure_supported
                 ? "fluid cells and faces; H8 nodes and elements; boundary quads; surface triangles"
                 : "fluid cells and faces; surface triangles";
         }
@@ -2888,14 +2939,15 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
             if (!done.updated_cache.has_field) {
                 done.failed = true;
                 done.export_banner = "Arbitrary 3D Conformal Solve failed (" +
-                    (refined_frame_flow ? done.updated_cache.last_unstruct_rans.termination_reason : fea_res.termination_reason) + ")";
+                    ((transient || refined_frame_flow) ? done.updated_cache.last_unstruct_rans.termination_reason
+                                                       : fea_res.termination_reason) + ")";
             } else {
                 if (rans_ok) {
                     const auto &rr = done.updated_cache.last_unstruct_rans;
                     done.updated_cache.n_fluid_cells = rr.n_cells;
                     done.updated_cache.n_boundary_cut_cells = rr.boundary_cut_cells;
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
-                    const bool show_coefficients = rr.coeffs_available && (!refined_frame_flow ||
+                    const bool show_coefficients = !transient && rr.coeffs_available && (!refined_frame_flow ||
                         (rr.converged && rr.mass_conservation_available && rr.global_mass_imbalance_pct < 2.0 &&
                          rr.momentum_conservation_available && rr.energy_conservation_available));
                     done.updated_cache.integrated_cl = show_coefficients ? rr.cl : std::numeric_limits<double>::quiet_NaN();
@@ -2992,7 +3044,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 const auto &rr = done.updated_cache.last_unstruct_rans;
                 auto &cache = done.updated_cache;
                 char fluid[240], structure[160];
-                if (rr.valid) {
+                if (transient) {
+                    cache.aero_solver_label = "Native Conformal Transient RANS";
+                    std::snprintf(fluid, sizeof(fluid), "Transient RANS: %zu volume samples to %.6g s (DEVELOPMENT)",
+                                  rr.transient_samples.size(), rr.sim_time_s);
+                } else if (rr.valid) {
                     cache.aero_solver_label = "Native Conformal Unstruct Comp-RANS";
                     std::snprintf(fluid, sizeof(fluid), "Comp-RANS Conformal [%s] m_imb=%.2f%% clamps=%d",
                                   rr.termination_reason.c_str(), rr.global_mass_imbalance_pct, rr.clamp_activations);
@@ -3017,7 +3073,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 } else {
                     std::snprintf(structure, sizeof(structure), "FEA unavailable [%s]", fea_res.termination_reason.c_str());
                 }
-                cache.status_summary = summary + " | " + structure;
+                cache.status_summary = transient ? summary : summary + " | " + structure;
                 done.export_banner = cache.status_summary;
                 done.suggested_shading = stress_available ? ShadingMode::StressVonMises :
                     (cache.panel_cp.empty() ? ShadingMode::ShadedEdges : ShadingMode::SurfaceCp);

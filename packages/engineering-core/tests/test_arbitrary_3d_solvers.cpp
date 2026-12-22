@@ -1,6 +1,7 @@
 #include "lab/cad_enterprise_nx.hpp"
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/engineering_document.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
@@ -40,6 +41,65 @@ int main() {
     const auto outlet_wall = lab::solve_cfd_on_conformal_mesh(cfd_mesh, verts, indices, {}, {5}, 36.0, 5.0);
     LAB_CHECK(!inlet_wall.valid && inlet_wall.cell_p_pa.empty());
     LAB_CHECK(!outlet_wall.valid && outlet_wall.cell_p_pa.empty());
+
+    {
+        lab::UnstructuredCompRansConfig config;
+        config.mach_freestream = 0.052;
+        config.linear_solver = lab::RansLinearSolver::PointImplicit;
+        config.implicit_block_jacobi = false;
+        config.unsteady_global_dt = true;
+        config.fixed_dt_s = 1e-8;
+        config.max_iters = 5;
+        config.transient_sample_stride = 2;
+        auto series = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(series.valid && !series.converged && series.termination_reason == "TIME_WINDOW_COMPLETED");
+        LAB_CHECK(series.transient_samples.size() == 3);
+        config.transient_sample_stride = 0;
+        const std::array<int, 3> steps{2, 4, 5};
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            const auto &sample = series.transient_samples[i];
+            config.max_iters = steps[i];
+            const auto expected = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+            LAB_CHECK(expected.valid && sample.step == steps[i]);
+            LAB_CHECK(sample.time_s == expected.sim_time_s && sample.time_s > 0.0);
+            LAB_CHECK(sample.pressure_pa == expected.cell_p_pa && sample.velocity_m_s == expected.cell_vel_m_s);
+            LAB_CHECK(sample.density_kg_m3 == expected.cell_rho_kg_m3 && sample.temperature_k == expected.cell_temp_k);
+            LAB_CHECK(sample.mach == expected.cell_mach);
+        }
+        LAB_CHECK(series.transient_samples.front().pressure_pa != series.transient_samples.back().pressure_pa);
+
+        const auto field_sha = lab::conformal_transient_field_sha256(cfd_mesh, series);
+        const std::string digest(64, 'a');
+        const lab::ConformalFlowVtuIdentity identity{
+            "3060461f-aa20-4698-b81f-2ba5ef683190", digest, digest, digest, digest, field_sha};
+        const auto directory = std::filesystem::path("test_conformal_transient_" + lab::generate_uuid_v4());
+        LAB_CHECK(lab::export_conformal_transient_pvd(cfd_mesh, series, directory, identity));
+        LAB_CHECK(std::filesystem::is_regular_file(directory / "flow.pvd"));
+        LAB_CHECK(!lab::export_conformal_transient_pvd(cfd_mesh, series, directory, identity));
+        for (const int step : steps) {
+            const auto file = directory / ("step-" + std::to_string(step) + ".vtu");
+            const auto inspection = lab::inspect_vtu_file(file.string(), &cfd_mesh);
+            LAB_CHECK(inspection.valid && inspection.has_pressure_field && inspection.has_velocity_field);
+            LAB_CHECK(std::filesystem::remove(file));
+        }
+        LAB_CHECK(std::filesystem::remove(directory / "flow.pvd"));
+        LAB_CHECK(std::filesystem::remove(directory));
+        series.transient_samples.front().pressure_pa.front() += 1.0;
+        LAB_CHECK(!lab::export_conformal_transient_pvd(cfd_mesh, series, directory, identity));
+        LAB_CHECK(!std::filesystem::exists(directory));
+
+        config.transient_sample_stride = 1;
+        config.progress_cb = [](const auto &progress) { return progress.iter < 3; };
+        const auto canceled = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(canceled.canceled_by_user && canceled.transient_samples.empty());
+        config.unsteady_global_dt = false;
+        const auto steady = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!steady.valid && steady.termination_reason == "UNSUPPORTED_TRANSIENT_SAMPLING_CONFIGURATION");
+        config.unsteady_global_dt = true;
+        config.max_iters = 65;
+        const auto over_budget = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!over_budget.valid && over_budget.termination_reason == "TRANSIENT_SAMPLING_BUDGET_EXCEEDED");
+    }
 
     {
         const auto checkpoint_path = std::filesystem::path("test_conformal_restart.ckpt");

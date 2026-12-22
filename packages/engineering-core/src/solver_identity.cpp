@@ -185,6 +185,12 @@ void append_science(ScientificDigest &d, const UnstructuredCompRansConfig &x) {
     FIELD(verify_interior_face_flux_balance); FIELD(dynamic_viscosity_override_pa_s);
     FIELD(inviscid_euler_only); FIELD(enable_positivity_floors); FIELD(unsteady_global_dt); FIELD(fixed_dt_s);
     FIELD(cfl_override); FIELD(checkpoint_every_iters);
+    if (x.transient_sample_stride != 0) FIELD(transient_sample_stride);
+}
+
+void append_science(ScientificDigest &d, const RansTransientSample &x) {
+    FIELD(step); FIELD(time_s); FIELD(pressure_pa); FIELD(density_kg_m3);
+    FIELD(temperature_k); FIELD(mach); FIELD(velocity_m_s);
 }
 
 void append_science(ScientificDigest &d, const UnstructuredCompRansResult &x) {
@@ -213,6 +219,7 @@ void append_science(ScientificDigest &d, const UnstructuredCompRansResult &x) {
     FIELD(cell_rho_kg_m3); FIELD(cell_p_pa); FIELD(cell_temp_k); FIELD(cell_mach); FIELD(cell_k);
     FIELD(cell_omega); FIELD(cell_mut_pa_s); FIELD(cell_vel_m_s); FIELD(tri_cp); FIELD(tri_cf);
     FIELD(tri_temp_k); FIELD(convergence_history);
+    if (!x.transient_samples.empty()) FIELD(transient_samples);
 }
 
 void append_science(ScientificDigest &d, const ConformalFeaLoadConfig &x) {

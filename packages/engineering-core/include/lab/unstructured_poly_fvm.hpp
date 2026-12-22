@@ -103,6 +103,11 @@ bool export_conformal_rans_vtu(
     const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
     const std::filesystem::path &path, ConformalRansVtuIdentity identity);
 
+std::string conformal_transient_field_sha256(const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field);
+// Publish a new directory containing a PVD collection and its timed VTU files.
+bool export_conformal_transient_pvd(const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
+                                    const std::filesystem::path &directory, ConformalFlowVtuIdentity identity);
+
 // Potential-flow screening exports carry the original study and retained field identity.
 std::string conformal_potential_field_sha256(const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field);
 bool export_conformal_potential_vtu(
