@@ -1,5 +1,5 @@
 {
-  "source": "319b8ca59ba4607784e00cd38e451a738b691984",
+  "source": "c1c2a849967774788b9bb2f0f7ef01ad9634bb69",
   "latest_packaged_source": "319b8ca59ba4607784e00cd38e451a738b691984",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -73,7 +73,8 @@
     "ASTRA-F8-RANS-RESTART-IDENTITY.md",
     "ASTRA-F8-RC31-OFFLINE-RECHECK.md",
     "ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md",
-    "ASTRA-F8-RC32-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC32-OFFLINE-RECHECK.md",
+    "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 157,
@@ -3287,6 +3288,12 @@
         "report": "ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md",
         "verified": "Windows and Ubuntu WSL retained three actual timed RANS volumes with identical arrays and a shared PVD index. Every VTU identifies its originating study, mesh, result, and fields. Windows Results marks the bounded solve TIMED. Edited and spoofed data and history without retained field arrays fail closed.",
         "remaining_limitation": "The verified export covers a short stationary development window. Durable re-export, broader timed studies and mesh, history and platform coverage and physical acceptance remain separate requirements."
+      },
+      "saved_transient_replay_followup": {
+        "source": "c1c2a849967774788b9bb2f0f7ef01ad9634bb69",
+        "report": "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md",
+        "verified": "Both Windows and Ubuntu WSL reopened the same RC32 study and reproduced the original PVD and all three VTUs byte-for-byte with the unchanged occurrence and evidence record. The GUI replay restored an exact-CAD study from RC32, and all four output files matched. The paired 48-replay workload retained two distinct source occurrences. Changed airspeed and field digest were refused.",
+        "remaining_limitation": "The verified re-export depends on reproducible stationary simulation and the saved full identity record. Longer or moving studies, wider mesh and historical families and additional platforms and physical acceptance remain open."
       }
     },
     {

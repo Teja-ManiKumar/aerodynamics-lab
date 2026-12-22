@@ -86,6 +86,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [RC31 offline Windows candidate](ASTRA-F8-RC31-OFFLINE-RECHECK.md)
 - [Timed conformal VTU series and lineage](ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md)
 - [RC32 offline Windows candidate](ASTRA-F8-RC32-OFFLINE-RECHECK.md)
+- [Saved timed-flow replay and repeated study switches](ASTRA-F8-SAVED-TRANSIENT-REPLAY.md)
 
 ## Open requirements
 
@@ -94,7 +95,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Project thrust now bounds the RPM-dependent screening estimate and the authoritative worker's aggregate allocation. A thrust-only declaration preserves the independent battery resistance margin. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. No iteration of the new 360-iteration low-CFL run at 18 m/s met all three residual limits. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Nine sampled assembly meshes now match exactly, and the new stock-quad study stays current on WSL. Timed volume export now passes for a short, stationary RANS study. Longer or moving cases, re-export after re-opening and broader mesh, historical and platform coverage remain open. |
+| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Nine sampled assembly meshes now match exactly, and the new stock-quad study stays current on WSL. Timed volume export now passes for a short, stationary RANS study. Reopened RC32 timed studies reproduce all original exported bytes on the verified Windows and WSL fixtures. Two study occurrences survived 48 alternating replays on each platform. Longer or moving cases and broader mesh, historical and platform coverage remain open. |
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
