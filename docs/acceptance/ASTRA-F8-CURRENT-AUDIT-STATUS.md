@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC31 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC32 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 ## Original 34-section assignment
 
@@ -84,6 +84,8 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Cross-platform mesh identity for sampled aircraft assemblies](ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md)
 - [RANS checkpoint restart identity and stock-quad convergence replay](ASTRA-F8-RANS-RESTART-IDENTITY.md)
 - [RC31 offline Windows candidate](ASTRA-F8-RC31-OFFLINE-RECHECK.md)
+- [Timed conformal VTU series and lineage](ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md)
+- [RC32 offline Windows candidate](ASTRA-F8-RC32-OFFLINE-RECHECK.md)
 
 ## Open requirements
 
@@ -92,8 +94,10 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 | S01, UI02 | Additional Windows accounts, hosts and driver configurations for the historical second-instance exception. |
 | N02, N09 | Project thrust now bounds the RPM-dependent screening estimate and the authoritative worker's aggregate allocation. A thrust-only declaration preserves the independent battery resistance margin. Matched hardware and measured propulsion, controller and flight-condition evidence remain open. The fixed-wing screening input transport is verified under A22. |
 | D15, N08 | The stock quad has an unconverged conformal pressure screening route. No iteration of the new 360-iteration low-CFL run at 18 m/s met all three residual limits. The structured viscous action still refuses split cells. Converged flow, rotational loads, resolved CAD overlaps, structural stiffness and validated joints and load transfer remain open. |
-| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Nine sampled assembly meshes now match exactly, and the new stock-quad study stays current on WSL. Transient exports, other mesh and historical versions and broader session and platform coverage remain open. |
+| N06 | Potential screening VTU and its original study lineage passed on Windows and WSL. Nine sampled assembly meshes now match exactly, and the new stock-quad study stays current on WSL. Timed volume export now passes for a short, stationary RANS study. Longer or moving cases, re-export after re-opening and broader mesh, historical and platform coverage remain open. |
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
+
+The P0D-018 readiness check found zero serial ports on this Windows host. The local transport passed, an injected disconnect was detected and all five selected HIL software tests passed. Actual controller firmware, synchronized timing, latency and saturation remain unmeasured. The host observations are archived with the [timed export evidence](ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md).

@@ -1,6 +1,6 @@
 {
-  "source": "4e66d55949f0857d6f0e8756e770da57bcafa7e0",
-  "latest_packaged_source": "9e5fac19e4448cca9119d8b96f27c0b7bfc025d1",
+  "source": "319b8ca59ba4607784e00cd38e451a738b691984",
+  "latest_packaged_source": "319b8ca59ba4607784e00cd38e451a738b691984",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -71,7 +71,9 @@
     "ASTRA-F8-RC30-OFFLINE-RECHECK.md",
     "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md",
     "ASTRA-F8-RANS-RESTART-IDENTITY.md",
-    "ASTRA-F8-RC31-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC31-OFFLINE-RECHECK.md",
+    "ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md",
+    "ASTRA-F8-RC32-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 157,
@@ -3279,6 +3281,12 @@
         "report": "ASTRA-F8-ASSEMBLY-MESH-PORTABILITY.md",
         "verified": "Nine assembly meshes match on Windows and on Ubuntu WSL, including on reopen from the same Windows-authored projects. The new still-air Fine stock-quad study retained its current status, source identities and convergence. The older Windows study with a genuinely different recorded mesh stayed stale.",
         "remaining_limitation": "Broader mesh fixtures and platforms, transient volume histories and physical qualification are open. RC30 predates the assembly repair."
+      },
+      "transient_volume_followup": {
+        "source": "319b8ca59ba4607784e00cd38e451a738b691984",
+        "report": "ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md",
+        "verified": "Windows and Ubuntu WSL retained three actual timed RANS volumes with identical arrays and a shared PVD index. Every VTU identifies its originating study, mesh, result, and fields. Windows Results marks the bounded solve TIMED. Edited and spoofed data and history without retained field arrays fail closed.",
+        "remaining_limitation": "The verified export covers a short stationary development window. Durable re-export, broader timed studies and mesh, history and platform coverage and physical acceptance remain separate requirements."
       }
     },
     {
