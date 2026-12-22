@@ -2568,6 +2568,14 @@ void AppWorkbench::draw_results_panel() {
                 if (!it->cfd_source_study_id.empty()) {
                     ImGui::Text("Recorded source CFD %s", it->cfd_source_study_id.c_str());
                 }
+                if (complete && it->kind == "Conformal Transient Flow" &&
+                    cfd_fea_cache.active_study_id != it->study_id) {
+                    ImGui::PushID(it->study_id.c_str());
+                    ImGui::BeginDisabled(native_solver_busy_.load() || cfd_fea_cache.cfd_running);
+                    if (ImGui::Button("Replay Saved Timed Flow")) replay_conformal_transient_flow(it->study_id);
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
                 ImGui::Text("Field at publication %s",
                                     it->field_available ? "available" : "unconfirmed");
                 if (ImGui::IsItemHovered()) {

@@ -1041,7 +1041,64 @@ static void check_legacy_structural_material_consistency() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_saved_transient_replay() {
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_transient_replay_" + lab::generate_uuid_v4());
+    {
+        auto wb = std::make_unique<aerolab::AppWorkbench>();
+        wb->init_headless_for_tests(root);
+        wb->set_no_python_mode(true);
+        LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
+        auto &params = wb->params;
+        params.active_part.length_m = 0.42f;
+        params.active_part.width_m = 0.24f;
+        params.active_part.thickness_m = 0.12f;
+        params.active_part.hole_radius_m = 0.0f;
+        params.structural_material_id = "alu_6061_t6";
+        params.conformal_mesh_tier = 0;
+        params.airspeed_m_s = 18.0f;
+        wb->rebuild_geometry();
+        wb->run_conformal_transient_flow();
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 1);
+        const auto original = wb->study_history.front();
+        const auto series = wb->export_conformal_transient_flow();
+        LAB_CHECK(!series.empty());
+        const auto project = root / "timed.json";
+        LAB_CHECK(wb->save_project_file(project) && wb->open_project_file(project));
+        LAB_CHECK(wb->study_history.size() == 1 && !wb->cfd_fea_cache.has_field);
+        wb->replay_conformal_transient_flow(original.study_id);
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 1 && wb->cfd_fea_cache.has_field);
+        LAB_CHECK(wb->cfd_fea_cache.active_study_id == original.study_id &&
+                  wb->cfd_fea_cache.result_sha256 == original.result_sha256);
+        const auto replayed = wb->export_conformal_transient_flow();
+        LAB_CHECK(!replayed.empty());
+        for (const auto *file : {"flow.pvd", "step-4.vtu", "step-8.vtu", "step-12.vtu"}) {
+            std::ifstream first(series.parent_path() / file, std::ios::binary);
+            std::ifstream second(replayed.parent_path() / file, std::ios::binary);
+            LAB_CHECK(first && second);
+            LAB_CHECK(std::string(std::istreambuf_iterator<char>(first), {}) ==
+                      std::string(std::istreambuf_iterator<char>(second), {}));
+        }
+        LAB_CHECK(wb->open_project_file(project));
+        auto &record = wb->doc_meta.evidence_records.front();
+        record.metrics.set("transient_field_sha256", std::string(64, 'f'));
+        wb->replay_conformal_transient_flow(original.study_id);
+        wb->wait_for_native_solver();
+        LAB_CHECK(wb->study_history.size() == 1 && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(wb->export_banner.find("differs from the saved study") != std::string::npos);
+        LAB_CHECK(wb->export_conformal_transient_flow().empty());
+        LAB_CHECK(wb->open_project_file(project));
+        params.airspeed_m_s += 1.0f;
+        wb->replay_conformal_transient_flow(original.study_id);
+        LAB_CHECK(!wb->is_native_solver_busy() && !wb->cfd_fea_cache.has_field);
+        LAB_CHECK(wb->study_history.size() == 1);
+    }
+    LAB_CHECK(lab::remove_all_long_safe(root));
+}
+
 int main() {
+    check_saved_transient_replay();
     check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();
     check_legacy_structural_material_consistency();

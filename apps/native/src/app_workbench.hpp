@@ -177,6 +177,8 @@ public:
     void run_nonlinear_fea_cpp();
     void run_conformal_3d_arbitrary_solve_cpp();
     void run_conformal_transient_flow();
+    void replay_conformal_transient_flow(const std::string &study_id);
+    std::filesystem::path export_conformal_transient_flow();
     void wait_for_native_solver();
     bool is_native_solver_busy() const { return native_solver_busy_.load(); }
     void set_no_python_mode(bool enabled);
@@ -241,8 +243,8 @@ private:
     const lab::DocumentEvidenceRecord *current_retained_cfd_source(std::string_view solver_id) const;
     std::filesystem::path export_viscous_field(bool collection);
     std::filesystem::path export_conformal_flow_field(bool potential = false);
-    std::filesystem::path export_conformal_transient_flow();
-    void run_conformal_flow(bool transient);
+    const lab::DocumentEvidenceRecord *current_transient_record(std::string_view study_id) const;
+    void run_conformal_flow(bool transient, std::string replay_study_id = {});
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
     bool reject_unresolved_custom_structure(const char *solver_name);
     bool reject_saved_cad_flow_port_picks();
@@ -279,6 +281,7 @@ private:
         bool struct_participant_ok = true;
         std::string export_banner;
         std::string cfd_source_study_id;
+        std::string replay_study_id;
         EmbeddedCfdFeaCache updated_cache;
         ShadingMode suggested_shading = ShadingMode::SurfaceCp;
         std::optional<CfdMacroInput> macro_input;

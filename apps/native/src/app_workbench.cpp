@@ -798,6 +798,25 @@ std::filesystem::path AppWorkbench::export_conformal_transient_flow() {
     return file;
 }
 
+const lab::DocumentEvidenceRecord *AppWorkbench::current_transient_record(std::string_view study_id) const {
+    if (study_id.empty() || params.has_cad_flow_port_picks() || analysis_scene.analysis_mesh_sha256.empty()) return nullptr;
+    const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
+                                    [&](const auto &record) { return record.evidence_id == study_id; });
+    if (source == doc_meta.evidence_records.end() || source->solver_id != "lab_core_conformal_transient" ||
+        source->status != "CURRENT" || source->qualification_state != "DEVELOPMENT" ||
+        source->engineering_input_sha256 != doc_meta.engineering_input_sha256) return nullptr;
+    if (std::any_of(source + 1, doc_meta.evidence_records.end(),
+                    [&](const auto &record) { return record.evidence_id == study_id; })) return nullptr;
+    const auto matches = [&](const char *key, std::string_view expected) {
+        const auto *value = source->metrics.find(key);
+        return value && value->get_string() == expected;
+    };
+    if (!matches("analysis_mesh_sha256", analysis_scene.analysis_mesh_sha256) ||
+        !matches("execution_status", "COMPLETED") || !matches("iterative_convergence_status", "NOT_APPLICABLE") ||
+        !matches("physical_validation_status", "UNVALIDATED")) return nullptr;
+    return &*source;
+}
+
 lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
     lab::json::Value report{lab::json::Object{}};
     report.set("project_name", params.project_name);
@@ -1987,6 +2006,42 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.status_summary = export_banner;
         return;
     }
+    if (!done.replay_study_id.empty()) {
+        const auto *source = current_transient_record(done.replay_study_id);
+        auto &cache = done.updated_cache;
+        if (!source || done.failed || !cache.has_field) {
+            export_banner = "Timed flow replay could not reproduce the saved study.";
+            return;
+        }
+        done.content.publish(cache, source->solver_id, done.engineering_input_sha256,
+                             done.fluid_participant_ok, done.struct_participant_ok);
+        const auto matches = [&](const char *key, const std::string &actual) {
+            const auto *value = source->metrics.find(key);
+            return !actual.empty() && value && value->get_string() == actual;
+        };
+        const auto &rans = cache.last_unstruct_rans;
+        const auto *count = source->metrics.find("transient_sample_count");
+        const auto *end = source->metrics.find("transient_end_time_s");
+        double stored_count = 0.0, stored_end = 0.0;
+        if (!matches("request_sha256", cache.request_sha256) || !matches("result_sha256", cache.result_sha256) ||
+            !matches("computational_mesh_sha256", done.content.mesh) || !matches("configuration_sha256", done.content.config) ||
+            !matches("boundary_conditions_sha256", done.content.boundary) || !matches("source_sha256", done.content.source) ||
+            !matches("output_sha256", done.content.output) ||
+            !matches("transient_field_sha256", lab::conformal_transient_field_sha256(cache.last_cfd_mesh, rans)) ||
+            !matches("fluid_termination", rans.termination_reason) ||
+            !count || !count->try_double(stored_count) || stored_count != static_cast<double>(rans.transient_samples.size()) ||
+            !end || !end->try_double(stored_end) || stored_end != rans.sim_time_s) {
+            export_banner = "Timed flow replay differs from the saved study. Export was withheld.";
+            return;
+        }
+        cache.active_study_id = source->evidence_id;
+        cache.cfd_result_sha256 = cache.result_sha256;
+        cfd_fea_cache = std::move(cache);
+        shading_mode = done.suggested_shading;
+        export_banner = "Timed flow replay matched the saved study. Export is available in Results.";
+        rebuild_geometry();
+        return;
+    }
     if (done.failed) {
         export_banner = done.export_banner;
         cfd_fea_cache = EmbeddedCfdFeaCache{};
@@ -2646,8 +2701,16 @@ void AppWorkbench::run_conformal_transient_flow() {
     run_conformal_flow(true);
 }
 
-void AppWorkbench::run_conformal_flow(bool transient) {
-    if (native_solver_busy_.load()) {
+void AppWorkbench::replay_conformal_transient_flow(const std::string &study_id) {
+    if (study_id.empty()) {
+        export_banner = "Select a saved timed flow study to replay.";
+        return;
+    }
+    run_conformal_flow(true, study_id);
+}
+
+void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_id) {
+    if (native_solver_busy_.load() || (!replay_study_id.empty() && cfd_fea_cache.cfd_running)) {
         export_banner = "Native 3D solver is already running...";
         return;
     }
@@ -2679,6 +2742,11 @@ void AppWorkbench::run_conformal_flow(bool transient) {
     const std::string eng_sha_snap = live_parsed.has_value()
                                          ? lab::compute_v2_engineering_input_sha256(*live_parsed)
                                          : doc_meta.engineering_input_sha256;
+    if (!replay_study_id.empty() && (!transient || !live_parsed || eng_sha_snap != doc_meta.engineering_input_sha256 ||
+        !current_transient_record(replay_study_id))) {
+        export_banner = "Timed flow replay requires a current saved study and its matching analysis mesh.";
+        return;
+    }
     doc_meta.engineering_input_sha256 = eng_sha_snap;
     const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
     const std::string source_snap = study_source(analysis_scene);
@@ -2717,7 +2785,8 @@ void AppWorkbench::run_conformal_flow(bool transient) {
         pending_live_residuals_.clear();
         pending_progress_frac_ = 0.0f;
     }
-    export_banner = transient ? "Running Conformal Transient Flow..." : "Running Conformal 3D CFD/FEA asynchronously...";
+    export_banner = !replay_study_id.empty() ? "Replaying saved timed flow..." :
+        transient ? "Running Conformal Transient Flow..." : "Running Conformal 3D CFD/FEA asynchronously...";
     start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           fids_copy = std::move(fids_copy), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
@@ -2726,6 +2795,7 @@ void AppWorkbench::run_conformal_flow(bool transient) {
                                           rev_hash, project_id_snap, eng_sha_snap,
                                           mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
                                           structure_supported, refined_frame_flow, transient,
+                                          replay_study_id = std::move(replay_study_id),
                                           cfd_solid_ids = std::move(cfd_solid_ids)]() mutable {
         const auto cfd_mesh = [&] {
             if (!refined_frame_flow) {
@@ -2745,6 +2815,7 @@ void AppWorkbench::run_conformal_flow(bool transient) {
 
         PendingNativeSolve done;
         done.kind = transient ? PendingNativeSolve::Kind::ConformalTransient : PendingNativeSolve::Kind::Conformal3D;
+        done.replay_study_id = std::move(replay_study_id);
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
