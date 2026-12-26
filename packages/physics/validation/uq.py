@@ -2,8 +2,8 @@
 uncertainties for the static-hover endurance and hover point.
 
 Sampled parameters (each with its provenance-backed range):
-  - battery capacity ±10 % (pack clones; mass scales with capacity —
-    estimated relations, flagged),
+  - battery capacity ±10 % (pack clones; the mass of declared "battery"
+    parts scales with capacity under an estimated relation),
   - battery internal resistance ±50 % (flagged estimate),
   - thrust table ±3 % (dataset uncertainty from manufacturer report MN.00011).
     EXACT equivalence used: uncertain delivered thrust at fixed required lift
@@ -126,6 +126,7 @@ class EnduranceSampler:
         self.mass_non_motor = float(
             sum(p.mass_kg for p in design.parts if not p.name.startswith("motor_"))
         )
+        self.battery_part_mass_kg = sum(p.mass_kg for p in design.parts if p.name == "battery")
         self.motor_mass = motor.mass_kg if motor.mass_kg is not None else 0.0
         self.n_motors = max(
             sum(1 for p in design.parts if p.name.startswith("motor_")), self.units
@@ -156,7 +157,11 @@ class EnduranceSampler:
         assert isinstance(dataset, _PD)
         powertrain = StaticPowertrain(dataset, self.powertrain.esc,
                                       BatteryPack(spec), units=self.units)
-        mass = self.mass_non_motor + self.motor_mass * motor_mass_factor * self.n_motors
+        mass = (
+            self.mass_non_motor
+            + self.battery_part_mass_kg * (capacity_factor - 1.0)
+            + self.motor_mass * motor_mass_factor * self.n_motors
+        )
         if not math.isfinite(mass) or mass <= 0.0:
             return {"feasible": False, "outcome": "unsupported", "endurance_s": None, "power_w": None, "reason": "nonpositive_mass"}
         # Thrust uncertainty: identical to hovering mass/thrust_factor with the
@@ -287,6 +292,8 @@ def monte_carlo_endurance(
         f"battery capacity ±{CAPACITY_UNCERTAINTY:.0%}; resistance "
         f"±{RESISTANCE_UNCERTAINTY:.0%} (capacity/R flagged estimated — "
         "expected dominant uncertainty source)",
+        "The built-in sampler scales mass for design parts named 'battery' with pack capacity "
+        "(estimated relation). With no such part, the capacity sweep holds design mass fixed.",
         f"motor mass ±{MOTOR_MASS_UNCERTAINTY:.0%} (sourced)",
         "deterministic seeding; static-hover endurance to the 3.5 V/cell warning",
         "conditional statistics cover finite uncensored feasible samples only; p_feasible_model = N_feasible / N_evaluated under model assumptions",

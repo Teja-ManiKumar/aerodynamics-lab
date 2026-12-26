@@ -73,12 +73,55 @@ def test_uq_seed_determinism(design, library):
 def test_sampler_thrust_equivalence(design, library):
     """Thrust uncertainty at fixed lift is equivalent to scaled mass."""
     sampler = EnduranceSampler(design, library)
-    base = sampler.evaluate(thrust_factor=1.0)
-    equiv = sampler.evaluate(thrust_factor=0.97)
-    direct = sampler.evaluate(motor_mass_factor=1.0)
+    base = sampler.evaluate()
+    thrust_factor = 0.97
+    equiv = sampler.evaluate(thrust_factor=thrust_factor)
+    heavier = design.model_copy(update={
+        "parts": [
+            part.model_copy(update={"mass_kg": part.mass_kg / thrust_factor})
+            for part in design.parts
+        ],
+    })
+    # Motor masses come from the component catalogue.
+    direct = EnduranceSampler(heavier, library).evaluate(motor_mass_factor=1.0 / thrust_factor)
     assert base["feasible"] and equiv["feasible"] and direct["feasible"]
-    assert equiv["endurance_s"] != direct["endurance_s"] or True  # shape check
-    assert equiv["power_w"] is not None and base["power_w"] is not None
+    assert equiv["power_w"] > base["power_w"]
+    assert equiv["power_w"] == pytest.approx(direct["power_w"], rel=1e-12)
+    assert equiv["endurance_s"] == direct["endurance_s"]
+
+
+def test_sampler_capacity_scales_declared_battery_mass(design, library):
+    from physics.propulsion.battery import BatteryPack
+    from physics.propulsion.powertrain import StaticPowertrain
+
+    sampler = EnduranceSampler(design, library)
+    pack_mass, = (part.mass_kg for part in design.parts if part.name == "battery")
+    nominal_mass = sum(part.mass_kg for part in design.parts)
+    powers = []
+    for factor in (0.9, 1.0, 1.1):
+        pack = BatteryPack(sampler.battery_spec.model_copy(update={
+            "capacity_ah": sampler.battery_spec.capacity_ah * factor,
+        }))
+        hover = StaticPowertrain(sampler.powertrain.dataset, sampler.powertrain.esc, pack,
+                                 units=len(design.rotors))
+        expected = hover.static_hover(nominal_mass + (factor - 1.0) * pack_mass,
+                                      max_duration_s=sampler.max_duration_s, dt_s=30.0)
+        actual = sampler.evaluate(capacity_factor=factor)
+        assert actual["feasible"]
+        assert actual["power_w"] == pytest.approx(expected.hover_point.total_power_w, rel=1e-12)
+        assert actual["endurance_s"] == expected.endurance_to_warning_s
+        powers.append(actual["power_w"])
+    assert powers[0] < powers[1] < powers[2]
+
+    unallocated = design.model_copy(update={
+        "parts": [
+            part.model_copy(update={"name": "unallocated_pack_mass"}) if part.name == "battery" else part
+            for part in design.parts
+        ],
+    })
+    fixed_mass = EnduranceSampler(unallocated, library).evaluate(capacity_factor=1.1)
+    assert fixed_mass["feasible"]
+    assert fixed_mass["power_w"] == pytest.approx(powers[1], rel=1e-12)
 
 
 def test_vv_report_flags_and_sections(design, library):
