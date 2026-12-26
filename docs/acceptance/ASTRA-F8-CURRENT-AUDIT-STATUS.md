@@ -14,12 +14,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 158 |
+| Fixed and regression-verified | 159 |
 | Partially repaired | 6 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 174 |
+| Total across the expanded audit | 175 |
 
-The 158 verified fixes represent 90.8% of the expanded defect register. The other 16 findings account for 9.2%. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The 159 verified fixes represent 90.9% of the expanded defect register. The other 16 findings account for 9.1%. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
@@ -89,6 +89,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Saved timed-flow replay and repeated study switches](ASTRA-F8-SAVED-TRANSIENT-REPLAY.md)
 - [RANS execution reporting and stock-quad controls](ASTRA-F8-RANS-EXECUTION-REPORTING.md)
 - [RC33 offline Windows candidate](ASTRA-F8-RC33-OFFLINE-RECHECK.md)
+- [Software HIL transport and link-loss evidence](ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md)
 
 ## Open requirements
 
@@ -103,4 +104,4 @@ Broader propeller and shell topology edits, stiffness integration for non-extrud
 
 The ten restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
 
-The P0D-018 readiness check found zero serial ports on this Windows host. The local transport passed, an injected disconnect was detected and all five selected HIL software tests passed. Actual controller firmware, synchronized timing, latency and saturation remain unmeasured. The host observations are archived with the [timed export evidence](ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md).
+The latest P0D-018 readiness check found zero serial ports on this Windows host. The source build verified both directions of the local MAVLink exchange, refused missing or invalid replies, and halted internal simulation on loss of commands. The native fixture verified software fault handling in the Windows desktop. Actual controller firmware, synchronization, device latency, saturation and physical disconnect remain unmeasured. RC33 predates these source changes. See the [software HIL receipt](ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md).

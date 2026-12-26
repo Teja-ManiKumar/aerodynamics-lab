@@ -1,5 +1,5 @@
 {
-  "source": "0d6bf05591394bf76cb526055397689f6a3332d4",
+  "source": "8485152abe9c31910e9bfe15f51f5fb0d3ef4afa",
   "latest_packaged_source": "0d6bf05591394bf76cb526055397689f6a3332d4",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -76,10 +76,11 @@
     "ASTRA-F8-RC32-OFFLINE-RECHECK.md",
     "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md",
     "ASTRA-F8-RANS-EXECUTION-REPORTING.md",
-    "ASTRA-F8-RC33-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC33-OFFLINE-RECHECK.md",
+    "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 158,
+    "FIXED_AND_REGRESSION_VERIFIED": 159,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -11125,6 +11126,48 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_0d6bf05_RANS_REPORTING.zip": "d2ea81029609bb8ac3530a9fcd99f4feb002e27010a9341dbaecf3de1dd0f99b"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A122",
+      "severity": "High",
+      "origin": "Astra HIL software and host readiness replay",
+      "description": "Software HIL replay claims a round trip and fault response without observing the required events.",
+      "reproduction": "Trace outgoing message IDs in the UDP probe, run 40 native fixture steps, and inject link loss at launch in the two-second internal flight co-simulation.",
+      "expected_result": "A round-trip measurement requires a matching actuator response, incomplete fixtures report only observed events, and loss of commands stops unvalidated plant continuation.",
+      "baseline_actual_result": "The single sensor send yielded a round-trip measurement. The short native fixture claimed packet-drop survival and motor reallocation before their injection steps. The internal flight simulation advanced 100 steps after launch link loss and reported stable.",
+      "root_cause": "The socket probe only received the sensor it sent. The native fixture initialized fault flags from configured values and inferred reallocation. The flight path substituted a return-to-launch command after disconnect.",
+      "source_locations": [
+        "packages/engineering-core/src/cad_robustness_hil.cpp",
+        "packages/physics/autonomy/hil_serial.py",
+        "packages/physics/autonomy/gnc_autopilot_hil.py",
+        "apps/native/src/engineering_suites_ui.cpp"
+      ],
+      "implemented_repair": [
+        "Measure the matched sensor and actuator exchange, verify executed fixture state transitions, identify software evidence in the desktop, and stop the simulated plant before the first affected tick."
+      ],
+      "relevant_commit": [
+        "8485152abe9c31910e9bfe15f51f5fb0d3ef4afa"
+      ],
+      "post_repair_result": "Both MAVLink directions were observed. Missing and mismatched responses failed explicitly. The native desktop displayed observed fault counts. Early and off-grid flight injections stopped at the verified tick. The selected regression tests passed on Windows and WSL.",
+      "regression_test": [
+        "udp-baseline.log",
+        "python-receipt.log",
+        "windows-core-final.xml",
+        "wsl-final.xml",
+        "pytest-windows-final.xml",
+        "pytest-wsl-final.xml",
+        "ui-observation.txt"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "P0D-018 requires real controller and firmware integration receipts. A49 still restricts configured rotor-out response.",
+      "evidence": [
+        "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_8485152_HIL_SOFTWARE_EVIDENCE.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_8485152_HIL_SOFTWARE_EVIDENCE.zip": "c0584f6c994d9d0cccf71f9e74e7d17b89ed68f9ee65fee742c8f296aef02caf"
       },
       "historical_claim": {}
     }
