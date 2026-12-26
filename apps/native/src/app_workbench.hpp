@@ -59,6 +59,7 @@ public:
 
     // State manipulation + undo/redo + Phase 2 Document Lifecycle
     void switch_family(VehicleFamily family);
+    void new_part_sketch(SketchShapeKind kind);
     bool new_project(VehicleFamily family);
     bool open_project_file(const std::filesystem::path &path);
     lab::SaveOperationResult save_project_file_detailed(
@@ -218,6 +219,7 @@ public:
     std::string export_banner;
 
 private:
+    void apply_family(VehicleFamily family);
     void rebuild_geometry(bool reopening_saved_project);
     struct CfdMacroInput {
         double airspeed_m_s;

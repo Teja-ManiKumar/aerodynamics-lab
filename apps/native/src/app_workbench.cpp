@@ -1321,8 +1321,35 @@ void AppWorkbench::apply_light_cad_theme() {
     colors[ImGuiCol_Text] = ImVec4(0.11f, 0.14f, 0.18f, 1.00f);
 }
 
+void AppWorkbench::new_part_sketch(SketchShapeKind kind) {
+    // A new sketch is one undoable edit. The profile picker, by contrast,
+    // deliberately changes an existing part without resetting its dimensions.
+    push_undo_snapshot();
+    auto &part = params.active_part;
+    part = CustomPartParams{};
+    part.sketch_kind = kind;
+    freeform_ui = FreeformSketchUiState{};
+    if (kind == SketchShapeKind::CustomPropeller) {
+        part.part_name = "Custom Propeller";
+        part.circular_pattern_count = 2;
+        params.prop_pitch_deg = 18.0f;
+    } else if (kind == SketchShapeKind::CustomBodyShell) {
+        part.part_name = "Custom Body Shell";
+        part.thickness_m = 0.005f;
+    } else if (kind == SketchShapeKind::FreeformBrep) {
+        init_default_freeform_sketch(part);
+        freeform_ui.open_window = true;
+    }
+    apply_family(VehicleFamily::CustomPart);
+    if (part.freeform_mode) trigger_freeform_occt_build();
+}
+
 void AppWorkbench::switch_family(VehicleFamily family) {
     push_undo_snapshot();
+    apply_family(family);
+}
+
+void AppWorkbench::apply_family(VehicleFamily family) {
     reset_transient_results_and_replay(true);
     params.family = family;
     if (family == VehicleFamily::Multirotor) {

@@ -485,6 +485,61 @@ static void check_isolated_worker_log() {
     lab::remove_all_long_safe(state);
 }
 
+static void check_new_part_sketch_isolation() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    const auto root = std::filesystem::temp_directory_path() / ("aerolab_preset_" + lab::generate_uuid_v4());
+    wb->init_headless_for_tests(root);
+    wb->set_no_python_mode(true);
+    LAB_CHECK(wb->new_project(VehicleFamily::CustomPart));
+    auto &part = wb->params.active_part;
+    part.length_m = 0.40f;
+    part.width_m = 0.24f;
+    part.thickness_m = 0.12f;
+    part.hole_radius_m = 0.05f;
+    part.circular_pattern_count = 8;
+    part.part_name = "Plate to restore";
+    wb->params.prop_pitch_deg = 32.0f;
+    wb->freeform_ui.propeller_twist_deg = 20.0f;
+    wb->rebuild_geometry();
+
+    wb->new_part_sketch(SketchShapeKind::CustomPropeller);
+    LAB_CHECK(part.sketch_kind == SketchShapeKind::CustomPropeller);
+    LAB_CHECK(!pitched_propeller_input_error(part, wb->params.prop_pitch_deg, wb->freeform_ui.propeller_twist_deg));
+    LAB_CHECK(part.circular_pattern_count == 2 && part.thickness_m <= 0.08f);
+    auto propeller = part;
+    propeller.width_m = 0.3f * propeller.length_m;
+    LAB_CHECK(!author_pitched_propeller(propeller, wb->params.prop_pitch_deg));
+    LAB_CHECK(propeller.freeform_features.empty());
+    propeller = part;
+    LAB_CHECK(author_pitched_propeller(propeller, wb->params.prop_pitch_deg));
+    LAB_CHECK(propeller.freeform_features.size() == 4);
+    wb->undo();
+    LAB_CHECK(part.sketch_kind == SketchShapeKind::RoundedPlate && part.part_name == "Plate to restore");
+    LAB_CHECK(part.width_m == 0.24f && part.length_m == 0.40f && part.thickness_m == 0.12f);
+    LAB_CHECK(part.circular_pattern_count == 8 && wb->params.prop_pitch_deg == 32.0f);
+    wb->redo();
+    LAB_CHECK(part.sketch_kind == SketchShapeKind::CustomPropeller);
+    LAB_CHECK(!pitched_propeller_input_error(part, wb->params.prop_pitch_deg));
+
+    wb->undo();
+    LAB_CHECK(part.thickness_m == 0.12f);
+    wb->new_part_sketch(SketchShapeKind::CustomBodyShell);
+    LAB_CHECK(!tapered_body_shell_input_error(part));
+    auto shell = part;
+    LAB_CHECK(author_tapered_body_shell(shell) && shell.freeform_features.size() == 1);
+    part = shell;
+    wb->new_part_sketch(SketchShapeKind::FreeformBrep);
+    LAB_CHECK(part.freeform_mode && !part.freeform_sketch.entities.empty());
+    LAB_CHECK(part.freeform_features.size() == 1);
+    LAB_CHECK(part.freeform_features.front().op == FreeformOpKind::ExtrudeBoss);
+    wb->undo();
+    LAB_CHECK(part.freeform_mode && part.freeform_features.size() == 1);
+    LAB_CHECK(part.freeform_features.front().op == FreeformOpKind::Revolve);
+    wb->shutdown();
+    lab::remove_all_long_safe(root);
+}
+
 static void check_project_replacement_isolation() {
     const auto root = std::filesystem::temp_directory_path() / ("aerolab_recovery_" + lab::generate_uuid_v4());
     {
@@ -1170,6 +1225,7 @@ int main() {
 #ifdef _WIN32
     check_native_solve_handle_reuse();
 #endif
+    check_new_part_sketch_isolation();
     check_project_replacement_isolation();
     check_isolated_worker_log();
     {

@@ -674,50 +674,24 @@ void AppWorkbench::draw_menu_bar() {
             freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
         }
         if (ImGui::MenuItem("New Freeform OCCT Solid Part")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = true;
-            params.active_part.sketch_kind = SketchShapeKind::FreeformBrep;
-            init_default_freeform_sketch(params.active_part);
-            freeform_ui.open_window = true;
-            switch_family(VehicleFamily::CustomPart);
-            trigger_freeform_occt_build();
+            new_part_sketch(SketchShapeKind::FreeformBrep);
         }
         ImGui::Separator();
         if (ImGui::MenuItem("New Rounded Plate / Arm Sketch")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = false;
-            params.active_part.sketch_kind = SketchShapeKind::RoundedPlate;
-            params.active_part.revolve_360 = false;
-            switch_family(VehicleFamily::CustomPart);
+            new_part_sketch(SketchShapeKind::RoundedPlate);
         }
         if (ImGui::MenuItem("New Ducted Shroud / Ring Sketch")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = false;
-            params.active_part.sketch_kind = SketchShapeKind::RingDuct;
-            params.active_part.revolve_360 = false;
-            switch_family(VehicleFamily::CustomPart);
+            new_part_sketch(SketchShapeKind::RingDuct);
         }
         if (ImGui::MenuItem("New NACA Airfoil Rib Sketch")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = false;
-            params.active_part.sketch_kind = SketchShapeKind::AirfoilSection;
-            params.active_part.revolve_360 = false;
-            switch_family(VehicleFamily::CustomPart);
+            new_part_sketch(SketchShapeKind::AirfoilSection);
         }
         ImGui::Separator();
         if (ImGui::MenuItem("New Custom Propeller Blade")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = false;
-            params.active_part.sketch_kind = SketchShapeKind::CustomPropeller;
-            params.active_part.revolve_360 = false;
-            switch_family(VehicleFamily::CustomPart);
+            new_part_sketch(SketchShapeKind::CustomPropeller);
         }
         if (ImGui::MenuItem("New Custom Body Shell")) {
-            push_undo_snapshot();
-            params.active_part.freeform_mode = false;
-            params.active_part.sketch_kind = SketchShapeKind::CustomBodyShell;
-            params.active_part.revolve_360 = false;
-            switch_family(VehicleFamily::CustomPart);
+            new_part_sketch(SketchShapeKind::CustomBodyShell);
         }
         ImGui::EndMenu();
     }
@@ -2025,11 +1999,13 @@ void AppWorkbench::draw_right_inspector() {
                                        params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell;
             const bool propeller_preview = params.family == VehicleFamily::CustomPart &&
                                              params.active_part.sketch_kind == SketchShapeKind::CustomPropeller;
-            changed |= edit_precision_float(propeller_preview ? "Tip Diameter" : "Part Length", &params.active_part.length_m, 0.04f, 0.60f, 0.005f, "m", "%.4f", "User", 0.22f, &undo_done, before_edit);
+            static const CustomPartParams preset{};
+            const bool use_template = propeller_preview || shell_preview;
+            changed |= edit_precision_float(propeller_preview ? "Tip Diameter" : "Part Length", &params.active_part.length_m, 0.04f, 0.60f, 0.005f, "m", "%.4f", "User", use_template ? preset.length_m : 0.22f, &undo_done, before_edit);
             const char *width_label = shell_preview ? "Maximum Diameter" : (propeller_preview ? "Root Chord" : "Part Width");
             const char *thickness_label = shell_preview ? "Radial Wall Thickness" : (propeller_preview ? "Hub Length" : "Thickness");
-            changed |= edit_precision_float(width_label, &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", 0.06f, &undo_done, before_edit);
-            changed |= edit_precision_float(thickness_label, &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", 0.012f, &undo_done, before_edit);
+            changed |= edit_precision_float(width_label, &params.active_part.width_m, 0.015f, 0.25f, 0.002f, "m", "%.4f", "User", use_template ? preset.width_m : 0.06f, &undo_done, before_edit);
+            changed |= edit_precision_float(thickness_label, &params.active_part.thickness_m, 0.004f, 0.08f, 0.001f, "m", "%.4f", "User", shell_preview ? 0.005f : 0.012f, &undo_done, before_edit);
             if (!shell_preview && !propeller_preview) {
                 changed |= edit_precision_float("Cut Hole R", &params.active_part.hole_radius_m, 0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.014f, &undo_done, before_edit);
                 changed |= edit_checkbox("360 deg Revolve", &params.active_part.revolve_360);
