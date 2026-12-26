@@ -14,7 +14,7 @@ namespace lab {
 enum class RansLinearSolver {
     PointImplicit = 0,
     BlockLusgs = 1,
-    Gmres = 2,
+    Gmres = 2, // Reserved. Unsupported by the current RANS solver.
 };
 
 enum class CompThermalBc {

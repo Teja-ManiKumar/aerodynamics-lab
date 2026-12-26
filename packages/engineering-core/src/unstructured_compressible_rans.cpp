@@ -1046,6 +1046,15 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.termination_reason = "INVALID_INPUT";
         return res;
     }
+    const bool use_lusgs = cfg.linear_solver == RansLinearSolver::BlockLusgs;
+    if (!use_lusgs && cfg.linear_solver != RansLinearSolver::PointImplicit) {
+        res.termination_reason = "UNSUPPORTED_RANS_LINEAR_SOLVER";
+        return res;
+    }
+    if (cfg.unsteady_global_dt && (!std::isfinite(cfg.fixed_dt_s) || cfg.fixed_dt_s < 0.0)) {
+        res.termination_reason = "INVALID_TRANSIENT_TIMESTEP";
+        return res;
+    }
 
     const bool save_checkpoint = !cfg.checkpoint_out_path.empty() && cfg.checkpoint_every_iters > 0;
     const bool load_checkpoint = !cfg.checkpoint_in_path.empty();
@@ -1066,8 +1075,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     if (sample_stride != 0) {
         // These snapshots represent elapsed time on the explicit global clock.
         if (sample_stride < 1 || sample_stride >= iters || !cfg.unsteady_global_dt ||
-            cfg.implicit_block_jacobi || cfg.linear_solver != RansLinearSolver::PointImplicit || load_checkpoint ||
-            !std::isfinite(cfg.fixed_dt_s) || cfg.fixed_dt_s < 0.0) {
+            cfg.implicit_block_jacobi || cfg.linear_solver != RansLinearSolver::PointImplicit || load_checkpoint) {
             res.termination_reason = "UNSUPPORTED_TRANSIENT_SAMPLING_CONFIGURATION";
             return res;
         }
@@ -1224,7 +1232,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.used_implicit = cfg.implicit_block_jacobi;
     res.used_wall_functions = cfg.use_wall_functions && !cfg.inviscid_euler_only;
     res.used_reacting_species = cfg.enable_reacting_species && !cfg.inviscid_euler_only;
-    res.used_lusgs = (cfg.linear_solver != RansLinearSolver::PointImplicit);
+    res.used_lusgs = use_lusgs;
     res.used_mrf = cfg.enable_mrf && (std::abs(cfg.mrf_omega_rad_s) > 1e-6);
 
     // Pre-index cell-to-neighbor topology for fast LU-SGS and Berger-Giuliani cut-cell SRD
@@ -1240,13 +1248,13 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     const bool has_cut_cells = cfg.enable_srd_cut_cells &&
                                (static_cast<int>(mesh.cell_vol_frac.size()) == nc);
     int small_cut_count = 0;
-    if (has_cut_cells) {
+    if (has_cut_cells && cfg.redistribution_mode != RansRedistributionMode::None) {
         for (int i = 0; i < nc; ++i) {
             if (mesh.cell_vol_frac[i] > 0.0 && mesh.cell_vol_frac[i] < 0.5) ++small_cut_count;
         }
     }
     res.srd_redistributed_cells = small_cut_count;
-    if (!has_cut_cells || small_cut_count == 0 || cfg.redistribution_mode == RansRedistributionMode::None) {
+    if (small_cut_count == 0) {
         res.redistribution_method_label = "None";
         res.redistribution_conservation_verified = true;
     } else if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
@@ -1256,7 +1264,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.redistribution_method_label = "Pairwise_Conservative_Increment_Smoother";
         res.redistribution_conservation_verified = true;
     }
-    res.interior_face_conservation_verified = true;
+    res.interior_face_conservation_verified = cfg.verify_interior_face_flux_balance;
     res.interior_face_flux_pair_max_err.fill(0.0);
     res.redistribution_abs_err.fill(0.0);
 
@@ -1882,7 +1890,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 }
             }
         }
-        if (sample_stride > 0 && (!std::isfinite(global_dt) || global_dt < 1e-12 || global_dt >= 1e20)) {
+        if (cfg.unsteady_global_dt && (!std::isfinite(global_dt) || global_dt < 1e-12 || global_dt >= 1e20)) {
             res.termination_reason = "TRANSIENT_TIMESTEP_OUTSIDE_SUPPORTED_RANGE";
             return res;
         }
@@ -1956,10 +1964,10 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                              (cfg.implicit_block_jacobi ? (0.5 * spec_radius_sum[i] + visc_spec_sum[i]) : 0.0);
         }
         if (cfg.unsteady_global_dt) {
-            sim_time_s += (global_dt < 1e20 ? global_dt : 0.0);
+            sim_time_s += global_dt;
         }
 
-        if (cfg.linear_solver == RansLinearSolver::BlockLusgs || cfg.linear_solver == RansLinearSolver::Gmres) {
+        if (use_lusgs) {
             std::vector<double> eig_cell(nc, 0.0);
             std::vector<double> lusgs_diag(nc, 1.0);
             for (int i = 0; i < nc; ++i) {
@@ -2013,8 +2021,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             if (res.nonfinite_detected) break;
         }
-        if (has_cut_cells && small_cut_count > 0 && !res.nonfinite_detected &&
-            cfg.redistribution_mode != RansRedistributionMode::None) {
+        if (small_cut_count > 0 && !res.nonfinite_detected) {
             const int n_eq = cfg.inviscid_euler_only ? 5 : 7;
             if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
                 std::vector<double> comp_vals(nc, 0.0);
@@ -2357,16 +2364,15 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                               (res.momentum_residual <= cfg.mom_res_tol) &&
                               (res.energy_residual <= cfg.energy_res_tol);
     const bool coeffs_finite_if_avail = !res.coeffs_available || (std::isfinite(res.cl) && std::isfinite(res.cd));
-    res.converged = !res.canceled_by_user && !res.nonfinite_detected && residuals_ok &&
+    res.converged = !cfg.unsteady_global_dt && !res.canceled_by_user && !res.nonfinite_detected && residuals_ok &&
                     std::isfinite(res.max_local_mach) && coeffs_finite_if_avail && (res.peak_temp_k > 20.0);
-    if (!res.canceled_by_user && !res.nonfinite_detected) {
-        res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
-    }
     res.valid = !res.canceled_by_user && !res.nonfinite_detected && !res.cell_p_pa.empty() &&
                 coeffs_finite_if_avail && std::isfinite(res.max_local_mach) && (res.peak_temp_k > 20.0);
+    if (!res.canceled_by_user && !res.nonfinite_detected) {
+        res.termination_reason = cfg.unsteady_global_dt && res.valid ? "TIME_WINDOW_COMPLETED" :
+                                 res.converged ? "CONVERGED" : "ITERATION_LIMIT";
+    }
     if (sample_stride > 0 && res.valid) {
-        res.converged = false;
-        res.termination_reason = "TIME_WINDOW_COMPLETED";
         res.transient_samples = std::move(samples);
     }
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();

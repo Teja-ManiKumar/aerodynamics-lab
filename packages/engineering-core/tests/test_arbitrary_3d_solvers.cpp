@@ -45,6 +45,47 @@ int main() {
     {
         lab::UnstructuredCompRansConfig config;
         config.mach_freestream = 0.052;
+        config.max_iters = 4;
+        const auto lu_sgs = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(lu_sgs.valid && lu_sgs.used_lusgs && lu_sgs.interior_face_conservation_verified);
+        LAB_CHECK(lu_sgs.srd_redistributed_cells > 0);
+        config.linear_solver = lab::RansLinearSolver::Gmres;
+        const auto unavailable = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!unavailable.valid && !unavailable.used_lusgs && unavailable.iters_completed == 0);
+        LAB_CHECK(unavailable.termination_reason == "UNSUPPORTED_RANS_LINEAR_SOLVER" &&
+                  unavailable.cell_p_pa.empty());
+
+        config.linear_solver = lab::RansLinearSolver::BlockLusgs;
+        config.verify_interior_face_flux_balance = false;
+        const auto unchecked = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(unchecked.valid && !unchecked.interior_face_conservation_verified);
+        LAB_CHECK(unchecked.cell_p_pa == lu_sgs.cell_p_pa && unchecked.cell_vel_m_s == lu_sgs.cell_vel_m_s);
+        config.redistribution_mode = lab::RansRedistributionMode::None;
+        const auto no_redistribution = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(no_redistribution.valid && no_redistribution.srd_redistributed_cells == 0 &&
+                  no_redistribution.redistribution_method_label == "None" && no_redistribution.delta_q_srd == 0.0);
+
+        config.mach_freestream = 0.0;
+        config.inviscid_euler_only = true;
+        config.linear_solver = lab::RansLinearSolver::PointImplicit;
+        config.implicit_block_jacobi = false;
+        config.unsteady_global_dt = true;
+        config.fixed_dt_s = 1e-8;
+        const auto timed = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(timed.valid && !timed.converged && timed.termination_reason == "TIME_WINDOW_COMPLETED" &&
+                  timed.iters_completed == config.max_iters && timed.sim_time_s == 4e-8);
+        config.fixed_dt_s = 1e-13;
+        const auto clamped_step = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!clamped_step.valid && clamped_step.sim_time_s == 0.0 &&
+                  clamped_step.termination_reason == "TRANSIENT_TIMESTEP_OUTSIDE_SUPPORTED_RANGE");
+        config.fixed_dt_s = std::numeric_limits<double>::quiet_NaN();
+        const auto unknown_step = lab::solve_unstructured_compressible_rans(cfd_mesh, verts, indices, config);
+        LAB_CHECK(!unknown_step.valid && unknown_step.termination_reason == "INVALID_TRANSIENT_TIMESTEP");
+    }
+
+    {
+        lab::UnstructuredCompRansConfig config;
+        config.mach_freestream = 0.052;
         config.linear_solver = lab::RansLinearSolver::PointImplicit;
         config.implicit_block_jacobi = false;
         config.unsteady_global_dt = true;
