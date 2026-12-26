@@ -499,13 +499,15 @@ class ErrorStateEkf15:
 
 
 def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
-    """Run closed-loop 6-DoF plant <-> 15-state EKF + TECS/L1 Autopilot over full MAVLink v2 wire frames."""
+    """Run the internal 6-DoF software controller with MAVLink v2 codec verification."""
     firmware = str(spec.get("firmware_kind", "px4")).lower()
     duration_s = max(1.0, min(20.0, float(spec.get("duration_s", 4.0))))
     dt_s = max(0.005, min(0.04, float(spec.get("dt_s", 0.02))))
     target_alt = max(20.0, float(spec.get("target_altitude_m", 120.0)))
     target_spd = max(10.0, float(spec.get("target_airspeed_m_s", 22.0)))
     inject_link_loss_s = float(spec.get("inject_link_loss_s", -1.0))
+    if not math.isfinite(inject_link_loss_s):
+        raise ValueError("Link-loss injection time must be finite")
     seed = int(spec.get("seed", 42))
 
     aero, body = _aero_from_spec(spec)
@@ -524,7 +526,8 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
     steps = max(1, math.ceil(duration_s / dt_s))
     frames_verified = 0
-    link_loss_events = 0
+    completed_steps = 0
+    link_loss_at_s = None
     saturated_steps = 0
     sensor_delay_steps = max(0, min(4, int(spec.get("sensor_delay_steps", 1))))
     imu_ring: list[tuple[np.ndarray, np.ndarray]] = []
@@ -537,6 +540,10 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
     for idx in range(steps):
         t_s = idx * dt_s
+        if inject_link_loss_s >= 0.0 and t_s >= inject_link_loss_s:
+            # The internal controller cannot predict the configured firmware's response.
+            link_loss_at_s = t_s
+            break
         t_usec = int(round(t_s * 1_000_000))
         pos_true, vel_true, q_true, om_true = unpack_state(state)
         atm = isa_atmosphere_1976(float(pos_true[2]))
@@ -576,27 +583,20 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
         ekf_pos_errs.append(float(np.linalg.norm(ekf.p - pos_true)))
 
         # 3. Autopilot computes actuator controls using EKF state -> MAVLink HIL_ACTUATOR_CONTROLS (#93)
-        link_lost = inject_link_loss_s >= 0.0 and t_s >= inject_link_loss_s
-        if link_lost:
-            link_loss_events += 1
-            # Return-to-launch gentle level climb failsafe
-            de_norm, da_norm, dr_norm, thr_norm = -0.05, 0.0, 0.0, 0.65
-        else:
-            _, pitch_est, _ = _euler_from_quat_wxyz(ekf.q)
-            roll_est, _, _ = _euler_from_quat_wxyz(ekf.q)
-            alt_est = float(ekf.p[2])
-            spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
-            om_est = delayed_gyro - ekf.bg
-            pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
-            de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_est[1]))
-            da_raw = -1.8 * roll_est - 0.3 * float(om_est[0])
-            thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
-            de_norm = max(-1.0, min(1.0, de_raw))
-            da_norm = max(-1.0, min(1.0, da_raw))
-            dr_norm = 0.0
-            thr_norm = max(0.0, min(1.0, thr_raw))
-            if de_norm != de_raw or da_norm != da_raw or thr_norm != thr_raw:
-                saturated_steps += 1
+        roll_est, pitch_est, _ = _euler_from_quat_wxyz(ekf.q)
+        alt_est = float(ekf.p[2])
+        spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
+        om_est = delayed_gyro - ekf.bg
+        pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
+        de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_est[1]))
+        da_raw = -1.8 * roll_est - 0.3 * float(om_est[0])
+        thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
+        de_norm = max(-1.0, min(1.0, de_raw))
+        da_norm = max(-1.0, min(1.0, da_raw))
+        dr_norm = 0.0
+        thr_norm = max(0.0, min(1.0, thr_raw))
+        if de_norm != de_raw or da_norm != da_raw or thr_norm != thr_raw:
+            saturated_steps += 1
 
         act_frame = encode_hil_actuator_controls([da_norm, de_norm, thr_norm, dr_norm], time_usec=t_usec + 2000, seq=idx & 0xFF)
         dec_act = decode_mavlink_v2_frame(act_frame)
@@ -618,33 +618,43 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
         state = rk4_step(_rhs_hil, t_s, state, dt_s)
         state[6:10] = normalize(state[6:10])
+        completed_steps += 1
+
+    position_error = float(np.mean(ekf_pos_errs)) if ekf_pos_errs else None
 
     return {
         "schema_version": "1.0",
-        "solver": "ClosedLoop_MAVLink_v2_HIL_SITL_15State_ESEKF",
+        "solver": "ClosedLoop_MAVLink_v2_Software_ESEKF15",
         "firmware_kind": firmware,
         "controller_runtime": "internal_tecs_l1_ekf15_with_mavlink_v2_codec",
         "external_firmware_binary_executed": False,
+        "physical_validation_status": "UNVALIDATED",
+        "execution_status": "INCONCLUSIVE_LINK_LOSS" if link_loss_at_s is not None else "SOFTWARE_RUN_COMPLETED",
         "physical_serial_ports": len(ports),
+        "steps_completed": completed_steps,
+        "final_time_s": completed_steps * dt_s,
         "frames_crc_verified": frames_verified,
         "expected_frames": 3 * steps,
-        "all_frames_crc_ok": bool(frames_verified == 3 * steps),
-        "link_loss_failsafe_steps": link_loss_events,
+        "all_frames_crc_ok": frames_verified == 3 * steps,
+        "executed_frames_crc_ok": completed_steps > 0 and frames_verified == 3 * completed_steps,
+        "link_loss_at_s": link_loss_at_s,
+        "link_loss_failsafe_steps": 0,
         "sensor_delay_ms": round(sensor_delay_steps * dt_s * 1000.0, 2),
         "actuator_saturated_steps": saturated_steps,
         "udp_loopback_ok": bool(udp_probe["socket_transport_ok"]),
         "udp_measured_rtt_ms": udp_probe["measured_rtt_ms"],
+        "udp_timing_scope": "local_software_sensor_to_actuator_roundtrip",
         "udp_disconnect_timeout_caught": bool(udp_disconnect_probe["disconnect_triggered"]),
-        "ekf_mean_pos_err_m": round(float(np.mean(ekf_pos_errs)), 4),
-        "ekf_mean_nis": round(float(np.mean(nis_list)) if nis_list else 0.0, 3),
+        "ekf_mean_pos_err_m": round(position_error, 4) if position_error is not None else None,
+        "ekf_mean_nis": round(float(np.mean(nis_list)), 3) if nis_list else None,
         "ekf_final_bg_norm_rad_s": round(float(np.linalg.norm(ekf.bg)), 6),
         "final_altitude_m": round(float(state[2]), 2),
         "final_airspeed_m_s": round(float(np.linalg.norm(state[3:6])), 2),
         "cosim_stable": bool(
-            frames_verified == 3 * steps
+            completed_steps == steps and frames_verified == 3 * steps
             and udp_probe["socket_transport_ok"]
             and udp_disconnect_probe["disconnect_triggered"]
-            and float(np.mean(ekf_pos_errs)) < 2.5
+            and position_error is not None and position_error < 2.5
             and float(state[2]) > 5.0
         ),
     }

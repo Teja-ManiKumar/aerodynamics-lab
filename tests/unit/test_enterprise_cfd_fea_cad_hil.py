@@ -79,7 +79,7 @@ def test_class_a_surfacing_and_stateful_pdm_vault(tmp_path: Path) -> None:
     assert r_rel["lifecycle"] == "RELEASED"
 
 
-def test_hil_udp_lockstep_and_disconnect_failsafe() -> None:
+def test_hil_udp_lockstep_and_disconnect_refusal() -> None:
     out = run_autopilot_hil_sitl_cosim({
         "firmware_kind": "px4",
         "duration_s": 2.0,
@@ -89,5 +89,8 @@ def test_hil_udp_lockstep_and_disconnect_failsafe() -> None:
     assert out["udp_loopback_ok"] is True
     assert out["udp_disconnect_timeout_caught"] is True
     assert out["sensor_delay_ms"] > 0.0
-    assert out["link_loss_failsafe_steps"] > 0
-    assert out["cosim_stable"] is True
+    assert out["udp_timing_scope"] == "local_software_sensor_to_actuator_roundtrip"
+    assert out["execution_status"] == "INCONCLUSIVE_LINK_LOSS"
+    assert out["link_loss_at_s"] == out["final_time_s"] == 1.2
+    assert out["link_loss_failsafe_steps"] == 0
+    assert out["cosim_stable"] is False

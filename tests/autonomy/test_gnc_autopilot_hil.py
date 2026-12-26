@@ -95,11 +95,25 @@ def test_15state_es_ekf_tracks_bias_and_hil_cosim() -> None:
     assert hil_px4["cosim_stable"] is True
     assert hil_px4["ekf_mean_pos_err_m"] < 1.5
 
-    hil_failsafe = run_autopilot_hil_sitl_cosim(
-        {"firmware_kind": "ardupilot", "duration_s": 2.5, "inject_link_loss_s": 1.0}
+    lost_link = run_autopilot_hil_sitl_cosim(
+        {"firmware_kind": "ardupilot", "duration_s": 2.5, "inject_link_loss_s": 1.001}
     )
-    assert hil_failsafe["all_frames_crc_ok"] is True
-    assert hil_failsafe["link_loss_failsafe_steps"] > 10
+    same_steps = run_autopilot_hil_sitl_cosim({"firmware_kind": "ardupilot", "duration_s": 1.02})
+    assert lost_link["executed_frames_crc_ok"] and not lost_link["all_frames_crc_ok"]
+    assert lost_link["execution_status"] == "INCONCLUSIVE_LINK_LOSS"
+    assert lost_link["final_time_s"] == lost_link["link_loss_at_s"] == 1.02
+    assert lost_link["frames_crc_verified"] == 153
+    assert lost_link["link_loss_failsafe_steps"] == 0 and not lost_link["cosim_stable"]
+    assert (lost_link["final_altitude_m"], lost_link["final_airspeed_m_s"]) == (
+        same_steps["final_altitude_m"], same_steps["final_airspeed_m_s"]
+    )
+
+    disconnected_at_launch = run_autopilot_hil_sitl_cosim({"duration_s": 2.0, "inject_link_loss_s": 0.0})
+    assert disconnected_at_launch["steps_completed"] == disconnected_at_launch["frames_crc_verified"] == 0
+    assert not disconnected_at_launch["executed_frames_crc_ok"]
+    assert disconnected_at_launch["link_loss_at_s"] == disconnected_at_launch["final_time_s"] == 0.0
+    assert disconnected_at_launch["ekf_mean_pos_err_m"] is None
+    assert disconnected_at_launch["final_altitude_m"] == 110.0
 
 
 def test_cli_section6_gnc_hil_roundtrips(tmp_path: Path) -> None:

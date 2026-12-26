@@ -1048,10 +1048,9 @@ void draw_engineering_suites_window(
                 examples.adj_rep = lab::solve_discrete_adjoint_wing_cd(8);
                 examples.fea_adj_ready = true;
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Run TopoFuzz + HIL + Sobol UQ")) {
+            if (ImGui::Button("Run TopoFuzz + Link Faults + Sobol UQ")) {
                 examples.fuzz_rep = lab::run_persistent_topology_fuzzer(400);
-                examples.hil_rep = lab::run_deterministic_hil_fault_campaign(120);
+                examples.hil_rep = lab::run_deterministic_hil_fault_campaign(200);
                 examples.uq_rep = lab::run_sobol_variance_uq(192);
                 examples.rob_ready = true;
             }
@@ -1071,10 +1070,16 @@ void draw_engineering_suites_window(
                             examples.adj_rep.max_grad_rel_error_pct, examples.adj_rep.baseline_cd, examples.adj_rep.optimized_cd);
             }
             if (examples.rob_ready) {
-                ImGui::Text("TopoFuzz (%d iters)=%.1f%% | HIL p99=%.2fus (Miss=%d) | Sobol Mean=%.1f min (S1=%.3f)",
+                ImGui::Text("TopoFuzz (%d iters) %.1f%% | Sobol mean %.1f min (S1 %.3f)",
                             examples.fuzz_rep.iterations, examples.fuzz_rep.survival_rate_pct,
-                            examples.hil_rep.p99_jitter_us, examples.hil_rep.deadline_misses,
                             examples.uq_rep.mean_endurance_min, examples.uq_rep.sum_first_order);
+                const auto &link = examples.hil_rep;
+                ImGui::TextWrapped("Software link fixture %s | Bias samples %d | Held commands %d | Cutout steps %d | Watchdog %s",
+                    link.passed ? "completed" : "incomplete", link.biased_sensor_samples_verified,
+                    link.dropped_command_holds_verified, link.cutout_steps_verified,
+                    link.watchdog_timeout_verified ? "verified" : "unverified");
+                ImGui::TextWrapped("Host compute p99 %.2f us | Budget overruns %d | Hardware acceptance unverified",
+                    link.p99_host_step_us, link.host_budget_overruns);
             }
             ImGui::EndTabItem();
         }

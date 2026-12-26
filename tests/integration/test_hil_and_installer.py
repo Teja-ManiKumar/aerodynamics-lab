@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
-from physics.autonomy.hil_serial import decode_mavlink_v2_frame, encode_hil_actuator_controls, encode_hil_sensor, run_hil_bridge_probe
+from physics.autonomy.hil_serial import (
+    decode_mavlink_v2_frame,
+    encode_hil_actuator_controls,
+    encode_hil_sensor,
+    run_hil_bridge_probe,
+    run_udp_lockstep_hil_roundtrip,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -37,6 +44,60 @@ def test_mavlink_v2_hil_codec_and_probe() -> None:
     unverified_live = run_hil_bridge_probe({"mode": "live_serial", "rc_throttle": 0.50})
     assert unverified_live["physical_board_connected"] is False
     assert unverified_live["mavlink_heartbeat_verified"] is False
+
+
+def test_udp_software_peer_requires_actuator_reply(monkeypatch) -> None:
+    sent = []
+
+    class RecordedSocket(socket.socket):
+        def sendto(self, data, address):
+            sent.append((decode_mavlink_v2_frame(data), self.getsockname(), address))
+            return super().sendto(data, address)
+
+    monkeypatch.setattr(socket, "socket", RecordedSocket)
+    roundtrip = run_udp_lockstep_hil_roundtrip(timeout_s=0.5)
+    assert roundtrip["socket_transport_ok"]
+    assert roundtrip["measured_rtt_ms"] >= 0.0
+    assert len(sent) == 2
+    (sensor, plant, peer), (actuator, sender, recipient) = sent
+    assert (sender, recipient) == (peer, plant)
+    assert (sensor["msg_id"], actuator["msg_id"]) == (107, 93)
+    assert actuator["seq"] == sensor["seq"]
+    assert actuator["time_usec"] - sensor["time_usec"] == 2_000
+    assert actuator["controls"][:4] == [-sensor["gyro_rad_s"][0], 0.0, 0.5, -sensor["gyro_rad_s"][2]]
+
+    sent.clear()
+    disconnected = run_udp_lockstep_hil_roundtrip(timeout_s=0.05, inject_disconnect=True)
+    assert len(sent) == 1 and sent[0][0]["msg_id"] == 107
+    assert disconnected["request_message_id"] == 107 and disconnected["reply_message_id"] is None
+    assert disconnected["disconnect_triggered"] and disconnected["failure_reason"] == "REPLY_TIMEOUT"
+    assert not disconnected["socket_transport_ok"] and disconnected["measured_rtt_ms"] is None
+
+    class WrongReplySocket(RecordedSocket):
+        def sendto(self, data, address):
+            if decode_mavlink_v2_frame(data)["msg_id"] == 93:
+                data = encode_hil_actuator_controls([0.5], time_usec=2_502_000, seq=16)
+            return super().sendto(data, address)
+
+    monkeypatch.setattr(socket, "socket", WrongReplySocket)
+    mismatch = run_udp_lockstep_hil_roundtrip(timeout_s=0.5)
+    assert not mismatch["socket_transport_ok"] and not mismatch["disconnect_triggered"]
+    assert mismatch["failure_reason"] == "ACTUATOR_REPLY_MISMATCH" and mismatch["measured_rtt_ms"] is None
+
+
+def test_cli_udp_software_probe_reports_its_scope(tmp_path: Path) -> None:
+    inp, out = tmp_path / "input.json", tmp_path / "output.json"
+    inp.write_text(json.dumps({"mode": "udp_loopback"}), encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "hil-probe", str(inp), str(out)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["evidence_classification"] == "software_udp_roundtrip_test"
+    assert report["physical_validation_status"] == "UNVALIDATED_HIL_SOFTWARE_PROBE"
+    assert not report["physical_board_connected"] and not report["mavlink_heartbeat_verified"]
+    assert report["udp_roundtrip"]["request_message_id"] == 107
+    assert report["udp_roundtrip"]["reply_message_id"] == 93
+    assert report["udp_roundtrip"]["socket_transport_ok"]
 
 
 def test_cli_hil_probe_and_release_installer(tmp_path: Path) -> None:
