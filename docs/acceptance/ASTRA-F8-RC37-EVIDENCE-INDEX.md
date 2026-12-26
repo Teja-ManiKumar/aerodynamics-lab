@@ -13,3 +13,9 @@ The evidence ZIP contains 3,201 entries. It passed CRC and SHA-256 verification 
 The current register has 184 findings. There are 166 verified repairs, six partial repairs and 12 restrictions. The RC37 inventory logged scoped exercise of 311 out of 769 controls, plus scientific evidence for 35 out of 655 rows. Those counts apply to the recorded inventory and test criteria. The revised backend fixture and isolated worker receipts are complete. The full repository regression at `4351506` was active at seal time. The exact RC37 backend run had one synthetic fixture failure, which is preserved beside the passed targeted retest. Remote CI, the required CAD audit, additional platforms and physical acceptance remain open.
 
 Read the [assignment map](ASTRA-F8-ASSIGNMENT-COVERAGE.md), [Windows package receipt](ASTRA-F8-RC37-OFFLINE-RECHECK.md), [platform and regression follow-up](ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md), [dependency audit](ASTRA-F8-RC37-DEPENDENCY-AUDIT.md) and [current defect register](ASTRA_COMPLETE_DEFECT_REGISTER_CURRENT.json).
+
+## Revised evidence
+
+The second ZIP includes 30 additional workflow input replays, the full exact eight-recording calibration replay under the documented emulated AVX-512 environment, and the regenerated scientific dossier recheck. It contains 3,517 entries and passed ZIP integrity and payload SHA-256 checks.
+
+The revised archive is `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_bf0ae7e5_RC37_AUDIT_REV2.zip`, SHA-256 `448e87d3d454d0161dc1b179ad794631447bc94a6c5d48cc6921521f2b398a69`. The snapshot above is retained. Current distinct findings are 167 verified repairs, six partial repairs and 11 restrictions. The 341 exercised controls represent scoped evidence against 769 inventoried controls. Both scientist-facing and owner-facing reports retain the remaining scientific and qualification gates. [Extended replay and dossier recheck](ASTRA-F8-RC37-EXTENDED-REPLAY.md)
