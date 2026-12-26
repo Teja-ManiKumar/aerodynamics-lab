@@ -1,5 +1,5 @@
 {
-  "source": "818c71587ff1d509881953d2dfd3f631d0ceae01",
+  "source": "77141214cdce3053a2bc281cb61e96eb76631bf8",
   "latest_packaged_source": "e029570048f9417afde70cddbc74ba7f9a5bc5c8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -79,10 +79,11 @@
     "ASTRA-F8-RC33-OFFLINE-RECHECK.md",
     "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md",
     "ASTRA-F8-HIL-WIRE-INPUT.md",
-    "ASTRA-F8-RC34-OFFLINE-RECHECK.md"
+    "ASTRA-F8-RC34-OFFLINE-RECHECK.md",
+    "ASTRA-F8-TIMED-PRESSURE-DISPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 160,
+    "FIXED_AND_REGRESSION_VERIFIED": 161,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -11208,6 +11209,52 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_818c715_HIL_WIRE_INPUT.zip": "3f58b7cacafa0a0bfa19136e5b2365adcbf3a6642bd8bad5fe1233d713d8bbb1"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A124",
+      "severity": "High",
+      "origin": "F8 result inspection and surface visualization, sections 90–92. RC20 blocked Transient controls GUI-6a7f5508129f and GUI-4f92846c6a66.",
+      "description": "The desktop reports no time-resolved flow for an active timed study that can already export retained samples.",
+      "reproduction": "Open the preserved rounded plate, rebuild its OCCT boundary, replay saved timed flow and compare the Results export with the unified post-processor time control.",
+      "expected_result": "Select a retained time and see that sample’s surface coefficient and scale. Keep the original stored fields, loads, history and export identity.",
+      "baseline_actual_result": "RC34 matched the existing study and enabled export. The time slider stayed disabled and reported No Transient Data.",
+      "root_cause": "The slider consumed a separate empty frame collection. The dormant playback action assumed solver cell order matched presentation vertex order. Final pressure shading used a load-limited array.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/app_workbench.hpp",
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/src/pro_panels_ui.cpp",
+        "apps/native/src/pro_panels_ui.hpp",
+        "apps/native/tests/native_cad_tests.cpp",
+        "packages/engineering-core/include/lab/unstructured_compressible_rans.hpp",
+        "packages/engineering-core/src/unstructured_compressible_rans.cpp"
+      ],
+      "implemented_repair": [
+        "Retain the wall-cell correspondence and coefficient normalization used in the solve. Project retained pressure without overwriting panel loads. Share one time selector across both panels and suppress final-only overlays when a sample is shown."
+      ],
+      "relevant_commit": [
+        "77141214cdce3053a2bc281cb61e96eb76631bf8"
+      ],
+      "post_repair_result": "Retained steps 4, 8 and 12 displayed different fields. The last retained and final result matched. All four export files matched the former package output byte for byte. The pressure and arbitrary 3D solver regression pair passed on Windows and Ubuntu under WSL.",
+      "regression_test": [
+        "native-verified-pressure.xml",
+        "wsl/native.xml",
+        "verified-cae.jpg",
+        "final-replay.json",
+        "verified-restored.jpg"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Projection of cell pressure for the supported stationary fixture. Accuracy, viscous convergence, moving geometry and independent physical acceptance remain open.",
+      "evidence": [
+        "ASTRA-F8-TIMED-PRESSURE-DISPLAY.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_77141214_TIMED_PRESSURE.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_77141214_TIMED_PRESSURE.zip": "a2d73de7604f782e568caa638521d0d7d7153853baf0f0954fb02377afeb6d98"
       },
       "historical_claim": {}
     }

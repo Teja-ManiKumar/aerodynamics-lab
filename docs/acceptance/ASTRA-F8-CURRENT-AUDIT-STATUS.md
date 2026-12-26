@@ -6,7 +6,7 @@ The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks
 
 ## Original 34-section assignment
 
-The original audit examined repository `71618ed48e9fb174e21effa4b7d88483a60500ca` and frozen package source `ceec0e34245b709c4cb5fd7d98413334630baf47`. The original `dist/AerodynamicsLab-RC-win64.zip` still matches the requested size of 1,214,678,076 bytes and SHA-256 `1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46`.
+The original audit examined repository `71618ed48e9fb174e21effa4b7d88483a60500ca` and frozen package source `ceec0e34245b709c4cb5fd7d98413334630baf47`. The original `dist/AerodynamicsLab-RC-win64.zip` was verified at 1,214,678,076 bytes with SHA-256 `1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46`. The ZIP is absent from `dist/`, and a workspace search by filename did not find it. The original audit evidence ZIP is still present and was rehashed.
 
 All original named deliverables are in `.local/results/independent-71618ed-1215/Aerodynamics-Lab-Independent-Audit-71618ed.zip`. The archive contains 931 entries and passed a complete ZIP integrity check. Its SHA-256 is `2f74a2b6314f3cb4efed1bddb88a6bcab8b173cbd5f77a2d058561052938e7ac`. The eight named report, CSV, JSON and assignment-index files match their preserved local copies byte-for-byte. The index covers all 34 assignment sections, the main report contains all 29 requested report sections, and the archive contains screenshots, logs and test projects.
 
@@ -16,12 +16,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 160 |
+| Fixed and regression-verified | 161 |
 | Partially repaired | 6 |
 | Detected and restricted | 10 |
-| Total across the expanded audit | 176 |
+| Total across the expanded audit | 177 |
 
-The expanded defect register records 160 verified fixes and 16 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The expanded defect register records 161 verified fixes and 16 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
@@ -94,6 +94,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Software HIL transport and link-loss evidence](ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md)
 - [Decoded IMU input and refused co-simulation steps](ASTRA-F8-HIL-WIRE-INPUT.md)
 - [RC34 offline Windows candidate](ASTRA-F8-RC34-OFFLINE-RECHECK.md)
+- [Saved transient pressure display, replay and export](ASTRA-F8-TIMED-PRESSURE-DISPLAY.md)
 
 ## Open requirements
 
