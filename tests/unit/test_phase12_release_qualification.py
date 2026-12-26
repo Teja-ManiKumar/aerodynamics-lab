@@ -198,26 +198,6 @@ def _write_fake_pe_exe(path: Path) -> None:
     path.write_bytes(bytes(buf))
 
 
-def _ensure_fake_exe_if_unbuilt(pkg: Path) -> None:
-    if (pkg / "AerodynamicsLab.exe").is_file():
-        return
-    _write_fake_pe_exe(pkg / "AerodynamicsLab.exe")
-    m = json.loads((pkg / "package_manifest.json").read_text(encoding="utf-8"))
-    sha = hashlib.sha256((pkg / "AerodynamicsLab.exe").read_bytes()).hexdigest()
-    m["native_binary_bundled"] = True
-    m["native_executable_path"] = "AerodynamicsLab.exe"
-    m["target_arch"] = "x86_64"
-    m["supported_offline_native_capabilities"] = ["v2_document"]
-    m["files"].append({"path": "AerodynamicsLab.exe", "sha256": sha})
-    m["files"].sort(key=lambda r: r["path"])
-    m["file_count"] = len(m["files"])
-    (pkg / "package_manifest.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
-    (pkg / "SHA256SUMS.txt").write_text(
-        "\n".join(f"{r['sha256']}  {r['path']}" for r in m["files"]) + "\n",
-        encoding="utf-8",
-    )
-
-
 def _tamper_rehash_manifest_only(pkg: Path, rel_path: str, new_bytes: bytes) -> None:
     (pkg / rel_path).write_bytes(new_bytes)
     manifest = json.loads((pkg / "package_manifest.json").read_text(encoding="utf-8"))
@@ -238,9 +218,13 @@ def test_section12_fourteen_package_integrity_cases(tmp_path: Path) -> None:
     (fake_rt / "Lib" / "site-packages" / "OCP" / "__init__.py").write_text("#\n", encoding="utf-8")
 
     # Stage baseline once with bundled runtime and clone per test case for speed
+    fake_exe = tmp_path / "fixture.exe"
+    _write_fake_pe_exe(fake_exe)
     base_bundled = tmp_path / "base_bundled"
-    stage_standalone_package(base_bundled, repo_root=REPO_ROOT, python_runtime_dir=fake_rt, target_platform="windows")
-    _ensure_fake_exe_if_unbuilt(base_bundled)
+    stage_standalone_package(
+        base_bundled, repo_root=REPO_ROOT, python_runtime_dir=fake_rt,
+        target_platform="windows", native_executable=fake_exe,
+    )
 
     base_unbundled = tmp_path / "base_unbundled"
     stage_standalone_package(base_unbundled, repo_root=REPO_ROOT, python_runtime_dir=None, target_platform="windows")
