@@ -1,5 +1,5 @@
 {
-  "source": "435150602f9b6f79827468c33063cdb04cce2ed0",
+  "source": "cf7af7c98bf2aac68ef20702c3bf39c1a0d54845",
   "latest_packaged_source": "bf0ae7e5683d4d69f1a977de814036f38e96b66a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -89,7 +89,7 @@
     "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 166,
+    "FIXED_AND_REGRESSION_VERIFIED": 167,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11504,6 +11504,42 @@
       "remaining_limitation": "Test-only repair. The candidate runtime and replacement-integrity policy keep their existing release gates.",
       "evidence": [
         "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A132",
+      "severity": "Medium",
+      "origin": "F8 verification on the updated repository",
+      "description": "The scientific dossier has a stale dependency count and blanket software-verification language.",
+      "reproduction": "Run the generated dossier check after updating the legacy web dependency lock.",
+      "expected_result": "The generated dossier matches the current dependency inventory and ties verification to actual test receipts.",
+      "baseline_actual_result": "The dossier check failed. The status notice granted blanket verification to the listed inventory.",
+      "root_cause": "The dependency lock and its generated documentation were updated separately. The generator used a blanket status notice.",
+      "source_locations": [
+        "scripts/build_scientific_dossier.py",
+        "docs/SCIENTIFIC_DOSSIER.md"
+      ],
+      "implemented_repair": [
+        "Regenerate from the current lock and scope verification language to the recorded cases and test environments."
+      ],
+      "relevant_commit": [
+        "cf7af7c98bf2aac68ef20702c3bf39c1a0d54845"
+      ],
+      "post_repair_result": "Both selected tests passed and all five governance checks passed.",
+      "regression_test": [
+        "dossier-recheck.xml",
+        "repository-build_scientific_dossier.log",
+        "repository-export_contracts.log",
+        "repository-reconcile_registry.log",
+        "repository-check_master_plan.log",
+        "repository-generate_capability_matrix.log"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Independent physical evidence and cross-platform qualification remain separate.",
+      "evidence": [
+        "ASTRA-F8-RC37-EXTENDED-REPLAY.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}

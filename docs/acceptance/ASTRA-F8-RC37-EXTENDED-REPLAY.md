@@ -7,3 +7,7 @@ Each plan is bound to the RC36 build's workbench library and recorded fixture ha
 A82 retains its original classification for native cross-CPU byte portability. The fresh Windows and Ubuntu WSL measurements are appended to that finding. The RC21 report already established exact reproduction under emulated AVX-512, so the newer observation temporarily labelled A128 is recorded under A82. The full eight-recording RC37 replay also passed bit-for-bit in that emulated environment. This yields 183 distinct findings, with 166 verified repairs, six partial repairs and 11 restrictions. The first evidence archive retains its original snapshot and counts.
 
 This is a restricted engineering evaluation. The complete repository regression at `4351506` is still active. Independent physical evidence, additional platform and hardware coverage, the CAD dependency audit and exact-source remote CI remain open.
+
+## Scientific dossier regeneration
+
+The full repository run at `4351506` reached a failing generated-dossier assertion after the web dependency repair changed the SBOM count. The generator also gave verification credit to all inventoried models. Commit `cf7af7c` regenerated the dossier with the new dependency counts and tied verification claims to the recorded acceptance cases and environments. Both dossier and CLI tests passed on the corrected working tree. All five governance checks passed. The original full regression remains bound to its earlier source and its failed assertion. Physical acceptance remains unchanged at zero.
