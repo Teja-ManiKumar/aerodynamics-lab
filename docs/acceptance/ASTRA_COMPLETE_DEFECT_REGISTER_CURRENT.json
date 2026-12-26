@@ -1,6 +1,6 @@
 {
-  "source": "77141214cdce3053a2bc281cb61e96eb76631bf8",
-  "latest_packaged_source": "e029570048f9417afde70cddbc74ba7f9a5bc5c8",
+  "source": "bf0a60ff5dd7682bd496d4b476809b5ccc3121b0",
+  "latest_packaged_source": "bf0ae7e5683d4d69f1a977de814036f38e96b66a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -80,12 +80,16 @@
     "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md",
     "ASTRA-F8-HIL-WIRE-INPUT.md",
     "ASTRA-F8-RC34-OFFLINE-RECHECK.md",
-    "ASTRA-F8-TIMED-PRESSURE-DISPLAY.md"
+    "ASTRA-F8-TIMED-PRESSURE-DISPLAY.md",
+    "ASTRA-F8-NEW-SKETCH-DEFAULTS.md",
+    "ASTRA-F8-HOVER-CAPACITY-AND-REPORT.md",
+    "ASTRA-F8-RC37-OFFLINE-RECHECK.md",
+    "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 161,
+    "FIXED_AND_REGRESSION_VERIFIED": 164,
     "PARTIALLY_REPAIRED": 6,
-    "DETECTED_AND_RESTRICTED": 10
+    "DETECTED_AND_RESTRICTED": 11
   },
   "items": [
     {
@@ -11256,6 +11260,151 @@
       "archive_sha256": {
         "ASTRA_EVIDENCE_77141214_TIMED_PRESSURE.zip": "a2d73de7604f782e568caa638521d0d7d7153853baf0f0954fb02377afeb6d98"
       },
+      "historical_claim": {}
+    },
+    {
+      "id": "A125",
+      "severity": "Medium",
+      "origin": "F8 exact CAD workflow, sections 53–56 and 80–84",
+      "description": "Two sketch authoring actions are unavailable after switching from a large plate.",
+      "reproduction": "Open the 400 × 240 × 120 mm plate and choose New Custom Propeller Blade or New Custom Body Shell.",
+      "expected_result": "Each new part starts with editable dimensions inside its supported authoring envelope and one undo returns the prior part.",
+      "baseline_actual_result": "The plate dimensions carried into the new template and disabled both authoring buttons.",
+      "root_cause": "The New Sketch handlers edited the kind of the old CustomPartParams object.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "implemented_repair": [
+        "Initialize fresh per-template dimensions and sketch state in a single undo transaction."
+      ],
+      "relevant_commit": [
+        "c36a2528210981eb2f354a8765ac80c7e508e98a"
+      ],
+      "post_repair_result": "Both templates produced one independently reimported valid STEP solid. The packaged UI built both OCCT B-Reps and recovered the large plate through Undo.",
+      "regression_test": [
+        "native-sketch-verified.xml",
+        "wsl-tests.xml",
+        "geometry-receipt.json",
+        "propeller-exact.jpg",
+        "shell-exact.jpg"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Software CAD authoring on the named shapes. General topology and independent physical testing remain open.",
+      "evidence": [
+        "ASTRA-F8-NEW-SKETCH-DEFAULTS.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_c36a2528_SKETCH_DEFAULTS.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_c36a2528_SKETCH_DEFAULTS.zip": "82409e30c04f139d3fe8c548190085475beb5b435c2c01996ca4280337c89136"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A126",
+      "severity": "Medium",
+      "origin": "F8 endurance uncertainty and coupling, sections 42, 47 and 76",
+      "description": "The development hover-endurance sampler leaves aircraft mass constant when pack capacity changes.",
+      "reproduction": "Evaluate the 16 Ah quad at capacity factors 0.9, 1.0 and 1.1.",
+      "expected_result": "The declared 1.55 kg battery part scales with candidate capacity in the hover load.",
+      "baseline_actual_result": "All three trials reported 291.0081187 W. Warning time varied with capacity alone.",
+      "root_cause": "The pack specification was cloned but only the motor mass factor reached the aircraft load.",
+      "source_locations": [
+        "packages/physics/validation/uq.py",
+        "tests/physics/test_vv.py"
+      ],
+      "implemented_repair": [
+        "Propagate design battery mass into the solved hover load and document the fixed-mass scope for unallocated battery mass.",
+        "Replace the vacuous thrust-equivalence assertion with a direct equal-load comparison."
+      ],
+      "relevant_commit": [
+        "bf0ae7e5683d4d69f1a977de814036f38e96b66a"
+      ],
+      "post_repair_result": "The Windows and WSL fixture results match direct solves at three masses. The extracted RC37 runtime reproduced the repaired powers and warning times.",
+      "regression_test": [
+        "baseline.xml",
+        "repaired.xml",
+        "wsl.xml",
+        "after.json",
+        "wsl-after.json",
+        "bundled-hover.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The linear mass/capacity relation remains an estimate. The report is DEVELOPMENT.",
+      "evidence": [
+        "ASTRA-F8-HOVER-CAPACITY-AND-REPORT.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_bf0ae7e5_HOVER_UQ_AND_REPORT.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_bf0ae7e5_HOVER_UQ_AND_REPORT.zip": "7528fdd22bc9a69980779fdc14060137b8968ffa5527e9abe134041bb8bca787"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A127",
+      "severity": "Medium",
+      "origin": "F8 report and Windows CLI workflow",
+      "description": "Redirected Windows V&V report output fails on a Greek character.",
+      "reproduction": "Run the report CLI with a code-page-1252 stdout pipe.",
+      "expected_result": "Return status 0 for a passing run and emit the same Unicode report generated on disk.",
+      "baseline_actual_result": "The command wrote its files and exited with UnicodeEncodeError while printing out the Markdown.",
+      "root_cause": "The report printer used the legacy encoding of the Windows stdout pipe.",
+      "source_locations": [
+        "scripts/run_vv_report.py"
+      ],
+      "implemented_repair": [
+        "Select UTF-8 at the CLI entry point."
+      ],
+      "relevant_commit": [
+        "bf0a60ff5dd7682bd496d4b476809b5ccc3121b0"
+      ],
+      "post_repair_result": "An eight-sample CLI run under the same code-page setting returned 0 and emitted complete UTF-8 Markdown.",
+      "regression_test": [
+        "vv-cli.log",
+        "utf8-receipt.json",
+        "check-vv-pipe.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Repository V&V reporting CLI. Its standalone package has a separate worker report command.",
+      "evidence": [
+        "ASTRA-F8-HOVER-CAPACITY-AND-REPORT.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_bf0ae7e5_HOVER_UQ_AND_REPORT.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_bf0ae7e5_HOVER_UQ_AND_REPORT.zip": "7528fdd22bc9a69980779fdc14060137b8968ffa5527e9abe134041bb8bca787"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A128",
+      "severity": "Medium",
+      "origin": "F8 optional replay and numerical portability",
+      "description": "Exact frozen UAV-FD calibration bytes diverge in current Windows and Ubuntu WSL runtimes.",
+      "reproduction": "Set AEROFORGE_UAV_FD_DIR to the eight hash-pinned local MAT files and run the P0A-011 live replay.",
+      "expected_result": "All quantities and calibration digests match the frozen development receipt.",
+      "baseline_actual_result": "The six decisions and their detailed outputs match. The calibration differs in ten Windows scalars and nine WSL scalars.",
+      "root_cause": "Differences are localized to fitted vibration thresholds and centres. Exact frozen runtime provenance remains unresolved.",
+      "source_locations": [
+        "scripts/benchmark_p0a_011_uav_fd.py",
+        "tests/acceptance/test_p0a_011.py",
+        "docs/campaigns/m25_p0a_011_detector_delta.json"
+      ],
+      "implemented_repair": [],
+      "relevant_commit": [],
+      "post_repair_result": "The largest Windows difference is 7.327471962526033e-15, 66 ULPs. The original comparison refuses exact equality.",
+      "regression_test": [
+        "optional-uiuc-uavfd.xml",
+        "uavfd-replay-delta.json",
+        "uavfd-replay-bundled-runtime.json",
+        "uavfd-replay-delta-wsl.json"
+      ],
+      "final_status": "DETECTED_AND_RESTRICTED",
+      "remaining_limitation": "Bit-identical replay remains unverified on these runtimes. The frozen test, baseline, and DEVELOPMENT states remain authoritative.",
+      "evidence": [
+        "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
+      ],
+      "archive_sha256": {},
       "historical_claim": {}
     }
   ],
