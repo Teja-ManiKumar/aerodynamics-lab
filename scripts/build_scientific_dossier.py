@@ -32,7 +32,7 @@ def render_scientific_dossier(repo_root: Path = ROOT) -> str:
     lines = [
         "# Numerical and Scientific Verification Dossier",
         "",
-        "> **Status Notice:** All simulation solvers, CAD transformations, and protocol templates below are software-verified.",
+        "> **Status Notice:** This dossier inventories model implementations and frozen protocol templates. Software verification applies to the cases and environments recorded in the acceptance ledger.",
         "> Physical acceptance remains **UNVALIDATED / DEVELOPMENT** pending sealed custodian experimental recordings (`P0A-027`..`P0D-020`), external reviewer sign-offs (`P0A-033`..`P0D-029`), multi-machine hardware qualification (`P0A-038`, `P0D-022`, `P0D-027`), and owner Phase 0 exit (`P0D-032`).",
         "",
         "## 1. Authoritative Registry & Open-Data Provenance",
@@ -46,7 +46,7 @@ def render_scientific_dossier(repo_root: Path = ROOT) -> str:
         "",
         "| Domain | Module | Method / Solver | Physical Scope & Caveats |",
         "| --- | --- | --- | --- |",
-        "| C++20 Native Core | `packages/engineering-core/` | Exact parallel-axis mass/inertia & float64 RK4 (`simulate_rk4`) | Zero-dependency Godot GDExtension + CTest parity |",
+        "| C++20 Native Core | `packages/engineering-core/` | Parallel-axis mass/inertia & float64 RK4 (`simulate_rk4`) | Native desktop links the core directly. CTest and acceptance receipts describe the verified cases. |",
         "| Multirotor Flight | `packages/physics/scenarios/desktop_runner.py` | Double-precision RK4 + prop/motor lookup + density/weather coupling | Incompressible low-Mach; coupled weather marked `SUPPORTED_WITH_CAVEATS` |",
         "| Atmosphere | `packages/physics/environment/isa_atmosphere.py` | US Standard Atmosphere 1976 (Troposphere & Lower Stratosphere) + Sutherland viscosity | Dry & moist ideal-gas regime up to 32 km |",
         "| Fixed-Wing Aero | `packages/physics/aerodynamics/fixed_wing.py` & `sixdof_fixed_wing.py` | Prandtl Fourier lifting-line + Re polar coupling + 13-state 6-DoF FRD/Z-up derivatives | Fails closed above Mach 0.30 or stall AoA |",
