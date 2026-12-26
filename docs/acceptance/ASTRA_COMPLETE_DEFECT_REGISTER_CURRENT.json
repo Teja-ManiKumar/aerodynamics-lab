@@ -1,5 +1,5 @@
 {
-  "source": "bf0a60ff5dd7682bd496d4b476809b5ccc3121b0",
+  "source": "7324538e8f3b5d20699ed9f8f84494c7e1a83216",
   "latest_packaged_source": "bf0ae7e5683d4d69f1a977de814036f38e96b66a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -84,12 +84,13 @@
     "ASTRA-F8-NEW-SKETCH-DEFAULTS.md",
     "ASTRA-F8-HOVER-CAPACITY-AND-REPORT.md",
     "ASTRA-F8-RC37-OFFLINE-RECHECK.md",
-    "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
+    "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md",
+    "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 164,
+    "FIXED_AND_REGRESSION_VERIFIED": 165,
     "PARTIALLY_REPAIRED": 6,
-    "DETECTED_AND_RESTRICTED": 11
+    "DETECTED_AND_RESTRICTED": 12
   },
   "items": [
     {
@@ -11403,6 +11404,68 @@
       "remaining_limitation": "Bit-identical replay remains unverified on these runtimes. The frozen test, baseline, and DEVELOPMENT states remain authoritative.",
       "evidence": [
         "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A129",
+      "severity": "High",
+      "origin": "F8 locked dependency audit",
+      "description": "The web development dependency tree contains a vulnerable parse5 release.",
+      "reproduction": "Run npm audit --audit-level=moderate from the original RC37 checkout under apps/web.",
+      "expected_result": "The full lockfile audit, including development dependencies, satisfies the required gate.",
+      "baseline_actual_result": "The audit returned exit 1 with two high-severity entries for one advisory.",
+      "root_cause": "jsdom 26 selected an affected parse5 version.",
+      "source_locations": [
+        "apps/web/package.json",
+        "apps/web/package-lock.json"
+      ],
+      "implemented_repair": [
+        "Upgrade jsdom to 28.1 and resolve parse5 8.1.1."
+      ],
+      "relevant_commit": [
+        "7324538e8f3b5d20699ed9f8f84494c7e1a83216"
+      ],
+      "post_repair_result": "The full npm audit returned zero findings. The build and all 148 unit tests passed on Node 22.12.0.",
+      "regression_test": [
+        "npm-audit.json",
+        "npm-audit-after.json",
+        "npm-ci.log",
+        "npm-build.log",
+        "npm-test.log"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Test-tool dependency change. Corrected repository remote CI remains unrun.",
+      "evidence": [
+        "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A130",
+      "severity": "Moderate",
+      "origin": "F8 locked dependency audit",
+      "description": "The CAD lock contains Pillow 13.0.0, affected by CVE-2026-137940.",
+      "reproduction": "Run the required locked CAD pip-audit command.",
+      "expected_result": "The CAD runtime succeeds under the unchanged dependency audit.",
+      "baseline_actual_result": "The audit returned exit 1 with one known vulnerability and no fix version.",
+      "root_cause": "The dependency chain from CadQuery and OCP through VTK and Matplotlib requires Pillow.",
+      "source_locations": [
+        "apps/desktop/requirements-cad.lock"
+      ],
+      "implemented_repair": [],
+      "relevant_commit": [],
+      "post_repair_result": "The advisory and package index list no patched release. No application ImageMath caller was found in the audited source.",
+      "regression_test": [
+        "audit-cad.json",
+        "audit-cad.log"
+      ],
+      "final_status": "DETECTED_AND_RESTRICTED",
+      "remaining_limitation": "The locked dependency fails the required release audit. Production exposure was not demonstrated.",
+      "evidence": [
+        "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}
