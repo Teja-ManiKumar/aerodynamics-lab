@@ -1,5 +1,5 @@
 {
-  "source": "cf7af7c98bf2aac68ef20702c3bf39c1a0d54845",
+  "source": "b955e63619305f3b7f52cc181b8a13fa5ee8aabc",
   "latest_packaged_source": "bf0ae7e5683d4d69f1a977de814036f38e96b66a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -86,10 +86,11 @@
     "ASTRA-F8-RC37-OFFLINE-RECHECK.md",
     "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md",
     "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md",
-    "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md"
+    "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md",
+    "ASTRA-F8-VAULT-AND-CLEARANCE.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 167,
+    "FIXED_AND_REGRESSION_VERIFIED": 168,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11540,6 +11541,40 @@
       "remaining_limitation": "Independent physical evidence and cross-platform qualification remain separate.",
       "evidence": [
         "ASTRA-F8-RC37-EXTENDED-REPLAY.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A133",
+      "severity": "Medium",
+      "origin": "F8 native workbench vault replay",
+      "description": "Local PDM vault actions fail with quotation marks in the reviewer name.",
+      "reproduction": "Open Experiments, V&V Suite and Class-A & PDM Vault. Enter Avery \"QA\" Chen as the reviewer and select Init / Inspect. Use Avery QA Chen as a control.",
+      "expected_result": "The worker receives the original reviewer string and the exact native state directory in valid UTF-8 JSON.",
+      "baseline_actual_result": "The quoted reviewer caused the worker to exit with status 2. The unquoted reviewer succeeded.",
+      "root_cause": "The native PDM dispatch interpolated free-form text and a native path into a handcrafted JSON string.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp"
+      ],
+      "implemented_repair": [
+        "Serialize the request through the native JSON writer and convert the vault directory to UTF-8."
+      ],
+      "relevant_commit": [
+        "b955e63619305f3b7f52cc181b8a13fa5ee8aabc"
+      ],
+      "post_repair_result": "The quoted name passed on Windows. The replay with a Unicode state directory completed five vault actions, persisted revision B and exported one ECO with the quoted author preserved.",
+      "regression_test": [
+        "before/receipt.json",
+        "before-plain/receipt.json",
+        "after/receipt.json",
+        "after-unicode/receipt.json",
+        "verified.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Scoped to the local Windows vault, synthetic project and captured offline sync pack.",
+      "evidence": [
+        "ASTRA-F8-VAULT-AND-CLEARANCE.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}
