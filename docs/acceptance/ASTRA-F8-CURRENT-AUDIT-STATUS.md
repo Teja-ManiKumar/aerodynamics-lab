@@ -18,10 +18,10 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 | --- | ---: |
 | Fixed and regression-verified | 166 |
 | Partially repaired | 6 |
-| Detected and restricted | 12 |
-| Total across the expanded audit | 184 |
+| Detected and restricted | 11 |
+| Total across the expanded audit | 183 |
 
-The expanded defect register records 166 verified fixes and 18 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The expanded defect register records 166 verified fixes and 17 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
@@ -105,6 +105,8 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 
 - [RC37 worker, clean-checkout fixture and Linux WSLg checks](ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md)
 
+- [Expanded workflow control replay and reconciled defect count](ASTRA-F8-RC37-EXTENDED-REPLAY.md)
+
 ## Open requirements
 
 | Findings | Remaining evidence or capability |
@@ -116,6 +118,6 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 
 Broader propeller and shell topology edits, stiffness integration for non-extruded boundaries, and physical stress and displacement validation remain open. Actual target-controller behavior and independent MISRA-C/MC/DC assessment remain separate qualification requirements associated with the verified A33 software defect.
 
-The twelve restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The current CAD audit fails on Pillow CVE-2026-137940, for which the recorded upstream advisory identified no patched release. The web test dependency repair passed the unchanged dependency gate. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
+The eleven restricted items retain their model or evidence constraints. Source, hardware, external experiment custody, prospective threshold and qualified review receipts remain necessary for physical qualification. Additional physical PC tiers, native macOS, release-system tests and signing remain open. All 20 measured campaigns retain DEVELOPMENT status. The current CAD audit fails on Pillow CVE-2026-137940, for which the recorded upstream advisory identified no patched release. The web test dependency repair passed the unchanged dependency gate. The original audit's limitations and the later source-specific verification records provide the evidence for these dispositions.
 
 The latest P0D-018 readiness check found zero serial ports on this Windows host. The source build verified both directions of the local MAVLink exchange, refused missing or invalid replies, and halted internal simulation on loss of commands. The native fixture verified software fault handling in the Windows desktop. The internal controller now consumes decoded IMU samples and stops before invalid-frame plant updates. Actual controller firmware, synchronization, device latency, saturation and physical disconnect remain unmeasured. The local RC34 extraction reproduced the software checks. See the [RC34 package receipt](ASTRA-F8-RC34-OFFLINE-RECHECK.md).

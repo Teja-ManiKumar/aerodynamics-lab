@@ -91,7 +91,7 @@
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 166,
     "PARTIALLY_REPAIRED": 6,
-    "DETECTED_AND_RESTRICTED": 12
+    "DETECTED_AND_RESTRICTED": 11
   },
   "items": [
     {
@@ -9510,6 +9510,43 @@
           "ASTRA-F8-RC21-REPLAY.json",
           "reproduce_p0a011_x86_v4.sh"
         ]
+      },
+      "exact_replay_followup_rc37": {
+        "historical_environment_receipt": "ASTRA-F8-RC21-REPLAY.json",
+        "RC37_emulated_exact_replay": "The complete eight-recording P0A-011 comparison passed against the frozen artifact under the documented Skylake Server environment. See exact-uavfd-replay.log.",
+        "historical_exact_replay": "Verified using historical Python 3.11.18 and emulated AVX-512 dispatch. OpenBLAS dispatch reproduced the native numerical difference.",
+        "current_native_replay": {
+          "id": "A128",
+          "severity": "Medium",
+          "origin": "F8 optional replay and numerical portability",
+          "description": "Exact frozen UAV-FD calibration bytes diverge in current Windows and Ubuntu WSL runtimes.",
+          "reproduction": "Set AEROFORGE_UAV_FD_DIR to the eight hash-pinned local MAT files and run the P0A-011 live replay.",
+          "expected_result": "All quantities and calibration digests match the frozen development receipt.",
+          "baseline_actual_result": "The six decisions and their detailed outputs match. The calibration differs in ten Windows scalars and nine WSL scalars.",
+          "root_cause": "Differences are localized to fitted vibration thresholds and centres. Exact frozen runtime provenance remains unresolved.",
+          "source_locations": [
+            "scripts/benchmark_p0a_011_uav_fd.py",
+            "tests/acceptance/test_p0a_011.py",
+            "docs/campaigns/m25_p0a_011_detector_delta.json"
+          ],
+          "implemented_repair": [],
+          "relevant_commit": [],
+          "post_repair_result": "The largest Windows difference is 7.327471962526033e-15, 66 ULPs. The original comparison refuses exact equality.",
+          "regression_test": [
+            "optional-uiuc-uavfd.xml",
+            "uavfd-replay-delta.json",
+            "uavfd-replay-bundled-runtime.json",
+            "uavfd-replay-delta-wsl.json"
+          ],
+          "final_status": "DETECTED_AND_RESTRICTED",
+          "remaining_limitation": "Bit-identical replay remains unverified on these runtimes. The frozen test, baseline, and DEVELOPMENT states remain authoritative.",
+          "evidence": [
+            "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
+          ],
+          "archive_sha256": {},
+          "historical_claim": {}
+        },
+        "scope": "A128 is the new observation of A82, retained here without double-counting the same portability finding."
       }
     },
     {
@@ -11376,37 +11413,6 @@
       "archive_sha256": {
         "ASTRA_EVIDENCE_bf0ae7e5_HOVER_UQ_AND_REPORT.zip": "7528fdd22bc9a69980779fdc14060137b8968ffa5527e9abe134041bb8bca787"
       },
-      "historical_claim": {}
-    },
-    {
-      "id": "A128",
-      "severity": "Medium",
-      "origin": "F8 optional replay and numerical portability",
-      "description": "Exact frozen UAV-FD calibration bytes diverge in current Windows and Ubuntu WSL runtimes.",
-      "reproduction": "Set AEROFORGE_UAV_FD_DIR to the eight hash-pinned local MAT files and run the P0A-011 live replay.",
-      "expected_result": "All quantities and calibration digests match the frozen development receipt.",
-      "baseline_actual_result": "The six decisions and their detailed outputs match. The calibration differs in ten Windows scalars and nine WSL scalars.",
-      "root_cause": "Differences are localized to fitted vibration thresholds and centres. Exact frozen runtime provenance remains unresolved.",
-      "source_locations": [
-        "scripts/benchmark_p0a_011_uav_fd.py",
-        "tests/acceptance/test_p0a_011.py",
-        "docs/campaigns/m25_p0a_011_detector_delta.json"
-      ],
-      "implemented_repair": [],
-      "relevant_commit": [],
-      "post_repair_result": "The largest Windows difference is 7.327471962526033e-15, 66 ULPs. The original comparison refuses exact equality.",
-      "regression_test": [
-        "optional-uiuc-uavfd.xml",
-        "uavfd-replay-delta.json",
-        "uavfd-replay-bundled-runtime.json",
-        "uavfd-replay-delta-wsl.json"
-      ],
-      "final_status": "DETECTED_AND_RESTRICTED",
-      "remaining_limitation": "Bit-identical replay remains unverified on these runtimes. The frozen test, baseline, and DEVELOPMENT states remain authoritative.",
-      "evidence": [
-        "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md"
-      ],
-      "archive_sha256": {},
       "historical_claim": {}
     },
     {
