@@ -259,6 +259,9 @@ struct UnstructuredCompRansResult {
     std::vector<float> tri_temp_k;
     std::vector<LiveRansProgress> convergence_history;
     std::vector<RansTransientSample> transient_samples;
+    // Projection used on the solver's input surface, in analysis triangle order.
+    std::vector<int> transient_surface_cells;
+    double transient_reference_pressure_pa = 0.0;
 };
 
 // Check the stored structure and checksum, including legacy snapshots.

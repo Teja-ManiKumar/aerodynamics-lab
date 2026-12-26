@@ -695,7 +695,6 @@ struct AircraftDesignParams {
     bool lock_scalar_range = false;
     float scalar_range_min = -1.2f;
     float scalar_range_max = 1.0f;
-    int transient_frame_idx = 0;
     bool open_unified_workflow = false;
     bool open_node_editor = false;
     bool open_drawing_sheet = false;
@@ -851,8 +850,13 @@ struct EmbeddedCfdFeaCache {
     std::vector<EdgeVertex> velocity_cone_lines;
     std::vector<MeshVertex> isosurface_verts;
     std::vector<std::uint32_t> isosurface_indices;
-    std::vector<std::vector<float>> transient_cp_frames;
-    std::vector<float> transient_times_s;
+    int viewed_pressure_frame = -1;
+    std::vector<float> viewed_pressure_cp;
+    std::vector<float> final_pressure_cp;
+    const std::vector<float> &display_pressure_cp() const {
+        if (!viewed_pressure_cp.empty()) return viewed_pressure_cp;
+        return final_pressure_cp.empty() ? panel_cp : final_pressure_cp;
+    }
     lab::ViscousCfdResult viscous_res{};
     lab::NonlinearFeaResult nonlinear_res{};
     lab::ArbitraryMeshFeaResult last_conformal_fea_res{};

@@ -1222,10 +1222,10 @@ ScalarTransferFunction compute_scalar_transfer_function(
         tf.units_label = "-";
         tf.data_min = -1.2f;
         tf.data_max = 1.0f;
-        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_cp.empty()) {
+        if (cfd_fea && cfd_fea->has_field && !cfd_fea->display_pressure_cp().empty()) {
             float mn = std::numeric_limits<float>::infinity();
             float mx = -std::numeric_limits<float>::infinity();
-            for (float v : cfd_fea->panel_cp) {
+            for (float v : cfd_fea->display_pressure_cp()) {
                 if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
                 else ++tf.nan_count;
             }
@@ -1241,7 +1241,7 @@ ScalarTransferFunction compute_scalar_transfer_function(
     }
     if (cfd_fea && cfd_fea->has_field) {
         const std::vector<float> *arr = nullptr;
-        if (tf.field == ScalarFieldId::Cp) arr = &cfd_fea->panel_cp;
+        if (tf.field == ScalarFieldId::Cp) arr = &cfd_fea->display_pressure_cp();
         else if (tf.field == ScalarFieldId::StressVonMises) arr = &cfd_fea->panel_vm_mpa;
         else if (tf.field == ScalarFieldId::WallYPlus) arr = &cfd_fea->panel_y_plus;
         else if (tf.field == ScalarFieldId::PlasticStrain) arr = &cfd_fea->panel_damage_fi;
@@ -2247,7 +2247,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 } else if (shading == ShadingMode::ViscousYPlusThermal) {
                     if (field_index < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[field_index];
                 } else {
-                    if (field_index < cfd_fea->panel_cp.size()) scalar = cfd_fea->panel_cp[field_index];
+                    const auto &cp = cfd_fea->display_pressure_cp();
+                    if (field_index < cp.size()) scalar = cp[field_index];
                 }
                 if (!std::isfinite(scalar)) continue;
                 for (int k = 0; k < 3; ++k) {
@@ -2264,7 +2265,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 }
             }
         }
-        if (params.show_streamlines && !cfd_fea->streamlines_3d.empty()) {
+        if (params.show_streamlines && cfd_fea->viewed_pressure_cp.empty() &&
+            !cfd_fea->streamlines_3d.empty()) {
             for (const auto &line : cfd_fea->streamlines_3d) {
                 for (std::size_t i = 0; i + 1 < line.size(); ++i) {
                     const float frac = static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, line.size() - 1));

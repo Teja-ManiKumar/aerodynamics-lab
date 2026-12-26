@@ -2341,6 +2341,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.tri_cp.assign(n_tris, 0.0f);
     res.tri_cf.assign(n_tris, static_cast<float>(res.mean_cf));
     res.tri_temp_k.assign(n_tris, static_cast<float>(t_inf));
+    if (!samples.empty() && !wall_cells.empty()) res.transient_surface_cells.resize(n_tris);
+    res.transient_reference_pressure_pa = p_inf;
     for (std::size_t t = 0; t < n_tris && !wall_cells.empty(); ++t) {
         const auto &a = surf_verts[surf_indices[3 * t]];
         const auto &b = surf_verts[surf_indices[3 * t + 1]];
@@ -2355,6 +2357,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         }
         res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / res.surface_cp_pressure_scale_pa, -3.0, 2.0));
         res.tri_temp_k[t] = static_cast<float>(res.cell_temp_k[bc]);
+        if (!res.transient_surface_cells.empty()) res.transient_surface_cells[t] = bc;
     }
 
     const bool residuals_ok = std::isfinite(res.mass_residual) &&

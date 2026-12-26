@@ -179,6 +179,7 @@ public:
     void run_conformal_transient_flow();
     void replay_conformal_transient_flow(const std::string &study_id);
     std::filesystem::path export_conformal_transient_flow();
+    bool select_transient_pressure_frame(int frame);
     void wait_for_native_solver();
     bool is_native_solver_busy() const { return native_solver_busy_.load(); }
     void set_no_python_mode(bool enabled);
@@ -233,6 +234,7 @@ private:
     void draw_right_inspector();
     void draw_simulation_panel();
     void draw_results_panel();
+    void draw_transient_pressure_control();
     void draw_rc_hud();
     void draw_modals();
     void sync_feature_tree();

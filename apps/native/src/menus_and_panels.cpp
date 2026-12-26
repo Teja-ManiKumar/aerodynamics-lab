@@ -1373,11 +1373,12 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         static_cast<float>(evidence.center_of_mass_m[1]) + params.transform_offset_m[1],
         static_cast<float>(evidence.center_of_mass_m[2]) + params.transform_offset_m[2],
     };
+    const bool sampled_pressure = !cfd_fea_cache.viewed_pressure_cp.empty();
     viewport_->set_hidden_solids(hidden_solid_ids);
     viewport_->render(last_vp_w_, last_vp_h_, camera, viewport_layout, shading_mode, dark_canvas,
                       show_wake, show_cog, evidence.center_of_mass_m, v_pos, v_quat,
                       cfd_fea_cache.has_field, section_cut,
-                      params.show_isosurface, params.show_velocity_vectors,
+                      !sampled_pressure && params.show_isosurface, !sampled_pressure && params.show_velocity_vectors,
                       params.show_transform_gizmo, gizmo_anchor, params.gizmo_axis,
                       &graphics, &scene.scalar_tf);
 
@@ -1796,7 +1797,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
     // Unified Authoritative Scientific Scalar Colorbar (exact LUT parity with ViewportGL shader)
     if (shading_mode == ShadingMode::SurfaceCp || shading_mode == ShadingMode::StressVonMises ||
         shading_mode == ShadingMode::ViscousYPlusThermal || shading_mode == ShadingMode::PlasticCompositeDamage ||
-        shading_mode == ShadingMode::SurfaceCurvature || params.show_isosurface) {
+        shading_mode == ShadingMode::SurfaceCurvature || (!sampled_pressure && params.show_isosurface)) {
         ImDrawList *vdl = ImGui::GetWindowDrawList();
         const auto &tf = scene.scalar_tf;
         const float bx = vp_pos.x + vp_size.x - 146.0f;
@@ -1807,7 +1808,14 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         vdl->AddRect(ImVec2(bx - 10.0f, by - 26.0f), ImVec2(bx + 136.0f, by + box_h), IM_COL32(185, 198, 214, 255), 6.0f);
 
         char hdr_buf[64];
-        std::snprintf(hdr_buf, sizeof(hdr_buf), "%s (%s)", tf.field_label.c_str(), tf.units_label.c_str());
+        if (!cfd_fea_cache.final_pressure_cp.empty() && tf.field == ScalarFieldId::Cp) {
+            const auto &rans = cfd_fea_cache.last_unstruct_rans;
+            const double time_s = sampled_pressure
+                ? rans.transient_samples[cfd_fea_cache.viewed_pressure_frame].time_s : rans.sim_time_s;
+            std::snprintf(hdr_buf, sizeof(hdr_buf), "Cp at %.3g s", time_s);
+        } else {
+            std::snprintf(hdr_buf, sizeof(hdr_buf), "%s (%s)", tf.field_label.c_str(), tf.units_label.c_str());
+        }
         vdl->AddText(ImVec2(bx - 4.0f, by - 20.0f), IM_COL32(15, 23, 42, 255), hdr_buf);
 
         if (tf.is_global_only) {
@@ -2456,6 +2464,42 @@ void AppWorkbench::draw_simulation_panel() {
     ImGui::End();
 }
 
+void AppWorkbench::draw_transient_pressure_control() {
+    const auto &cache = cfd_fea_cache;
+    const auto &rans = cache.last_unstruct_rans;
+    const auto &samples = rans.transient_samples;
+    if (samples.empty() || cache.final_pressure_cp.empty() || cache.cfd_running ||
+        !current_transient_record(cache.active_study_id)) return;
+
+    ImGui::TextUnformatted("Surface pressure coefficient by time");
+    const int frame = cache.viewed_pressure_frame;
+    int requested_frame = frame;
+    char preview[64] = "Final result";
+    if (frame >= 0) {
+        const auto &sample = samples[static_cast<std::size_t>(frame)];
+        std::snprintf(preview, sizeof(preview), "Step %d  |  %.6g s", sample.step, sample.time_s);
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##Surface pressure by time", preview)) {
+        if (ImGui::Selectable("Final result", frame == -1)) requested_frame = -1;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto &sample = samples[i];
+            char label[64];
+            std::snprintf(label, sizeof(label), "Step %d  |  %.6g s", sample.step, sample.time_s);
+            const int index = static_cast<int>(i);
+            if (ImGui::Selectable(label, frame == index)) requested_frame = index;
+        }
+        ImGui::EndCombo();
+    }
+    if (requested_frame != frame && !select_transient_pressure_frame(requested_frame))
+        export_banner = "Pressure frame unavailable for this study and analysis mesh.";
+    if (cache.viewed_pressure_frame >= 0) {
+        ImGui::TextWrapped("Cp projected from wall-adjacent cells. Final-state overlays are hidden.");
+    } else {
+        ImGui::TextWrapped("Final state at %.6g s. Cp projected from wall-adjacent cells.", rans.sim_time_s);
+    }
+}
+
 void AppWorkbench::draw_results_panel() {
     ImGui::Begin("Results & Lineage");
     const auto available_width = ImGui::GetContentRegionAvail().x;
@@ -2464,7 +2508,8 @@ void AppWorkbench::draw_results_panel() {
         ImGui::CalcTextSize("Run Boundary Search (Modes 1-5)").x + 2.0f * ImGui::GetStyle().FramePadding.x);
     const bool compact = available_width < full_width;
     ImGui::TextWrapped("Colormap & Range Presentation Controls");
-    if (params.show_isosurface && !cfd_fea_cache.isosurface_indices.empty()) {
+    if (params.show_isosurface && cfd_fea_cache.viewed_pressure_cp.empty() &&
+        !cfd_fea_cache.isosurface_indices.empty()) {
         ImGui::TextWrapped("Pressure isosurface: Cp = %.4g", params.iso_threshold);
     }
     ImGui::TextUnformatted("Colormap LUT");
@@ -2496,6 +2541,7 @@ void AppWorkbench::draw_results_panel() {
                            study.structural_solver_label.empty() ? "Unavailable" : study.structural_solver_label.c_str(),
                            load);
         if (!study.last_unstruct_rans.transient_samples.empty() && !study.cfd_result_sha256.empty()) {
+            draw_transient_pressure_control();
             ImGui::BeginDisabled(study.cfd_running);
             if (ImGui::Button("Export Transient Flow (.pvd)", ImVec2(-1.0f, 0.0f))) export_conformal_transient_flow();
             ImGui::EndDisabled();

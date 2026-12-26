@@ -21,6 +21,7 @@
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -1055,6 +1056,7 @@ static void check_saved_transient_replay() {
         params.active_part.hole_radius_m = 0.0f;
         params.structural_material_id = "alu_6061_t6";
         params.conformal_mesh_tier = 0;
+        params.oat_c = 20.0f;
         params.airspeed_m_s = 18.0f;
         wb->rebuild_geometry();
         wb->run_conformal_transient_flow();
@@ -1071,6 +1073,55 @@ static void check_saved_transient_replay() {
         LAB_CHECK(wb->study_history.size() == 1 && wb->cfd_fea_cache.has_field);
         LAB_CHECK(wb->cfd_fea_cache.active_study_id == original.study_id &&
                   wb->cfd_fea_cache.result_sha256 == original.result_sha256);
+        const auto &cache = wb->cfd_fea_cache;
+        const auto final_cp = cache.panel_cp;
+        const auto analysis_mesh_id = wb->analysis_scene.analysis_mesh_sha256;
+        const auto engineering_id = wb->doc_meta.engineering_input_sha256;
+        LAB_CHECK(cache.last_unstruct_rans.transient_samples.size() == 3);
+        LAB_CHECK(!wb->select_transient_pressure_frame(3));
+        LAB_CHECK(wb->select_transient_pressure_frame(0));
+        const auto first_cp = cache.viewed_pressure_cp;
+        const auto first_max = wb->scene.scalar_tf.data_max;
+        const auto first_vertices = wb->scene.vertices;
+        LAB_CHECK(wb->select_transient_pressure_frame(2));
+        LAB_CHECK(!first_cp.empty() && first_cp != cache.viewed_pressure_cp);
+        LAB_CHECK(cache.viewed_pressure_cp == cache.final_pressure_cp);
+        LAB_CHECK(wb->scene.scalar_tf.available && wb->scene.scalar_tf.field == aerolab::ScalarFieldId::Cp);
+        LAB_CHECK(first_max != wb->scene.scalar_tf.data_max);
+        LAB_CHECK(first_vertices.size() == wb->scene.vertices.size());
+        LAB_CHECK(!std::equal(first_vertices.begin(), first_vertices.end(), wb->scene.vertices.begin(),
+                             [](const auto &before, const auto &after) {
+                                 return before.cp == after.cp || (std::isnan(before.cp) && std::isnan(after.cp));
+                             }));
+        const auto &cell_pressure = cache.last_unstruct_rans.transient_samples.back().pressure_pa;
+        const auto &surface = wb->analysis_scene;
+        const auto vertex = [&](std::size_t corner) -> const aerolab::MeshVertex & {
+            return surface.vertices[surface.indices[corner]];
+        };
+        const auto &a = vertex(0);
+        const auto &b = vertex(1);
+        const auto &c = vertex(2);
+        const std::array<double, 3> centroid{
+            (double(a.px) + b.px + c.px) / 3.0, (double(a.py) + b.py + c.py) / 3.0,
+            (double(a.pz) + b.pz + c.pz) / 3.0};
+        double nearest = std::numeric_limits<double>::infinity();
+        int owner = -1;
+        for (const auto &face : cache.last_cfd_mesh.faces) {
+            if (face.neighbor >= 0 || face.patch != lab::PolyPatchType::Wall) continue;
+            const auto &center = cache.last_cfd_mesh.cells[face.owner].centroid_m;
+            const double dx = center[0] - centroid[0], dy = center[1] - centroid[1], dz = center[2] - centroid[2];
+            const double distance2 = dx * dx + dy * dy + dz * dz;
+            if (distance2 < nearest) { nearest = distance2; owner = face.owner; }
+        }
+        LAB_CHECK(owner >= 0);
+        const double q_pa = 0.5 * (101325.0 / (287.052874 * 293.15)) * 18.0 * 18.0;
+        const double expected_cp = (cell_pressure[owner] - 101325.0) / q_pa;
+        LAB_CHECK(std::abs(cache.viewed_pressure_cp.front() - expected_cp) < 1e-5);
+        wb->rebuild_geometry();
+        LAB_CHECK(cache.viewed_pressure_frame == 2 && cache.panel_cp == final_cp);
+        LAB_CHECK(wb->analysis_scene.analysis_mesh_sha256 == analysis_mesh_id &&
+                  wb->doc_meta.engineering_input_sha256 == engineering_id &&
+                  cache.cfd_result_sha256 == original.result_sha256);
         const auto replayed = wb->export_conformal_transient_flow();
         LAB_CHECK(!replayed.empty());
         for (const auto *file : {"flow.pvd", "step-4.vtu", "step-8.vtu", "step-12.vtu"}) {
@@ -1080,7 +1131,20 @@ static void check_saved_transient_replay() {
             LAB_CHECK(std::string(std::istreambuf_iterator<char>(first), {}) ==
                       std::string(std::istreambuf_iterator<char>(second), {}));
         }
+        LAB_CHECK(wb->select_transient_pressure_frame(-1));
+        LAB_CHECK(cache.viewed_pressure_cp.empty() && cache.panel_cp == final_cp);
+        LAB_CHECK(cache.display_pressure_cp() == cache.final_pressure_cp);
+        LAB_CHECK(wb->scene.scalar_tf.data_max ==
+                  *std::max_element(cache.final_pressure_cp.begin(), cache.final_pressure_cp.end()));
+        LAB_CHECK(wb->select_transient_pressure_frame(1));
+        const auto old_step = cache.viewed_pressure_cp;
+        params.airspeed_m_s += 1.0f;
+        LAB_CHECK(!wb->select_transient_pressure_frame(0) && cache.viewed_pressure_cp == old_step);
+        wb->rebuild_geometry();
+        LAB_CHECK(!cache.has_field && cache.viewed_pressure_cp.empty() && cache.final_pressure_cp.empty());
         LAB_CHECK(wb->open_project_file(project));
+        LAB_CHECK(cache.viewed_pressure_cp.empty() && cache.viewed_pressure_frame == -1);
+        LAB_CHECK(!wb->select_transient_pressure_frame(0));
         auto &record = wb->doc_meta.evidence_records.front();
         record.metrics.set("transient_field_sha256", std::string(64, 'f'));
         wb->replay_conformal_transient_flow(original.study_id);
@@ -5466,13 +5530,13 @@ static void run_f1_foundation_native_tests() {
         wb->params.oat_c = 20.0f;
         wb->params.airspeed_m_s = 18.0f;
         wb->rebuild_geometry();
-        wb->cfd_fea_cache.transient_cp_frames = {{-137.0f}};
-        wb->cfd_fea_cache.transient_times_s = {23.0f};
+        wb->cfd_fea_cache.viewed_pressure_cp = {-137.0f};
+        wb->cfd_fea_cache.viewed_pressure_frame = 0;
         wb->run_conformal_3d_arbitrary_solve_cpp();
         wb->wait_for_native_solver();
         LAB_CHECK(wb->cfd_fea_cache.has_conformal_fea);
-        LAB_CHECK(wb->cfd_fea_cache.transient_cp_frames.empty());
-        LAB_CHECK(wb->cfd_fea_cache.transient_times_s.empty());
+        LAB_CHECK(wb->cfd_fea_cache.viewed_pressure_cp.empty());
+        LAB_CHECK(wb->cfd_fea_cache.viewed_pressure_frame == -1);
         LAB_CHECK(wb->cfd_fea_cache.last_conformal_fea_res.exploratory_unqualified_cfd_load);
         LAB_CHECK(!wb->cfd_fea_cache.last_conformal_fea_res.structural_fos_available);
         LAB_CHECK(std::isnan(wb->cfd_fea_cache.structural_fos));

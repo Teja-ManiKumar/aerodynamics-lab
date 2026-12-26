@@ -798,6 +798,55 @@ std::filesystem::path AppWorkbench::export_conformal_transient_flow() {
     return file;
 }
 
+// Preserve the solver's original panel loads and saved result identity. The
+// viewport derives uncapped Cp from the selected cell pressures at every time.
+static std::vector<float> project_transient_cp(const EmbeddedCfdFeaCache &cache,
+                                               const std::vector<double> &pressures_pa) {
+    const auto &rans = cache.last_unstruct_rans;
+    const auto &cells = rans.transient_surface_cells;
+    const double reference_pa = rans.transient_reference_pressure_pa;
+    const double dynamic_pa = rans.surface_cp_pressure_scale_pa;
+    if (!rans.valid || cells.empty() || pressures_pa.size() != cache.last_cfd_mesh.cells.size() ||
+        cells.size() != cache.panel_cp.size() || !(reference_pa > 0.0) || !std::isfinite(reference_pa) ||
+        !(dynamic_pa > 0.0) || !std::isfinite(dynamic_pa)) return {};
+    std::vector<float> cp;
+    cp.reserve(cells.size());
+    for (const int cell : cells) {
+        if (cell < 0 || static_cast<std::size_t>(cell) >= pressures_pa.size()) return {};
+        const double pressure = pressures_pa[static_cast<std::size_t>(cell)];
+        const double coefficient = (pressure - reference_pa) / dynamic_pa;
+        if (!(pressure > 0.0) || !std::isfinite(coefficient) ||
+            std::abs(coefficient) > std::numeric_limits<float>::max()) return {};
+        cp.push_back(static_cast<float>(coefficient));
+    }
+    return cp;
+}
+
+bool AppWorkbench::select_transient_pressure_frame(int frame) {
+    auto &cache = cfd_fea_cache;
+    if (frame == -1) {
+        cache.viewed_pressure_frame = -1;
+        cache.viewed_pressure_cp.clear();
+        rebuild_geometry();
+        return true;
+    }
+
+    const auto &rans = cache.last_unstruct_rans;
+    if (frame < 0 || static_cast<std::size_t>(frame) >= rans.transient_samples.size() ||
+        cache.final_pressure_cp.empty() || cache.panel_cp.size() != analysis_scene.indices.size() / 3 ||
+        !current_retained_cfd_source("lab_core_conformal_transient") ||
+        !current_transient_record(cache.active_study_id)) return false;
+    const auto &sample = rans.transient_samples[static_cast<std::size_t>(frame)];
+    if (!(sample.time_s > 0.0) || !std::isfinite(sample.time_s)) return false;
+    auto cp = project_transient_cp(cache, sample.pressure_pa);
+    if (cp.empty()) return false;
+    cache.viewed_pressure_cp = std::move(cp);
+    cache.viewed_pressure_frame = frame;
+    shading_mode = ShadingMode::SurfaceCp;
+    rebuild_geometry();
+    return cache.viewed_pressure_frame == frame;
+}
+
 const lab::DocumentEvidenceRecord *AppWorkbench::current_transient_record(std::string_view study_id) const {
     if (study_id.empty() || params.has_cad_flow_port_picks() || analysis_scene.analysis_mesh_sha256.empty()) return nullptr;
     const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
@@ -1732,6 +1781,10 @@ void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
     } else if (cache_stale && !cfd_fea_cache.viscous_mesh_failure_detail.empty()) {
         cfd_fea_cache.viscous_mesh_failure_detail.clear();
         cfd_fea_cache.cfd_mesh_refusal_reason.clear();
+    }
+    if (shading_mode != ShadingMode::SurfaceCp && cfd_fea_cache.viewed_pressure_frame >= 0) {
+        cfd_fea_cache.viewed_pressure_frame = -1;
+        cfd_fea_cache.viewed_pressure_cp.clear();
     }
     if (cache_has_any && !discard_live_fields) {
         cfd_fea_cache.surface_to_analysis_triangle = analysis_scene.surface_to_analysis_triangle;
@@ -3026,6 +3079,9 @@ void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_i
                     done.updated_cache.cfd_ref_dynamic_pressure_pa = pressure_scale_available ? cp_scale_pa : 0.0;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
+                    if (transient) {
+                        done.updated_cache.final_pressure_cp = project_transient_cp(done.updated_cache, rr.cell_p_pa);
+                    }
                     done.updated_cache.panel_cf = rr.tri_cf;
                     if (!rr.tri_cp.empty()) {
                         done.updated_cache.peak_suction_cp = *std::min_element(rr.tri_cp.begin(), rr.tri_cp.end());
@@ -3422,7 +3478,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); },
         [this]() { trigger_embedded_cfd_fea_solve(); },
         [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
-        [this]() { export_viscous_field(true); });
+        [this]() { export_viscous_field(true); },
+        [this]() { draw_transient_pressure_control(); });
     if (params.open_node_editor) {
         auto edited = params;
         draw_control_node_editor_window(edited, ipc_.get(), export_banner);

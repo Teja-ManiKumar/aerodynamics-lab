@@ -100,7 +100,8 @@ void draw_unified_workflow_panel(
     const std::function<void()> &rebuild_cb,
     const std::function<void()> &run_cfd_fea_cb,
     const std::function<void()> &run_conformal_cb,
-    const std::function<void()> &export_viscous_pvd) {
+    const std::function<void()> &export_viscous_pvd,
+    const std::function<void()> &draw_transient_pressure) {
     if (!params.open_unified_workflow) return;
     if (!ImGui::Begin("CAE Workflow & Post-Processor", &params.open_unified_workflow)) {
         ImGui::End();
@@ -191,29 +192,6 @@ void draw_unified_workflow_panel(
         params.nav_preset = static_cast<CadNavPreset>(nav_i);
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140.0f);
-    if (!cache.transient_cp_frames.empty()) {
-        const int max_fr = static_cast<int>(cache.transient_cp_frames.size()) - 1;
-        params.transient_frame_idx = std::clamp(params.transient_frame_idx, 0, max_fr);
-        if (ImGui::SliderInt("Transient", &params.transient_frame_idx, 0, max_fr, "Frame %d")) {
-            const auto &frame_cp = cache.transient_cp_frames[static_cast<std::size_t>(params.transient_frame_idx)];
-            const std::size_t n_copy = std::min(frame_cp.size(), scene.vertices.size());
-            for (std::size_t i = 0; i < n_copy; ++i) {
-                scene.vertices[i].cp = frame_cp[i];
-            }
-            if (viewport) viewport->upload_scene(scene);
-            if (params.show_isosurface) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
-        }
-    } else {
-        ImGui::BeginDisabled(true);
-        int dummy_step = 0;
-        ImGui::SliderInt("Transient", &dummy_step, 0, 0, "No Transient Data");
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("No time-resolved CFD field is available in this workbench.");
-        }
-    }
-    ImGui::SameLine();
     if (ImGui::SmallButton("Export .pvd") && export_viscous_pvd) {
         export_viscous_pvd();
     }
@@ -239,6 +217,7 @@ void draw_unified_workflow_panel(
     ImGui::SameLine();
     if (ImGui::SmallButton("Tutorials")) params.open_tutorial_gallery = true;
 
+    draw_transient_pressure();
     ImGui::End();
 }
 
