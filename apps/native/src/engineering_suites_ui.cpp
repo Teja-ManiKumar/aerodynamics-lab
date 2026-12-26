@@ -555,16 +555,17 @@ void draw_engineering_suites_window(
             }
             auto run_pdm = [&](const char *act) {
                 if (!ipc) return;
-                const auto vault_dir = ipc->tmp_dir() / "plm_vault";
-                std::ostringstream js;
-                js << "{\n  \"action\": \"" << act << "\",\n"
-                   << "  \"item_id\": \"AIRFRAME-TOP\",\n"
-                   << "  \"user\": \"" << params.pdm_user << "\",\n"
-                   << "  \"name\": \"" << params.project_name << "\",\n"
-                   << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
-                   << "  \"mass_kg\": " << std::max(0.2, evidence.total_mass_kg) << ",\n"
-                   << "  \"vault_dir\": \"" << vault_dir.generic_string() << "\"\n}";
-                export_banner = ipc->launch_python_command("plm-vault-action", js.str())
+                const auto vault_dir = (ipc->tmp_dir() / "plm_vault").generic_u8string();
+                const lab::json::Value request{lab::json::Object{
+                    {"action", act},
+                    {"item_id", "AIRFRAME-TOP"},
+                    {"user", params.pdm_user},
+                    {"name", params.project_name},
+                    {"wingspan_m", static_cast<double>(params.wingspan_m)},
+                    {"mass_kg", std::max(0.2, evidence.total_mass_kg)},
+                    {"vault_dir", std::string(vault_dir.begin(), vault_dir.end())},
+                }};
+                export_banner = ipc->launch_python_command("plm-vault-action", lab::json::serialize_pretty(request))
                                     ? (std::string("PDM Vault: ") + act + " queued")
                                     : ipc->snapshot_status().summary_line;
             };
