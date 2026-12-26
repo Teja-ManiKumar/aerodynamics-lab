@@ -1,6 +1,6 @@
 {
-  "source": "c1c2a849967774788b9bb2f0f7ef01ad9634bb69",
-  "latest_packaged_source": "319b8ca59ba4607784e00cd38e451a738b691984",
+  "source": "0d6bf05591394bf76cb526055397689f6a3332d4",
+  "latest_packaged_source": "0d6bf05591394bf76cb526055397689f6a3332d4",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -74,10 +74,12 @@
     "ASTRA-F8-RC31-OFFLINE-RECHECK.md",
     "ASTRA-F8-TRANSIENT-VOLUME-EXPORT.md",
     "ASTRA-F8-RC32-OFFLINE-RECHECK.md",
-    "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md"
+    "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md",
+    "ASTRA-F8-RANS-EXECUTION-REPORTING.md",
+    "ASTRA-F8-RC33-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 157,
+    "FIXED_AND_REGRESSION_VERIFIED": 158,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -1678,6 +1680,12 @@
         "source": "e368035",
         "report": "ASTRA-F8-RANS-RESTART-IDENTITY.md",
         "observed": "Cold-start second-order Fine stock quad at 18 m/s and CFL 0.35 ran for 360 iterations. Zero iterations satisfied all original residual targets. The final momentum residual was 0.0017291 against a 0.001 target, and lift and drag continued to change."
+      },
+      "quad_reconstruction_followup": {
+        "source": "0d6bf05591394bf76cb526055397689f6a3332d4",
+        "report": "ASTRA-F8-RANS-EXECUTION-REPORTING.md",
+        "verified": "On the 387104-cell mesh, the first-order control passed all original residual criteria for the last 73 steps while force coefficients continued to vary. In a matched warm start, the final 48 second-order steps all failed. Final momentum residual was 0.10322483 against a 0.001 limit.",
+        "remaining_limitation": "The tested warm initialization did not stabilize the second-order run. Steady force convergence, grid independence, rotating flow and the structured viscous refusal remain open."
       },
       "quad_rans_convergence_followup": {
         "source": "6eb9141496fa9b38d6556c70b5154ae58b7d3d28",
@@ -11080,6 +11088,44 @@
       "remaining_limitation": "The version 2 replay covers the tested solver builds and identical inputs. Broader N06 lineage and D15 nonzero-speed convergence remain open.",
       "evidence": ["ASTRA-F8-RANS-RESTART-IDENTITY.md", ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4e66d55_RANS_RESTART.zip"],
       "archive_sha256": {"ASTRA_EVIDENCE_4e66d55_RANS_RESTART.zip": "1573af7d50604ac7e3accde78b867d956be560212b7930e5e985329b2bb62fdf"},
+      "historical_claim": {}
+    },
+    {
+      "id": "A121",
+      "severity": "Medium",
+      "origin": "Astra CFD solver selection and convergence audit",
+      "description": "The RANS core reports unexecuted options or checks as active and can report steady convergence for a completed unsampled time window.",
+      "reproduction": "On the closed prism, compare public GMRES and LU-SGS requests. Run with interior face verification and redistribution disabled. Run four fixed 10 ns global steps with sampling disabled.",
+      "expected_result": "An unavailable algorithm is refused, a skipped flux check is unverified, disabled redistribution reports zero processed cells, and a finite-time result signals elapsed-window completion.",
+      "baseline_actual_result": "GMRES silently ran LU-SGS and returned identical pressure and velocity. Skipped flux verification reported true, disabled redistribution reported 64 cells, and the timed uniform case reported CONVERGED.",
+      "root_cause": "Solver dispatch aliases GMRES to LU-SGS, diagnostics initialize success independent of whether checks and redistribution run, and terminal steady thresholds are evaluated for global-time mode.",
+      "source_locations": [
+        "packages/engineering-core/src/unstructured_compressible_rans.cpp",
+        "packages/engineering-core/tests/test_arbitrary_3d_solvers.cpp"
+      ],
+      "implemented_repair": [
+        "Refuse unsupported solver requests, tie disabled checks and redistribution counts to execution, and report TIME_WINDOW_COMPLETED for valid global time advances."
+      ],
+      "relevant_commit": [
+        "0d6bf05591394bf76cb526055397689f6a3332d4"
+      ],
+      "post_repair_result": "Baseline probe exited 4 and repaired probe exited 0. The Windows and WSL solver tests passed. The saved RC32 study reproduced original field files and complete evidence record on both tested hosts.",
+      "regression_test": [
+        "baseline-reproduced.log",
+        "repaired-reproduced.log",
+        "windows-core.xml",
+        "wsl-final.xml",
+        "study-comparison.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Stock-quad second-order flow convergence, broader modeling and independent physical acceptance remain open.",
+      "evidence": [
+        "ASTRA-F8-RANS-EXECUTION-REPORTING.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_0d6bf05_RANS_REPORTING.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_0d6bf05_RANS_REPORTING.zip": "d2ea81029609bb8ac3530a9fcd99f4feb002e27010a9341dbaecf3de1dd0f99b"
+      },
       "historical_claim": {}
     }
   ],
