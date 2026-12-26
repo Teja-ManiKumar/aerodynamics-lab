@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 
 int main() {
     // 1. Runtime OpenCL GPU Kernel + Overlapping Schwarz RCB Domain Decomposition
@@ -101,7 +102,37 @@ FORCE,1,6,0,300.0,0.0,0.0,1.0
         {"Shaft Journal", 24.82, 0.01, 0.02, -1},
         {"Circlip Endplay", 0.04, 0.02, 0.02, -1},
     }, 0.05);
-    LAB_CHECK(stack.valid && stack.rss_passes_zero_interference && stack.cpk_rss > 1.0);
+    LAB_CHECK(stack.valid && stack.rss_passes_zero_interference && stack.cpk_rss_defined && stack.cpk_rss > 1.0);
+
+    const std::vector<lab::ToleranceContributor> asymmetric{
+        {"Housing", 12.0, 0.3, 0.1, 1},
+        {"Rotor", 11.0, 0.2, 0.4, -1},
+    };
+    const auto asymmetric_result = lab::solve_tolerance_stackup_1d_3d(asymmetric, 0.8);
+    const double reference_rss = std::sqrt(13.0) / 10.0;
+    LAB_CHECK(asymmetric_result.valid && asymmetric_result.rss_passes_zero_interference);
+    LAB_CHECK(std::abs(asymmetric_result.min_gap_wc_mm - 0.7) < 1e-13);
+    LAB_CHECK(std::abs(asymmetric_result.rss_3sigma_plus_minus_mm - reference_rss) < 1e-13);
+    LAB_CHECK(asymmetric_result.cpk_rss_defined &&
+              std::abs(asymmetric_result.cpk_rss - 0.4 / reference_rss) < 1e-13);
+
+    const auto deterministic = lab::solve_tolerance_stackup_1d_3d({{"Gap", 0.1, 0.0, 0.0, 1}}, 0.05);
+    LAB_CHECK(deterministic.valid && deterministic.rss_passes_zero_interference && !deterministic.cpk_rss_defined);
+    const auto tiny = lab::solve_tolerance_stackup_1d_3d({{"Gap", 1e-9, 1e-10, 1e-10, 1}}, 0.0);
+    LAB_CHECK(tiny.valid && tiny.cpk_rss_defined && std::abs(tiny.cpk_rss - 10.0) < 1e-13);
+
+    const double infinity = std::numeric_limits<double>::infinity();
+    const auto refuse = [](const std::vector<lab::ToleranceContributor> &chain, double spec) {
+        const auto result = lab::solve_tolerance_stackup_1d_3d(chain, spec);
+        return !result.valid && !result.rss_passes_zero_interference && !result.cpk_rss_defined;
+    };
+    LAB_CHECK(refuse({{"Invalid sign", 20.0, 0.3, 0.1, 0}}, 0.8));
+    LAB_CHECK(refuse({{"Invalid sign", 20.0, 0.3, 0.1, 2}}, 0.8));
+    LAB_CHECK(refuse({{"Negative tolerance", 20.0, -0.3, 0.1, 1}}, 0.8));
+    LAB_CHECK(refuse({{"Nonfinite nominal", infinity, 0.3, 0.1, 1}}, 0.8));
+    LAB_CHECK(refuse(asymmetric, -infinity));
+    const double maximum = std::numeric_limits<double>::max();
+    LAB_CHECK(refuse({{"Overflow", maximum, maximum, 0.0, 1}}, 0.8));
 
     const auto svg_tmp = (std::filesystem::temp_directory_path() / "aerolab_y14_5_test.svg").string();
     const auto drw = lab::generate_iso_y14_5_production_drawing("Wing_Rib_Asm", {340.0, 95.0, 32.0}, {

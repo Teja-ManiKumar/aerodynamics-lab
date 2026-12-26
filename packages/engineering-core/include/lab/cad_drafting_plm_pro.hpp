@@ -29,12 +29,13 @@ struct ToleranceContributor {
 
 struct ToleranceStackupResult {
     bool valid = false;
-    double nominal_gap_mm = 0.0;
+    double nominal_gap_mm = 0.0; // Midpoint of the signed worst-case interval.
     double worst_case_plus_minus_mm = 0.0;
     double rss_3sigma_plus_minus_mm = 0.0;
     double min_gap_wc_mm = 0.0;
-    double cpk_rss = 0.0;
+    double cpk_rss = 0.0; // One-sided lower capability index when defined.
     bool rss_passes_zero_interference = false;
+    bool cpk_rss_defined = false;
 };
 
 struct BomBalloonEntry {
@@ -56,7 +57,8 @@ struct IsoDrawingResult {
 // 50,000-Part Heterogeneous Assembly Spatial Octree Out-of-Core LoD Culling & LRU Memory Budget Benchmark
 OctreeLodBenchmarkResult benchmark_50k_assembly_octree_lod(int n_parts = 50000);
 
-// Worst-Case & Root-Sum-Square (RSS 3-sigma) 1D/3D Tolerance Stack-Up Analysis
+// Scalar signed tolerance chain. RSS assumes independent contributors whose
+// tolerance half-widths each represent three standard deviations.
 ToleranceStackupResult solve_tolerance_stackup_1d_3d(
     const std::vector<ToleranceContributor> &chain,
     double spec_min_clearance_mm = 0.05);
