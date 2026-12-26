@@ -2,6 +2,8 @@
 
 **Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC33 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
+The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
+
 ## Original 34-section assignment
 
 The original audit examined repository `71618ed48e9fb174e21effa4b7d88483a60500ca` and frozen package source `ceec0e34245b709c4cb5fd7d98413334630baf47`. The original `dist/AerodynamicsLab-RC-win64.zip` still matches the requested size of 1,214,678,076 bytes and SHA-256 `1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46`.
