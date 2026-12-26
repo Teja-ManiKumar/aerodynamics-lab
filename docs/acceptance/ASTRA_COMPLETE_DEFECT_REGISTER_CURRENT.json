@@ -1,6 +1,6 @@
 {
-  "source": "8485152abe9c31910e9bfe15f51f5fb0d3ef4afa",
-  "latest_packaged_source": "0d6bf05591394bf76cb526055397689f6a3332d4",
+  "source": "818c71587ff1d509881953d2dfd3f631d0ceae01",
+  "latest_packaged_source": "e029570048f9417afde70cddbc74ba7f9a5bc5c8",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -77,10 +77,12 @@
     "ASTRA-F8-SAVED-TRANSIENT-REPLAY.md",
     "ASTRA-F8-RANS-EXECUTION-REPORTING.md",
     "ASTRA-F8-RC33-OFFLINE-RECHECK.md",
-    "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md"
+    "ASTRA-F8-HIL-SOFTWARE-EVIDENCE.md",
+    "ASTRA-F8-HIL-WIRE-INPUT.md",
+    "ASTRA-F8-RC34-OFFLINE-RECHECK.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 159,
+    "FIXED_AND_REGRESSION_VERIFIED": 160,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 10
   },
@@ -11168,6 +11170,44 @@
       ],
       "archive_sha256": {
         "ASTRA_EVIDENCE_8485152_HIL_SOFTWARE_EVIDENCE.zip": "c0584f6c994d9d0cccf71f9e74e7d17b89ed68f9ee65fee742c8f296aef02caf"
+      },
+      "historical_claim": {}
+    },
+    {
+      "id": "A123",
+      "severity": "High",
+      "origin": "F8 control and state-estimation audit, sections 65, 70 and 72",
+      "description": "The software co-simulation verifies a MAVLink IMU frame but bypasses its accepted payload, and malformed or stale frames can crash or advance the model.",
+      "reproduction": "Substitute a distinct valid IMU sample and capture estimator input. Separately inject bad CRC, stale sample time, missing or nonfinite axes, wrong heartbeat, stale actuator sequence or invalid throttle on tick three.",
+      "expected_result": "The estimator consumes the accepted decoded sample at the configured tick in the declared coordinate frame. An invalid frame stops the affected plant tick and leaves accepted results at the last completed tick.",
+      "baseline_actual_result": "The replaced IMU payload had no effect on the estimator. A checksum error escaped the simulation. Other malformed or stale frames permitted completion.",
+      "root_cause": "The sensor trace was decoded for checksums, but the estimator delay buffer stored the pre-encoding vectors. Frame-stage verification omitted required identity and sample checks.",
+      "source_locations": [
+        "packages/physics/autonomy/gnc_autopilot_hil.py",
+        "tests/autonomy/test_gnc_autopilot_hil.py"
+      ],
+      "implemented_repair": [
+        "Convert IMU vectors across the MAVLink body frame, consume verified decoded samples, measure applied software delay, and stop on invalid frames before the affected plant step."
+      ],
+      "relevant_commit": [
+        "818c71587ff1d509881953d2dfd3f631d0ceae01"
+      ],
+      "post_repair_result": "The injected IMU sequence reached the estimator with the expected signs and delay. All seven invalid frame cases stopped at the first affected clock tick. All 44 selected tests passed on Windows and Ubuntu WSL.",
+      "regression_test": [
+        "baseline.log",
+        "baseline-final.xml",
+        "windows-final.xml",
+        "wsl-final.xml",
+        "software-receipt.jsonl"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Synthetic navigation measurements and an internal controller are used. P0D-018 needs actual firmware, latency, saturation and hardware-disconnect evidence.",
+      "evidence": [
+        "ASTRA-F8-HIL-WIRE-INPUT.md",
+        ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_818c715_HIL_WIRE_INPUT.zip"
+      ],
+      "archive_sha256": {
+        "ASTRA_EVIDENCE_818c715_HIL_WIRE_INPUT.zip": "3f58b7cacafa0a0bfa19136e5b2365adcbf3a6642bd8bad5fe1233d713d8bbb1"
       },
       "historical_claim": {}
     }
