@@ -555,7 +555,13 @@ void draw_engineering_suites_window(
             }
             auto run_pdm = [&](const char *act) {
                 if (!ipc) return;
-                const auto vault_dir = (ipc->tmp_dir() / "plm_vault").generic_u8string();
+                if (!doc_meta || !lab::is_valid_uuid(doc_meta->project_id)) {
+                    export_banner = "Open or create a project before using its PDM vault.";
+                    return;
+                }
+                const auto project_vault = lab::resolve_writable_state_dir(ipc->repo_root(), "pdm") /
+                                           doc_meta->project_id;
+                const auto vault_dir = project_vault.generic_u8string();
                 const lab::json::Value request{lab::json::Object{
                     {"action", act},
                     {"item_id", "AIRFRAME-TOP"},

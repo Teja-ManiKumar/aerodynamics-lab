@@ -10,6 +10,8 @@ import tempfile
 import time
 from typing import Any
 
+from desktop_worker.project_workflow import _project_write_lock
+
 LIFECYCLE_STATES = ("IN_WORK", "IN_REVIEW", "RELEASED", "OBSOLETE")
 ALLOWED_TRANSITIONS = {
     "IN_WORK": ("IN_REVIEW", "OBSOLETE"),
@@ -375,7 +377,12 @@ def _run_example_eco(spec: dict[str, Any], vault: PlmEngineeringVault) -> dict[s
 
 
 def run_plm_vault_action(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
-    """Stateful CLI action for native PDM Vault panel: init/inspect/checkout/checkin/promote/eco."""
+    """Run one vault action under a lock shared by workers for this vault."""
+    with _project_write_lock(work_dir / ".plm_vault.lock"):
+        return _apply_vault_action(spec, work_dir)
+
+
+def _apply_vault_action(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     vault = PlmEngineeringVault(work_dir)
     item_id = str(spec.get("item_id", "AIRFRAME-TOP")).strip() or "AIRFRAME-TOP"
     user = str(spec.get("user", "lead_eng")).strip() or "lead_eng"

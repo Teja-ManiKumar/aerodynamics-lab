@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import json
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 
 import pytest
 
-from desktop_worker.plm_vault import PlmEngineeringVault, PlmVaultError, run_plm_vault_workflow
+from desktop_worker.plm_vault import PlmEngineeringVault, PlmVaultError, run_plm_vault_action, run_plm_vault_workflow
 from desktop_worker.windows_packaging import stage_standalone_package, verify_staged_package_integrity
 from physics.validation.physical_evidence_pipeline import ingest_and_audit_physical_evidence
 
@@ -125,6 +127,42 @@ def test_plm_vault_locking_lifecycle_eco_and_where_used(tmp_path: Path) -> None:
     assert rollup["where_used"]["BOLT-M4"] == ["SPAR-KIT"]
     assert rollup["where_used"]["SPAR-KIT"] == ["UAV-FRAME"]
     assert abs(rollup["total_mass_kg"] - (1.85 + 2.0 * (0.22 + 4.0 * 0.004))) < 1e-4
+
+
+def test_vault_actions_cannot_both_acquire_same_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_plm_vault_action({"action": "inspect"}, tmp_path)
+    first_opened = Event()
+    first_can_write = Event()
+    second_started = Event()
+    original_checkout = PlmEngineeringVault.checkout
+
+    def paused_checkout(vault: PlmEngineeringVault, item_id: str, *, user: str) -> dict:
+        if user == "alice":
+            first_opened.set()
+            assert first_can_write.wait(10)
+        return original_checkout(vault, item_id, user=user)
+
+    def competing_checkout() -> dict:
+        second_started.set()
+        return run_plm_vault_action({"action": "checkout", "user": "bob"}, tmp_path)
+
+    monkeypatch.setattr(PlmEngineeringVault, "checkout", paused_checkout)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(run_plm_vault_action, {"action": "checkout", "user": "alice"}, tmp_path)
+        try:
+            assert first_opened.wait(5)
+            second = executor.submit(competing_checkout)
+            assert second_started.wait(5)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.25)
+        finally:
+            first_can_write.set()
+        assert first.result(timeout=5)["checked_out_by"] == "alice"
+        with pytest.raises(PlmVaultError, match="Checkout conflict"):
+            second.result(timeout=5)
+    assert run_plm_vault_action({"action": "inspect"}, tmp_path)["checked_out_by"] == "alice"
 
 
 def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
