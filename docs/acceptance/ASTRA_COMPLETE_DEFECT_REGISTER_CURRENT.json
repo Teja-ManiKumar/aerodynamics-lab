@@ -1,5 +1,5 @@
 {
-  "source": "7324538e8f3b5d20699ed9f8f84494c7e1a83216",
+  "source": "435150602f9b6f79827468c33063cdb04cce2ed0",
   "latest_packaged_source": "bf0ae7e5683d4d69f1a977de814036f38e96b66a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -85,10 +85,11 @@
     "ASTRA-F8-HOVER-CAPACITY-AND-REPORT.md",
     "ASTRA-F8-RC37-OFFLINE-RECHECK.md",
     "ASTRA-F8-UAV-FD-REPLAY-PRECISION.md",
-    "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md"
+    "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md",
+    "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 165,
+    "FIXED_AND_REGRESSION_VERIFIED": 166,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 12
   },
@@ -11466,6 +11467,37 @@
       "remaining_limitation": "The locked dependency fails the required release audit. Production exposure was not demonstrated.",
       "evidence": [
         "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A131",
+      "severity": "Medium",
+      "origin": "F8 release regression on a clean checkout",
+      "description": "Package-integrity fixture fails when the working checkout has no default native executable.",
+      "reproduction": "Run the locked backend release-qualification tests in a clean checkout without apps/native/build.",
+      "expected_result": "The synthetic package is produced by the same staging path used by real packages.",
+      "baseline_actual_result": "The positive case fails with native_executable_hash_disagreement.",
+      "root_cause": "The test attached a fake executable after staging and hand-edited incomplete executable metadata.",
+      "source_locations": [
+        "tests/unit/test_phase12_release_qualification.py"
+      ],
+      "implemented_repair": [
+        "Pass the synthetic executable to the normal production stage_standalone_package entry point."
+      ],
+      "relevant_commit": [
+        "435150602f9b6f79827468c33063cdb04cce2ed0"
+      ],
+      "post_repair_result": "All six release qualification unit tests and the two extracted Windows graphical tests passed.",
+      "regression_test": [
+        "windows-backend-complete.xml",
+        "backend-fixture-and-gui-retest.xml"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Test-only repair. The candidate runtime and replacement-integrity policy keep their existing release gates.",
+      "evidence": [
+        "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}

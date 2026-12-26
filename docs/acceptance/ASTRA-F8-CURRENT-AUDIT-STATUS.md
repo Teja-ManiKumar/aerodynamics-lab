@@ -16,12 +16,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 165 |
+| Fixed and regression-verified | 166 |
 | Partially repaired | 6 |
 | Detected and restricted | 12 |
-| Total across the expanded audit | 183 |
+| Total across the expanded audit | 184 |
 
-The expanded defect register records 165 verified fixes and 18 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The expanded defect register records 166 verified fixes and 18 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
@@ -102,6 +102,8 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Pinned UAV-FD replay precision limits](ASTRA-F8-UAV-FD-REPLAY-PRECISION.md)
 
 - [Backend, CAD and web dependency audit](ASTRA-F8-RC37-DEPENDENCY-AUDIT.md)
+
+- [RC37 worker, clean-checkout fixture and Linux WSLg checks](ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md)
 
 ## Open requirements
 
