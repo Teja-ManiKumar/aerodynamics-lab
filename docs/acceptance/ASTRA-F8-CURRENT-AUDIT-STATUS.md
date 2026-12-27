@@ -2,7 +2,7 @@
 
 **Restricted engineering evaluation.** Both unsigned RC46 archives passed integrity and extracted offline workflows on the Windows and Ubuntu WSLg hosts. The Windows package includes the CAD status dialog repair and the earlier endurance and unequal-grid corrections. The local source at `1c421c1` adds verified CAD input and mass-property repairs. Fresh Windows and Linux qualification for that source is pending. Exact-source remote CI remains unrun. There are zero independent physical acceptances. [CAD and mass-property replay](ASTRA-F8-CAD-AND-MASS-REPLAY.md)
 
-The current backend dependency audit passed. The CAD dependency audit still reports one Pillow finding and lists no fixed version. [Exact RC45 dependency receipt](ASTRA-F8-RC45-IMPLEMENTATION-INVENTORY.md#locked-dependency-audit)
+The backend dependency audit passed on `1c421c1`. The CAD audit still reports CVE-2026-137940 in Pillow 13.0.0 and lists no fixed version. The lock identities and scan results are in `rc47-current/lock-audits/`. [Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
 
 The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
 
