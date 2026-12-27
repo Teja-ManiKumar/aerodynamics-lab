@@ -14,7 +14,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api"), str(ROOT / "scripts")]
 
-from desktop_worker.windows_packaging import _inspect_binary_arch  # noqa: E402
+from desktop_worker.windows_packaging import OFFLINE_SERVICE_TREE_ITEMS, _inspect_binary_arch  # noqa: E402
 from export_sbom import build_sbom  # noqa: E402
 
 
@@ -60,6 +60,15 @@ def _copy_unix_resource_tree(repo_root: Path, dest_dir: Path) -> None:
                     "raw", "external", "local", "cache",
                 ),
             )
+    if (repo_root / "scripts/lab_project.py").is_file():
+        for item in OFFLINE_SERVICE_TREE_ITEMS:
+            source = repo_root / item
+            destination = dest_dir / item
+            if source.is_dir():
+                shutil.copytree(source, destination, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            elif not _copy_if_exists(source, destination):
+                raise FileNotFoundError(f"Required offline service payload missing: {item}")
     if (repo_root / "python_runtime").is_dir():
         shutil.copytree(
             repo_root / "python_runtime",

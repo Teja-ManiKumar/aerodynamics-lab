@@ -157,6 +157,23 @@ def test_unix_packaging_recipes(tmp_path: Path) -> None:
     assert Path(mac["info_plist"]).is_file()
     assert Path(mac["dmg_manifest"]).is_file()
 
+    request = tmp_path / "worker-input.json"
+    request.write_text(json.dumps({"name": "Relocated offline project"}), encoding="utf-8")
+    for system, resources in (
+        ("linux", Path(lin["appdir"]) / "usr" / "share" / "aerodynamics-lab"),
+        ("macos", Path(mac["bundle"]) / "Contents" / "Resources"),
+    ):
+        result = tmp_path / f"{system}-project.json"
+        run = subprocess.run(
+            [sys.executable, "-I", "-B", str(resources / "scripts" / "lab_project.py"),
+             "create", str(request), str(result)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )
+        assert run.returncode == 0, run.stderr
+        assert json.loads(result.read_bytes())["name"] == "Relocated offline project"
+        assert (resources / "apps/api/requirements.lock").is_file()
+        assert not (resources / "apps/api/app/main.py").exists()
+
 
 def test_offline_session_package_and_per_job_workspace(tmp_path: Path) -> None:
     from desktop_worker.windows_packaging import PACKAGE_TREE_ITEMS

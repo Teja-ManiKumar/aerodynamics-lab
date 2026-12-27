@@ -24,6 +24,11 @@ _PLATFORM_BIN_FORMATS: dict[str, tuple[str, ...]] = {
     "macos": ("Mach-O", "Mach-O-Fat"),
 }
 
+OFFLINE_SERVICE_TREE_ITEMS = (
+    "apps/api/app/services",
+    "apps/api/requirements.lock",
+)
+
 PACKAGE_TREE_ITEMS = (
     "apps/native/CMakeLists.txt",
     "apps/native/src",
@@ -32,8 +37,7 @@ PACKAGE_TREE_ITEMS = (
     "apps/desktop/project.godot",
     "apps/desktop/lab_engineering.gdextension",
     "apps/desktop/requirements-cad.lock",
-    "apps/api/app/services",
-    "apps/api/requirements.lock",
+    *OFFLINE_SERVICE_TREE_ITEMS,
     "packages/engineering-core",
     "packages/desktop_worker",
     "packages/aerolab",
