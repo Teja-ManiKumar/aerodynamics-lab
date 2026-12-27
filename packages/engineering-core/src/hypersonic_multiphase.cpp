@@ -114,19 +114,28 @@ HypersonicRealGasResult evaluate_hypersonic_real_gas(const HypersonicRealGasPara
 
 VofPlaningResult solve_vof_seaplane_planing(const VofPlaningParams &p) {
     VofPlaningResult r;
-    const double b = std::max(0.05, p.beam_m);
-    const double l = std::max(0.2, p.hull_length_m);
-    const double rho_w = std::max(500.0, p.water_density_kg_m3);
+    if (!std::isfinite(p.beam_m) || p.beam_m < 0.05 ||
+        !std::isfinite(p.hull_length_m) || p.hull_length_m < 0.2 ||
+        !std::isfinite(p.water_density_kg_m3) || p.water_density_kg_m3 < 500.0 ||
+        !std::isfinite(p.speed_m_s) || p.speed_m_s < 1.0 ||
+        !std::isfinite(p.trim_deg) || p.trim_deg < 1.0 || p.trim_deg > 18.0 ||
+        !std::isfinite(p.deadrise_deg) || p.deadrise_deg < 0.0 || p.deadrise_deg > 45.0 ||
+        p.nx < 16 || p.nx > 120 || p.nz < 8 || p.nz > 48) {
+        return r;
+    }
+    const double b = p.beam_m;
+    const double l = p.hull_length_m;
+    const double rho_w = p.water_density_kg_m3;
     const double rho_a = 1.225;
-    const double v = std::max(1.0, p.speed_m_s);
-    const double trim_rad = std::clamp(p.trim_deg, 1.0, 18.0) * kPi / 180.0;
-    const double beta_deg = std::clamp(p.deadrise_deg, 0.0, 45.0);
+    const double v = p.speed_m_s;
+    const double trim_rad = p.trim_deg * kPi / 180.0;
+    const double beta_deg = p.deadrise_deg;
     const double cv = v / std::sqrt(9.81 * b);
     r.froude_beam = cv;
 
-    // 2D Eulerian VOF air-water field (x along hull length, z across free-surface)
-    const int nx = std::clamp(p.nx, 16, 120);
-    const int nz = std::clamp(p.nz, 8, 48);
+    // Sample a prescribed air-water interface along the hull and across the surface.
+    const int nx = p.nx;
+    const int nz = p.nz;
     const double dx = l / nx;
     const double dz = 0.22 / nz;
     const double keel_immersion_m = std::max(0.015, 0.14 * l * std::sin(trim_rad));
@@ -143,7 +152,7 @@ VofPlaningResult solve_vof_seaplane_planing(const VofPlaningParams &p) {
         r.free_surface_eta_m[i] = eta;
         r.wave_crest_m = std::max(r.wave_crest_m, eta);
 
-        // HRIC compressive VOF column integration alpha(z) in [0, 1]
+        // Smooth the prescribed interface and sample water fraction at the hull.
         double col_alpha_hull = 0.0;
         for (int k = 0; k < nz; ++k) {
             const double z = -0.14 + (k + 0.5) * dz;
@@ -163,15 +172,19 @@ VofPlaningResult solve_vof_seaplane_planing(const VofPlaningParams &p) {
         }
     }
 
-    // Savitsky 1964 planing reference equation for cross-verification
+    // Local Savitsky-form correlation provides a second development estimate.
     const double lambda_w = std::max(0.25, wetted_len / b);
     const double cl_0 = std::pow(p.trim_deg, 1.1) * (0.012 * std::sqrt(lambda_w) + 0.0055 * std::pow(lambda_w, 2.5) / std::max(0.5, cv * cv));
     const double cl_beta = std::max(1e-4, cl_0 - 0.0065 * beta_deg * std::pow(std::max(1e-4, cl_0), 0.60));
     r.savitsky_lift_n = 0.5 * rho_w * v * v * b * b * cl_beta;
     r.vof_hydro_lift_n = f_lift_vof;
     r.vof_hydro_drag_n = f_drag_vof;
-    const double denom = std::max(1.0, std::max(r.savitsky_lift_n, f_lift_vof));
-    r.vof_savitsky_agreement_pct = 100.0 * (1.0 - std::abs(f_lift_vof - r.savitsky_lift_n) / (1.8 * denom));
+    if (!std::isfinite(cv) || !std::isfinite(r.savitsky_lift_n) || r.savitsky_lift_n <= 0.0 ||
+        !std::isfinite(f_lift_vof) || !std::isfinite(f_drag_vof)) {
+        return {};
+    }
+    r.lift_difference_pct_of_reference = 100.0 * (std::abs(f_lift_vof - r.savitsky_lift_n) / r.savitsky_lift_n);
+    if (!std::isfinite(r.lift_difference_pct_of_reference)) return {};
     r.spray_root_wetting_m = wetted_len;
     r.valid = true;
     return r;

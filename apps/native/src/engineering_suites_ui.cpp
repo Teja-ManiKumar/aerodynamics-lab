@@ -588,7 +588,7 @@ void draw_engineering_suites_window(
             if (ImGui::Button("Sync Pack (.aeropdm)")) run_pdm("export_delta_pack");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Poly-FVM, Hypersonic & VOF")) {
+        if (ImGui::BeginTabItem("Poly-FVM, Hypersonic & Planing")) {
 
             ImGui::Text("1. Reference box mesh with project airspeed (minimum 4 m/s)");
             if (ImGui::Button("Solve Unstructured Poly-FVM (C++20)")) {
@@ -634,19 +634,22 @@ void draw_engineering_suites_window(
             }
 
             ImGui::Separator();
-            ImGui::Text("3. 2-Phase Eulerian VOF Seaplane Planing & Spray:");
+            ImGui::Text("3. Seaplane planing screen (Development)");
+            ImGui::TextWrapped("Prescribed free surface and local load correlations.");
             if (ImGui::SliderFloat("Hull Speed (m/s)", &examples.vof_speed, 4.0f, 32.0f, "%.1f m/s")) examples.vof_res = {};
             if (ImGui::SliderFloat("Hull Trim (deg)", &examples.vof_trim, 1.5f, 14.0f, "%.1f deg")) examples.vof_res = {};
             if (ImGui::SliderFloat("Deadrise (deg)", &examples.vof_dead, 0.0f, 35.0f, "%.1f deg")) examples.vof_res = {};
-            if (ImGui::Button("Solve VOF Free-Surface Spray")) {
+            if (ImGui::Button("Evaluate seaplane planing screen")) {
                 lab::VofPlaningParams vp;
                 vp.speed_m_s = examples.vof_speed; vp.trim_deg = examples.vof_trim; vp.deadrise_deg = examples.vof_dead;
                 examples.vof_res = lab::solve_vof_seaplane_planing(vp);
             }
             if (examples.vof_res.valid) {
-                ImGui::Text("Cv=%.2f | VOF Lift=%.1f N (Savitsky %.1f N, Agree=%.1f%%) | Drag=%.1f N | Crest=%.3f mm",
+                ImGui::Text("Cv=%.2f | Lift estimate %.1f N | Savitsky-form estimate %.1f N | Difference %.1f%% of reference",
                             examples.vof_res.froude_beam, examples.vof_res.vof_hydro_lift_n, examples.vof_res.savitsky_lift_n,
-                            examples.vof_res.vof_savitsky_agreement_pct, examples.vof_res.vof_hydro_drag_n, examples.vof_res.wave_crest_m * 1000.0);
+                            examples.vof_res.lift_difference_pct_of_reference);
+                ImGui::Text("Drag estimate %.1f N | Prescribed crest %.3f mm",
+                            examples.vof_res.vof_hydro_drag_n, examples.vof_res.wave_crest_m * 1000.0);
             }
 
             ImGui::Separator();

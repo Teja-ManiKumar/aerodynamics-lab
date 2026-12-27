@@ -55,12 +55,13 @@ struct VofPlaningResult {
     double savitsky_lift_n = 0.0;
     double vof_hydro_lift_n = 0.0;
     double vof_hydro_drag_n = 0.0;
-    double vof_savitsky_agreement_pct = 0.0;
+    double lift_difference_pct_of_reference = 0.0; // Absolute difference from the local Savitsky-form estimate.
     double spray_root_wetting_m = 0.0;
     double wave_crest_m = 0.0;
     std::vector<double> free_surface_eta_m;
 };
 
+// Development screen with prescribed surface elevation and local load correlations.
 VofPlaningResult solve_vof_seaplane_planing(const VofPlaningParams &p);
 
 struct HygrothermalCreepParams {
