@@ -153,6 +153,39 @@ def test_variance_sensitivity_nonlinear_failure_and_outcome_accounting() -> None
     assert acct["unresolved_upper_bound"] == pytest.approx(0.90, abs=1e-12)
 
 
+@pytest.mark.parametrize(("offset", "scale"), [(1e6, 1.0), (0.0, 1e-12)])
+def test_variance_sensitivity_is_independent_of_output_units(offset: float, scale: float) -> None:
+    def additive(x: np.ndarray) -> float:
+        return float(x[0] + math.sqrt(3.0) * x[1])
+
+    args = ([0.0, 0.0], [1.0, 1.0])
+    settings = {"n_samples": 16384, "seed": 1729}
+    reference = compute_independent_variance_sensitivities(*args, additive, **settings)
+    transformed = compute_independent_variance_sensitivities(
+        *args, lambda x: offset + scale * additive(x), **settings,
+    )
+    assert reference["first_order_indices"] == pytest.approx([0.25, 0.75], abs=0.04)
+    assert transformed["first_order_indices"] == pytest.approx(reference["first_order_indices"], abs=1e-8)
+    assert transformed["var_y"] == pytest.approx(scale**2 * reference["var_y"], rel=1e-8, abs=0)
+
+
+def test_variance_sensitivity_refuses_nonfinite_hybrid_output() -> None:
+    n_samples, seed = 8, 1729
+    rng = np.random.default_rng(seed)
+    a = rng.normal(size=(n_samples, 2))
+    b = rng.normal(size=(n_samples, 2))
+
+    def hybrid_failure(x: np.ndarray) -> float:
+        if x[0] == b[0, 0] and x[1] == a[0, 1]:
+            return math.nan
+        return float(x[0] + x[1])
+
+    with pytest.raises(ValueError, match="finite model outputs"):
+        compute_independent_variance_sensitivities(
+            [0.0, 0.0], [1.0, 1.0], hybrid_failure, n_samples=n_samples, seed=seed,
+        )
+
+
 def test_validation_comparison_uncertainty_and_constant_reference_r2() -> None:
     # §60: S=10.2, D=10.0, u_num=0.05, u_input=0.10, u_meas=0.20 => E=0.20, u_val=sqrt(0.0525)=0.229128785
     cmp_m = compute_validation_comparison_metrics(

@@ -483,16 +483,23 @@ def compute_independent_variance_sensitivities(
     B = rng.normal(m_arr, s_arr, size=(n_samples, d))
     yA = np.array([float(y_scalar_fn(row)) for row in A], dtype=float)
     yB = np.array([float(y_scalar_fn(row)) for row in B], dtype=float)
+    if not (np.all(np.isfinite(yA)) and np.all(np.isfinite(yB))):
+        raise ValueError("Variance sensitivity requires finite model outputs")
     var_y = float(np.var(np.concatenate([yA, yB])))
     s1: list[float | None] = []
-    if var_y <= 1e-15 or not math.isfinite(var_y):
+    if var_y <= 0.0 or not math.isfinite(var_y):
         s1 = [None for _ in range(d)]
     else:
+        # Center the covariance estimator so a change of output origin cancels
+        # even with a finite sample and the same random draws.
+        centered_yB = yB - np.mean(yB)
         for i in range(d):
             ABi = A.copy()
             ABi[:, i] = B[:, i]
             yABi = np.array([float(y_scalar_fn(row)) for row in ABi], dtype=float)
-            v_i = float(np.mean(yB * (yABi - yA)))
+            if not np.all(np.isfinite(yABi)):
+                raise ValueError("Variance sensitivity requires finite model outputs for hybrid inputs")
+            v_i = float(np.mean(centered_yB * (yABi - yA)))
             s1.append(max(0.0, min(1.0, v_i / var_y)))
     return {
         "rng": "numpy.random.PCG64",
