@@ -184,6 +184,29 @@ int main(int argc, char **argv) {
         const double f1 = 1.0 + 0.01, f2 = 1.0 + 0.01 * std::pow(r21, 2.0), f3 = 1.0 + 0.01 * std::pow(r21 * r32, 2.0);
         const auto celik = lab::assess_richardson_order_unequal(f1, f2, f3, r21, r32);
         LAB_CHECK(celik.monotone_convergent && std::abs(celik.observed_order_p - 2.0) < 1e-4);
+
+        // f(h) = 2 + 0.1 h^p. The grid ratios may differ substantially in either direction.
+        for (const auto &[fine_ratio, coarse_ratio] :
+             std::array<std::pair<double, double>, 4>{{{1.2, 3.0}, {2.6, 1.1}, {1.3, 2.5}, {2.0, 1.3}}}) {
+            for (double order : {0.5, 1.0, 2.0, 3.0}) {
+                const double fine = 2.1;
+                const double medium = 2.0 + 0.1 * std::pow(fine_ratio, order);
+                const double coarse = 2.0 + 0.1 * std::pow(fine_ratio * coarse_ratio, order);
+                const auto assessment = lab::assess_richardson_order_unequal(
+                    fine, medium, coarse, fine_ratio, coarse_ratio);
+                LAB_CHECK(assessment.monotone_convergent);
+                LAB_CHECK(std::abs(assessment.observed_order_p - order) < 1e-8);
+                const auto gci = lab::evaluate_spatial_gci_study(
+                    "unequal_grid_fixture", coarse, medium, fine, fine_ratio, coarse_ratio, true, 2.0, 15.0);
+                LAB_CHECK(gci.solver_gci_valid);
+                LAB_CHECK(std::abs(gci.extrapolated_value - 2.0) < 1e-8);
+                LAB_CHECK(std::abs(gci.gci_fine_pct - 125.0 * 0.1 / fine) < 1e-7);
+            }
+        }
+        // h = 1, 1.25, 5 and f(h) = 2 + 1/h. This sequence has negative order.
+        const auto inverse = lab::assess_richardson_order_unequal(3.0, 2.8, 2.2, 1.25, 4.0);
+        LAB_CHECK(inverse.divergent && !inverse.monotone_convergent);
+        LAB_CHECK(std::abs(inverse.observed_order_p + 1.0) < 1e-8);
     }
 
     // 1b. Production 9-Predicate Qualification Gate Tests (11 negative/single-failure rejections + 1 eligible pass)

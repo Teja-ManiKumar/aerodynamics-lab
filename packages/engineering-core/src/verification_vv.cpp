@@ -189,37 +189,43 @@ RichardsonOrderAssessment assess_richardson_order_unequal(double f1, double f2, 
         out.regime = "indeterminate_zero_diff";
         return out;
     }
-    const double signed_ratio = e32 / e21;
-    if (signed_ratio < 0.0) {
+    if (!std::isfinite(e21) || !std::isfinite(e32)) {
+        out.regime = "invalid_input";
+        return out;
+    }
+    double a = std::log(r21);
+    double b = std::log(r32);
+    double log_ratio = std::log(std::abs(e32)) - std::log(std::abs(e21));
+    if (std::signbit(e32) != std::signbit(e21)) {
         out.oscillatory = true;
         out.regime = "oscillatory";
-        out.observed_order_p = std::log(std::abs(signed_ratio)) / std::log(r21);
+        if (r21 == r32) out.observed_order_p = log_ratio / a;
         return out;
     }
-    if (signed_ratio <= 1.0 && r21 >= r32 * 0.999 && r32 >= r21 * 0.999) {
-        out.divergent = true;
-        out.regime = "monotone_divergent";
-        out.observed_order_p = std::log(signed_ratio) / std::log(r21);
-        return out;
+
+    // For f(h) = f(0) + C h^p, e32/e21 = (exp(bp)-1)/(1-exp(-ap)).
+    // This ratio increases from b/a at p=0. For a negative root, exchange
+    // the two grid intervals and solve for -p using the reciprocal ratio.
+    const bool divergent = log_ratio <= std::log(b / a);
+    if (divergent) {
+        std::swap(a, b);
+        log_ratio = -log_ratio;
     }
-    // Celik et al. (ASME J. Fluids Eng. 2008) fixed-point iteration for unequal refinement ratios r21, r32
-    const double s = (signed_ratio > 0.0) ? 1.0 : -1.0;
-    const double ln_ratio = std::log(std::abs(signed_ratio));
-    const double inv_ln_r21 = 1.0 / std::log(r21);
-    double p = std::clamp(std::abs(ln_ratio) * inv_ln_r21, 0.05, 8.0);
-    for (int it = 0; it < 40; ++it) {
-        const double num = std::pow(r21, p) - s;
-        const double den = std::pow(r32, p) - s;
-        if (num <= 1e-12 || den <= 1e-12) break;
-        const double q = std::log(num / den);
-        const double p_next = (ln_ratio + q) * inv_ln_r21;
-        if (!std::isfinite(p_next)) break;
-        const double diff = std::abs(p_next - p);
-        p = 0.5 * p + 0.5 * p_next;
-        if (diff < 1e-9) break;
+    double p = log_ratio / a;
+    if (r21 != r32) {
+        // log(1 + e32/e21) / b bounds the positive root from above.
+        // Work in log space so large ratios cannot overflow the bracket.
+        double low = 0.0;
+        double high = (std::max(0.0, log_ratio) + std::log1p(std::exp(-std::abs(log_ratio)))) / b;
+        for (int iteration = 0; iteration < 80; ++iteration) {
+            p = 0.5 * (low + high);
+            const double model = b * p + std::log(-std::expm1(-b * p)) - std::log(-std::expm1(-a * p));
+            if (model < log_ratio) low = p;
+            else high = p;
+        }
     }
-    out.observed_order_p = p;
-    if (!std::isfinite(p) || p <= 0.0) {
+    out.observed_order_p = divergent ? -p : p;
+    if (divergent) {
         out.divergent = true;
         out.regime = "monotone_divergent";
         return out;
