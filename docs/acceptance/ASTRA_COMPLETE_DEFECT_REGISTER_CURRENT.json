@@ -1,6 +1,6 @@
 {
-  "source": "1c421c1e7c6576613f93212ed41a6a5abd189d65",
-  "latest_packaged_source": "0f6fa13ae744ad914d5a16e4e53b46121085dd43",
+  "source": "1448c8693cde3df3bdf5af8bc3e7cd73d1cc3954",
+  "latest_packaged_source": "1c421c1e7c6576613f93212ed41a6a5abd189d65",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -94,10 +94,11 @@
     "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md",
     "ASTRA-F8-UNEQUAL-GRID-ORDER.md",
     "ASTRA-F8-RC45-WINDOWS-RECHECK.md",
-    "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+    "ASTRA-F8-CAD-AND-MASS-REPLAY.md",
+    "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 181,
+    "FIXED_AND_REGRESSION_VERIFIED": 182,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11942,6 +11943,40 @@
         "remaining_limitation": "Numerical software verification of known fixtures. Independent measurements and physical acceptance remain open.",
         "evidence": [
           "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+        ],
+        "archive_sha256": {},
+        "historical_claim": {}
+      },
+      {
+        "id": "A147",
+        "severity": "High",
+        "origin": "EWIS keepout and export consistency",
+        "description": "The verified worker could publish COMPLIANT and a STEP model crossing a narrow keepout or starting inside it.",
+        "reproduction": "Route a straight 1 m wire past the axis-aligned keepout centered 50 mm from the first connector. Reopen STEP and measure clearance. Repeat with the keepout covering the connector.",
+        "expected_result": "Account for complete segment intersections, refuse unresolved CAD, preserve earlier results and label the screen unvalidated.",
+        "baseline_actual_result": "The narrow and blocked fixtures both reported COMPLIANT, returned STEP and measured effectively 0 mm solid clearance.",
+        "root_cause": "Five fixed samples missed short contact intervals. Clearance was not rechecked on the emitted spline solid and reported compliance exceeded the supported screening model.",
+        "source_locations": [
+          "packages/geometry/ewis_harness.py",
+          "scripts/lab_project.py"
+        ],
+        "implemented_repair": [
+          "Use closed segment slab intersection and validate all trial lane spans. Check the actual OCCT polyline envelope against keepouts and atomically publish its STEP preview. Report unresolved and unvalidated results explicitly."
+        ],
+        "relevant_commit": [
+          "1448c8693cde3df3bdf5af8bc3e7cd73d1cc3954"
+        ],
+        "post_repair_result": "All three blocked-chord detours opened with 18 mm solid-to-box clearance. A blocked connector refused STEP. Straight-cylinder volume and voltage drop matched independent references. Refusal preserved a prior STEP.",
+        "regression_test": [
+          "tests/cad/test_assembly_ewis_ecad_mbd.py",
+          "rc47-current/harness-before/receipt.json",
+          "rc47-current/harness-atomic/receipt.json",
+          "rc47-current/harness-atomic.xml"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "The supported screen uses axis-aligned keepouts and a bounded set of offset lanes. The native shortcut still uses a template connector layout. Actual installed harnesses, manufactured bend radius, EMI and standards acceptance remain unverified.",
+        "evidence": [
+          "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md"
         ],
         "archive_sha256": {},
         "historical_claim": {}

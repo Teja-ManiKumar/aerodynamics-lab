@@ -22,6 +22,8 @@ A valid body could absorb a component's impossible inertia tensor into an admiss
 
 The combined working patch passed 72 scoped tests. All 104 locked CAD and asset tests and 36 worker tests passed without changing resource admission after the host reported 4,586,549,248 bytes available. Two earlier attempts reported 12 and six insufficient-memory refusals. The successful CAD run retained one OCCT warning for a disconnected input wire. Contract export, registry reconciliation and master-plan checks passed.
 
+The unsigned Windows RC47 ZIP passed CRC, manifest checks and comparison of the 354 packaged source files. Its SHA-256 is `06827016fa41babac512fcf0cf0d52cd830164fa97f81d67ca76ecfaf5e33e24`. The freshly extracted package at `1c421c1` ran 42 part and assembly requests with its isolated bundled Python. Six valid results matched their references and 36 invalid requests returned structured refusals with no result. The same extracted runtime reproduced the analytic inertia fixtures. The package identity and repaired-worker receipt are under `rc47-current/identity.json` and `rc47-current/extracted-repairs/receipt.json`.
+
 ## Legacy compatibility and evidence scope
 
 The frozen RC46 authenticated Compose check passed. With Playwright's pinned Chromium installed, the unchanged browser test passed in 1.3 minutes. It edited a design, ran the solver, replaced the API container, and reloaded persisted records. The stack used loopback bindings and removed its test containers, network and volume. The archived web install, audit, build and 148 unit test results use the same web tree. These are frozen compatibility checks. The standalone launch and CAD evidence come from the offline packages.
