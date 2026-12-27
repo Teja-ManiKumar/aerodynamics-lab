@@ -19,6 +19,8 @@ The bundled uncertainty worker refused all six invalid inputs, preserved squared
 
 The Windows workbench created a synthetic Fixed-Wing Trainer from the menu and saved the project under a Unicode filename. A version snapshot kept revision 1 at a displayed wingspan of 1.65 m. The increment control showed 1.70 m in revision 2. Restoring the snapshot brought back revision 1 and 1.65 m. Opening the saved project after creating a blank CAD draft restored the same trainer identity and span. About opened and closed. File Exit closed the workbench. The project and 13 workbench captures bind ten menu and template controls to this archive. File-picker screenshots showing the host’s unrelated files were excluded from the evidence.
 
+A second foreground session created an unsaved Tiltrotor VTOL draft and exercised the graphics modal. Low, Medium and High reported 0×, 2× and 4× active MSAA. The ambient occlusion control changed the driver-status display off and back on. Projection switched to orthographic and back. Closing settings and cancelling the template picker preserved the displayed draft identity and revision. The 13 captures under `interactive-templates/` bind ten scoped controls, four of which had no prior scoped observation in the current matrix.
+
 ## Renderer measurements
 
 The Intel Core Ultra 7 155U host used integrated Intel graphics, driver 32.0.101.6790 and a 1920 × 1200 display at 60 Hz. Other regression work was active. Each case measured 600 frames after warmup in the visible compositor-paced workbench. Each setting was run twice.
