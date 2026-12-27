@@ -653,6 +653,9 @@ def main() -> int:
                     sp = ed / "ewis_bundle.step"
                     if build_ewis_3d_bundle_step(ev, sp):
                         ev["step_path"] = str(sp)
+                        ev["step_export_status"] = "EXPORTED_UNVALIDATED"
+                    else:
+                        ev["step_export_status"] = "REFUSED_ROUTE_OR_SWEEP"
             write_result(args.output, ev)
         elif args.command == "ecad-mcad":
             spec = read_request(args.input)

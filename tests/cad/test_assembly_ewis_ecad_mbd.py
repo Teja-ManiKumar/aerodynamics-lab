@@ -165,6 +165,38 @@ def test_ewis_3d_routing_derating_emi_bend_radius_and_nailboard(tmp_path: Path) 
     assert tight["all_bend_radius_ok"] is False
 
 
+def test_harness_checks_between_samples_and_fails_closed_at_blocked_connector(tmp_path: Path) -> None:
+    cq = pytest.importorskip("cadquery")
+    spec = {
+        "nodes": [{"id": "A", "pos_m": [0, 0, 0]}, {"id": "B", "pos_m": [1, 0, 0]}],
+        "wires": [{"from_node": "A", "to_node": "B", "awg": 16, "current_a": 3}],
+        "keepout_boxes": [{"id": "tab", "center_m": [0.05, 0, 0], "half_extents_m": [0.002, 0.003, 0.003]}],
+    }
+    routed = evaluate_ewis_harness(spec)
+    assert routed["obstacle_detours"] == 1
+    assert routed["all_route_clearance_ok"]
+    assert routed["wires"][0]["geom_length_m"] > 1
+    assert routed["compliance_status"] == "SCREEN_PASS_UNVALIDATED"
+    path = tmp_path / "preview.step"
+    assert build_ewis_3d_bundle_step(routed, path)
+    cable = cq.importers.importStep(str(path)).val()
+    keepout = cq.Solid.makeBox(4, 6, 6, cq.Vector(48, -3, -3))
+    assert cable.isValid()
+    assert cable.distance(keepout) > 6
+    assert cable.BoundingBox().zlen < 30
+    valid_bytes = path.read_bytes()
+
+    spec["keepout_boxes"][0]["center_m"][0] = 0
+    blocked = evaluate_ewis_harness(spec)
+    assert not blocked["all_route_clearance_ok"]
+    assert blocked["compliance_status"] == "NON_COMPLIANT"
+    artifact = tmp_path / "blocked.step"
+    assert build_ewis_3d_bundle_step(blocked, artifact) is False
+    assert not artifact.exists()
+    assert build_ewis_3d_bundle_step(blocked, path) is False
+    assert path.read_bytes() == valid_bytes
+
+
 def test_ecad_idf_roundtrip_3d_pcb_and_drc(tmp_path: Path) -> None:
     pytest.importorskip("cadquery")
 
