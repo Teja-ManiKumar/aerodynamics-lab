@@ -1,5 +1,5 @@
 {
-  "source": "b4aa48d24da79c7f9380547e8500aa83c2884776",
+  "source": "5ded44649463def4a7a7c9396ac2345f34f1e844",
   "latest_packaged_source": "68cb173d294d6c091ff6578aef0cb86489c55a4a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -90,10 +90,11 @@
     "ASTRA-F8-VAULT-AND-CLEARANCE.md",
     "ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md",
     "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md",
-    "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md"
+    "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md",
+    "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 175,
+    "FIXED_AND_REGRESSION_VERIFIED": 176,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11732,6 +11733,42 @@
       "remaining_limitation": "Independent Gaussian inputs with an additive response and fixed random draws. Sampling uncertainty and physical applicability require their own evidence.",
       "evidence": [
         "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A141",
+      "severity": "High",
+      "origin": "Section 77 unresolved sample admission",
+      "description": "Cancelled or unrecognized outcome labels with a residual duration and a stale feasible flag could count as successful endurance observations.",
+      "reproduction": "Inject one 120 s success, two cancellations, one unknown label with 999 s residuals and one each of unsupported, numerical failure, infeasible, censored and missing. Repeat using cancellations alone.",
+      "expected_result": "Preserve all nine draws in the denominator. Compute conditional statistics only from the single successful completed draw. Leave an all-cancelled estimate unavailable.",
+      "baseline_actual_result": "The isolated RC42 and RC43 interpreters counted four successes and gave a conditional mean of 779.25 s. The cancelled-only case produced 999 s.",
+      "root_cause": "The classifier fell through from unrecognized labels to a permissive success flag. Cancellations and unknown outcomes had no separate counters. Censor limits were overwritten by the last observed value.",
+      "source_locations": [
+        "packages/physics/validation/uq.py",
+        "packages/physics/validation/report.py"
+      ],
+      "implemented_repair": [
+        "Classify explicit status before inspecting stale durations. Track cancelled and unknown responses separately.",
+        "Emit the complete sample denominator in both result branches, refuse nonfinite horizons and report a single censor limit only for consistent limits."
+      ],
+      "relevant_commit": [
+        "5ded44649463def4a7a7c9396ac2345f34f1e844"
+      ],
+      "post_repair_result": "Five focused regression checks passed. Exact-source Windows and WSL fixtures retained one of nine draws as feasible, produced a mean of 120 s and withheld the all-cancelled estimate.",
+      "regression_test": [
+        "sample-classification/before.xml",
+        "sample-classification/focused.xml",
+        "rc44-current/rc43-samples.json",
+        "rc44-current/sample-fixed.json",
+        "rc44-current/sample-wsl-fixed.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Synthetic evaluator return records. This exercises classification of returned evaluations, not interruption of a hardware trial or physical reliability.",
+      "evidence": [
+        "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}
