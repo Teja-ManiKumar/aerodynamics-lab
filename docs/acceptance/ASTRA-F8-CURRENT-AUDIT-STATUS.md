@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** Both unsigned RC45 archives passed integrity and extracted offline workflows on the Windows and Ubuntu WSLg hosts. The Windows package includes the verified endurance accounting and unequal-grid corrections. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** Both unsigned RC46 archives passed integrity and extracted offline workflows on the Windows and Ubuntu WSLg hosts. The Windows package includes the CAD status dialog repair and the earlier endurance and unequal-grid corrections. The local source at `1c421c1` adds verified CAD input and mass-property repairs. Fresh Windows and Linux qualification for that source is pending. Exact-source remote CI remains unrun. There are zero independent physical acceptances. [CAD and mass-property replay](ASTRA-F8-CAD-AND-MASS-REPLAY.md)
 
 The current backend dependency audit passed. The CAD dependency audit still reports one Pillow finding and lists no fixed version. [Exact RC45 dependency receipt](ASTRA-F8-RC45-IMPLEMENTATION-INVENTORY.md#locked-dependency-audit)
 

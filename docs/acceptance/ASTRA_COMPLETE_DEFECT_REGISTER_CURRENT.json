@@ -1,6 +1,6 @@
 {
-  "source": "95d07f10b335911448d3099165e23aeb1ae3553e",
-  "latest_packaged_source": "95d07f10b335911448d3099165e23aeb1ae3553e",
+  "source": "1c421c1e7c6576613f93212ed41a6a5abd189d65",
+  "latest_packaged_source": "0f6fa13ae744ad914d5a16e4e53b46121085dd43",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -93,10 +93,11 @@
     "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md",
     "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md",
     "ASTRA-F8-UNEQUAL-GRID-ORDER.md",
-    "ASTRA-F8-RC45-WINDOWS-RECHECK.md"
+    "ASTRA-F8-RC45-WINDOWS-RECHECK.md",
+    "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 177,
+    "FIXED_AND_REGRESSION_VERIFIED": 181,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11809,7 +11810,142 @@
       ],
       "archive_sha256": {},
       "historical_claim": {}
-    }
+    },
+      {
+        "id": "A143",
+        "severity": "Medium",
+        "origin": "CAD status dialog workflow",
+        "description": "The exact export worker dialog breaks status words across lines.",
+        "reproduction": "Launch the extracted RC45 part preset. Use File, Build Exact Part STEP/STL/DXF. Inspect running and completion states.",
+        "expected_result": "Display readable status and close back to the part design.",
+        "baseline_actual_result": "Both states wrap on the Close-button width. The independent ImGui replay measured 59 px and nine or twelve status lines.",
+        "root_cause": "Automatic width depended on the Close button. Wrapped text contributes no preferred width.",
+        "source_locations": [
+          "apps/native/src/menus_and_panels.cpp:2793"
+        ],
+        "implemented_repair": [
+          "Set modal width from the active viewport before BeginPopupModal. Let the height fit the wrapped status."
+        ],
+        "relevant_commit": [
+          "0f6fa13ae744ad914d5a16e4e53b46121085dd43"
+        ],
+        "post_repair_result": "The paired 1200 and 320 px probes show readable layout. Both extracted Windows RC46 states were readable and express the same output file.",
+        "regression_test": [
+          "paired-exports.json",
+          "interactive-cad-exports/session-receipt.json",
+          "rc45-current/interactive-cad-exports/modal-layout-check.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Verified in the tested Windows workbench and pinned ImGui harness. Broad display and DPI coverage remains open.",
+        "evidence": [
+          "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+        ],
+        "archive_sha256": {
+          "Windows RC46": "fe832559ae6d0a8463e434d729d2be61e3b2866a12c2531b3a37fbbe2d71f8bc"
+        },
+        "historical_claim": {}
+      },
+      {
+        "id": "A144",
+        "severity": "High",
+        "origin": "CAD worker input contract",
+        "description": "Invalid provenance and geometric parameter types can publish a plausible model and mass.",
+        "reproduction": "Submit null density_source, a Boolean density, text false for revolve_360 or fractional circular_pattern_count to both part commands.",
+        "expected_result": "Require the declared JSON types, reject malformed recipes before computing or publishing mass and retain legitimate requests.",
+        "baseline_actual_result": "Sixteen of 24 invalid recipe cases succeeded. Text false selected revolve and produced 0.42093025795195355 kg.",
+        "root_cause": "The CLI silently coerced values before the recipe could enforce its types and provenance.",
+        "source_locations": [
+          "scripts/lab_project.py:133",
+          "packages/geometry/part_designer.py:33"
+        ],
+        "implemented_repair": [
+          "Share the recipe parser across both commands. Preserve field types and check inputs before mass calculation."
+        ],
+        "relevant_commit": [
+          "1c421c1e7c6576613f93212ed41a6a5abd189d65"
+        ],
+        "post_repair_result": "All 24 invalid cases failed with structured diagnostics and no result. All four valid result objects matched.",
+        "regression_test": [
+          "tests/cad/test_part_designer.py",
+          "recipe-final-comparison.json",
+          "assembly-checks/scoped.xml"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "The fixture verifies field types and nonempty source text. It does not authenticate source citations or constitute physical acceptance.",
+        "evidence": [
+          "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+        ],
+        "archive_sha256": {},
+        "historical_claim": {}
+      },
+      {
+        "id": "A145",
+        "severity": "High",
+        "origin": "Assembly replacement mass properties",
+        "description": "Replacement could publish an assembly center of mass based on negative mass, coerced coordinates or an ambiguous target.",
+        "reproduction": "Run swap-assembly-part with a negative retained mass, duplicate target or string position.",
+        "expected_result": "Require a unique target and valid masses and positions before publishing center of mass.",
+        "baseline_actual_result": "Ten of twelve invalid assembly cases produced results. Text 123 produced an apparent three-axis position.",
+        "root_cause": "Field coercion and a zero origin fallback hid malformed inputs. The first target name silently won.",
+        "source_locations": [
+          "packages/geometry/part_designer.py:280",
+          "scripts/lab_project.py"
+        ],
+        "implemented_repair": [
+          "Require explicit finite three-coordinate vectors, finite nonnegative retained mass, and exactly one target. Guard accumulation against nonfinite outputs."
+        ],
+        "relevant_commit": [
+          "1c421c1e7c6576613f93212ed41a6a5abd189d65"
+        ],
+        "post_repair_result": "Twelve invalid cases failed with no result. Both valid results matched the originals and the nominal assembly matched the independent first moment.",
+        "regression_test": [
+          "tests/cad/test_part_designer.py",
+          "assembly-comparison.json",
+          "assembly-checks/scoped.xml"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "The tested path is the local CAD worker command and Python assembly function. Full interactive assembly inspection remains open.",
+        "evidence": [
+          "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+        ],
+        "archive_sha256": {},
+        "historical_claim": {}
+      },
+      {
+        "id": "A146",
+        "severity": "High",
+        "origin": "Assembly inertia plausibility",
+        "description": "A valid part can mask an impossible component tensor. Absolute tolerance floors accepted tiny impossible tensors.",
+        "reproduction": "At the same origin add a positive diagonal tensor to a component with negative inertia or a principal-moment triangle violation.",
+        "expected_result": "Reject an impossible active component at its actual scale and reject nonfinite aggregate properties.",
+        "baseline_actual_result": "The invalid component with own moments 0.5, 0.5 and 5 was accepted when a body contributed 10 to each moment.",
+        "root_cause": "Only the aggregate received eigenvalue checks, and tolerances used a unit scale even for tiny tensors.",
+        "source_locations": [
+          "packages/physics/dynamics/mass_properties.py:97",
+          "packages/physics/dynamics/mass_properties.py:136"
+        ],
+        "implemented_repair": [
+          "Validate each active own-CoG tensor. Scale physical and symmetry bounds to the data and refuse nonfinite outputs."
+        ],
+        "relevant_commit": [
+          "1c421c1e7c6576613f93212ed41a6a5abd189d65"
+        ],
+        "post_repair_result": "Eight new regressions passed. Independent reference answers matched at three scales on Windows and WSL with the maximum scaled moment error below 3.18e-8.",
+        "regression_test": [
+          "tests/physics/test_mass_properties.py",
+          "inertia-red.log",
+          "inertia-green.log",
+          "mass-reference.json",
+          "mass-reference-wsl.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Numerical software verification of known fixtures. Independent measurements and physical acceptance remain open.",
+        "evidence": [
+          "ASTRA-F8-CAD-AND-MASS-REPLAY.md"
+        ],
+        "archive_sha256": {},
+        "historical_claim": {}
+      }
   ],
   "original_prompt_baseline": {
     "repository": "71618ed48e9fb174e21effa4b7d88483a60500ca",
