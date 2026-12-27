@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** RC43 passed the extracted Windows replay and isolated covariance and sensitivity checks. Its sampler still admits cancelled results and its native solver misclassifies some unequal-grid cases. RC45 is the corrected source candidate. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The unsigned RC45 Windows archive passed integrity, extracted workflow and bundled uncertainty replay. It includes the endurance accounting and unequal-grid corrections. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
 
@@ -113,6 +113,8 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 
 - [Cancelled, unresolved and censored endurance outcomes](ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md)
 - [Unequal-grid Richardson order and grid convergence estimates](ASTRA-F8-UNEQUAL-GRID-ORDER.md)
+
+- [RC45 package, foreground project workflow and measured graphics performance](ASTRA-F8-RC45-WINDOWS-RECHECK.md)
 
 ## Open requirements
 

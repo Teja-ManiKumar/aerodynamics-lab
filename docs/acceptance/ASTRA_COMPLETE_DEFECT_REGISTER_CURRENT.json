@@ -1,6 +1,6 @@
 {
   "source": "95d07f10b335911448d3099165e23aeb1ae3553e",
-  "latest_packaged_source": "b4aa48d24da79c7f9380547e8500aa83c2884776",
+  "latest_packaged_source": "95d07f10b335911448d3099165e23aeb1ae3553e",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -92,7 +92,8 @@
     "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md",
     "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md",
     "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md",
-    "ASTRA-F8-UNEQUAL-GRID-ORDER.md"
+    "ASTRA-F8-UNEQUAL-GRID-ORDER.md",
+    "ASTRA-F8-RC45-WINDOWS-RECHECK.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 177,
