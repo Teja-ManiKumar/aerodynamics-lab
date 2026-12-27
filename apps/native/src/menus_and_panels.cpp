@@ -2790,6 +2790,10 @@ void AppWorkbench::draw_modals() {
         ImGui::OpenPopup("CAD Part Build Worker");
         show_part_export_modal = false;
     }
+    if (ImGui::IsPopupOpen("CAD Part Build Worker")) {
+        const float width = std::min(480.0f, ImGui::GetMainViewport()->WorkSize.x * 0.9f);
+        ImGui::SetNextWindowSize(ImVec2(width, 0.0f));
+    }
     if (ImGui::BeginPopupModal("CAD Part Build Worker", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto st = ipc_->snapshot_status();
         ImGui::TextWrapped("%s", st.summary_line.c_str());
