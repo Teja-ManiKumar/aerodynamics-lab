@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC38 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** The original independent audit deliverables exist and their archived identities have been verified. Subsequent local repairs have scoped verification and RC40 has a locally verified Windows evaluation package. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
 
@@ -108,6 +108,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Expanded workflow control replay and reconciled defect count](ASTRA-F8-RC37-EXTENDED-REPLAY.md)
 - [Quoted reviewer and Unicode local vault replay, and bundled thermal clearance checks](ASTRA-F8-VAULT-AND-CLEARANCE.md)
 - [Vault persistence, signed tolerance stack, and seaplane planing with RC38 package recheck](ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md)
+- [RC40 package replay and the current source census](ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md)
 
 ## Open requirements
 

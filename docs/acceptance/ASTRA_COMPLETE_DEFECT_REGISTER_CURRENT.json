@@ -1,6 +1,6 @@
 {
   "source": "68cb173d294d6c091ff6578aef0cb86489c55a4a",
-  "latest_packaged_source": "b955e63619305f3b7f52cc181b8a13fa5ee8aabc",
+  "latest_packaged_source": "ae2de38b9f2c98515ab831834fcabed727ce68b4",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -88,7 +88,8 @@
     "ASTRA-F8-RC37-DEPENDENCY-AUDIT.md",
     "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md",
     "ASTRA-F8-VAULT-AND-CLEARANCE.md",
-    "ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md"
+    "ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md",
+    "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 173,
@@ -11615,8 +11616,8 @@
       "post_repair_result": "The exact-source Windows workbench preserved revision B, ECO count, content hash and sync pack through close and reopen. A separate project started its own vault. Five focused vault and ECO tests passed.",
       "regression_test": ["before-close/receipt.json", "after-reopen/receipt.json", "reopen-exact/verified.json", "durable-pdm-worker-retest.xml"],
       "final_status": "FIXED_AND_REGRESSION_VERIFIED",
-      "remaining_limitation": "Local project state and synthetic revisions. The verified RC38 archive predates the persistence fix.",
-      "evidence": ["ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md"],
+      "remaining_limitation": "Local project state and synthetic revisions. RC40 also verifies the extracted worker across separate invocations.",
+      "evidence": ["ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md", "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md"],
       "archive_sha256": {},
       "historical_claim": {}
     },
