@@ -21,6 +21,8 @@ The Windows workbench created a synthetic Fixed-Wing Trainer from the menu and s
 
 A second foreground session created an unsaved Tiltrotor VTOL draft and exercised the graphics modal. Low, Medium and High reported 0×, 2× and 4× active MSAA. The ambient occlusion control changed the driver-status display off and back on. Projection switched to orthographic and back. Closing settings and cancelling the template picker preserved the displayed draft identity and revision. The 13 captures under `interactive-templates/` bind ten scoped controls, four of which had no prior scoped observation in the current matrix.
 
+A third foreground session opened the preserved trainer in an isolated test profile. Save Copy wrote a byte-for-byte duplicate. Fork created new project and revision IDs, linked both original IDs, and started at revision 1. All top-level document fields outside metadata matched the original. Both files reopened at the original 1.65 m span. After a 1.70 m edit, the Edit menu and feature-tree undo and redo controls returned the expected geometry at revisions 3 through 6. Cancel preserved the unsaved 1.70 m revision 6. Discard then allowed opening the fork without modifying the original file. The three projects and 13 workbench captures under `interactive-project-lineage/` support nine control rechecks, eight newly scoped in the current matrix.
+
 ## Renderer measurements
 
 The Intel Core Ultra 7 155U host used integrated Intel graphics, driver 32.0.101.6790 and a 1920 × 1200 display at 60 Hz. Other regression work was active. Each case measured 600 frames after warmup in the visible compositor-paced workbench. Each setting was run twice.
