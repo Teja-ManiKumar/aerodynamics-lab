@@ -344,21 +344,45 @@ class UncertaintyQuantity:
     epistemic_only: bool = False
 
 
+def _correlations(covariance: np.ndarray, std: np.ndarray) -> np.ndarray:
+    # Divide by the larger standard deviation first to avoid forming a product
+    # that can underflow or overflow for otherwise representable input scales.
+    with np.errstate(over="ignore"):
+        return covariance / np.maximum.outer(std, std) / np.minimum.outer(std, std)
+
+
 def validate_covariance_matrix(cov: np.ndarray | list[list[float]], expected_dim: int) -> np.ndarray:
     """Validate finiteness, square shape, symmetry, and positive semidefiniteness (§40)."""
     mat = np.asarray(cov, dtype=float)
-    if mat.ndim != 2 or mat.shape != (expected_dim, expected_dim):
-        raise ValueError(f"Covariance matrix must have shape ({expected_dim}, {expected_dim}), got {mat.shape}")
+    if expected_dim < 1 or mat.shape != (expected_dim, expected_dim):
+        raise ValueError(f"Covariance matrix must be non-empty with shape ({expected_dim}, {expected_dim}), got {mat.shape}")
     if not np.all(np.isfinite(mat)):
         raise ValueError("Covariance matrix contains nonfinite entries")
-    scale = max(1.0, float(np.max(np.abs(np.diag(mat)))) if expected_dim > 0 else 1.0)
-    if not np.allclose(mat, mat.T, atol=1e-12 * scale, rtol=1e-12):
+
+    variance = np.diag(mat)
+    if np.any(variance < 0.0):
+        raise ValueError("Covariance matrix contains negative variances")
+    active = variance > 0.0
+    if np.any(mat[~active, :] != 0.0) or np.any(mat[:, ~active] != 0.0):
+        raise ValueError("An input with zero variance must have zero covariance")
+    if not np.any(active):
+        return mat.copy()
+
+    # Apply numerical tolerances to dimensionless correlations. A single scale
+    # for covariance entries can hide invalid directions when inputs use different units.
+    std = np.sqrt(variance[active])
+    corr = _correlations(mat[np.ix_(active, active)], std)
+    if np.any(np.abs(corr) > 1.0 + 1e-12):
+        raise ValueError("Covariance implies a correlation outside [-1, 1]")
+    if not np.allclose(corr, corr.T, atol=1e-12, rtol=1e-12):
         raise ValueError("Covariance matrix is not symmetric")
-    sym = 0.5 * (mat + mat.T)
-    eigs = np.linalg.eigvalsh(sym)
-    if np.min(eigs) < -1e-11 * scale:
-        raise ValueError(f"Covariance matrix is not positive semidefinite (min eig={float(np.min(eigs)):.3e})")
-    return sym
+    minimum_eigenvalue = float(np.linalg.eigvalsh(0.5 * (corr + corr.T))[0])
+    if minimum_eigenvalue < -1e-11:
+        raise ValueError(f"Covariance matrix is not positive semidefinite (min correlation eigenvalue={minimum_eigenvalue:.3e})")
+    symmetric = mat + 0.5 * (mat.T - mat)
+    lower = np.tril_indices(expected_dim, -1)
+    symmetric[lower] = symmetric.T[lower]
+    return symmetric
 
 
 def propagate_linear_covariance_uncertainty(
@@ -506,10 +530,22 @@ def compute_validation_comparison_metrics(
     mahalanobis_d2: float | None = None
     if cov_matrix is not None:
         cov = validate_covariance_matrix(cov_matrix, len(e_vec))
-        cond = float(np.linalg.cond(cov))
+        std = np.sqrt(np.diag(cov))
+        if np.any(std == 0.0):
+            raise ValueError("Singular validation covariance matrix with zero variance")
+        corr = _correlations(cov, std)
+        cond = float(np.linalg.cond(corr))
         if not math.isfinite(cond) or cond > 1e10:
-            raise ValueError(f"Singular or poorly conditioned validation covariance matrix (cond={cond:.3e})")
-        mahalanobis_d2 = float(e_vec @ np.linalg.solve(cov, e_vec))
+            raise ValueError(f"Singular or poorly conditioned validation correlation matrix (cond={cond:.3e})")
+        try:
+            factor = np.linalg.cholesky(corr)
+        except np.linalg.LinAlgError as exc:
+            raise ValueError("Validation correlation matrix must be positive definite") from exc
+        with np.errstate(over="ignore", invalid="ignore"):
+            whitened = np.linalg.solve(factor, e_vec / std)
+            mahalanobis_d2 = float(whitened @ whitened)
+        if not math.isfinite(mahalanobis_d2):
+            raise ValueError("Validation covariance distance is not finite")
 
     quat_angle_rad: float | None = None
     quat_angle_deg: float | None = None

@@ -78,6 +78,51 @@ def test_correlated_linear_uncertainty_fixture_and_covariance_guards() -> None:
     assert uq_spec.provenance_kind == "synthetic"
 
 
+@pytest.mark.parametrize("covariance", [
+    [[1e-18, 2e-18], [2e-18, 1e-18]],
+    [[1e18, 2.0], [2.0, 1e-18]],
+    [[0.0, 1e-18], [1e-18, 1e-18]],
+])
+def test_uncertainty_refuses_impossible_covariance_in_any_units(covariance: list[list[float]]) -> None:
+    with pytest.raises(ValueError):
+        propagate_linear_covariance_uncertainty([0.0, 0.0], covariance, lambda x: x[0] - x[1])
+
+
+def test_uncertainty_accepts_rescaled_valid_covariance_and_deterministic_input() -> None:
+    # Y = 1e-9 X + 1e9 Z + W, Var(X)=1e18, Var(Z)=1e-18, Corr(X,Z)=0.5, W deterministic.
+    covariance = [[1e18, 0.5, 0.0], [0.5, 1e-18, 0.0], [0.0, 0.0, 0.0]]
+    result = propagate_linear_covariance_uncertainty(
+        [0.0, 0.0, 2.0], covariance, lambda x: 1e-9 * x[0] + 1e9 * x[1] + x[2],
+        jacobian=[[1e-9, 1e9, 1.0]],
+    )
+    assert result["cov_y"][0][0] == pytest.approx(3.0, abs=1e-12)
+    assert result["mean_y"][0] == 2.0
+
+
+def test_validation_comparison_rejects_negative_variance() -> None:
+    with pytest.raises(ValueError):
+        compute_validation_comparison_metrics([1.0], [0.0], cov_matrix=[[-1e-18]])
+
+
+def test_covariance_rejects_jointly_impossible_pairwise_correlations() -> None:
+    # Each pair has an admissible correlation, but the joint matrix has eigenvalue -0.8e-18.
+    covariance = [[1e-18, 9e-19, 9e-19], [9e-19, 1e-18, -9e-19], [9e-19, -9e-19, 1e-18]]
+    with pytest.raises(ValueError):
+        validate_covariance_matrix(covariance, 3)
+
+
+def test_validation_covariance_distance_is_invariant_to_independent_unit_scales() -> None:
+    # E=[1, 1] in standard-deviation units, correlation 0.5 gives (1 + 1 - 1) / 0.75.
+    unit_covariance = compute_validation_comparison_metrics([1.0, 1.0], [0.0, 0.0],
+                                                            cov_matrix=[[1.0, 0.5], [0.5, 1.0]])
+    scaled_covariance = compute_validation_comparison_metrics([1e9, 1e-9], [0.0, 0.0],
+                                                              cov_matrix=[[1e18, 0.5], [0.5, 1e-18]])
+    assert unit_covariance["mahalanobis_d2"] == pytest.approx(4.0 / 3.0, abs=1e-12)
+    assert scaled_covariance["mahalanobis_d2"] == pytest.approx(4.0 / 3.0, abs=1e-12)
+    with pytest.raises(ValueError):
+        compute_validation_comparison_metrics([1.0, 0.0], [0.0, 0.0], cov_matrix=[[1.0, 0.0], [0.0, 0.0]])
+
+
 def test_variance_sensitivity_nonlinear_failure_and_outcome_accounting() -> None:
     # §43: Y = X1 + X2, Var(X1)=1, Var(X2)=3 => S1 = 0.25, S2 = 0.75
     sens = compute_independent_variance_sensitivities(
