@@ -4,6 +4,8 @@ The preserved F8 baseline is tied to repository commit `3cd987b6ce36a4e5071d58af
 
 The clean RC45 source is `95d07f10b335911448d3099165e23aeb1ae3553e`. The verified Windows package is `dist/AerodynamicsLab-F8-Astra-RC45-95d07f10-win64.zip`, SHA-256 `dee6723fb579089fe7021afa2a25cea814e0e8700fe63529caa9516c443bd3ad`. Its executable SHA-256 is `eb9fa22edda61f84ce962913d429d355e74824f1f604412385311dc4effed207`. The [Windows verification receipt](ASTRA-F8-RC45-WINDOWS-RECHECK.md) records the other file identities and measured results. Record fresh hashes for independent rebuilds.
 
+The unsigned Linux archive is `dist/AerodynamicsLab-F8-Astra-RC45-95d07f10-linux-x64.tar.gz`, SHA-256 `e6e5b1db366a426182d60d8504adb69d1a0561598a39b392443264e720f9dd6c`. Extract it to a new workspace directory with original permissions, run `AerodynamicsLab.AppDir/AppRun` there and use its bundled Python for the plate replay. The extracted AppDir and the native Release build have separate receipts. [Linux verification receipt](ASTRA-F8-RC45-LINUX-RECHECK.md)
+
 ## Build and regression
 
 Use a clean checkout of the candidate and a new output folder. The tested Windows build used Release with Ninja and the pinned GLFW and ImGui sources. The locked Python backend and CAD environments follow the installation commands in [CI](../../.github/workflows/ci.yml). Use the Windows development host or a machine with the corresponding compiler and graphics stack. The Linux native checks used Ubuntu under WSL with WSLg and GNU 15.2. Compiler receipts are under `rc45-current/analytical-reference/` in the evidence workspace.
@@ -37,7 +39,11 @@ Remove-Item Env:LAB_TEST_CAD
 
 Check each exit code and retain the XML and original logs. Run the CAD and worker tests with sufficient available memory for the ordinary worker admission policy. Keep each attempted result, including refusals. The native CTest invocation compiles and exercises the linked engineering core. A separate standalone engineering-core build uses `cmake -S packages/engineering-core` with its own build directory.
 
+For a build directory outside the checkout, set `AEROLAB_RESOURCES_DIR` to the absolute path of the exact source checkout before launching CTest or a development executable. The packaged AppDir resolves its own resource directory. `verify-linux-native-final.sh` records the corrected test invocation. A paired probe preserves the failed attempt and the successful replay with the explicit resource root.
+
 `rc45-current/run-windows-release.ps1` and `rc45-current/run-backend.ps1` in the evidence bundle record the exact Windows invocations. `run-linux.sh` and `verify-linux-native.sh` record the Linux configure, native build, focused and complete CTest, staging, extraction and runtime procedures. `release.ps1` records the `scripts/package_windows_app.py` invocation and the verified bundled-runtime input. Run packaged verification on fresh extractions with local app state and the interpreter delivered inside each archive. See `verify-zip.py`, `replay.ps1` and `verify-isolated-package.ps1`. Keep the existing release archives intact when rebuilding.
+
+For the seven opt-in Development replays, use `verify-development-replays.ps1 -WorkbookReader` with the existing source files under `data/local/source-physical/` and the isolated optional reader. The scripts and XML retain the input hashes and outcomes. Use `verify-detector-reference.sh windows-checkout` from WSL for the one historical bitwise detector comparison that depends on the emulator. The checkout must carry the preserved byte representation of the frozen JSON. See the [historical replay report](ASTRA-F8-RC21-REPLAY.md) for the runtime and emulator versions.
 
 ## Foreground and scientific replay
 
