@@ -1,0 +1,50 @@
+# Astra F8 RC45 reproduction guide
+
+The preserved F8 baseline is tied to repository commit `3cd987b6ce36a4e5071d58aff0aede76d293aeee`. Its historical `dist/AerodynamicsLab-F8-RC-win64.zip` receipt records SHA-256 `26cbf7e4e2992d12861449c6e0779d9a49e46b304e871beb51ac517f5b3ef424`. The ZIP was unavailable for this recheck. The extracted binary and historical receipt remain available. The [original reproduction guide](../review/astra-f8-rc20/ASTRA_FINAL_REPRODUCTION_GUIDE.md) gives the baseline procedures and source-stamp discrepancy.
+
+The clean RC45 source is `95d07f10b335911448d3099165e23aeb1ae3553e`. The verified Windows package is `dist/AerodynamicsLab-F8-Astra-RC45-95d07f10-win64.zip`, SHA-256 `dee6723fb579089fe7021afa2a25cea814e0e8700fe63529caa9516c443bd3ad`. Its executable SHA-256 is `eb9fa22edda61f84ce962913d429d355e74824f1f604412385311dc4effed207`. The [Windows verification receipt](ASTRA-F8-RC45-WINDOWS-RECHECK.md) records the other file identities and measured results. Record fresh hashes for independent rebuilds.
+
+## Build and regression
+
+Use a clean checkout of the candidate and a new output folder. The tested Windows build used Release with Ninja and the pinned GLFW and ImGui sources. The locked Python backend and CAD environments follow the installation commands in [CI](../../.github/workflows/ci.yml). Use the Windows development host or a machine with the corresponding compiler and graphics stack. The Linux native checks used Ubuntu under WSL with WSLg and GNU 15.2. Compiler receipts are under `rc45-current/analytical-reference/` in the evidence workspace.
+
+```powershell
+$out = Join-Path (Get-Location).Path ".local/results/rc45-reproduction-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path "$out/tmp", "$out/state" -Force | Out-Null
+$env:TMP = $env:TEMP = "$out/tmp"
+$env:AEROFORGE_STATE_DIR = "$out/state"
+$env:PYTHONNOUSERSITE = $env:PYTHONDONTWRITEBYTECODE = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '2'
+$cad = (Resolve-Path '.local/cad-venv/Scripts/python.exe').Path
+$backend = (Resolve-Path '.local/results/astra-f8/deps/backend/Scripts/python.exe').Path
+$deps = (Resolve-Path '.local/tools/native_deps').Path
+$env:LAB_PYTHON = $env:LAB_CAD_PYTHON = $cad
+$env:LAB_TEST_CAD = '1'
+cmake -S apps/native -B "$out/native" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAB_BUILD_GDEXTENSION=OFF `
+  "-DFETCHCONTENT_SOURCE_DIR_GLFW=$deps/glfw-3.4" `
+  "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$deps/imgui-144727fad6ded3055d388dadc4072c9c25ee1891"
+cmake --build "$out/native" --parallel 2
+ctest --test-dir "$out/native" -C Release --output-on-failure --output-junit "$out/native.xml"
+$env:AEROFORGE_NATIVE_EXE = "$out/native/AerodynamicsLab.exe"
+uv pip check --python $cad
+& $cad -B -m pytest tests/cad tests/integration/test_project_assets.py -o addopts='' -ra "--junitxml=$out/cad.xml"
+& $cad -B -m pytest tests/cad/test_reusable_worker.py tests/cad/test_worker_resources.py tests/integration/test_worker_admission.py tests/integration/test_worker_record_locking.py tests/integration/test_worker_retirement.py -o addopts='' -ra -s "--junitxml=$out/workers.xml"
+Remove-Item Env:LAB_TEST_CAD
+& $backend -B -m pip check
+& $backend -B -m pytest -o addopts='' -ra "--junitxml=$out/backend.xml"
+```
+
+Check each exit code and retain the XML and original logs. Run the CAD and worker tests with sufficient available memory for the ordinary worker admission policy. Keep each attempted result, including refusals. The native CTest invocation compiles and exercises the linked engineering core. A separate standalone engineering-core build uses `cmake -S packages/engineering-core` with its own build directory.
+
+`rc45-current/run-windows-release.ps1` and `rc45-current/run-backend.ps1` in the evidence bundle record the exact Windows invocations. `run-linux.sh` and `verify-linux-native.sh` record the Linux configure, native build, focused and complete CTest, staging, extraction and runtime procedures. `release.ps1` records the `scripts/package_windows_app.py` invocation and the verified bundled-runtime input. Run packaged verification on fresh extractions with local app state and the interpreter delivered inside each archive. See `verify-zip.py`, `replay.ps1` and `verify-isolated-package.ps1`. Keep the existing release archives intact when rebuilding.
+
+## Foreground and scientific replay
+
+1. Verify the archive and launch its extracted `AerodynamicsLab.exe`. In File, choose **New Project (Templates)...**, then create a **Fixed-Wing Trainer**. Save a disposable project with a Unicode filename using **Save Project**.
+2. Save a **Version Snapshot** while the span is 1.65 m. Increase the displayed wingspan to 1.70 m. Restore the saved snapshot and confirm that the span is 1.65 m and revision 1 again.
+3. Create a new blank Part Designer project, open the saved trainer via **Open Project (.json)...**, and check its identity and span. Open **About Aerodynamics Lab**, dismiss it, and close via **File → Exit**. Compare `interactive-qualification/receipt.json` and its workbench captures.
+4. For the offline worker replay, use `extracted-replay/plate.json` with a writable export directory. The rounded plate has an analytically computed mass of 1.1560278772782064 kg. Confirm that the bundled OCCT worker returns the exact solid and emits STEP and DXF. The extracted-workflow receipt records the study, version, report and software link-loss cases.
+5. Replay `analytical-reference/reference.cpp` and `compare.py` against the linked Release library. Use `analytical-reference/protocol-original.json` for the fixed tolerances. Run the variance and endurance fixtures with `verify-isolated-package.ps1` against the extracted Windows package. See the [uncertainty report](ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md), [endurance report](ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md) and [unequal-grid report](ASTRA-F8-UNEQUAL-GRID-ORDER.md).
+
+The local evidence workspace is `.local/results/astra-f8-remaining/`. The verified Windows checkpoint archive is `ASTRA_EVIDENCE_95d07f10_WINDOWS_PACKAGE_AND_WORKFLOW.zip`, SHA-256 `1d3bc40d536ea83101fa6ec34431732b62de0ebc5dc9b863984fcc1e52cbef4a`. It includes the Windows package and GUI receipts and the scripts present at sealing. Check `EVIDENCE_MANIFEST.json` and `SHA256SUMS.txt` inside it. The [assignment coverage report](ASTRA-F8-ASSIGNMENT-COVERAGE.md) records the open software checks and limitations. RC45 remains restricted to engineering evaluation. Independent physical acceptance, hardware-in-the-loop, additional platform and hardware checks, signing, notarization and exact-source remote CI require their own evidence.
