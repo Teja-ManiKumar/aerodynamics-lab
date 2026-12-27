@@ -2,6 +2,8 @@
 
 **Restricted engineering evaluation.** Both unsigned RC45 archives passed integrity and extracted offline workflows on the Windows and Ubuntu WSLg hosts. The Windows package includes the verified endurance accounting and unequal-grid corrections. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
+The current backend dependency audit passed. The CAD dependency audit still reports one Pillow finding and lists no fixed version. [Exact RC45 dependency receipt](ASTRA-F8-RC45-IMPLEMENTATION-INVENTORY.md#locked-dependency-audit)
+
 The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
 
 ## Original 34-section assignment
@@ -25,7 +27,7 @@ The expanded defect register records 177 verified fixes and 17 findings with rem
 
 [Reproduce the RC45 checks](ASTRA_FINAL_REPRODUCTION_GUIDE.md).
 
-The cleanup receipt verified removal of 30 generated paths totaling 22,134,958,067 bytes of file content. It covers duplicate runtime staging, an AppDir staging copy and reproducible npm dependency copies and caches. Existing installers, retained runtime copies, fixture data, original logs and lockfiles were kept. Where an older installer was already unavailable, the retained extracted installation was verified before its duplicate was removed. `rc45-current/cleanup-evidence.json` records the counted removals and retained inputs. The journal for another verified duplicate failed to write after deletion. That removal is excluded from the recorded total. Host free-space readings are tracked separately.
+The cleanup receipt verified removal of 31 generated paths totaling 23,296,814,773 bytes of file content. It covers duplicate runtime staging, an AppDir staging copy and reproducible npm dependency copies and caches. Existing installers, retained runtime copies, fixture data, original logs and lockfiles were kept. Where an older installer was already unavailable, the retained extracted installation was verified before its duplicate was removed. `rc45-current/cleanup-evidence.json` records the counted removals and retained inputs. The journal for another verified duplicate failed to write after deletion. That removal is excluded from the recorded total. Host free-space readings are tracked separately.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
