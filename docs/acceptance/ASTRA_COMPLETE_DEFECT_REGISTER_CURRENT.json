@@ -1,6 +1,6 @@
 {
-  "source": "5ded44649463def4a7a7c9396ac2345f34f1e844",
-  "latest_packaged_source": "68cb173d294d6c091ff6578aef0cb86489c55a4a",
+  "source": "95d07f10b335911448d3099165e23aeb1ae3553e",
+  "latest_packaged_source": "b4aa48d24da79c7f9380547e8500aa83c2884776",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -91,10 +91,11 @@
     "ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md",
     "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md",
     "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md",
-    "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md"
+    "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md",
+    "ASTRA-F8-UNEQUAL-GRID-ORDER.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 176,
+    "FIXED_AND_REGRESSION_VERIFIED": 177,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -11769,6 +11770,41 @@
       "remaining_limitation": "Synthetic evaluator return records. This exercises classification of returned evaluations, not interruption of a hardware trial or physical reliability.",
       "evidence": [
         "ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md"
+      ],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A142",
+      "severity": "High",
+      "origin": "Section 78 unequal grid refinement",
+      "description": "The observed Richardson order could have the wrong sign on exact power-law families. Other unequal-grid cases returned inaccurate GCI and extrapolated limits.",
+      "reproduction": "Use f(h) = 2 + 0.1 h^2, h = 1, 1.2, 3.6. Compare the estimated order to 2 and extrapolated value to 2. Repeat at four exponents across six ratio pairs.",
+      "expected_result": "Recover order 2 and an extrapolated value of 2. Preserve divergence, oscillation and indeterminate controls.",
+      "baseline_actual_result": "The 1.2 and 3.0 refinement pair gave order -7.87411338 and was declared divergent. Nineteen of the 24 driver cases missed at least one declared bound.",
+      "root_cause": "The prior damped fixed-point update could oscillate or exit without satisfying the unequal-grid equation. It returned the last iterate as a measured order.",
+      "source_locations": [
+        "packages/engineering-core/src/verification_vv.cpp"
+      ],
+      "implemented_repair": [
+        "Use the dimensionless refinement relation to bracket the unique positive root in log space.",
+        "Invert the sequence for negative order and preserve explicit oscillatory and unresolved classifications."
+      ],
+      "relevant_commit": [
+        "95d07f10b335911448d3099165e23aeb1ae3553e"
+      ],
+      "post_repair_result": "A separate Windows driver linked with the rebuilt implementation recovered all 24 analytic orders, limits and fine-grid indices. Production qualification remained false in every synthetic case.",
+      "regression_test": [
+        "order-replay/probe.cpp",
+        "order-replay/initial.log",
+        "order-replay/current-fixtures.log",
+        "order-replay/paired.json",
+        "packages/engineering-core/tests/test_mms_vv.cpp"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Three points matching a power law do not establish that an actual CFD calculation reached its asymptotic range. The candidate full native suite retains its separate status.",
+      "evidence": [
+        "ASTRA-F8-UNEQUAL-GRID-ORDER.md"
       ],
       "archive_sha256": {},
       "historical_claim": {}

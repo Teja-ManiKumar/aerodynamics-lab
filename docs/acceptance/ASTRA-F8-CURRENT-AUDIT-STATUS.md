@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-**Restricted engineering evaluation.** RC41 passed the extracted Windows replay. The subsequent covariance and sensitivity corrections have scoped source-level verification. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
+**Restricted engineering evaluation.** RC43 passed the extracted Windows replay and isolated covariance and sensitivity checks. Its sampler still admits cancelled results and its native solver misclassifies some unequal-grid cases. RC45 is the corrected source candidate. The version-conflict archive has a historical checksum discrepancy documented in the analytical recheck. Exact-source remote CI remains unrun. There are zero independent physical acceptances.
 
 The [145-section F8 assignment coverage](ASTRA-F8-ASSIGNMENT-COVERAGE.md) tracks the owner’s later, comprehensive audit and repair prompt, with links to its preserved section ledger and outstanding requirements.
 
@@ -16,12 +16,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 176 |
+| Fixed and regression-verified | 177 |
 | Partially repaired | 6 |
 | Detected and restricted | 11 |
-| Total across the expanded audit | 193 |
+| Total across the expanded audit | 194 |
 
-The expanded defect register records 176 verified fixes and 17 findings with remaining limitations. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
+The expanded defect register records 177 verified fixes and 17 findings with remaining limitations. The earlier RC40 Windows backend run passed 1,742 tests, skipped 42 and emitted eight warnings. RC41, RC42 and RC43 each passed 18 native Windows tests. These are revision-specific receipts. F8-04 now meets its named software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial. The register measures remediation of recorded findings. Physical validity and product scope have separate acceptance records.
 
 The paired desktop replay verified reproducible ordering of standalone exact CAD meshes and restored a new Windows-authored study to current after rebuilding its mesh on Ubuntu WSL (N06, F8-04). The older Windows study with a different legacy triangle order stayed stale on WSL. The RC26 package from `c426c1e6e1aa7ecaa06ff27bed75eefc89daa791` includes the verified Windows atomic replacement repair and passed independent ZIP integrity, runtime and study-history verification. The RC27 package from `854b4099f2dceac74aed31946e0853931adef12e` includes the Fine Conformal Flow action, the rounded part density inspector, the conformal pressure scale and CAD-port refusal, and the viscous export lineage repair. RC28 from `1c15dad0458d3c71eb4dbf9d821b2c4d52456aa2` adds traceable conformal VTU export and participant convergence restoration, with independent extraction and offline replay. RC29 from `073a9bafb31ce54edca706c3c59a745057120529` independently verifies the shared propulsion ceiling repair in the extracted offline worker.
 
@@ -112,6 +112,7 @@ The paired desktop replay verified reproducible ordering of standalone exact CAD
 - [Covariance admission and the RC41 cross-platform analytical recheck](ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md)
 
 - [Cancelled, unresolved and censored endurance outcomes](ASTRA-F8-ENDURANCE-OUTCOME-ADMISSION.md)
+- [Unequal-grid Richardson order and grid convergence estimates](ASTRA-F8-UNEQUAL-GRID-ORDER.md)
 
 ## Open requirements
 
