@@ -580,7 +580,6 @@ void draw_engineering_suites_window(
             if (ImGui::Button("Check Out Lock")) run_pdm("checkout");
             ImGui::SameLine();
             if (ImGui::Button("Check In New Rev")) run_pdm("checkin");
-            ImGui::SameLine();
             if (ImGui::Button("Emit ECO Diff")) run_pdm("eco");
             ImGui::SameLine();
             if (ImGui::Button("Promote Lifecycle")) run_pdm("promote");
@@ -645,9 +644,9 @@ void draw_engineering_suites_window(
                 examples.vof_res = lab::solve_vof_seaplane_planing(vp);
             }
             if (examples.vof_res.valid) {
-                ImGui::Text("Cv=%.2f | Lift estimate %.1f N | Savitsky-form estimate %.1f N | Difference %.1f%% of reference",
-                            examples.vof_res.froude_beam, examples.vof_res.vof_hydro_lift_n, examples.vof_res.savitsky_lift_n,
-                            examples.vof_res.lift_difference_pct_of_reference);
+                ImGui::Text("Cv=%.2f | Lift estimate %.1f N", examples.vof_res.froude_beam, examples.vof_res.vof_hydro_lift_n);
+                ImGui::Text("Savitsky-form estimate %.1f N", examples.vof_res.savitsky_lift_n);
+                ImGui::Text("Difference %.1f%% of reference", examples.vof_res.lift_difference_pct_of_reference);
                 ImGui::Text("Drag estimate %.1f N | Prescribed crest %.3f mm",
                             examples.vof_res.vof_hydro_drag_n, examples.vof_res.wave_crest_m * 1000.0);
             }
