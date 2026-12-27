@@ -109,6 +109,33 @@ def test_negative_inertia_eigenvalue_raises():
         assemble_mass_properties(parts)
 
 
+@pytest.mark.parametrize("scale", [1e-16, 1.0, 1e12])
+@pytest.mark.parametrize("moments, reason", [
+    ([-1, 1, 1], "negative eigenvalue"),
+    ([1, 1, 3], "triangle"),
+])
+def test_valid_body_cannot_mask_impossible_component_inertia(scale, moments, reason):
+    invalid = Part("arm", 1, [0, 0, 0], np.diag(moments) * scale)
+    body = Part("body", 1, [0, 0, 0], np.eye(3) * (10 * scale))
+    with pytest.raises(ValueError, match=reason):
+        assemble_mass_properties([body, invalid])
+    result = assemble_mass_properties([body, Part("unused", 1, [0, 0, 0], invalid.inertia_about_own_cog, suppressed=True)])
+    np.testing.assert_allclose(result.principal_moments, np.full(3, 10 * scale), atol=0)
+
+
+def test_tiny_inertia_uses_its_own_scale_for_symmetry_and_triangle_checks():
+    with pytest.raises(ValueError, match="symmetric"):
+        Part("skew", 1, [0, 0, 0], np.array([[1, .1, 0], [0, 1, 0], [0, 0, 1]]) * 1e-14)
+    disk = Part("disk", 1, [0, 0, 0], np.diag([1, 1, 2]) * 1e-14)
+    np.testing.assert_allclose(assemble_mass_properties([disk]).principal_moments, [1e-14, 1e-14, 2e-14], atol=0)
+
+
+def test_finite_components_cannot_publish_overflowed_assembly_properties():
+    heavy = Part("heavy", 1e308, [0, 0, 0], np.eye(3))
+    with pytest.raises(ValueError, match="finite"):
+        assemble_mass_properties([heavy, heavy])
+
+
 def test_zero_total_mass_raises():
     with pytest.raises(ValueError):
         assemble_mass_properties(

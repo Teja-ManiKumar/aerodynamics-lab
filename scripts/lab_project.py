@@ -1,6 +1,7 @@
 """Import, create, validate, package, version, recover, author, or simulate an Aerodynamics Lab project."""
 
 import argparse
+from dataclasses import fields
 from hashlib import sha256
 import json
 import math
@@ -127,6 +128,18 @@ def read_request(path: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Worker input must be a JSON object")
     return payload
+
+
+def read_part_recipe(spec: dict) -> CustomPartRecipe:
+    """Keep the JSON types intact until the recipe can reject malformed fields."""
+    if not isinstance(spec, dict):
+        raise ValueError("Custom part recipe must be a JSON object")
+    values = {field.name: spec[field.name] for field in fields(CustomPartRecipe) if field.name in spec}
+    # Preserve the worker's canonical floating-point representation for recipe hashes.
+    for key in ("width_m", "length_m", "thickness_m", "hole_radius_m", "density_kg_m3"):
+        if type(values.get(key)) is int:
+            values[key] = float(values[key])
+    return CustomPartRecipe(**values)
 
 
 def main() -> int:
@@ -482,43 +495,18 @@ def main() -> int:
             write_result(args.output, payload)
         elif args.command == "build-custom-part":
             spec = read_request(args.input)
-            recipe = CustomPartRecipe(
-                part_name=str(spec["part_name"]),
-                sketch_kind=str(spec.get("sketch_kind", "rounded_plate")),
-                width_m=float(spec.get("width_m", 0.048)),
-                length_m=float(spec.get("length_m", 0.240)),
-                thickness_m=float(spec.get("thickness_m", 0.012)),
-                hole_radius_m=float(spec.get("hole_radius_m", 0.008)),
-                revolve_360=bool(spec.get("revolve_360", False)),
-                circular_pattern_count=int(spec.get("circular_pattern_count", 1)),
-                density_kg_m3=float(spec.get("density_kg_m3", 1580.0)),
-                density_source=str(spec.get("density_source", "")),
-                airfoil_code=str(spec.get("airfoil_code", "2412")),
-            )
+            recipe = read_part_recipe(spec)
             export_dir = Path(spec["export_dir"]) if spec.get("export_dir") else None
             payload = build_custom_part(recipe, export_dir=export_dir)
             write_result(args.output, payload)
         elif args.command == "swap-assembly-part":
             spec = read_request(args.input)
-            rep = spec["replacement"]
-            recipe = CustomPartRecipe(
-                part_name=str(rep["part_name"]),
-                sketch_kind=str(rep.get("sketch_kind", "rounded_plate")),
-                width_m=float(rep.get("width_m", 0.048)),
-                length_m=float(rep.get("length_m", 0.240)),
-                thickness_m=float(rep.get("thickness_m", 0.012)),
-                hole_radius_m=float(rep.get("hole_radius_m", 0.008)),
-                revolve_360=bool(rep.get("revolve_360", False)),
-                circular_pattern_count=int(rep.get("circular_pattern_count", 1)),
-                density_kg_m3=float(rep.get("density_kg_m3", 1580.0)),
-                density_source=str(rep.get("density_source", "")),
-            )
-            pos = tuple(float(v) for v in spec["replacement_position_m"]) if spec.get("replacement_position_m") else None
+            recipe = read_part_recipe(spec["replacement"])
             payload = swap_assembly_part(
-                list(spec["parts"]),
-                target_part_name=str(spec["target_part_name"]),
+                spec["parts"],
+                target_part_name=spec["target_part_name"],
                 replacement=recipe,
-                replacement_position_m=pos,
+                replacement_position_m=spec.get("replacement_position_m"),
             )
             write_result(args.output, payload)
         elif args.command == "evidence-scorecard":

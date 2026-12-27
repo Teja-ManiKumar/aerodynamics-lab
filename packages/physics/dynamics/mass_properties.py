@@ -70,7 +70,7 @@ class Part:
             inertia = np.asarray(self.inertia_about_own_cog, dtype=float)
             if inertia.shape != (3, 3) or not np.all(np.isfinite(inertia)):
                 raise ValueError(f"part {self.name!r}: inertia must be a finite 3x3 matrix")
-            if not np.allclose(inertia, inertia.T):
+            if not np.allclose(inertia, inertia.T, rtol=0.0, atol=1e-12 * np.max(np.abs(inertia))):
                 raise ValueError(f"part {self.name!r}: inertia tensor must be symmetric")
             object.__setattr__(self, "inertia_about_own_cog", inertia)
 
@@ -108,9 +108,13 @@ def assemble_mass_properties(parts: Sequence[Part]) -> MassProperties:
     if not active:
         raise ValueError("assembly has all parts suppressed")
     total = float(sum(p.mass_kg for p in active))
+    if not np.isfinite(total):
+        raise ValueError("assembly total mass must be finite")
     if total <= 0.0:
         raise ValueError("assembly has zero or negative total mass")
     cog = sum(p.mass_kg * p.position_m for p in active) / total
+    if not np.all(np.isfinite(cog)):
+        raise ValueError("assembly center of mass must be finite")
 
     inertia = np.zeros((3, 3))
     for p in active:
@@ -118,6 +122,8 @@ def assemble_mass_properties(parts: Sequence[Part]) -> MassProperties:
         inertia += p.mass_kg * (float(np.dot(d, d)) * np.eye(3) - np.outer(d, d))
         if p.inertia_about_own_cog is not None:
             i_own = p.inertia_about_own_cog
+            # An admissible sum can hide a nonphysical member. Check in its own frame.
+            _validate_inertia(i_own)
             if p.orientation_wxyz is not None:
                 rot = _quat_wxyz_to_rotation_matrix(p.orientation_wxyz)
                 i_own = rot @ i_own @ rot.T
@@ -136,12 +142,17 @@ def _validate_inertia(inertia: np.ndarray) -> None:
     moments must hold, with equality permitted. RigidBody additionally
     requires positive definiteness because it must invert the tensor.
     """
+    if not np.all(np.isfinite(inertia)):
+        raise ValueError("non-physical inertia: tensor must be finite")
     eigenvalues = np.linalg.eigvalsh(inertia)
-    neg_tol = -1e-12 * max(1.0, float(abs(eigenvalues).max()))
-    if np.any(eigenvalues < neg_tol):
+    if not np.all(np.isfinite(eigenvalues)):
+        raise ValueError("non-physical inertia: principal moments must be finite")
+    # Roundoff scales with the tensor. A unit floor would admit impossible small parts.
+    scale = float(np.max(np.abs(eigenvalues)))
+    if np.any(eigenvalues < -1e-12 * scale):
         raise ValueError(f"non-physical inertia (negative eigenvalue): {eigenvalues}")
     i1, i2, i3 = np.sort(eigenvalues)  # ascending
-    if i1 + i2 < i3 - 1e-9 * max(float(i3), 1.0):
+    if i1 < (i3 - i2) - 1e-9 * scale:
         raise ValueError(
             "non-physical inertia: principal moments violate the triangle "
             f"inequality (I1+I2={i1 + i2:.6g} < I3={i3:.6g})"

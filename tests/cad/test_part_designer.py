@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +18,35 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_custom_part_requires_density_provenance() -> None:
     with pytest.raises(ValueError, match="density_source provenance"):
         CustomPartRecipe(part_name="Arm", density_kg_m3=1580.0, density_source="")
+
+
+@pytest.mark.parametrize("command", ["build-custom-part", "swap-assembly-part"])
+@pytest.mark.parametrize("field, value", [
+    ("density_source", None),
+    ("density_source", False),
+    ("part_name", None),
+    ("circular_pattern_count", 1.9),
+    ("circular_pattern_count", True),
+    ("revolve_360", "false"),
+    ("density_kg_m3", True),
+    ("hole_radius_m", False),
+])
+def test_worker_rejects_malformed_recipe_before_publishing(command, field, value, tmp_path, monkeypatch):
+    from scripts import lab_project
+
+    recipe = {"part_name": "Arm", "density_source": "fixture", field: value}
+    request = recipe if command == "build-custom-part" else {
+        "parts": [{"name": "old", "mass_kg": 1, "position_m": [0, 0, 0]}],
+        "target_part_name": "old",
+        "replacement": recipe,
+    }
+    source, output, error = (tmp_path / name for name in ("in.json", "out.json", "error.json"))
+    source.write_text(json.dumps(request), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["lab_project.py", command, str(source), str(output), "--error-output", str(error)])
+    assert lab_project.main() == 2
+    assert not output.exists()
+    failure = json.loads(error.read_text(encoding="utf-8"))
+    assert failure["status"] == "failed" and field in failure["error"]
 
 
 @pytest.mark.parametrize("length, radius", [(0.453, 0.008), (0.145, 0), (0.145, 0.01)])
@@ -61,6 +91,34 @@ def test_build_custom_part_exports_dxf_and_stl_and_preserves_mass(tmp_path: Path
     assert out["export_scope"] == "single_member"
     assert not out["authoritative_brep"]
     assert out["volume_m3"] == pytest.approx(4 * out["unit_volume_m3"])
+
+
+@pytest.mark.parametrize("mass, position", [
+    (-0.1, [0, 0, 0]),
+    (True, [0, 0, 0]),
+    (1.0, "123"),
+    (1.0, [1, 2, 3, 4]),
+    (1.0, [True, 0, 0]),
+    (1.0, [0, 0, math.inf]),
+])
+def test_assembly_swap_refuses_invalid_retained_mass_properties(mass, position):
+    recipe = CustomPartRecipe("Arm", density_source="fixture")
+    parts = [{"name": "old", "position_m": [0, 0, 0]},
+             {"name": "base", "mass_kg": mass, "position_m": position}]
+    with pytest.raises(ValueError, match="mass_kg|position_m"):
+        swap_assembly_part(parts, target_part_name="old", replacement=recipe)
+
+
+def test_assembly_swap_requires_unique_target_and_known_position():
+    recipe = CustomPartRecipe("Arm", density_source="fixture")
+    old = {"name": "old", "mass_kg": 1.0}
+    with pytest.raises(ValueError, match="position_m"):
+        swap_assembly_part([old], target_part_name="old", replacement=recipe)
+    positioned = dict(old, position_m=[0, 0, 0])
+    with pytest.raises(ValueError, match="ambiguous"):
+        swap_assembly_part([positioned, positioned], target_part_name="old", replacement=recipe)
+    result = swap_assembly_part([old], target_part_name="old", replacement=recipe, replacement_position_m=(1, -1, 2))
+    assert result["center_of_mass_m"] == pytest.approx([1, -1, 2])
 
 
 def test_swap_assembly_part_updates_total_mass_and_cog() -> None:

@@ -31,8 +31,14 @@ class CustomPartRecipe:
     airfoil_code: str = "2412"
 
     def __post_init__(self) -> None:
-        if not self.part_name.strip():
+        if not isinstance(self.part_name, str) or not self.part_name.strip():
             raise ValueError("part_name must be non-empty")
+        if not isinstance(self.density_source, str) or not self.density_source.strip():
+            raise ValueError("Custom part mass properties refused: density_source provenance is required")
+        if not isinstance(self.revolve_360, bool):
+            raise ValueError("revolve_360 must be a boolean")
+        if not isinstance(self.airfoil_code, str):
+            raise ValueError("airfoil_code must be text")
         if self.sketch_kind not in SUPPORTED_SKETCH_KINDS:
             raise ValueError(f"Unsupported sketch_kind {self.sketch_kind!r}; expected one of {SUPPORTED_SKETCH_KINDS}")
         for val, label in (
@@ -41,9 +47,9 @@ class CustomPartRecipe:
             (self.thickness_m, "thickness_m"),
             (self.density_kg_m3, "density_kg_m3"),
         ):
-            if not math.isfinite(val) or val <= 0.0:
+            if type(val) not in (int, float) or not math.isfinite(val) or val <= 0.0:
                 raise ValueError(f"{label} must be finite and > 0")
-        if not math.isfinite(self.hole_radius_m) or self.hole_radius_m < 0.0:
+        if type(self.hole_radius_m) not in (int, float) or not math.isfinite(self.hole_radius_m) or self.hole_radius_m < 0.0:
             raise ValueError("hole_radius_m must be finite and >= 0")
         if type(self.circular_pattern_count) is not int or not 1 <= self.circular_pattern_count <= 12:
             raise ValueError("circular_pattern_count must be between 1 and 12")
@@ -52,8 +58,6 @@ class CustomPartRecipe:
                 raise ValueError("Rounded plate overall length must be at least its width")
             if self.hole_radius_m >= self.width_m / 2:
                 raise ValueError("Rounded plate bore must be strictly inside the plate")
-        if not self.density_source.strip():
-            raise ValueError("Custom part mass properties refused: density_source provenance is required")
 
 
 def _analytic_unit_volume_m3(recipe: CustomPartRecipe) -> float:
@@ -265,6 +269,14 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
     }
 
 
+def _position_m(value: object) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3 or not all(
+        type(coord) in (int, float) and math.isfinite(coord) for coord in value
+    ):
+        raise ValueError("position_m must contain exactly three finite coordinates in meters")
+    return list(value)
+
+
 def swap_assembly_part(
     parts: list[dict[str, Any]],
     *,
@@ -273,36 +285,47 @@ def swap_assembly_part(
     replacement_position_m: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
     """Replace a part in an existing vehicle assembly and recompute total mass and CoG."""
+    if not isinstance(target_part_name, str) or not target_part_name.strip():
+        raise ValueError("target_part_name must be non-empty text")
+    if not isinstance(parts, list) or not all(isinstance(item, dict) for item in parts):
+        raise ValueError("Assembly parts must be a list of objects")
     built = build_custom_part(replacement)
     updated_parts: list[dict[str, Any]] = []
     replaced = False
 
     for item in parts:
-        if item.get("name") == target_part_name and not replaced:
-            pos = list(replacement_position_m) if replacement_position_m is not None else list(item.get("position_m", [0.0, 0.0, 0.0]))
+        if item.get("name") == target_part_name:
+            if replaced:
+                raise ValueError(f"Target assembly part {target_part_name!r} is ambiguous")
+            pos = replacement_position_m if replacement_position_m is not None else item.get("position_m")
             updated_parts.append(
                 {
                     "name": replacement.part_name,
                     "category": "custom_redesigned_part",
                     "mass_kg": built["mass_kg"],
-                    "position_m": pos,
+                    "position_m": _position_m(pos),
                     "recipe_sha256": built["recipe_sha256"],
                 }
             )
             replaced = True
         else:
-            updated_parts.append(dict(item))
+            mass = item.get("mass_kg")
+            if type(mass) not in (int, float) or not math.isfinite(mass) or mass < 0:
+                raise ValueError("Retained assembly part mass_kg must be finite and nonnegative")
+            updated_parts.append(dict(item, position_m=_position_m(item.get("position_m"))))
 
     if not replaced:
         raise ValueError(f"Target assembly part {target_part_name!r} not found")
 
-    total_mass = sum(float(p["mass_kg"]) for p in updated_parts)
-    if total_mass <= 0.0:
-        raise ValueError("Combined assembly mass must be positive")
+    total_mass = sum(p["mass_kg"] for p in updated_parts)
+    if not math.isfinite(total_mass) or total_mass <= 0.0:
+        raise ValueError("Combined assembly mass must be finite and positive")
     cog = [
-        sum(float(p["mass_kg"]) * float(p["position_m"][axis]) for p in updated_parts) / total_mass
+        sum(p["mass_kg"] * p["position_m"][axis] for p in updated_parts) / total_mass
         for axis in range(3)
     ]
+    if not all(math.isfinite(coord) for coord in cog):
+        raise ValueError("Assembly center of mass must be finite")
     return {
         "schema_version": "1.0",
         "replaced_part": target_part_name,
