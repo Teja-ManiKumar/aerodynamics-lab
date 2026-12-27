@@ -236,6 +236,60 @@ def test_uq_all_censored_and_mixed_outcomes() -> None:
         assert s["status"] == "UNAVAILABLE_EDGE_FAILURE_OR_CENSORED"
 
 
+def test_endurance_accounts_for_unresolved_outcomes_without_using_residual_values() -> None:
+    nominal = {"feasible": True, "endurance_s": 120.0}
+    unresolved = {"feasible": True, "endurance_s": 999.0}
+    samples = iter([
+        nominal,
+        {**unresolved, "outcome": "cancelled"},
+        {**unresolved, "outcome": "canceled"},
+        {**unresolved, "outcome": "unrecognized"},
+        {"outcome": "unsupported", "endurance_s": "unavailable"},
+        {"outcome": "numerical_failure"},
+        {"outcome": "infeasible"},
+        {"outcome": "censored", "feasible": True, "censored_at_s": 40.0},
+        None,
+    ])
+
+    def evaluate(**kwargs):
+        return next(samples, nominal) if kwargs else nominal
+
+    result = monte_carlo_endurance(None, None, n_samples=9, sample_evaluator=evaluate)
+    summary = result.summary()
+    assert summary["n_requested"] == summary["n_evaluated"] == 9
+    assert summary["n_cancelled"] == 2
+    assert summary["n_unknown"] == 1
+    assert all(summary[key] == 1 for key in (
+        "n_feasible", "n_infeasible", "n_unsupported", "n_numerical_failure", "n_censored", "n_missing",
+    ))
+    assert result.mean == result.p05 == result.p95 == 120.0
+    assert result.p_feasible_model == pytest.approx(1 / 9)
+    assert result.p_feasible_or_censored_model == pytest.approx(2 / 9)
+
+
+def test_endurance_censoring_has_no_common_horizon_for_mixed_limits() -> None:
+    samples = iter([20.0, 40.0, 40.0, math.nan, "invalid"])
+
+    def evaluate(**kwargs):
+        return {"outcome": "censored", "feasible": True, "censored_at_s": next(samples, 20.0) if kwargs else 20.0}
+
+    result = monte_carlo_endurance(None, None, n_samples=5, sample_evaluator=evaluate)
+    assert result.n_censored == 3 and result.n_numerical_failure == 2
+    assert result.censored_at_s is None
+    assert result.mean is None and result.p_feasible_or_censored_model == pytest.approx(3 / 5)
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "unknown", "incomplete"])
+def test_unresolved_status_overrides_success_flag_for_nominal_sample_and_edges(outcome: str) -> None:
+    result = monte_carlo_endurance(
+        None, None, n_samples=2,
+        sample_evaluator=lambda **_kwargs: {"outcome": outcome, "feasible": True, "endurance_s": 800.0},
+    )
+    assert result.best_estimate is None and result.mean is None
+    assert result.n_feasible == 0 and result.p_feasible_or_censored_model == 0.0
+    assert all(edge["delta_s"] is None for edge in result.sensitivities.values())
+
+
 def test_uq_single_sample_determinism_invalid_inputs_and_markdown() -> None:
     single = monte_carlo_endurance(
         None,
@@ -259,6 +313,10 @@ def test_uq_single_sample_determinism_invalid_inputs_and_markdown() -> None:
 
     # Markdown report gracefully renders unavailable UQ without crashing on None
     rep = generate_vv_report(design, lib, uq_samples=10, uq_seed=7)
+    rep["uncertainty"] = monte_carlo_endurance(
+        None, None, n_samples=3, sample_evaluator=lambda **_kwargs: {"outcome": "cancelled"},
+    ).summary()
+    assert "cancelled=3, censored=0, missing=0, unknown=0" in render_markdown(rep)
     rep["uncertainty"]["mean"] = None
     rep["uncertainty"]["best_estimate"] = None
     rep["uncertainty"]["sensitivities"]["battery_resistance"]["delta_s"] = None

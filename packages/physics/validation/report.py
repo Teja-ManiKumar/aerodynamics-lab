@@ -163,10 +163,14 @@ def render_markdown(report: dict) -> str:
             )
         else:
             lines.append(
-                f"- {u['quantity']}: UNAVAILABLE (0 feasible samples out of {n_eval}; "
-                f"infeasible={u.get('n_infeasible', 0)}, unsupported={u.get('n_unsupported', 0)}, "
-                f"numerical_failure={u.get('n_numerical_failure', 0)}, censored={u.get('n_censored', 0)})"
+                f"- {u['quantity']}: UNAVAILABLE (feasible={n_feas}/{n_eval})"
             )
+        lines.append(
+            f"- Sample accounting (model only): requested={u.get('n_requested', n_eval)}, evaluated={n_eval}, "
+            f"feasible={n_feas}, infeasible={u.get('n_infeasible', 0)}, unsupported={u.get('n_unsupported', 0)}, "
+            f"numerical_failure={u.get('n_numerical_failure', 0)}, cancelled={u.get('n_cancelled', 0)}, "
+            f"censored={u.get('n_censored', 0)}, missing={u.get('n_missing', 0)}, unknown={u.get('n_unknown', 0)}"
+        )
         lines.append("- sensitivities (endurance at parameter edges):")
         for name, s in u["sensitivities"].items():
             if s.get("endurance_low_s") is not None and s.get("endurance_high_s") is not None and s.get("delta_s") is not None:

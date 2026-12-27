@@ -75,6 +75,8 @@ class UQResult:
     statistics_scope: str = "CONDITIONAL_ON_FEASIBLE_UNCENSORED_SAMPLES"
     distribution_status: str = "MODEL_PARAMETER_SAMPLING_ONLY"
     censored_at_s: float | None = None
+    n_cancelled: int = 0
+    n_unknown: int = 0
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -89,6 +91,8 @@ class UQResult:
             "n_numerical_failure": self.n_numerical_failure,
             "n_censored": self.n_censored,
             "n_missing": self.n_missing,
+            "n_cancelled": self.n_cancelled,
+            "n_unknown": self.n_unknown,
             "p_feasible_model": _round_opt(self.p_feasible_model, 6),
             "p_feasible_or_censored_model": _round_opt(self.p_feasible_or_censored_model, 6),
             "feasibility_definition": "N_feasible / N_evaluated under model-only sampling; not physical reliability.",
@@ -207,15 +211,44 @@ class EnduranceSampler:
 def _classify_sample_outcome(r: dict[str, Any] | None) -> tuple[str, float | None]:
     if not isinstance(r, dict):
         return "missing_result", None
-    raw_outcome = r.get("outcome")
+    # Legacy evaluators omit the label. An explicit failure takes precedence
+    # over any stale success flag or output left by an interrupted evaluation.
+    raw_outcome = r.get("outcome", "feasible")
     raw_end = r.get("endurance_s")
-    if raw_outcome in ("infeasible", "unsupported", "numerical_failure", "censored", "missing_result"):
-        return str(raw_outcome), (None if raw_end is None else float(raw_end))
-    if not bool(r.get("feasible", False)):
+    if not isinstance(raw_outcome, str):
+        return "unknown", None
+    if raw_outcome in ("cancelled", "canceled"):
+        return "cancelled", None
+    if raw_outcome in ("infeasible", "unsupported", "numerical_failure", "missing_result"):
+        return raw_outcome, None
+    if raw_outcome == "censored" or (
+        "outcome" not in r and raw_end is None and r.get("censored_at_s") is not None
+    ):
+        if r.get("feasible") is False:
+            return "unknown", None
+        horizon = r.get("censored_at_s")
+        if horizon is None:
+            return "censored", None
+        try:
+            limit = float(horizon)
+        except (ValueError, TypeError, OverflowError):
+            return "numerical_failure", None
+        if not math.isfinite(limit) or limit < 0:
+            return "numerical_failure", None
+        return "censored", limit
+    if raw_outcome != "feasible":
+        return "unknown", None
+    feasible = r.get("feasible")
+    if not isinstance(feasible, (bool, np.bool_)):
+        return "missing_result", None
+    if not feasible:
         return "infeasible", None
     if raw_end is None:
-        return ("censored" if r.get("censored_at_s") is not None else "missing_result"), None
-    val = float(raw_end)
+        return "missing_result", None
+    try:
+        val = float(raw_end)
+    except (ValueError, TypeError, OverflowError):
+        return "numerical_failure", None
     if not math.isfinite(val) or val < 0.0:
         return "numerical_failure", None
     return "feasible", val
@@ -226,7 +259,7 @@ def monte_carlo_endurance(
     library: ComponentLibrary | None,
     n_samples: int = 200,
     seed: int = 42,
-    sample_evaluator: Callable[..., dict[str, Any]] | None = None,
+    sample_evaluator: Callable[..., dict[str, Any] | None] | None = None,
 ) -> UQResult:
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1")
@@ -235,10 +268,8 @@ def monte_carlo_endurance(
             raise ValueError("design and library are required unless sample_evaluator is provided")
         sampler = EnduranceSampler(design, library)
         eval_fn = sampler.evaluate
-        max_dur_s = sampler.max_duration_s
     else:
         eval_fn = sample_evaluator
-        max_dur_s = None
 
     rng = np.random.default_rng(seed)
 
@@ -252,8 +283,10 @@ def monte_carlo_endurance(
         "numerical_failure": 0,
         "censored": 0,
         "missing_result": 0,
+        "cancelled": 0,
+        "unknown": 0,
     }
-    censored_horizon: float | None = max_dur_s
+    censored_horizon: float | None = None
     for _ in range(n_samples):
         kwargs = {
             key: float(1.0 + rng.uniform(-unc, unc))
@@ -261,9 +294,13 @@ def monte_carlo_endurance(
         }
         r = eval_fn(**kwargs)
         outcome, val = _classify_sample_outcome(r)
-        counts[outcome] = counts.get(outcome, 0) + 1
-        if outcome == "censored" and isinstance(r, dict) and r.get("censored_at_s") is not None:
-            censored_horizon = float(r["censored_at_s"])
+        counts[outcome] += 1
+        if outcome == "censored":
+            # A single reported horizon is meaningful only if all limits agree.
+            if counts["censored"] == 1:
+                censored_horizon = val
+            elif censored_horizon != val:
+                censored_horizon = None
         if outcome == "feasible" and val is not None:
             samples.append(val)
     arr = np.array(samples, dtype=float)
@@ -312,6 +349,8 @@ def monte_carlo_endurance(
         n_numerical_failure=counts["numerical_failure"],
         n_censored=n_cens,
         n_missing=counts["missing_result"],
+        n_cancelled=counts["cancelled"],
+        n_unknown=counts["unknown"],
         p_feasible_model=(n_feas / n_eval) if n_eval > 0 else None,
         p_feasible_or_censored_model=((n_feas + n_cens) / n_eval) if n_eval > 0 else None,
         statistics_scope=("CONDITIONAL_ON_FEASIBLE_UNCENSORED_SAMPLES" if n_feas > 0 else "UNAVAILABLE_ZERO_FEASIBLE_SAMPLES"),
