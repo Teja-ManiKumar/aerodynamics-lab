@@ -2,6 +2,12 @@
 
 The owner’s full F8 audit and repair assignment has **145 numbered sections**, from “Your assignment” through “Owner-facing final summary.” All 145 section numbers and titles match the [historical requirement ledger](../review/astra-f8-rc20/requirements.json). The objective attachment checked for this comparison has SHA-256 `894d3c044f2c1c41daf59dd134b24a54ae2696ccf5cb8fd04be0cba291630caa`.
 
+The active attachment has SHA-256 `82f72abdd269504a45fef9d69995675c68cff283e707db2a1f84a1d127d2705c`. The material from the product heading through the end matches the earlier attachment after trimming outside whitespace. Independent extraction returned every integer from 1 to 145 once. All 145 titles match the original ledger.
+
+The present section review has individually confirmed §124 and §127. All 192 findings have an explicit disposition and all five local governance commands passed at `b4aa48d24da79c7f9380547e8500aa83c2884776`. The other 143 sections include 134 open reviews and nine recorded restrictions. Open includes prior work that still needs a full check against the corrected candidate. This count measures the current evidence review. The historical ledger uses separate classifications.
+
+The latest reconciled census at that source covers 2,123 product sites and 769 interface controls. Of those, 404 product sites and 362 controls have scoped observations. 1,675 product sites and 407 controls await testing, with another 44 sites outside desktop applicability. The 653 distinct scientific candidates yield 655 verification rows, including two functions with more than one case. Forty-four rows have scoped comparisons and 611 remain untested. The matrices bind carried observations to their actual sources. The controls are a subset of the product census. The persistent ledger and coverage tables are under `.local/results/astra-f8-remaining/rc43-current/reconciled/`.
+
 The historical ledger classifies 109 sections as scoped, 27 as recorded and nine as restricted. Each has a written disposition. There is no verified percentage of assignment completion. Sections differ in scope and several require complete evidence across many controls, workflows or platforms. The defect count in the [current register](ASTRA_COMPLETE_DEFECT_REGISTER_CURRENT.json) measures individual historical and newly discovered software findings. The 150 canonical roadmap tasks are a third count. The earlier 34-section assignment belongs to the preserved independent audit of source `71618ed4`.
 
 | Assignment sections | Evidence and outstanding work |

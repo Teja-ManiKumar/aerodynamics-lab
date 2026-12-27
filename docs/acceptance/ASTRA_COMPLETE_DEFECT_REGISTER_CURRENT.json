@@ -1,6 +1,6 @@
 {
-  "source": "68cb173d294d6c091ff6578aef0cb86489c55a4a",
-  "latest_packaged_source": "ae2de38b9f2c98515ab831834fcabed727ce68b4",
+  "source": "b4aa48d24da79c7f9380547e8500aa83c2884776",
+  "latest_packaged_source": "68cb173d294d6c091ff6578aef0cb86489c55a4a",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -89,10 +89,11 @@
     "ASTRA-F8-RC37-PLATFORM-AND-FIXTURE.md",
     "ASTRA-F8-VAULT-AND-CLEARANCE.md",
     "ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md",
-    "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md"
+    "ASTRA-F8-RC40-REPLAY-AND-RECONCILIATION.md",
+    "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 173,
+    "FIXED_AND_REGRESSION_VERIFIED": 175,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -3684,7 +3685,7 @@
         "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
         "observed": "The archived trainer was edited with the catalogue aluminium inputs and reopened as alu_6061_t6 at 68.9 GPa with its project and engineering identities intact.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
-        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "archive_sha256": "fda9b208af860b11f89e67f018e9b39efa1cb8b98f29fea671cfbc1d05418dc7",
         "current_disposition_scope": "Headless Windows project workflow with aluminium 6061-T6."
       }
     },
@@ -3885,7 +3886,7 @@
         "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
         "observed": "Alternating between the archived trainer and aluminium plate restored only the records from the open document, including original solver identities and convergence labels. Newly saved projects reproduced the same isolation.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
-        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "archive_sha256": "fda9b208af860b11f89e67f018e9b39efa1cb8b98f29fea671cfbc1d05418dc7",
         "current_disposition_scope": "Archived and newly saved native project files on Windows."
       }
     },
@@ -3931,7 +3932,7 @@
         "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
         "observed": "A real Python VLM and wingbox run marked its new occurrence CURRENT immediately and after reopen, with matching engineering and result digests. The earlier occurrence stayed stale.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
-        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "archive_sha256": "fda9b208af860b11f89e67f018e9b39efa1cb8b98f29fea671cfbc1d05418dc7",
         "current_disposition_scope": "Locked CAD worker and Windows trainer case."
       }
     },
@@ -4063,7 +4064,7 @@
         "verified_source": "4a11acf95096de070be1a7a5a4a11cdf09a11dba",
         "observed": "A viscous solve following a structural solve saved fluid coefficients and omitted the earlier stress and displacement. Both occurrences retained separate result hashes when reopened.",
         "evidence_archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip",
-        "archive_sha256": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7",
+        "archive_sha256": "fda9b208af860b11f89e67f018e9b39efa1cb8b98f29fea671cfbc1d05418dc7",
         "current_disposition_scope": "Native nonlinear and viscous solver sequence on a rounded plate and the saved project path."
       }
     },
@@ -10647,7 +10648,7 @@
         ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip"
       ],
       "archive_sha256": {
-        "ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip": "fda9b208af860b11f89e67f62ee5793ba320f85a23ec411cfbc1d05418dc7"
+        "ASTRA_EVIDENCE_4a11acf_VERSION_CONFLICT.zip": "fda9b208af860b11f89e67f018e9b39efa1cb8b98f29fea671cfbc1d05418dc7"
       },
       "historical_claim": {}
     },
@@ -11678,6 +11679,60 @@
       "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "Scoped Linux bundled-runtime test with the committed services overlay and a macOS resource layout test. Physical macOS and additional hardware remain unqualified.",
       "evidence": ["ASTRA-F8-FOLLOWUP-VAULT-TOLERANCE-PLANING.md"],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A139",
+      "severity": "High",
+      "origin": "F8 analytical uncertainty recheck",
+      "description": "Covariance admission depends on absolute units and can accept invalid uncertainty inputs or reject a valid comparison after rescaling.",
+      "reproduction": "Propagate X−Z with diagonal variances 1e-18 and cross-covariance 2e-18. Compare unit residuals with a one-dimensional negative variance. Rescale the two coordinates of a valid comparison independently.",
+      "expected_result": "Reject invalid covariance before using it. Preserve the comparison distance under a change of units.",
+      "baseline_actual_result": "The invalid pair gave a propagated variance of −2e-18 with reported standard deviation zero. A negative input variance produced a negative squared distance near −1e18. A valid mixed-scale comparison was rejected.",
+      "root_cause": "Covariance validation used a shared absolute tolerance with a floor of one, and the comparison conditioned the unscaled dimensional matrix.",
+      "source_locations": ["packages/physics/validation/uq.py"],
+      "implemented_repair": ["Admit covariance using dimensionless correlations and enforce variance and zero-variance cross-term constraints.", "Whiten standardized comparison residuals through a positive definite correlation matrix."],
+      "relevant_commit": ["ff3802a464a77e3bbf70afe34747b31e9ff354e9"],
+      "post_repair_result": "Thirty-three acceptance and credibility tests passed. Synthetic Windows and WSL replays rejected all six invalid inputs and reproduced squared distance 4/3 before and after rescaling and propagated variance 3.",
+      "regression_test": ["uq-covariance/red.xml", "uq-covariance/red-distance.xml", "uq-covariance/final.xml", "uq-covariance/windows-replay.json", "uq-covariance/wsl-replay.json"],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Scoped synthetic numerical and input-admission evidence. First-order propagation remains inapplicable where local derivatives vanish and no physical qualification is granted.",
+      "evidence": ["ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md"],
+      "archive_sha256": {},
+      "historical_claim": {}
+    },
+    {
+      "id": "A140",
+      "severity": "High",
+      "origin": "F8 uncertainty unit-invariance recheck",
+      "description": "Independent first-order variance sensitivities changed when a constant offset or unit conversion was applied to the same response.",
+      "reproduction": "Evaluate X + sqrt(3) Z for independent standard normals with seed 1729 and 16384 draws. Repeat with offset 1e6, then with multiplier 1e-12. Return NaN on a mixed sample in a separate run.",
+      "expected_result": "Retain dimensionless first-order indices under output translation and nonzero scaling. Refuse nonfinite evaluations.",
+      "baseline_actual_result": "Ordinary indices were 0.255655 and 0.740517. The shifted response returned two zeroes. Tiny-scale output gave two undefined values. A nonfinite hybrid was silently clipped.",
+      "root_cause": "The uncentered response multiplied a nonzero finite-sample difference. A dimensional variance floor suppressed small but nonconstant signals. Hybrid responses reached clipping without a finite check.",
+      "source_locations": [
+        "packages/physics/validation/uq.py"
+      ],
+      "implemented_repair": [
+        "Center the sampled response in the covariance numerator, admit positive representable variance and reject nonfinite sample and hybrid outputs."
+      ],
+      "relevant_commit": [
+        "b4aa48d24da79c7f9380547e8500aa83c2884776"
+      ],
+      "post_repair_result": "Three new red tests and 36 passing tests after repair. Windows and WSL reproduced 0.255562 and 0.740249 under both transformations within 1e-8.",
+      "regression_test": [
+        "uq-covariance/sensitivity-red.xml",
+        "uq-covariance/combined-final.xml",
+        "uq-covariance/accounting-and-sensitivity-bad.json",
+        "uq-covariance/accounting-and-sensitivity-fixed-windows.json",
+        "uq-covariance/accounting-and-sensitivity-fixed-wsl.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Independent Gaussian inputs with an additive response and fixed random draws. Sampling uncertainty and physical applicability require their own evidence.",
+      "evidence": [
+        "ASTRA-F8-COVARIANCE-AND-RC41-ANALYTICAL-RECHECK.md"
+      ],
       "archive_sha256": {},
       "historical_claim": {}
     }
