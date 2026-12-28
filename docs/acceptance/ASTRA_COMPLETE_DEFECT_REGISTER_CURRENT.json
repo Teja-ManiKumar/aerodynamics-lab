@@ -1,6 +1,6 @@
 {
   "source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
-  "latest_packaged_source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
+  "latest_packaged_source": "2cdbdc583e7b9344fc663e779133285bef5fb132",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -104,7 +104,8 @@
     "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md",
     "ASTRA-F8-ATMOSPHERE-REPLAY.md",
     "ASTRA-F8-N03-ORIGINAL-PROJECT-REPLAY.md",
-    "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md"
+    "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md",
+    "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 199,
@@ -3154,6 +3155,14 @@
         "archive_sha256": "72efc2a4782e0541ad920a4baff7cf15fb4624956d16d4da4ca8a2937b086deb",
         "verified": "Exact positive volume integration verified in a closed microcell. At 192 iterations the stock quad still misses mass and momentum convergence thresholds for both solver variants. Higher CFL (3.5) aborted nonfinite.",
         "remaining_limitation": "Stationary conformal flow remains a partial screening result. The structured viscous path still refuses split cells; convergence, grid independence and physical validation remain open."
+      },
+      "archived_surface_replay": {
+        "source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
+        "report": "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_12ae2844_ARCHIVED_QUAD_CFD.zip",
+        "archive_sha256": "a05161c5ba5102418b9400fa3c398abb91be02140769d2e35a0bb5d21cb15819",
+        "verified": "The original 57-solid, 3676-triangle surface reproduces the 9.351631349296952e-7 m3 represented volume and 0.00128421239330066 m2 wall area on unaligned Medium. The archived grid underrepresented at least 99.6485 percent of the volume of the largest component alone. All five current results refuse numerical admission. The finest aligned grid sampled every component and refused because 63 bricks contained multiple fluid fragments.",
+        "remaining_limitation": "The replay uses the original serialized surface with current flow settings and retains historical flow results separately. Structured viscous CFD remains unavailable for the tested geometry."
       }
     },
     {
