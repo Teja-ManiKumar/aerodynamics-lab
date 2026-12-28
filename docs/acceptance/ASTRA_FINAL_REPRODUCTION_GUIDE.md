@@ -20,6 +20,8 @@ The archived `ASTRA_EVIDENCE_2cdbdc58_ATMOSPHERE_REPLAY.zip` in `.local/results/
 
 The current candidate scripts under `.local/results/astra-f8-remaining/rc57-current/` preserve Windows and Ubuntu build and package commands, the offline package endpoint check and the comparison of packaged results. The Windows rebuild checks the isolated RC56 state and cleans the compiled outputs before rebuilding. To replay the CFD geometry predicates, run `ctest_mms_vv.exe --f8-fast`. For the original quad surface, use `replay-n04.py` from the evidence directory with the locked backend interpreter and the repository root as the working directory. [Original quad input and refusal checks](ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md)
 
+Use the same interpreter and working directory for `replay-n08.py`. It opens the original archived quad project, checks refusal of its saved composite law, and compares the workbench's frame mass to independent triangle integration at three grid resolutions. `collect-final-verification.py` assembles the current machine-readable checkpoint with receipt hashes and names any evidence still pending. [Frame mass and gravity replay](ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md)
+
 ## Historical baseline and RC45 checkpoint
 
 The preserved F8 baseline is tied to repository commit `3cd987b6ce36a4e5071d58aff0aede76d293aeee`. Its historical `dist/AerodynamicsLab-F8-RC-win64.zip` receipt records SHA-256 `26cbf7e4e2992d12861449c6e0779d9a49e46b304e871beb51ac517f5b3ef424`. The ZIP was unavailable for this recheck. The extracted binary and historical receipt remain available. The [original reproduction guide](../review/astra-f8-rc20/ASTRA_FINAL_REPRODUCTION_GUIDE.md) gives the baseline procedures and source-stamp discrepancy.

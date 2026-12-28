@@ -105,7 +105,8 @@
     "ASTRA-F8-ATMOSPHERE-REPLAY.md",
     "ASTRA-F8-N03-ORIGINAL-PROJECT-REPLAY.md",
     "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md",
-    "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md"
+    "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md",
+    "ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 199,
@@ -3608,6 +3609,14 @@
         "archive_sha256": "947feb1ba2f821301ca481b8aad4a85fec36588f35ceff143d42d82c4a44eb82",
         "verified": "Three exact single-solid projects and two materials reproduce the independent tessellation mass and first moments. The workbench mesh masses differ from exact B-rep masses by 0.18–0.28%. The analytical tetrahedron verifies gravity force and moment at two grids, and the inflated reference still fails the mass gate.",
         "remaining_limitation": "Cut-cell stiffness and stress remain screening. Joint loads, broader topology, assumed aerodynamic force and independent physical qualification remain open."
+      },
+      "rc57_archived_frame_mass": {
+        "source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
+        "report": "ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md",
+        "archive": ".local/results/astra-f8-remaining/ASTRA_EVIDENCE_12ae2844_ARCHIVED_QUAD_MASS.zip",
+        "archive_sha256": "5e26d203010686b7aef5abec12f577a404e97522ab1c66d2f4e1ac89d3744988",
+        "verified": "The original project refuses the archived mixed-material damage law. With explicit isotropic frame screening, the workbench and three grid evaluations match 1.109135250649687 kg and -48.946055426 N against independent component geometry integration. All runs withhold engineering acceptance and factors of safety.",
+        "remaining_limitation": "The accepted numerical iteration covers frame self-weight and retains mesh-dependent displacement and stress. Full assembly stiffness, joints, carried loads and pressure transfer remain unsupported."
       }
     },
     {
