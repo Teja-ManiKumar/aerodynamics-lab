@@ -157,7 +157,11 @@ def run_authoritative_desktop_simulation(
     if duration_s <= 0 or not math.isfinite(duration_s):
         raise ValueError("Simulation duration must be > 0")
 
-    steps = max(1, math.ceil(duration_s / requested_dt_s - 1e-12))
+    requested_steps = duration_s / requested_dt_s
+    if not math.isfinite(requested_steps):
+        raise ValueError("step_budget_exceeded: unrepresentable step count")
+    # A rounded quotient just above an integer must not create an extra zero-length tick.
+    steps = max(1, math.ceil(math.nextafter(requested_steps, 0.0)))
     if steps > step_budget:
         raise ValueError(f"step_budget_exceeded: requested {steps} steps > step_budget {step_budget}")
 
@@ -266,7 +270,7 @@ def run_authoritative_desktop_simulation(
     abort_kind: str | None = None
     max_quat_drift = 0.0
     t = 0.0
-    effective_dt = duration_s / steps
+    last_step_dt = 0.0
     kp_z = 3.5 * plant.body.mass_kg
     kd_z = 4.0 * plant.body.mass_kg
 
@@ -296,8 +300,10 @@ def run_authoritative_desktop_simulation(
                     [float(np.interp(t, wx_wind_times, wx_gusts[:, ax])) for ax in range(3)],
                     dtype=float,
                 )
+        # The controller samples at the beginning of the interval. Only the last
+        # integration step can be shorter than the requested controller period.
+        next_t = duration_s if step_idx + 1 == steps else (step_idx + 1) * requested_dt_s
         h = min(requested_dt_s, duration_s - t)
-        effective_dt = h
         target_z = _mission_altitude_target(t, phases, initial_z)
         z_meas = float(state[2]) + (float(rng.normal(0.0, noise_std)) if noise_std > 0 else 0.0)
         vz = float(state[5])
@@ -315,7 +321,7 @@ def run_authoritative_desktop_simulation(
 
         # Simple causal pack sag proportional to total electrical current estimate.
         est_current_a = float(np.sum(thrust_cmd)) * 1.4
-        v_bus = max(0.0, 25.2 - 0.05 * est_current_a - 0.015 * step_idx * h)
+        v_bus = max(0.0, 25.2 - 0.05 * est_current_a - 0.015 * t)
         if v_bus < limits["min_bus_voltage_v"]:
             verdicts["battery"] = "FAIL"
             abort_kind = "physical_limit"
@@ -331,7 +337,8 @@ def run_authoritative_desktop_simulation(
         max_quat_drift = max(max_quat_drift, abs(float(np.linalg.norm(q_raw)) - 1.0))
         state = normalize_state(raw_next)
         state[6:10] = normalize(state[6:10])
-        t = (step_idx + 1) * h if abs((step_idx + 1) * h - duration_s) > 1e-12 else duration_s
+        t = next_t
+        last_step_dt = h
         times.append(t)
         states.append(state.copy())
         thrust_history.append(thrust_cmd.copy())
@@ -341,16 +348,32 @@ def run_authoritative_desktop_simulation(
     states_arr = np.vstack(states)
     thrust_arr = np.vstack(thrust_history)
 
-    # One single-step RK4 Richardson error proxy against half-step on last state/thrust.
-    half = effective_dt * 0.5
-    s_half = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t, state, half)
-    s_half = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t + half, s_half, half)
-    s_full = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t, state, effective_dt)
-    num_err_est = float(np.linalg.norm(s_half[:6] - s_full[:6]) / 15.0)
+    completed_steps = len(times) - 1
+    effective_dt = t / completed_steps if completed_steps else 0.0
+    # Replay the last accepted interval with the same frozen inputs. The position
+    # error is in metres, so velocity components do not belong in this norm.
+    num_err_est = None
+    if completed_steps and abort_kind is None:
+        half = last_step_dt * 0.5
+        start_t = times[-2]
+
+        def held_derivative(_t: float, x: np.ndarray) -> np.ndarray:
+            return plant.derivs(x, thrust_arr[-1], gravity=True)
+
+        s_half = rk4_step(held_derivative, start_t, states_arr[-2], half)
+        s_half = rk4_step(held_derivative, start_t + half, s_half, half)
+        num_err_est = float(np.linalg.norm(s_half[:3] - state[:3]) / 15.0)
 
     status = "failed" if abort_reason else ("inconclusive" if unverified else "completed")
+    # Preserve the exported nanosecond grid where it represents the actual
+    # clock. Keep full precision for intervals that rounding would merge.
+    timestamps = times
+    if requested_dt_s == round(requested_dt_s, 9):
+        rounded = [round(v, 9) for v in times[:-1]] + [t]
+        if all(b > a for a, b in zip(rounded, rounded[1:])):
+            timestamps = rounded
     telemetry = {
-        "t": [round(float(v), 9) for v in times],
+        "t": timestamps,
         "x": states_arr[:, 0].tolist(),
         "y": states_arr[:, 1].tolist(),
         "z": states_arr[:, 2].tolist(),
@@ -368,9 +391,11 @@ def run_authoritative_desktop_simulation(
         "integrator": "rk4_float64",
         "requested_dt_s": requested_dt_s,
         "effective_dt_s": effective_dt,
-        "step_count": len(times) - 1,
+        "effective_dt_basis": "elapsed_time_per_accepted_step" if completed_steps else "no_accepted_steps",
+        "last_step_dt_s": last_step_dt,
+        "step_count": completed_steps,
         "step_budget": step_budget,
-        "solver_rate_hz": round(1.0 / effective_dt, 3),
+        "solver_rate_hz": round(completed_steps / t, 3) if completed_steps else 0.0,
         "quaternion_max_norm_drift": max_quat_drift,
         "numerical_error_estimate": num_err_est,
         "wall_elapsed_s": round(wall_elapsed_s, 6),
@@ -383,7 +408,9 @@ def run_authoritative_desktop_simulation(
     if unverified:
         upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
     budget_ok = (abort_kind != "budget_exceeded") and (wall_elapsed_s <= wall_budget_s) and ((len(times) - 1) <= step_budget)
-    local_diagnostic_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
+    local_diagnostic_ok = bool(
+        num_err_est is not None and math.isfinite(num_err_est) and num_err_est < 1e-2 and completed_steps >= 2
+    )
 
     # Whole-trajectory temporal qualification is never granted by user params or endpoint-only comparison.
     whole_traj_verified = False
@@ -421,8 +448,13 @@ def run_authoritative_desktop_simulation(
             r_fine = np.array(ref_res["final_position_m"], dtype=float)
             r_coarse = states_arr[-1, 0:3]
             endpoint_pos_diff_m = float(np.linalg.norm(r_fine - r_coarse))
-            endpoint_pos_est_m = float(endpoint_pos_diff_m / 15.0)
-            endpoint_pos_diagnostic_ok = bool(math.isfinite(endpoint_pos_est_m) and endpoint_pos_est_m < 1e-2)
+            # The 2^4 - 1 denominator assumes a uniform 2:1 refinement. A
+            # clipped final interval still permits comparing the endpoint states.
+            if math.isclose(effective_dt, requested_dt_s, rel_tol=1e-14) and math.isclose(
+                dt_ratio, 2.0, rel_tol=1e-14
+            ):
+                endpoint_pos_est_m = float(endpoint_pos_diff_m / 15.0)
+                endpoint_pos_diagnostic_ok = bool(math.isfinite(endpoint_pos_est_m) and endpoint_pos_est_m < 1e-2)
 
             v_fine = np.array([ref_tel["vx"][-1], ref_tel["vy"][-1], ref_tel["vz"][-1]], dtype=float)
             v_coarse = states_arr[-1, 3:6]
@@ -460,7 +492,7 @@ def run_authoritative_desktop_simulation(
         iterative_converged=False,
         iterative_applicable=False,  # Explicit RK4 time integration is non-iterative
         discretization_verified=False,
-        diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift) and (abort_kind != "numerical_failure"),
+        diagnostics_available=not unverified and num_err_est is not None and math.isfinite(num_err_est) and math.isfinite(max_quat_drift),
         independent_validation_accepted=False,
         limit_exceeded=(abort_kind == "physical_limit"),
         budget_exceeded=(not budget_ok),

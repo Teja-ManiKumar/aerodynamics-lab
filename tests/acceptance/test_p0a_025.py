@@ -67,6 +67,56 @@ def test_budget_refusal_preserves_project_without_corruption():
     assert proj.fingerprint() == before_sha
 
 
+@pytest.mark.parametrize(
+    ("duration", "period", "expected_times", "fine_steps"),
+    [
+        (0.021, 0.010, [0.0, 0.010, 0.020, 0.021], 5),
+        (0.025, 0.010, [0.0, 0.010, 0.020, 0.025], 5),
+        (0.0200000001, 0.010, [0.0, 0.010, 0.020, 0.0200000001], 5),
+        (0.007, 0.010, [0.0, 0.007], 2),
+        (0.030, 0.010, [0.0, 0.010, 0.020, 0.030], 6),
+    ],
+)
+def test_rk4_clock_and_bus_sag_use_elapsed_time_at_partial_endpoint(duration, period, expected_times, fine_steps):
+    project = _sample_project()
+    project.experiment.parameters["mission"]["phases"] = [
+        {"phase": "hover", "duration_s": duration, "target_altitude_m": 2.0}
+    ]
+    run = run_authoritative_desktop_simulation(project, dt_s=period, verify_temporal_refinement=True)
+    assert not run["result"]["aborted"]
+    trace = run["result"]["telemetry"]
+    assert trace["t"] == expected_times
+    for i, start_s in enumerate(expected_times[:-1], 1):
+        expected_voltage = 25.2 - 0.05 * 1.4 * sum(trace["motor_thrusts_n"][i]) - 0.015 * start_s
+        assert trace["v_bus_v"][i] == pytest.approx(expected_voltage, abs=1e-12, rel=0)
+    fidelity = run["execution_fidelity"]
+    steps = len(expected_times) - 1
+    assert fidelity["step_count"] == steps
+    assert fidelity["effective_dt_s"] == pytest.approx(duration / steps)
+    assert fidelity["solver_rate_hz"] == round(steps / duration, 3)
+    assert fidelity["last_step_dt_s"] == pytest.approx(duration - expected_times[-2])
+    diagnostic = run["multi_axis_evidence"]["refinement_diagnostics"]
+    assert diagnostic["coarse_effective_dt_s"] == pytest.approx(duration / steps)
+    assert diagnostic["fine_effective_dt_s"] == pytest.approx(duration / fine_steps)
+    assert diagnostic["effective_dt_ratio"] == pytest.approx(fine_steps / steps)
+    if fine_steps != 2 * steps:
+        assert diagnostic["endpoint_position_richardson_est_m"] is None
+        assert diagnostic["endpoint_position_diagnostic_ok"] is None
+        assert diagnostic["endpoint_position_diff_m"] >= 0.0
+    assert run["multi_axis_evidence"]["whole_trajectory_temporal_verified"] is False
+
+
+def test_rk4_cancel_before_first_step_has_no_fictitious_solver_rate_or_error():
+    run = run_authoritative_desktop_simulation(_sample_project(), cancel_check=lambda: True)
+    assert run["result"]["telemetry"]["t"] == [0.0]
+    assert run["multi_axis_evidence"]["abort_kind"] == "cancelled"
+    assert run["multi_axis_evidence"]["local_rk4_step_doubling_error_m"] is None
+    assert run["multi_axis_evidence"]["local_diagnostic_passed"] is False
+    assert run["execution_fidelity"]["step_count"] == 0
+    assert run["execution_fidelity"]["solver_rate_hz"] == 0.0
+    assert run["execution_fidelity"]["last_step_dt_s"] == 0.0
+
+
 def test_desktop_fidelity_panel_wiring():
     gd = (ROOT / "apps/desktop/main.gd").read_text(encoding="utf-8")
     for token in ('"Fidelity / Budgets"', "_open_fidelity_dialog", "execution_fidelity"):
