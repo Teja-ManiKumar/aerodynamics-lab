@@ -188,6 +188,49 @@ def test_section13_sbom_package_reconciliation_and_unknown_license(tmp_path: Pat
     assert sbom["reconciliation"]["bundled_python_distributions_count"] == 1
 
 
+def test_unix_sbom_tracks_staged_native_and_python_files(tmp_path: Path) -> None:
+    repo = tmp_path / "offline sources"
+    site = repo / "python_runtime/lib/python3.11/site-packages"
+    info = site / "cadquery-2.8.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: cadquery\nVersion: 2.8.0\n", encoding="utf-8")
+    (site / "example.so").write_bytes(b"compiled extension fixture")
+    lock = repo / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("cadquery==2.7.0\n", encoding="utf-8")
+    (repo / "LICENSE").write_text("inventory test license", encoding="utf-8")
+    (repo / "NOTICE").write_text("inventory test notice", encoding="utf-8")
+    native = repo / "apps/native/build/AerodynamicsLab"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native inventory fixture")
+    library = native.parent / "engineering-core/liblab_core.so"
+    library.parent.mkdir()
+    library.write_bytes(b"shared library fixture")
+    linux = stage_linux_appdir(tmp_path / "linux", repo_root=repo)
+    mac = stage_macos_app_bundle(tmp_path / "mac", repo_root=repo)
+    for bundle, resources, binary in (
+        (Path(linux["appdir"]), "usr/share/aerodynamics-lab", "usr/bin/AerodynamicsLab"),
+        (Path(mac["bundle"]), "Contents/Resources", "Contents/MacOS/AerodynamicsLab"),
+    ):
+        sbom = json.loads((bundle / resources / "SBOM_CycloneDX.json").read_bytes())
+        assert sbom["reconciliation"]["bundled_python_distributions_count"] == 1
+        assert sbom["reconciliation"]["declared_cad_lock_missing_from_bundle"] == []
+        assert sbom["reconciliation"]["bundled_cad_version_differences"] == [
+            {"name": "cadquery", "locked": "2.7.0", "bundled": "2.8.0"}
+        ]
+        assert sbom["notice_files"] == [f"{resources}/LICENSE", f"{resources}/NOTICE"]
+        assert sbom["license_sha256"] == hashlib.sha256((bundle / resources / "LICENSE").read_bytes()).hexdigest()
+        assert sbom["built_artifact_sha256"][binary] == hashlib.sha256(native.read_bytes()).hexdigest()
+        assert sbom["bundled_compiled_extensions_sample"] == [
+            f"{resources}/python_runtime/lib/python3.11/site-packages/example.so"
+        ]
+    linux_sbom = json.loads(
+        (Path(linux["appdir"]) / "usr/share/aerodynamics-lab/SBOM_CycloneDX.json").read_bytes()
+    )
+    library_sha256 = hashlib.sha256(library.read_bytes()).hexdigest()
+    assert linux_sbom["built_artifact_sha256"]["usr/lib/liblab_core.so"] == library_sha256
+
+
 def _write_fake_pe_exe(path: Path) -> None:
     """Write a minimal syntactically valid PE32+ (AMD64 / x86_64) header for arch inspection tests."""
     buf = bytearray(256)

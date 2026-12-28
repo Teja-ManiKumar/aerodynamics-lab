@@ -51,11 +51,11 @@ def _parse_npm_lock(lock_path: Path) -> list[dict[str, Any]]:
     return components
 
 
-def _scan_bundled_python_site_packages(package_dir: Path) -> tuple[list[dict[str, Any]], list[str]]:
+def _scan_bundled_python_site_packages(package_dir: Path, resources: Path) -> tuple[list[dict[str, Any]], list[str]]:
     """Inspect actual installed distributions and compiled extensions inside bundled python_runtime."""
     dists: list[dict[str, Any]] = []
     exts: list[str] = []
-    rt_dir = package_dir / "python_runtime"
+    rt_dir = resources / "python_runtime"
     if not rt_dir.is_dir():
         return dists, exts
     for dist_info in sorted(rt_dir.rglob("*.dist-info")):
@@ -92,9 +92,13 @@ def _scan_bundled_python_site_packages(package_dir: Path) -> tuple[list[dict[str
                 }
             )
     for item in sorted(rt_dir.rglob("*")):
-        if item.is_file() and item.suffix.lower() in (".pyd", ".so", ".dll", ".dylib"):
+        if _is_library(item) and item.is_file():
             exts.append(item.relative_to(package_dir).as_posix())
     return dists, exts
+
+
+def _is_library(path: Path) -> bool:
+    return path.suffix.lower() in (".pyd", ".so", ".dll", ".dylib") or ".so." in path.name.lower()
 
 
 def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> dict[str, Any]:
@@ -109,38 +113,60 @@ def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> di
         {"name": "occt-cadquery", "version": "7.9.3", "ecosystem": "c++/python-cad", "license": "LGPL-2.1", "lock_group": "cad_worker"},
     ]
 
-    license_file = repo_root / "LICENSE"
-    notices = ["LICENSE"]
-    if (repo_root / "NOTICE").is_file():
-        notices.append("NOTICE")
-    if (repo_root / "apps/desktop/bin/godot-cpp-LICENSE.txt").is_file():
-        notices.append("apps/desktop/bin/godot-cpp-LICENSE.txt")
-
     artifacts_sha256: dict[str, str] = {}
     bundled_runtime_dlls: list[str] = []
-    if package_dir is not None and package_dir.is_dir():
-        for cand in sorted(package_dir.iterdir()):
-            if cand.is_file() and (
-                cand.name in ("AerodynamicsLab.exe", "AerodynamicsLab") or cand.suffix.lower() in (".dll", ".so", ".dylib")
-            ):
+    if package_dir is not None:
+        resources = package_dir
+        binary_dirs = [package_dir]
+        if (package_dir / "usr/share/aerodynamics-lab").is_dir():
+            resources = package_dir / "usr/share/aerodynamics-lab"
+            binary_dirs = [package_dir / "usr/bin", package_dir / "usr/lib"]
+        elif (package_dir / "Contents/Resources").is_dir():
+            resources = package_dir / "Contents/Resources"
+            binary_dirs = [package_dir / "Contents/MacOS", package_dir / "Contents/Frameworks"]
+        for directory in binary_dirs:
+            if not directory.is_dir():
+                continue
+            for cand in sorted(directory.iterdir()):
+                is_library = _is_library(cand)
+                if not is_library and cand.name not in ("AerodynamicsLab.exe", "AerodynamicsLab"):
+                    continue
+                if not cand.is_file():
+                    continue
                 rel = cand.relative_to(package_dir).as_posix()
                 artifacts_sha256[rel] = sha256(cand.read_bytes()).hexdigest()
-                if cand.suffix.lower() in (".dll", ".so", ".dylib"):
+                if is_library:
                     bundled_runtime_dlls.append(rel)
+        bundled_py_dists, bundled_extensions = _scan_bundled_python_site_packages(package_dir, resources)
+        notices = [
+            file.relative_to(package_dir).as_posix()
+            for name in ("LICENSE", "NOTICE", "NOTICE_STANDALONE.txt", "apps/desktop/bin/godot-cpp-LICENSE.txt")
+            if (file := resources / name).is_file()
+        ]
     else:
+        resources = repo_root
+        bundled_py_dists, bundled_extensions = [], []
+        notices = ["LICENSE"]
+        if (repo_root / "NOTICE").is_file():
+            notices.append("NOTICE")
+        if (repo_root / "apps/desktop/bin/godot-cpp-LICENSE.txt").is_file():
+            notices.append("apps/desktop/bin/godot-cpp-LICENSE.txt")
         exe_p = repo_root / "apps" / "native" / "build" / "AerodynamicsLab.exe"
         lib_p = repo_root / "apps" / "native" / "build" / "engineering_core_build" / "liblab_core.a"
         for bin_p in (exe_p, lib_p):
             if bin_p.is_file():
                 artifacts_sha256[bin_p.relative_to(repo_root).as_posix()] = sha256(bin_p.read_bytes()).hexdigest()
 
-    bundled_py_dists, bundled_extensions = (
-        _scan_bundled_python_site_packages(package_dir) if package_dir is not None else ([], [])
-    )
-    lock_names = {d["name"].lower().replace("_", "-") for d in cad_deps}
-    bundled_names = {d["name"].lower().replace("_", "-") for d in bundled_py_dists}
-    declared_only = sorted(lock_names - bundled_names) if bundled_py_dists else sorted(lock_names)
-    extra_bundled = sorted(bundled_names - lock_names) if bundled_py_dists else []
+    license_file = resources / "LICENSE"
+    lock_versions = {re.sub(r"[-_.]+", "-", d["name"].lower()): d["version"] for d in cad_deps}
+    bundled_versions = {re.sub(r"[-_.]+", "-", d["name"].lower()): d["version"] for d in bundled_py_dists}
+    declared_only = sorted(lock_versions.keys() - bundled_versions.keys())
+    extra_bundled = sorted(bundled_versions.keys() - lock_versions.keys())
+    version_differences = [
+        {"name": name, "locked": lock_versions[name], "bundled": bundled_versions[name]}
+        for name in sorted(lock_versions.keys() & bundled_versions.keys())
+        if lock_versions[name] != bundled_versions[name]
+    ]
 
     all_components = native_deps + api_deps + cad_deps + web_deps + bundled_py_dists
     doc = {
@@ -163,6 +189,7 @@ def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> di
             "bundled_python_distributions_count": len(bundled_py_dists),
             "declared_cad_lock_missing_from_bundle": declared_only,
             "bundled_not_in_cad_lock": extra_bundled,
+            "bundled_cad_version_differences": version_differences,
             "build_and_web_only_groups": ["backend_api_worker", "npm"],
         },
         "counts": {
