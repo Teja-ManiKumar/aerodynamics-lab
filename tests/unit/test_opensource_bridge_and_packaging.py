@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "packages"), str(ROOT / "scripts")]
@@ -20,7 +23,7 @@ from physics.bridges.opensource_ecosystem import (  # noqa: E402
     parse_px4_log_csv,
     parse_xfoil_polar,
 )
-from package_unix_app import stage_linux_appdir, stage_macos_app_bundle  # noqa: E402
+from package_unix_app import LINUX_APPRUN, stage_linux_appdir, stage_macos_app_bundle  # noqa: E402
 
 
 def test_openvsp_vsp3_roundtrip() -> None:
@@ -145,6 +148,30 @@ def test_paraview_pvd_and_worker_cli(tmp_path: Path) -> None:
     )
     assert proc_svg.returncode == 0, proc_svg.stderr
     assert svg_dst.is_file() and "<svg" in svg_dst.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux AppDir launcher")
+@pytest.mark.parametrize("inherited", [None, "", "/opt/existing/lib"])
+def test_linux_launcher_uses_bundle_library_directory(tmp_path: Path, inherited: str | None) -> None:
+    appdir = tmp_path / "Aerodynamics Lab.AppDir"
+    entry = appdir / "AppRun"
+    executable = appdir / "usr/bin/AerodynamicsLab"
+    executable.parent.mkdir(parents=True)
+    entry.write_text(LINUX_APPRUN, encoding="utf-8")
+    executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$LD_LIBRARY_PATH\"\n", encoding="utf-8")
+    entry.chmod(0o755)
+    executable.chmod(0o755)
+    env = os.environ.copy()
+    env.pop("LD_LIBRARY_PATH", None)
+    if inherited is not None:
+        env["LD_LIBRARY_PATH"] = inherited
+    run = subprocess.run(
+        [str(entry)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=15,
+    )
+    expected = str(appdir / "usr/lib")
+    if inherited:
+        expected = f"{expected}:{inherited}"
+    assert run.stdout.strip() == expected
 
 
 def test_unix_packaging_recipes(tmp_path: Path) -> None:
