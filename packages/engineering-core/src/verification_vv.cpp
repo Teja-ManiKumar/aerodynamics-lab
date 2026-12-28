@@ -6859,10 +6859,22 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             c_aligned.allow_overlapping_multi_part = true;
             c_aligned.tri_solid_ids = qsid;
             const auto r_aligned = solve_viscous_3d_cfd(qv, qi, c_aligned);
+            // Four arms abut the hub at one complete cross-section apiece.
+            // Each hidden hub patch cancels the corresponding exposed arm tip.
+            constexpr double hub_side = 0.10, hub_depth = 0.08;
+            constexpr double arm_length = 0.28 - hub_side / 2.0;
+            constexpr double arm_width = 0.016, arm_depth = 0.012;
+            constexpr double reference_volume = hub_side * hub_side * hub_depth +
+                                                4 * arm_length * arm_width * arm_depth;
+            constexpr double reference_area = 2 * hub_side * hub_side + 4 * hub_side * hub_depth +
+                                              4 * 2 * arm_length * (arm_width + arm_depth);
             rep.thin_xframe_aligned_resolved_ok =
-                represents(r_aligned, 5, 0.00097664, 0.102752) &&
+                represents(r_aligned, 5, reference_volume, reference_area) &&
                 r_aligned.domain_geometry_resolved && r_aligned.mesh_mapping_verified &&
-                r_aligned.numerical_admissibility_ok && r_aligned.effective_volume_consistent;
+                r_aligned.numerical_admissibility_ok && r_aligned.effective_volume_consistent &&
+                r_aligned.redistribution_conservation_ok &&
+                std::isfinite(r_aligned.min_cut_alpha) && r_aligned.min_cut_alpha > 0 && r_aligned.min_cut_alpha <= 1 &&
+                std::isfinite(r_aligned.continuity_residual) && std::isfinite(r_aligned.momentum_residual);
             rep.frame_volume_m3 = r_aligned.represented_solid_volume_m3;
             rep.frame_wall_area_m2 = r_aligned.represented_wall_area_m2;
             rep.frame_flow_converged = r_aligned.converged;
@@ -6873,7 +6885,11 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             c_coarse.allow_overlapping_multi_part = true;
             c_coarse.tri_solid_ids = qsid;
             const auto r_coarse = solve_viscous_3d_cfd(qv, qi, c_coarse);
-            rep.coarse_xframe_unaligned_fails_closed_ok = !r_coarse.domain_geometry_resolved;
+            rep.coarse_xframe_unaligned_fails_closed_ok =
+                !r_coarse.domain_geometry_resolved && !r_coarse.valid && !r_coarse.numerical_admissibility_ok &&
+                !r_coarse.converged && !r_coarse.spatial_convergence_qualified && !r_coarse.physical_validation_ok &&
+                r_coarse.unresolved_component_count > 0 && r_coarse.mesh_status == MeshStatus::INSUFFICIENT_MESH_RESOLUTION &&
+                r_coarse.termination_reason == "UNRESOLVED_SUBGRID_COMPONENT";
 
             if (rep.thin_xframe_aligned_resolved_ok && rep.coarse_xframe_unaligned_fails_closed_ok) ++passed;
             else failed_shapes += "10(al=" + std::to_string(rep.thin_xframe_aligned_resolved_ok) + ",co=" + std::to_string(rep.coarse_xframe_unaligned_fails_closed_ok) + "),";

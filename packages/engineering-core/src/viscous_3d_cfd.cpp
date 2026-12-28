@@ -3531,6 +3531,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.physical_validation_ok = false;
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
     res.valid = res.numerical_admissibility_ok;
+    // The residual history remains available for diagnosis. An invalid domain cannot
+    // publish a converged study, even when the residuals on its surviving grid are small.
+    res.converged = res.converged && res.valid;
     res.geometry_diag_status = (res.valid && res.axis_bounds_valid && res.mesh_mapping_verified &&
                                 res.solid_contained_in_domain && std::isfinite(res.volume_error_rel) &&
                                 (!active_cut_cells || std::isfinite(res.area_error_rel)))
