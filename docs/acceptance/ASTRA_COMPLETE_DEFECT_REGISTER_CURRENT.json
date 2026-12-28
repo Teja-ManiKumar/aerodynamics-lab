@@ -1,5 +1,5 @@
 {
-  "source": "810dda00cd4b0a9d4ee67be035f641c41aa108aa",
+  "source": "2cdbdc583e7b9344fc663e779133285bef5fb132",
   "latest_packaged_source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
@@ -101,10 +101,11 @@
     "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md",
     "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md",
     "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md",
-    "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+    "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md",
+    "ASTRA-F8-ATMOSPHERE-REPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 195,
+    "FIXED_AND_REGRESSION_VERIFIED": 197,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12580,6 +12581,44 @@
         "evidence": [
           "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
         ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A161",
+        "severity": "High",
+        "origin": "Native coupled atmospheric physics",
+        "description": "The admitted high-altitude dry atmosphere held the 47 km geopotential state for every higher altitude.",
+        "reproduction": "Call both native coupled entry points at 50,000, 60,000 and 84,500 geometric meters MSL.",
+        "expected_result": "Density and the reconstructed pressure fall with height. The 47–51 km isothermal layer and cooling layers use their respective gradients.",
+        "baseline_actual_result": "At all three heights, the native environment case returned 270.65 K and 0.0014275266667897412 kg/m³.",
+        "root_cause": "The last branch capped geopotential height at 47,000 m while the input guard accepted up to 84,852 geometric m.",
+        "source_locations": ["packages/engineering-core/src/multiphysics_coupled.cpp"],
+        "implemented_repair": ["Evaluate all admitted standard-atmosphere layers. Apply the molar-mass correction above 80 km geometric to kinetic temperature and the specific gas constant."],
+        "relevant_commit": ["2cdbdc583e7b9344fc663e779133285bef5fb132"],
+        "post_repair_result": "At 60,000 m the coupled result returned 247.020885 K and 0.000309676187 kg/m³. All 32 native reference cases and the phase 8 test passed.",
+        "regression_test": ["packages/engineering-core/tests/test_mms_vv.cpp", "rc55-current/atmosphere-reference-results.json"],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Source-level reference comparison. Exact installed release and physical model acceptance remain open.",
+        "evidence": ["ASTRA-F8-ATMOSPHERE-REPLAY.md"],
+        "historical_claim": {}
+      },
+      {
+        "id": "A162",
+        "severity": "Medium",
+        "origin": "Python geometric atmosphere boundary",
+        "description": "The geometry-to-geopotential conversion rounded the maximum supported input above the limit.",
+        "reproduction": "Evaluate the standard atmosphere at 32161.903222980898 geometric meters MSL.",
+        "expected_result": "The exact 32,000 m geopotential endpoint is accepted in either altitude convention. The next geometric value outside the range is rejected.",
+        "baseline_actual_result": "The converted value was 32000.000000000004 m and the supported input raised ValueError.",
+        "root_cause": "Range checking occurred after a floating-point conversion whose rounding could cross the endpoint.",
+        "source_locations": ["packages/physics/environment/isa_atmosphere.py"],
+        "implemented_repair": ["Check the geometric range in the supplied coordinate and bound conversion roundoff for admitted inputs."],
+        "relevant_commit": ["2cdbdc583e7b9344fc663e779133285bef5fb132"],
+        "post_repair_result": "Both geometric endpoints agree with the corresponding geopotential inputs, and the next out-of-range representable inputs are refused. Seven focused Python tests and all 23 independent Python cases passed.",
+        "regression_test": ["tests/unit/test_phase8_multiphysics_env.py", "rc55-current/atmosphere-reference-results.json"],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Source-level reference comparison. Exact installed release verification remains open.",
+        "evidence": ["ASTRA-F8-ATMOSPHERE-REPLAY.md"],
         "historical_claim": {}
       }
   ],
