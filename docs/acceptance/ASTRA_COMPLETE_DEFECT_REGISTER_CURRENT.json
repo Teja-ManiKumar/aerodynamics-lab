@@ -1,6 +1,6 @@
 {
-  "source": "6187c78352d635f1016c75b8253bdf73e39cf031",
-  "latest_packaged_source": "6187c78352d635f1016c75b8253bdf73e39cf031",
+  "source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
+  "latest_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -97,10 +97,11 @@
     "ASTRA-F8-CAD-AND-MASS-REPLAY.md",
     "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md",
     "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md",
-    "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md"
+    "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md",
+    "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 184,
+    "FIXED_AND_REGRESSION_VERIFIED": 188,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12216,6 +12217,142 @@
           "linux_rc48_baseline": "7c002e09e50f8d7a5a0632296b4ade18149a38c62c4e2f069602568f3422ca01",
           "linux_rc50": "7e6d1e7c43dc4fa7f2f911805a7b694efd2cadcd226d4ed72450d178831a563c"
         },
+        "historical_claim": {}
+      },
+      {
+        "id": "A150",
+        "severity": "Medium",
+        "origin": "Linux RC50 release inventory",
+        "description": "Staged Unix inventory omitted installed Python distributions and hashes for native executables.",
+        "reproduction": "Compare the RC50 archive members and metadata to its embedded SBOM.",
+        "expected_result": "Record the staged Python and native artifacts at their real bundle paths.",
+        "baseline_actual_result": "The Linux archive held 86 Python distribution records and 906 compiled runtime files. The inventory reported zero distributions and omitted the native executable hash.",
+        "root_cause": "Inventory discovery assumed the Windows resource root for both Unix layouts.",
+        "source_locations": [
+          "scripts/export_sbom.py"
+        ],
+        "implemented_repair": [
+          "Discover the AppDir and .app resource trees, compiled files, exact native paths and notices."
+        ],
+        "relevant_commit": [
+          "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9"
+        ],
+        "post_repair_result": "Linux RC51 reconciled all 86 distribution records, 906 compiled runtime files, the executable hash and license paths. All 13,852 archived files matched staging. The native AppDir and bundled workers launched successfully.",
+        "regression_test": [
+          "tests/unit/test_phase12_release_qualification.py",
+          "runtime-origin/sbom-baseline-linux/archive-inventory.json",
+          "runtime-origin/linux-rc51/archive-inventory.json",
+          "runtime-origin/linux-rc51/verified.json",
+          "runtime-origin/sbom-locked-focused.log"
+        ],
+        "remaining_limitation": "The macOS layout received fixture verification. macOS runtime and signing require platform access. A153 addresses the separate lock comparison exposed by RC51.",
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+        ],
+        "historical_claim": {},
+        "archive_sha256": {
+          "linux_rc51": "30dfd5d27c648154afb71f91e5101f51b7ad86d40d32c89dbb89ee59b6b35715"
+        }
+      },
+      {
+        "id": "A151",
+        "severity": "High",
+        "origin": "Authoritative desktop time and voltage telemetry",
+        "description": "Four tested nonaligned mission durations produced backward final timestamps and incorrect modeled voltage.",
+        "reproduction": "Use intervals of 0.004 and 0.010 s and compare against an independently calculated clock, instantaneous bus sag and exact final time.",
+        "expected_result": "Every accepted step has increasing elapsed time and the final row coincides with the requested endpoint.",
+        "baseline_actual_result": "At 0.810 s the recorded endpoint jumped from 0.808 to 0.406 s. Three other reproduced cases also moved backward. The largest final voltage-formula error was 0.009 V in the six-case fixture.",
+        "root_cause": "The runner multiplied the step index by the shortened final interval and reused that value for the sag term. The local error estimate mixed position and velocity.",
+        "source_locations": [
+          "packages/physics/scenarios/desktop_runner.py"
+        ],
+        "implemented_repair": [
+          "Advance from the elapsed clock and use the actual final interval.",
+          "Calculate rate from accepted elapsed time and the local norm from position components. Omit the uniform-grid endpoint estimate on clipped grids."
+        ],
+        "relevant_commit": [
+          "80d44f85c8e1329bda1913a0c22d049bd7ffd73a"
+        ],
+        "post_repair_result": "All six requested endpoints and bus-voltage checks matched. The aligned reference kept its exact telemetry digest. The focused clock and nearby acceptance suite had 22 passes.",
+        "regression_test": [
+          "tests/acceptance/test_p0a_025.py",
+          "fractional-flight-clock/lineage.json",
+          "fractional-flight-clock/replay.py",
+          "fractional-flight-clock/fixed-clock.xml"
+        ],
+        "remaining_limitation": "This diagnostic uses a position-only local proxy and modeled pack voltage. Physical battery validation and whole-trajectory qualification remain open.",
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+        ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A152",
+        "severity": "High",
+        "origin": "Offline run-mission and simulate command replay",
+        "description": "Authored phase boundaries, clocked sensor inputs, force pulses and manual thrust could be lost or ignored.",
+        "reproduction": "Run an authored 0.011 s and 0.013 s phase pair with 0.010 s controller period. Vary pulse timing, sample rate, latency, noise, throttle and pitch individually.",
+        "expected_result": "Supported inputs affect the appropriate actuator or observation through the simulation clock. Unsupported inputs are refused before a completed result is written.",
+        "baseline_actual_result": "The reduced run ended at 0.020 s, both runners missed the 0.011 s transition, and the desktop altitude trace remained identical for five varied inputs. Both accepted unsupported nonzero pitch.",
+        "root_cause": "The reduced runner rounded phase durations and sampled pulse state once per tick. The desktop runner did not consume authored sensor frequency, latency, noise, throttle or force.",
+        "source_locations": [
+          "packages/physics/scenarios/mission_authoring.py",
+          "packages/physics/scenarios/desktop_runner.py"
+        ],
+        "implemented_repair": [
+          "Split control intervals at exact phase transitions and plant intervals at force edges.",
+          "Deliver deterministic sample-and-hold observations, apply prescribed throttle, and refuse unsupported attitude and reduced-model lateral inputs."
+        ],
+        "relevant_commit": [
+          "d353269ea05588bfb758fb627ca5a83eb7a8076b"
+        ],
+        "post_repair_result": "Both clocks contain 0.011 s and finish at 0.024 s. The extended suite passed 64 tests. The isolated 13-case command replay checked saved JSON, pulse impulse, world axes and input refusals.",
+        "regression_test": [
+          "tests/acceptance/test_p0a_022.py",
+          "fractional-flight-clock/mission-before.json",
+          "fractional-flight-clock/mission-after.json",
+          "fractional-flight-clock/dispatcher.json",
+          "fractional-flight-clock/mission-extended.xml"
+        ],
+        "remaining_limitation": "The altitude sensor and throttle are screening models. Nonzero manual pitch and lateral force in the vertical-only solver remain explicitly unsupported.",
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+        ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A153",
+        "severity": "Medium",
+        "origin": "Staged Linux RC51 lock reconciliation",
+        "description": "Universal lock selectors and separately installed vendored metadata could misreport worker dependency drift.",
+        "reproduction": "Compare the independently streamed RC51 metadata to its reconciliation summary. Ask its isolated Python interpreter for direct versions.",
+        "expected_result": "Attribute every metadata record to its own path. Compare direct installs with the applicable Python and platform requirement.",
+        "baseline_actual_result": "RC51 reported five false version differences and a missing Windows-only colorama package on Linux. Its nested setuptools copies of packaging and more-itertools shadowed the matching direct versions.",
+        "root_cause": "Parsing discarded environment markers. A name-to-version dictionary let recursive metadata overwrite the worker version.",
+        "source_locations": [
+          "scripts/export_sbom.py"
+        ],
+        "implemented_repair": [
+          "Select universal lock entries using the staged CPython and OS selectors and report unresolved entries when runtime details are missing.",
+          "Keep metadata paths and direct-install classification for every observed distribution."
+        ],
+        "relevant_commit": [
+          "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7"
+        ],
+        "post_repair_result": "Replay preserved all 86 records from Linux and 72 from Windows. Both matched applicable pinned requirements without missing entries or differences. The eight-test focused regression passed.",
+        "regression_test": [
+          "tests/unit/test_phase12_release_qualification.py",
+          "runtime-origin/staged-inventory-replay.json",
+          "runtime-origin/sbom-targets.xml"
+        ],
+        "remaining_limitation": "The actual Pillow advisory remains open. Markers are qualified for the checked universal CAD lock and CPython bundle layouts.",
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+        ],
         "historical_claim": {}
       }
   ],
