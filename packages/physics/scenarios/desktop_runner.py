@@ -28,6 +28,7 @@ from physics.environment.adverse_weather import (
 from physics.integration.rk4 import rk4_step
 from physics.propulsion.dataset import PowertrainDataset
 from physics.propulsion.loader import ComponentLibrary
+from physics.scenarios.mission_authoring import AltitudeSensor, MissionPlan, force_intervals, mission_intervals
 from physics.validation.credibility import propagate_upstream_qualification
 
 R_SPECIFIC_DRY_AIR = 287.058
@@ -146,13 +147,13 @@ def run_authoritative_desktop_simulation(
     )
     provenance = capture_provenance()
     params = dict(project.experiment.parameters or {})
-    mission = params.get("mission") if isinstance(params.get("mission"), dict) else None
+    mission = MissionPlan.model_validate(params["mission"]) if "mission" in params else None
 
-    requested_dt_s = float(dt_s if dt_s is not None else (mission.get("controller_dt_s", 0.004) if mission else 0.004))
+    requested_dt_s = float(dt_s if dt_s is not None else (mission.controller_dt_s if mission else 0.004))
     if requested_dt_s <= 0 or not math.isfinite(requested_dt_s):
         raise ValueError("dt_s must be finite and > 0")
 
-    phases = list(mission.get("phases", [])) if mission else []
+    phases = [p.model_dump() for p in mission.phases] if mission else []
     duration_s = float(sum(float(p.get("duration_s", 0.0)) for p in phases)) if phases else float(params.get("duration_s", 1.0))
     if duration_s <= 0 or not math.isfinite(duration_s):
         raise ValueError("Simulation duration must be > 0")
@@ -246,9 +247,7 @@ def run_authoritative_desktop_simulation(
             unverified.append("SEVERE_ICE_ACCRETION_SCREENING_THRESHOLD_EXCEEDED")
 
     rho_scale = (plant.drag.rho_kg_m3 / SEA_LEVEL_AIR_DENSITY) if plant.drag is not None else 1.0
-    seed = int(mission.get("seed", project.experiment.seed) if mission else project.experiment.seed)
-    noise_std = float(mission.get("sensor_noise_z_std_m", 0.0) if mission else 0.0)
-    rng = np.random.default_rng(np.random.PCG64(seed))
+    disturbances = mission.disturbances if mission else []
 
     n_rotors = len(plant.rotors)
     hover_trim = plant.hover_trim(STANDARD_GRAVITY)
@@ -262,6 +261,8 @@ def run_authoritative_desktop_simulation(
     )
 
     times = [0.0]
+    heights = [initial_z]
+    sensor = AltitudeSensor(mission, initial_z)
     states = [state.copy()]
     thrust_history = [hover_trim.copy()]
     voltage_history = [25.2]
@@ -274,7 +275,24 @@ def run_authoritative_desktop_simulation(
     kp_z = 3.5 * plant.body.mass_kg
     kd_z = 4.0 * plant.body.mass_kg
 
-    for step_idx in range(steps):
+    def advance(start: float, end: float, x: np.ndarray, thrust: np.ndarray, *, refine: bool = False) -> np.ndarray:
+        for left, right, force in force_intervals(disturbances, start, end):
+            acceleration = force / plant.body.mass_kg
+
+            def derivative(_t: float, y: np.ndarray) -> np.ndarray:
+                result = plant.derivs(y, thrust, gravity=True)
+                result[3:6] += acceleration
+                return result
+
+            h = right - left
+            if refine:
+                h *= 0.5
+                x = rk4_step(derivative, left, x, h)
+                left += h
+            x = rk4_step(derivative, left, x, h)
+        return x
+
+    for next_t, phase in mission_intervals(mission, duration_s, requested_dt_s, step_budget):
         if cancel_check is not None and bool(cancel_check()):
             abort_kind = "cancelled"
             abort_reason = "simulation_cancelled_by_caller"
@@ -300,14 +318,14 @@ def run_authoritative_desktop_simulation(
                     [float(np.interp(t, wx_wind_times, wx_gusts[:, ax])) for ax in range(3)],
                     dtype=float,
                 )
-        # The controller samples at the beginning of the interval. Only the last
-        # integration step can be shorter than the requested controller period.
-        next_t = duration_s if step_idx + 1 == steps else (step_idx + 1) * requested_dt_s
-        h = min(requested_dt_s, duration_s - t)
+        h = next_t - t
         target_z = _mission_altitude_target(t, phases, initial_z)
-        z_meas = float(state[2]) + (float(rng.normal(0.0, noise_std)) if noise_std > 0 else 0.0)
+        z_meas = sensor.observe(times, heights)
         vz = float(state[5])
-        total_thrust_cmd = max(0.0, plant.body.mass_kg * STANDARD_GRAVITY + kp_z * (target_z - z_meas) - kd_z * vz)
+        if phase and phase.manual_throttle_norm is not None:
+            total_thrust_cmd = phase.manual_throttle_norm * 2.0 * plant.body.mass_kg * STANDARD_GRAVITY
+        else:
+            total_thrust_cmd = max(0.0, plant.body.mass_kg * STANDARD_GRAVITY + kp_z * (target_z - z_meas) - kd_z * vz)
 
         # Equal fraction scaled over nominal hover trim so lateral/vertical geometry stays consistent.
         scale = total_thrust_cmd / max(1e-9, float(np.sum(hover_trim)))
@@ -328,7 +346,7 @@ def run_authoritative_desktop_simulation(
             abort_reason = f"Battery loaded bus voltage {v_bus:.2f} V dropped below cutoff {limits['min_bus_voltage_v']:.2f} V"
             break
 
-        raw_next = rk4_step(lambda _t, x: plant.derivs(x, thrust_cmd, gravity=True), t, state, h)
+        raw_next = advance(t, next_t, state, thrust_cmd)
         if not bool(np.all(np.isfinite(raw_next))):
             abort_kind = "numerical_failure"
             abort_reason = "nonfinite_rk4_state"
@@ -340,6 +358,8 @@ def run_authoritative_desktop_simulation(
         t = next_t
         last_step_dt = h
         times.append(t)
+        heights.append(float(state[2]))
+        sensor.record_command_sample(z_meas)
         states.append(state.copy())
         thrust_history.append(thrust_cmd.copy())
         voltage_history.append(v_bus)
@@ -354,14 +374,7 @@ def run_authoritative_desktop_simulation(
     # error is in metres, so velocity components do not belong in this norm.
     num_err_est = None
     if completed_steps and abort_kind is None:
-        half = last_step_dt * 0.5
-        start_t = times[-2]
-
-        def held_derivative(_t: float, x: np.ndarray) -> np.ndarray:
-            return plant.derivs(x, thrust_arr[-1], gravity=True)
-
-        s_half = rk4_step(held_derivative, start_t, states_arr[-2], half)
-        s_half = rk4_step(held_derivative, start_t + half, s_half, half)
+        s_half = advance(times[-2], t, states_arr[-2], thrust_arr[-1], refine=True)
         num_err_est = float(np.linalg.norm(s_half[:3] - state[:3]) / 15.0)
 
     status = "failed" if abort_reason else ("inconclusive" if unverified else "completed")
@@ -377,6 +390,8 @@ def run_authoritative_desktop_simulation(
         "x": states_arr[:, 0].tolist(),
         "y": states_arr[:, 1].tolist(),
         "z": states_arr[:, 2].tolist(),
+        "sensor_sample_time_s": sensor.sample_times,
+        "z_sensed_m": sensor.values,
         "vx": states_arr[:, 3].tolist(),
         "vy": states_arr[:, 4].tolist(),
         "vz": states_arr[:, 5].tolist(),
@@ -384,7 +399,10 @@ def run_authoritative_desktop_simulation(
         "omega_body_rad_s": states_arr[:, 10:13].tolist(),
         "motor_thrusts_n": thrust_arr.tolist(),
         "v_bus_v": voltage_history,
-        "channel_provenance": {k: "calculated" for k in ("t", "x", "y", "z", "vx", "vy", "vz", "q_wxyz", "motor_thrusts_n", "v_bus_v")},
+        "channel_provenance": {k: "calculated" for k in (
+            "t", "x", "y", "z", "vx", "vy", "vz", "q_wxyz", "motor_thrusts_n", "v_bus_v",
+            "sensor_sample_time_s", "z_sensed_m",
+        )},
     }
     execution_fidelity = {
         "backend_id": "authoritative_rk4_double_precision",
