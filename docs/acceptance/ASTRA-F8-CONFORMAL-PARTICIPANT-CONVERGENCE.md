@@ -22,3 +22,11 @@ Fresh Windows and WSL multirotor and fixed-wing RK4 runs each returned 321 sampl
 Three Windows native CTests passed in 216.16 seconds. Thirty Python report and document tests, Windows render smoke, the focused WSL workflow and repository consistency checks passed. This verifies F8-04's named software criteria. Converged flow on arbitrary geometries, broader N06 lineage and physical qualification remain open.
 
 The local 67-entry evidence archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_1c15dad_PARTICIPANT_CONVERGENCE.zip` passed ZIP integrity and every entry digest. SHA-256 `6a809c602a7f9b7d61f60eb212132ac027187a7d3dc7cb6cb31076beed9cfee2`.
+
+## Potential-flow fallback and Python screening
+
+The RC57 workbench's history interpreter treated a saved `POTENTIAL_CONVERGED` termination as unconverged even when the fluid field was present and both participants recorded convergence. The native potential solver uses an iterative solve and publishes a valid field only after convergence. The history interpreter now recognizes its published success status.
+
+The source fix `1d12b9d5899d2bd8eefc347a6d60ef9db1ae5905` was compiled into the linked history probe. It restored the potential fallback as `CONVERGED / COMPLETED`. RANS success stayed completed, an iteration limit stayed `NOT_CONVERGED / PARTIAL`, and missing fluid stayed `UNAVAILABLE / PARTIAL`. The regression also covers project reopen and the HTML report request. Its full current native suite is queued.
+
+A separate RC57 replay called the actual Python worker from the native Fixed-Wing workbench. The returned field was available, execution was completed, and iterative convergence was `NOT_APPLICABLE`. History restoration preserved those states and the false convergence flag. The existing field-only screening path therefore already met that part of Section 32. The evidence archive `ASTRA_EVIDENCE_1d12b9d_STUDY_CONVERGENCE.zip` has SHA-256 `8d609573b6de8f27f3a11ccb572d18c9da3ba25c0dc4d6ba997553c3a236e41a`.

@@ -1,5 +1,5 @@
 {
-  "source": "e4a88844bebf50b8c12c7cd9cb297922ee38caa0",
+  "source": "1d12b9d5899d2bd8eefc347a6d60ef9db1ae5905",
   "latest_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
   "latest_linux_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
   "qualification": "restricted engineering evaluation",
@@ -111,7 +111,7 @@
     "ASTRA-F8-RC57-CROSS-PLATFORM.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 200,
+    "FIXED_AND_REGRESSION_VERIFIED": 201,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12734,6 +12734,25 @@
       "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "The verified RC57 installer predates the diagnostic repair. Package qualification of the newer source remains open.",
       "evidence": ["ASTRA-F8-RC57-WINDOWS-RECHECK.md", "ASTRA_EVIDENCE_e4a8884_PACKAGE_INTEGRITY_DIAGNOSTICS.zip"],
+      "historical_claim": {}
+    },
+    {
+      "id": "A166",
+      "severity": "Medium",
+      "origin": "Section 32 study status propagation",
+      "description": "A converged conformal potential-flow fallback was displayed as unconverged in saved study history and report interpretation.",
+      "reproduction": "Restore a steady conformal record with a present fluid field, fluid termination POTENTIAL_CONVERGED, and both participants marked CONVERGED.",
+      "expected_result": "A successful iterated potential-flow fallback retains its converged participant status. The applicable structural participant is evaluated separately.",
+      "baseline_actual_result": "The linked RC57 history classified the fluid participant as NOT_CONVERGED and downgraded the record to PARTIAL.",
+      "root_cause": "The persisted status interpreter recognized only the RANS success token even though the potential solver emits a separate success token.",
+      "source_locations": ["apps/native/src/app_workbench.cpp"],
+      "implemented_repair": ["Recognize the potential solver's success token in the participant interpretation. Preserve explicit missing-field and nonconvergence states."],
+      "relevant_commit": ["1d12b9d5899d2bd8eefc347a6d60ef9db1ae5905"],
+      "post_repair_result": "The linked restore path retains both participants as CONVERGED and preserves COMPLETED. The RANS success, iteration limit and absent-field controls preserve their expected outcomes.",
+      "regression_test": ["apps/native/tests/native_cad_tests.cpp", "rc57-current/participant-termination-repair.json"],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The targeted probe uses the rebuilt changed Windows object with unchanged RC57 libraries. Full clean current build and package qualification are queued.",
+      "evidence": ["ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md", "ASTRA_EVIDENCE_1d12b9d_STUDY_CONVERGENCE.zip"],
       "historical_claim": {}
     }
   ],
