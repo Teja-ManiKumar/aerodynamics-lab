@@ -1,6 +1,6 @@
 # Aerodynamics Lab audit and remediation status
 
-The clean RC57 Windows build at `12ae284` passed all 18 native tests in 2,717.15 seconds. Its unsigned ZIP also passed the isolated install, 12,713 payload hashes and bundled native, CAD, mission, composite and atmosphere replays. The archive SHA-256 is `cb1544d5bed9e489d73d2f3d026d9d7561d089e65699622219c37551eb06dfda`. Linux and complete regression have separate checks. [Windows RC57 package evidence](ASTRA-F8-RC57-WINDOWS-RECHECK.md)
+The clean RC57 Windows build at `12ae284` passed all 18 native tests in 2,717.15 seconds. Its unsigned ZIP also passed the isolated install, 12,713 payload hashes and bundled native, CAD, mission, composite and atmosphere replays. The archive SHA-256 is `cb1544d5bed9e489d73d2f3d026d9d7561d089e65699622219c37551eb06dfda`. The clean Ubuntu WSL build of the same source passed all 17 native tests in 1,311.24 seconds. Package parity and complete regression have separate checks. [Windows RC57 package evidence](ASTRA-F8-RC57-WINDOWS-RECHECK.md)
 
 The original 57-solid N04 quad replay reproduced the historic Medium-grid solid volume and wall area. The clean RC57 core refused all five configurations including the refined limit. The finest grid sampled every solid while still encountering 63 split bricks. The viscous method's unsupported regime remains restricted. [Archived quad domain verification](ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md)
 
