@@ -1,7 +1,7 @@
 {
   "source": "e4a88844bebf50b8c12c7cd9cb297922ee38caa0",
   "latest_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
-  "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
+  "latest_linux_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -107,7 +107,8 @@
     "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md",
     "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md",
     "ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md",
-    "ASTRA-F8-RC57-WINDOWS-RECHECK.md"
+    "ASTRA-F8-RC57-WINDOWS-RECHECK.md",
+    "ASTRA-F8-RC57-CROSS-PLATFORM.md"
   ],
   "status_counts": {
     "FIXED_AND_REGRESSION_VERIFIED": 200,

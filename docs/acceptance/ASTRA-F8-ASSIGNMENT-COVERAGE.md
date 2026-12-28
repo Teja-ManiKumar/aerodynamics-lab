@@ -2,7 +2,7 @@
 
 The owner’s full F8 audit and repair assignment has **145 numbered sections**, from “Your assignment” through “Owner-facing final summary.” All 145 section numbers and titles match the [historical requirement ledger](../review/astra-f8-rc20/requirements.json). The objective attachment checked for this comparison has SHA-256 `894d3c044f2c1c41daf59dd134b24a54ae2696ccf5cb8fd04be0cba291630caa`.
 
-An earlier attachment, SHA-256 `e6bf63a4f128041cc736875ed898d94554679072b9da732feaa6857b1482f77b`, added a workspace cleanup instruction before the product heading. The current objective attachment has SHA-256 `4a83ffed1da50dbb5840a0badc8f542c882e8f240f23b2bf182616ac337200c7`. The current ledger covers all 145 numbered sections.
+The current objective attachment has SHA-256 `0d6fb6e1abf7f0c9423642ae3e748a6f7a1cdf0eacf94e4fff844e7351dd4f28`. Only the introductory instruction changed from the preceding attachment with SHA-256 `4a83ffed1da50dbb5840a0badc8f542c882e8f240f23b2bf182616ac337200c7`. The audit body is identical, and each section number from 1 through 145 occurs once.
 
 The current section review has individually confirmed §7, §24–26, §28, §30, §53, §60, §109, §111, §124, §127, §132–133 and §139. That is 15 verified sections, 121 open and nine restricted. Open includes prior work that still needs a full check against the corrected candidate. The consolidated register records 217 findings, with 200 scoped repairs verified. [Current defect register](ASTRA_COMPLETE_DEFECT_REGISTER_CURRENT.json) · [Thermal reference cases](ASTRA-F8-RC57-THERMAL-REFERENCES.md)
 
