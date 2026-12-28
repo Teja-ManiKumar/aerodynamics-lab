@@ -56,6 +56,19 @@ def test_isa_1976_off_standard_floor_and_saturation_fail_closed() -> None:
     assert off.pressure_profile_note == "LOCAL_NON_HYDROSTATIC_TEMP_OFFSET_AT_STD_PRESSURE"
 
 
+@pytest.mark.parametrize(("geopotential_m", "outside"), [(-500.0, -math.inf), (32000.0, math.inf)])
+def test_isa_1976_geometric_endpoints_and_adjacent_refusal(geopotential_m: float, outside: float) -> None:
+    radius_m = 6356766.0
+    geometric_m = geopotential_m / (1.0 - geopotential_m / radius_m)
+    expected = isa_atmosphere_1976(geopotential_m)
+    observed = isa_atmosphere_1976(geometric_m, altitude_kind="geometric_msl")
+    assert observed.geopotential_altitude_m == pytest.approx(geopotential_m, abs=1e-11, rel=0.0)
+    assert observed.pressure_pa == pytest.approx(expected.pressure_pa, rel=2e-15)
+
+    with pytest.raises(ValueError, match="Geometric altitude"):
+        isa_atmosphere_1976(math.nextafter(geometric_m, outside), altitude_kind="geometric_msl")
+
+
 def test_wind_field_gust_shear_microburst_and_taylor_turbulence() -> None:
     # Gust over 0 <= s <= 2H where s = (t - gust_start_s) * gust_convect_speed_m_s
     # With H=25 m, convect=25 m/s: s=0 at t=0, peak s=25 at t=1.0 s, exit s=50 at t=2.0 s

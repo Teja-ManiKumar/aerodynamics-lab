@@ -20,7 +20,7 @@ struct Coupled4WayParams {
     double battery_r0_ohm = 0.025;
     double prop_eta = 0.72;
     double mass_kg = 4.2;
-    // Phase 8 atmospheric inputs: if NaN, derived from ISA-1976 at altitude_m
+    // Geometric MSL meters in [-500, 84852]. NaN overrides use the dry standard profile.
     double altitude_m = 0.0;
     double ambient_temp_k = std::numeric_limits<double>::quiet_NaN();
     double air_density_kg_m3 = std::numeric_limits<double>::quiet_NaN();
@@ -57,6 +57,7 @@ struct Coupled4WayResult {
 // Phase 8 End-to-End Coupled Aircraft Environmental Experiment
 struct CoupledEnvExperimentCase {
     std::string case_name;
+    // Geometric MSL meters in [-500, 84852]. The offset leaves standard pressure fixed.
     double altitude_m = 0.0;
     double temp_offset_k = 0.0;
     double steady_wind_x_m_s = 0.0;

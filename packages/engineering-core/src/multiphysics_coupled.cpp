@@ -18,6 +18,25 @@ constexpr double kPi = std::numbers::pi_v<double>;
 constexpr double kRSpecificAir = 287.05287;
 constexpr double kG0 = 9.80665;
 constexpr double kEarthRadiusM = 6356766.0;
+constexpr double kMaxSupportedGeometricAltitudeM = 84852.0;
+
+struct IsaLayer {
+    double base_geopotential_m;
+    double molecular_lapse_k_per_m;
+};
+
+// U.S. Standard Atmosphere, 1976, Table 4. Layer boundaries are geopotential.
+constexpr std::array kIsaLayers{
+    IsaLayer{0.0, -0.0065}, IsaLayer{11000.0, 0.0}, IsaLayer{20000.0, 0.001},
+    IsaLayer{32000.0, 0.0028}, IsaLayer{47000.0, 0.0}, IsaLayer{51000.0, -0.0028},
+    IsaLayer{71000.0, -0.002},
+};
+
+// Table 8, geometric heights from 80 to 86 km at 0.5 km intervals.
+constexpr std::array kMolarMassRatios{
+    1.000000, 0.999996, 0.999989, 0.999971, 0.999941, 0.999909, 0.999870,
+    0.999829, 0.999786, 0.999741, 0.999694, 0.999641, 0.999579,
+};
 
 struct IsaAirState {
     bool valid = false;
@@ -25,53 +44,50 @@ struct IsaAirState {
     double temp_k = 288.15;
     double density_kg_m3 = 1.225;
     double mu_pa_s = 1.7894e-5;
+    double gas_constant_j_kg_k = kRSpecificAir;
 };
 
 IsaAirState compute_isa_1976_state(double altitude_geom_m, double temp_offset_k = 0.0) {
     IsaAirState s;
     if (!std::isfinite(altitude_geom_m) || !std::isfinite(temp_offset_k) || altitude_geom_m < -500.0 ||
-        altitude_geom_m > 84852.0) {
+        altitude_geom_m > kMaxSupportedGeometricAltitudeM) {
         return s;
     }
     const double h_gp = (kEarthRadiusM * altitude_geom_m) / (kEarthRadiusM + altitude_geom_m);
-    const double p0 = 101325.0;
-    const double t0 = 288.15;
-    const double l0 = -0.0065;
-    double p_pa = p0;
-    double t_isa = t0;
-    if (h_gp <= 11000.0) {
-        t_isa = t0 + l0 * h_gp;
-        p_pa = p0 * std::pow(t_isa / t0, -kG0 / (kRSpecificAir * l0));
-    } else if (h_gp <= 20000.0) {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        t_isa = t11;
-        p_pa = p11 * std::exp(-kG0 * (h_gp - 11000.0) / (kRSpecificAir * t11));
-    } else if (h_gp <= 32000.0) {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        const double p20 = p11 * std::exp(-kG0 * (20000.0 - 11000.0) / (kRSpecificAir * t11));
-        const double l20 = 0.0010;
-        t_isa = t11 + l20 * (h_gp - 20000.0);
-        p_pa = p20 * std::pow(t_isa / t11, -kG0 / (kRSpecificAir * l20));
-    } else {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        const double p20 = p11 * std::exp(-kG0 * (20000.0 - 11000.0) / (kRSpecificAir * t11));
-        const double t32 = t11 + 0.0010 * 12000.0;
-        const double p32 = p20 * std::pow(t32 / t11, -kG0 / (kRSpecificAir * 0.0010));
-        const double l32 = 0.0028;
-        t_isa = t32 + l32 * (std::min(h_gp, 47000.0) - 32000.0);
-        p_pa = p32 * std::pow(t_isa / t32, -kG0 / (kRSpecificAir * l32));
+    double p_pa = 101325.0;
+    double molecular_temp_k = 288.15;
+    for (std::size_t i = 0; i < kIsaLayers.size(); ++i) {
+        const auto &layer = kIsaLayers[i];
+        const double next_h = i + 1 < kIsaLayers.size() ? kIsaLayers[i + 1].base_geopotential_m : h_gp;
+        const double delta_h = std::min(h_gp, next_h) - layer.base_geopotential_m;
+        const double lapse = layer.molecular_lapse_k_per_m;
+        const double next_temp_k = molecular_temp_k + lapse * delta_h;
+        if (lapse == 0.0) {
+            p_pa *= std::exp(-kG0 * delta_h / (kRSpecificAir * molecular_temp_k));
+        } else {
+            p_pa *= std::pow(next_temp_k / molecular_temp_k, -kG0 / (kRSpecificAir * lapse));
+        }
+        molecular_temp_k = next_temp_k;
+        if (h_gp <= next_h) {
+            break;
+        }
     }
-    const double t_k = t_isa + temp_offset_k;
+
+    double mass_ratio = 1.0;
+    if (altitude_geom_m > 80000.0) {
+        const double table_index = (altitude_geom_m - 80000.0) / 500.0;
+        const auto lower = static_cast<std::size_t>(table_index);
+        mass_ratio = std::lerp(kMolarMassRatios[lower], kMolarMassRatios[lower + 1], table_index - lower);
+    }
+    const double t_k = molecular_temp_k * mass_ratio + temp_offset_k;
     if (t_k <= 75.0 || t_k > 1200.0 || p_pa <= 0.0) {
         return s;
     }
     s.valid = true;
     s.pressure_pa = p_pa;
     s.temp_k = t_k;
-    s.density_kg_m3 = p_pa / (kRSpecificAir * t_k);
+    s.gas_constant_j_kg_k = kRSpecificAir / mass_ratio;
+    s.density_kg_m3 = p_pa / (s.gas_constant_j_kg_k * t_k);
     s.mu_pa_s = 1.458e-6 * std::pow(t_k, 1.5) / (t_k + 110.4);
     return s;
 }
@@ -100,7 +116,8 @@ Coupled4WayResult solve_coupled_4way_multiphysics(const Coupled4WayParams &p) {
         out.termination_reason = "INVALID_AMBIENT_TEMP";
         return out;
     }
-    const double rho = std::isfinite(p.air_density_kg_m3) ? p.air_density_kg_m3 : (isa.pressure_pa / (kRSpecificAir * t_inf_k));
+    const double rho = std::isfinite(p.air_density_kg_m3)
+        ? p.air_density_kg_m3 : isa.pressure_pa / (isa.gas_constant_j_kg_k * t_inf_k);
     if (!std::isfinite(rho) || rho <= 0.0) {
         out.termination_reason = "INVALID_AIR_DENSITY";
         return out;
