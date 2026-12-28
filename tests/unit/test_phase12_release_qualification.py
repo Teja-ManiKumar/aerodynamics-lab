@@ -6,6 +6,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "packages"))
@@ -186,6 +188,73 @@ def test_section13_sbom_package_reconciliation_and_unknown_license(tmp_path: Pat
     assert names["custom_unlicensed"]["license"] == "UNKNOWN"
     assert any("ext_native.pyd" in s for s in sbom["bundled_compiled_extensions_sample"])
     assert sbom["reconciliation"]["bundled_python_distributions_count"] == 1
+    assert sbom["reconciliation"]["unresolved_cad_lock_selectors"] == ["contourpy", "numpy", "scipy"]
+
+
+def test_sbom_keeps_vendored_versions_separate_from_worker_lock(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    lock = repo / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("packaging==26.3\nzipp==2.0\n", encoding="utf-8")
+    bundle = tmp_path / "app"
+    site = bundle / "python_runtime/Lib/site-packages"
+    vendor = site / "setuptools/_vendor"
+    for directory, name, version in (
+        (site, "packaging", "26.3"),
+        (vendor, "packaging", "26.0"),
+        (vendor, "zipp", "2.0"),
+    ):
+        info = directory / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+
+    sbom = build_sbom(repo, package_dir=bundle)
+    reconciliation = sbom["reconciliation"]
+    assert reconciliation["bundled_cad_version_differences"] == []
+    assert reconciliation["declared_cad_lock_missing_from_bundle"] == ["zipp"]
+    assert reconciliation["bundled_python_distributions_count"] == 3
+    assert reconciliation["direct_python_distributions_count"] == 1
+    components = [row for row in sbom["components"] if row["ecosystem"] == "pypi-bundled"]
+    assert len({row["metadata_path"] for row in components}) == 3
+    for row in components:
+        assert (bundle / row["metadata_path"]).is_file()
+        assert row["direct_install"] == (row["version"] == "26.3")
+
+
+@pytest.mark.parametrize(
+    ("layout", "site", "expected"),
+    [
+        ("usr/share/aerodynamics-lab", "lib/python3.11/site-packages", {"core": "1", "uvloop": "1"}),
+        ("Contents/Resources", "lib/python3.12/site-packages", {"core": "2", "uvloop": "1"}),
+        ("", "Lib/site-packages", {"core": "1", "colorama": "1"}),
+    ],
+)
+def test_sbom_honors_staged_interpreter_and_os_selectors(tmp_path, layout, site, expected):
+    lock = tmp_path / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(
+        "core==1 ; python_full_version < '3.12' \\\n"
+        "core==2 ; python_full_version >= '3.12' \\\n"
+        "colorama==1 ; sys_platform == 'win32' \\\n"
+        "uvloop==1 ; platform_python_implementation != 'PyPy' and sys_platform != 'win32' \\\n",
+        encoding="utf-8",
+    )
+    bundle = tmp_path / "package"
+    runtime = bundle / layout / "python_runtime"
+    if not layout:
+        runtime.mkdir(parents=True)
+        (runtime / "python311.dll").write_bytes(b"offline fixture")
+    for name, version in expected.items():
+        info = runtime / site / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+    document = build_sbom(tmp_path, package_dir=bundle)
+    reconciliation = document["reconciliation"]
+    for key in ("bundled_cad_version_differences", "declared_cad_lock_missing_from_bundle", "bundled_not_in_cad_lock"):
+        assert reconciliation[key] == []
+    assert reconciliation["unresolved_cad_lock_selectors"] == []
+    assert len([row for row in document["components"]
+                if row["lock_group"] == "cad_worker" and row["ecosystem"] == "pypi"]) == 4
 
 
 def test_unix_sbom_tracks_staged_native_and_python_files(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _parse_pip_lock(lock_path: Path, group: str) -> list[dict[str, Any]]:
+def _parse_pip_lock(lock_path: Path, group: str, *, include_markers: bool = False) -> list[dict[str, Any]]:
     components = []
     if not lock_path.is_file():
         return components
@@ -23,7 +23,10 @@ def _parse_pip_lock(lock_path: Path, group: str) -> list[dict[str, Any]]:
             continue
         m = pattern.match(line)
         if m:
-            components.append({"name": m.group(1), "version": m.group(2), "ecosystem": "pypi", "lock_group": group})
+            component = {"name": m.group(1), "version": m.group(2), "ecosystem": "pypi", "lock_group": group}
+            if include_markers and ";" in line:
+                component["marker"] = line.split(";", 1)[1].rstrip("\\").strip()
+            components.append(component)
     return components
 
 
@@ -87,6 +90,8 @@ def _scan_bundled_python_site_packages(package_dir: Path, resources: Path) -> tu
                     "name": name,
                     "version": version or "UNKNOWN",
                     "ecosystem": "pypi-bundled",
+                    "metadata_path": meta_path.relative_to(package_dir).as_posix(),
+                    "direct_install": dist_info.parent.name.lower() in {"site-packages", "dist-packages"},
                     "license": license_id,
                     "lock_group": "bundled_python_runtime",
                 }
@@ -101,9 +106,34 @@ def _is_library(path: Path) -> bool:
     return path.suffix.lower() in (".pyd", ".so", ".dll", ".dylib") or ".so." in path.name.lower()
 
 
+def _worker_target(package_dir: Path, resources: Path) -> dict[str, str]:
+    """Resolve the selectors used in the universal CAD lock from the staged runtime."""
+    runtime = resources / "python_runtime"
+    platform = "win32"
+    if resources != package_dir:
+        platform = "darwin" if resources.name == "Resources" else "linux"
+    versions = set()
+    for path in runtime.glob("lib/python[0-9]*"):
+        if path.is_dir() and re.fullmatch(r"python\d+\.\d+", path.name):
+            versions.add(path.name.removeprefix("python"))
+    for path in runtime.glob("python3*.dll"):
+        match = re.fullmatch(r"python3(\d+)\.dll", path.name, flags=re.I)
+        if match:
+            versions.add(f"3.{match[1]}")
+    target = {"sys_platform": platform, "platform_python_implementation": "CPython"}
+    if len(versions) == 1:
+        target["python_version"] = versions.pop()
+        # The CAD lock uses minor-version boundaries. Compare at the lower
+        # boundary without taking the build host's patch version.
+        target["python_full_version"] = target["python_version"] + ".0"
+    return target
+
+
 def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> dict[str, Any]:
     api_deps = _parse_pip_lock(repo_root / "apps/api/requirements.lock", "backend_api_worker")
-    cad_deps = _parse_pip_lock(repo_root / "apps/desktop/requirements-cad.lock", "cad_worker")
+    cad_deps = _parse_pip_lock(
+        repo_root / "apps/desktop/requirements-cad.lock", "cad_worker", include_markers=package_dir is not None
+    )
     web_deps = _parse_npm_lock(repo_root / "apps/web/package-lock.json")
 
     native_deps = [
@@ -158,14 +188,34 @@ def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> di
                 artifacts_sha256[bin_p.relative_to(repo_root).as_posix()] = sha256(bin_p.read_bytes()).hexdigest()
 
     license_file = resources / "LICENSE"
-    lock_versions = {re.sub(r"[-_.]+", "-", d["name"].lower()): d["version"] for d in cad_deps}
-    bundled_versions = {re.sub(r"[-_.]+", "-", d["name"].lower()): d["version"] for d in bundled_py_dists}
-    declared_only = sorted(lock_versions.keys() - bundled_versions.keys())
-    extra_bundled = sorted(bundled_versions.keys() - lock_versions.keys())
+    applicable = cad_deps
+    unresolved = []
+    if package_dir is not None:
+        from packaging.markers import Marker
+
+        target = _worker_target(package_dir, resources)
+        applicable = []
+        for dep in cad_deps:
+            marker = dep.get("marker")
+            if marker and "python_version" not in target and re.search(r"\bpython_(full_)?version\b", marker):
+                unresolved.append(dep["name"])
+                continue
+            if not marker or Marker(marker).evaluate(environment=target):
+                applicable.append(dep)
+    lock_versions = {re.sub(r"[-_.]+", "-", d["name"].lower()): d["version"] for d in applicable}
+    # Keep vendored components in the inventory. Only direct installations can
+    # satisfy the worker lock. A nested setuptools copy must never shadow it.
+    direct = [d for d in bundled_py_dists if d["direct_install"]]
+    bundled_versions = {
+        (re.sub(r"[-_.]+", "-", d["name"].lower()), d["version"]) for d in direct
+    }
+    bundled_names = {name for name, _ in bundled_versions}
+    declared_only = sorted(lock_versions.keys() - bundled_names)
+    extra_bundled = sorted(bundled_names - lock_versions.keys())
     version_differences = [
-        {"name": name, "locked": lock_versions[name], "bundled": bundled_versions[name]}
-        for name in sorted(lock_versions.keys() & bundled_versions.keys())
-        if lock_versions[name] != bundled_versions[name]
+        {"name": name, "locked": lock_versions[name], "bundled": version}
+        for name, version in sorted(bundled_versions)
+        if name in lock_versions and lock_versions[name] != version
     ]
 
     all_components = native_deps + api_deps + cad_deps + web_deps + bundled_py_dists
@@ -187,6 +237,10 @@ def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> di
         "reconciliation": {
             "package_inspected": package_dir is not None,
             "bundled_python_distributions_count": len(bundled_py_dists),
+            **({
+                "direct_python_distributions_count": len(direct),
+                "unresolved_cad_lock_selectors": sorted(set(unresolved)),
+            } if package_dir is not None else {}),
             "declared_cad_lock_missing_from_bundle": declared_only,
             "bundled_not_in_cad_lock": extra_bundled,
             "bundled_cad_version_differences": version_differences,
