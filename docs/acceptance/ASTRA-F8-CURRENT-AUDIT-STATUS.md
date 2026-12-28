@@ -1,5 +1,11 @@
 # Aerodynamics Lab audit and remediation status
 
+**RC56 at `2cdbdc58` is under restricted engineering evaluation.** The Windows build passed the complete 18-test native suite in 2,554.28 seconds, with zero errors, skips or failures. The clean candidate's executable SHA-256 is `0b37ce88f699159b13918517cfc0fb5dcd480208f6a2d9aedca39ee148e6d438`. The evidence is in `rc56-current/windows-ctest.xml` and `windows-build-identity.json`. Installer, Linux and backend results have separate verification gates.
+
+The original December 15 N03 project, STEP and solver request reproduce the mass and geometry discrepancy. On the candidate, the native controller and serialized worker input agree with the measured stadium volume and nominal mass before and after reopening. Eight separate CAD checks passed. The 28-entry archive `ASTRA_EVIDENCE_2cdbdc58_ORIGINAL_ROUNDED_PLATE.zip` passed entry and checksum verification and has SHA-256 `46e543ac6886fa3a0f80b75cb3dadcb938fc7af3f2754c4975dfcf051b5d407e`. [Original rounded-plate audit](ASTRA-F8-N03-ORIGINAL-PROJECT-REPLAY.md)
+
+## Earlier software and qualification receipts
+
 **Restricted engineering evaluation.** The unsigned Windows RC49 ZIP at `3c72e49` passed archive, installer, native launch and bundled OCCT checks. Both RC48 archives at `1448c86` passed integrity and extracted offline workflows on Windows and Ubuntu WSLg. The RC48 native suites passed 18 Windows tests and 17 Linux tests using the verified RC47 binaries, whose native build inputs match. The RC48 full locked Python run ended before producing a final result. Exact-source remote CI remains unrun. There are zero independent physical acceptances. [CAD and mass-property replay](ASTRA-F8-CAD-AND-MASS-REPLAY.md) · [EWIS route and export](ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md)
 
 RC48 Windows ZIP SHA-256 is `7d1221cb0ca5eac466fa80a19188d94dcf857f56ef0357286a676b19ece6048b`. Its verified archive has 12,707 entries. The Linux AppDir SHA-256 is `7c002e09e50f8d7a5a0632296b4ade18149a38c62c4e2f069602568f3422ca01`, with 13,851 verified entries. Archive, offline replay and native test receipts are under `rc48-current/`.

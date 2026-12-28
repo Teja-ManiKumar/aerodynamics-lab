@@ -2883,10 +2883,10 @@
       "severity": "HIGH",
       "origin": "Historical F8 register",
       "description": "Rounded custom solid bypassed by solver and workbench mass",
-      "reproduction": "Repeat the historical scenario described in N03 and review the named assertions.",
-      "expected_result": "RoundedPlate exact OCCT B-Rep solid passes directly to workbench mass (1.156028 / 1.241575 kg by density) and solvers.",
-      "baseline_actual_result": "No direct reproduction established on frozen baseline.",
-      "root_cause": "Not independently established.",
+      "reproduction": "Read the archived GUI-part453 project, custom_motor_arm STEP and corresponding job_5_8ae42fb5 request from the 1f7a4c5 retest. Reopen an isolated copy in the native controller, build exact, capture both scenes and the embedded worker payload, then save and reopen.",
+      "expected_result": "For the archived 1580 kg/m³ nominal density the bored stadium is 1.156027877 kg. The rectangular control is 1.241575466 kg at that same density. The solver receives the selected part and its associated mass.",
+      "baseline_actual_result": "The original 1f7a4c5 STEP read back at 0.000731663213467 m³. Its archived request used 84 triangles spanning 537.1 × 165.6446 × 13.2 mm and 1.24158 kg. Direct artifact replay confirms the historical report on that source. A new execution of the frozen 3cd987b6 executable is a separate check.",
+      "root_cause": "The historical mesh builder required the freeform flag to consume the exact geometry. The rounded preset bypassed it, so the dispatch used a proxy with the bored rectangle's mass.",
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3176",
         "apps/native/src/app_workbench.cpp",
@@ -2904,7 +2904,7 @@
       "relevant_commit": [
         "da11e23e70eca45414bf30de32cc1d36b2b06233"
       ],
-      "post_repair_result": "Exact recipe now agrees with legacy slot after allowing for explicit workplane. Native wider bore correct and impossible geometry refused. Fallback finite tessellation, repeated pattern is quantity only, overlapping pattern restricted. Original full native ctest failed while developing screening parser, corrected subsequent combined test passed.",
+      "post_repair_result": "On 2cdbdc58, the archived document reached the exact workbench mass of 1.1560278772782064 kg. The dispatch serialized all 184 analysis vertices and 368 triangles and the same mass. Save, reopen and CAD rebuild preserved these arrays and their identity. Eight focused CAD checks passed. The independent rectangle, stadium and worker evidence is preserved. Repeated patterns retain their prior scope limitations.",
       "regression_test": [
         {
           "run": "frozen-test/baseline-native-isolated.log",
@@ -2969,7 +2969,12 @@
         "plate/native-green/out.json",
         "screening/history-ctest.log",
         "rc14/session/summary.json",
-        "ASTRA_FINAL_VERIFICATION_RESULTS.json"
+        "ASTRA_FINAL_VERIFICATION_RESULTS.json",
+        "ASTRA-F8-N03-ORIGINAL-PROJECT-REPLAY.md",
+        "rc56-current/n03-original-step-replay.json",
+        "rc56-current/n03-rectangle-control.json",
+        "rc56-current/n03-historical-verification.json",
+        "rc56-current/n03-locked-cad.xml"
       ],
       "historical_claim": {
         "id": "N03",
