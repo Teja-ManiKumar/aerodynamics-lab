@@ -10,6 +10,8 @@ RC46 expands the extracted desktop CAD replay. Launch the archived app with `--p
 
 The CAD input and inertia changes at `1c421c1` also have a direct regression path through `tests/cad/test_part_designer.py` and `tests/physics/test_mass_properties.py` with the locked project environment. The paired recipe, assembly and analytic drivers are under `rc46-current/` in the local evidence workspace. Their receipts preserve the malformed requests, prior outcomes, repair outcomes and expected physical units. The four valid recipe results and two valid assembly results match the historical fixtures.
 
+For the Windows ZIP installer use the separately scoped installer regression. It runs both generated entry points in an isolated profile and checks the installed hashes, collision refusal and cleanup after a damaged payload. [Windows ZIP installation and recovery](ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md)
+
 ## Build and regression
 
 Use a clean checkout of the candidate and a new output folder. The tested Windows build used Release with Ninja and the pinned GLFW and ImGui sources. The locked Python backend and CAD environments follow the installation commands in [CI](../../.github/workflows/ci.yml). Use the Windows development host or a machine with the corresponding compiler and graphics stack. The Linux native checks used Ubuntu under WSL with WSLg and GNU 15.2. Compiler receipts are under `rc45-current/analytical-reference/` in the evidence workspace.

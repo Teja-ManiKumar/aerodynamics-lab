@@ -1,6 +1,6 @@
 {
-  "source": "1448c8693cde3df3bdf5af8bc3e7cd73d1cc3954",
-  "latest_packaged_source": "1c421c1e7c6576613f93212ed41a6a5abd189d65",
+  "source": "3c72e4927a74bf104fdb16d33c25620da880f3b6",
+  "latest_packaged_source": "3c72e4927a74bf104fdb16d33c25620da880f3b6",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -95,10 +95,11 @@
     "ASTRA-F8-UNEQUAL-GRID-ORDER.md",
     "ASTRA-F8-RC45-WINDOWS-RECHECK.md",
     "ASTRA-F8-CAD-AND-MASS-REPLAY.md",
-    "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md"
+    "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md",
+    "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 182,
+    "FIXED_AND_REGRESSION_VERIFIED": 183,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -115,8 +116,13 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:2909"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Use an explicitly mapped multirotor frame screen and keep presentation transforms outside its analysis inputs. Integrate gravity using clipped component masses for the supported frame model."
+      ],
+      "relevant_commit": [
+        "86b9b81f076fd504c3a57bc97ed901c679e3ad12",
+        "126626b0e4f266c8516f561ee78ac4164c4d626f"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -170,7 +176,7 @@
           "Inspect the last three saved evidence records"
         ],
         "expected": "Same assembled geometry, loading, mesh and response for all three.",
-        "actual": "204 â†’ 216 â†’ 204 elements. Displacement 0.0017627673 â†’ 0.0004290796 â†’ 0.0017627673 mm. Same input digest, revision and CURRENT status. Absolute values depend on stopped phase.",
+        "actual": "204 → 216 → 204 elements. Displacement 0.0017627673 → 0.0004290796 → 0.0017627673 mm. Same input digest, revision and CURRENT status. Absolute values depend on stopped phase.",
         "frequency": "One reversible A/B/A and two further variable pairs during playback. Two fixed-view repeats agreed.",
         "evidence": [
           "evidence/screenshots/121-assembled.jpeg",
@@ -181,7 +187,7 @@
           "test_projects/quad-latest.json",
           "evidence/logs/comparisons.json"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1388â€“1462 and 1871â€“1882, apps/native/src/cad_mesh_builder.cpp:607, apps/native/src/worker_ipc.cpp:1991",
+        "implementation": "apps/native/src/app_workbench.cpp:1388–1462 and 1871–1882, apps/native/src/cad_mesh_builder.cpp:607, apps/native/src/worker_ipc.cpp:1991",
         "engineering_consequences": "Design comparisons depend on presentation. Rounding masks the difference.",
         "suggested_bounded_correction": "Derive analysis mesh from frozen assembled geometry. Record its digest and add explode and replay invariance tests.",
         "confidence": "High"
@@ -230,8 +236,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:2995"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Gate native 6-DoF flight on a supported flight configuration and refuse detached parts without propulsion and aircraft dynamics."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -290,7 +300,7 @@
           "evidence/screenshots/044-box-again.jpeg",
           "evidence/screenshots/045-swap.jpeg"
         ],
-        "implementation": "apps/native/src/worker_ipc.cpp:404â€“502, default rotary branch clamps rotor count to at least two",
+        "implementation": "apps/native/src/worker_ipc.cpp:404–502, default rotary branch clamps rotor count to at least two",
         "engineering_consequences": "Implies propulsion on a part without a defined installed propulsion system.",
         "suggested_bounded_correction": "Require explicit supported vehicle and propulsion binding before running. Keep part-only motion separate.",
         "confidence": "High"
@@ -329,8 +339,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3003"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Preserve the edited rounded-plate dimensions and active sketch when preparing an exact CAD build."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -382,7 +396,7 @@
           "Measure STEP or STL bounds"
         ],
         "expected": "Build displayed profile with current dimensions or request an explicit mode switch.",
-        "actual": "Preview .656 kg becomes a .455 kg six-face rectangular block. Rebuild unchanged. Export measures 80 Ã— 100 Ã— 36 mm.",
+        "actual": "Preview .656 kg becomes a .455 kg six-face rectangular block. Rebuild unchanged. Export measures 80 × 100 × 36 mm.",
         "frequency": "Two builds with different settings",
         "evidence": [
           "evidence/screenshots/036-width.jpeg",
@@ -393,7 +407,7 @@
           "evidence/exports/native_exports/custom_motor_arm.step",
           "test_projects/box.json"
         ],
-        "implementation": "apps/native/src/menus_and_panels.cpp:1432â€“1443 and apps/native/src/app_workbench.cpp near 1100",
+        "implementation": "apps/native/src/menus_and_panels.cpp:1432–1443 and apps/native/src/app_workbench.cpp near 1100",
         "engineering_consequences": "Loads, export and mass can refer to the wrong design.",
         "suggested_bounded_correction": "Use the selected profile as build input. Compare bounds and design revision before replacing preview.",
         "confidence": "High"
@@ -506,7 +520,7 @@
         "preconditions": "Windows RC, disposable user profile, default controls",
         "reproduction_steps": [
           "Run trainer flight then choose Multirotor",
-          "Separately run clean quad and open Î” Quad space.json during replay",
+          "Separately run clean quad and open Δ Quad space.json during replay",
           "Run embedded trainer solve then open Quad sample 2.json"
         ],
         "expected": "Remove or label old result with origin and freeze it separately.",
@@ -539,8 +553,12 @@
         "apps/native/tests/native_cad_tests.cpp:3027",
         "apps/native/tests/native_cad_tests.cpp:3426"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Remove the aggregate validation-label caps on thrust-to-weight and retain the modeled physical inputs and limits."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -604,7 +622,7 @@
           "evidence/screenshots/099-storm.jpeg",
           "evidence/screenshots/100-storm-flight.jpeg"
         ],
-        "implementation": "apps/native/src/worker_ipc.cpp:437â€“464",
+        "implementation": "apps/native/src/worker_ipc.cpp:437–464",
         "engineering_consequences": "Failure diagnosis is confounded with an artificial change to the plant.",
         "suggested_bounded_correction": "Separate preflight refusal and reason from physically supported derating. Compare plant inputs with other checks held constant.",
         "confidence": "High"
@@ -634,8 +652,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3068"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Evaluate incompatible drives with order-independent residual checks and return deterministic refusal."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -707,8 +729,8 @@
           "Repeat with conflict-reverse.json",
           "Compare child quaternion, valid and loop flags"
         ],
-        "expected": "Reject simultaneous +90 and âˆ’90 degree drives on one shared axis.",
-        "actual": "Both valid, no inconsistent loop, two free DOF. Quaternion z changes from +.707107 to âˆ’.707107.",
+        "expected": "Reject simultaneous +90 and −90 degree drives on one shared axis.",
+        "actual": "Both valid, no inconsistent loop, two free DOF. Quaternion z changes from +.707107 to −.707107.",
         "frequency": "2/2 orders",
         "evidence": [
           "evidence/logs/cases/conflict.out.json",
@@ -778,8 +800,12 @@
       "source_locations": [
         "packages/physics/structures/wingbox_fea_fsi.py:232"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Validate supplied elastic properties and refuse impossible values before calculating stiffness and factor of safety."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -841,7 +867,7 @@
           "Compare floor.json and no-material.json"
         ],
         "expected": "Reject nonpositive modulus. Flag assumptions and withhold unsupported margins.",
-        "actual": "âˆ’1 and âˆ’1e8 Pa give the same 12.955 mm and 395.567 FoS as 1 GPa. Empty input also returns FoS 22.813.",
+        "actual": "−1 and −1e8 Pa give the same 12.955 mm and 395.567 FoS as 1 GPa. Empty input also returns FoS 22.813.",
         "frequency": "2/2 invalid values plus empty object",
         "evidence": [
           "evidence/logs/cases/bad-modulus.out.json",
@@ -849,7 +875,7 @@
           "evidence/logs/cases/floor.out.json",
           "evidence/logs/cases/no-material.out.json"
         ],
-        "implementation": "packages/physics/structures/wingbox_fea_fsi.py:23â€“35",
+        "implementation": "packages/physics/structures/wingbox_fea_fsi.py:23–35",
         "engineering_consequences": "Invalid material input appears usable.",
         "suggested_bounded_correction": "Validate domains and report explicit provenance for any demonstration defaults.",
         "confidence": "High"
@@ -888,8 +914,12 @@
       "source_locations": [
         "packages/physics/aerodynamics/viscous_3d_cfd.py:39"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Validate the CFD grid dimensions and supported closure before reporting a screening result."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -943,7 +973,7 @@
           "Repeat on invalid-closure.json and invalid-closure-reverse.json"
         ],
         "expected": "Refuse negative dimensions and unknown closures.",
-        "actual": "âˆ’1280 and âˆ’320 cells. Solver label echoes ABSENT or BAD_CLOSURE and coefficients are returned. Fidelity disclaimer is present.",
+        "actual": "−1280 and −320 cells. Solver label echoes ABSENT or BAD_CLOSURE and coefficients are returned. Fidelity disclaimer is present.",
         "frequency": "4/4 invalid cases",
         "evidence": [
           "evidence/logs/cases/invalid-grid.out.json",
@@ -951,7 +981,7 @@
           "evidence/logs/cases/invalid-closure.out.json",
           "evidence/logs/cases/invalid-closure-reverse.out.json"
         ],
-        "implementation": "packages/physics/aerodynamics/viscous_3d_cfd.py:16â€“96",
+        "implementation": "packages/physics/aerodynamics/viscous_3d_cfd.py:16–96",
         "engineering_consequences": "Malformed configuration resembles a successful calculation.",
         "suggested_bounded_correction": "Check finite positive dimensions and supported closure enum before dispatch.",
         "confidence": "High"
@@ -991,8 +1021,12 @@
       "source_locations": [
         "apps/native/src/cad_mesh_builder.cpp:997"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Preserve the active structural descriptor when a pressure isosurface is displayed, while retaining independent fluid diagnostics."
+      ],
+      "relevant_commit": [
+        "b48de5549f2f07ac54ec2b7142814f89c129b19c"
+      ],
       "post_repair_result": "Global damage is labelled Damage FI / EqP (-) and Global Scalar Only. Compare stress.png and quad_damage.png for stress and an unsolved field.",
       "regression_test": [
         "Review linked verification rc3/renders/damage.png for D09. Global damage is labelled Damage FI / EqP (-) and Global Scalar Only. Compare stress.png and quad_damage.png for stress and an unsolved field."
@@ -1035,7 +1069,7 @@
           "evidence/screenshots/116-refresh.jpeg",
           "evidence/screenshots/123-exploded.jpeg"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1504, apps/native/src/cad_mesh_builder.cpp:1328, apps/native/src/menus_and_panels.cpp:1277â€“1296, apps/native/src/viewport_gl.cpp:903",
+        "implementation": "apps/native/src/app_workbench.cpp:1504, apps/native/src/cad_mesh_builder.cpp:1328, apps/native/src/menus_and_panels.cpp:1277–1296, apps/native/src/viewport_gl.cpp:903",
         "engineering_consequences": "Reader may interpret a failure index as pressure.",
         "suggested_bounded_correction": "Bind field, units, scalar mapping and legend to the same result descriptor.",
         "confidence": "High"
@@ -1164,8 +1198,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3012"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Reset design parameters before loading the selected family template for a new project."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1225,7 +1263,7 @@
           "evidence/screenshots/021-new.jpeg",
           "test_projects/project.v2.json"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:292â€“306 and 644â€“663",
+        "implementation": "apps/native/src/app_workbench.cpp:292–306 and 644–663",
         "engineering_consequences": "New baseline starts with prior collision.",
         "suggested_bounded_correction": "Initialize complete template and transient state before assigning a new identity.",
         "confidence": "High"
@@ -1256,8 +1294,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3091"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Normalize engineering inputs consistently across native and worker hash generation so a version-only save preserves identity."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1337,7 +1379,7 @@
           "test_projects/Quad sample 2.json",
           "test_projects/roundtrip-Quad sample 2/same.json"
         ],
-        "implementation": "packages/shared-schemas/aeroforge_schemas/document_v2.py:514,854â€“869 and scripts/lab_project.py:813â€“825",
+        "implementation": "packages/shared-schemas/aeroforge_schemas/document_v2.py:514,854–869 and scripts/lab_project.py:813–825",
         "engineering_consequences": "Cross-runtime comparison loses currency despite no user change.",
         "suggested_bounded_correction": "Agree on explicit defaults and canonical hash. Test round trip before and after intentional edits. Retain conservative invalidation for real mismatches.",
         "confidence": "High"
@@ -1391,8 +1433,12 @@
       "source_locations": [
         "packages/physics/validation/virtual_evidence_scorecard.py:9"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Reject nonpositive comparison masses and benchmark percentages outside the supported range before scoring parity."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1446,14 +1492,14 @@
           "Read parity and benchmark fields"
         ],
         "expected": "Reject invalid mass or out-of-range percentages.",
-        "actual": "DEVELOPMENT with parity_pass true for matching nonpositive masses. Echoes 999 or âˆ’5 percent. Physical acceptance stays false.",
+        "actual": "DEVELOPMENT with parity_pass true for matching nonpositive masses. Echoes 999 or −5 percent. Physical acceptance stays false.",
         "frequency": "3/3",
         "evidence": [
           "evidence/logs/cases/score-negative.out.json",
           "evidence/logs/cases/score-zero.out.json",
           "evidence/logs/cases/score-neg2.out.json"
         ],
-        "implementation": "packages/physics/validation/virtual_evidence_scorecard.py and scripts/lab_project.py:470â€“482",
+        "implementation": "packages/physics/validation/virtual_evidence_scorecard.py and scripts/lab_project.py:470–482",
         "engineering_consequences": "Invalid evidence inputs look numerically coherent.",
         "suggested_bounded_correction": "Require positive mass, validate ranges and separate supplied percentages from linked evidence.",
         "confidence": "High"
@@ -1493,8 +1539,12 @@
       "source_locations": [
         "packages/geometry/ewis_harness.py:92"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Return an unevaluated electrical harness result when the request contains no wires."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1555,7 +1605,7 @@
           "evidence/logs/cases/empty-wires.out.json",
           "evidence/logs/cases/wire-room.out.json"
         ],
-        "implementation": "packages/geometry/ewis_harness.py:92â€“202",
+        "implementation": "packages/geometry/ewis_harness.py:92–202",
         "engineering_consequences": "Absent engineering data reads as a successful check.",
         "suggested_bounded_correction": "Report applicability separately and require evaluable paths for compliance.",
         "confidence": "High"
@@ -1590,8 +1640,13 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3033"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Report unresolved components and sampled split-cell locations, and offer stationary Fine Conformal Flow as a separate screening action. The original structured viscous refusal remains."
+      ],
+      "relevant_commit": [
+        "8d5860d3ece0702838aaa0e49583143f12d528e8",
+        "d0118275c73f46edc260aef4b4dee69e33f83fa4"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1857,7 +1912,7 @@
           "Compare max_disp_mm and result_sha256"
         ],
         "expected": "An identifier presented as the result digest distinguishes results with different displacement.",
-        "actual": "Four displacements 0.00003, 0.00001, 0.00006 and 0.00002 mm share d75914cfâ€¦acc02. Only three counts, rounded CL and peak stress enter the digest.",
+        "actual": "Four displacements 0.00003, 0.00001, 0.00006 and 0.00002 mm share d75914cf…acc02. Only three counts, rounded CL and peak stress enter the digest.",
         "frequency": "Both pairs reproduced the collision in the summarized fields",
         "evidence": [
           "evidence/logs/material.txt",
@@ -1885,8 +1940,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:2962"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Remove the fastener material toggle from the airframe stiffness calculation and keep it in the fastener bill of materials."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -1938,7 +1997,7 @@
           "Compare each captured job_in and job_out"
         ],
         "expected": "Fastener material affects fastener properties. A global equivalent stiffness requires a documented calculation and material basis.",
-        "actual": "Only design_rev_hash and global youngs_modulus_pa changed in the request. 42 â†’ 110 â†’ 42 GPa, displacement .00003 â†’ .00001 â†’ .00003 mm.",
+        "actual": "Only design_rev_hash and global youngs_modulus_pa changed in the request. 42 → 110 → 42 GPa, displacement .00003 → .00001 → .00003 mm.",
         "frequency": "Reversible desktop test plus direct worker variation",
         "evidence": [
           "evidence/screenshots/136-ti.jpeg",
@@ -1949,7 +2008,7 @@
           "evidence/logs/fastener.json",
           "evidence/logs/material.txt"
         ],
-        "implementation": "apps/native/src/freeform_sketch_cad.cpp:1306â€“1327",
+        "implementation": "apps/native/src/freeform_sketch_cad.cpp:1306–1327",
         "engineering_consequences": "Fastener choice replaces the stiffness assigned to the full structural model.",
         "suggested_bounded_correction": "Separate fastener and bulk material. Require explicit material or disclose homogeneous surrogate.",
         "confidence": "High"
@@ -1980,8 +2039,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3068"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Use independent constraint rank for mobility so a redundant compatible mate does not add a constraint or a free degree of freedom."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -2173,7 +2236,7 @@
           "Compare job_meta.json and actual requests in evidence/fastener"
         ],
         "expected": "Different engineering inputs must be distinguishable and unchanged inputs stable for one revision.",
-        "actual": "First trainer job reports the quad digest. Jobs 2 and 3 share 55de7ec3â€¦ despite different bulk E. Jobs 3 and 4 have identical payload and revision but 55de7ec3â€¦ vs 54f02893â€¦ metadata.",
+        "actual": "First trainer job reports the quad digest. Jobs 2 and 3 share 55de7ec3… despite different bulk E. Jobs 3 and 4 have identical payload and revision but 55de7ec3… vs 54f02893… metadata.",
         "frequency": "Two distinct mismatch patterns in one sequence. Exact timing relative to autosave may matter.",
         "evidence": [
           "evidence/screenshots/134-base.jpeg",
@@ -2183,7 +2246,7 @@
           "evidence/logs/fastener.json",
           "evidence/logs/digest.txt"
         ],
-        "implementation": "apps/native/src/app_workbench.cpp:1127â€“1137 reads the cached document digest. Compare native live recomputation at 1447.",
+        "implementation": "apps/native/src/app_workbench.cpp:1127–1137 reads the cached document digest. Compare native live recomputation at 1447.",
         "engineering_consequences": "A recorded engineering digest cannot reliably attribute the job to the analyzed inputs.",
         "suggested_bounded_correction": "Compute the digest from the immutable launch snapshot. Record a distinct serialized request digest alongside it.",
         "confidence": "High"
@@ -2201,8 +2264,13 @@
       "source_locations": [
         "apps/native/src/menus_and_panels.cpp:2155"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Format small nonzero result and legend values in scientific notation and retain the tested fallback diagnostics."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "b48de5549f2f07ac54ec2b7142814f89c129b19c"
+      ],
       "post_repair_result": "Observed Peak FI 8.996e-12, global scalar only, with no fabricated per-face map. UI12 records the separate clipping case. No general DPI claim.",
       "regression_test": [
         "Review linked verification rc5/renders/damage.png for I01. Observed Peak FI 8.996e-12, global scalar only, with no fabricated per-face map. UI12 records the separate clipping case. No general DPI claim."
@@ -2270,8 +2338,12 @@
       "source_locations": [
         "apps/native/src/worker_ipc.cpp:3756"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Default the first native Save As dialog to the writable user projects directory."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "First dialog evidence retained. Dialog opened in the previously used baseline/session/projects folder, outside the distribution. Cannot infer first use on a fresh OS profile.",
       "regression_test": [
         "Review linked verification rc1/session/dialog-location.json for I02. First dialog evidence retained. Dialog opened in the previously used baseline/session/projects folder, outside the distribution. Cannot infer first use on a fresh OS profile."
@@ -2397,7 +2469,7 @@
           "Observe window then request activation through desktop automation"
         ],
         "expected": "Window remains available or orderly single-instance behavior.",
-        "actual": "Three extra windows disappeared, two recorded exit codes âˆ’1073741819 (0xC0000005). One had responded for about 48 s. No crash stack.",
+        "actual": "Three extra windows disappeared, two recorded exit codes −1073741819 (0xC0000005). One had responded for about 48 s. No crash stack.",
         "frequency": "2/2 instrumented exits, one earlier uninstrumented loss",
         "evidence": [
           "evidence/logs/third-exit.txt",
@@ -2430,8 +2502,13 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3107"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Replace stale exact success artifacts after a failed feature and withhold previous exact geometry while rebuilding live CAD."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1",
+        "b6bd39fe5b1fdce4d407f3925dfed4c5749bb894"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -2521,8 +2598,12 @@
       "source_locations": [
         "packages/geometry/freeform_cad.py:1558"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Apply the face displacement to the exact solid so the STEP volume and workbench dimensions change together."
+      ],
+      "relevant_commit": [
+        "1f7a4c52aaafb2f226d01cc63c7b5286b31d52e1"
+      ],
       "post_repair_result": "Direct push/pull with inferred normal, tangential refusal and volume checks executed in test_d03_slot_plate_and_s03_direct_push_pull_normal_inference. Desktop selection was subsequently checked on one exact solid. The instrumented desktop selected face 5 on the exact body. The default 2 mm push increased analytic volume from 0.000288 to 0.000304 cubic metres. The STEP readback matched 100 by 80 by 38 mm, one valid solid. No general shape or topology guarantee.",
       "regression_test": [
         "RC14 instrumented workbench and STEP readback, tools/pick14.py and tools/readback14.py"
@@ -2560,14 +2641,14 @@
           "Compare push-top.json with explicit face and normal"
         ],
         "expected": "Require target face and compatible direction or produce a changed solid.",
-        "actual": "4 and 8 mm implicit pushes extend bounds yet volume stays .000288 mÂ³. Explicit top push gives .000320 mÂ³. Default direction may be tangent.",
+        "actual": "4 and 8 mm implicit pushes extend bounds yet volume stays .000288 m³. Explicit top push gives .000320 m³. Default direction may be tangent.",
         "frequency": "2 implicit vs 1 explicit",
         "evidence": [
           "evidence/logs/cases/cad-direct_push_pull.out.json",
           "evidence/logs/cases/push-another.out.json",
           "evidence/logs/cases/push-top.out.json"
         ],
-        "implementation": "packages/geometry/freeform_cad.py:1464â€“1489",
+        "implementation": "packages/geometry/freeform_cad.py:1464–1489",
         "engineering_consequences": "Degenerate or unintended result may pass validity checks.",
         "suggested_bounded_correction": "Check face, normal and nonzero solid effect.",
         "confidence": "Medium"
@@ -2639,8 +2720,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3159"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Keep presentation pitch outside the analysis mesh and verify that an actual wingspan edit changes both the engineering and mesh identities."
+      ],
+      "relevant_commit": [
+        "a460ad445b8981a779d3bafdbb1a793da383d5e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3071,8 +3156,12 @@
         "apps/native/tests/native_cad_tests.cpp:3149",
         "apps/native/tests/native_cad_tests.cpp:3456"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Resolve the selected structural material before generating a screening request and use that same catalogue entry for saved material scalars."
+      ],
+      "relevant_commit": [
+        "8085ab24eacdbedfe2b864ee7c3d3a20e5c46607"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3335,8 +3424,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3241"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Derive the wall y+ legend and transfer function from the actual finite surface samples."
+      ],
+      "relevant_commit": [
+        "a460ad445b8981a779d3bafdbb1a793da383d5e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3580,8 +3673,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3215"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Derive VTOL viscous actuator disk centers, axes and radii from the installed duct mounts."
+      ],
+      "relevant_commit": [
+        "a460ad445b8981a779d3bafdbb1a793da383d5e1"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3644,8 +3741,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3322"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Persist the structural material catalogue identifier and resolve the catalogue material on document restoration."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3766,8 +3867,13 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3380"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Require active pressure coupling before recording the upstream CFD occurrence. Verify participant convergence and record the participant lineage for the coupled path."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba",
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -3839,8 +3945,13 @@
         "apps/native/tests/native_cad_tests.cpp:3380",
         "apps/native/tests/native_cad_tests.cpp:3417"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Clear prior project study history, rebuild it from the opened document and restore persisted convergence and mesh identity."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba",
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Reopened two plate records after a different project with one VLM record.",
       "regression_test": [
         {
@@ -3907,8 +4018,12 @@
       "source_locations": [
         "apps/native/src/app_workbench.cpp:431"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Bind the embedded worker output to the engineering input digest captured for its request."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba"
+      ],
       "post_repair_result": "Trainer Python result DIRECT immediately after completion.",
       "regression_test": [
         "Review linked verification rc1/session/screens/40-lineage.jpeg for UI05. Trainer Python result DIRECT immediately after completion."
@@ -3953,8 +4068,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3353"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Keep the exact custom part geometry in the production draw path while transferring the active scientific scalar field."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -4018,8 +4137,12 @@
         "apps/native/tests/native_cad_tests.cpp:3380",
         "apps/native/tests/native_cad_tests.cpp:3410"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Clear structural stress, displacement, damage and factor-of-safety state when accepting a fluid-only solve."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -4156,8 +4279,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3343"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Use a right-handed canonical workplane basis when converting the edited rounded-plate preview to the exact worker payload."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -4218,8 +4345,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3353"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Add exact CAD metalness and alpha controls and pass the selected material values to the OpenGL shader."
+      ],
+      "relevant_commit": [
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Reviewed regression assertions only. No full reproduction claimed.",
       "regression_test": [
         {
@@ -4282,8 +4413,13 @@
       "source_locations": [
         "apps/native/src/menus_and_panels.cpp:2147"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Render a positive global damage scalar with scientific notation at small magnitudes and disclose when there is no local damage map."
+      ],
+      "relevant_commit": [
+        "bc7db8ec2134266174100ba9ebfa864dcd0e6aba",
+        "b48de5549f2f07ac54ec2b7142814f89c129b19c"
+      ],
       "post_repair_result": "Peak FI 8.996e-12 remains nonzero. Independent packaged smoke view. No local field asserted.",
       "regression_test": [
         "Review linked verification rc3/renders/damage.png for UI11. Peak FI 8.996e-12 remains nonzero. Independent packaged smoke view. No local field asserted."
@@ -4412,8 +4548,12 @@
       "source_locations": [
         "apps/native/tests/native_cad_tests.cpp:3322"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Correct the Save dialog argument order and expose the document path and save state in the workbench header."
+      ],
+      "relevant_commit": [
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Saved through Ctrl+S and returned to saved state.",
       "regression_test": [
         {
@@ -4708,8 +4848,12 @@
       "source_locations": [
         "packages/engineering-core/src/fea_enterprise_pro.cpp:248"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Use the statically condensed Taylor C3D8I element with eight integration points and centroid Jacobian checks."
+      ],
+      "relevant_commit": [
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Existing repair retained. L/h=20 errors 2.26224, 1.248 and 0.833503 percent. Additional distorted-cell comparisons and invalid Jacobian controls in the brick evidence.",
       "regression_test": [
         "Review linked verification rc3/structural.log for F8-02. Existing repair retained. L/h=20 errors 2.26224, 1.248 and 0.833503 percent. Additional distorted-cell comparisons and invalid Jacobian controls in the brick evidence."
@@ -4756,8 +4900,12 @@
       "source_locations": [
         "apps/native/src/cad_mesh_builder.cpp:1921"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Refuse structural runs when a participating custom solid lacks a resolved material, and name that solid and its provenance in the refusal."
+      ],
+      "relevant_commit": [
+        "7a7fec4448dcfb9a28f19e3f9d96b84d3e687a66"
+      ],
       "post_repair_result": "native_cad_tests.cpp checks that a second unmapped solid has UNASSIGNED_SOLID_GLOBAL_FALLBACK and remains unresolved. This case passed in the native regression.",
       "regression_test": [
         "Review linked verification widgets/failure-test.log for F8-03. native_cad_tests.cpp checks that a second unmapped solid has UNASSIGNED_SOLID_GLOBAL_FALLBACK and remains unresolved. This case passed in the native regression."
@@ -4959,8 +5107,12 @@
       "source_locations": [
         "scripts/lab_project.py:14"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Supply local environment fallbacks for USERPROFILE, HOME and XDG_CONFIG_HOME before initializing the DXF path."
+      ],
+      "relevant_commit": [
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Bundled interpreter ran the CLI help route with HOME and USERPROFILE stripped.",
       "regression_test": [
         "Review linked verification rc1/runtime/no-home.log for F8-05. Bundled interpreter ran the CLI help route with HOME and USERPROFILE stripped."
@@ -5007,8 +5159,12 @@
       "source_locations": [
         "packages/geometry/freeform_cad.py:1253"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Apply the symmetric half-depth origin adjustment to extrude_cut as well as extrude_boss."
+      ],
+      "relevant_commit": [
+        "ffcaf82450d398bddc5258ab2cd114b15c04106e"
+      ],
       "post_repair_result": "Reoriented the one-sided fixture into the solid. Both through-bores agree with the analytic result within 5.42e-20 cubic metres.",
       "regression_test": [
         "Review linked verification rc1/inward/symmetric.log for F8-06. Reoriented the one-sided fixture into the solid. Both through-bores agree with the analytic result within 5.42e-20 cubic metres."
@@ -9478,8 +9634,12 @@
         "scripts/benchmark_p0a_011_uav_fd.py",
         "docs/acceptance/P0A-011.md"
       ],
-      "implemented_repair": [],
-      "relevant_commit": [],
+      "implemented_repair": [
+        "Add a controlled reference-replay launcher that pins the historical Python and emulated Skylake Server environment. Native cross-CPU portability remains restricted."
+      ],
+      "relevant_commit": [
+        "a51a810382c082c652648f5a459a0cb618d99cc1"
+      ],
       "post_repair_result": "22 values differ across the two serialized copies including two hashes. The maximum numerical delta is 7.327471962526033e-15. All before and after decisions agree. No tolerance, model or reference changed. The exact replay failed. Under Ubuntu on WSL both locked Python environments passed 26 of 27 checks. Neither that pair nor the two Windows stacks recovered the frozen calibration. Each retained all six decision records.",
       "regression_test": [
         "rc14/detector-backend-check.log",
@@ -11472,7 +11632,11 @@
         "apps/desktop/requirements-cad.lock"
       ],
       "implemented_repair": [],
-      "relevant_commit": [],
+      "repair_state": "NO_PATCHED_RELEASE_LISTED",
+      "relevant_commit": [
+        "fa1ca6cfa9e8aa7031ca4659201be324abfc2841"
+      ],
+      "commit_scope": "Introduction of the affected dependency pin. No remediation commit is claimed.",
       "post_repair_result": "The advisory and package index list no patched release. No application ImageMath caller was found in the audited source.",
       "regression_test": [
         "audit-cad.json",
@@ -11979,6 +12143,43 @@
           "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md"
         ],
         "archive_sha256": {},
+        "historical_claim": {}
+      },
+      {
+        "id": "A148",
+        "severity": "High",
+        "origin": "Packaged PowerShell installer",
+        "description": "A failed Windows ZIP installation could leave old and new release files together while announcing success.",
+        "reproduction": "In an isolated profile, open the fixture previous executable with writes denied, then invoke the extracted RC47 install_windows.ps1 with a new executable and input file in its source folder.",
+        "expected_result": "Keep the previous release and saved state intact. Publish the complete verified release in a new directory or report failure.",
+        "baseline_actual_result": "Copy-Item reported the locked executable. The child returned zero and printed success. The old executable and stale solver file remained with the new data.",
+        "root_cause": "The installer copied directly into the live user-data directory and let nonterminating copy errors proceed to success.",
+        "source_locations": [
+          "packages/desktop_worker/windows_packaging.py",
+          "scripts/install_windows_offline.ps1",
+          "scripts/build_windows_installer.py"
+        ],
+        "implemented_repair": [
+          "Verify an isolated same-volume staging directory against the package inventory and publish it with a directory move. Refuse existing destinations. Both PowerShell entry points share the installer."
+        ],
+        "relevant_commit": [
+          "3c72e4927a74bf104fdb16d33c25620da880f3b6"
+        ],
+        "post_repair_result": "The Windows regression verified both generated PowerShell entry points and damaged-payload refusal. The exact RC49 ZIP then passed side-by-side installation with the earlier executable write-locked, refusal of the occupied destination, native launch, bundled CAD and installed payload integrity.",
+        "regression_test": [
+          "tests/unit/test_release_source_binding.py",
+          "rc48-current/installer-baseline/result.json",
+          "windows-installer-repair/installer-retest.log",
+          "rc49-current/installed-receipt.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Windows PowerShell ZIP installation. Inno Setup, shortcut creation, storage exhaustion, concurrent installation and uninstall retain separate verification requirements.",
+        "evidence": [
+          "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md"
+        ],
+        "archive_sha256": {
+          "windows_rc49": "4ec45bb0f938dce28056c73e99252d00b06d6226bbaaa6d9a77c93643e9cb55f"
+        },
         "historical_claim": {}
       }
   ],
