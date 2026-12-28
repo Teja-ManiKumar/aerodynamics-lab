@@ -1,5 +1,5 @@
 {
-  "source": "1a1e3b7c9cfda812dd205d13b102c97951ccfbd2",
+  "source": "810dda00cd4b0a9d4ee67be035f641c41aa108aa",
   "latest_packaged_source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
@@ -104,7 +104,7 @@
     "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 193,
+    "FIXED_AND_REGRESSION_VERIFIED": 195,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12517,6 +12517,70 @@
         ],
         "historical_claim": {},
         "remaining_limitation": "Qualified for the tested native analytical path and nominal material card. The homogenized nonlinear CDM law and physical coupon evidence require separate verification."
+      },
+      {
+        "id": "A159",
+        "severity": "High",
+        "origin": "Native progressive composite screening",
+        "description": "Nonlinear screening left out the linear Hashin matrix-compression term.",
+        "reproduction": "Solve the converged force-loaded 24-cell rectangular box with the 90-degree nominal T700 ply. Evaluate the published stress against both independent Hashin branches.",
+        "expected_result": "The compression law retains its linear term and reports the controlling modeled index.",
+        "baseline_actual_result": "The result reported 3.7795523609901021e-06 while the independent criterion gave 5.1350748292417941e-07.",
+        "root_cause": "The damage update and the ply summary both used a quadratic-only matrix compression expression.",
+        "source_locations": [
+          "packages/engineering-core/src/nonlinear_fea.cpp",
+          "packages/engineering-core/src/solver_identity.cpp"
+        ],
+        "implemented_repair": [
+          "Apply the same compression criterion in both paths. Version the progressive composite configuration identity."
+        ],
+        "relevant_commit": [
+          "810dda00cd4b0a9d4ee67be035f641c41aa108aa"
+        ],
+        "post_repair_result": "The corrected index is 5.1350748292417941e-07, equal to the reference. The AMR and mass-property regressions passed.",
+        "regression_test": [
+          "packages/engineering-core/tests/test_amr_sparse.cpp",
+          "packages/engineering-core/tests/mass_properties_test.cpp",
+          "rc54-current/native-damage-after-identity.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "The test checks the failure law applied to a homogenized stress record. Local ply stress and physical damage progression remain unqualified.",
+        "evidence": [
+          "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+        ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A160",
+        "severity": "High",
+        "origin": "Native progressive composite screening",
+        "description": "The first-ply failure result claimed an interpolated load factor with no solved state.",
+        "reproduction": "Run the retained high-load nonlinear composite case with eight positive accepted load increments.",
+        "expected_result": "Report the first accepted increment that crosses the failure threshold. Distinguish no event from a signed load factor.",
+        "baseline_actual_result": "The earlier implementation reported 0.356262, which is outside the solved grid.",
+        "root_cause": "It divided an accepted load factor by the square root of the current index and used a negative sentinel for event presence.",
+        "source_locations": [
+          "packages/engineering-core/src/nonlinear_fea.cpp",
+          "packages/engineering-core/src/solver_identity.cpp"
+        ],
+        "implemented_repair": [
+          "Use the actual accepted step for the first observation. Represent absent events explicitly."
+        ],
+        "relevant_commit": [
+          "810dda00cd4b0a9d4ee67be035f641c41aa108aa"
+        ],
+        "post_repair_result": "The linked high-load fixture passed the accepted-grid assertion and the low-load control still reports no observed failure.",
+        "regression_test": [
+          "packages/engineering-core/tests/test_amr_sparse.cpp",
+          "packages/engineering-core/tests/mass_properties_test.cpp",
+          "rc54-current/native-damage-after-identity.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "This is the first observed threshold crossing in the model. Finer load increments are needed for a finer bracket.",
+        "evidence": [
+          "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+        ],
+        "historical_claim": {}
       }
   ],
   "original_prompt_baseline": {
