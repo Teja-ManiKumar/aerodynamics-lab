@@ -1,5 +1,5 @@
 {
-  "source": "4115d3b689980f57f0e9b7ad52616c4e7d3f8c86",
+  "source": "1a1e3b7c9cfda812dd205d13b102c97951ccfbd2",
   "latest_packaged_source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
@@ -100,10 +100,11 @@
     "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md",
     "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md",
     "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md",
-    "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md"
+    "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md",
+    "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 190,
+    "FIXED_AND_REGRESSION_VERIFIED": 193,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12420,6 +12421,102 @@
           "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md"
         ],
         "historical_claim": {}
+      },
+      {
+        "id": "A156",
+        "severity": "High",
+        "description": "Native manufacturing reports an incorrect Tsai-Wu first-ply load reserve.",
+        "reproduction": "Run evaluate_mfg_and_virtual_test with one 90-degree ply, 0.15 mm thickness and transverse stresses of +40, -170 and -230 MPa.",
+        "expected_result": "The first positive load multiplier follows the linear and quadratic criterion.",
+        "baseline_actual_result": "The 170 MPa transverse compression case produced the unloaded cap of 1,000,000. The exact reserve is 240/170.",
+        "root_cause": "Inverting the square root of the clipped current index loses the linear stress term.",
+        "source_locations": [
+          "packages/engineering-core/src/controls_and_systems.cpp"
+        ],
+        "implemented_repair": [
+          "Solve the first positive proportional-load failure crossing for each ply and keep the minimum."
+        ],
+        "post_repair_result": "All three analytical reserve fixtures match within 1e-12 with the two changed production objects rebuilt.",
+        "origin": "Native core manufacturing and laminate oracle",
+        "relevant_commit": [
+          "1a1e3b7c9cfda812dd205d13b102c97951ccfbd2"
+        ],
+        "regression_test": [
+          "packages/engineering-core/tests/mass_properties_test.cpp",
+          "rc53-current/native-composite-oracle-verification.json",
+          "rc53-current/native-composite-before.log",
+          "rc53-current/native-composite-after-identity.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+        ],
+        "historical_claim": {},
+        "remaining_limitation": "Qualified for the tested native analytical path and nominal material card. The homogenized nonlinear CDM law and physical coupon evidence require separate verification."
+      },
+      {
+        "id": "A157",
+        "severity": "High",
+        "description": "Native CLT effective moduli omit extension to shear and extension to bending coupling.",
+        "reproduction": "Compute longitudinal and engineering shear moduli for the native card at 0, 27, +45, -45 and 90 degrees.",
+        "expected_result": "The single-layer effective values follow rotated compliance with zero applied moments.",
+        "baseline_actual_result": "The 45-degree case reported 18.297 GPa longitudinal and 34.983 GPa shear modulus against 13.547 and 8.940 GPa.",
+        "root_cause": "The native routine applied a two-component in-plane formula and read the shear stiffness diagonal directly.",
+        "source_locations": [
+          "packages/engineering-core/src/thermal_physics.cpp"
+        ],
+        "implemented_repair": [
+          "Solve the scaled ABD system with zero applied moments and unit membrane loads for all three compliance components."
+        ],
+        "post_repair_result": "All five angle cases match the independently calculated longitudinal and shear values within 0.1 Pa.",
+        "origin": "Native core manufacturing and laminate oracle",
+        "relevant_commit": [
+          "1a1e3b7c9cfda812dd205d13b102c97951ccfbd2"
+        ],
+        "regression_test": [
+          "packages/engineering-core/tests/mass_properties_test.cpp",
+          "rc53-current/native-composite-oracle-verification.json",
+          "rc53-current/native-composite-before.log",
+          "rc53-current/native-composite-after-identity.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+        ],
+        "historical_claim": {},
+        "remaining_limitation": "Qualified for the tested native analytical path and nominal material card. The homogenized nonlinear CDM law and physical coupon evidence require separate verification."
+      },
+      {
+        "id": "A158",
+        "severity": "High",
+        "description": "The native CLT matrix compression index omits the calibrated linear term.",
+        "reproduction": "Use native CLT under pure transverse compression at the 195 MPa material strength.",
+        "expected_result": "The Hashin matrix compression index is one at the specified uniaxial strength.",
+        "baseline_actual_result": "The native Hashin index was 1.3157439446366781 with the ply at the exact input strength.",
+        "root_cause": "The matrix compression branch included only quadratic normal and shear terms.",
+        "source_locations": [
+          "packages/engineering-core/src/thermal_physics.cpp"
+        ],
+        "implemented_repair": [
+          "Restore the transverse-compression linear term and keep the reporting index nonnegative."
+        ],
+        "post_repair_result": "The scoped native CLT fixture gives exact unit Hashin index. Tsai-Wu and local stress retain their expected values.",
+        "origin": "Native core manufacturing and laminate oracle",
+        "relevant_commit": [
+          "1a1e3b7c9cfda812dd205d13b102c97951ccfbd2"
+        ],
+        "regression_test": [
+          "packages/engineering-core/tests/mass_properties_test.cpp",
+          "rc53-current/native-composite-oracle-verification.json",
+          "rc53-current/native-composite-before.log",
+          "rc53-current/native-composite-after-identity.json"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md"
+        ],
+        "historical_claim": {},
+        "remaining_limitation": "Qualified for the tested native analytical path and nominal material card. The homogenized nonlinear CDM law and physical coupon evidence require separate verification."
       }
   ],
   "original_prompt_baseline": {
