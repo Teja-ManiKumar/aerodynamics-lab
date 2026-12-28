@@ -39,6 +39,18 @@ PlyMat lookup_ply(const std::string &name) {
     return {135e9, 9.2e9, 5.1e9, 0.30, 2550e6, 1470e6, 62e6, 240e6, 98e6, 72e6, -0.5e-6, 28e-6};
 }
 
+double hashin_matrix_index(double transverse_stress, double in_plane_shear, const PlyMat &material) {
+    const double shear = in_plane_shear / material.S12;
+    if (transverse_stress >= 0.0) {
+        const double tension = transverse_stress / material.Yt;
+        return tension * tension + shear * shear;
+    }
+    const double compression = transverse_stress / (2.0 * material.S12);
+    const double compressive_strength = material.Yc / (2.0 * material.S12);
+    return compression * compression + shear * shear +
+           (compressive_strength * compressive_strength - 1.0) * transverse_stress / material.Yc;
+}
+
 void eval_qbar(const PlyMat &m, double angle_deg, double df, double dm, double qbar[3][3]) {
     const double e1 = m.E1 * std::max(0.05, 1.0 - df);
     const double e2 = m.E2 * std::max(0.05, 1.0 - dm);
@@ -2287,7 +2299,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         }
 
         std::vector<double> du(n_dof, 0.0), u_comm = u_tot;
-        double fpf_factor = -1.0, lpf_factor = -1.0;
+        double fpf_factor = kNaN, lpf_factor = kNaN;
         double f_free_norm = 0.0;
         for (int d = 0; d < n_dof; ++d) {
             if (!dof_fixed[d]) f_free_norm += f_ref[d] * f_ref[d];
@@ -2450,14 +2462,16 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
 
                     const double h_f = (s1 >= 0.0) ? ((s1 / mat.Xt)*(s1 / mat.Xt) + (t12 / mat.S12)*(t12 / mat.S12))
                                                    : ((std::abs(s1) / mat.Xc)*(std::abs(s1) / mat.Xc));
-                    const double h_m = (s2 >= 0.0) ? ((s2 / mat.Yt)*(s2 / mat.Yt) + (t12 / mat.S12)*(t12 / mat.S12))
-                                                   : ((s2 / (2.0 * mat.S12))*(s2 / (2.0 * mat.S12)) + (t12 / mat.S12)*(t12 / mat.S12));
+                    const double h_m = hashin_matrix_index(s2, t12, mat);
                     const double h_max = std::max(h_f, h_m);
-                    if (h_max >= 1.0 && fpf_factor < 0.0) fpf_factor = lf / std::max(1e-3, std::sqrt(h_max));
+                    // Only the accepted increment has a solved state. A
+                    // square-root extrapolation assumes quadratic indices
+                    // and a proportional stress path through that state.
+                    if (h_max >= 1.0 && !std::isfinite(fpf_factor)) fpf_factor = lf;
                     if (h_f >= 1.0) { ply_df[p] = std::min(0.92, ply_df[p] + 0.55); ++failed_fiber_plies; }
                     if (h_m >= 1.0) { ply_dm[p] = std::min(0.90, ply_dm[p] + 0.45); }
                 }
-                if (failed_fiber_plies * 2 >= n_plies && lpf_factor < 0.0) lpf_factor = lf;
+                if (failed_fiber_plies * 2 >= n_plies && !std::isfinite(lpf_factor)) lpf_factor = lf;
             }
             res.load_steps_completed = st;
         }
@@ -2544,7 +2558,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
             res.termination_reason = "EQUILIBRIUM_RESIDUAL_TOLERANCE_NOT_MET";
         }
 
-        if (fpf_factor > 0.0) {
+        if (std::isfinite(fpf_factor)) {
             res.fpf_observed = true;
             res.fpf_load_factor = fpf_factor;
             res.fpf_status = "FIRST_PLY_FAILURE_OBSERVED";
@@ -2555,7 +2569,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                                  ? "FIRST_PLY_FAILURE_NOT_OBSERVED_WITHIN_TESTED_RANGE"
                                  : "NOT_APPLICABLE_ISOTROPIC_MODEL";
         }
-        if (lpf_factor > 0.0) {
+        if (std::isfinite(lpf_factor)) {
             res.lpf_observed = true;
             res.lpf_ultimate_factor = lpf_factor;
             res.lpf_status = "LAST_PLY_FAILURE_OBSERVED";
@@ -2724,7 +2738,7 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         const double tw = std::max(0.0, f1*s1 + f2*s2 + f11*s1*s1 + f22*s2*s2 + f66*t12*t12 + 2.0*f12*s1*s2);
 
         const double hf = (s1 >= 0.0) ? ((s1/mat.Xt)*(s1/mat.Xt) + (t12/mat.S12)*(t12/mat.S12)) : ((std::abs(s1)/mat.Xc)*(std::abs(s1)/mat.Xc));
-        const double hm = (s2 >= 0.0) ? ((s2/mat.Yt)*(s2/mat.Yt) + (t12/mat.S12)*(t12/mat.S12)) : ((s2/(2*mat.S12))*(s2/(2*mat.S12)) + (t12/mat.S12)*(t12/mat.S12));
+        const double hm = hashin_matrix_index(s2, t12, mat);
         const double hmax = std::max(hf, hm);
 
         PlyFailureSummary ps;

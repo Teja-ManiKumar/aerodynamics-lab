@@ -1090,6 +1090,43 @@ int main() {
         CHECK(!cdm_res.ply_local_stress_verified);
         CHECK(cdm_res.global_worst_ply_hashin_fi > 0.0);
 
+        // Rectangular compression fixture reaches the transverse Hashin branch
+        // in the global screening report while retaining the local stress gate.
+        const std::vector<std::array<float, 3>> compression_vertices{
+            {0, 0, 0}, {1, 0, 0}, {1, 0.1f, 0}, {0, 0.1f, 0},
+            {0, 0, 0.1f}, {1, 0, 0.1f}, {1, 0.1f, 0.1f}, {0, 0.1f, 0.1f}};
+        const std::vector<std::uint32_t> compression_faces{
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+            3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5};
+        auto compression_cfg = cdm_cfg;
+        compression_cfg.nx = 4;
+        compression_cfg.ny = 3;
+        compression_cfg.nz = 2;
+        compression_cfg.material_id.clear();
+        compression_cfg.plies = {{"T700_EPOXY_UD", 90.0, 0.15}};
+        compression_cfg.aero_lift_n = 0.0;
+        compression_cfg.enable_gravity_inertia = false;
+        compression_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        constexpr int nodes_per_face = 4 * 3;
+        for (int i = 0; i < nodes_per_face; ++i) {
+            compression_cfg.fixed_node_indices.push_back(i);
+            compression_cfg.nodal_forces_n.push_back({4 * nodes_per_face + i, {-5000.0, 0.0, 0.0}});
+        }
+        const auto compression_result =
+            lab::solve_nonlinear_fea_and_composites(compression_vertices, compression_faces, compression_cfg);
+        CHECK(compression_result.valid && compression_result.converged);
+        CHECK(compression_result.n_nodes == 60 && compression_result.n_elements == 24);
+        CHECK(!compression_result.ply_local_stress_verified && compression_result.ply_report.size() == 1);
+        const auto &compression_ply = compression_result.ply_report.front();
+        CHECK(compression_ply.sigma1_mpa > 0.0 && compression_ply.sigma2_mpa < 0.0);
+        // In this stress state the analytical transverse-compression branch
+        // is below zero, so fiber tension controls the reported index.
+        const double shear_squared = std::pow(compression_ply.tau12_mpa / 98.0, 2);
+        const double fiber_index = std::pow(compression_ply.sigma1_mpa / 2550.0, 2) + shear_squared;
+        const double matrix_index = std::pow(compression_ply.sigma2_mpa / 196.0, 2) + shear_squared +
+            (std::pow(240.0 / 196.0, 2) - 1.0) * compression_ply.sigma2_mpa / 240.0;
+        CHECK(matrix_index < 0.0 && std::abs(compression_ply.hashin_fi - fiber_index) < 1e-12);
+
         // Helper to build a structured (nx x 1 x 1) conformal H8 mesh
         auto make_bar_mesh = [](int nx_cells, double lx, double ly, double lz) {
             lab::ConformalFeaMesh m;

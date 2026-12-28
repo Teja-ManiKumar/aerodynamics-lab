@@ -15,6 +15,7 @@
 #include "lab/thermal_physics.hpp"
 #include "lab/test_assert.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -739,8 +740,11 @@ int main() {
         comp_hi.plies = {{"EGLASS_EPOXY_UD", 90.0, 0.25}, {"EGLASS_EPOXY_UD", 0.0, 0.25}};
         comp_hi.aero_lift_n = 800000.0;
         const auto r_comp_hi = lab::solve_nonlinear_fea_and_composites(wv, wi, comp_hi);
+        const int checked_steps = std::clamp(comp_hi.load_steps, 1, 32);
+        const double failure_tick = r_comp_hi.fpf_load_factor * checked_steps;
         if (!r_comp_hi.valid || !r_comp_hi.converged || !r_comp_hi.fpf_observed ||
             !std::isfinite(r_comp_hi.fpf_load_factor) ||
+            std::abs(failure_tick - std::round(failure_tick)) > 1e-12 ||
             (r_comp_hi.lpf_observed && r_comp_hi.lpf_ultimate_factor < r_comp_hi.fpf_load_factor)) {
             std::cerr << "High-load Composite FPF check failed (conv=" << r_comp_hi.converged
                       << ", fpf_obs=" << r_comp_hi.fpf_observed << ", fpf=" << r_comp_hi.fpf_load_factor << ")\n";
