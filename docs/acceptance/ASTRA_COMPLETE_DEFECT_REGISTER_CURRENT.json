@@ -1,5 +1,5 @@
 {
-  "source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
+  "source": "4115d3b689980f57f0e9b7ad52616c4e7d3f8c86",
   "latest_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
@@ -98,10 +98,11 @@
     "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md",
     "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md",
     "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md",
-    "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+    "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md",
+    "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 188,
+    "FIXED_AND_REGRESSION_VERIFIED": 190,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12352,6 +12353,70 @@
         "final_status": "FIXED_AND_REGRESSION_VERIFIED",
         "evidence": [
           "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md"
+        ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A154",
+        "severity": "High",
+        "description": "An extra shear scaling gives incorrect off-axis laminate stiffness and engineering moduli.",
+        "reproduction": "Use the composite worker for a single 0.15 mm nominal T700 epoxy ply at 0, 27, +45, -45 and 90 degrees. Compare Ex, Gxy, A11 and D11 to rotated plane-stress compliance.",
+        "expected_result": "The global stiffness follows work-conjugate stress and engineering strain rotations.",
+        "baseline_actual_result": "The 27-degree case reported Ex=33.17 GPa against the 24.60 GPa reference. At 45 degrees it reported Gxy=2.49 GPa against 8.30 GPa.",
+        "root_cause": "The congruence transform already mapped engineering shear strain. Additional factors changed both coupling and shear before symmetrization.",
+        "implemented_repair": [
+          "Use inverse stress rotation and its transpose for the work-conjugate strain mapping."
+        ],
+        "post_repair_result": "The 27 and signed 45-degree cases passed all four numerical checks. The 0 and 90-degree controls and uniform single-ply thermal curvature were preserved.",
+        "remaining_limitation": "Uses nominal published-in-catalogue ply inputs and the thin, linear plane-stress constitutive model. Physical coupon and manufacturing acceptance remain open.",
+        "origin": "Offline composites-layup worker",
+        "source_locations": [
+          "packages/geometry/composites_layup.py"
+        ],
+        "relevant_commit": [
+          "4115d3b689980f57f0e9b7ad52616c4e7d3f8c86"
+        ],
+        "regression_test": [
+          "tests/cad/test_composites_and_cam.py",
+          "rc52-current/composite-cli-before.json",
+          "rc52-current/composite-cli-after.json",
+          "rc52-current/composite-and-f4.xml"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md"
+        ],
+        "historical_claim": {}
+      },
+      {
+        "id": "A155",
+        "severity": "High",
+        "description": "Laminate reserve estimated as the inverse square root of a failure index falsely passed a transverse compression case.",
+        "reproduction": "Apply nominal transverse stress of +40, -170 and -230 MPa to a single 0-degree T700 epoxy ply, and compare the first-ply factor to the tensile or compressive strength divided by the applied magnitude.",
+        "expected_result": "Scale each active criterion until it first reaches unity, and apply the modeled 1.5 reserve threshold to the earliest crossing.",
+        "baseline_actual_result": "At -170 MPa the screen reported 1.584 and passed. The material strength of 240 MPa gives a reserve of about 1.41176. It also falsely refused the +40 MPa case.",
+        "root_cause": "Tsai-Wu and Hashin matrix compression contain linear terms. The square-root rule applies only to degree-two homogeneous indices.",
+        "implemented_repair": [
+          "Solve the positive root on the applied stress ray for the three active criteria, attribute the earliest mode and preserve the unloaded finite reporting cap."
+        ],
+        "post_repair_result": "All three reserve results matched their independently calculated values to report resolution. Compression at -170 MPa correctly refused and +40 MPa passed.",
+        "remaining_limitation": "The modeled reserve is for proportional mechanical load and nominal material data. Cure warp is reported separately. Thermal residual stress, laminate damage progression and physical qualification are outside this result.",
+        "origin": "Offline composites-layup worker",
+        "source_locations": [
+          "packages/geometry/composites_layup.py"
+        ],
+        "relevant_commit": [
+          "4115d3b689980f57f0e9b7ad52616c4e7d3f8c86"
+        ],
+        "regression_test": [
+          "tests/cad/test_composites_and_cam.py",
+          "rc52-current/composite-cli-before.json",
+          "rc52-current/composite-cli-after.json",
+          "rc52-current/composite-and-f4.xml"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "evidence": [
+          "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md"
         ],
         "historical_claim": {}
       }
