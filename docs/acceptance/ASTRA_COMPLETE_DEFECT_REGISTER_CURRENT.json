@@ -1,5 +1,5 @@
 {
-  "source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
+  "source": "e4a88844bebf50b8c12c7cd9cb297922ee38caa0",
   "latest_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
@@ -110,7 +110,7 @@
     "ASTRA-F8-RC57-WINDOWS-RECHECK.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 199,
+    "FIXED_AND_REGRESSION_VERIFIED": 200,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12714,6 +12714,25 @@
         "rc56-current/f8-shape-observations.csv",
         "rc56-current/f8-shape-observations-after.csv"
       ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A165",
+      "severity": "Medium",
+      "origin": "Windows staged package integrity controls",
+      "description": "The verifier reported an absent manifest-listed payload as a symlink.",
+      "reproduction": "Create the isolated package fixture from the released executable, license and notices. Remove NOTICE and verify the staged manifest.",
+      "expected_result": "Refuse the package and identify the missing payload.",
+      "baseline_actual_result": "The RC57 verifier refused the package with symlink_refused:NOTICE and missing_license_or_notice:NOTICE.",
+      "root_cause": "The link helper maps lstat failures to an unsafe entry. The manifest payload verification reported each such result as a link.",
+      "source_locations": ["packages/desktop_worker/windows_packaging.py"],
+      "implemented_repair": ["Let the manifest payload check handle an absent path in its missing-file branch. Preserve unsafe-link checks on present or inaccessible paths."],
+      "relevant_commit": ["e4a88844bebf50b8c12c7cd9cb297922ee38caa0"],
+      "post_repair_result": "The same missing NOTICE fixture returns missing:NOTICE and missing_license_or_notice:NOTICE. The positive control and all ten intentional refusals matched their expected results.",
+      "regression_test": ["tests/acceptance/test_plm_release_and_evidence.py::test_staged_package_sha256sums_and_tamper_detection", "rc57-current/windows-integrity-case-results-diagnostic-repair.json"],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "The verified RC57 installer predates the diagnostic repair. Package qualification of the newer source remains open.",
+      "evidence": ["ASTRA-F8-RC57-WINDOWS-RECHECK.md", "ASTRA_EVIDENCE_e4a8884_PACKAGE_INTEGRITY_DIAGNOSTICS.zip"],
       "historical_claim": {}
     }
   ],
