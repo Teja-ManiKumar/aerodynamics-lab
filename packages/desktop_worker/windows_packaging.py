@@ -728,14 +728,7 @@ def stage_standalone_package(
     staged_files.append({"path": "NOTICE_STANDALONE.txt", "sha256": _file_sha256(notice_path)})
 
     win_install = target_dir / "install_windows.ps1"
-    win_install.write_text(
-        "# Aerodynamics Lab Standalone Offline Windows Installer\n"
-        "$dest = Join-Path $env:LOCALAPPDATA 'AerodynamicsLab'\n"
-        "New-Item -ItemType Directory -Force -Path $dest | Out-Null\n"
-        "Copy-Item -Path (Join-Path $PSScriptRoot '*') -Destination $dest -Recurse -Force\n"
-        "Write-Host \"Installed Aerodynamics Lab offline to $dest\"\n",
-        encoding="utf-8",
-    )
+    shutil.copyfile(repo_root / "scripts/install_windows_offline.ps1", win_install)
     staged_files.append({"path": "install_windows.ps1", "sha256": _file_sha256(win_install)})
 
     lin_install = target_dir / "install_linux.sh"

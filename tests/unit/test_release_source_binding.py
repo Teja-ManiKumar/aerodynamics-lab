@@ -2,6 +2,10 @@
 
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -51,6 +55,9 @@ def _header_fixture(path):
 
 def test_unselected_build_tree_binary_cannot_claim_release_provenance(tmp_path, monkeypatch):
     repo = tmp_path / "checkout"
+    installer = Path("scripts/install_windows_offline.ps1")
+    (repo / installer.parent).mkdir(parents=True)
+    (repo / installer).write_bytes((packaging.ROOT / installer).read_bytes())
     prior = repo / "apps/native/build/AerodynamicsLab.exe"
     prior.parent.mkdir(parents=True)
     _header_fixture(prior)
@@ -88,3 +95,57 @@ def test_installer_does_not_archive_a_missing_explicit_binary(tmp_path):
     with pytest.raises(FileNotFoundError):
         build_release_bundle(tmp_path / "stage", native_executable=tmp_path / "missing.exe", zip_path=output)
     assert not output.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows package installer")
+def test_packaged_installer_preserves_existing_release_and_rejects_damaged_copy(tmp_path):
+    from scripts.build_windows_installer import build_release_bundle
+
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell unavailable")
+    binary = tmp_path / "selected.exe"
+    _header_fixture(binary)
+    package = tmp_path / "extracted release"
+    build_release_bundle(package, native_executable=binary)
+    profile = tmp_path / "profile"
+    user_state = profile / "AerodynamicsLab"
+    user_state.mkdir(parents=True)
+    project = user_state / "existing-project.json"
+    project.write_bytes(b"saved project")
+    environment = dict(os.environ, LOCALAPPDATA=str(profile))
+
+    def install(script, *args):
+        return subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-File", str(package / script), *args],
+            cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=90,
+        )
+
+    release_root = profile / "Programs" / "AerodynamicsLab"
+    installed = install("Install-AerodynamicsLab.ps1", "-SkipShortcut")
+    assert installed.returncode == 0, installed.stderr
+    (version,) = release_root.iterdir()
+    assert packaging.verify_staged_package_integrity(version, require_runnable=True)["integrity_ok"]
+    assert project.read_bytes() == b"saved project"
+
+    # A real open handle on the old binary must leave the installed version alone.
+    with (version / "AerodynamicsLab.exe").open("rb") as old_binary:
+        duplicate = install("install_windows.ps1")
+        assert duplicate.returncode != 0
+        assert "Choose a new installation directory" in duplicate.stderr
+        assert old_binary.read() == binary.read_bytes()
+        side_by_side = tmp_path / "second release Ω"
+        parallel = install("install_windows.ps1", "-InstallDir", str(side_by_side))
+        assert parallel.returncode == 0, parallel.stderr
+    assert packaging.verify_staged_package_integrity(side_by_side, require_runnable=True)["integrity_ok"]
+
+    (package / "NOTICE_STANDALONE.txt").write_bytes(b"altered notice")
+    refused = tmp_path / "refused"
+    damaged = install("install_windows.ps1", "-InstallDir", str(refused))
+    assert damaged.returncode != 0
+    assert "Package checksum mismatch: NOTICE_STANDALONE.txt" in damaged.stderr
+    assert "Installed Aerodynamics Lab" not in damaged.stdout
+    assert not refused.exists()
+    assert not list(tmp_path.glob(".aerolab-install-*"))
+    assert list(release_root.iterdir()) == [version]
+    assert project.read_bytes() == b"saved project"

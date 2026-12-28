@@ -44,23 +44,23 @@ Filename: "{app}\\bin\\AerodynamicsLab.exe"; Description: "Launch Aerodynamics L
 """
 
 PS_INSTALLER = r"""param(
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\AerodynamicsLab"
+    [string]$InstallDir,
+    [switch]$SkipShortcut
 )
 $ErrorActionPreference = "Stop"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$SourceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $InstallDir -Recurse -Force
-$exe = Join-Path $InstallDir "bin\AerodynamicsLab.exe"
-if (Test-Path $exe) {
-    $ws = New-Object -ComObject WScript.Shell
-    $sc = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Aerodynamics Lab.lnk"))
-    $sc.TargetPath = $exe
-    $sc.WorkingDirectory = $InstallDir
-    $sc.Save()
-    Write-Output "Installed Aerodynamics Lab + Desktop shortcut to $InstallDir"
-} else {
-    Write-Output "Staged payload installed to $InstallDir (build apps/native/build/AerodynamicsLab.exe to populate bin/)."
+$destination = & (Join-Path $PSScriptRoot 'install_windows.ps1') -InstallDir $InstallDir -PassThru
+if (-not $SkipShortcut) {
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Aerodynamics Lab.lnk"))
+        $sc.TargetPath = Join-Path $destination "AerodynamicsLab.exe"
+        $sc.WorkingDirectory = $destination
+        $sc.Save()
+    } catch {
+        Write-Warning "Aerodynamics Lab installed, but the Desktop shortcut could not be created: $_"
+    }
 }
+Write-Output "Installed Aerodynamics Lab offline to $destination"
 """
 
 
