@@ -24,3 +24,9 @@ The 23 Python cases cover pressure, temperature, density, both viscosities, spee
 ## Evidence and qualification
 
 The replay harness, independent numerical verifier, before and after CSVs, native phase 8 output and parsed results are in `.local/results/astra-f8-remaining/rc55-current/`. `atmosphere-reference-results.json` has SHA-256 `d3eb7329a26ff68e18c4c62629d668ffb6a1525e3551a360f77d2f60c194e6e8`. The repair has source-level regression evidence. Exact installed-release verification and remaining atmosphere-consuming workflow coverage are open.
+
+## RC57 standard-atmosphere verification
+
+The same independent verifier passed all 32 native and 23 Python cases on the clean RC57 build and checkout at `12ae2844cfb0687d11e6574c6db4f90f8010b2ac`. The bundled Windows Python replay verified the geometric endpoint `32161.903222980898 m`, returned `868.015776620215 Pa` and refused the next value above the supported range. This verifies the standard-atmosphere implementations and their declared assumptions for Section 53. Wider atmosphere-consuming workflows and physical acceptance keep their own requirements. [RC57 packaged endpoint](ASTRA-F8-RC57-WINDOWS-RECHECK.md)
+
+The eight-entry archive `.local/results/astra-f8-remaining/ASTRA_EVIDENCE_12ae2844_CURRENT_STANDARD_ATMOSPHERE.zip` contains the source-bound numerical results, native CSV, replay programs and endpoint receipt. Its verified SHA-256 is `6d500fa1c8865c6b4a92d554abb455a25fcf782573ec1056b3734e273da2ad4d`.
