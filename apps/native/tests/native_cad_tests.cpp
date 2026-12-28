@@ -833,6 +833,20 @@ static void check_project_replacement_isolation() {
                   text.find("Structural convergence: UNAVAILABLE") != std::string::npos &&
                   text.find("Execution: PARTIAL") != std::string::npos &&
                   text.find("Structural termination: UNMATCHED_OR_UNDERCONSTRAINED_BC_FACE_IDS") != std::string::npos);
+
+        // The converged potential fallback emits its own termination reason.
+        auto &potential = wb->doc_meta.evidence_records.front().metrics;
+        potential.set("fluid_termination", "POTENTIAL_CONVERGED");
+        potential.set("structural_field_available", true);
+        potential.set("structural_iterative_convergence_status", "CONVERGED");
+        potential.set("structural_termination", "CONVERGED");
+        LAB_CHECK(wb->save_project_file(inconsistent_path) && wb->open_project_file(inconsistent_path));
+        LAB_CHECK(wb->study_history.front().fluid_iterative_status == "CONVERGED" &&
+                  wb->study_history.front().iterative_status == "CONVERGED" &&
+                  wb->study_history.front().execution_status == "COMPLETED");
+        const auto potential_report = wb->build_engineering_report_request(report_path);
+        const auto potential_row = potential_report.find("vv_rows")->as_array()->front().as_array();
+        LAB_CHECK((*potential_row)[2].get_string().find("Fluid convergence: CONVERGED") != std::string::npos);
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }

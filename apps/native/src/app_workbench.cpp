@@ -480,7 +480,7 @@ ConformalParticipantStates conformal_participant_states(const lab::DocumentEvide
     if (explicitly_unavailable("fluid_field_available") || participants.fluid == "NOT_APPLICABLE") {
         participants.fluid = "UNAVAILABLE";
     } else if (const auto termination = text("fluid_termination"); !termination.empty()) {
-        if (termination != "CONVERGED") participants.fluid = "NOT_CONVERGED";
+        if (termination != "CONVERGED" && termination != "POTENTIAL_CONVERGED") participants.fluid = "NOT_CONVERGED";
         else if (participants.fluid.empty()) participants.fluid = "CONVERGED";
     }
     const auto kind = text("kind_label");
