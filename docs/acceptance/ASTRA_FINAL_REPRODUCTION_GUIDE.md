@@ -1,4 +1,26 @@
-# Astra F8 RC45 reproduction guide
+# Astra F8 reproduction guide
+
+## Current candidate and retained installers
+
+The current production candidate is `2cdbdc583e7b9344fc663e779133285bef5fb132`. Its Windows and Linux package qualification remains open. The latest retained verified Windows ZIP is `dist/AerodynamicsLab-F8-Astra-RC52-60da9a24-win64.zip` with SHA-256 `04d766e2c1bc1e6a8ede62e1c902717779cab114f533b5ae91edf669845f6daf`. The latest retained verified Linux AppDir archive is `dist/AerodynamicsLab-F8-Astra-RC51-1e2bc30d-linux-x64.tar.gz` with SHA-256 `30dfd5d27c648154afb71f91e5101f51b7ad86d40d32c89dbb89ee59b6b35715`. Their software checks apply to their own source and binary identities. [Package and mission replays](ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md) · [Current acceptance status](ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md)
+
+In a clean checkout of the candidate, use the locked Python backend and native Release configuration below. Run the focused atmosphere checks from the source root. For a fresh Windows build, point `$build` to the absolute CMake output directory and `$backend` to the locked Python executable.
+
+```powershell
+$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = '1'
+& "$build/engineering_core_build/ctest_mms_vv.exe" --phase8-fast
+& $backend -B -m pytest -o "addopts=" -p no:cacheprovider -q `
+  tests/unit/test_phase8_multiphysics_env.py `
+  tests/acceptance/test_f3_fluid_aerodynamics_environment.py `
+  tests/acceptance/test_p0d_005.py tests/acceptance/test_phase0_production_engines.py `
+  -k "isa_1976 or p0d_005_spatial"
+```
+
+The archived `ASTRA_EVIDENCE_2cdbdc58_ATMOSPHERE_REPLAY.zip` in `.local/results/astra-f8-remaining/` contains the independent Python verifier, linked C++ replay source, output CSVs, native phase 8 receipt and content hashes. Verify the archive SHA-256 `7aaf0446cc66c8a707807cd14158fb48e6310f8ce1a4a9d5875ccc14bc105696`. Keep the extracted replay files together. To compare the retained native results to the independent numerical reference, run the locked Python interpreter with `-I -B` and the extracted `verify-atmosphere.py` while the exact current source checkout is the working directory. [Atmospheric assumptions and results](ASTRA-F8-ATMOSPHERE-REPLAY.md)
+
+The current candidate scripts under `.local/results/astra-f8-remaining/rc56-current/` preserve Windows and Ubuntu build and package commands, the offline package endpoint check and the comparison of packaged results. The Windows incremental script uses the isolated RC55 build as its known starting state. An independent fresh build can use the CMake and CTest procedure below with the candidate source. Use a single build and test worker and a dedicated state directory for the current rerun.
+
+## Historical baseline and RC45 checkpoint
 
 The preserved F8 baseline is tied to repository commit `3cd987b6ce36a4e5071d58aff0aede76d293aeee`. Its historical `dist/AerodynamicsLab-F8-RC-win64.zip` receipt records SHA-256 `26cbf7e4e2992d12861449c6e0779d9a49e46b304e871beb51ac517f5b3ef424`. The ZIP was unavailable for this recheck. The extracted binary and historical receipt remain available. The [original reproduction guide](../review/astra-f8-rc20/ASTRA_FINAL_REPRODUCTION_GUIDE.md) gives the baseline procedures and source-stamp discrepancy.
 
