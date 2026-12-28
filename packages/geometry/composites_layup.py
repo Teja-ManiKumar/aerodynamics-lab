@@ -57,16 +57,25 @@ def _q_bar(mat: dict[str, Any], angle_deg: float) -> tuple[np.ndarray, np.ndarra
         [s2, c2, 2.0 * s * c],
         [s * c, -s * c, c2 - s2],
     ], dtype=float)
-    r_mat = np.diag([1.0, 1.0, 2.0])
-    r_inv = np.diag([1.0, 1.0, 0.5])
-    q_bar = t_inv @ q_local @ r_mat @ t_inv.T @ r_inv
-    # Symmetrize numerically
-    q_bar = 0.5 * (q_bar + q_bar.T)
-    return q_local, q_bar
+    # Inverse stress rotation and its work-conjugate strain rotation. The
+    # transpose already maps engineering shear strain to the ply frame.
+    return q_local, t_inv @ q_local @ t_inv.T
 
 
-def _tsai_wu_and_hashin(sig1: float, sig2: float, tau12: float, mat: dict[str, Any]) -> tuple[float, float, str]:
-    """Evaluate quadratic Tsai-Wu interactive FI and 4-mode Hashin FI plus controlling failure mode."""
+def _reserve_factor(quadratic: float, linear: float) -> float:
+    """First positive crossing of quadratic * load² + linear * load = 1."""
+    if quadratic <= 0.0:
+        return 1.0 / linear if linear > 0.0 else math.inf
+    discriminant = math.hypot(linear, 2.0 * math.sqrt(quadratic))
+    if linear >= 0.0:
+        return 2.0 / (discriminant + linear)
+    return (discriminant - linear) / (2.0 * quadratic)
+
+
+def _tsai_wu_and_hashin(
+    sig1: float, sig2: float, tau12: float, mat: dict[str, Any]
+) -> tuple[float, float, float, str]:
+    """Evaluate current-load indices and first failure under proportional load."""
     xt, xc = mat["Xt_pa"], mat["Xc_pa"]
     yt, yc = mat["Yt_pa"], mat["Yc_pa"]
     s12 = mat["S12_pa"]
@@ -78,31 +87,28 @@ def _tsai_wu_and_hashin(sig1: float, sig2: float, tau12: float, mat: dict[str, A
     f22 = 1.0 / (yt * yc)
     f66 = 1.0 / (s12 * s12)
     f12 = -0.5 * math.sqrt(f11 * f22)
-    tw_fi = max(0.0, f1 * sig1 + f2 * sig2 + f11 * sig1**2 + f22 * sig2**2 + f66 * tau12**2 + 2.0 * f12 * sig1 * sig2)
+    tw_linear = f1 * sig1 + f2 * sig2
+    tw_quadratic = f11 * sig1**2 + f22 * sig2**2 + f66 * tau12**2 + 2.0 * f12 * sig1 * sig2
 
-    # Hashin 4-mode criteria
+    shear = (tau12 / s12) ** 2
     if sig1 >= 0.0:
-        h_ft = (sig1 / xt) ** 2 + (tau12 / s12) ** 2
-        h_fc = 0.0
+        fiber_name, fiber = "Fiber Tension", ((sig1 / xt) ** 2 + shear, 0.0)
     else:
-        h_ft = 0.0
-        h_fc = (abs(sig1) / xc) ** 2
+        fiber_name, fiber = "Fiber Compression", ((sig1 / xc) ** 2, 0.0)
 
     if sig2 >= 0.0:
-        h_mt = (sig2 / yt) ** 2 + (tau12 / s12) ** 2
-        h_mc = 0.0
+        matrix_name, matrix = "Matrix Tension", ((sig2 / yt) ** 2 + shear, 0.0)
     else:
-        h_mt = 0.0
-        h_mc = (sig2 / (2.0 * s12)) ** 2 + ((yc / (2.0 * s12)) ** 2 - 1.0) * (sig2 / yc) + (tau12 / s12) ** 2
+        matrix_name = "Matrix Compression"
+        matrix = ((sig2 / (2.0 * s12)) ** 2 + shear, ((yc / (2.0 * s12)) ** 2 - 1.0) * (sig2 / yc))
 
-    modes = {
-        "Fiber Tension": h_ft,
-        "Fiber Compression": h_fc,
-        "Matrix Tension": h_mt,
-        "Matrix Compression": h_mc,
-    }
-    dom_mode = max(modes.keys(), key=lambda k: modes[k])
-    return tw_fi, max(0.0, modes[dom_mode]), dom_mode
+    reserves = (
+        (_reserve_factor(tw_quadratic, tw_linear), "Tsai-Wu"),
+        (_reserve_factor(*fiber), fiber_name),
+        (_reserve_factor(*matrix), matrix_name),
+    )
+    reserve, mode = min(reserves, key=lambda item: item[0])
+    return max(0.0, tw_linear + tw_quadratic), max(0.0, sum(fiber), sum(matrix)), reserve, mode
 
 
 def evaluate_composite_laminate(spec: dict[str, Any]) -> dict[str, Any]:
@@ -185,6 +191,7 @@ def evaluate_composite_laminate(spec: dict[str, Any]) -> dict[str, Any]:
     ply_results: list[dict[str, Any]] = []
     max_tw_fi = 0.0
     max_hashin_fi = 0.0
+    fpf_rf = math.inf
     worst_ply = 1
     worst_mode = "None"
     core_shear_fos = 99.0
@@ -206,14 +213,17 @@ def evaluate_composite_laminate(spec: dict[str, Any]) -> dict[str, Any]:
             [-s * c, s * c, c2 - s2],
         ], dtype=float)
         sig_local = t_sig @ sig_g
-        tw_fi, hash_fi, dom_m = _tsai_wu_and_hashin(float(sig_local[0]), float(sig_local[1]), float(sig_local[2]), mat)
+        tw_fi, hash_fi, ply_reserve, dom_m = _tsai_wu_and_hashin(
+            float(sig_local[0]), float(sig_local[1]), float(sig_local[2]), mat
+        )
         if mat["is_core"]:
             v_res = math.hypot(vx, vy)
             tau_c = v_res / max(1e-5, t_m)
             core_shear_fos = min(core_shear_fos, mat["tau_core_pa"] / max(1.0, tau_c))
         else:
             face_e_max = max(face_e_max, mat["E1_pa"])
-        if max(tw_fi, hash_fi) > max(max_tw_fi, max_hashin_fi):
+        if ply_reserve < fpf_rf:
+            fpf_rf = ply_reserve
             worst_ply = k
             worst_mode = dom_m
         max_tw_fi = max(max_tw_fi, tw_fi)
@@ -254,7 +264,7 @@ def evaluate_composite_laminate(spec: dict[str, Any]) -> dict[str, Any]:
 
     drop_ratio = float(spec.get("ply_drop_taper_ratio", 24.0))
     taper_ok = drop_ratio >= 20.0
-    fpf_rf = 1.0 / max(1e-6, math.sqrt(max(max_tw_fi, max_hashin_fi)))
+    fpf_rf = min(1000.0, fpf_rf)
 
     return {
         "schema_version": "1.0",

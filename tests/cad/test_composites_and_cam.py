@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 import subprocess
@@ -22,6 +23,51 @@ from geometry.composites_layup import (
     compute_ply_draping_and_flat_patterns,
     evaluate_composite_laminate,
 )
+
+
+@pytest.mark.parametrize("angle", [0.0, 27.0, 45.0, -45.0, 90.0])
+def test_clt_single_ply_off_axis_moduli_match_rotated_compliance(angle: float) -> None:
+    # Nominal catalog inputs. For a uniform single ply, A=tQbar and
+    # D=t**3 Qbar/12. Evaluate the plane-stress engineering compliance
+    # under rotated uniaxial stress and pure engineering shear.
+    e1, e2, g12, nu12 = 135e9, 9.2e9, 5.1e9, 0.30
+    t = 0.00015
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    mixed = c**2 * s**2
+    s11, s22, s12, s66 = 1/e1, 1/e2, -nu12/e1, 1/g12
+    ex = 1 / (s11*c**4 + s22*s**4 + (2*s12 + s66)*mixed)
+    gxy = 1 / (4*(s11 + s22 - 2*s12)*mixed + s66*(c**2 - s**2)**2)
+    q11, q22, q12 = (v / (1 - nu12**2 * e2/e1) for v in (e1, e2, nu12*e2))
+    q_global_xx = q11*c**4 + q22*s**4 + 2*(q12 + 2*g12)*mixed
+
+    result = evaluate_composite_laminate({
+        "plies": [{"material": "T700_EPOXY_UD", "angle_deg": angle}],
+        "delta_temp_c": -120.0,
+    })
+    assert result["Ex_gpa"] == pytest.approx(ex * 1e-9, abs=0.005, rel=0)
+    assert result["Gxy_gpa"] == pytest.approx(gxy * 1e-9, abs=0.005, rel=0)
+    assert result["A11_n_m"] == pytest.approx(q_global_xx * t, abs=0.05, rel=0)
+    assert result["D11_nm"] == pytest.approx(q_global_xx * t**3 / 12, abs=0.0005, rel=0)
+    assert result["cure_warp_kappa_1_m"] == [0.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("transverse_stress_mpa", "strength_mpa", "passes"),
+    [(40.0, 62.0, True), (-170.0, 240.0, False), (-230.0, 240.0, False)],
+)
+def test_clt_uniaxial_transverse_reserve_is_exact_on_the_load_ray(
+    transverse_stress_mpa: float, strength_mpa: float, passes: bool
+) -> None:
+    result = evaluate_composite_laminate({
+        "plies": [{"material": "T700_EPOXY_UD", "angle_deg": 0.0}],
+        "Ny_n_m": (transverse_stress_mpa * 1e6) * 0.00015,
+        "delta_temp_c": 0.0,
+    })
+    # At a uniaxial tensile or compressive material strength the active
+    # criteria reach unity. Reserve is the positive load multiplier to it.
+    reserve = strength_mpa / abs(transverse_stress_mpa)
+    assert result["first_ply_reserve_factor"] == pytest.approx(reserve, abs=0.0005, rel=0)
+    assert result["laminate_safe"] is passes
 
 
 def test_clt_quasi_isotropic_unsymmetric_warp_and_sandwich_core() -> None:
