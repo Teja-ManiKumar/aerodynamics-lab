@@ -12,6 +12,7 @@
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/spatial_bvh.hpp"
+#include "lab/thermal_physics.hpp"
 #include "lab/test_assert.hpp"
 
 #include <array>
@@ -529,6 +530,42 @@ int main() {
         mfg.cnc_mrr_cm3_min <= 0.0 || !mfg.dfm_ok || mfg_b.dfm_ok || mfg_b.laminate_symmetric) {
         std::cerr << "Manufacturing cure/V-n/CLT/DFM check failed\n";
         return 42;
+    }
+    for (const double transverse_mpa : {40.0, -170.0, -230.0}) {
+        lab::MfgVirtualTestParams single_ply;
+        single_ply.ply_angles_deg = {90.0};
+        single_ply.laminate_inplane_nx_n_m = transverse_mpa * (0.15e-3 * 1e6);
+        const auto result = lab::evaluate_mfg_and_virtual_test(single_ply);
+        const double strength = transverse_mpa > 0.0 ? 62.0 : 240.0;
+        if (!result.valid || std::abs(result.laminate_fpf_rf - strength / std::abs(transverse_mpa)) > 1e-12) {
+            std::cerr << "Manufacturing Tsai-Wu load multiplier differs from uniaxial strength\n";
+            return 421;
+        }
+    }
+    lab::CompositePlySpec ply;
+    ply.material = "T700_EPOXY_UD";
+    ply.thickness_mm = 0.15;
+    ply.angle_deg = 45.0;
+    const double s11 = 1.0 / 135e9;
+    const double s22 = 1.0 / 10e9;
+    const double s12 = -0.30 / 135e9;
+    const double s66 = 1.0 / 5.2e9;
+    const double ex_45 = 4.0 / (s11 + s22 + 2.0 * s12 + s66);
+    const double gxy_45 = 1.0 / (s11 + s22 - 2.0 * s12);
+    const auto clt = lab::evaluate_clt_laminate({ply}, {}, {}, 0.0);
+    if (!clt.valid || std::abs(clt.ex_eff_pa / ex_45 - 1.0) > 1e-12 ||
+        std::abs(clt.gxy_eff_pa / gxy_45 - 1.0) > 1e-12) {
+        std::cerr << "Native CLT off-axis moduli differ from rotated single-ply compliance\n";
+        return 422;
+    }
+    ply.angle_deg = 0.0;
+    const auto compression = lab::evaluate_clt_laminate(
+        {ply}, {-s12 * 195e6, -s22 * 195e6, 0.0}, {}, 0.0);
+    if (!compression.valid || compression.ply_checks.size() != 1 ||
+        std::abs(compression.ply_checks[0].sigma2_mpa + 195.0) > 1e-10 ||
+        std::abs(compression.ply_checks[0].hashin_fi - 1.0) > 1e-12) {
+        std::cerr << "Native CLT Hashin index differs from unity at transverse compression strength\n";
+        return 423;
     }
     const auto sub = lab::evaluate_aircraft_subsystems({});
     if (!sub.valid || !sub.subsystems_ok || sub.brake_energy_mj <= 0.0) {

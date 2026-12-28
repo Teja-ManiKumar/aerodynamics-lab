@@ -1024,8 +1024,13 @@ CltLaminateResult evaluate_clt_laminate(
 
         const double hf = (s1 >= 0.0) ? ((s1 / m.Xt) * (s1 / m.Xt) + (t12 / m.S12) * (t12 / m.S12))
                                        : ((std::abs(s1) / m.Xc) * (std::abs(s1) / m.Xc));
-        const double hm = (s2 >= 0.0) ? ((s2 / m.Yt) * (s2 / m.Yt) + (t12 / m.S12) * (t12 / m.S12))
-                                       : ((s2 / (2.0 * m.S12)) * (s2 / (2.0 * m.S12)) + (t12 / m.S12) * (t12 / m.S12));
+        const double shear_ratio = t12 / m.S12;
+        const double transverse_compression_ratio = m.Yc / (2.0 * m.S12);
+        const double transverse_stress_ratio = s2 / (2.0 * m.S12);
+        const double hm = s2 >= 0.0
+            ? (s2 / m.Yt) * (s2 / m.Yt) + shear_ratio * shear_ratio
+            : transverse_stress_ratio * transverse_stress_ratio + shear_ratio * shear_ratio +
+                (transverse_compression_ratio * transverse_compression_ratio - 1.0) * (s2 / m.Yc);
 
         PlyFailureSummary ps;
         ps.ply_index = static_cast<int>(p + 1);
@@ -1035,7 +1040,7 @@ CltLaminateResult evaluate_clt_laminate(
         ps.sigma2_mpa = s2 * 1e-6;
         ps.tau12_mpa = t12 * 1e-6;
         ps.tsai_wu_fi = tw;
-        ps.hashin_fi = std::max(hf, hm);
+        ps.hashin_fi = std::max({0.0, hf, hm});
         ps.controlling_mode = (hf >= hm) ? (s1 >= 0.0 ? "Fiber Tension" : "Fiber Compression")
                                          : (s2 >= 0.0 ? "Matrix Tension" : "Matrix Compression");
         res.ply_checks.push_back(std::move(ps));
@@ -1050,10 +1055,28 @@ CltLaminateResult evaluate_clt_laminate(
     res.b_coupling_frobenius_norm = std::sqrt(b_norm2);
     // Relative coupling threshold accounts for SI scale (~1e6..1e8 N/m vs N)
     res.is_symmetric_layup = (res.b_coupling_frobenius_norm <= 1e-12 * std::max(1.0, std::sqrt(a_norm2) * tot_h));
-    const double inv_h = 1.0 / std::max(1e-9, tot_h);
-    res.ex_eff_pa = (res.A[0][0] - (res.A[0][1] * res.A[0][1]) / std::max(1.0, res.A[1][1])) * inv_h;
-    res.ey_eff_pa = (res.A[1][1] - (res.A[0][1] * res.A[0][1]) / std::max(1.0, res.A[0][0])) * inv_h;
-    res.gxy_eff_pa = res.A[2][2] * inv_h;
+    // Unit membrane resultants with zero applied moments. Scaling curvature
+    // by thickness gives all blocks the same units and keeps thin plies
+    // well scaled. Include both shear and extension/bending coupling.
+    std::vector<double> stiffness(36);
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            stiffness[row * 6 + col] = res.A[row][col];
+            stiffness[row * 6 + col + 3] = res.B[row][col] / tot_h;
+            stiffness[(row + 3) * 6 + col] = res.B[row][col] / tot_h;
+            stiffness[(row + 3) * 6 + col + 3] = res.D[row][col] / tot_h / tot_h;
+        }
+    }
+    const std::array<double *, 3> moduli{&res.ex_eff_pa, &res.ey_eff_pa, &res.gxy_eff_pa};
+    for (int axis = 0; axis < 3; ++axis) {
+        std::vector<double> force(6, 0.0), response;
+        force[axis] = 1.0;
+        if (!solve_dense_linear_checked(6, stiffness, force, response) || response[axis] <= 0.0) {
+            res.termination_reason = "INVALID_CLT_EXTENSIONAL_COMPLIANCE";
+            return res;
+        }
+        *moduli[axis] = 1.0 / (tot_h * response[axis]);
+    }
     res.valid = true;
     res.termination_reason = "OK";
     return res;

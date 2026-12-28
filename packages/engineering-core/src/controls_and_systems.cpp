@@ -464,6 +464,7 @@ MfgVirtualTestResult evaluate_mfg_and_virtual_test(const MfgVirtualTestParams &p
     const double eps_y = a10_inv * p.laminate_inplane_nx_n_m;
     const double gam_xy = a20_inv * p.laminate_inplane_nx_n_m;
     double max_tw = 0.0;
+    double first_ply_reserve = 1.0e6;
     const double Xt = 2550e6, Xc = 1470e6, Yt = 62e6, Yc = 240e6, S12 = 98e6;
     const double F1 = 1.0 / Xt - 1.0 / Xc, F2 = 1.0 / Yt - 1.0 / Yc;
     const double F11 = 1.0 / (Xt * Xc), F22 = 1.0 / (Yt * Yc), F66 = 1.0 / (S12 * S12);
@@ -479,11 +480,20 @@ MfgVirtualTestResult evaluate_mfg_and_virtual_test(const MfgVirtualTestParams &p
         const double s1 = c2 * sx + s2 * sy + 2.0 * s * c * sxy;
         const double s2l = s2 * sx + c2 * sy - 2.0 * s * c * sxy;
         const double t12 = -s * c * sx + s * c * sy + (c2 - s2) * sxy;
-        const double fi = std::max(0.0, F1 * s1 + F2 * s2l + F11 * s1 * s1 + F22 * s2l * s2l + F66 * t12 * t12 + 2.0 * F12 * s1 * s2l);
-        max_tw = std::max(max_tw, fi);
+        const double linear = F1 * s1 + F2 * s2l;
+        const double quadratic = F11 * s1 * s1 + F22 * s2l * s2l + F66 * t12 * t12 + 2.0 * F12 * s1 * s2l;
+        max_tw = std::max(max_tw, linear + quadratic);
+        if (quadratic > 0.0) {
+            // Linear stress terms also scale with the load factor. Solve
+            // the first positive Tsai-Wu crossing without cancellation.
+            const double discriminant = std::hypot(linear, 2.0 * std::sqrt(quadratic));
+            const double reserve = linear >= 0.0 ? 2.0 / (discriminant + linear)
+                                                 : (discriminant - linear) / (2.0 * quadratic);
+            first_ply_reserve = std::min(first_ply_reserve, reserve);
+        }
     }
     out.laminate_tsai_wu_fi = max_tw;
-    out.laminate_fpf_rf = 1.0 / std::max(1e-6, std::sqrt(max_tw));
+    out.laminate_fpf_rf = first_ply_reserve;
 
     // CAM MRR, Carbide Cantilever Endmill Deflection & DFM Corner/Chatter/Draft Gate
     const double tool_d_mm = std::max(1.0, 2.0 * p.cnc_tool_radius_mm);
