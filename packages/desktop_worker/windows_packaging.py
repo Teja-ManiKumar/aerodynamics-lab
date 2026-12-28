@@ -132,12 +132,14 @@ def _is_safe_rel_posix_path(rel_path: str) -> bool:
     return all(part not in ("", ".", "..") for part in parts)
 
 
-def _is_unsafe_link(path: Path) -> bool:
+def _is_unsafe_link(path: Path, *, missing_is_unsafe: bool = True) -> bool:
     """Detect symlinks and Windows junctions/reparse points without following targets."""
     if path.is_symlink() or os.path.islink(path):
         return True
     try:
         st = path.lstat()
+    except FileNotFoundError:
+        return missing_is_unsafe
     except OSError:
         return True
     if stat.S_ISLNK(st.st_mode):
@@ -1041,7 +1043,7 @@ def verify_staged_package_integrity(
             continue
 
         p = pkg / norm_rel
-        if _is_unsafe_link(p):
+        if _is_unsafe_link(p, missing_is_unsafe=False):
             mismatches.append(f"symlink_refused:{rel}")
             continue
         try:

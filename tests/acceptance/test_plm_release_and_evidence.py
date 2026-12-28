@@ -258,6 +258,12 @@ def test_staged_package_sha256sums_and_tamper_detection(tmp_path: Path) -> None:
     assert bad["integrity_ok"] is False
     assert "sha256_mismatch:NOTICE_STANDALONE.txt" in bad["mismatches"]
 
+    (stage_dir / "NOTICE_STANDALONE.txt").unlink()
+    missing = verify_staged_package_integrity(stage_dir)
+    assert missing["integrity_ok"] is False
+    assert "missing:NOTICE_STANDALONE.txt" in missing["mismatches"]
+    assert "symlink_refused:NOTICE_STANDALONE.txt" not in missing["mismatches"]
+
 
 def test_cli_section7_plm_and_evidence_roundtrips(tmp_path: Path) -> None:
     pkg_dir = tmp_path / "stage_cli"
