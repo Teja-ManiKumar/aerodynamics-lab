@@ -1,8 +1,10 @@
 # Aerodynamics Lab audit and remediation status
 
-The clean RC57 Windows build at `12ae284` passed all 18 native tests in 2,717.15 seconds. The executable SHA-256 is `6d86069782c8cb99520ca7dcfda8ead177f9e437fdf0d7db30fd2a023c4ac79a`. Exact RC57 package and Linux qualification have separate receipts. Windows RC56 at `2cdbdc5` completed installed and bundled worker checks against all 12,713 installed payload files. Its archive SHA-256 is `9a3e12beb2307b0c79f535b8f9a987424b57ef12e9a19de0af41bc776f620776`. Both builds retain their original source and test identities.
+The clean RC57 Windows build at `12ae284` passed all 18 native tests in 2,717.15 seconds. Its unsigned ZIP also passed the isolated install, 12,713 payload hashes and bundled native, CAD, mission, composite and atmosphere replays. The archive SHA-256 is `cb1544d5bed9e489d73d2f3d026d9d7561d089e65699622219c37551eb06dfda`. Linux and complete regression have separate checks. [Windows RC57 package evidence](ASTRA-F8-RC57-WINDOWS-RECHECK.md)
 
 The original 57-solid N04 quad replay reproduced the historic Medium-grid solid volume and wall area. The clean RC57 core refused all five configurations including the refined limit. The finest grid sampled every solid while still encountering 63 split bricks. The viscous method's unsupported regime remains restricted. [Archived quad domain verification](ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md)
+
+The original quad's N08 component mass and gravity passed the workbench and three grid comparisons in the supported frame screen. Displacement varied by a factor of 2.36, and the solver withheld factors of safety. Full assembly loading and stiffness remain open. [Archived quad structural replay](ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md)
 
 **Current production source `12ae284`** corrects two CFD findings. The fixture's exposed-area reference now measures the exterior union. The viscous solver clears the published convergence flag when final numerical admission fails. The ten-shape suite and 13-case reference replay passed. The aligned sparse-frame flow stopped at the iteration limit. These receipts are source-level checks. The current register records 216 findings, including 199 scoped regression-verified repairs, six partial repairs and 11 restrictions. [Ten-shape CFD audit](ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md)
 
