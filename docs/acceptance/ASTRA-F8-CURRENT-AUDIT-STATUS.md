@@ -6,6 +6,8 @@ RC48 Windows ZIP SHA-256 is `7d1221cb0ca5eac466fa80a19188d94dcf857f56ef0357286a6
 
 The Windows ZIP installation fix at `3c72e49` passed the eight-case locked Windows source-binding suite and the normal installation path from RC49. Installation verified all 12,705 payload files after launching the installed app and its bundled worker. The ZIP SHA-256 is `4ec45bb0f938dce28056c73e99252d00b06d6226bbaaa6d9a77c93643e9cb55f`. [Windows ZIP installation and recovery](ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md)
 
+The Linux RC50 archive at `6187c78` passed its 13,852-file comparison and native launch through the corrected AppRun. Windows RC49 and Linux RC48 and RC50 reproduced the same CAD fixture and nominal RK4 telemetry. A separate release inventory check found that RC50’s bundled SBOM omitted its 86 Python distributions and native executable hash. [Bundled runtime origins and Linux launcher](ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md)
+
 The extracted Windows RC47 package at `1c421c1` passed archive integrity and the 42-case CAD and assembly worker replay. The RC48 release scripts use hash-verified RC47 executables with their new source payloads after confirming the native build inputs match. The backend dependency audit passed on `1c421c1`. The CAD audit still reports CVE-2026-137940 in Pillow 13.0.0 and lists no fixed version. The lock identities and scan results are in `rc47-current/lock-audits/`. [Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
 
 On 28 December 2026, the official advisory still listed no patched version and the package index listed 13.0.0 as the latest release. The locked Matplotlib distribution requires Pillow. [Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) · [Pillow release history](https://pypi.org/project/Pillow/#history)
@@ -26,12 +28,12 @@ The first audit recorded 685 interface sites, with 72 exercised and explicit cla
 
 | Register disposition | Findings |
 | --- | ---: |
-| Fixed and regression-verified | 183 |
+| Fixed and regression-verified | 184 |
 | Partially repaired | 6 |
 | Detected and restricted | 11 |
-| Total across the expanded audit | 200 |
+| Total across the expanded audit | 201 |
 
-The expanded defect register records 183 verified fixes and 17 findings with remaining limitations. The RC47 Windows locked backend recorded 1,788 passes and 42 skips. F8-04 met its software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial.
+The RC47 Windows locked backend recorded 1,788 passes and 42 skips. F8-04 met its software criteria for coupled convergence, saved solver and mesh identity and RK4 result digests. The verified flow repairs preserve conformal pressure scaling, refuse unsupported CAD flow ports and link VTK, VTS, PVD and conformal VTU exports to their CFD source. The restart correction verifies mesh and configuration identity before loading a saved RANS state. Of the 24 original findings, 22 have verified repairs and two remain partial.
 
 [Reproduce the RC45 checks](ASTRA_FINAL_REPRODUCTION_GUIDE.md).
 

@@ -1,6 +1,6 @@
 {
-  "source": "3c72e4927a74bf104fdb16d33c25620da880f3b6",
-  "latest_packaged_source": "3c72e4927a74bf104fdb16d33c25620da880f3b6",
+  "source": "6187c78352d635f1016c75b8253bdf73e39cf031",
+  "latest_packaged_source": "6187c78352d635f1016c75b8253bdf73e39cf031",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
   "exact_source_remote_ci": "unrun",
@@ -96,10 +96,11 @@
     "ASTRA-F8-RC45-WINDOWS-RECHECK.md",
     "ASTRA-F8-CAD-AND-MASS-REPLAY.md",
     "ASTRA-F8-EWIS-ROUTE-AND-EXPORT.md",
-    "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md"
+    "ASTRA-F8-WINDOWS-INSTALLER-RECOVERY.md",
+    "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 183,
+    "FIXED_AND_REGRESSION_VERIFIED": 184,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12179,6 +12180,41 @@
         ],
         "archive_sha256": {
           "windows_rc49": "4ec45bb0f938dce28056c73e99252d00b06d6226bbaaa6d9a77c93643e9cb55f"
+        },
+        "historical_claim": {}
+      },
+      {
+        "id": "A149",
+        "severity": "Medium",
+        "origin": "Packaged Linux application launcher",
+        "description": "The AppDir launcher adds an empty library search entry when the inherited setting is unset or empty.",
+        "reproduction": "Run the exact RC48 AppRun from a separate directory with a fixture executable that prints its inherited library path. Compare unset, empty and nonempty settings.",
+        "expected_result": "Use the AppDir library directory and preserve an explicitly supplied nonempty library path.",
+        "baseline_actual_result": "The RC48 launcher emitted a trailing separator for the unset and empty cases. The nonempty case retained the supplied directory.",
+        "root_cause": "The launcher inserted a separator unconditionally when prepending the AppDir library directory.",
+        "source_locations": [
+          "scripts/package_unix_app.py"
+        ],
+        "implemented_repair": [
+          "Append the separator and the inherited value only when that value is nonempty."
+        ],
+        "relevant_commit": [
+          "6187c78352d635f1016c75b8253bdf73e39cf031"
+        ],
+        "post_repair_result": "The corrected launcher preserved exact directory entries for all three inputs. Four focused Linux pytest cases passed.",
+        "regression_test": [
+          "tests/unit/test_opensource_bridge_and_packaging.py",
+          "runtime-origin/linux-launcher-regression.json",
+          "runtime-origin/linux-pytest.log"
+        ],
+        "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+        "remaining_limitation": "Covers entries assembled by the Linux AppDir launcher. The caller still controls any explicitly inherited library path.",
+        "evidence": [
+          "ASTRA-F8-BUNDLED-RUNTIME-ORIGINS.md"
+        ],
+        "archive_sha256": {
+          "linux_rc48_baseline": "7c002e09e50f8d7a5a0632296b4ade18149a38c62c4e2f069602568f3422ca01",
+          "linux_rc50": "7e6d1e7c43dc4fa7f2f911805a7b694efd2cadcd226d4ed72450d178831a563c"
         },
         "historical_claim": {}
       }
