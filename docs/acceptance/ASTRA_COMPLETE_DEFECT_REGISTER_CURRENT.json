@@ -1,5 +1,5 @@
 {
-  "source": "2cdbdc583e7b9344fc663e779133285bef5fb132",
+  "source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
   "latest_packaged_source": "60da9a2473e1fb8bed13802d1dfdc87b1c23edf7",
   "latest_linux_packaged_source": "1e2bc30d2b7dfdfcd4f09fe8e6f1e751351f01d9",
   "qualification": "restricted engineering evaluation",
@@ -102,10 +102,12 @@
     "ASTRA-F8-MISSION-AND-BUNDLE-INVENTORY.md",
     "ASTRA-F8-COMPOSITE-LAMINATE-REPLAY.md",
     "ASTRA-F8-NATIVE-COMPOSITE-REPLAY.md",
-    "ASTRA-F8-ATMOSPHERE-REPLAY.md"
+    "ASTRA-F8-ATMOSPHERE-REPLAY.md",
+    "ASTRA-F8-N03-ORIGINAL-PROJECT-REPLAY.md",
+    "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 197,
+    "FIXED_AND_REGRESSION_VERIFIED": 199,
     "PARTIALLY_REPAIRED": 6,
     "DETECTED_AND_RESTRICTED": 11
   },
@@ -12625,7 +12627,76 @@
         "remaining_limitation": "Source-level reference comparison. Exact installed release verification remains open.",
         "evidence": ["ASTRA-F8-ATMOSPHERE-REPLAY.md"],
         "historical_claim": {}
-      }
+      },
+    {
+      "id": "A163",
+      "severity": "Medium",
+      "origin": "Section 25 ten-case CFD replay",
+      "description": "The sparse-frame verification subtracted four shared wall patches twice.",
+      "reproduction": "Record both the aligned and coarse unaligned five-box geometries in run_phase_f8_verification.",
+      "expected_result": "Count the five-box union exterior once. Its measured-plane reference is 0.10352 square meters.",
+      "baseline_actual_result": "The earlier wall reference was 0.102752 square meters. Partitioning the box union into nonoverlapping slabs gives 0.10352.",
+      "root_cause": "The former literal omitted an extra four bore-free arm cross sections from the exterior.",
+      "source_locations": [
+        "packages/engineering-core/src/verification_vv.cpp"
+      ],
+      "implemented_repair": [
+        "Derive the reference directly from the hub faces and arm sides. Each outside arm end replaces its contact patch on the hub."
+      ],
+      "relevant_commit": [
+        "12ae2844cfb0687d11e6574c6db4f90f8010b2ac"
+      ],
+      "post_repair_result": "The measured wall area 0.09766621 square meters differs from the corrected external reference by 5.6547%. All 13 configurations and production F8 passed.",
+      "regression_test": [
+        "packages/engineering-core/tests/test_mms_vv.cpp --f8-fast",
+        "rc56-current/verify-domain-shapes.py",
+        "rc56-current/f8-production-regression.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "This is a geometry and refusal verification. The admitted assembly still reached the iteration limit, with no physical acceptance.",
+      "evidence": [
+        "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md",
+        "rc56-current/f8-grid-audit.json",
+        "rc56-current/f8-shape-observations.csv",
+        "rc56-current/f8-shape-observations-after.csv"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A164",
+      "severity": "High",
+      "origin": "Section 25 ten-case CFD replay",
+      "description": "The viscous solver published convergence on an invalid flow domain.",
+      "reproduction": "Record both the aligned and coarse unaligned five-box geometries in run_phase_f8_verification.",
+      "expected_result": "An unresolved frame must preserve diagnostics and refuse solver convergence.",
+      "baseline_actual_result": "On the 8 by 8 by 6 grid, three components were unresolved and both numerical admission and validity were false, yet the solve advertised convergence.",
+      "root_cause": "The residual-only flag was committed before geometry checks and survived numerical refusal.",
+      "source_locations": [
+        "packages/engineering-core/src/viscous_3d_cfd.cpp",
+        "packages/engineering-core/src/verification_vv.cpp"
+      ],
+      "implemented_repair": [
+        "Bind the final convergence flag to numerical admission. Require the coarse control to report the unresolved-component reason, with both validity and convergence false."
+      ],
+      "relevant_commit": [
+        "12ae2844cfb0687d11e6574c6db4f90f8010b2ac"
+      ],
+      "post_repair_result": "The unaligned frame is now invalid and unconverged. The measured volumes, areas and residuals stayed identical. The aligned case remains admitted and unconverged at its iteration cap.",
+      "regression_test": [
+        "packages/engineering-core/tests/test_mms_vv.cpp --f8-fast",
+        "rc56-current/verify-domain-shapes.py",
+        "rc56-current/f8-production-regression.json"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "This is a geometry and refusal verification. The admitted assembly still reached the iteration limit, with no physical acceptance.",
+      "evidence": [
+        "ASTRA-F8-TEN-SHAPE-CFD-AUDIT.md",
+        "rc56-current/f8-grid-audit.json",
+        "rc56-current/f8-shape-observations.csv",
+        "rc56-current/f8-shape-observations-after.csv"
+      ],
+      "historical_claim": {}
+    }
   ],
   "original_prompt_baseline": {
     "repository": "71618ed48e9fb174e21effa4b7d88483a60500ca",
