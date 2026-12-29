@@ -6,6 +6,8 @@ The RC57 Windows workbench created and edited a rounded plate, saved it to a Uni
 
 The RC57 locked backend run reached the 96% progress marker before interruption. Its process and dependent RC58 queue were gone at the next check. The retained log has no terminal result, and the exact-source full backend and CAD/worker gates remain open. The restart uses the corrected RC58 source for full regression. The RC57 interruption receipt records removal of 658,399,230 bytes in disposable test files and 340 test symlinks.
 
+Native startup, exact CAD and a 200-step mission ran in a route-free Ubuntu WSL namespace using the RC57 source and executable with a retained portable interpreter. The standalone RC58 package has a separate replay in its verification queue. [Network isolation evidence](ASTRA-F8-RC57-NETWORK-ISOLATION.md)
+
 The original 57-solid N04 quad replay reproduced the historic Medium-grid solid volume and wall area. The clean RC57 core refused all five configurations including the refined limit. The finest grid sampled every solid while still encountering 63 split bricks. The viscous method's unsupported regime remains restricted. [Archived quad domain verification](ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md)
 
 The original quad's N08 component mass and gravity passed the workbench and three grid comparisons in the supported frame screen. Displacement varied by a factor of 2.36, and the solver withheld factors of safety. Full assembly loading and stiffness remain open. [Archived quad structural replay](ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md)
