@@ -508,21 +508,21 @@ std::string study_iterative_status(const lab::DocumentEvidenceRecord &record,
     if (participants.incomplete()) return "NOT_CONVERGED";
     const auto *converged = record.metrics.find("converged");
     const auto *field_avail = record.metrics.find("field_available");
-    const bool field_explicitly_missing = field_avail && field_avail->is_bool() && !field_avail->get_bool();
+    const bool missing_participant = record.solver_id == "lab_core_conformal_3d" &&
+        (participants.fluid != "CONVERGED" ||
+         (participants.structure != "CONVERGED" && participants.structure != "NOT_APPLICABLE"));
+    const bool can_confirm = !missing_participant && (!field_avail || field_avail->get_bool());
     if (const auto *status = record.metrics.find("iterative_convergence_status")) {
         const auto value = status->get_string();
         if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE") {
             return value;
         }
-        if (value == "CONVERGED" && !field_explicitly_missing && (!converged || converged->get_bool())) {
-            if (record.solver_id == "lab_core_conformal_3d" &&
-                participants.fluid.empty() && participants.structure.empty()) {
-                return "UNKNOWN";
-            }
+        if (value == "CONVERGED" && can_confirm && (!converged || converged->get_bool())) {
             return value;
         }
     } else if (converged && converged->is_bool()) {
-        return (converged->get_bool() && !field_explicitly_missing) ? "CONVERGED" : "NOT_CONVERGED";
+        if (!converged->get_bool()) return "NOT_CONVERGED";
+        if (can_confirm) return "CONVERGED";
     }
     return "UNKNOWN";
 }
@@ -532,7 +532,7 @@ std::string study_execution_status(const lab::DocumentEvidenceRecord &record,
     const auto *execution = record.metrics.find("execution_status");
     const auto status = execution ? execution->get_string("UNKNOWN") : "UNKNOWN";
     if (status == "COMPLETED" && record.solver_id == "lab_core_conformal_3d" &&
-        iterative_status == "NOT_CONVERGED") {
+        iterative_status != "CONVERGED") {
         const auto *field = record.metrics.find("field_available");
         return field && field->get_bool() ? "PARTIAL" : "UNKNOWN";
     }
@@ -2186,11 +2186,15 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             m.set("fluid_field_available", fluid_field);
             m.set("fluid_iterative_convergence_status", !fluid_field ? "UNAVAILABLE" :
                   done.fluid_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
-            if (const auto &rans = cfd_fea_cache.last_unstruct_rans; rans.valid)
-                m.set("fluid_termination", rans.termination_reason);
+            const auto &rans = cfd_fea_cache.last_unstruct_rans;
+            if (done.rans_attempted) {
+                m.set("fluid_termination", rans.valid ? rans.termination_reason :
+                      "RANS_FAILED: " + rans.termination_reason);
+            }
             if (const auto &potential = cfd_fea_cache.last_conformal_potential; potential.valid) {
                 m.set("potential_field_sha256", lab::conformal_potential_field_sha256(cfd_fea_cache.last_cfd_mesh, potential));
-                if (!cfd_fea_cache.last_unstruct_rans.valid) m.set("fluid_termination", "POTENTIAL_CONVERGED");
+                if (!done.rans_attempted)
+                    m.set("fluid_termination", potential.converged ? "POTENTIAL_CONVERGED" : "NOT_CONVERGED");
             }
             m.set("structural_field_available", cfd_fea_cache.has_conformal_fea);
             m.set("structural_iterative_convergence_status", !structure_requested ? "NOT_APPLICABLE" :
@@ -3096,9 +3100,9 @@ void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_i
         done.canceled = canceled;
 
         if (!canceled) {
-            const bool rans_attempted = !rans_config.empty();
+            done.rans_attempted = !rans_config.empty();
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
-            const bool fluid_conv = rans_attempted
+            const bool fluid_conv = done.rans_attempted
                 ? (rans_ok && done.updated_cache.last_unstruct_rans.converged)
                 : (cfd_res.valid && cfd_res.converged);
             const bool stress_available = fea_res.valid && !fea_res.nonfinite_detected &&
@@ -3235,6 +3239,9 @@ void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_i
                     std::snprintf(fluid, sizeof(fluid), "CFD unavailable");
                 }
                 std::string summary = fluid;
+                if (done.rans_attempted && !rr.valid) {
+                    summary += " | RANS failed: " + rr.termination_reason;
+                }
                 if (std::isfinite(cache.integrated_cl) && std::isfinite(cache.integrated_cd)) {
                     std::snprintf(fluid, sizeof(fluid), " CL=%.3f CD=%.4f", cache.integrated_cl, cache.integrated_cd);
                     summary += fluid;

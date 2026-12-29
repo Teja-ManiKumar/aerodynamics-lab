@@ -849,6 +849,24 @@ static void check_project_replacement_isolation() {
         const auto potential_report = wb->build_engineering_report_request(report_path);
         const auto potential_row = potential_report.find("vv_rows")->as_array()->front().as_array();
         LAB_CHECK((*potential_row)[2].get_string().find("Fluid convergence: CONVERGED") != std::string::npos);
+
+        // Missing participant evidence cannot be reconstructed from an aggregate flag.
+        for (const bool flow_only : {false, true}) {
+            auto &legacy = wb->doc_meta.evidence_records.front().metrics;
+            legacy = lab::json::Value{lab::json::Object{}};
+            legacy.set("converged", true);
+            legacy.set("execution_status", "COMPLETED");
+            if (flow_only) {
+                legacy.set("kind_label", "Conformal 3D Flow");
+                legacy.set("iterative_convergence_status", "CONVERGED");
+            } else {
+                legacy.set("fluid_iterative_convergence_status", "CONVERGED");
+            }
+            LAB_CHECK(wb->save_project_file(inconsistent_path) && wb->open_project_file(inconsistent_path));
+            const auto &history = wb->study_history.front();
+            LAB_CHECK(!history.converged && history.iterative_status == "UNKNOWN");
+            LAB_CHECK(history.execution_status != "COMPLETED");
+        }
     }
     LAB_CHECK(lab::remove_all_long_safe(root));
 }

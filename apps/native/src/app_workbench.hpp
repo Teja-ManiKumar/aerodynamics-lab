@@ -282,6 +282,7 @@ private:
         bool canceled = false;
         bool failed = false;
         bool fluid_participant_ok = true;
+        bool rans_attempted = false;
         bool struct_participant_ok = true;
         std::string export_banner;
         std::string cfd_source_study_id;
