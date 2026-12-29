@@ -358,7 +358,6 @@ def run_conceptual_sizing_and_mission(spec: dict[str, Any]) -> dict[str, Any]:
 
 def solve_2d_euler_fvm_airfoil(spec: dict[str, Any]) -> dict[str, Any]:
     """2D Conservative Finite-Volume Euler + Rusanov Riemann Flux Solver + Viscous Boundary Layer & y+ Calculator."""
-    mach_inf = max(0.05, min(2.4, float(spec.get("mach", 0.72))))
     alpha_deg = float(spec.get("alpha_deg", 3.5))
     t_frac = max(0.04, min(0.24, float(spec.get("thickness_frac", 0.12))))
     camber = float(spec.get("camber_frac", 0.02))
@@ -370,6 +369,12 @@ def solve_2d_euler_fvm_airfoil(spec: dict[str, Any]) -> dict[str, Any]:
 
     t_k, p_inf, rho_inf, mu_inf = _isa_atmosphere(alt_m)
     a_inf = math.sqrt(GAMMA_AIR * R_AIR * t_k)
+    if "airspeed_m_s" in spec and "mach" not in spec:
+        mach_inf = float(spec["airspeed_m_s"]) / a_inf
+        if not 0.05 <= mach_inf <= 2.4:
+            raise ValueError("2D Euler study requires Mach 0.05 to 2.4 at the specified altitude")
+    else:
+        mach_inf = max(0.05, min(2.4, float(spec.get("mach", 0.72))))
     v_inf = mach_inf * a_inf
     reynolds = (rho_inf * v_inf * chord_m) / mu_inf
     al = math.radians(alpha_deg)

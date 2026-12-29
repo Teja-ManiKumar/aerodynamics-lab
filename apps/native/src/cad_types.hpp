@@ -1184,6 +1184,7 @@ struct LiveEvidenceSummary {
     lab::SignaturesEmcResult ext_signatures{};
     lab::FaultTolHmiMroResult ext_mro{};
     lab::AltPropulsionResult ext_alt_prop{};
+    lab::ActiveFlowInventionParams afc_inputs{};
     lab::ActiveFlowInventionResult ext_afc_inventor{};
     double bolt_torque_nm = 0.0;
     double bolt_bearing_fos = 10.0;

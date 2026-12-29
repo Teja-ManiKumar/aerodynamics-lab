@@ -20,6 +20,15 @@ from physics.aerodynamics.aero_sizing_cfd import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_desktop_cfd_matches_exported_freestream(tmp_path: Path) -> None:
+    spec = {"airspeed_m_s": 18.0, "altitude_m": 0.0, "alpha_deg": 5.5, "chord_m": 0.28}
+    solved = solve_2d_euler_fvm_airfoil(spec)
+    exported = export_openfoam_su2_cfd_cases(spec, tmp_path)
+    assert solved["mach_inf"] == exported["mach"]
+    with pytest.raises(ValueError, match="Mach"):
+        solve_2d_euler_fvm_airfoil({**spec, "airspeed_m_s": 5.0})
+
+
 def test_3d_vlm_stability_trim_and_prandtl_glauert() -> None:
     low_m = solve_3d_vlm_and_trim(
         {

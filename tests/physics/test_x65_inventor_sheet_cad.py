@@ -33,6 +33,11 @@ def test_x65_active_flow_control_and_backup_flap_safety() -> None:
     )
     assert approach["delta_cl_afc"] > 0.16
 
+    off = evaluate_active_flow_control({"bleed_mass_flow_kg_s": 0.0, "backup_flaps_locked": True})
+    assert off["momentum_coeff_c_mu"] == off["thrust_penalty_pct"] == 0.0
+    assert off["flapless_rcs_delta_dbsm"] == off["wing_mass_saving_pct"] == off["hinge_drag_delta_cd0"] == 0.0
+    assert off["control_authority_ok"] is False
+
     failed_locked = evaluate_active_flow_control({"simulate_afc_failure": True, "backup_flaps_locked": True})
     assert failed_locked["momentum_coeff_c_mu"] == 0.0
     assert failed_locked["control_authority_ok"] is False

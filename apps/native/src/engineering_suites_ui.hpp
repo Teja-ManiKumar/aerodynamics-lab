@@ -35,6 +35,7 @@ public:
     EngineeringSuiteState();
     ~EngineeringSuiteState();
     VerificationJob verification;
+    unsigned int active_edit_id = 0;
     EngineeringExamples &examples_for(const DocumentIdentityMeta &doc, const std::string &mesh);
     bool matches(const DocumentIdentityMeta &doc, const std::string &mesh) const;
 

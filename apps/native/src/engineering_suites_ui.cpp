@@ -220,17 +220,28 @@ void draw_engineering_suites_window(
     const DocumentIdentityMeta *doc_meta) {
     auto &verification = suite.verification;
     verification.poll();
+    if (!ImGui::IsAnyItemActive()) suite.active_edit_id = 0;
     if (!params.show_engineering_suites || !doc_meta) {
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(610.0f, 560.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 560.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Full-Spectrum Engineering Suites (Viscous 3D CFD, NL-FEA, Class-A, PDM)", &params.show_engineering_suites)) {
         ImGui::End();
         return;
     }
     auto &examples = suite.examples_for(*doc_meta, scene.analysis_mesh_sha256);
     ImGui::TextWrapped("Development calculations. Example results provide no physical signoff.");
+    ImGui::PushTextWrapPos(0.0f);
     bool changed = false;
+    const auto edit = [&](auto &field, auto draw) {
+        auto value = field;
+        if (!draw(&value) || value == field) return;
+        const auto id = ImGui::IsItemActive() ? ImGui::GetItemID() : 0;
+        if (!id || id != suite.active_edit_id) push_undo();
+        suite.active_edit_id = id;
+        field = value;
+        changed = true;
+    };
     if (ImGui::BeginTabBar("EngSuitesTabs")) {
         const int target_tab = params.suites_active_tab;
 
@@ -393,7 +404,7 @@ void draw_engineering_suites_window(
             }
             if (ImGui::Button("Run NASA TM-4074 Python 3D Benchmark") && ipc != nullptr) {
                 std::ostringstream js;
-                js << "{\n  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << ",\n"
+                js << "{\n  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
                    << "  \"alpha_deg\": " << params.alpha_deg << ",\n"
                    << "  \"wingspan_m\": " << params.wingspan_m << ",\n"
                    << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
@@ -514,10 +525,9 @@ void draw_engineering_suites_window(
         }
 
         if (ImGui::BeginTabItem("Class-A & PDM Vault")) {
-            if (ImGui::Checkbox("Attach Class-A Gordon NURBS Fairing", &params.show_class_a_gordon)) {
-                push_undo();
-                changed = true;
-            }
+            edit(params.show_class_a_gordon, [&](auto *value) {
+                return ImGui::Checkbox("Attach Class-A Gordon NURBS Fairing", value);
+            });
             if (ImGui::Button("Zebra Stripes (G2/G3)")) {
                 shading_mode = ShadingMode::ZebraStripes;
                 rebuild_geometry();
@@ -1018,18 +1028,24 @@ void draw_engineering_suites_window(
                             vv_doc.nasa_tm4074_naca0012.convergence_regime.c_str(),
                             vv_doc.nasa_tm4074_naca0012.blocker_reason.c_str(),
                             vv_doc.conservation_mass_error_pct);
-                ImGui::Text("Wing Controlled: CL=%s (GCI=%.2f%%) CD=%s (GCI=%.2f%%) CM=%s (%s) | PhysVal=UNVAL",
+                const auto gci = [](double value) -> std::string {
+                    if (!std::isfinite(value)) return "N/A";
+                    char buf[32];
+                    std::snprintf(buf, sizeof(buf), "%.2f%%", value);
+                    return buf;
+                };
+                ImGui::Text("Wing Controlled: CL=%s (GCI=%s) CD=%s (GCI=%s) CM=%s (%s) | PhysVal=UNVAL",
                             vv_doc.subsonic_wing_controlled_cutcell.passed ? "QUAL" : "UNQUAL",
-                            vv_doc.subsonic_wing_controlled_cutcell.gci_fine_pct,
+                            gci(vv_doc.subsonic_wing_controlled_cutcell.gci_fine_pct).c_str(),
                             vv_doc.subsonic_wing_controlled_cd.passed ? "QUAL" : "UNQUAL",
-                            vv_doc.subsonic_wing_controlled_cd.gci_fine_pct,
+                            gci(vv_doc.subsonic_wing_controlled_cd.gci_fine_pct).c_str(),
                             vv_doc.subsonic_wing_controlled_cm.passed ? "QUAL" : "UNQUAL",
                             vv_doc.subsonic_wing_controlled_cd.blocker_reason.c_str());
-                ImGui::Text("Sphere Re=100 Laminar: %s (%s, CD_fine=%.4f, GCI=%.2f%%) [%s]",
+                ImGui::Text("Sphere Re=100 Laminar: %s (%s, CD_fine=%.4f, GCI=%s) [%s]",
                             vv_doc.sphere_re100_laminar.passed ? "PASS" : "UNQUALIFIED",
                             vv_doc.sphere_re100_laminar.convergence_regime.c_str(),
                             vv_doc.sphere_re100_laminar.qoi_fine,
-                            vv_doc.sphere_re100_laminar.gci_fine_pct,
+                            gci(vv_doc.sphere_re100_laminar.gci_fine_pct).c_str(),
                             vv_doc.sphere_re100_laminar.blocker_reason.c_str());
                 ImGui::Text("Swept Transonic M=0.84 Comp-RANS: %s (%s) [%s] | CQUAD8 Navier=%.2f%% (%s)",
                             vv_doc.onera_m6_wing.passed ? "PASS" : "UNQUALIFIED",
@@ -1067,7 +1083,10 @@ void draw_engineering_suites_window(
                 ImGui::Text("AMR Octree: %d leaves (%d wall) | %d Prisms | y+=%.2f | dy1=%.2e m",
                             examples.amr_rep.octree_leaf_cells, examples.amr_rep.refined_wall_cells, examples.amr_rep.prism_cells_generated,
                             examples.amr_rep.expected_y_plus, examples.amr_rep.first_layer_height_m);
-                ImGui::Text("Quality Gate: %s | Min Jac=%.2f | Max Skew=%.2f | Max NonOrtho=%.1f deg",
+                if (!examples.amr_rep.actual_prisms_valid)
+                    ImGui::TextWrapped("Prism layers unavailable. Wall spacing and y+ are estimates.");
+                ImGui::Text("%s quality: %s | Min Jac=%.2f | Max Skew=%.2f | Max NonOrtho=%.1f deg",
+                            examples.amr_rep.actual_prisms_valid ? "Mesh and prism" : "Surface and octree",
                             examples.amr_rep.quality_gate_passed ? "PASS" : "FAIL",
                             examples.amr_rep.min_scaled_jacobian, examples.amr_rep.max_skewness, examples.amr_rep.max_non_orthogonality_deg);
             }
@@ -1231,10 +1250,9 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Carpet, RANS & V-n")) {
-            if (ImGui::Checkbox("Vortex Generators (+Stall Margin)", &params.vortex_generators)) {
-                push_undo();
-                changed = true;
-            }
+            edit(params.vortex_generators, [&](auto *value) {
+                return ImGui::Checkbox("Vortex Generators (+Stall Margin)", value);
+            });
             const auto &a = evidence.ext_aero;
             ImGui::Text("Zhukovsky Conformal CL=%.3f | Area-Rule Wave Mult=%.3fx | CD_wave=%.4f",
                         a.zhukovsky_cl, a.area_rule_wave_mult, a.sears_haack_cd_wave);
@@ -1262,7 +1280,8 @@ void draw_engineering_suites_window(
             ImGui::SameLine();
             if (ImGui::Button("Run Iterative MTOW Sizing") && ipc != nullptr) {
                 std::ostringstream js;
-                js << "{\n  \"cruise_speed_m_s\": " << std::max(8.0f, params.airspeed_m_s) << ",\n"
+                js << "{\n  \"payload_mass_kg\": " << params.payload_mass_kg << ",\n"
+                   << "  \"cruise_speed_m_s\": " << params.airspeed_m_s << ",\n"
                    << "  \"altitude_m\": " << params.altitude_asl_m << "\n}";
                 export_banner = ipc->launch_python_command("conceptual-sizing", js.str())
                                     ? "Iterative MTOW & Mission Sizing queued"
@@ -1271,15 +1290,16 @@ void draw_engineering_suites_window(
             if (ImGui::Button("Run 2D Riemann CFD + OpenFOAM/SU2") && ipc != nullptr) {
                 const auto cfd_dir = ipc->tmp_dir() / "cfd_cases";
                 std::ostringstream js;
-                js << "{\n  \"mach\": " << std::max(0.08, evidence.mach) << ",\n"
+                js << "{\n  \"alpha_deg\": " << params.alpha_deg << ",\n"
                    << "  \"chord_m\": " << params.root_chord_m << ",\n"
                    << "  \"altitude_m\": " << params.altitude_asl_m << ",\n"
-                   << "  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
                    << "  \"export_dir\": \"" << cfd_dir.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("high-fidelity-cfd", js.str())
                                     ? ("2D Riemann CFD + OpenFOAM/SU2 queued -> " + cfd_dir.string())
                                     : ipc->snapshot_status().summary_line;
             }
+            ImGui::TextDisabled("Sizing uses default mission assumptions. The 2D study requires Mach 0.05 to 2.4.");
             draw_bode_and_carpet_chart("Constraint Carpet (T/W Cruise [Blue] & Turn [Red], Green=Design)",
                                        sz.sweep_ws_n_m2, sz.tw_cruise_curve, sz.tw_turn_curve, "W/S N/m2",
                                        sz.design_wing_loading_n_m2, sz.design_tw, true);
@@ -1289,9 +1309,9 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Flutter, Fracture & MRO")) {
-            if (ImGui::SliderFloat("Initial Crack (mm)", &params.initial_crack_mm, 0.2f, 8.0f, "%.2f")) {
-                changed = true;
-            }
+            edit(params.initial_crack_mm, [&](auto *value) {
+                return ImGui::SliderFloat("Initial Crack (mm)", value, 0.2f, 8.0f, "%.2f");
+            });
             const auto &f = evidence.ext_flutter;
             if (f.flutter_crossing_observed) {
                 ImGui::Text("2-DoF Flutter Vf = %.1f m/s | Divergence Vd = %.1f m/s | Margin=%.2fx (%s)",
@@ -1332,7 +1352,7 @@ void draw_engineering_suites_window(
                 std::ostringstream js;
                 js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
                    << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
-                   << "  \"airspeed_m_s\": " << std::max(5.0f, params.airspeed_m_s) << ",\n"
+                   << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
                    << "  \"alpha_deg\": " << params.alpha_deg << ",\n"
                    << "  \"export_dir\": \"" << fsi_dir.generic_string() << "\"\n}";
                 export_banner = ipc->launch_python_command("two-way-fsi", js.str())
@@ -1350,14 +1370,24 @@ void draw_engineering_suites_window(
                         evidence.ext_cycles.pde_humphrey_eta * 100.0);
             ImGui::Separator();
             const char *alt_modes[] = {"Standard / Toroidal Prop", "Ion Wind (EHD) Thruster", "Cyclorotor Drum"};
-            changed |= ImGui::Combo("Alternative Propulsion", &params.alt_prop_mode, alt_modes, 3);
+            edit(params.alt_prop_mode, [&](auto *value) {
+                return ImGui::Combo("Alternative Propulsion", value, alt_modes, 3);
+            });
             if (params.alt_prop_mode == 0) {
-                changed |= ImGui::Checkbox("Toroidal Tip-Loop Blade (Neuronautics)", &params.toroidal_prop_enabled);
+                edit(params.toroidal_prop_enabled, [&](auto *value) {
+                    return ImGui::Checkbox("Toroidal Tip-Loop Blade (Neuronautics)", value);
+                });
             } else if (params.alt_prop_mode == 1) {
-                changed |= ImGui::SliderFloat("EHD Voltage (kV)", &params.ehd_voltage_kv, 10.0f, 80.0f, "%.1f");
-                changed |= ImGui::SliderFloat("EHD Gap (mm)", &params.ehd_gap_mm, 8.0f, 60.0f, "%.1f");
+                edit(params.ehd_voltage_kv, [&](auto *value) {
+                    return ImGui::SliderFloat("EHD Voltage (kV)", value, 10.0f, 80.0f, "%.1f");
+                });
+                edit(params.ehd_gap_mm, [&](auto *value) {
+                    return ImGui::SliderFloat("EHD Gap (mm)", value, 8.0f, 60.0f, "%.1f");
+                });
             } else {
-                changed |= ImGui::SliderFloat("Cyclorotor RPM", &params.cyclorotor_rpm, 400.0f, 3600.0f, "%.0f");
+                edit(params.cyclorotor_rpm, [&](auto *value) {
+                    return ImGui::SliderFloat("Cyclorotor RPM", value, 400.0f, 3600.0f, "%.0f");
+                });
             }
             const auto &ap = evidence.ext_alt_prop;
             if (changed) {
@@ -1380,12 +1410,20 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Subsystems, Stealth & EMC")) {
-            changed |= ImGui::SliderFloat("Hyd Pressure (bar)", &params.hyd_pressure_bar, 100.0f, 350.0f, "%.0f");
-            changed |= ImGui::Checkbox("Stealth RAM Coating", &params.use_stealth_ram);
+            edit(params.hyd_pressure_bar, [&](auto *value) {
+                return ImGui::SliderFloat("Hyd Pressure (bar)", value, 100.0f, 350.0f, "%.0f");
+            });
+            edit(params.use_stealth_ram, [&](auto *value) {
+                return ImGui::Checkbox("Stealth RAM Coating", value);
+            });
             if (params.use_stealth_ram) {
-                changed |= ImGui::SliderFloat("RAM Thickness (mm)", &params.ram_thickness_mm, 0.2f, 5.0f, "%.2f");
+                edit(params.ram_thickness_mm, [&](auto *value) {
+                    return ImGui::SliderFloat("RAM Thickness (mm)", value, 0.2f, 5.0f, "%.2f");
+                });
             }
-            changed |= ImGui::SliderFloat("Lightning Zone 1A (kA)", &params.lightning_ka, 30.0f, 220.0f, "%.0f");
+            edit(params.lightning_ka, [&](auto *value) {
+                return ImGui::SliderFloat("Lightning Zone 1A (kA)", value, 30.0f, 220.0f, "%.0f");
+            });
             const auto &sub = evidence.ext_subsystems;
             ImGui::Text("Hyd Actuator Margin=%.2fx | Pump=%.2f kW | ECS Cool Margin=%.1f kW",
                         sub.actuator_margin, sub.hyd_pump_power_kw, sub.ecs_cooling_margin_kw);
@@ -1401,8 +1439,12 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Orbital, Safety & CAM")) {
-            changed |= ImGui::SliderFloat("Orbit Target Alt (km)", &params.orbit_target_alt_km, 250.0f, 40000.0f, "%.0f");
-            changed |= ImGui::SliderInt("Redundant FCC Channels", &params.redundant_fcc_channels, 1, 4);
+            edit(params.orbit_target_alt_km, [&](auto *value) {
+                return ImGui::SliderFloat("Orbit Target Alt (km)", value, 250.0f, 40000.0f, "%.0f");
+            });
+            edit(params.redundant_fcc_channels, [&](auto *value) {
+                return ImGui::SliderInt("Redundant FCC Channels", value, 1, 4);
+            });
             const auto &o = evidence.ext_orbital;
             ImGui::Text("Hohmann Total dV=%.0f m/s (%.1f hr) | Bi-Elliptic=%.0f m/s | J2 RAAN=%.2f deg/d",
                         o.hohmann_total_dv_m_s, o.hohmann_time_hr, o.bielliptic_total_dv_m_s, o.j2_raan_drift_deg_day);
@@ -1488,12 +1530,22 @@ void draw_engineering_suites_window(
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Invention & X-65 AFC")) {
-            changed |= ImGui::Checkbox("Enable DARPA X-65 Fluidic Active Flow Control", &params.afc_enabled);
-            changed |= ImGui::SliderInt("AFC Bleed Slots", &params.afc_slots, 2, 28);
-            changed |= ImGui::SliderFloat("Compressor Bleed Flow (%)", &params.afc_bleed_pct, 0.0f, 12.0f, "%.1f%%");
-            changed |= ImGui::Checkbox("Lock Mechanical Backup Flaps (Flapless)", &params.afc_backup_flaps_locked);
+            edit(params.afc_enabled, [&](auto *value) {
+                return ImGui::Checkbox("Enable DARPA X-65 Fluidic Active Flow Control", value);
+            });
+            edit(params.afc_slots, [&](auto *value) {
+                return ImGui::SliderInt("AFC Bleed Slots", value, 2, 28);
+            });
+            edit(params.afc_bleed_pct, [&](auto *value) {
+                return ImGui::SliderFloat("Compressor Bleed Flow (%)", value, 0.0f, 12.0f, "%.1f%%");
+            });
+            edit(params.afc_backup_flaps_locked, [&](auto *value) {
+                return ImGui::Checkbox("Lock Mechanical Backup Flaps (Flapless)", value);
+            });
             const char *inv_presets[] = {"X-65 Fluidic Sweeping-Jet Wing", "Hybrid Quad-Tilt + Fluidic Tail"};
-            changed |= ImGui::Combo("Invention Archetype", &params.inventor_preset_idx, inv_presets, 2);
+            edit(params.inventor_preset_idx, [&](auto *value) {
+                return ImGui::Combo("Invention Archetype", value, inv_presets, 2);
+            });
 
             const auto &ax = evidence.ext_afc_inventor;
             ImGui::Separator();
@@ -1502,17 +1554,28 @@ void draw_engineering_suites_window(
             ImGui::Text("Bleed Thrust Loss = %.1f%% | Flapless RCS Delta = %.1f dBsm | 6-DoF Rank = %d (%s)",
                         ax.thrust_penalty_pct, ax.flapless_rcs_delta_dbsm, ax.control_rank_6dof,
                         ax.afc_authority_ok ? "AUTHORITY OK" : "ENABLE BLEED OR FLAPS");
+            ImGui::TextDisabled("Steady screening at %.1f m/s (minimum 12). Core flow %.1f kg/s is an estimate.",
+                                evidence.afc_inputs.airspeed_m_s, evidence.afc_inputs.core_mass_flow_kg_s);
+            ImGui::BeginDisabled(changed || !ax.valid);
             if (ImGui::Button("Run X-65 Fluidic AFC Study") && ipc != nullptr) {
-                std::ostringstream js;
-                js << "{\n  \"airspeed_m_s\": " << std::max(15.0f, params.airspeed_m_s) << ",\n"
-                   << "  \"n_slots\": " << params.afc_slots << ",\n"
-                   << "  \"sweep_deg\": " << params.sweep_deg << ",\n"
-                   << "  \"backup_flaps_locked\": " << (params.afc_backup_flaps_locked ? "true" : "false") << "\n}";
-                export_banner = ipc->launch_python_command("afc-x65-solve", js.str())
+                const auto &input = evidence.afc_inputs;
+                lab::json::Value request{lab::json::Object{}};
+                request.set("airspeed_m_s", input.airspeed_m_s);
+                request.set("air_density_kg_m3", input.air_density_kg_m3);
+                request.set("wing_area_m2", input.wing_area_m2);
+                request.set("wingspan_m", input.wingspan_m);
+                request.set("n_slots", input.n_afc_slots);
+                request.set("sweep_deg", input.sweep_deg);
+                request.set("backup_flaps_locked", input.backup_flaps_locked);
+                request.set("engine_core_mass_flow_kg_s", input.core_mass_flow_kg_s);
+                request.set("bleed_mass_flow_kg_s", input.core_mass_flow_kg_s * 0.01 * input.bleed_frac_pct);
+                request.set("slot_jet_velocity_m_s", input.slot_jet_vel_m_s);
+                request.set("sweeping_jet_hz", 0.0); // Match the steady desktop estimate.
+                export_banner = ipc->launch_python_command("afc-x65-solve", lab::json::serialize_jcs(request))
                                     ? "DARPA X-65 Fluidic Active Flow Control study queued"
                                     : ipc->snapshot_status().summary_line;
             }
-            ImGui::SameLine();
+            ImGui::EndDisabled();
             if (ImGui::Button("Synthesize & Fly Preset") && ipc != nullptr) {
                 const char *p_key = (params.inventor_preset_idx == 0) ? "x65_flapless_crane" : "hybrid_quad_afc_vtol";
                 std::ostringstream js;
@@ -1555,6 +1618,7 @@ void draw_engineering_suites_window(
         }
         ImGui::EndTabBar();
     }
+    ImGui::PopTextWrapPos();
     if (changed) {
         rebuild_geometry();
     }

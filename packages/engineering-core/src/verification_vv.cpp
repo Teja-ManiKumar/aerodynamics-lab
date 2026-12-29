@@ -3540,7 +3540,9 @@ CanonicalVvDossier run_canonical_vv_dossiers(std::stop_token stop) {
        << "| NASA TMR NACA 0012 Re=6e6 M=0.15 a=10 (AR=3) | INCOMPATIBLE_REFERENCE | CL=("
        << tmr_c.cl << "," << tmr_m.cl << "," << tmr_f.cl << ") | " << d.nasa_tmr_naca0012_val.blocker_reason << " |\n"
        << "| Swept Transonic M=0.84 3-Grid Comp-RANS | " << (d.onera_m6_wing.passed ? "PASS" : "FAIL")
-       << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb=" << d.onera_m6_wing.momentum_imbalance_vec_pct << "% |\n"
+       << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb="
+       << (d.onera_m6_wing.momentum_imbalance_available && std::isfinite(d.onera_m6_wing.momentum_imbalance_vec_pct)
+               ? std::to_string(d.onera_m6_wing.momentum_imbalance_vec_pct) + "%" : "N/A") << " |\n"
        << "| Rectangular Mindlin CQUAD8 vs Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
        << " | err = " << q8_nav.relative_error_pct << "% (w=" << q8_nav.max_deflection_mm << " vs " << q8_nav.navier_plate_analytical_mm << " mm) | Fluid cons N/A; FEA eq ok |\n"
        << "| Phase 6A Structural Integrity & Neg Tests | " << (d.structural_phase6a.all_passed ? "PASS" : "FAIL")

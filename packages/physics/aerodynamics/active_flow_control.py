@@ -47,7 +47,7 @@ def evaluate_active_flow_control(spec: dict[str, Any]) -> dict[str, Any]:
     net_thrust_n = gross_thrust_n * (1.0 - thrust_penalty_frac)
 
     # Stealth RCS & weight advantage when eliminating external hinged flaps/actuators
-    flapless_active = not slot_failure and backup_flaps_locked
+    flapless_active = backup_flaps_locked and c_mu > 1e-4
     delta_rcs_dbsm = -6.8 if flapless_active else 0.0
     delta_cd0_hinge_drag = -0.0028 if flapless_active else 0.0
     wing_effector_mass_saving_pct = 18.5 if flapless_active else 0.0
