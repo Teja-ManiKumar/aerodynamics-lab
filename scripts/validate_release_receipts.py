@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -48,6 +49,11 @@ class WindowsVerifiedReceipt(_StrictReceipt):
     independent_physical_acceptance: Literal[False]
 
 
+class ReplayReference(_StrictReceipt):
+    state: Literal["passed"]
+    sha256: Sha256Hex
+
+
 class LinuxVerifiedReceipt(_StrictReceipt):
     source: GitCommitHex
     native_compiled_at: GitCommitHex
@@ -68,6 +74,7 @@ class LinuxVerifiedReceipt(_StrictReceipt):
     physical_acceptance: Literal[False]
     temporary_files_removed: Literal[True]
     elapsed_seconds: float = Field(ge=0.0)
+    network_namespace_replay: ReplayReference | None = None
 
 
 class CommandResult(BaseModel):
@@ -170,7 +177,31 @@ def validate_receipt_file(kind: str, path: Path) -> dict[str, Any]:
     return parsed.model_dump()
 
 
-def validate_cross_platform_bundle(stage_dir: Path, ledger_path: Path | None = None) -> dict[str, Any]:
+def _check_offline_replay(directory: Path, verified: dict[str, Any]) -> None:
+    reference = verified["network_namespace_replay"]
+    if not reference:
+        raise ReceiptSchemaError("Missing offline namespace replay")
+    path = directory / "offline-namespace.json"
+    try:
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != reference["sha256"]:
+            raise ReceiptSchemaError("Linux offline receipt digest mismatch")
+        receipt = read_strict_json(raw)
+        if any(receipt[field] != verified[field] for field in ("source", "native_binary_sha256")):
+            raise ReceiptSchemaError("Linux offline replay source or binary mismatch")
+        if set(receipt["passed"]) != {"native_launch", "bundled_worker_CAD_and_RK4", "bundled_mission_dispatcher"}:
+            raise ReceiptSchemaError("Incomplete offline replay")
+        for name in ("runtime.json", "dispatcher.json"):
+            observed = sha256((directory / f"offline-{name}").read_bytes()).hexdigest()
+            if observed != receipt["worker_and_mission_receipts"][name]:
+                raise ReceiptSchemaError(f"Linux offline {name} digest mismatch")
+    except (KeyError, TypeError, OSError, ValueError) as exc:
+        raise ReceiptSchemaError(f"Invalid offline replay: {exc}") from exc
+
+
+def validate_cross_platform_bundle(
+    stage_dir: Path, ledger_path: Path | None = None, *, require_offline: bool = False,
+) -> dict[str, Any]:
     ledger = validate_receipt_file("ledger", ledger_path or stage_dir / "ASTRA_WORK_LEDGER.json")
     win_dir = stage_dir / "windows"
     lin_dir = stage_dir / "linux"
@@ -197,6 +228,9 @@ def validate_cross_platform_bundle(stage_dir: Path, ledger_path: Path | None = N
         if loaded["win32"][kind][field].keys() != loaded["linux"][kind][field].keys():
             raise ReceiptSchemaError(f"Cross-platform case mismatch: {field}")
     source = next(iter(sources))
+    linux = loaded["linux"]["verified"]
+    if require_offline or linux["network_namespace_replay"] is not None:
+        _check_offline_replay(lin_dir, linux)
     return {
         "source": source,
         "platforms": sorted(loaded.keys()),
@@ -210,9 +244,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate cross-platform release receipt schemas.")
     parser.add_argument("stage_dir", type=Path, help="Directory containing windows/ and linux/ receipt folders.")
     parser.add_argument("--ledger", type=Path, help="Continuation ledger if held outside the stage directory")
+    parser.add_argument("--require-offline", action="store_true", help="Require the Linux network isolation replay")
     args = parser.parse_args(argv)
     try:
-        summary = validate_cross_platform_bundle(args.stage_dir.resolve(strict=True), args.ledger)
+        summary = validate_cross_platform_bundle(
+            args.stage_dir.resolve(strict=True), args.ledger, require_offline=args.require_offline,
+        )
     except (ReceiptSchemaError, FileNotFoundError) as exc:
         print(f"RECEIPT_SCHEMA_FAIL: {exc}", file=sys.stderr)
         return 1

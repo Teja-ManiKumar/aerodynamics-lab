@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import sys
 from pathlib import Path
 
@@ -220,3 +221,31 @@ def test_nested_exponent_overflow_is_rejected(tmp_path):
     path.write_bytes(path.read_bytes().replace(b"1.0", b"1e999"))
     with pytest.raises(ReceiptSchemaError, match="finite"):
         validate_cross_platform_bundle(tmp_path)
+
+
+def test_candidate_requires_passed_offline_replay_bound_to_receipt(tmp_path):
+    bundle = _valid_bundle(tmp_path)
+    path = bundle / "linux/verified.json"
+    data = json.loads(path.read_bytes())
+    with pytest.raises(ReceiptSchemaError, match="offline"):
+        validate_cross_platform_bundle(bundle, require_offline=True)
+    data["network_namespace_replay"] = {"state": "no_pass_receipt"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ReceiptSchemaError, match="network_namespace_replay"):
+        validate_cross_platform_bundle(bundle, require_offline=True)
+    replay = path.with_name("offline-namespace.json")
+    hashes = {}
+    for name in ("runtime.json", "dispatcher.json"):
+        path.with_name(f"offline-{name}").write_bytes(b"{}")
+        hashes[name] = sha256(b"{}").hexdigest()
+    replay.write_bytes(json.dumps({
+        "source": data["source"], "native_binary_sha256": data["native_binary_sha256"],
+        "passed": ["native_launch", "bundled_worker_CAD_and_RK4", "bundled_mission_dispatcher"],
+        "worker_and_mission_receipts": hashes,
+    }).encode())
+    data["network_namespace_replay"] = {"state": "passed", "sha256": sha256(replay.read_bytes()).hexdigest()}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    validate_cross_platform_bundle(bundle, require_offline=True)
+    replay.write_bytes(b"{}")
+    with pytest.raises(ReceiptSchemaError, match="offline"):
+        validate_cross_platform_bundle(bundle, require_offline=True)
