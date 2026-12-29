@@ -5213,9 +5213,27 @@ static void run_modernization_native_tests() {
     LAB_CHECK(wb->has_unsaved_changes());
 
     wb->fit_camera_to_selection_or_scene(false);
+    wb->measure_ui.active = true;
     wb->execute_viewport_pick(0.50f, 0.50f, true);
-    wb->execute_viewport_pick(0.55f, 0.52f, true);
     LAB_CHECK(wb->measure_ui.has_p0);
+    LAB_CHECK(wb->export_banner.find("Face #-1") == std::string::npos);
+    wb->execute_viewport_pick(0.501f, 0.50f, true);
+    LAB_CHECK(wb->measure_ui.has_p1 && wb->measure_ui.last_distance_m > 0.0f);
+    wb->graphics.perspective_projection = true;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->measure_ui.has_p1);
+
+    // Completed and first-point-only measurements both belong to the picked mesh.
+    wb->params.arm_length_m += 0.10f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->measure_ui.active && !wb->measure_ui.has_p0 && !wb->measure_ui.has_p1);
+    LAB_CHECK(wb->measure_ui.last_distance_m == 0.0f && wb->export_banner.empty());
+    wb->execute_viewport_pick(0.50f, 0.50f, true);
+    LAB_CHECK(wb->measure_ui.has_p0 && !wb->measure_ui.has_p1);
+    wb->export_banner = "Unrelated worker status";
+    wb->params.arm_length_m -= 0.10f;
+    wb->rebuild_geometry();
+    LAB_CHECK(!wb->measure_ui.has_p0 && wb->export_banner == "Unrelated worker status");
 
     wb->shutdown();
     std::filesystem::remove_all(mod_dir);

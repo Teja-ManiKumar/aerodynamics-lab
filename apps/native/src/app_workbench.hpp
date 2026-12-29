@@ -140,6 +140,7 @@ public:
         std::array<float, 3> n1{0.0f, 0.0f, 1.0f};
         float last_distance_m = 0.0f;
         float last_angle_deg = 0.0f;
+        std::string banner;
     };
     MeasurementToolState measure_ui{};
 
@@ -228,6 +229,7 @@ private:
     void request_lifecycle_action(PendingLifecycleAction action);
     lab::DocumentVersionEntry pending_version_;
     void apply_family(VehicleFamily family);
+    void rebuild_display_mesh();
     void rebuild_presentation();
     void apply_powertrain_preset(int index);
     void rebuild_geometry(bool reopening_saved_project);

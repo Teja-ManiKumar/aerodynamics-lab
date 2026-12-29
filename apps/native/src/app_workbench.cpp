@@ -1797,9 +1797,29 @@ void AppWorkbench::set_explode_factor(float factor) {
     rebuild_presentation();
 }
 
+void AppWorkbench::rebuild_display_mesh() {
+    auto next = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
+                                SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+    // Picks are world coordinates on the displayed triangles. Camera and
+    // shading changes preserve them, but an exploded or moving mesh may not.
+    if (measure_ui.has_p0) {
+        const auto same_position = [](const MeshVertex &a, const MeshVertex &b) {
+            return a.px == b.px && a.py == b.py && a.pz == b.pz;
+        };
+        if (scene.indices != next.indices || scene.tri_face_ids != next.tri_face_ids ||
+            !std::equal(scene.vertices.begin(), scene.vertices.end(),
+                        next.vertices.begin(), next.vertices.end(), same_position)) {
+            if (export_banner == measure_ui.banner) export_banner.clear();
+            const bool active = measure_ui.active;
+            measure_ui = MeasurementToolState{};
+            measure_ui.active = active;
+        }
+    }
+    scene = std::move(next);
+}
+
 void AppWorkbench::rebuild_presentation() {
-    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+    rebuild_display_mesh();
     const auto t_up0 = std::chrono::steady_clock::now();
     if (viewport_) {
         viewport_->upload_scene(scene);
@@ -3482,8 +3502,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
                 params.rc_pitch = std::cos(params.motion_study_time_s * 1.9f) * 0.6f;
             }
         }
-        scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+        rebuild_display_mesh();
         if (viewport_) {
             viewport_->upload_scene(scene);
         }
@@ -3948,7 +3967,8 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
             measure_ui.face0 = fid;
             measure_ui.has_p0 = true;
             measure_ui.has_p1 = false;
-            export_banner = "Measure Point 1 set (Face #" + std::to_string(fid) + ") - click second point.";
+            measure_ui.banner = fid < 0 ? "Preview point selected. Click a second point."
+                                        : "Face #" + std::to_string(fid) + " selected. Click a second point.";
         } else {
             measure_ui.p1 = best_pos;
             measure_ui.n1 = best_n;
@@ -3965,8 +3985,9 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
             char mbuf[128];
             std::snprintf(mbuf, sizeof(mbuf), "Measured: %.2f mm (Angle: %.1f deg)",
                           measure_ui.last_distance_m * 1000.0f, measure_ui.last_angle_deg);
-            export_banner = mbuf;
+            measure_ui.banner = mbuf;
         }
+        export_banner = measure_ui.banner;
         return;
     }
 
