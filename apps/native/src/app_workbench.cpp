@@ -1354,6 +1354,11 @@ void AppWorkbench::new_part_sketch(SketchShapeKind kind) {
 
 void AppWorkbench::switch_family(VehicleFamily family) {
     push_undo_snapshot();
+    if (family != VehicleFamily::CustomPart && family != VehicleFamily::Benchmark200 &&
+        family != VehicleFamily::Benchmark2000) {
+        static_cast<AircraftPreset &>(params) = AircraftPreset{};
+    }
+    camera.target_m = {};
     apply_family(family);
 }
 
@@ -1409,6 +1414,7 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.40f;
     } else if (family == VehicleFamily::Helicopter) {
         params.project_name = "Helicopter Rotorcraft";
+        params.rotor_count = 1;
         apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
         params.payload_mass_kg = 0.35f;
@@ -1517,6 +1523,7 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.45f;
     } else if (family == VehicleFamily::Tailsitter) {
         params.project_name = "VTOL Tailsitter (dRehmFlight)";
+        params.rotor_count = 2;
         apply_powertrain_preset(1);
         params.frame_mass_kg = 0.92f;
         params.battery_mass_kg = 0.48f;
@@ -1598,8 +1605,10 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         params.wire_awg = 10;
         camera.distance_m = 3.25f;
     } else if (family == VehicleFamily::HumanScale) {
-        params.project_name = "Human-Scale Octo eVTOL (60kg Pilot + BRS)";
-        params.hardware_catalog_idx = 0;
+        params.project_name = "Human-Scale Flight Study";
+        // The estimated HV system has no equivalent in the small UAV catalog.
+        params.active_propulsion_part_id.clear();
+        params.active_battery_part_id.clear();
         params.human_scale_mode = 0;
         params.pilot_mass_kg = 60.0f;
         params.frame_mass_kg = 82.0f;
@@ -1620,7 +1629,7 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         params.airspeed_m_s = 12.0f;
         params.screw_size_idx = 5;
         params.wire_awg = 10;
-        camera.distance_m = 4.80f;
+        camera.distance_m = 6.50f;
     } else if (family == VehicleFamily::Benchmark2000) {
         params.project_name = "2,000-Part Instanced Wingbox Benchmark";
         camera.distance_m = 2.40f;
@@ -1707,8 +1716,11 @@ void AppWorkbench::sync_feature_tree() {
         feature_tree.push_back({"air_tfan", "Twin Underwing High-Bypass Turbofans", "RotorArray"});
     } else if (params.family == VehicleFamily::HumanScale) {
         feature_tree.push_back({"hs_cage", "Roll Cage + Energy-Absorbing Seat", "Fuselage"});
-        feature_tree.push_back({"hs_pilot", "60kg Pilot + 4-Pt Harness + BRS Pack", "Solid"});
-        feature_tree.push_back({"hs_rotors", "N-1 Fault-Tolerant Propulsion Array", "RotorArray"});
+        feature_tree.push_back({"hs_pilot", "Pilot + 4-Pt Harness + BRS Pack", "Solid"});
+        if (params.human_scale_mode == 0)
+            feature_tree.push_back({"hs_rotors", "Redundant Propulsion Array", "RotorArray"});
+        else
+            feature_tree.push_back({"hs_wing", params.human_scale_mode == 1 ? "Cruise Wing" : "Flapping Wing", "WingLoft"});
     } else if (params.family == VehicleFamily::Benchmark2000) {
         feature_tree.push_back({"b2k_struct", "180 Wing Ribs, Spars, Stringers & Frames", "WingLoft"});
         feature_tree.push_back({"b2k_inst", "1,820 GPU-Instanced ISO Fasteners + SpatialBVH", "Standards"});

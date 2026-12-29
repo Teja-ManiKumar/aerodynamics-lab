@@ -1961,7 +1961,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_lofted_wing(out, {0.15f, 0.0f, 0.92f}, std::max(4.0f, params.wingspan_m * 0.25f), 0.75f, 0.38f,
                             4.0f, 3.0f, -1.5f, params.airfoil_code, 0.92f, 0.94f, 0.96f, true, wing_flex_m, 0.0f);
         } else {
-            const int nr = std::clamp(params.rotor_count, 4, 16);
+            const int nr = std::clamp(params.rotor_count, 4, 32);
             const float r_arm = std::max(0.85f, params.arm_length_m);
             for (int i = 0; i < nr; ++i) {
                 const float angle = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
@@ -1974,7 +1974,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         out.reference_area_m2 = std::max(2.0, static_cast<double>(params.rotor_count) * kPi * std::pow(params.prop_diameter_m * 0.5, 2.0));
         out.assembly_parts.push_back({"cockpit_cage_attenuator", "Carbon Monocoque + Skids", params.frame_mass_kg, {0.0, 0.0, -0.10}});
-        out.assembly_parts.push_back({"pilot_occupant_60kg_ref", "Pilot + 4-Pt Harness (Assumed)", params.pilot_mass_kg, {0.05, 0.0, 0.28}});
+        out.assembly_parts.push_back({"pilot_occupant", "Pilot + 4-Pt Harness (Assumed)", params.pilot_mass_kg, {0.05, 0.0, 0.28}});
         out.assembly_parts.push_back({"hv_battery_motors_pack", "400V HV Pack + Redundant Bus", params.battery_mass_kg + params.motor_mass_kg * std::max(4, params.rotor_count), {-0.15, 0.0, -0.15}});
         out.assembly_parts.push_back({"brs_ballistic_parachute", "Knacke BRS Recovery Canister", params.payload_mass_kg, {-0.26, 0.0, 0.88}});
     }

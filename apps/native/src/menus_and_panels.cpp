@@ -1906,6 +1906,7 @@ void AppWorkbench::draw_right_inspector() {
         ImGui::Separator();
     }
 
+    const int previous_human_mode = params.human_scale_mode;
     bool changed = false;
     bool undo_done = false;
     auto before_edit = [this]() { push_undo_snapshot(); };
@@ -2102,12 +2103,16 @@ void AppWorkbench::draw_right_inspector() {
 
         if (params.family != VehicleFamily::RocketSpacecraft) {
             ImGui::Separator();
-            ImGui::TextDisabled("Preloaded Hardware (Select Only):");
-            const char *hw_items[] = {"MN3508 + 6S 10Ah", "ECOII 2807 + 4S", "70mm 12B EDF 6S",
-                                      "Micro Coreless 1S", "KingTech K-45G4 45N", "JetCat P100-RX 100N"};
-            if (edit_combo("Catalog Power", params.hardware_catalog_idx, hw_items)) {
-                apply_powertrain_preset(params.hardware_catalog_idx);
-                changed = true;
+            if (params.family == VehicleFamily::HumanScale) {
+                ImGui::TextDisabled("Human-scale power system (estimated)");
+            } else {
+                ImGui::TextDisabled("Preloaded Hardware (Select Only):");
+                const char *hw_items[] = {"MN3508 + 6S 10Ah", "ECOII 2807 + 4S", "70mm 12B EDF 6S",
+                                          "Micro Coreless 1S", "KingTech K-45G4 45N", "JetCat P100-RX 100N"};
+                if (edit_combo("Catalog Power", params.hardware_catalog_idx, hw_items)) {
+                    apply_powertrain_preset(params.hardware_catalog_idx);
+                    changed = true;
+                }
             }
             changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);
             changed |= edit_precision_float("Motor Mass", &params.motor_mass_kg, 0.001f, 500.0f, 0.02f, "kg", "%.3f", catalog.motor_mass ? "Cat" : "Design", 0.35f, &undo_done, before_edit);
@@ -2304,7 +2309,6 @@ void AppWorkbench::draw_right_inspector() {
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("What-If Environment & Propulsion Inputs")) {
         if (ImGui::SmallButton("Nominal")) {
-            push_undo_snapshot();
             switch_family(params.family);
             params.rain_mm_h = 0.0f; params.oat_c = 25.0f; params.wind_x_m_s = 0.0f; params.wind_y_m_s = 0.0f;
             params.turbulence_pct = 10.0f; params.mfg_tolerance_pct = 5.0f; params.altitude_asl_m = 0.0f;
@@ -2345,7 +2349,11 @@ void AppWorkbench::draw_right_inspector() {
         changed |= edit_precision_float("OAT", &params.oat_c, -20.0f, 45.0f, 1.0f, "C", "%.0f", "User", 25.0f, &undo_done, before_edit);
     }
 
-    if (changed) rebuild_geometry();
+    if (changed) {
+        rebuild_geometry();
+        if (params.family == VehicleFamily::HumanScale && params.human_scale_mode != previous_human_mode)
+            fit_camera_to_selection_or_scene(false);
+    }
     ImGui::PopTextWrapPos();
     ImGui::End();
 }
@@ -2928,7 +2936,7 @@ void AppWorkbench::draw_modals() {
         }
         if (ImGui::Button("2. Jet Supersonic Wave Drag & Mach Cone (M~1.42)")) {
             switch_family(VehicleFamily::Jet);
-            params.hardware_catalog_idx = 5; params.airspeed_m_s = 485.0f; params.jet_throttle_pct = 100.0f;
+            apply_powertrain_preset(5); params.airspeed_m_s = 485.0f; params.jet_throttle_pct = 100.0f;
             rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
         if (ImGui::Button("3. Cargo Slung-Load Over-Blowback & Overload")) {
@@ -2963,7 +2971,7 @@ void AppWorkbench::draw_modals() {
         }
         if (ImGui::Button("9. X-15A-2 Mach 6.7 Skin Thermal Burn (>1100C)")) {
             switch_family(VehicleFamily::Jet);
-            params.hardware_catalog_idx = 5; params.jet_afterburner = true; params.jet_ramjet = true;
+            apply_powertrain_preset(5); params.jet_afterburner = true; params.jet_ramjet = true;
             params.altitude_asl_m = 31120.0f; params.airspeed_m_s = 2020.0f; params.jet_throttle_pct = 100.0f;
             rebuild_geometry(); ImGui::CloseCurrentPopup();
         }

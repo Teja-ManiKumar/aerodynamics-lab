@@ -469,7 +469,9 @@ struct CustomPartParams {
     }
 };
 
-struct AircraftDesignParams {
+// A vehicle template owns its geometry, equipment and operating point.
+// Switching aircraft must leave the project, environment and CAD edits intact.
+struct AircraftPreset {
     std::string project_name = "Quad MN3508 Baseline";
     VehicleFamily family = VehicleFamily::Multirotor;
 
@@ -498,7 +500,7 @@ struct AircraftDesignParams {
     float main_rotor_diameter_m = 1.48f;
     float tail_boom_length_m = 0.88f;
 
-    // Propulsion / Electronics / Stress / Weather state
+    // Propulsion and operating point
     float battery_mass_kg = 1.55f;
     float payload_mass_kg = 0.35f;
     float frame_mass_kg = 1.20f;
@@ -509,17 +511,13 @@ struct AircraftDesignParams {
     float rotor_rpm = 4800.0f;
     float alpha_deg = 5.5f;
     float airspeed_m_s = 18.0f;
-    float rain_mm_h = 0.0f;
-    float oat_c = 25.0f;
-    float altitude_asl_m = 0.0f;
-    float wind_x_m_s = 0.0f;
-    float wind_y_m_s = 0.0f;
-    float turbulence_pct = 10.0f;     // Gust / chaotic wind margin [0..50 %]
-    float mfg_tolerance_pct = 5.0f;   // Manufacturing tolerance / defect margin [0..25 %]
     int motor_cooling_grade = 1;      // 0=Poor, 1=Medium, 2=Good (eCalc style)
 
     // Preloaded hardware catalog selector (designers invent airframe/wings/props/hulls, not motors/batteries/turbines)
     int hardware_catalog_idx = 0;     // 0=MN3508+6S, 1=ECOII+4S, 2=70mmEDF+6S, 3=MicroCoreless+1S, 4=KingTechK45, 5=JetCatP100
+
+    std::string active_propulsion_part_id = "motor_mn3508_kv380";
+    std::string active_battery_part_id = "bat_6s_10000_hv";
 
     // Seaplane / Hydrodynamics
     float float_beam_m = 0.14f;
@@ -545,34 +543,11 @@ struct AircraftDesignParams {
     bool titanium_screws = false;
     int wire_awg = 12;
 
-    // Virtual Dual-Stick + USB HID RC Controller & Live Visual Motion / CAD Kinematics
-    bool show_rc_hud = false;
-    bool use_usb_joystick = false;
-    float rc_throttle = 0.65f;
-    float rc_yaw = 0.0f;
-    float rc_pitch = 0.0f;
-    float rc_roll = 0.0f;
-    float spin_phase_rad = 0.0f;
-    float explode_factor = 0.0f;
-    bool motion_study_active = false;
-    float motion_study_time_s = 0.0f;
-    bool show_streamlines = true;
-
     // Multiphysics: RF Telemetry, Stealth RCS & Helicopter VRS Descent
     float rf_distance_km = 2.5f;
     bool stealth_shaping = false;
     float heli_descent_m_s = 0.0f;
 
-    // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
-    bool show_engineering_suites = false;
-    int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
-    bool show_pfd_hud = false;
-    DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
-    PbrAppearance custom_part_appearance{};
-    bool show_cfd_isosurface = false;
-    int isosurface_field_kind = 1; // 0=Mach, 1=Cp
-    float isosurface_value = -0.04f;
-    std::array<float, 3> probe_pos_m{0.05f, 0.25f, 0.08f};
     bool vortex_generators = false;
     bool use_stealth_ram = true;
     float ram_thickness_mm = 1.8f;
@@ -631,6 +606,41 @@ struct AircraftDesignParams {
     float tail_tilt_deg = 5.0f;
     bool animate_flapping = false;
     float flap_anim_phase_rad = 0.0f;
+};
+
+struct AircraftDesignParams : AircraftPreset {
+    // Project environment
+    float rain_mm_h = 0.0f;
+    float oat_c = 25.0f;
+    float altitude_asl_m = 0.0f;
+    float wind_x_m_s = 0.0f;
+    float wind_y_m_s = 0.0f;
+    float turbulence_pct = 10.0f;     // Gust / chaotic wind margin [0..50 %]
+    float mfg_tolerance_pct = 5.0f;   // Manufacturing tolerance / defect margin [0..25 %]
+
+    // Virtual Dual-Stick + USB HID RC Controller & Live Visual Motion / CAD Kinematics
+    bool show_rc_hud = false;
+    bool use_usb_joystick = false;
+    float rc_throttle = 0.65f;
+    float rc_yaw = 0.0f;
+    float rc_pitch = 0.0f;
+    float rc_roll = 0.0f;
+    float spin_phase_rad = 0.0f;
+    float explode_factor = 0.0f;
+    bool motion_study_active = false;
+    float motion_study_time_s = 0.0f;
+    bool show_streamlines = true;
+
+    // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
+    bool show_engineering_suites = false;
+    int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
+    bool show_pfd_hud = false;
+    DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
+    PbrAppearance custom_part_appearance{};
+    bool show_cfd_isosurface = false;
+    int isosurface_field_kind = 1; // 0=Mach, 1=Cp
+    float isosurface_value = -0.04f;
+    std::array<float, 3> probe_pos_m{0.05f, 0.25f, 0.08f};
 
     // Editable Part Studio feature
     CustomPartParams active_part{};
@@ -643,8 +653,6 @@ struct AircraftDesignParams {
     bool show_mate_gizmos = false;
     bool animate_mates = false;
     float mate_anim_time_s = 0.0f;
-    std::string active_propulsion_part_id = "motor_mn3508_kv380";
-    std::string active_battery_part_id = "bat_6s_10000_hv";
 
     // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
     std::string structural_material_id = "cfrp_quasi_iso";

@@ -1393,7 +1393,52 @@ static void check_template_powertrain() {
     LAB_CHECK(wb->doc_meta.engineering_input_sha256 == trainer);
 }
 
+static void check_family_switch_isolation() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::Multirotor));
+    const auto quad_hash = wb->doc_meta.engineering_input_sha256;
+    const auto quad_mass = wb->evidence.total_mass_kg;
+    const auto quad_tw = wb->evidence.thrust_to_weight;
+    auto &p = wb->params;
+    wb->switch_family(VehicleFamily::CargoUAV);
+    p.prop_blades = 3;
+    p.arm_length_m = 0.50f;
+    wb->rebuild_geometry();
+    const auto cargo_hash = wb->doc_meta.engineering_input_sha256;
+    wb->camera.target_m = {0, 0, 7};
+    wb->switch_family(VehicleFamily::Tailsitter);
+    LAB_CHECK(p.rotor_count == 2 && std::abs(wb->camera.target_m[2]) < 1);
+    wb->undo();
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == cargo_hash);
+    wb->redo();
+    wb->switch_family(VehicleFamily::Multirotor);
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == quad_hash);
+    LAB_CHECK(wb->evidence.total_mass_kg == quad_mass && wb->evidence.thrust_to_weight == quad_tw);
+
+    p.rain_mm_h = 2.5f;
+    p.active_part.width_m = 0.145f;
+    wb->switch_family(VehicleFamily::Jet);
+    p.jet_afterburner = true;
+    wb->switch_family(VehicleFamily::InsectFlapper);
+    p.animate_flapping = true;
+    wb->switch_family(VehicleFamily::HumanScale);
+    LAB_CHECK(!p.jet_afterburner && !p.animate_flapping);
+    LAB_CHECK(p.battery_cells_s == 14 && p.active_battery_part_id.empty() && p.active_propulsion_part_id.empty());
+    LAB_CHECK(p.rain_mm_h == 2.5f && p.active_part.width_m == 0.145f);
+    p.pilot_mass_kg = 61;
+    p.human_scale_mode = 1;
+    wb->rebuild_geometry();
+    bool has_wing = false;
+    for (const auto &node : wb->feature_tree) {
+        LAB_CHECK(node.id != "hs_rotors" && node.label.find("60kg") == std::string::npos);
+        has_wing |= node.kind == "WingLoft";
+    }
+    LAB_CHECK(has_wing);
+}
+
 int main() {
+    check_family_switch_isolation();
     check_powertrain_catalog_match();
     check_template_powertrain();
     check_battery_series_in_assembly();
