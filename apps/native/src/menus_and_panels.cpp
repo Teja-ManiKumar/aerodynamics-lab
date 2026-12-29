@@ -37,6 +37,28 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
+void draw_input_source(const char *source, double low, double high, const char *unit) {
+    ImGui::TextDisabled("[%s]", source);
+    if (!ImGui::IsItemHovered()) return;
+    const char *description = source;
+    if (std::strcmp(source, "Cat") == 0) description = "Matches the selected catalog part";
+    if (std::strcmp(source, "Design") == 0) description = "Design value without a matching catalog specification";
+    ImGui::SetTooltip("%s\nRange %.4g to %.4g %s", description, low, high, unit);
+}
+
+void draw_range_warning(bool rejected, bool changed, double low, double high, const char *unit) {
+    // The input itself reverts on the next frame. Keep the reason visible
+    // for keyboard edits, even when the pointer is outside the field.
+    const ImGuiID id = ImGui::GetID("range_warning_until");
+    auto *storage = ImGui::GetStateStorage();
+    const float now = static_cast<float>(ImGui::GetTime());
+    if (rejected || changed) storage->SetFloat(id, changed ? 0.0f : now + 3.0f);
+    if (now < storage->GetFloat(id)) {
+        ImGui::TextColored(ImVec4(0.86f, 0.22f, 0.12f, 1.0f),
+                           "Rejected. Enter %.4g to %.4g %s.", low, high, unit);
+    }
+}
+
 bool edit_precision_float(const char *label, float *val, float min_v, float max_v,
                           float step, const char *unit_lbl, const char *fmt,
                           const char *prov_badge, float reset_val, bool *undo_triggered = nullptr,
@@ -44,10 +66,7 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
     ImGui::PushID(label);
     bool changed = false;
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("[%s]", prov_badge);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Source provenance: %s | Range: [%.4g .. %.4g] %s", prov_badge, min_v, max_v, unit_lbl);
-    }
+    draw_input_source(prov_badge, min_v, max_v, unit_lbl);
     ImGui::SameLine();
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const float input_w = std::max(84.0f, std::min(148.0f, avail_w * 0.44f));
@@ -69,9 +88,6 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
             changed = true;
         }
     }
-    if (rejected_out_of_range && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Rejected invalid input (must be finite within [%.4g .. %.4g] %s)", min_v, max_v, unit_lbl);
-    }
     if (unit_lbl && unit_lbl[0] != '\0') {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", unit_lbl);
@@ -92,6 +108,7 @@ bool edit_precision_float(const char *label, float *val, float min_v, float max_
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(label);
+    draw_range_warning(rejected_out_of_range, changed, min_v, max_v, unit_lbl);
     ImGui::PopID();
     return changed;
 }
@@ -102,14 +119,15 @@ bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
     ImGui::PushID(label);
     bool changed = false;
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("[%s]", prov_badge);
+    draw_input_source(prov_badge, min_v, max_v, unit_lbl);
     ImGui::SameLine();
     const float avail_w = ImGui::GetContentRegionAvail().x;
     ImGui::SetNextItemWidth(std::max(84.0f, std::min(130.0f, avail_w * 0.40f)));
     int tmp = *val;
+    bool rejected_out_of_range = false;
     if (ImGui::InputInt("##ival", &tmp, 1, 2)) {
         if (tmp < min_v || tmp > max_v) {
-            ImGui::SetTooltip("Rejected %s outside [%d, %d]", label, min_v, max_v);
+            rejected_out_of_range = true;
         } else if (tmp != *val) {
             before_edit();
             *val = tmp;
@@ -130,6 +148,7 @@ bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(label);
+    draw_range_warning(rejected_out_of_range, changed, min_v, max_v, unit_lbl);
     ImGui::PopID();
     return changed;
 }
@@ -1862,6 +1881,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 }
 
 void AppWorkbench::draw_right_inspector() {
+    const auto catalog = powertrain_catalog_match(params);
     ImGui::Begin("Parameters & Evidence", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PushTextWrapPos(0.0f);
     if (selected_part_idx >= 0 && selected_part_idx < static_cast<int>(scene.assembly_parts.size())) {
@@ -2082,8 +2102,8 @@ void AppWorkbench::draw_right_inspector() {
                 changed = true;
             }
             changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);
-            changed |= edit_precision_float("Motor Mass", &params.motor_mass_kg, 0.001f, 500.0f, 0.02f, "kg", "%.3f", "Cat", 0.35f, &undo_done, before_edit);
-            changed |= edit_precision_float("Battery Mass", &params.battery_mass_kg, 0.002f, 5000.0f, 0.05f, "kg", "%.3f", "Cat", 1.55f, &undo_done, before_edit);
+            changed |= edit_precision_float("Motor Mass", &params.motor_mass_kg, 0.001f, 500.0f, 0.02f, "kg", "%.3f", catalog.motor_mass ? "Cat" : "Design", 0.35f, &undo_done, before_edit);
+            changed |= edit_precision_float("Battery Mass", &params.battery_mass_kg, 0.002f, 5000.0f, 0.05f, "kg", "%.3f", catalog.battery_mass ? "Cat" : "Design", 1.55f, &undo_done, before_edit);
             changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 0.0f, 50000.0f, 0.05f, "kg", "%.2f", "User", 0.50f, &undo_done, before_edit);
             changed |= edit_precision_float("Alpha", &params.alpha_deg, -10.0f, 22.0f, 0.5f, "deg", "%.1f", "User", 4.0f, &undo_done, before_edit);
             const float max_spd = (params.family == VehicleFamily::Jet)
@@ -2310,9 +2330,9 @@ void AppWorkbench::draw_right_inspector() {
         const char *cooling_grades[] = {"Poor", "Medium", "Good"};
         changed |= edit_combo("Motor Cooling", params.motor_cooling_grade, cooling_grades);
         changed |= edit_precision_float("Rotor RPM", &params.rotor_rpm, 800.0f, 16000.0f, 100.0f, "RPM", "%.0f", "User", 5400.0f, &undo_done, before_edit);
-        changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", "Cat", 6, before_edit);
-        changed |= edit_precision_float("Cap", &params.battery_capacity_ah, 0.2f, 30.0f, 0.2f, "Ah", "%.2f", "Cat", 10.0f, &undo_done, before_edit);
-        changed |= edit_precision_float("Pack R0", &params.battery_r0_ohm, 0.008f, 0.300f, 0.002f, "Ohm", "%.3f", "Cat", 0.025f, &undo_done, before_edit);
+        changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", catalog.cells ? "Cat" : "Design", 6, before_edit);
+        changed |= edit_precision_float("Cap", &params.battery_capacity_ah, 0.2f, 30.0f, 0.2f, "Ah", "%.2f", catalog.capacity ? "Cat" : "Design", 10.0f, &undo_done, before_edit);
+        changed |= edit_precision_float("Pack R0", &params.battery_r0_ohm, 0.008f, 0.300f, 0.002f, "Ohm", "%.3f", catalog.resistance ? "Cat" : "Design", 0.025f, &undo_done, before_edit);
         changed |= edit_precision_float("Rain", &params.rain_mm_h, 0.0f, 80.0f, 5.0f, "mm/h", "%.0f", "User", 0.0f, &undo_done, before_edit);
         changed |= edit_precision_float("OAT", &params.oat_c, -20.0f, 45.0f, 1.0f, "C", "%.0f", "User", 25.0f, &undo_done, before_edit);
     }

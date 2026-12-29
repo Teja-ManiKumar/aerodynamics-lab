@@ -1351,6 +1351,31 @@ static void check_battery_series_in_assembly() {
     LAB_CHECK(!multirotor_drive_available(p, scene));
 }
 
+static void check_powertrain_catalog_match() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::FixedWing));
+    auto p = wb->params;
+    auto match = powertrain_catalog_match(p);
+    LAB_CHECK(match.cells && match.capacity && match.resistance);
+    LAB_CHECK(!match.motor_mass && !match.battery_mass);
+    p.battery_cells_s = 5;
+    match = powertrain_catalog_match(p);
+    LAB_CHECK(!match.cells && match.capacity && match.resistance);
+    p.battery_cells_s = 4;
+    p.battery_capacity_ah = 4.7f;
+    p.battery_r0_ohm = 0.020f;
+    p.motor_mass_kg = 0.0485f;
+    p.battery_mass_kg = 0.445f;
+    match = powertrain_catalog_match(p);
+    LAB_CHECK(match.cells && !match.capacity && !match.resistance);
+    LAB_CHECK(match.motor_mass && match.battery_mass);
+    p.active_battery_part_id.clear();
+    p.active_propulsion_part_id.clear();
+    match = powertrain_catalog_match(p);
+    LAB_CHECK(!match.cells && !match.motor_mass && !match.battery_mass);
+}
+
 static void check_template_powertrain() {
     using namespace aerolab;
     auto wb = std::make_unique<AppWorkbench>();
@@ -1369,6 +1394,7 @@ static void check_template_powertrain() {
 }
 
 int main() {
+    check_powertrain_catalog_match();
     check_template_powertrain();
     check_battery_series_in_assembly();
     check_exploded_view();

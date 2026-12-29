@@ -219,6 +219,24 @@ void init_default_mates_for_params(AircraftDesignParams &params) {
     }
 }
 
+PowertrainCatalogMatch powertrain_catalog_match(const AircraftDesignParams &params) {
+    PowertrainCatalogMatch match;
+    // Compare in the same precision used when applying a part. Templates can
+    // override individual fields while keeping the part as their reference.
+    if (const auto *motor = lab::find_standard_part_by_id(params.active_propulsion_part_id);
+        motor && (motor->category == "Motors" || motor->category == "Turbines & EDFs")) {
+        match.motor_mass = params.motor_mass_kg == static_cast<float>(motor->mass_kg);
+    }
+    if (const auto *pack = lab::find_standard_part_by_id(params.active_battery_part_id);
+        pack && pack->category == "Batteries & Tanks") {
+        match.battery_mass = params.battery_mass_kg == static_cast<float>(pack->mass_kg);
+        match.cells = params.battery_cells_s == pack->voltage_s;
+        match.capacity = params.battery_capacity_ah == static_cast<float>(pack->capacity_ah);
+        match.resistance = params.battery_r0_ohm == static_cast<float>(pack->r0_ohm);
+    }
+    return match;
+}
+
 void apply_library_item_to_params(const lab::StandardPartSpec &item, AircraftDesignParams &params, std::string &banner) {
     if (item.category == "Motors") {
         params.active_propulsion_part_id = item.id;
