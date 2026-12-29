@@ -1539,19 +1539,15 @@ int main() {
         LAB_CHECK(!scene.cad_edges.empty());
 
         aerolab::LiveEvidenceSummary ev;
+        ev.benchmark_match_pct = 100.0; // A prior comparison cannot qualify a new preview.
         aerolab::evaluate_live_physics_and_curves(p, scene, ev);
         LAB_CHECK(ev.total_mass_kg > 0.01);
+        LAB_CHECK(ev.benchmark_match_pct == -1.0);
         if (fam == aerolab::VehicleFamily::CustomPart) {
             LAB_CHECK(ev.curve_alpha_deg.empty() && ev.curve_cl.empty() && ev.curve_cd.empty());
             LAB_CHECK(ev.monte_carlo_trials == 0 && !std::isfinite(ev.predicted_readiness_pct));
-            LAB_CHECK(ev.benchmark_match_pct < 0.0);
         } else {
             LAB_CHECK(ev.curve_alpha_deg.size() == 10);
-            if (ev.benchmark_match_pct <= 85.0) {
-                std::cerr << "FAIL fam=" << static_cast<int>(fam) << " status=" << ev.validation_status
-                          << " detail=" << ev.status_detail << "\n";
-            }
-            LAB_CHECK(ev.benchmark_match_pct > 85.0);
             LAB_CHECK(ev.predicted_readiness_pct > 55.0);
             LAB_CHECK(ev.validation_status == "DEVELOPMENT");
             if (fam == aerolab::VehicleFamily::Airliner || fam == aerolab::VehicleFamily::FixedWing ||

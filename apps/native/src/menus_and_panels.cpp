@@ -2656,10 +2656,7 @@ void AppWorkbench::draw_results_panel() {
         } else {
             ImGui::TextDisabled("Sampled margin check not run");
         }
-        if (evidence.benchmark_match_pct >= 0.0) {
-            // Legacy asset constants are not comparisons for this design.
-            ImGui::TextDisabled("Development template / no measured match calculated here");
-        }
+        ImGui::TextDisabled("Live estimate. Use Twin Comparison for a measured match.");
         ImGui::TextWrapped("%s", evidence.status_detail.c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::Button(compact ? "Boundary Search###Run Boundary Search (Modes 1-5)" :

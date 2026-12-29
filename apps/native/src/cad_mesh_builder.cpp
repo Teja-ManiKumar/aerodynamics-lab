@@ -2927,6 +2927,7 @@ void summarize_studies_and_assembly(const AircraftDesignParams &params, const Ge
 
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
+    summary.benchmark_match_pct = -1.0;
     summary.monte_carlo_trials = 0;
     summary.monte_carlo_passed = 0;
     summary.monte_carlo_limiter.clear();
@@ -3088,7 +3089,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.curve_cl.clear();
         summary.curve_cd.clear();
         summary.predicted_readiness_pct = unavailable;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag.clear();
         summary.validation_status = "UNVALIDATED_CUSTOM";
         summary.status_detail = "Standalone part. Aerodynamic loads require a solved pressure field.";
@@ -3235,13 +3235,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.predicted_readiness_pct = 0.0;
             summary.monte_carlo_passed = 0;
             summary.monte_carlo_limiter = "Ascent / TPS Failure";
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !rr.liftoff_ok ? "Liftoff Thrust-to-Weight < 1.15"
                                                           : (!rr.tps_ok ? "Sutton-Graves TPS Wall Temp > 1850 C" : "Ascent Max-Q Wind-Shear Structural Limit");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : (params.rocket_saturn_v_preset ? 92.8 : 88.6);
             summary.benchmark_source_tag = params.rocket_saturn_v_preset
                                                ? "NASA Saturn V 3-Stage + Sutton-Graves TPS (DEVELOPMENT)"
                                                : "Phase 4: Tsiolkovsky Staging + Sutton-Graves TPS (DEVELOPMENT)";
@@ -3335,7 +3333,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (!jr.egt_ok || !jr.skin_ok || !jr.mach_ok || !jr.thrust_ok || wing_fail || !fr.bolt_ok || !fr.wire_ok || std::abs(params.alpha_deg) > 13.5f) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !jr.skin_ok ? "Adiabatic Skin T_aw > 1100 C (Inconel-X)"
                                                        : (!jr.egt_ok ? "Propulsor EGT/Choked-Intake Limit Breached"
                                                                      : (!jr.mach_ok ? "Propulsor Max Mach Envelope Breached"
@@ -3348,12 +3345,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.predicted_readiness_pct = ready;
             if (params.attach_custom_part) {
                 summary.validation_status = "UNVALIDATED_CUSTOM";
-                summary.benchmark_match_pct = -1.0;
                 summary.benchmark_source_tag = "Custom Airframe + Coupled Jet Cycle";
                 summary.status_detail = "Coupled MIL-E-5008B inlet + nozzle + Korn wave drag active";
             } else {
                 summary.validation_status = "DEVELOPMENT";
-                summary.benchmark_match_pct = 89.4;
                 summary.benchmark_source_tag = "NASA M1.63 Jet + J85/F100 + Ramjet/Thermal (DEVELOPMENT)";
                 summary.status_detail = "Coupled intake, afterburner/ramjet, Korn wave drag & T_aw heating active";
             }
@@ -3412,13 +3407,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (!apr.press_ok || summary.structural_fos < 1.25 || !fr.bolt_ok || !fr.wire_ok || summary.mach > 0.96 || std::abs(params.alpha_deg) > 13.0f) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !apr.press_ok ? "Cabin Pressurization Hoop FoS < 1.5x"
                                                          : (summary.mach > 0.96 ? "Transonic Drag Divergence / Overspeed" : "Airliner Structural / Joint Limit");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 91.0;
             summary.benchmark_source_tag = "NASA CRM Transonic + Cabin Hoop Stress (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(88.0 + (summary.lift_to_drag - 14.0) * 0.8 - peak_wind * 0.35 - params.mfg_tolerance_pct * 0.35, 25.0, 96.2);
             summary.status_detail = "CRM supercritical aero + 58 kPa cabin hoop stress + turbofan active";
@@ -3473,7 +3466,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
             summary.monte_carlo_passed = 0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !hr.human_power_feasible ? "Human Muscle Power Deficit (Bio-Hover Refused)"
                                            : (!hr.n_minus_1_ok ? "N-1 Rotor-Out Hover T/W < 1.08"
                                                                : (!hr.brs_recovery_ok ? "BRS Parachute Sink > 6.5 m/s or Alt Too Low"
@@ -3482,7 +3474,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.monte_carlo_limiter = summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 88.2;
             summary.benchmark_source_tag = "Phase 2: Pilot+Apparatus AUW + N-1 + Knacke BRS + Eiband 15G (DEVELOPMENT)";
             const double base_h = std::clamp(86.0 + (hr.n_minus_1_tw - 1.08) * 18.0 - (hr.brs_sink_speed_m_s - 4.0) * 1.8 - peak_wind * 0.4, 25.0, 96.5);
             apply_monte_carlo_flight_success(params, summary, base_h, false, 3.0);
@@ -3550,14 +3541,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             !fxr.structural_ok) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = summary.rotor_tip_mach > 0.25
                                                ? "Incompressible Flapping Mach > 0.25"
                                                : (!fxr.structural_ok ? "Compliant Flex Fatigue / Divergence Limit" : "Insect MAV Insufficient Lift / 1S Sag");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 91.2;
             summary.benchmark_source_tag = params.attach_custom_part ? "Custom Flapping MAV (Physics+Elec Only)" : "DelFly Flex + FlapSim 30g + PigeonBot (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(85.0 + (summary.thrust_to_weight - 1.05) * 7.0 - peak_wind * 4.0 - params.mfg_tolerance_pct * 0.35, 15.0, 96.0);
             summary.status_detail = "Strip-BEMT Polhamus LEV + Theodorsen C(k) + Wagner + Euler-Bernoulli flex active";
@@ -3619,19 +3608,16 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.loaded_bus_voltage_v < summary.cutoff_voltage_v) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !fxr.structural_ok ? "Morphing Torsional Divergence / Flex Limit" : "Morphing Envelope Breached";
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 90.2;
             summary.benchmark_source_tag = params.attach_custom_part ? "Custom Morphing Wing (Physics+Elec Only)" : "PigeonBot II 81-State Morph + Euler-Bernoulli (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(88.0 + summary.yaw_damping_cn * 40.0 - peak_wind * 0.6 - params.mfg_tolerance_pct * 0.35, 25.0, 96.5);
             summary.status_detail = "Morphing and flex screening. Static propulsion UNVERIFIED_ESTIMATE.";
             if (!(wing_thrust_n > 0.0)) {
                 summary.validation_status = "UNAVAILABLE";
                 summary.predicted_readiness_pct = 0.0;
-                summary.benchmark_match_pct = -1.0;
                 summary.status_detail = "Powered flight unavailable: missing or inactive wing propulsion.";
             }
         }
@@ -3874,13 +3860,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
 
     if (!summary.clearance_ok) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Tip-clearance envelope breached";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Rotor tip clearance < 20 mm physical minimum";
     } else if (!cargo_ok || !creator_ok || !fhr.bolt_ok || !fhr.wire_ok || summary.heli_vrs) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.validation_status = "FAIL";
         if (summary.heli_vrs) {
             summary.benchmark_source_tag = "Helicopter Vortex Ring State / Advancing Tip / Stall Limit";
@@ -3900,7 +3884,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         }
     } else if (seaplane_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Seaplane Savitsky / Buoyancy Gate";
         summary.validation_status = "FAIL";
         summary.status_detail = (seaplane_reserve_buoyancy < 1.80)
@@ -3908,7 +3891,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                     : "FAIL: Stuck behind seaplane water hump drag (thrust < 1.15x R_hump)";
     } else if (battery_overload_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Thevenin 2-RC battery overload / thermal limit";
         summary.validation_status = "FAIL";
         summary.status_detail = (summary.loaded_bus_voltage_v < summary.cutoff_voltage_v)
@@ -3916,25 +3898,21 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                     : "FAIL: Overheated propulsion pack/winding (> 95 C)";
     } else if (tip_mach_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Compressibility tip-Mach envelope (> 0.70)";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Rotor blade tip speed exceeded Mach 0.70 (transonic shock)";
     } else if (tw_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Thrust-to-weight insufficient (< 1.05)";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Overweight / insufficient RPM (T/W < 1.05 — cannot hover)";
     } else if (structural_fail || wing_load_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Euler-Bernoulli structural / load limit";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Structural arm/wing load safety factor < 1.25x or g-load > 3.8g";
     } else if (std::abs(params.alpha_deg) > 14.0f || summary.mach > 0.30) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Outside attached-flow / Mach <= 0.30 envelope";
         summary.validation_status = "OUT_OF_ENVELOPE";
         summary.status_detail = "OUT_OF_ENVELOPE: Stall |alpha| > 14 deg or Mach > 0.30 (unvalidated model domain)";
@@ -3946,39 +3924,29 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                          summary.center_of_mass_m[1] * summary.center_of_mass_m[1]);
         const double base_stab = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.45 - params.mfg_tolerance_pct * 0.35, 10.0, 98.0);
         if (summary.bench_calibrated) {
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "User Bench Measurements Active (No matched whole-flight receipt)";
             summary.validation_status = "DEVELOPMENT";
             summary.status_detail = "User bench overrides active; run Twin Comparison against frozen source";
         } else if (params.attach_custom_part || !params.inserted_parts.empty()) {
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
             summary.validation_status = "UNVALIDATED_CUSTOM";
             summary.status_detail = "Physics+Elec+Wind+MfgTol+Mates checked (No physical lab bench receipt yet)";
         } else {
             if (params.family == VehicleFamily::Multirotor) {
-                summary.benchmark_match_pct = 94.2;
                 summary.benchmark_source_tag = "Preloaded Asset: UIUC+SIT+QDrone+M100 (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::FixedWing) {
-                summary.benchmark_match_pct = 91.8;
                 summary.benchmark_source_tag = "Preloaded Asset: Airfoil360 Tunnel+Prandtl (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Helicopter) {
-                summary.benchmark_match_pct = 86.4;
                 summary.benchmark_source_tag = "Preloaded Asset: NASA Caradonna-Tung BEMT (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Seaplane) {
-                summary.benchmark_match_pct = 89.0;
                 summary.benchmark_source_tag = "Preloaded Asset: Savitsky 1964 + Airfoil360 (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::CargoUAV) {
-                summary.benchmark_match_pct = 88.5;
                 summary.benchmark_source_tag = "Cargo Slung-Load Pendulum + Hex (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Tailsitter) {
-                summary.benchmark_match_pct = 87.2;
                 summary.benchmark_source_tag = "dRehmFlight Propwash + Tailsitter Transition (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::FlyingWing) {
-                summary.benchmark_match_pct = 89.1;
                 summary.benchmark_source_tag = "Swept Reflex Wing Static-Margin Model (DEVELOPMENT)";
             } else {
-                summary.benchmark_match_pct = 90.5;
                 summary.benchmark_source_tag = "Preloaded Asset: PX4 VTOL 2572d282+Quadplane (DEVELOPMENT)";
             }
             summary.validation_status = "DEVELOPMENT";
@@ -3989,7 +3957,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (missing_drive || (wing_prop && !(wing_thrust_n > 0.0))) {
             summary.validation_status = "UNAVAILABLE";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.status_detail = missing_drive ? "Powered flight unavailable: incomplete multirotor drive." :
                                                    "Powered flight unavailable: missing or inactive wing propulsion.";
         } else {

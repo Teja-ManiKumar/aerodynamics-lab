@@ -1092,7 +1092,7 @@ struct LiveEvidenceSummary {
     bool human_brs_ok = true;
     bool human_eiband_ok = true;
     bool human_n1_ok = true;
-    double benchmark_match_pct = 94.2; // < 0 means N/A (custom unmeasured geometry)
+    double benchmark_match_pct = -1.0; // No source comparison in the live preview.
     std::string benchmark_source_tag = "Pinned UIUC + SIT + QDrone Ref (DEVELOPMENT)";
     std::string validation_status = "DEVELOPMENT"; // DEVELOPMENT | PHYSICAL_PENDING | UNVALIDATED_CUSTOM | FAIL
     std::string status_detail = "C++20 lab_core mass/CoG & Prandtl/BEMT analytical check active";
