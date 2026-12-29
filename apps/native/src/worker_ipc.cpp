@@ -1082,43 +1082,62 @@ std::string WorkerIPC::build_drawing_mbd_payload_json(const AircraftDesignParams
     return oss.str();
 }
 
-std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const {
-    const bool bus_available = params.family != VehicleFamily::CustomPart && std::isfinite(summary.loaded_bus_voltage_v);
-    const double hover_ref = (summary.total_mass_kg > 0.1) ? summary.loaded_bus_voltage_v : 22.7;
-    const bool has_pinned_ref = (bus_available && !params.attach_custom_part && params.family == VehicleFamily::Multirotor &&
-                                 params.hardware_catalog_idx == 0 && !params.use_bench_calibration);
-    std::ostringstream oss;
-    oss << "{\n"
-        << "  \"channel\": \"bus_voltage\",\n"
-        << "  \"unit\": \"V\",\n"
-        << "  \"tolerance_abs\": 0.8,\n"
-        << "  \"source_available\": " << (has_pinned_ref ? "true" : "false") << ",\n"
-        << "  \"frozen_run\": {\n"
-        << "    \"telemetry\": {\n"
-        << "      \"t\": [" << (bus_available ? "0.0, 0.5, 1.0" : "") << "],\n"
-        << "      \"bus_voltage\": [";
-    if (bus_available) oss << hover_ref << ", " << (hover_ref - 0.15) << ", " << (hover_ref - 0.30);
-    oss << "]\n"
-        << "    }\n"
-        << "  },\n"
-        << "  \"source_record\": {\n";
-    if (has_pinned_ref) {
-        // Immutable frozen SIT/UIUC 6S reference trace (never derived from current model voltage)
-        oss << "    \"source_id\": \"pinned_sit_uiuc_dev\",\n"
-            << "    \"source_sha256\": \"immutable_sit_uiuc_6s_mn3508_v1\",\n"
-            << "    \"unit\": \"V\",\n"
-            << "    \"t_s\": [0.0, 0.5, 1.0],\n"
-            << "    \"values\": [22.80, 22.62, 22.48]\n";
-    } else {
-        oss << "    \"source_id\": \"UNAVAILABLE_CUSTOM_OR_NON_MATCHING_HARDWARE\",\n"
-            << "    \"source_sha256\": \"none\",\n"
-            << "    \"unit\": \"V\",\n"
-            << "    \"t_s\": [],\n"
-            << "    \"values\": []\n";
+std::string WorkerIPC::build_compare_payload_json(const LiveEvidenceSummary &flight,
+                                                  const std::string &engineering_input_sha256,
+                                                  const std::string &measurement_json) {
+    using lab::json::Array;
+    using lab::json::Object;
+    using lab::json::Value;
+    if (!flight.has_trajectory || flight.trajectory_digest_version != 5 ||
+        flight.flight_termination != "COMPLETED" || engineering_input_sha256.empty() ||
+        flight.flight_input_sha256 != engineering_input_sha256 ||
+        flight.traj_t_s.size() < 2 || flight.traj_t_s.size() != flight.traj_pos_m.size() ||
+        flight.result_sha256.empty() || compute_trajectory_result_digest_v5(flight) != flight.result_sha256) {
+        return {};
     }
-    oss << "  }\n"
-        << "}\n";
-    return oss.str();
+
+    // A catalog selection identifies neither a measured run nor its conditions.
+    // Only the explicitly supplied, same-design altitude record is comparable.
+    auto source = lab::json::parse(measurement_json);
+    if (!source || !source->is_object()) return {};
+    const auto field = [&](const char *key) {
+        const auto *v = source->find(key);
+        return v ? v->get_string() : std::string{};
+    };
+    if (field("source_id").empty() || field("kind") != "measured" ||
+        field("engineering_input_sha256") != engineering_input_sha256 ||
+        field("channel") != "z" || field("unit") != "m" ||
+        field("frame") != "local_right_handed_z_up" || field("time_base") != "flight_elapsed_s") return {};
+    const auto *tol = source->find("tolerance_abs");
+    const auto *unc = source->find("measurement_uncertainty_abs");
+    double tolerance = 0.0, uncertainty = 0.0;
+    if (!tol || !tol->try_double(tolerance) || tolerance <= 0 ||
+        !unc || !unc->try_double(uncertainty) || uncertainty < 0) return {};
+
+    Array times, heights;
+    for (std::size_t i = 0; i < flight.traj_t_s.size(); ++i) {
+        const double t = flight.traj_t_s[i], z = flight.traj_pos_m[i][2];
+        if (!std::isfinite(t) || !std::isfinite(z) || (i && t <= flight.traj_t_s[i - 1])) return {};
+        times.emplace_back(t);
+        heights.emplace_back(z);
+    }
+    // The worker checks sample order and overlap before interpolation.
+    source->set("source_sha256", lab::sha256_hex_str(measurement_json));
+    Value telemetry{Object{}};
+    telemetry.set("t", std::move(times));
+    telemetry.set("z", std::move(heights));
+    Value frozen{Object{}};
+    frozen.set("telemetry", std::move(telemetry));
+    frozen.set("project_sha256", engineering_input_sha256);
+    frozen.set("result_sha256", flight.result_sha256);
+    frozen.set("status", "inconclusive"); // The trace alone establishes no design pass probability.
+    Value request{Object{}};
+    request.set("channel", "z");
+    request.set("unit", "m");
+    request.set("tolerance_abs", tolerance);
+    request.set("frozen_run", std::move(frozen));
+    request.set("source_record", std::move(*source));
+    return lab::json::serialize_jcs(request);
 }
 
 namespace {
@@ -3225,6 +3244,24 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     return load_document_v2_json(json_text, params, unused_meta);
 }
 
+static std::string comparison_summary(const std::filesystem::path &file) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(file, ec);
+    if (ec || size > 8 * 1024 * 1024) return {};
+    std::ifstream input(lab::to_fs_path(file), std::ios::binary);
+    std::string text(static_cast<std::size_t>(size), '\0');
+    if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
+    const auto result = lab::json::parse(text);
+    const auto *twin = result ? result->find("dual_digital_twin") : nullptr;
+    const auto *score = twin ? twin->find("physical_evidence_match_pct") : nullptr;
+    const auto *aligned = result ? result->find("measured_aligned") : nullptr;
+    double pct = 0;
+    if (!aligned || !aligned->get_bool() || !score || !score->try_double(pct) || pct < 0 || pct > 100) return {};
+    std::ostringstream out;
+    out << "DEVELOPMENT comparison for recorded revision " << std::fixed << std::setprecision(2) << pct << "% match";
+    return out.str();
+}
+
 bool WorkerIPC::launch_python_command(
     const std::string &cmd,
     const std::string &input_json,
@@ -3568,6 +3605,7 @@ bool WorkerIPC::launch_python_command(
         }
 #endif
         const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+        const auto comparison = cmd == "compare-source" && rc == 0 ? comparison_summary(out_file) : std::string{};
         std::string err_detail = spawn_error;
         if (err_detail.empty() && rc != 0 && std::filesystem::exists(err_file, ec)) {
             std::ifstream efs(lab::to_fs_path(err_file));
@@ -3648,6 +3686,7 @@ bool WorkerIPC::launch_python_command(
             last_result_cmd_ = cmd;
             last_result_job_id_ = job_id;
             status_.summary_line = "Worker finished: " + cmd + " -> " + job_dir.filename().string() + "/" + out_file.filename().string();
+            if (!comparison.empty()) status_.summary_line = comparison + " (rev " + std::to_string(eff_ctx.document_revision) + ")";
             if (cmd == "freeform-cad") {
                 pending_occt_mesh_.store(true);
             } else if (cmd == "embedded-cfd-fea") {

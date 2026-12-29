@@ -1,6 +1,23 @@
 # Aerodynamics Lab Developer Guide
 
-The primary product is the standalone Godot 3D desktop. Start with [WORKSPACE](WORKSPACE.md), [ROADMAP](ROADMAP.md) and the numbered [MASTER_PLAN](MASTER_PLAN.md). Qualification is complete; the web/API instructions below maintain legacy compatibility.
+The primary product is the standalone C++20 desktop in `apps/native`. Start with [WORKSPACE](WORKSPACE.md), [ROADMAP](ROADMAP.md) and the numbered [MASTER_PLAN](MASTER_PLAN.md). Qualification is complete. The web/API instructions below maintain legacy compatibility.
+
+## Compare a native flight with measured altitude
+
+Run a 6-DoF flight to completion. Choose **Verification → Run Twin % Source Comparison**. The comparison uses the recorded vertical position of the current flight. Editing the design invalidates that flight.
+
+Supply a local UTF-8 JSON object of at most 4 MiB. Use only independently recorded measurements for the same configuration, coordinate origin, conditions and clock. The dialog can copy the current engineering hash for checking against the experiment record. Never relabel a mismatched recording to force a match.
+
+| Field | Required value |
+| --- | --- |
+| `source_id` | Nonempty recording identifier |
+| `engineering_input_sha256` | Engineering input digest recorded for the tested design |
+| `kind`, `channel`, `unit` | `measured`, `z`, `m` |
+| `frame`, `time_base` | `local_right_handed_z_up`, `flight_elapsed_s` |
+| `t_s`, `values` | Equal-length arrays of at least two finite numbers. Times must strictly increase within the recorded flight. Heights are in meters. |
+| `tolerance_abs`, `measurement_uncertainty_abs` | Positive predeclared tolerance and nonnegative measurement uncertainty in meters |
+
+The worker interpolates the frozen flight at the measurement times and records the SHA-256 of the supplied file. The match is a DEVELOPMENT comparison. The software cannot independently authenticate the instrument, hardware or conditions. A match grants no physical acceptance or design pass probability.
 
 ## Environment
 

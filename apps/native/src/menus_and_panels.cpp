@@ -817,7 +817,7 @@ void AppWorkbench::draw_menu_bar() {
             boundary_dirty = true;
         }
         if (ImGui::MenuItem("Run Twin % Source Comparison", nullptr, false, params.family != VehicleFamily::CustomPart)) {
-            ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
+            open_comparison_ = true;
         }
         if (ImGui::MenuItem("Run Bounded Parameter Sweep")) {
             ipc_->launch_python_command("bounded-sweep", ipc_->build_project_payload_json(params));
@@ -2655,7 +2655,63 @@ void AppWorkbench::draw_results_panel() {
     ImGui::End();
 }
 
+void AppWorkbench::draw_source_comparison() {
+    constexpr auto title = "Twin comparison - measured altitude";
+    if (open_comparison_) {
+        open_comparison_ = false;
+        measurement_path_.front() = '\0';
+        ImGui::OpenPopup(title);
+    }
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const auto &hash = doc_meta.engineering_input_sha256;
+    if (!evidence.has_trajectory || evidence.flight_termination != "COMPLETED" ||
+        hash.empty() || evidence.flight_input_sha256 != hash) {
+        ImGui::TextUnformatted("UNVALIDATED. No current completed flight to compare.");
+        ImGui::TextUnformatted("Run a 6-DoF flight for this design, then select a measured altitude record.");
+    } else {
+        ImGui::TextUnformatted("DEVELOPMENT only. Supply a measured altitude JSON for this flight.");
+        ImGui::TextUnformatted("Use local Z up in meters and elapsed seconds from the flight start.");
+        ImGui::Text("Engineering input SHA-256  %.12s...", hash.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy hash")) ImGui::SetClipboardText(hash.c_str());
+        ImGui::SetNextItemWidth(420.0f);
+        ImGui::InputText("JSON path", measurement_path_.data(), measurement_path_.size());
+#ifdef _WIN32
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...")) {
+            const auto path = native_open_file_dialog("Measured altitude", "json");
+            if (!path.empty() && path.size() < measurement_path_.size())
+                std::copy_n(path.c_str(), path.size() + 1, measurement_path_.data());
+        }
+#endif
+        ImGui::BeginDisabled(ipc_->is_busy() || !measurement_path_.front());
+        if (ImGui::Button("Compare altitude")) {
+            const std::string_view utf8(measurement_path_.data());
+            const std::filesystem::path path(std::u8string(utf8.begin(), utf8.end()));
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(path, ec);
+            if (ec || size == 0 || size > 4 * 1024 * 1024) {
+                export_banner = "UNVALIDATED. Select a readable measurement JSON up to 4 MiB.";
+            } else {
+                std::ifstream file(path, std::ios::binary);
+                std::string bytes(static_cast<std::size_t>(size), '\0');
+                if (!file.read(bytes.data(), static_cast<std::streamsize>(size)) || file.peek() != EOF) bytes.clear();
+                const auto request = WorkerIPC::build_compare_payload_json(evidence, hash, bytes);
+                if (request.empty()) export_banner = "UNVALIDATED. Check the measurement format and flight identity.";
+                else if (!ipc_->launch_python_command("compare-source", request)) export_banner = "Could not start comparison.";
+                else export_banner.clear();
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void AppWorkbench::draw_modals() {
+    draw_source_comparison();
     if (show_new_project_modal) {
         ImGui::OpenPopup("New Project & Template Picker");
         show_new_project_modal = false;
@@ -2786,7 +2842,8 @@ void AppWorkbench::draw_modals() {
         ImGui::BulletText("Physical validation remains explicit until real matched test logs pass held-out criteria.");
         ImGui::BeginDisabled(params.family == VehicleFamily::CustomPart);
         if (ImGui::Button("Run Twin % Source Comparison")) {
-            ipc_->launch_python_command("compare-source", ipc_->build_compare_payload_json(params, evidence));
+            open_comparison_ = true;
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();

@@ -239,6 +239,9 @@ private:
     void draw_right_inspector();
     void draw_simulation_panel();
     void draw_results_panel();
+    bool open_comparison_ = false;
+    std::array<char, 1024> measurement_path_{};
+    void draw_source_comparison();
     void draw_transient_pressure_control();
     void draw_rc_hud();
     void draw_modals();

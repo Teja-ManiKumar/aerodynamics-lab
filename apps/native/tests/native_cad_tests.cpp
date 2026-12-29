@@ -2061,9 +2061,28 @@ int main() {
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         LAB_CHECK(ipc.snapshot_status().last_ok);
     }
-    LAB_CHECK(ipc.launch_python_command("compare-source", ipc.build_compare_payload_json(nominal_quad, nom_ev)));
+    // Synthetic fixture for the input contract only. Production never supplies measurements.
+    const std::string measured = R"({"source_id":"test-fixture","kind":"measured","channel":"z","unit":"m",)"
+        R"("frame":"local_right_handed_z_up","time_base":"flight_elapsed_s","tolerance_abs":0.25,)"
+        R"("measurement_uncertainty_abs":0.02,"t_s":[0,0.1],"values":[1.5,1.6],"engineering_input_sha256":")"
+        + nom_ev.flight_input_sha256 + "\"}";
+    const auto cmp = ipc.build_compare_payload_json(nom_ev, nom_ev.flight_input_sha256, measured);
+    const auto request = lab::json::parse(cmp);
+    LAB_CHECK(request && request->find("source_record") && request->find("frozen_run"));
+    const auto *source = request->find("source_record");
+    LAB_CHECK(source->find("source_sha256")->get_string() == lab::sha256_hex_str(measured));
+    const auto *telemetry = request->find("frozen_run")->find("telemetry");
+    LAB_CHECK(telemetry && telemetry->find("t")->as_array()->size() == nom_ev.traj_t_s.size());
+    LAB_CHECK(telemetry->find("z")->as_array()->size() == nom_ev.traj_pos_m.size());
+    LAB_CHECK(ipc.build_compare_payload_json(nom_ev, "other", measured).empty());
+    LAB_CHECK(ipc.build_compare_payload_json(nom_ev, nom_ev.flight_input_sha256, "{}").empty());
+    auto altered = nom_ev;
+    altered.traj_pos_m.front()[2] += 1.0;
+    LAB_CHECK(ipc.build_compare_payload_json(altered, nom_ev.flight_input_sha256, measured).empty());
+    LAB_CHECK(ipc.launch_python_command("compare-source", cmp));
     while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     LAB_CHECK(ipc.snapshot_status().last_ok);
+    LAB_CHECK(ipc.snapshot_status().summary_line.find("DEVELOPMENT") != std::string::npos);
 
     LAB_CHECK(ipc.launch_python_command(
         "export-drawing", ipc.build_drawing_payload_json(nominal_quad, repo / ".local" / "tmp" / "native_exports")));
@@ -2826,20 +2845,11 @@ int main() {
         ipc.run_cpp_rk4_flight(jet_fly, j_ev);
         LAB_CHECK(ipc.snapshot_status().last_ok && j_ev.traj_pos_m.back()[0] > 150.0 && j_ev.max_altitude_m > 3.5);
 
-        // 16. Release-blocker regressions: immutable compare ref, stale CFD revision invalidation, unknown/corrupt load refusal
-        aerolab::LiveEvidenceSummary low_v_ev = q_ev;
-        low_v_ev.loaded_bus_voltage_v = 14.2;
-        const std::string cmp_hi = ipc.build_compare_payload_json(q_hover, q_ev);
-        const std::string cmp_lo = ipc.build_compare_payload_json(q_hover, low_v_ev);
-        LAB_CHECK(cmp_hi.find("[22.80, 22.62, 22.48]") != std::string::npos);
-        LAB_CHECK(cmp_lo.find("[22.80, 22.62, 22.48]") != std::string::npos);
-        LAB_CHECK(cmp_lo.find("14.2") != std::string::npos); // model voltage changed, reference remained immutable
-
-        aerolab::AircraftDesignParams cust_cmp = q_hover;
-        cust_cmp.attach_custom_part = true;
-        const std::string cmp_na = ipc.build_compare_payload_json(cust_cmp, q_ev);
-        LAB_CHECK(cmp_na.find("\"source_available\": false") != std::string::npos);
-        LAB_CHECK(cmp_na.find("\"values\": []") != std::string::npos);
+        // A nominal pack or a voltage estimate alone cannot stand in for measurements.
+        LAB_CHECK(ipc.build_compare_payload_json(q_ev, q_ev.flight_input_sha256, "").empty());
+        aerolab::LiveEvidenceSummary estimate;
+        estimate.loaded_bus_voltage_v = 14.2;
+        LAB_CHECK(ipc.build_compare_payload_json(estimate, q_ev.flight_input_sha256, measured).empty());
 
         // Stale CFD/FEA cache from design A must be rejected when design B is evaluated
         aerolab::EmbeddedCfdFeaCache stale_cache;
@@ -5601,12 +5611,8 @@ static void run_f1_foundation_native_tests() {
         LAB_CHECK(!std::isfinite(wb->evidence.thrust_to_weight) && wb->evidence.curve_cl.empty());
         const auto part_report = wb->build_engineering_report_request("part-report.html");
         LAB_CHECK(!part_report.find("cl") && !part_report.find("cd"));
-        const auto part_cmp = lab::json::parse(wb->worker()->build_compare_payload_json(wb->params, wb->evidence));
-        LAB_CHECK(part_cmp && part_cmp->find("source_available") && !part_cmp->find("source_available")->get_bool());
-        const auto *frozen = part_cmp->find("frozen_run");
-        const auto *telemetry = frozen ? frozen->find("telemetry") : nullptr;
-        const auto *voltage = telemetry ? telemetry->find("bus_voltage") : nullptr;
-        LAB_CHECK(voltage && voltage->as_array() && voltage->as_array()->empty());
+        LAB_CHECK(wb->worker()->build_compare_payload_json(
+            wb->evidence, wb->doc_meta.engineering_input_sha256, "{}").empty());
         LAB_CHECK(wb->worker()->build_ewis_payload_json(wb->params, wb->evidence, f1_dir).empty());
         wb->run_nonlinear_fea_cpp();
         wb->wait_for_native_solver();

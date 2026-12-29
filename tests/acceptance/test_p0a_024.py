@@ -6,6 +6,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from aeroforge_schemas.project import import_legacy_project
 from desktop_worker.twin_comparison import (
     compare_frozen_run_and_source,
@@ -31,6 +33,39 @@ def _frozen_hover_run():
         },
     )
     return run_authoritative_desktop_simulation(proj)
+
+
+@pytest.mark.parametrize("bad_source", [
+    {"source_sha256": "immutable_sit_uiuc_6s_mn3508_v1"},
+    {"t_s": [-0.01, 1.0]},
+    {"t_s": [0.0, 1.01]},
+    {"t_s": [0.5, 0.5]},
+    {"values": [0.0, float("nan")]},
+    {"values": [0.0, True]},
+    {"values": "01"},
+    {"kind": "synthetic"},
+    {"channel": "x"},
+])
+def test_invalid_source_cannot_receive_a_physical_match(bad_source):
+    run = {"telemetry": {"t": [0.0, 1.0], "z": [0.0, 1.0]}}
+    source = {"t_s": [0.0, 1.0], "values": [0.0, 1.0], "unit": "m", **bad_source}
+    with pytest.raises(ValueError):
+        compare_frozen_run_and_source(run, source)
+
+
+def test_native_trace_retains_lineage_without_inventing_a_design_probability():
+    run = {"status": "inconclusive", "result_sha256": "a" * 64, "telemetry": {"t": [0, 1], "z": [2, 4]}}
+    source = {
+        "source_id": "fixture", "time_base": "flight_elapsed_s", "source_sha256": "b" * 64,
+        "unit": "m", "t_s": [0.0, 0.25, 1.0], "values": [2, 2.5, 4],
+    }
+    result = compare_frozen_run_and_source(run, source)
+    assert result["result_sha256"] == run["result_sha256"]
+    for key in ("source_sha256", "time_base", "source_id"):
+        assert result[key] == source[key]
+    assert result["dual_digital_twin"]["design_pass_fail_probability_pct"] is None
+    assert result["dual_digital_twin"]["physical_validation_status"] == "DEVELOPMENT_COMPARISON_ONLY"
+    assert result["max_abs_error"] == 0.0
 
 
 def test_frozen_run_source_comparison_and_labeled_export(tmp_path):
