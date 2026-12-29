@@ -76,6 +76,7 @@ public:
     void undo();
     void redo();
     void rebuild_geometry();
+    void set_explode_factor(float factor);
     void update_selection_presentation();
     void reset_transient_results_and_replay(bool cancel_jobs = true);
     bool autosave_session();
@@ -220,6 +221,7 @@ public:
 
 private:
     void apply_family(VehicleFamily family);
+    void rebuild_presentation();
     void apply_powertrain_preset(int index);
     void rebuild_geometry(bool reopening_saved_project);
     struct CfdMacroInput {

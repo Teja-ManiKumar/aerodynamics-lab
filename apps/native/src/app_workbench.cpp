@@ -1744,6 +1744,28 @@ void AppWorkbench::rebuild_geometry() {
     rebuild_geometry(false);
 }
 
+void AppWorkbench::set_explode_factor(float factor) {
+    if (!std::isfinite(factor)) return;
+    factor = std::clamp(factor, 0.0f, 1.5f);
+    if (factor == params.explode_factor) return;
+    params.explode_factor = factor;
+    rebuild_presentation();
+}
+
+void AppWorkbench::rebuild_presentation() {
+    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
+                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+    const auto t_up0 = std::chrono::steady_clock::now();
+    if (viewport_) {
+        viewport_->upload_scene(scene);
+        viewport_->set_hidden_solids(hidden_solid_ids);
+        // Upload empty buffers too, so invalidating a study clears its overlays.
+        rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
+    }
+    last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
+    update_selection_presentation();
+}
+
 void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
     const auto t_reb0 = std::chrono::steady_clock::now();
     auto &part = params.active_part;
@@ -1851,17 +1873,7 @@ void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
             }
         }
     }
-    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
-    const auto t_up0 = std::chrono::steady_clock::now();
-    if (viewport_) {
-        viewport_->upload_scene(scene);
-        viewport_->set_hidden_solids(hidden_solid_ids);
-        // Upload empty buffers too, so invalidating a study clears its overlays.
-        rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
-    }
-    last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
-    update_selection_presentation();
+    rebuild_presentation();
     evaluate_live_physics_and_curves(params, analysis_scene, evidence, &cfd_fea_cache);
     {
         lab::LiveVlmWingSpec ws;

@@ -992,8 +992,7 @@ void AppWorkbench::draw_quick_toolstrip() {
         }
         ImGui::SameLine();
         if (ImGui::Button(params.explode_factor > 0.1f ? "Assemble" : "Explode (Presentation)")) {
-            params.explode_factor = (params.explode_factor > 0.1f) ? 0.0f : 1.0f;
-            rebuild_geometry();
+            set_explode_factor(params.explode_factor > 0.1f ? 0.0f : 1.0f);
         }
         ImGui::SameLine();
         if (ImGui::Button(params.motion_study_active ? "Motion: ON" : "Kinematics Study")) {
@@ -1882,6 +1881,12 @@ void AppWorkbench::draw_right_inspector() {
     bool changed = false;
     bool undo_done = false;
     auto before_edit = [this]() { push_undo_snapshot(); };
+    auto explode_slider = [this]() {
+        constexpr auto label = "Explode (Presentation Only)";
+        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label).x - ImGui::GetStyle().ItemInnerSpacing.x);
+        float factor = params.explode_factor;
+        if (ImGui::SliderFloat(label, &factor, 0.0f, 1.5f, "%.2f")) set_explode_factor(factor);
+    };
     auto edit_combo = [this](const char *label, int &value, const auto &items) {
         int next = value;
         if (!ImGui::Combo(label, &next, items, IM_ARRAYSIZE(items))) return false;
@@ -2144,8 +2149,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_combo("Joint Screw", params.screw_size_idx, screw_sizes);
             changed |= edit_checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
             changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14, before_edit);
-            ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Explode (Presentation Only)").x - ImGui::GetStyle().ItemInnerSpacing.x);
-            ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
+            explode_slider();
             changed |= edit_precision_float("RF Range", &params.rf_distance_km, 0.2f, 25.0f, 0.5f, "km", "%.1f", "User", 2.0f, &undo_done, before_edit);
             changed |= edit_checkbox("Stealth RCS Shaping", &params.stealth_shaping);
         }
@@ -2158,8 +2162,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Nose Heatshield R", &params.rocket_nose_radius_m, 0.15f, 1.60f, 0.05f, "m", "%.2f", "User", 0.45f, &undo_done, before_edit);
             changed |= edit_precision_float("Re-entry", &params.reentry_speed_km_s, 2.0f, 11.2f, 0.2f, "km/s", "%.2f", "User", 7.8f, &undo_done, before_edit);
-            ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Explode (Presentation Only)").x - ImGui::GetStyle().ItemInnerSpacing.x);
-            ImGui::SliderFloat("Explode (Presentation Only)", &params.explode_factor, 0.0f, 1.5f, "%.2f");
+            explode_slider();
         }
     }
 

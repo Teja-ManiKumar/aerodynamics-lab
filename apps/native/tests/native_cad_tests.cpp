@@ -1314,6 +1314,29 @@ static void check_saved_transient_replay() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_exploded_view() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::Multirotor));
+    const auto revision = wb->doc_meta.revision_id;
+    const auto mesh = wb->analysis_scene.analysis_mesh_sha256;
+    const auto rebuilds = wb->geometry_rebuild_count;
+    const auto pack_height = [&]() {
+        const auto &parts = wb->scene.assembly_parts;
+        const auto pack = std::find_if(parts.begin(), parts.end(),
+            [](const auto &part) { return part.name == "flight_battery_6s"; });
+        LAB_CHECK(pack != parts.end());
+        return pack->position_m[2];
+    };
+    const double assembled = pack_height();
+    wb->set_explode_factor(1.0f);
+    LAB_CHECK(pack_height() > assembled);
+    wb->set_explode_factor(0.0f);
+    LAB_CHECK(pack_height() == assembled);
+    LAB_CHECK(wb->geometry_rebuild_count == rebuilds);
+    LAB_CHECK(wb->doc_meta.revision_id == revision && wb->analysis_scene.analysis_mesh_sha256 == mesh);
+}
+
 static void check_battery_series_in_assembly() {
     using namespace aerolab;
     AircraftDesignParams p;
@@ -1348,6 +1371,7 @@ static void check_template_powertrain() {
 int main() {
     check_template_powertrain();
     check_battery_series_in_assembly();
+    check_exploded_view();
     check_saved_transient_replay();
     check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();
