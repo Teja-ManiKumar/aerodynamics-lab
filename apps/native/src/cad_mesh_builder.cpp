@@ -1681,10 +1681,18 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        const double turb_m = (params.hardware_catalog_idx == 5) ? 1.08 : (params.hardware_catalog_idx == 4 ? 0.72 : 0.31);
+        const bool turbine = params.hardware_catalog_idx == 4 || params.hardware_catalog_idx == 5;
         out.assembly_parts.push_back({"swept_transonic_airframe", "CFRP + Kevlar Duct", params.frame_mass_kg, {0.0, 0.0, 0.0}});
-        out.assembly_parts.push_back({"catalog_jet_propulsor", "Catalog Turbine / EDF", turb_m, {-0.25, 0.0, 0.0}});
-        out.assembly_parts.push_back({"fuel_or_hv_pack", "Jet-A1 / 6S ECU", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+        out.assembly_parts.push_back({"catalog_jet_propulsor", "Propulsor", params.motor_mass_kg, {-0.25, 0.0, 0.0}});
+        if (turbine) {
+            // The template's installed support mass excludes usable fuel. Both
+            // loads share the estimated tank station, including in the inertia sum.
+            out.assembly_parts.push_back({"tank_and_ecu", "Dry tank and ECU (estimate)", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+            if (params.fuel_mass_kg > 0.0f)
+                out.assembly_parts.push_back({"usable_fuel", "Jet-A1", params.fuel_mass_kg, {0.10, 0.0, 0.0}});
+        } else {
+            out.assembly_parts.push_back({"electric_pack", "Battery", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+        }
         out.assembly_parts.push_back({"avionics_payload", "Airspeed + Flight Ctrl", params.payload_mass_kg, {0.22, 0.0, 0.02}});
     } else if (params.family == VehicleFamily::InsectFlapper) {
         const float morph_scale = std::clamp(1.0f - 0.38f * (params.morph_tuck_pct / 100.0f), 0.55f, 1.0f);
@@ -2947,6 +2955,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                (p.name.find("payload") != std::string::npos) ||
                (p.name.find("pilot") != std::string::npos) ||
                (p.name.find("brs_") != std::string::npos) ||
+               (p.name == "usable_fuel") || (p.name == "tank_and_ecu") ||
                (p.name == "propulsion_pack") ||
                (p.name == "hv_battery_motors_pack") ||
                (p.category.find("Battery") != std::string::npos) ||
@@ -3279,7 +3288,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         jp.static_thrust_n = static_t_n;
         jp.max_egt_c = max_temp;
         jp.max_mach = max_m;
-        jp.fuel_mass_kg = std::max(0.05, static_cast<double>(params.fuel_mass_kg));
+        jp.fuel_mass_kg = params.fuel_mass_kg;
         jp.fuel_flow_max_kg_min = is_turbine ? (params.hardware_catalog_idx == 5 ? 0.31 : 0.15) : 0.10;
         jp.total_mass_kg = summary.total_mass_kg;
         jp.mfg_tolerance_frac = mfg_tol;
@@ -3289,6 +3298,17 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         jp.ramjet_mode = params.jet_ramjet;
         jp.skin_limit_c = 1100.0;
         const auto jr = lab::evaluate_coupled_jet_cycle(jp);
+        if (!jr.valid) {
+            summary.skin_temp_c = jr.skin_temp_c;
+            summary.thrust_to_weight = 0.0;
+            summary.est_endurance_min = 0.0;
+            summary.predicted_readiness_pct = 0.0;
+            summary.validation_status = jr.skin_ok ? "INCONCLUSIVE" : "FAIL";
+            summary.benchmark_source_tag = "Jet propulsion unavailable";
+            summary.status_detail = !jr.skin_ok ? "FAIL: Skin temperature limit exceeded. Propulsion unavailable."
+                : "INCONCLUSIVE: Check fuel and propulsion mode. Ramjet requires Mach 2 to 6 without afterburner.";
+            return;
+        }
 
         const double cos_sw = std::max(0.35, std::cos(std::abs(params.sweep_deg) * kPi / 180.0));
         const double m_sub = std::min(0.92, summary.mach * cos_sw);
@@ -3349,8 +3369,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                 summary.status_detail = "Coupled MIL-E-5008B inlet + nozzle + Korn wave drag active";
             } else {
                 summary.validation_status = "DEVELOPMENT";
-                summary.benchmark_source_tag = "NASA M1.63 Jet + J85/F100 + Ramjet/Thermal (DEVELOPMENT)";
-                summary.status_detail = "Coupled intake, afterburner/ramjet, Korn wave drag & T_aw heating active";
+                summary.benchmark_source_tag = "Estimated jet cycle (DEVELOPMENT)";
+                summary.status_detail = "Intake, wave drag and skin heating estimates. No measured match.";
             }
         }
         return;

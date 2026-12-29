@@ -1437,7 +1437,40 @@ static void check_family_switch_isolation() {
     LAB_CHECK(has_wing);
 }
 
+static void check_jet_fuel_loading() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::Jet));
+    auto &p = wb->params;
+    p.fuel_mass_kg = 0.75f;
+    wb->rebuild_geometry();
+    const auto lighter = wb->evidence;
+    p.fuel_mass_kg += 0.10f;
+    wb->rebuild_geometry();
+    const auto &loaded = wb->evidence;
+    LAB_CHECK(std::abs(loaded.total_mass_kg - lighter.total_mass_kg - 0.10) < 1e-6);
+    const auto moment = [](const auto &ev) { return ev.total_mass_kg * ev.center_of_mass_m[0]; };
+    LAB_CHECK(std::abs(moment(loaded) - moment(lighter) - 0.10 * 0.10) < 1e-6);
+    LAB_CHECK(loaded.est_endurance_min > lighter.est_endurance_min && loaded.thrust_to_weight < lighter.thrust_to_weight);
+    LAB_CHECK(powertrain_catalog_match(p).motor_mass);
+    p.jet_ramjet = true;
+    wb->rebuild_geometry();
+    LAB_CHECK(loaded.mach < 2.0 && loaded.validation_status == "INCONCLUSIVE");
+    LAB_CHECK(loaded.thrust_to_weight == 0 && loaded.est_endurance_min == 0);
+    p.jet_ramjet = false;
+    p.fuel_mass_kg = 0;
+    wb->rebuild_geometry();
+    LAB_CHECK(loaded.thrust_to_weight == 0 && loaded.est_endurance_min == 0);
+    p.hardware_catalog_idx = 2;
+    wb->rebuild_geometry();
+    const auto electric_mass = loaded.total_mass_kg;
+    p.fuel_mass_kg = 1;
+    wb->rebuild_geometry();
+    LAB_CHECK(loaded.total_mass_kg == electric_mass && loaded.thrust_to_weight > 0);
+}
+
 int main() {
+    check_jet_fuel_loading();
     check_family_switch_isolation();
     check_powertrain_catalog_match();
     check_template_powertrain();
@@ -2897,24 +2930,12 @@ int main() {
         ipc.run_cpp_rk4_flight(fw_fly, coupled);
         LAB_CHECK(!coupled.has_trajectory && coupled.result_sha256.empty());
 
-        aerolab::AircraftDesignParams jet_fly;
-        jet_fly.family = aerolab::VehicleFamily::Jet;
-        jet_fly.hardware_catalog_idx = 4;
-        jet_fly.battery_cells_s = 2;
-        jet_fly.battery_capacity_ah = 2.2f;
-        jet_fly.battery_r0_ohm = 0.020f;
-        jet_fly.battery_mass_kg = 0.90f;
-        jet_fly.frame_mass_kg = 2.80f;
-        jet_fly.payload_mass_kg = 0.60f;
-        jet_fly.wingspan_m = 1.35f;
-        jet_fly.root_chord_m = 0.38f;
-        jet_fly.tip_chord_m = 0.14f;
-        jet_fly.airspeed_m_s = 78.0f;
-        jet_fly.jet_throttle_pct = 88.0f;
-        aerolab::LiveEvidenceSummary j_ev;
-        aerolab::evaluate_live_physics_and_curves(jet_fly, aerolab::build_cad_scene(jet_fly), j_ev);
-        ipc.run_cpp_rk4_flight(jet_fly, j_ev);
-        LAB_CHECK(ipc.snapshot_status().last_ok && j_ev.traj_pos_m.back()[0] > 150.0 && j_ev.max_altitude_m > 3.5);
+        auto jet = std::make_unique<aerolab::AppWorkbench>();
+        LAB_CHECK(jet->new_project(aerolab::VehicleFamily::Jet));
+        auto &j_ev = jet->evidence;
+        ipc.run_cpp_rk4_flight(jet->params, j_ev, &jet->analysis_scene);
+        LAB_CHECK(ipc.snapshot_status().last_ok && j_ev.has_trajectory);
+        LAB_CHECK(j_ev.traj_pos_m.back()[0] > 150.0 && j_ev.max_altitude_m > 3.5);
 
         // A nominal pack or a voltage estimate alone cannot stand in for measurements.
         LAB_CHECK(ipc.build_compare_payload_json(q_ev, q_ev.flight_input_sha256, "").empty());

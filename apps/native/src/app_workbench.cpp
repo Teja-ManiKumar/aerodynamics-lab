@@ -7,6 +7,7 @@
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/thermal_physics.hpp"
+#include "lab/standard_library.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 
 #include "imgui.h"
@@ -1384,6 +1385,14 @@ void AppWorkbench::apply_powertrain_preset(int index) {
     params.hardware_catalog_idx = index;
     params.active_propulsion_part_id = preset.propulsion;
     params.active_battery_part_id = preset.energy_store;
+    if (params.family == VehicleFamily::Jet) {
+        if (const auto *engine = lab::find_standard_part_by_id(preset.propulsion))
+            params.motor_mass_kg = static_cast<float>(engine->mass_kg);
+        if (index != 4 && index != 5) {
+            params.jet_afterburner = false;
+            params.jet_ramjet = false;
+        }
+    }
     params.battery_cells_s = preset.cells;
     params.battery_capacity_ah = preset.capacity_ah;
     params.battery_r0_ohm = preset.resistance_ohm;

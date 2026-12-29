@@ -1967,12 +1967,21 @@ void AppWorkbench::draw_right_inspector() {
             }
             if (params.family == VehicleFamily::Jet) {
                 changed |= edit_precision_float("Jet Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 85.0f, &undo_done, before_edit);
-                changed |= edit_checkbox("Afterburner (1.55x Wet)", &params.jet_afterburner);
-                changed |= edit_checkbox("Ramjet / Scramjet M2-6", &params.jet_ramjet);
+                const bool turbine = params.hardware_catalog_idx == 4 || params.hardware_catalog_idx == 5;
+                if (turbine) {
+                    if (edit_checkbox("Afterburner (1.54x Wet)", &params.jet_afterburner)) {
+                        if (params.jet_afterburner) params.jet_ramjet = false;
+                        changed = true;
+                    }
+                    if (edit_checkbox("Ramjet M2-6", &params.jet_ramjet)) {
+                        if (params.jet_ramjet) params.jet_afterburner = false;
+                        changed = true;
+                    }
+                }
                 changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.04f, 0.16f, 0.005f, "-", "%.3f", "User", 0.08f, &undo_done, before_edit);
                 changed |= edit_precision_float("Intake Area", &params.intake_area_m2, 0.0010f, 0.0100f, 0.0005f, "m2", "%.4f", "User", 0.0035f, &undo_done, before_edit);
                 changed |= edit_precision_float("Nozzle Ae/At", &params.nozzle_area_ratio, 0.75f, 2.00f, 0.05f, "-", "%.2f", "User", 1.10f, &undo_done, before_edit);
-                changed |= edit_precision_float("Fuel Mass", &params.fuel_mass_kg, 0.10f, 4.00f, 0.10f, "kg", "%.2f", "User", 1.20f, &undo_done, before_edit);
+                if (turbine) changed |= edit_precision_float("Fuel Mass", &params.fuel_mass_kg, 0.10f, 4.00f, 0.10f, "kg", "%.2f", "User", 1.20f, &undo_done, before_edit);
             } else if (params.family == VehicleFamily::Airliner) {
                 changed |= edit_precision_float("Cruise Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 82.0f, &undo_done, before_edit);
                 changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.07f, 0.14f, 0.005f, "-", "%.3f", "User", 0.11f, &undo_done, before_edit);
@@ -2116,7 +2125,9 @@ void AppWorkbench::draw_right_inspector() {
             }
             changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);
             changed |= edit_precision_float("Motor Mass", &params.motor_mass_kg, 0.001f, 500.0f, 0.02f, "kg", "%.3f", catalog.motor_mass ? "Cat" : "Design", 0.35f, &undo_done, before_edit);
-            changed |= edit_precision_float("Battery Mass", &params.battery_mass_kg, 0.002f, 5000.0f, 0.05f, "kg", "%.3f", catalog.battery_mass ? "Cat" : "Design", 1.55f, &undo_done, before_edit);
+            const bool fuel_system = params.family == VehicleFamily::Jet &&
+                (params.hardware_catalog_idx == 4 || params.hardware_catalog_idx == 5);
+            changed |= edit_precision_float(fuel_system ? "Dry Tank + ECU" : "Battery Mass", &params.battery_mass_kg, 0.002f, 5000.0f, 0.05f, "kg", "%.3f", catalog.battery_mass ? "Cat" : "Design", 1.55f, &undo_done, before_edit);
             changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 0.0f, 50000.0f, 0.05f, "kg", "%.2f", "User", 0.50f, &undo_done, before_edit);
             changed |= edit_precision_float("Alpha", &params.alpha_deg, -10.0f, 22.0f, 0.5f, "deg", "%.1f", "User", 4.0f, &undo_done, before_edit);
             const float max_spd = (params.family == VehicleFamily::Jet)
@@ -2968,7 +2979,7 @@ void AppWorkbench::draw_modals() {
         }
         if (ImGui::Button("9. X-15A-2 Mach 6.7 Skin Thermal Burn (>1100C)")) {
             switch_family(VehicleFamily::Jet);
-            apply_powertrain_preset(5); params.jet_afterburner = true; params.jet_ramjet = true;
+            apply_powertrain_preset(5); params.jet_ramjet = true;
             params.altitude_asl_m = 31120.0f; params.airspeed_m_s = 2020.0f; params.jet_throttle_pct = 100.0f;
             rebuild_geometry(); ImGui::CloseCurrentPopup();
         }
