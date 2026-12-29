@@ -1094,7 +1094,7 @@ struct LiveEvidenceSummary {
     float playback_time_s = 0.0f;
     float duration_s = 2.0f;
     double max_altitude_m = 0.0;
-    double min_bus_voltage_v = 25.2;
+    double min_bus_voltage_v = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> traj_t_s;
     std::vector<std::array<double, 3>> traj_pos_m;
     std::vector<std::array<double, 4>> traj_quat_wxyz;
@@ -1115,6 +1115,7 @@ struct LiveEvidenceSummary {
     void clear_trajectory() {
         playing = has_trajectory = false;
         playback_time_s = duration_s = 0.0f;
+        min_bus_voltage_v = std::numeric_limits<double>::quiet_NaN();
         traj_t_s.clear();
         traj_pos_m.clear();
         traj_quat_wxyz.clear();

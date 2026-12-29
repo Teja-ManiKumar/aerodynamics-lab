@@ -953,6 +953,30 @@ static void check_native_solve_handle_reuse() {
 }
 #endif
 
+static void check_flight_bus_voltage() {
+    aerolab::LiveEvidenceSummary summary;
+    const auto load = [&](const std::string &voltage, const std::string &minimum) {
+        const auto payload = R"({"result":{"status":"completed",)" + minimum +
+            R"("telemetry":{"t":[0,0.1],"x":[0,1],"y":[0,0],"z":[0,1],"vx":[0,1],"vy":[0,0],"vz":[0,0],)" +
+            voltage + R"("q_wxyz":[[1,0,0,0],[1,0,0,0]]}}})";
+        return aerolab::load_flight_telemetry(payload, "input", summary);
+    };
+    const std::string samples = R"("v_bus_v":[25.2,20.5],)";
+    const std::string minimum = R"("min_bus_voltage_v":20.5,)";
+    LAB_CHECK(load(samples, minimum));
+    LAB_CHECK(summary.min_bus_voltage_v == 20.5);
+    const auto digest = summary.result_sha256;
+    LAB_CHECK(!load(samples, R"("min_bus_voltage_v":25.2,)"));
+    LAB_CHECK(!load(R"("v_bus_v":[20.5],)", minimum));
+    LAB_CHECK(!load(R"("v_bus_v":[null,20.5],)", minimum));
+    LAB_CHECK(!load("", minimum));
+    LAB_CHECK(summary.result_sha256 == digest && summary.min_bus_voltage_v == 20.5);
+    LAB_CHECK(load(R"("v_bus_v":[25.1,20.5],)", minimum));
+    LAB_CHECK(summary.result_sha256 != digest);
+    LAB_CHECK(load("", ""));
+    LAB_CHECK(!std::isfinite(summary.min_bus_voltage_v));
+}
+
 static std::string occt_test_payload(std::uint64_t revision) {
     return R"({"ok":true,"is_valid":true,"brep_check_valid":true,"design_rev_hash":)" +
         std::to_string(revision) + R"(,"shape_topology_kind":"SOLID","face_count":1,
@@ -1294,6 +1318,7 @@ int main() {
     check_saved_transient_replay();
     check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();
+    check_flight_bus_voltage();
     check_legacy_structural_material_consistency();
     check_version_restore_preserves_recovery_conflict();
 #ifdef _WIN32

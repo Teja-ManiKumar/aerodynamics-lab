@@ -303,7 +303,24 @@ bool load_flight_telemetry(const std::string &json, const std::string &input_sha
     }
     const auto status = r->find("status")->get_string();
     if (status != "completed" && status != "failed" && status != "inconclusive") return false;
+    // The desktop worker reports the minimum of the same accepted voltage
+    // samples. Fixed-wing playback has no bus measurement.
+    const auto *minimum = r->find("min_bus_voltage_v");
+    if (minimum || tel->find("v_bus_v")) {
+        const auto *samples = array("v_bus_v");
+        if (!samples || samples->size() != t->size()) return false;
+        double lowest = std::numeric_limits<double>::infinity();
+        for (const auto &sample : *samples) {
+            double voltage;
+            if (!sample.try_double(voltage)) return false;
+            lowest = std::min(lowest, voltage);
+        }
+        double reported;
+        if (minimum && (!minimum->try_double(reported) || reported != lowest)) return false;
+        data.min_bus_voltage_v = lowest;
+    }
     summary.clear_trajectory();
+    summary.min_bus_voltage_v = data.min_bus_voltage_v;
     summary.traj_pos_m = std::move(data.traj_pos_m);
     summary.traj_t_s = std::move(data.traj_t_s);
     summary.traj_quat_wxyz = std::move(data.traj_quat_wxyz);
