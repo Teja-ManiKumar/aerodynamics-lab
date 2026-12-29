@@ -1357,31 +1357,51 @@ void AppWorkbench::switch_family(VehicleFamily family) {
     apply_family(family);
 }
 
+void AppWorkbench::apply_powertrain_preset(int index) {
+    // A template may override these nominal values after choosing its hardware.
+    struct Preset {
+        const char *propulsion;
+        const char *energy_store;
+        int cells;
+        float capacity_ah;
+        float resistance_ohm;
+        float mass_kg;
+    };
+    static constexpr std::array<Preset, 6> presets{{
+        {"motor_mn3508_kv380", "bat_6s_10000_hv", 6, 10.0f, 0.025f, 1.55f},
+        {"motor_ecoii_2807_1300kv", "bat_4s_4500_lipo", 4, 4.5f, 0.018f, 0.55f},
+        {"edf_70mm_12b_6s", "bat_6s_5000_60c", 6, 5.0f, 0.015f, 0.78f},
+        {"motor_coreless_7x20_1s", "bat_1s_500mah", 1, 0.5f, 0.065f, 0.012f},
+        {"turbine_kingtech_k45g4", "tank_jeta1_2500ml", 2, 2.2f, 0.020f, 0.90f},
+        {"turbine_jetcat_p100rx", "tank_jeta1_2500ml", 3, 3.0f, 0.020f, 1.45f},
+    }};
+    const auto &preset = presets.at(index);
+    params.hardware_catalog_idx = index;
+    params.active_propulsion_part_id = preset.propulsion;
+    params.active_battery_part_id = preset.energy_store;
+    params.battery_cells_s = preset.cells;
+    params.battery_capacity_ah = preset.capacity_ah;
+    params.battery_r0_ohm = preset.resistance_ohm;
+    params.battery_mass_kg = preset.mass_kg;
+}
+
 void AppWorkbench::apply_family(VehicleFamily family) {
     reset_transient_results_and_replay(true);
     params.family = family;
     if (family == VehicleFamily::Multirotor) {
         params.project_name = "Quad MN3508 Baseline";
-        params.hardware_catalog_idx = 0;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.motor_mass_kg = 0.103f;
-        params.battery_cells_s = 6;
-        params.battery_capacity_ah = 10.0f;
-        params.battery_r0_ohm = 0.025f;
         params.rotor_rpm = 4800.0f;
         params.airspeed_m_s = 18.0f;
         camera.distance_m = 1.65f;
     } else if (family == VehicleFamily::FixedWing) {
         params.project_name = "Fixed-Wing Trainer";
-        params.hardware_catalog_idx = 1;
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 0.55f;
         params.payload_mass_kg = 0.35f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.65f;
         params.sweep_deg = 12.0f;
         params.airspeed_m_s = 18.0f;
@@ -1389,18 +1409,16 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.40f;
     } else if (family == VehicleFamily::Helicopter) {
         params.project_name = "Helicopter Rotorcraft";
-        params.hardware_catalog_idx = 0;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.rotor_rpm = 1450.0f;
         params.airspeed_m_s = 18.0f;
         camera.distance_m = 2.25f;
     } else if (family == VehicleFamily::VTOL) {
         params.project_name = "VTOL Tiltrotor";
-        params.hardware_catalog_idx = 0;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.wingspan_m = 1.65f;
         params.rotor_rpm = 4200.0f;
@@ -1408,13 +1426,9 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.45f;
     } else if (family == VehicleFamily::Seaplane) {
         params.project_name = "Twin-Float Seaplane";
-        params.hardware_catalog_idx = 1;
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 1.45f;
-        params.battery_mass_kg = 0.55f;
         params.payload_mass_kg = 0.35f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.75f;
         params.root_chord_m = 0.28f;
         params.tip_chord_m = 0.18f;
@@ -1428,13 +1442,9 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.55f;
     } else if (family == VehicleFamily::Jet) {
         params.project_name = "Swept Micro-Turbojet UAV";
-        params.hardware_catalog_idx = 4; // KingTech K-45G4 45 N
+        apply_powertrain_preset(4);
         params.frame_mass_kg = 2.80f;
-        params.battery_mass_kg = 0.90f; // Jet-A1 + ECU pack
         params.payload_mass_kg = 0.60f;
-        params.battery_cells_s = 2;
-        params.battery_capacity_ah = 2.2f;
-        params.battery_r0_ohm = 0.020f;
         params.wingspan_m = 1.35f;
         params.root_chord_m = 0.38f;
         params.tip_chord_m = 0.14f;
@@ -1451,14 +1461,11 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.25f;
     } else if (family == VehicleFamily::InsectFlapper) {
         params.project_name = "Insect Micro-Flapper MAV";
-        params.hardware_catalog_idx = 3; // Coreless 7x20mm + 1S
+        apply_powertrain_preset(3);
         params.frame_mass_kg = 0.014f;
         params.battery_mass_kg = 0.010f;
         params.payload_mass_kg = 0.004f;
         params.motor_mass_kg = 0.004f;
-        params.battery_cells_s = 1;
-        params.battery_capacity_ah = 0.50f;
-        params.battery_r0_ohm = 0.065f;
         params.wingspan_m = 0.16f;
         params.root_chord_m = 0.028f;
         params.tip_chord_m = 0.016f;
@@ -1471,14 +1478,11 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 0.55f;
     } else if (family == VehicleFamily::MorphingWing) {
         params.project_name = "Morphing-Wing Glider (PigeonBot)";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.65f;
         params.battery_mass_kg = 0.35f;
         params.payload_mass_kg = 0.12f;
         params.motor_mass_kg = 0.055f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.15f;
         params.root_chord_m = 0.22f;
         params.tip_chord_m = 0.14f;
@@ -1494,21 +1498,18 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 1.75f;
     } else if (family == VehicleFamily::CargoUAV) {
         params.project_name = "Cargo Hex Slung-Load Carrier";
-        params.hardware_catalog_idx = 0; // MN3508 + 6S
+        apply_powertrain_preset(0);
+        params.battery_r0_ohm = 0.020f;
         params.rotor_count = 6;
         params.arm_length_m = 0.48f;
         params.prop_diameter_m = 0.38f;
         params.prop_pitch_deg = 15.0f;
         params.frame_mass_kg = 1.85f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.25f;
         params.cargo_mass_kg = 1.80f;
         params.cable_length_m = 1.20f;
         params.payload_released = false;
         params.motor_mass_kg = 0.103f;
-        params.battery_cells_s = 6;
-        params.battery_capacity_ah = 10.0f;
-        params.battery_r0_ohm = 0.020f;
         params.rotor_rpm = 5400.0f;
         params.airspeed_m_s = 12.0f;
         params.screw_size_idx = 3; // M4 ISO 4762
@@ -1516,14 +1517,11 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 2.45f;
     } else if (family == VehicleFamily::Tailsitter) {
         params.project_name = "VTOL Tailsitter (dRehmFlight)";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.92f;
         params.battery_mass_kg = 0.48f;
         params.payload_mass_kg = 0.16f;
         params.motor_mass_kg = 0.068f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.05f;
         params.root_chord_m = 0.28f;
         params.tip_chord_m = 0.18f;
@@ -1539,14 +1537,11 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 1.85f;
     } else if (family == VehicleFamily::FlyingWing) {
         params.project_name = "Swept Reflex Flying Wing";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.72f;
         params.battery_mass_kg = 0.46f;
         params.payload_mass_kg = 0.14f;
         params.motor_mass_kg = 0.065f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.25f;
         params.root_chord_m = 0.30f;
         params.tip_chord_m = 0.14f;
@@ -1579,7 +1574,7 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         camera.distance_m = 3.20f;
     } else if (family == VehicleFamily::Airliner) {
         params.project_name = "NASA CRM Transonic Airliner";
-        params.hardware_catalog_idx = 5;
+        apply_powertrain_preset(5);
         params.frame_mass_kg = 4.20f;
         params.battery_mass_kg = 1.80f;
         params.payload_mass_kg = 1.20f;

@@ -220,6 +220,7 @@ public:
 
 private:
     void apply_family(VehicleFamily family);
+    void apply_powertrain_preset(int index);
     void rebuild_geometry(bool reopening_saved_project);
     struct CfdMacroInput {
         double airspeed_m_s;

@@ -2064,27 +2064,10 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextDisabled("Preloaded Hardware (Select Only):");
             const char *hw_items[] = {"MN3508 + 6S 10Ah", "ECOII 2807 + 4S", "70mm 12B EDF 6S",
                                       "Micro Coreless 1S", "KingTech K-45G4 45N", "JetCat P100-RX 100N"};
-            if (ImGui::Combo("Catalog Power", &params.hardware_catalog_idx, hw_items, 6)) {
-                push_undo_snapshot();
-                if (params.hardware_catalog_idx == 0) {
-                    params.battery_cells_s = 6; params.battery_capacity_ah = 10.0f; params.battery_r0_ohm = 0.025f; params.battery_mass_kg = 1.55f;
-                    params.active_propulsion_part_id = "motor_mn3508_kv380"; params.active_battery_part_id = "bat_6s_10000_hv";
-                } else if (params.hardware_catalog_idx == 1) {
-                    params.battery_cells_s = 4; params.battery_capacity_ah = 4.5f; params.battery_r0_ohm = 0.018f; params.battery_mass_kg = 0.55f;
-                    params.active_propulsion_part_id = "motor_ecoii_2807_1300kv"; params.active_battery_part_id = "bat_4s_4500_lipo";
-                } else if (params.hardware_catalog_idx == 2) {
-                    params.battery_cells_s = 6; params.battery_capacity_ah = 5.0f; params.battery_r0_ohm = 0.015f; params.battery_mass_kg = 0.78f;
-                    params.active_propulsion_part_id = "edf_70mm_12b_6s"; params.active_battery_part_id = "bat_6s_5000_60c";
-                } else if (params.hardware_catalog_idx == 3) {
-                    params.battery_cells_s = 1; params.battery_capacity_ah = 0.5f; params.battery_r0_ohm = 0.065f; params.battery_mass_kg = 0.012f;
-                    params.active_propulsion_part_id = "motor_coreless_7x20_1s"; params.active_battery_part_id = "bat_1s_500mah";
-                } else if (params.hardware_catalog_idx == 4) {
-                    params.battery_cells_s = 2; params.battery_capacity_ah = 2.2f; params.battery_r0_ohm = 0.020f; params.battery_mass_kg = 0.90f;
-                    params.active_propulsion_part_id = "turbine_kingtech_k45g4"; params.active_battery_part_id = "tank_jeta1_2500ml";
-                } else {
-                    params.battery_cells_s = 3; params.battery_capacity_ah = 3.0f; params.battery_r0_ohm = 0.020f; params.battery_mass_kg = 1.45f;
-                    params.active_propulsion_part_id = "turbine_jetcat_p100rx"; params.active_battery_part_id = "tank_jeta1_2500ml";
-                }
+            int selected_power = params.hardware_catalog_idx;
+            if (ImGui::Combo("Catalog Power", &selected_power, hw_items, IM_ARRAYSIZE(hw_items))) {
+                before_edit();
+                apply_powertrain_preset(selected_power);
                 changed = true;
             }
             changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);

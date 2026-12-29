@@ -1314,7 +1314,25 @@ static void check_saved_transient_replay() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_template_powertrain() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::FixedWing));
+    const auto &p = wb->params;
+    LAB_CHECK(p.hardware_catalog_idx == 1 && p.battery_cells_s == 4);
+    LAB_CHECK(p.active_battery_part_id == "bat_4s_4500_lipo");
+    LAB_CHECK(p.active_propulsion_part_id == "motor_ecoii_2807_1300kv");
+    const auto trainer = wb->doc_meta.engineering_input_sha256;
+    wb->switch_family(VehicleFamily::Helicopter);
+    LAB_CHECK(p.hardware_catalog_idx == 0 && p.battery_cells_s == 6);
+    LAB_CHECK(p.active_battery_part_id == "bat_6s_10000_hv");
+    LAB_CHECK(p.active_propulsion_part_id == "motor_mn3508_kv380");
+    wb->undo();
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == trainer);
+}
+
 int main() {
+    check_template_powertrain();
     check_saved_transient_replay();
     check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();
