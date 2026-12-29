@@ -257,6 +257,39 @@ def test_sbom_honors_staged_interpreter_and_os_selectors(tmp_path, layout, site,
                 if row["lock_group"] == "cad_worker" and row["ecosystem"] == "pypi"]) == 4
 
 
+def test_unix_staging_matches_binary_format_and_debian_architecture(tmp_path: Path) -> None:
+    repo = tmp_path / "sources"
+    native = repo / "apps/native/build/AerodynamicsLab"
+    native.parent.mkdir(parents=True)
+    # Only the identification and e_machine fields are needed by the header inspector.
+    elf = bytearray(64)
+    elf[:7] = b"\x7fELF\x02\x01\x01"
+    elf[18:20] = (183).to_bytes(2, "little")
+    native.write_bytes(elf)
+    linux = stage_linux_appdir(tmp_path / "linux", repo_root=repo)
+    assert linux["arch"] == "arm64" and linux["runnable_binary_bundled"]
+    assert "Architecture: arm64" in Path(linux["deb_control"]).read_text(encoding="utf-8").splitlines()
+    assert not stage_macos_app_bundle(tmp_path / "wrong-mac", repo_root=repo)["runnable_binary_bundled"]
+
+    native.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + bytes(24))
+    assert stage_macos_app_bundle(tmp_path / "mac", repo_root=repo)["runnable_binary_bundled"]
+    assert not stage_linux_appdir(tmp_path / "wrong-linux", repo_root=repo)["runnable_binary_bundled"]
+
+
+@pytest.mark.parametrize(("stage", "bundle"), [
+    (stage_linux_appdir, "AerodynamicsLab.AppDir"),
+    (stage_macos_app_bundle, "AerodynamicsLab.app"),
+])
+def test_unix_staging_preserves_and_refuses_old_payloads(tmp_path: Path, stage, bundle) -> None:
+    stale = tmp_path / bundle / "old-build.bin"
+    stale.parent.mkdir()
+    stale.write_bytes(b"previous release")
+    with pytest.raises(FileExistsError, match="not empty"):
+        stage(tmp_path, repo_root=tmp_path / "sources")
+    assert list(stale.parent.iterdir()) == [stale]
+    assert stale.read_bytes() == b"previous release"
+
+
 def test_unix_sbom_tracks_staged_native_and_python_files(tmp_path: Path) -> None:
     repo = tmp_path / "offline sources"
     site = repo / "python_runtime/lib/python3.11/site-packages"

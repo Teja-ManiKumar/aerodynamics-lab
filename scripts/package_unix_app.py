@@ -78,6 +78,11 @@ def _copy_unix_resource_tree(repo_root: Path, dest_dir: Path) -> None:
         )
 
 
+def _require_clean_bundle(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
+        raise FileExistsError(f"Bundle destination is not empty or is a link: {path}")
+
+
 def stage_linux_appdir(
     target_dir: Path,
     *,
@@ -87,6 +92,7 @@ def stage_linux_appdir(
 ) -> dict[str, object]:
     """Stage a reproducible Linux AppDir + Debian control metadata + optional tar.gz archive."""
     appdir = target_dir / "AerodynamicsLab.AppDir"
+    _require_clean_bundle(appdir)
     bin_dir = appdir / "usr" / "bin"
     lib_dir = appdir / "usr" / "lib"
     share_dir = appdir / "usr" / "share" / "aerodynamics-lab"
@@ -96,16 +102,6 @@ def stage_linux_appdir(
 
     (appdir / "aerodynamics-lab.desktop").write_text(LINUX_DESKTOP_ENTRY, encoding="utf-8")
     (appdir / "AppRun").write_text(LINUX_APPRUN, encoding="utf-8")
-    deb_ctrl = (
-        f"Package: aerodynamics-lab\n"
-        f"Version: {version}\n"
-        f"Section: science\n"
-        f"Priority: optional\n"
-        f"Architecture: amd64\n"
-        f"Maintainer: Aerodynamics Lab Maintainers\n"
-        f"Description: Standalone offline C++20/OpenGL CAD, CFD, FEA & 6-DoF simulator\n"
-    )
-    (deb_meta / "control").write_text(deb_ctrl, encoding="utf-8")
 
     # Copy native Linux ELF artifacts if present from a Linux build; otherwise create packaging placeholder check note
     copied_bins: list[str] = []
@@ -126,7 +122,20 @@ def stage_linux_appdir(
     _copy_unix_resource_tree(repo_root, share_dir)
 
     bin_exe = bin_dir / "AerodynamicsLab"
-    bin_info = _inspect_binary_arch(bin_exe) if bin_exe.is_file() else {"valid": False, "arch": "unknown"}
+    bin_info = _inspect_binary_arch(bin_exe)
+    deb_arch = None
+    if bin_info["format"] == "ELF":
+        deb_arch = {"x86_64": "amd64", "arm64": "arm64", "x86": "i386"}.get(bin_info["arch"])
+    deb_ctrl = (
+        "Package: aerodynamics-lab\n"
+        f"Version: {version}\n"
+        "Section: science\n"
+        "Priority: optional\n"
+        f"Architecture: {deb_arch or 'unknown'}\n"
+        "Maintainer: Aerodynamics Lab Maintainers\n"
+        "Description: Standalone offline C++20/OpenGL CAD, CFD, FEA & 6-DoF simulator\n"
+    )
+    (deb_meta / "control").write_text(deb_ctrl, encoding="utf-8")
     if bin_exe.is_file():
         bin_exe.chmod(0o755)
     (appdir / "AppRun").chmod(0o755)
@@ -139,7 +148,7 @@ def stage_linux_appdir(
         "appdir": str(appdir),
         "deb_control": str(deb_meta / "control"),
         "native_binaries_included": copied_bins,
-        "runnable_binary_bundled": bool(bin_exe.is_file() and bin_info.get("valid")),
+        "runnable_binary_bundled": deb_arch is not None,
         "executable_permissions_ok": bool(bin_exe.is_file() and os.access(bin_exe, os.X_OK)),
         "signature_status": "unsigned",
         "platform_runtime_qualification": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
@@ -172,6 +181,7 @@ def stage_macos_app_bundle(
 ) -> dict[str, object]:
     """Stage a standalone macOS AerodynamicsLab.app bundle + Info.plist + dmg staging manifest."""
     bundle = target_dir / "AerodynamicsLab.app"
+    _require_clean_bundle(bundle)
     contents = bundle / "Contents"
     macos_dir = contents / "MacOS"
     res_dir = contents / "Resources"
@@ -205,7 +215,7 @@ def stage_macos_app_bundle(
     _copy_unix_resource_tree(repo_root, res_dir)
 
     mac_exe = macos_dir / "AerodynamicsLab"
-    mac_info = _inspect_binary_arch(mac_exe) if mac_exe.is_file() else {"valid": False, "arch": "unknown"}
+    mac_info = _inspect_binary_arch(mac_exe)
     if mac_exe.is_file():
         mac_exe.chmod(0o755)
     sbom = build_sbom(repo_root, package_dir=bundle)
@@ -227,7 +237,10 @@ def stage_macos_app_bundle(
         "info_plist": str(contents / "Info.plist"),
         "dmg_manifest": str(target_dir / "dmg_manifest.json"),
         "native_binaries_included": copied_bins,
-        "runnable_binary_bundled": bool(mac_exe.is_file() and mac_info.get("valid")),
+        "runnable_binary_bundled": (
+            mac_info["format"] in {"Mach-O", "Mach-O-Fat"}
+            and mac_info["arch"] in {"x86_64", "arm64", "universal2"}
+        ),
         "executable_permissions_ok": bool(mac_exe.is_file() and os.access(mac_exe, os.X_OK)),
         "signature_status": "unsigned",
         "platform_runtime_qualification": "STAGED / PLATFORM_RUNTIME_QUALIFICATION_OPEN",
