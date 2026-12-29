@@ -403,10 +403,11 @@ void WorkerIPC::append_log(const std::string &line) {
 }
 
 bool WorkerIPC::cancel_active_job() {
-    if (!busy_.load()) return false;
-    cancel_requested_.store(true);
     {
         std::lock_guard lock(mu_);
+        // Completion also clears busy_ under mu_. Only one operation can win.
+        if (!busy_.load()) return false;
+        cancel_requested_.store(true);
         status_.lifecycle_state = WorkerLifecycleState::CancellationRequested;
         status_.summary_line = "Cancellation requested by user for active worker job.";
     }
@@ -3300,15 +3301,14 @@ bool WorkerIPC::launch_python_command(
         }
     }
 
-    if (busy_.exchange(true)) {
-        return false;
-    }
-    cancel_requested_.store(false);
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
-    }
     {
         std::lock_guard lock(mu_);
+        if (busy_.load() || shutting_down_.load()) return false;
+        cancel_requested_.store(false);
+        busy_.store(true);
+        // A new writer will reuse the channel's on-disk payload.
+        if (cmd == "embedded-cfd-fea") pending_cfd_fea_.store(false);
+        if (cmd == "freeform-cad") pending_occt_mesh_.store(false);
         status_.running = true;
         status_.last_ok = false;
         status_.skipped_no_python = false;
@@ -3330,12 +3330,13 @@ bool WorkerIPC::launch_python_command(
         status_.log_lines.push_back("> python scripts/lab_project.py " + cmd + " [job=" + job_id.substr(0, 8) + "]");
     }
 
+    if (worker_thread_.joinable()) worker_thread_.join();
     const std::uint64_t seq = ++job_seq_;
     worker_thread_ = std::thread([this, cmd, input_json, note, eff_ctx, job_id, budget_timeout_ms, seq]() {
         const auto t_start = std::chrono::steady_clock::now();
         {
             std::lock_guard lock(mu_);
-            status_.lifecycle_state = WorkerLifecycleState::Starting;
+            if (!cancel_requested_.load()) status_.lifecycle_state = WorkerLifecycleState::Starting;
         }
         std::error_code ec;
         const auto job_dir = tmp_dir_ / ("job_" + std::to_string(seq) + "_" + job_id.substr(0, 8));
@@ -3429,8 +3430,10 @@ bool WorkerIPC::launch_python_command(
                             std::lock_guard lock(mu_);
                             status_.python_runtime_source = runtime_source;
                             status_.process_tree_contained = true;
-                            status_.lifecycle_state = WorkerLifecycleState::Running;
-                            status_.summary_line = "Running local worker: " + cmd + "...";
+                            if (!cancel_requested_.load()) {
+                                status_.lifecycle_state = WorkerLifecycleState::Running;
+                                status_.summary_line = "Running local worker: " + cmd + "...";
+                            }
                         }
                         DWORD wait_rc = WAIT_TIMEOUT;
                         for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
@@ -3507,8 +3510,10 @@ bool WorkerIPC::launch_python_command(
                     std::lock_guard lock(mu_);
                     status_.python_runtime_source = runtime_source;
                     status_.process_tree_contained = tree_contained;
-                    status_.lifecycle_state = WorkerLifecycleState::Running;
-                    status_.summary_line = "Running local worker: " + cmd + "...";
+                    if (!cancel_requested_.load()) {
+                        status_.lifecycle_state = WorkerLifecycleState::Running;
+                        status_.summary_line = "Running local worker: " + cmd + "...";
+                    }
                 }
                 int status = 0;
                 bool finished = false;
@@ -3585,6 +3590,7 @@ bool WorkerIPC::launch_python_command(
             occt_failure_.clear();
             occt_failed_feature_.clear();
         }
+        cancelled = cancelled || cancel_requested_.load();
         auto publish_occt_failure = [&]() {
             const auto mesh_p = tmp_dir_ / "occt_mesh.json";
             occt_failure_ = status_.summary_line;
@@ -3606,8 +3612,7 @@ bool WorkerIPC::launch_python_command(
             std::filesystem::remove(mesh_p, ec);
             pending_occt_mesh_.store(!project_changed && !shutting_down_.load());
         };
-        const bool cancelled_now = cancelled || cancel_requested_.load();
-        if (cancelled_now) {
+        if (cancelled) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
             status_.failure_reason = "cancelled_by_user";

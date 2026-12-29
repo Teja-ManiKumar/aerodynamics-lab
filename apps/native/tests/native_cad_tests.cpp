@@ -272,6 +272,8 @@ static void run_phase11_native_tests() {
             LAB_CHECK(!st.last_ok);
             LAB_CHECK(st.lifecycle_state == aerolab::WorkerLifecycleState::Cancelled);
             LAB_CHECK(st.failure_reason == "cancelled_by_user");
+            LAB_CHECK(!ipc_1.cancel_active_job());
+            LAB_CHECK(ipc_1.snapshot_status().lifecycle_state == aerolab::WorkerLifecycleState::Cancelled);
         }
 
         // 25g. Late result from project A cannot land in project B after switch
