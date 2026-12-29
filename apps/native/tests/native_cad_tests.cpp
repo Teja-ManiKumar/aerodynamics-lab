@@ -1314,6 +1314,20 @@ static void check_saved_transient_replay() {
     LAB_CHECK(lab::remove_all_long_safe(root));
 }
 
+static void check_battery_series_in_assembly() {
+    using namespace aerolab;
+    AircraftDesignParams p;
+    p.family = VehicleFamily::Multirotor;
+    p.battery_cells_s = 4;
+    const auto scene = build_cad_analysis_scene(p);
+    const auto pack = std::find_if(scene.assembly_parts.begin(), scene.assembly_parts.end(),
+        [](const auto &part) { return part.name == "flight_battery_4s"; });
+    LAB_CHECK(pack != scene.assembly_parts.end() && pack->category == "Battery 4S");
+    LAB_CHECK(multirotor_drive_available(p, scene));
+    p.battery_cells_s = 6;
+    LAB_CHECK(!multirotor_drive_available(p, scene));
+}
+
 static void check_template_powertrain() {
     using namespace aerolab;
     auto wb = std::make_unique<AppWorkbench>();
@@ -1333,6 +1347,7 @@ static void check_template_powertrain() {
 
 int main() {
     check_template_powertrain();
+    check_battery_series_in_assembly();
     check_saved_transient_replay();
     check_portable_exact_part_mesh();
     check_saved_exact_study_mesh_recheck();

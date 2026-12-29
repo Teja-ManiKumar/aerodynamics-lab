@@ -43,6 +43,10 @@ float mesh_cos(float angle) {
     return static_cast<float>(std::cos(static_cast<double>(angle)));
 }
 
+std::string flight_battery_name(int cells) {
+    return "flight_battery_" + std::to_string(cells) + "s";
+}
+
 float wing_propeller_diameter_m(const AircraftDesignParams &p) {
     const float scale = p.family == VehicleFamily::MorphingWing ? 0.68f :
                         p.family == VehicleFamily::FlyingWing ? 0.78f : 0.9f;
@@ -1424,7 +1428,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             AssemblyPartSummary hub_part{"center_frame_plates_m3", "Carbon CFRP + Alu Standoffs", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}};
             hub_part.half_extents_m = {fw * 0.5f, fw * 0.575f, std::max(0.01f, hh * 0.45f)};
             out.assembly_parts.push_back(std::move(hub_part));
-            AssemblyPartSummary bat_part{"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}};
+            AssemblyPartSummary bat_part{flight_battery_name(params.battery_cells_s),
+                                         "Battery " + std::to_string(params.battery_cells_s) + "S",
+                                         params.battery_mass_kg, {0.0, 0.0, z_bat}};
             bat_part.half_extents_m = {fw * 0.39f, fw * 0.26f, std::max(0.01f, hh * 0.325f)};
             out.assembly_parts.push_back(std::move(bat_part));
             AssemblyPartSummary pay_part{"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}};
@@ -2774,7 +2780,7 @@ bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCA
             return part.name == name && !part.suppressed && positive(part.mass_kg);
         }) == 1;
     };
-    if (!installed("flight_battery_6s")) return false;
+    if (!installed(flight_battery_name(p.battery_cells_s))) return false;
     const bool custom = p.attach_custom_part && p.active_part.sketch_kind == SketchShapeKind::CustomPropeller;
     if (custom && !positive(p.active_part.length_m)) return false;
     const double diameter = custom ? std::max(0.12f, p.active_part.length_m * 1.4f) : p.prop_diameter_m;
