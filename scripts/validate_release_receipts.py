@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages"))
+from desktop_worker.io import read_strict_json  # noqa: E402
 
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 GitCommitHex = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
@@ -68,11 +70,24 @@ class LinuxVerifiedReceipt(_StrictReceipt):
     elapsed_seconds: float = Field(ge=0.0)
 
 
+class CommandResult(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow")
+    command: str = Field(min_length=1)
+    exit: int
+    refused: str | None = None
+
+
+class Measurement(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow")
+    observed: dict[str, float | bool] = Field(min_length=1)
+    within_tolerance: Literal[True]
+
+
 class DispatcherReceipt(_StrictReceipt):
     source: GitCommitHex
     source_sha256: dict[str, Sha256Hex]
     bundled_runtime: Literal[True]
-    cli: dict[str, Any] = Field(min_length=1)
+    cli: dict[str, CommandResult] = Field(min_length=13, max_length=13)
     analytic: dict[str, Any]
     physical_acceptance: Literal[False]
     temporary_workspace_removed: Literal[True]
@@ -81,7 +96,7 @@ class DispatcherReceipt(_StrictReceipt):
 class CompositeCliReceipt(_StrictReceipt):
     source: GitCommitHex
     source_hashes: dict[str, Sha256Hex]
-    module_measurements: dict[str, Any] = Field(min_length=1)
+    module_measurements: dict[str, Measurement] = Field(min_length=8, max_length=8)
     software_only: Literal[True]
     bundled_runtime: Literal[True]
     temporary_workspace_removed: Literal[True]
@@ -96,15 +111,38 @@ class AtmosphereReceipt(_StrictReceipt):
     temperature_k: float
     adjacent_outside_refused: Literal[True]
 
-    @field_validator("geometric_m", "geopotential_m", "pressure_pa", "temperature_k")
-    @classmethod
-    def _require_finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("atmosphere value must be finite")
-        return value
+
+class RemainingWork(BaseModel):
+    model_config = ConfigDict(strict=True)
+    OPEN: list[int]
+    RESTRICTED: list[int]
 
 
-_SCHEMA_BY_KIND: dict[str, type[_StrictReceipt]] = {
+class WorkLedger(BaseModel):
+    """Validate the continuation fields consumed before starting a release build."""
+    model_config = ConfigDict(strict=True)
+    schema_version: Literal[1]
+    complete: bool
+    assignment_sha256: Sha256Hex
+    local_head_at_collection: GitCommitHex
+    candidate_sources: dict[str, GitCommitHex] = Field(min_length=1)
+    section_counts: dict[Literal["OPEN", "RESTRICTED", "VERIFIED"], int]
+    remaining_work: RemainingWork
+
+    @model_validator(mode="after")
+    def check_sections(self) -> WorkLedger:
+        outstanding = self.remaining_work.OPEN + self.remaining_work.RESTRICTED
+        if len(set(outstanding)) != len(outstanding) or any(i < 1 or i > 145 for i in outstanding):
+            raise ValueError("Invalid or repeated assignment section")
+        expected = {"OPEN": len(self.remaining_work.OPEN), "RESTRICTED": len(self.remaining_work.RESTRICTED),
+                    "VERIFIED": 145 - len(outstanding)}
+        if self.section_counts != expected or (self.complete and outstanding):
+            raise ValueError("Assignment counts or completion disagree with remaining work")
+        return self
+
+
+_SCHEMA_BY_KIND: dict[str, type[BaseModel]] = {
+    "ledger": WorkLedger,
     "windows_verified": WindowsVerifiedReceipt,
     "linux_verified": LinuxVerifiedReceipt,
     "dispatcher": DispatcherReceipt,
@@ -113,18 +151,10 @@ _SCHEMA_BY_KIND: dict[str, type[_StrictReceipt]] = {
 }
 
 
-def _reject_nonfinite_json_constant(token: str) -> Any:
-    raise ReceiptSchemaError(f"Non-finite JSON constant rejected: {token}")
-
-
 def _load_strict_json(path: Path) -> Any:
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ReceiptSchemaError(f"Unable to read receipt {path}: {exc}") from exc
-    try:
-        return json.loads(raw, parse_constant=_reject_nonfinite_json_constant)
-    except json.JSONDecodeError as exc:
+        return read_strict_json(path.read_bytes())
+    except (OSError, ValueError) as exc:
         raise ReceiptSchemaError(f"Invalid JSON in {path}: {exc}") from exc
 
 
@@ -140,7 +170,8 @@ def validate_receipt_file(kind: str, path: Path) -> dict[str, Any]:
     return parsed.model_dump()
 
 
-def validate_cross_platform_bundle(stage_dir: Path) -> dict[str, Any]:
+def validate_cross_platform_bundle(stage_dir: Path, ledger_path: Path | None = None) -> dict[str, Any]:
+    ledger = validate_receipt_file("ledger", ledger_path or stage_dir / "ASTRA_WORK_LEDGER.json")
     win_dir = stage_dir / "windows"
     lin_dir = stage_dir / "linux"
     loaded: dict[str, dict[str, dict[str, Any]]] = {
@@ -157,17 +188,14 @@ def validate_cross_platform_bundle(stage_dir: Path) -> dict[str, Any]:
             "atmosphere": validate_receipt_file("atmosphere", lin_dir / "packaged-atmosphere.json"),
         },
     }
-    sources = {
-        loaded[plat]["verified"]["source"] for plat in ("win32", "linux")
-    } | {
-        loaded[plat]["dispatcher"]["source"] for plat in ("win32", "linux")
-    } | {
-        loaded[plat]["composite"]["source"] for plat in ("win32", "linux")
-    } | {
-        loaded[plat]["atmosphere"]["candidate"] for plat in ("win32", "linux")
-    }
-    if len(sources) != 1:
+    sources = {receipt["candidate" if name == "atmosphere" else "source"]
+               for platform in loaded.values() for name, receipt in platform.items()}
+    sources.add(loaded["linux"]["verified"]["native_compiled_at"])
+    if len(sources) != 1 or not sources.issubset(ledger["candidate_sources"].values()):
         raise ReceiptSchemaError(f"Cross-platform source mismatch: {sorted(sources)}")
+    for kind, field in (("dispatcher", "cli"), ("composite", "module_measurements")):
+        if loaded["win32"][kind][field].keys() != loaded["linux"][kind][field].keys():
+            raise ReceiptSchemaError(f"Cross-platform case mismatch: {field}")
     source = next(iter(sources))
     return {
         "source": source,
@@ -181,9 +209,10 @@ def validate_cross_platform_bundle(stage_dir: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate cross-platform release receipt schemas.")
     parser.add_argument("stage_dir", type=Path, help="Directory containing windows/ and linux/ receipt folders.")
+    parser.add_argument("--ledger", type=Path, help="Continuation ledger if held outside the stage directory")
     args = parser.parse_args(argv)
     try:
-        summary = validate_cross_platform_bundle(args.stage_dir.resolve(strict=True))
+        summary = validate_cross_platform_bundle(args.stage_dir.resolve(strict=True), args.ledger)
     except (ReceiptSchemaError, FileNotFoundError) as exc:
         print(f"RECEIPT_SCHEMA_FAIL: {exc}", file=sys.stderr)
         return 1

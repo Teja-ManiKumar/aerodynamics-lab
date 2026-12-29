@@ -101,7 +101,9 @@ def _valid_bundle(tmp_path: Path) -> Path:
                 {
                     "source": src,
                     "source_hashes": {"scripts/lab_project.py": _sha("9")},
-                    "module_measurements": {"m0": {"observed": 1.0, "within_tolerance": True}},
+                    "module_measurements": {
+                        f"m{i}": {"observed": {"strength": 1.0}, "within_tolerance": True} for i in range(8)
+                    },
                     "software_only": True,
                     "bundled_runtime": True,
                     "temporary_workspace_removed": True,
@@ -123,6 +125,12 @@ def _valid_bundle(tmp_path: Path) -> Path:
             ),
             encoding="utf-8",
         )
+    (tmp_path / "ASTRA_WORK_LEDGER.json").write_text(json.dumps({
+        "schema_version": 1, "complete": False, "assignment_sha256": _sha(),
+        "local_head_at_collection": src, "candidate_sources": {"RC57": src},
+        "section_counts": {"OPEN": 1, "VERIFIED": 143, "RESTRICTED": 1},
+        "remaining_work": {"OPEN": [1], "RESTRICTED": [2]},
+    }), encoding="utf-8")
     return tmp_path
 
 
@@ -186,3 +194,29 @@ def test_nonfinite_atmosphere_value_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ReceiptSchemaError, match="finite|NaN"):
         validate_receipt_file("atmosphere", atm)
+
+
+@pytest.mark.parametrize(("member", "location"), [
+    ("linux/dispatcher.json", ("cli", "c0", "command")),
+    ("windows/dispatcher.json", ("cli", "c0", "exit")),
+    ("windows/composite-cli-packaged.json", ("module_measurements", "m1", "observed")),
+    ("linux/composite-cli-packaged.json", ("module_measurements", "m0")),
+    ("ASTRA_WORK_LEDGER.json", ("remaining_work", "RESTRICTED")),
+    ("ASTRA_WORK_LEDGER.json", ("section_counts", "VERIFIED")),
+])
+def test_parity_and_ledger_inputs_are_required(tmp_path, member, location):
+    path = _valid_bundle(tmp_path) / member
+    payload = node = json.loads(path.read_bytes())
+    for key in location[:-1]:
+        node = node[key]
+    del node[location[-1]]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ReceiptSchemaError):
+        validate_cross_platform_bundle(tmp_path)
+
+
+def test_nested_exponent_overflow_is_rejected(tmp_path):
+    path = _valid_bundle(tmp_path) / "linux/composite-cli-packaged.json"
+    path.write_bytes(path.read_bytes().replace(b"1.0", b"1e999"))
+    with pytest.raises(ReceiptSchemaError, match="finite"):
+        validate_cross_platform_bundle(tmp_path)
