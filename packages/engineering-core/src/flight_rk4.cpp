@@ -575,7 +575,8 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         || !std::isfinite(cfg.cd_a_m2) || cfg.cd_a_m2 < 0.0
         || !std::isfinite(cfg.battery_capacity_ah) || cfg.battery_capacity_ah <= 0.0
         || !std::isfinite(cfg.battery_r0_ohm) || cfg.battery_r0_ohm < 0.0
-        || !std::isfinite(cfg.battery_ocv_full_v) || cfg.battery_ocv_full_v < cfg.battery_ocv_empty_v
+        || !std::isfinite(cfg.battery_ocv_empty_v) || !std::isfinite(cfg.battery_ocv_full_v)
+        || cfg.battery_ocv_full_v < cfg.battery_ocv_empty_v
         || !std::isfinite(cfg.pack_thermal_cap_j_k) || cfg.pack_thermal_cap_j_k <= 0.0
         || !std::isfinite(cfg.pack_thermal_cond_w_k) || cfg.pack_thermal_cond_w_k < 0.0
         || !std::isfinite(cfg.ambient_temp_c) || !std::isfinite(cfg.max_pack_temp_c)
@@ -765,8 +766,6 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
                 }
             }
         }
-        last_thrusts = cmds;
-
         double total_t = 0.0;
         for (double ti : cmds) total_t += ti;
         const double i_pack = total_t * cfg.rotor_current_per_n_a;
@@ -786,10 +785,7 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         const double ocv_span = cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v;
 
         // Detect exact earliest physical limit crossing within [0, h]: voltage cutoff, thermal exceedance, or charge depletion
-        double h_dep = h + 1.0;
-        if (i_pack > 0.0 && (soc_rate * h) >= soc - 1e-12) {
-            h_dep = std::max(0.0, std::min(h, soc / soc_rate));
-        }
+        const double h_dep = soc_rate > 0.0 ? soc / soc_rate : std::numeric_limits<double>::infinity();
 
         double h_vcut = h + 1.0;
         if (soc_rate > 0.0 && ocv_span > 1e-12) {
@@ -815,6 +811,7 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         const bool dep_first = !vcut_first && !therm_first && (h_dep <= h);
 
         if (h_step > 1e-15) {
+            last_thrusts = cmds;
             const State k1 = derivs(s, cmds);
             State x2{};
             for (std::size_t i = 0; i < 13; ++i) x2[i] = s[i] + 0.5 * h_step * k1[i];

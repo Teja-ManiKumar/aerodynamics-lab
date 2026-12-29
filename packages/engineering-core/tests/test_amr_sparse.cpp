@@ -1386,6 +1386,16 @@ int main() {
             CHECK(bres.aborted && bres.charge_exhausted);
             CHECK(std::abs(bres.final_time_s - 18.0) < 1e-9);
             CHECK(std::abs(bres.final_soc_fraction) < 1e-12);
+
+            // A 1 A load on 36 C reaches zero just after the last sample.
+            bcfg.duration_s = bcfg.dt_s = 0.01;
+            bcfg.initial_soc_fraction = (bcfg.duration_s + 5e-13) / 36.0;
+            const auto residual = lab::run_coupled_multirotor_rk4(bcfg);
+            CHECK(residual.ok && !residual.charge_exhausted && residual.final_soc_fraction > 0.0);
+            bcfg.initial_soc_fraction = 0.5;
+            bcfg.battery_ocv_empty_v = std::numeric_limits<double>::quiet_NaN();
+            const auto invalid = lab::run_coupled_multirotor_rk4(bcfg);
+            CHECK(invalid.aborted && invalid.step_count == 0 && invalid.times_s.empty());
         }
 
         // (f) Passive translation (§72), offset force (§73), and full off-diagonal inertia tensor (§74)
@@ -1561,6 +1571,7 @@ int main() {
             vcut_pre.min_bus_voltage_v = 11.2;
             const auto vcut_pre_res = lab::run_coupled_multirotor_rk4(vcut_pre);
             CHECK(!vcut_pre_res.ok && vcut_pre_res.voltage_cutoff_triggered);
+            CHECK(vcut_pre_res.step_count == 0 && vcut_pre_res.net_force_body_n[2] == 0.0);
             CHECK(std::abs(vcut_pre_res.min_bus_voltage_v - 11.8) < 1e-12);
 
             // Near-tie lookahead regression: h_vcut = h_therm + 5e-13 must pick THERMAL_LIMIT, not VOLTAGE_CUTOFF
