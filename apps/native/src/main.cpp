@@ -365,6 +365,17 @@ int main(int argc, char **argv) {
         io.Fonts->AddFontDefault();
         io.FontGlobalScale = dpi_scale;
     }
+#ifdef _WIN32
+    // Keep the UI face for Latin text and use installed CJK glyphs for project paths.
+    if (loaded_ttf) {
+        for (const char *font : {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc"}) {
+            if (!std::filesystem::is_regular_file(font)) continue;
+            ImFontConfig fallback;
+            fallback.MergeMode = true;
+            if (io.Fonts->AddFontFromFileTTF(font, 15.0f * dpi_scale, &fallback)) break;
+        }
+    }
+#endif
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
