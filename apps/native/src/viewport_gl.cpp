@@ -1858,7 +1858,7 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
     }
 }
 
-void ViewportGL::render(int width, int height, const CameraOrbitState &cam, ViewportLayout layout, ShadingMode shading,
+void ViewportGL::render(int width, int height, const CameraOrbitState &orbit, ViewportLayout layout, ShadingMode shading,
                         bool dark_canvas, bool show_wake, bool show_cog, const std::array<double, 3> &cog_m,
                         const std::array<double, 3> &vehicle_pos_m, const std::array<double, 4> &vehicle_quat_wxyz,
                         bool has_solved_stress, const SectionCutState &section_cut,
@@ -1882,11 +1882,15 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
 
     ensure_fbo(width, height, gcfg.msaa_samples, gcfg.enable_ssao);
     const Mat4 model = mat4_from_pos_quat(vehicle_pos_m, vehicle_quat_wxyz);
+    // Keep the user's pan relative to the aircraft without accumulating motion on seek or pause.
+    auto cam = orbit;
+    for (std::size_t axis = 0; axis < cam.target_m.size(); ++axis)
+        cam.target_m[axis] += static_cast<float>(vehicle_pos_m[axis]);
 
     if (gcfg.enable_shadows && has_shadow_map_ && prog_shadow_ && mesh_index_count_ > 0 && shading != ShadingMode::Wireframe) {
-        const float cx = 0.5f * (bounds_min_[0] + bounds_max_[0]);
-        const float cy = 0.5f * (bounds_min_[1] + bounds_max_[1]);
-        const float cz = 0.5f * (bounds_min_[2] + bounds_max_[2]);
+        const float cx = static_cast<float>(vehicle_pos_m[0]) + 0.5f * (bounds_min_[0] + bounds_max_[0]);
+        const float cy = static_cast<float>(vehicle_pos_m[1]) + 0.5f * (bounds_min_[1] + bounds_max_[1]);
+        const float cz = static_cast<float>(vehicle_pos_m[2]) + 0.5f * (bounds_min_[2] + bounds_max_[2]);
         const float rad = std::max({bounds_max_[0] - bounds_min_[0], bounds_max_[1] - bounds_min_[1],
                                     bounds_max_[2] - bounds_min_[2], 0.8f}) * 0.95f;
         const std::array<float, 3> lpos{cx + 2.2f * rad, cy + 1.65f * rad, cz + 3.4f * rad};
