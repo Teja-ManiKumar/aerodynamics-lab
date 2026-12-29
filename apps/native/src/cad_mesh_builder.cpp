@@ -2930,6 +2930,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.monte_carlo_trials = 0;
     summary.monte_carlo_passed = 0;
     summary.monte_carlo_limiter.clear();
+    summary.rotor_thrust_limit_n = 0.0;
     std::vector<lab::MassPoint> pts;
     std::vector<lab::MassObjectInput> m_objs;
     pts.reserve(scene.assembly_parts.size());
@@ -3656,6 +3657,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                !multirotor_drive_available(params, scene);
     const double max_rotor_thrust_n = missing_drive ? 0.0 : wing_prop ? wing_thrust_n :
         apply_project_thrust_limit(params, ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
+    if (params.family == VehicleFamily::VTOL) summary.rotor_thrust_limit_n = max_rotor_thrust_n;
     // Wind + turbulence tilt drag increases required thrust vector magnitude sqrt(W^2 + F_wind_gust^2)
     const double f_wind_gust_n = 0.5 * rho * (0.28 + 0.08 * s_ref) * peak_wind * peak_wind;
     const double req_hover_thrust_n = std::hypot(weight_n, f_wind_gust_n);

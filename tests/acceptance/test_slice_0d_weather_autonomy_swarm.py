@@ -44,6 +44,21 @@ def test_adverse_weather_turbulence_rain_icing_and_refusals(tmp_path):
     assert json.loads(out_path.read_text(encoding="utf-8"))["rain"]["status"] == "SUPPORTED_WITH_CAVEATS"
 
 
+@pytest.mark.parametrize("missing", ["oat_c", "lwc_g_m3", "exposure_s"])
+def test_weather_worker_requires_explicit_icing_conditions(tmp_path, missing):
+    spec = dict(rain_mm_h=12, oat_c=-3, lwc_g_m3=0.4, exposure_s=60)
+    del spec[missing]
+    source, output = tmp_path / "in.json", tmp_path / "out.json"
+    source.write_text(json.dumps(spec), encoding="utf-8")
+    subprocess.run([sys.executable, "scripts/lab_project.py", "adverse-weather", source, output],
+                   check=True, cwd=ROOT)
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["rain"]["rain_mm_h"] == 12
+    assert result["icing"]["verdict"] == "INCONCLUSIVE"
+    assert result["icing"]["missing_inputs"] == [missing]
+    assert "accreted_mass_kg" not in result["icing"]
+
+
 def test_sitl_lockstep_synthetic_lidar_astar_and_swarm(tmp_path):
     ardupilot = SitlLockstepBridge(firmware_kind="ardupilot", dt_s=0.004, n_actuators=4)
     px4 = SitlLockstepBridge(firmware_kind="px4", dt_s=0.004, n_actuators=4)

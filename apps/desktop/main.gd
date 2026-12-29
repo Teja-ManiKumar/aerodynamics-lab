@@ -2070,8 +2070,10 @@ func _process(delta: float) -> void:
 					result = {"result": {"status": output.get("status", "completed"), "telemetry": ht}}
 					timeline.max_value = float(ht["t"][-1])
 					_seek(0.0)
-				status_label.text = "Helicopter autorotation %s (sink=%.2f m/s, min RPM=%.0f, verdict=%s) · physical validation pending." % [
-					str(output.get("status")), float(output.get("touchdown_sink_m_s", 0.0)), float(output.get("min_observed_rpm", 0.0)), str(output.get("verdict"))]
+				var sink: Variant = output.get("touchdown_sink_m_s")
+				var landing := "no touchdown recorded" if sink == null else "sink=%.2f m/s" % float(sink)
+				status_label.text = "Helicopter autorotation %s (%s, min RPM=%.0f, verdict=%s) · physical validation pending." % [
+					str(output.get("status")), landing, float(output.get("min_observed_rpm", 0.0)), str(output.get("verdict"))]
 			elif job_action == "sitl-mission":
 				status_label.text = "SITL %s (%d waypoints, mean EKF err=%.3f m, clearance=%.2f m, verdict=%s) · SYNTHETIC." % [
 					str(output.get("firmware_kind")), int(output.get("waypoint_count", 0)), float(output.get("mean_ekf_position_error_m", 0.0)), float(output.get("min_lidar_clearance_m", 0.0)), str(output.get("verdict"))]

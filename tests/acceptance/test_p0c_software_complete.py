@@ -11,12 +11,12 @@ from physics.aerodynamics.rotorcraft_vtol import (
 from desktop_worker.learning_experiments import create_rotorcraft_vtol_lesson_bundle
 
 
-def test_p0c_helicopter_autorotation_flare_pass_and_rpm_fail():
-    safe_auto = run_helicopter_autorotation_mission(flare_altitude_m=8.0, min_safe_rpm=950.0)
-    assert safe_auto["aircraft_family"] == "helicopter"
-    assert safe_auto["verdict"] == "NO_MODELED_LIMIT_BREACHED"
-    assert safe_auto["physical_validation_status"] == "UNVALIDATED"
-    assert len(safe_auto["telemetry"]["t"]) == len(safe_auto["telemetry"]["q_wxyz"])
+def test_p0c_helicopter_autorotation_incomplete_flare_and_rpm_fail():
+    flight = run_helicopter_autorotation_mission(flare_altitude_m=8.0, min_safe_rpm=950.0)
+    assert flight["aircraft_family"] == "helicopter"
+    assert flight["verdict"] == "INCONCLUSIVE"
+    assert flight["physical_validation_status"] == "UNVALIDATED"
+    assert len(flight["telemetry"]["t"]) == len(flight["telemetry"]["q_wxyz"])
 
     high_rpm_fail = run_helicopter_autorotation_mission(initial_rpm=1100.0, min_safe_rpm=1080.0, flare_altitude_m=2.0)
     assert high_rpm_fail["verdict"] == "FAIL"
@@ -54,4 +54,5 @@ def test_p0c_bemt_convergence_pitt_peters_contract_and_lesson():
         hypothesis="In-ground-effect cushion increases rotor thrust and timely flare arrests autorotation sink."
     )
     assert lesson["ige_thrust_gain_pct"] > 0.0
-    assert lesson["autorotation_verdict"] == "NO_MODELED_LIMIT_BREACHED"
+    assert lesson["autorotation_verdict"] == "INCONCLUSIVE"
+    assert lesson["touchdown_sink_m_s"] is None

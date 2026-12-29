@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_p0c_013_four_family_verification_and_vtol_cli_reproduction(tmp_path):
     assert verify_rotorcraft_convergence_and_inflow()["refinement_monotone"] is True
-    assert run_helicopter_autorotation_mission(flare_altitude_m=8.0)["verdict"] == "NO_MODELED_LIMIT_BREACHED"
+    assert run_helicopter_autorotation_mission(flare_altitude_m=8.0)["verdict"] == "INCONCLUSIVE"
     assert run_coupled_aero_thermo_structural(vtol_architecture="tilt_rotor")["verdict"] == "NO_MODELED_LIMIT_BREACHED"
     assert run_coupled_electro_thermal_rotor_transient()["verdict"] == "NO_MODELED_LIMIT_BREACHED"
 
@@ -33,3 +33,11 @@ def test_p0c_013_four_family_verification_and_vtol_cli_reproduction(tmp_path):
     in_p.write_text(json.dumps({"mass_kg": 3.0, "wing_area_m2": 0.45}), encoding="utf-8")
     subprocess.run([sys.executable, str(ROOT / "scripts/lab_project.py"), "vtol-transition", str(in_p), str(out_p)], check=True, cwd=ROOT)
     assert json.loads(out_p.read_text(encoding="utf-8"))["verdict"] == "NO_MODELED_LIMIT_BREACHED"
+
+    in_p.write_text(json.dumps({"mass_kg": 3.512, "wing_area_m2": 0.374,
+                                "ambient_temp_c": 96, "max_rotor_thrust_n": 57}), encoding="utf-8")
+    subprocess.run([sys.executable, "scripts/lab_project.py", "vtol-transition", in_p, out_p],
+                   check=True, cwd=ROOT)
+    hot = json.loads(out_p.read_text(encoding="utf-8"))
+    assert hot["verdict"] == "FAIL"
+    assert "thermal" in hot["abort_reason"]

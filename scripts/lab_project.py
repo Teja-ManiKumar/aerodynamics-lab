@@ -131,6 +131,13 @@ def read_request(path: Path) -> dict:
     return payload
 
 
+def screening_number(spec: dict, key: str, default: float | None = None) -> float:
+    value = spec.get(key, default)
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite JSON number")
+    return float(value)
+
+
 def read_part_recipe(spec: dict) -> CustomPartRecipe:
     """Keep the JSON types intact until the recipe can reject malformed fields."""
     if not isinstance(spec, dict):
@@ -383,20 +390,26 @@ def main() -> int:
         elif args.command == "vtol-transition":
             spec = read_request(args.input)
             payload = run_vtol_transition_corridor(
-                mass_kg=float(spec.get("mass_kg", 3.0)),
-                wing_area_m2=float(spec.get("wing_area_m2", 0.45)),
-                max_rotor_thrust_n=float(spec.get("max_rotor_thrust_n", 45.0)),
-                max_cruise_thrust_n=float(spec.get("max_cruise_thrust_n", 25.0)),
+                mass_kg=screening_number(spec, "mass_kg", 3.0),
+                wing_area_m2=screening_number(spec, "wing_area_m2", 0.45),
+                max_rotor_thrust_n=screening_number(spec, "max_rotor_thrust_n", 45.0),
+                max_cruise_thrust_n=screening_number(spec, "max_cruise_thrust_n", 25.0),
+                ambient_temp_c=screening_number(spec, "ambient_temp_c", 25.0),
             )
             write_result(args.output, payload)
         elif args.command == "adverse-weather":
             spec = read_request(args.input)
+            missing = [key for key in ("oat_c", "lwc_g_m3", "exposure_s") if key not in spec]
             payload = {
-                "rain": evaluate_rain_wet_effects(rain_mm_h=float(spec.get("rain_mm_h", 0.0))),
-                "icing": evaluate_icing_and_shedding(
-                    oat_c=float(spec.get("oat_c", 5.0)),
-                    lwc_g_m3=float(spec.get("lwc_g_m3", 0.0)),
-                    exposure_s=float(spec.get("exposure_s", 0.0)),
+                "rain": evaluate_rain_wet_effects(rain_mm_h=screening_number(spec, "rain_mm_h", 0.0)),
+                "icing": {
+                    "verdict": "INCONCLUSIVE",
+                    "physical_validation_status": "UNVALIDATED",
+                    "missing_inputs": missing,
+                } if missing else evaluate_icing_and_shedding(
+                    oat_c=screening_number(spec, "oat_c"),
+                    lwc_g_m3=screening_number(spec, "lwc_g_m3"),
+                    exposure_s=screening_number(spec, "exposure_s"),
                 ),
             }
             write_result(args.output, payload)
@@ -437,7 +450,7 @@ def main() -> int:
             initial_altitude = float(spec.get("initial_altitude_m", 40.0))
             site_altitude = float(spec.get("altitude_asl_m", 0.0))
             # Match the desktop's existing OAT/altitude lapse convention: OAT
-            # specifies the sea-level temperature relative to ISA's 15 °C.
+            # specifies the sea-level temperature relative to ISA's 15 Â°C.
             temperature_offset = float(spec.get("oat_c", 15.0)) - 15.0
             reference_atmosphere = None
             if "altitude_asl_m" in spec or "oat_c" in spec:
@@ -486,8 +499,12 @@ def main() -> int:
         elif args.command == "autorotation-sim":
             spec = read_request(args.input)
             payload = run_helicopter_autorotation_mission(
-                flare_altitude_m=float(spec.get("flare_altitude_m", 8.0)),
-                min_safe_rpm=float(spec.get("min_safe_rpm", 950.0)),
+                mass_kg=screening_number(spec, "mass_kg", 3.2),
+                rotor_radius_m=screening_number(spec, "rotor_radius_m", 0.72),
+                initial_rpm=screening_number(spec, "initial_rpm", 1650.0),
+                initial_vertical_speed_m_s=screening_number(spec, "initial_vertical_speed_m_s", -5.2),
+                flare_altitude_m=screening_number(spec, "flare_altitude_m", 8.0),
+                min_safe_rpm=screening_number(spec, "min_safe_rpm", 950.0),
             )
             write_result(args.output, payload)
         elif args.command == "sitl-mission":
@@ -844,7 +861,7 @@ def main() -> int:
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760">',
                 '<rect width="1100" height="760" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>',
                 '<rect x="20" y="20" width="1060" height="720" fill="none" stroke="#334155" stroke-width="1.5"/>',
-                f'<text x="40" y="56" font-family="Consolas" font-size="20" fill="#0f172a">ASME Y14.5 ENGINEERING DRAWING — {html.escape(str(spec.get("title", "Aerodynamics Lab Part")), quote=True)}</text>',
+                f'<text x="40" y="56" font-family="Consolas" font-size="20" fill="#0f172a">ASME Y14.5 ENGINEERING DRAWING â€” {html.escape(str(spec.get("title", "Aerodynamics Lab Part")), quote=True)}</text>',
                 '<rect x="140" y="130" width="640" height="380" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>',
             ]
             for it in items:

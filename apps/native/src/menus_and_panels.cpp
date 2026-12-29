@@ -787,14 +787,22 @@ void AppWorkbench::draw_menu_bar() {
                     : "Fixed-wing screening with estimated inertia, thrust and starting altitude.";
             } else export_banner = "Could not start fixed-wing worker.";
         }
-        if (ImGui::MenuItem("Run VTOL Transition Corridor")) {
-            ipc_->launch_python_command("vtol-transition", ipc_->build_project_payload_json(params));
+        const bool vtol = params.family == VehicleFamily::VTOL;
+        const bool helicopter = params.family == VehicleFamily::Helicopter;
+        const bool run_vtol = ImGui::MenuItem("Run VTOL Transition Corridor", nullptr, false, vtol);
+        const bool run_heli = ImGui::MenuItem("Run Helicopter Autorotation Sim", nullptr, false, helicopter);
+        if (run_vtol || run_heli) {
+            const auto request = ipc_->build_rotorcraft_flight_json(params, evidence, analysis_scene.reference_area_m2);
+            if (request.empty()) export_banner = "Flight refused. Check assembly mass, geometry and propulsion inputs.";
+            else if (!ipc_->launch_python_command(vtol ? "vtol-transition" : "autorotation-sim", request))
+                export_banner = "Could not start rotorcraft worker.";
+            else export_banner = vtol
+                ? "Screening with estimated rotor thrust and a prescribed 90 to 0 degree tilt schedule. Cruise thrust is untested."
+                : "Screening from 32 m with estimated rotor inertia, 8 m flare and 950 RPM limit. Negative vertical speed is descent.";
         }
-        if (ImGui::MenuItem("Run Helicopter Autorotation Sim")) {
-            ipc_->launch_python_command("autorotation-sim", ipc_->build_project_payload_json(params));
-        }
-        if (ImGui::MenuItem("Run Adverse Weather / Icing Check")) {
-            ipc_->launch_python_command("adverse-weather", ipc_->build_project_payload_json(params));
+        if (ImGui::MenuItem("Run Rain Check (Icing Inputs Required)")) {
+            if (!ipc_->launch_python_command("adverse-weather", ipc_->build_project_payload_json(params)))
+                export_banner = "Could not start weather worker.";
         }
         ImGui::Separator();
         if (ImGui::MenuItem("HIL Software Probe (MAVLink Codec and Port List)")) {
@@ -1261,12 +1269,12 @@ void AppWorkbench::draw_left_feature_tree() {
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Worker Status", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto st = ipc_->snapshot_status();
-        const ImVec4 st_col = st.running
-            ? ImVec4(0.12f, 0.36f, 0.78f, 1.0f)
-            : (st.last_ok ? ImVec4(0.10f, 0.42f, 0.25f, 1.0f) : ImVec4(0.80f, 0.16f, 0.16f, 1.0f));
-        ImGui::TextColored(st_col, "[%s] %s",
-                           worker_lifecycle_state_name(st.lifecycle_state),
-                           st.last_ok ? "OK" : (st.running ? "Active" : "Notice / Error"));
+        const bool historical = !st.revision_id.empty() && st.revision_id != doc_meta.revision_id;
+        const auto st_col = historical ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)
+            : st.running ? ImVec4(0.12f, 0.36f, 0.78f, 1.0f)
+            : st.last_ok ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : ImVec4(0.80f, 0.16f, 0.16f, 1.0f);
+        ImGui::TextColored(st_col, "[%s]%s", worker_lifecycle_state_name(st.lifecycle_state),
+                           historical ? " Previous revision" : "");
         if (!st.job_id.empty()) {
             ImGui::TextDisabled("Session %s | Job %s (%.0f ms)",
                                 st.session_id.substr(0, 8).c_str(),

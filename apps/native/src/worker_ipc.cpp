@@ -757,6 +757,29 @@ std::string WorkerIPC::build_fixed_wing_flight_json(const AircraftDesignParams &
     return lab::json::serialize_pretty(*request);
 }
 
+std::string WorkerIPC::build_rotorcraft_flight_json(const AircraftDesignParams &params,
+                                                    const LiveEvidenceSummary &summary, double wing_area_m2) const {
+    const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
+    if (!positive(summary.total_mass_kg)) return {};
+    lab::json::Value request{lab::json::Object{}};
+    request.set("mass_kg", summary.total_mass_kg);
+    if (params.family == VehicleFamily::VTOL) {
+        if (!positive(wing_area_m2) || !positive(summary.rotor_thrust_limit_n) || !std::isfinite(params.oat_c)) return {};
+        request.set("wing_area_m2", wing_area_m2);
+        request.set("max_rotor_thrust_n", summary.rotor_thrust_limit_n);
+        request.set("ambient_temp_c", static_cast<double>(params.oat_c));
+    } else if (params.family == VehicleFamily::Helicopter) {
+        if (!positive(params.main_rotor_diameter_m) || !positive(params.rotor_rpm) ||
+            !std::isfinite(params.heli_descent_m_s)) return {};
+        request.set("rotor_radius_m", 0.5 * params.main_rotor_diameter_m);
+        request.set("initial_rpm", static_cast<double>(params.rotor_rpm));
+        request.set("initial_vertical_speed_m_s", static_cast<double>(params.heli_descent_m_s));
+    } else {
+        return {};
+    }
+    return lab::json::serialize_pretty(request);
+}
+
 std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &params) const {
     const char *fam = "multirotor";
     if (params.family == VehicleFamily::FixedWing) fam = "fixed_wing";
@@ -3244,7 +3267,9 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     return load_document_v2_json(json_text, params, unused_meta);
 }
 
-static std::string comparison_summary(const std::filesystem::path &file) {
+static std::string worker_result_summary(const std::string &cmd, const std::filesystem::path &file) {
+    if (cmd != "compare-source" && cmd != "adverse-weather" &&
+        cmd != "vtol-transition" && cmd != "autorotation-sim") return {};
     std::error_code ec;
     const auto size = std::filesystem::file_size(file, ec);
     if (ec || size > 8 * 1024 * 1024) return {};
@@ -3252,6 +3277,21 @@ static std::string comparison_summary(const std::filesystem::path &file) {
     std::string text(static_cast<std::size_t>(size), '\0');
     if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
     const auto result = lab::json::parse(text);
+    if (cmd != "compare-source") {
+        const bool weather = cmd == "adverse-weather";
+        const auto *screen = result ? (weather ? result->find("icing") : &*result) : nullptr;
+        const auto *verdict = screen ? screen->find("verdict") : nullptr;
+        if (!verdict || !verdict->is_string()) return cmd + " INCONCLUSIVE (missing verdict)";
+        std::string line = weather ? "Rain screening complete. Icing " : cmd + " ";
+        line += verdict->get_string() + " (UNVALIDATED)";
+        if (const auto *reason = screen->find("abort_reason"); reason && reason->is_string())
+            line += " " + reason->get_string();
+        if (const auto *missing = screen->find("missing_inputs"); missing && missing->is_array()) {
+            line += " Missing";
+            for (const auto &key : *missing->as_array()) line += " " + key.get_string();
+        }
+        return line;
+    }
     const auto *twin = result ? result->find("dual_digital_twin") : nullptr;
     const auto *score = twin ? twin->find("physical_evidence_match_pct") : nullptr;
     const auto *aligned = result ? result->find("measured_aligned") : nullptr;
@@ -3605,7 +3645,7 @@ bool WorkerIPC::launch_python_command(
         }
 #endif
         const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
-        const auto comparison = cmd == "compare-source" && rc == 0 ? comparison_summary(out_file) : std::string{};
+        const auto result_summary = rc == 0 ? worker_result_summary(cmd, out_file) : std::string{};
         std::string err_detail = spawn_error;
         if (err_detail.empty() && rc != 0 && std::filesystem::exists(err_file, ec)) {
             std::ifstream efs(lab::to_fs_path(err_file));
@@ -3686,7 +3726,7 @@ bool WorkerIPC::launch_python_command(
             last_result_cmd_ = cmd;
             last_result_job_id_ = job_id;
             status_.summary_line = "Worker finished: " + cmd + " -> " + job_dir.filename().string() + "/" + out_file.filename().string();
-            if (!comparison.empty()) status_.summary_line = comparison + " (rev " + std::to_string(eff_ctx.document_revision) + ")";
+            if (!result_summary.empty()) status_.summary_line = result_summary + " (rev " + std::to_string(eff_ctx.document_revision) + ")";
             if (cmd == "freeform-cad") {
                 pending_occt_mesh_.store(true);
             } else if (cmd == "embedded-cfd-fea") {

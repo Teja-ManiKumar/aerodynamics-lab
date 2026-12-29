@@ -123,6 +123,8 @@ public:
     bool cancel_active_job();
 
     std::string build_project_payload_json(const AircraftDesignParams &params) const;
+    std::string build_rotorcraft_flight_json(const AircraftDesignParams &params,
+                                             const LiveEvidenceSummary &summary, double wing_area_m2) const;
     std::string build_fixed_wing_flight_json(const AircraftDesignParams &params,
                                             const LiveEvidenceSummary &summary) const;
     std::string build_part_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;

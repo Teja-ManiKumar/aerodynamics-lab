@@ -12,6 +12,9 @@ import pytest
     ("create", "[]", "JSON object"),
     ("author-ground", "{}", "project"),
     ("compare-source", "{}", "frozen_run"),
+    ("autorotation-sim", '{"mass_kg": true}', "mass_kg"),
+    ("vtol-transition", '{"ambient_temp_c": "25"}', "ambient_temp_c"),
+    ("adverse-weather", '{"oat_c": -3, "lwc_g_m3": false, "exposure_s": 60}', "lwc_g_m3"),
     ("verify-release-bundle", "{}", "package_dir"),
     ("import-vsp3", "{}", "vsp3_path"),
 ])

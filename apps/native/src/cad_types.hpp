@@ -1004,6 +1004,7 @@ struct LiveEvidenceSummary {
     double est_endurance_min = 24.0;
     double rotor_tip_mach = 0.28;
     double thrust_to_weight = 2.0;
+    double rotor_thrust_limit_n = 0.0;  // Static screening estimate including the project ceiling.
     double hover_throttle_pct = 44.0;
     double structural_fos = 3.2;
     double fem_peak_vm_mpa = 0.0;

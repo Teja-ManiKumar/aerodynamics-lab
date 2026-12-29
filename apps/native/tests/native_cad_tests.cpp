@@ -2054,12 +2054,42 @@ int main() {
     aerolab::evaluate_live_physics_and_curves(heli_vrs, aerolab::build_cad_scene(heli_vrs), hv_ev);
     LAB_CHECK(hv_ev.heli_vrs && hv_ev.validation_status == "FAIL");
 
+    // Menu requests must use the evaluated assembly, not the generic project mass estimate.
+    {
+        heli_vrs.main_rotor_diameter_m = 1.5f;
+        heli_vrs.heli_descent_m_s = -2.25f;
+        hv_ev.total_mass_kg = 3.375;
+        auto request = lab::json::parse(ipc.build_rotorcraft_flight_json(heli_vrs, hv_ev, 0.0));
+        LAB_CHECK(request && request->find("mass_kg") && request->find("rotor_radius_m"));
+        LAB_CHECK(request->find("initial_rpm") && request->find("initial_vertical_speed_m_s"));
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("mass_kg")) == "3.375");
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("rotor_radius_m")) == "0.75");
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("initial_rpm")) == "1450");
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("initial_vertical_speed_m_s")) == "-2.25");
+        auto tilt = roundtrip_in;
+        tilt.oat_c = -3;
+        auto flight = hv_ev;
+        flight.rotor_thrust_limit_n = 56.5;
+        request = lab::json::parse(ipc.build_rotorcraft_flight_json(tilt, flight, 0.375));
+        LAB_CHECK(request && request->find("wing_area_m2") && request->find("max_rotor_thrust_n"));
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("wing_area_m2")) == "0.375");
+        LAB_CHECK(lab::json::serialize_jcs(*request->find("max_rotor_thrust_n")) == "56.5");
+        LAB_CHECK(request->find("ambient_temp_c") && lab::json::serialize_jcs(*request->find("ambient_temp_c")) == "-3");
+        LAB_CHECK(ipc.build_rotorcraft_flight_json(tilt, flight, 0.0).empty());
+        LAB_CHECK(ipc.build_rotorcraft_flight_json(nominal_quad, flight, 0.375).empty());
+        flight.total_mass_kg = 0;
+        LAB_CHECK(ipc.build_rotorcraft_flight_json(heli_vrs, flight, 0.0).empty());
+    }
+
     // Live Python worker end-to-end check across ALL menu worker commands
     for (const std::string &cmd : {"fixed-wing-sim", "layout-bom", "6dof-fixed-wing", "vtol-transition",
                                    "autorotation-sim", "adverse-weather", "bounded-sweep", "phase1-eval", "phase3-4-eval"}) {
         LAB_CHECK(ipc.launch_python_command(cmd, ipc.build_project_payload_json(nominal_quad)));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         LAB_CHECK(ipc.snapshot_status().last_ok);
+        if (cmd == "adverse-weather") {
+            LAB_CHECK(ipc.snapshot_status().summary_line.find("INCONCLUSIVE") != std::string::npos);
+        }
     }
     // Synthetic fixture for the input contract only. Production never supplies measurements.
     const std::string measured = R"({"source_id":"test-fixture","kind":"measured","channel":"z","unit":"m",)"
