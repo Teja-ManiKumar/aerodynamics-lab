@@ -178,6 +178,7 @@ public:
     static bool load_project_payload_json(const std::string &json_text, AircraftDesignParams &params);
 
 private:
+    void publish_native_flight(const LiveEvidenceSummary &summary, bool ok, std::string message);
     void append_log(const std::string &line);
 
     std::filesystem::path repo_root_;

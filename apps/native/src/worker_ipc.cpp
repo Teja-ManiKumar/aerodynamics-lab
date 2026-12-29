@@ -449,6 +449,26 @@ void finish_trajectory(LiveEvidenceSummary &summary) {
 }
 } // namespace
 
+void WorkerIPC::publish_native_flight(const LiveEvidenceSummary &summary, bool ok, std::string message) {
+    std::lock_guard lock(mu_);
+    // An active background job owns the status panel and cancellation controls.
+    status_.log_lines.push_back(message);
+    if (status_.log_lines.size() > 200) status_.log_lines.erase(status_.log_lines.begin());
+    if (busy_.load()) return;
+    WorkerJobStatus result;
+    result.session_id = session_id_;
+    result.project_id = active_project_id_;
+    result.revision_id = active_revision_id_;
+    result.document_revision = active_doc_revision_;
+    result.input_sha256 = summary.flight_input_sha256;
+    result.active_command = "native-rk4";
+    result.last_ok = ok;
+    result.lifecycle_state = ok ? WorkerLifecycleState::Completed : WorkerLifecycleState::Failed;
+    result.summary_line = std::move(message);
+    result.log_lines = std::move(status_.log_lines);
+    status_ = std::move(result);
+}
+
 void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
                                    const GeneratedCADScene *scene) {
     summary.clear_trajectory();
@@ -462,10 +482,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         summary.validation_status = "UNSUPPORTED";
         summary.status_detail =
             "6-DoF Sim Refused: Selected CAD/benchmark configuration has no aircraft propulsion/flight dynamics model.";
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
 
@@ -504,10 +521,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         summary.status_detail = inconsistent_drive ?
             "6-DoF Sim Refused: unavailable or inconsistent propulsion capacity." :
             "6-DoF Sim Refused: Zero or non-finite declared propulsion thrust/mass capacity (no fabricated thrust fallback).";
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
 
@@ -561,10 +575,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
             summary.flight_dynamics_model = "FIXED_WING_6DOF_INAPPLICABLE";
             if (summary.validation_status != "FAIL") summary.validation_status = "UNSUPPORTED";
             summary.status_detail = std::string("6-DoF Sim Refused: ") + ex.what();
-            std::lock_guard lock(mu_);
-            status_.last_ok = false;
-            status_.summary_line = summary.status_detail;
-            status_.log_lines.push_back(status_.summary_line);
+            publish_native_flight(summary, false, summary.status_detail);
             return;
         }
         summary.flight_dynamics_model = res.model_fidelity;
@@ -625,17 +636,16 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         summary.flight_dynamics_model = cres.model_fidelity + " (" + ccfg.inertia_provenance + ")";
         const bool thrust_starved = cres.saturated && (max_z < ccfg.initial_position_m[2] + 0.1) && (declared_tw < 1.0);
         const bool sim_aborted = cres.aborted || !cres.ok || thrust_starved;
-        std::lock_guard lock(mu_);
-        status_.last_ok = !sim_aborted;
+        std::string message;
         if (sim_aborted) {
             const std::string why = cres.aborted || !cres.ok
                 ? cres.error_or_reason
                 : "Rotor thrust saturated below hover weight (T/W < 1.0)";
-            status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
+            message = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
             summary.predicted_readiness_pct = 0.0;
             summary.status_detail = "6-DoF Sim Aborted: " + why;
         } else {
-            status_.summary_line = "C++20 Coupled 6-DoF complete: " + std::to_string(cres.step_count) +
+            message = "C++20 Coupled 6-DoF complete: " + std::to_string(cres.step_count) +
                                    " steps, max Z=" + std::to_string(summary.max_altitude_m).substr(0, 4) +
                                    " m, Vmin=" + std::to_string(cres.min_bus_voltage_v).substr(0, 4) + " V";
         }
@@ -644,8 +654,8 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                 ? "FAIL" : "INCONCLUSIVE";
         summary.flight_termination = thrust_starved && !cres.aborted ? "INSUFFICIENT_THRUST" :
             (sim_aborted ? cres.error_or_reason : "COMPLETED");
-        status_.log_lines.push_back(status_.summary_line);
         finish_trajectory(summary);
+        publish_native_flight(summary, !sim_aborted, std::move(message));
         return;
     } else {
         lab::MultirotorSimConfig cfg;
@@ -682,22 +692,21 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
     summary.flight_output_sha256 = flight_digest(res);
     summary.flight_termination = res.aborted || !res.ok ? res.error_or_reason : "COMPLETED";
 
-    std::lock_guard lock(mu_);
-    status_.last_ok = res.ok && !res.aborted;
-    if (res.aborted) {
-        status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(res.final_time_s).substr(0, 4) +
+    std::string message;
+    if (res.aborted || !res.ok) {
+        message = "6-DoF ABORTED at t=" + std::to_string(res.final_time_s).substr(0, 4) +
                                " s: " + res.error_or_reason;
-        summary.validation_status = "FAIL";
+        summary.validation_status = res.aborted ? "FAIL" : "INCONCLUSIVE";
         summary.predicted_readiness_pct = 0.0;
         summary.status_detail = "6-DoF Sim Aborted: " + res.error_or_reason;
     } else {
         const char *mode_lbl = is_winged ? "Fixed-Wing/Jet 6-DoF" : "Rotary 6-DoF";
-        status_.summary_line = std::string("C++20 ") + mode_lbl + " complete: " + std::to_string(res.step_count) +
+        message = std::string("C++20 ") + mode_lbl + " complete: " + std::to_string(res.step_count) +
                                " steps, max Z=" + std::to_string(res.max_altitude_m).substr(0, 4) +
                                " m, range X=" + std::to_string(res.final_position_m[0]).substr(0, 5) + " m";
     }
-    status_.log_lines.push_back(status_.summary_line);
     finish_trajectory(summary);
+    publish_native_flight(summary, res.ok && !res.aborted, std::move(message));
 }
 
 void WorkerIPC::run_passive_rigid_body_rk4(
@@ -713,10 +722,7 @@ void WorkerIPC::run_passive_rigid_body_rk4(
         summary.playing = false;
         summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_REFUSED";
         summary.status_detail = "Passive Rigid-Body 6-DoF Refused: " + rb.error_or_reason;
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
     summary.has_trajectory = true;
@@ -732,10 +738,7 @@ void WorkerIPC::run_passive_rigid_body_rk4(
     summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA";
     summary.status_detail = "Passive 6-DoF rigid-body RK4 complete (no propulsion required).";
     finish_trajectory(summary);
-    std::lock_guard lock(mu_);
-    status_.last_ok = true;
-    status_.summary_line = summary.status_detail;
-    status_.log_lines.push_back(status_.summary_line);
+    publish_native_flight(summary, true, summary.status_detail);
 }
 
 std::string WorkerIPC::build_fixed_wing_flight_json(const AircraftDesignParams &params,

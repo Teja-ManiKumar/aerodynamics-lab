@@ -775,6 +775,7 @@ void AppWorkbench::draw_menu_bar() {
 
     if (ImGui::BeginMenu("Flight")) {
         if (ImGui::MenuItem("Run 6-DoF RK4 Flight Simulation (C++20)")) {
+            export_banner.clear();
             ipc_->run_cpp_rk4_multirotor(params, evidence, &analysis_scene);
             if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
         }
@@ -803,6 +804,8 @@ void AppWorkbench::draw_menu_bar() {
         if (ImGui::MenuItem("Run Rain Check (Icing Inputs Required)")) {
             if (!ipc_->launch_python_command("adverse-weather", ipc_->build_project_payload_json(params)))
                 export_banner = "Could not start weather worker.";
+            else
+                export_banner.clear();
         }
         ImGui::Separator();
         if (ImGui::MenuItem("HIL Software Probe (MAVLink Codec and Port List)")) {
@@ -1045,6 +1048,7 @@ void AppWorkbench::draw_quick_toolstrip() {
         if (ImGui::Button("Conformal 3D Coupled")) run_conformal_3d_arbitrary_solve_cpp();
         ImGui::SameLine();
         if (ImGui::Button("6-DoF RK4 Flight")) {
+            export_banner.clear();
             ipc_->run_cpp_rk4_multirotor(params, evidence, &analysis_scene);
             if (viewport_) viewport_->upload_trajectory_path(evidence.traj_pos_m);
         }

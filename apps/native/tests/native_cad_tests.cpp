@@ -1469,8 +1469,31 @@ static void check_jet_fuel_loading() {
     LAB_CHECK(loaded.total_mass_kg == electric_mass && loaded.thrust_to_weight > 0);
 }
 
+static void check_native_flight_status() {
+    using namespace aerolab;
+    WorkerIPC ipc(std::filesystem::current_path());
+    ipc.set_active_project_context("project", "rev-1", 1);
+    AircraftDesignParams p;
+    LiveEvidenceSummary summary;
+    const auto scene = build_cad_scene(p);
+    evaluate_live_physics_and_curves(p, scene, summary);
+    ipc.run_cpp_rk4_flight(p, summary, &scene);
+    const auto success = ipc.snapshot_status();
+    LAB_CHECK(success.lifecycle_state == WorkerLifecycleState::Completed);
+    LAB_CHECK(success.project_id == "project" && success.revision_id == "rev-1");
+    LAB_CHECK(!success.input_sha256.empty() && success.input_sha256 == summary.flight_input_sha256);
+    ipc.set_active_project_context("project", "rev-2", 2);
+    LAB_CHECK(ipc.snapshot_status().revision_id == "rev-1");
+    p.family = VehicleFamily::CustomPart;
+    ipc.run_cpp_rk4_flight(p, summary);
+    const auto rejected = ipc.snapshot_status();
+    LAB_CHECK(rejected.lifecycle_state == WorkerLifecycleState::Failed && rejected.revision_id == "rev-2");
+    LAB_CHECK(!rejected.last_ok && rejected.job_id.empty() && rejected.document_revision == 2);
+}
+
 int main() {
     check_jet_fuel_loading();
+    check_native_flight_status();
     check_family_switch_isolation();
     check_powertrain_catalog_match();
     check_template_powertrain();
