@@ -182,6 +182,8 @@ struct MultirotorSimStepResult {
 };
 
 MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg);
+// Bound the desktop controller interval using the linearized pitch damping at launch.
+double fixed_wing_screening_step_s(const FixedWingSimConfig &cfg);
 MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg);
 CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig &cfg);
 FixedWingAeroEval evaluate_fixed_wing_aero_frd(

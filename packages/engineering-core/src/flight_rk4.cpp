@@ -10,6 +10,7 @@ namespace lab {
 namespace {
 
 constexpr double kGravity = 9.80665;
+constexpr double kElevatorRateFeedbackS = 0.35;
 constexpr double kPi = 3.14159265358979323846;
 using State = std::array<double, 13>; // r_w(3), v_w(3), q_bw(4 wxyz), omega_b(3)
 
@@ -429,6 +430,27 @@ State rk4_fixed_wing_step(const State &x, const FixedWingSimConfig &cfg,
 
 } // namespace
 
+double fixed_wing_screening_step_s(const FixedWingSimConfig &cfg) {
+    double inverse_pitch_inertia;
+    if (cfg.inertia_tensor_kg_m2) {
+        std::array<double, 9> inverse{};
+        if (!check_and_invert_spd_3x3(*cfg.inertia_tensor_kg_m2, inverse))
+            throw std::invalid_argument("Invalid fixed-wing inertia tensor");
+        inverse_pitch_inertia = inverse[4];
+    } else {
+        inverse_pitch_inertia = 1.0 / cfg.inertia_diag_kg_m2[1];
+    }
+    const double v = cfg.initial_airspeed_m_s;
+    const double c = cfg.mean_chord_m;
+    // The elevator is held throughout each RK4 step. Sample at least once per
+    // damping time constant, including the controller's pitch-rate feedback.
+    const double rate = 0.5 * cfg.air_density_kg_m3 * cfg.wing_area_m2 * c * inverse_pitch_inertia *
+        (std::abs(cfg.cm_de) * kElevatorRateFeedbackS * v * v + std::abs(cfg.cm_q) * c * v * 0.5);
+    if (!std::isfinite(rate) || rate < 0.0)
+        throw std::invalid_argument("Invalid fixed-wing pitch response");
+    return cfg.dt_s / std::max(1.0, std::ceil(rate * cfg.dt_s));
+}
+
 MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     if (!std::isfinite(cfg.mass_kg) || cfg.mass_kg <= 0.0
         || !std::isfinite(cfg.wing_area_m2) || cfg.wing_area_m2 <= 0.0
@@ -527,7 +549,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         const double alpha_cmd = std::clamp((cl_req - cfg.cl0) / std::max(0.5, cfg.cl_alpha), -0.15, 0.24);
         const double theta_cmd = std::clamp(gamma_cmd + alpha_cmd, -0.35, 0.42);
         const double q_frd = -s[11];
-        const double de_rad = std::clamp(-1.8 * (theta_cmd - theta_aero) + 0.35 * q_frd, -0.45, 0.45);
+        const double de_rad = std::clamp(-1.8 * (theta_cmd - theta_aero) + kElevatorRateFeedbackS * q_frd, -0.45, 0.45);
         const double da_rad = std::clamp(-0.6 * roll - 0.15 * s[10], -0.35, 0.35);
         const double dr_rad = std::clamp(0.5 * yaw + 0.15 * (-s[12]), -0.35, 0.35);
 

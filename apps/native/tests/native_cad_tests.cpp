@@ -2959,6 +2959,7 @@ int main() {
         ipc.run_cpp_rk4_flight(jet->params, j_ev, &jet->analysis_scene);
         LAB_CHECK(ipc.snapshot_status().last_ok && j_ev.has_trajectory);
         LAB_CHECK(j_ev.traj_pos_m.back()[0] > 150.0 && j_ev.max_altitude_m > 3.5);
+        LAB_CHECK(j_ev.max_altitude_m < 5.0 && std::abs(j_ev.traj_pos_m.back()[2] - 4.5) < 0.25);
 
         // A nominal pack or a voltage estimate alone cannot stand in for measurements.
         LAB_CHECK(ipc.build_compare_payload_json(q_ev, q_ev.flight_input_sha256, "").empty());

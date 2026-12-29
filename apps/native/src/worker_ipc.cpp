@@ -569,6 +569,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
             if (summary.inertia_tensor_valid && !summary.inertia_mass_consistent) {
                 throw std::invalid_argument("Assembly mass and inertia refer to different mass distributions");
             }
+            fw_cfg.dt_s = lab::fixed_wing_screening_step_s(fw_cfg);
             summary.flight_config_sha256 = flight_digest(fw_cfg);
             res = lab::run_fixed_wing_rk4(fw_cfg);
         } catch (const std::exception &ex) {
