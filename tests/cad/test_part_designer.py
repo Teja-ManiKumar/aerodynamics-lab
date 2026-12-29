@@ -15,6 +15,21 @@ from geometry.part_designer import CustomPartRecipe, build_custom_part, swap_ass
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("diameter, blades", [(0.24, 4), (0.08, 2)])
+def test_propeller_preview_counts_blades_once_at_entered_diameter(diameter: float, blades: int) -> None:
+    recipe = CustomPartRecipe(
+        part_name="Custom propeller", sketch_kind="custom_propeller", length_m=diameter,
+        width_m=0.015, thickness_m=0.012, circular_pattern_count=blades,
+        density_source="UNVERIFIED_ESTIMATE", hole_radius_m=0.0,
+    )
+    result = build_custom_part(recipe)
+    estimate = blades * 0.45 * (diameter / 2) * recipe.width_m * recipe.thickness_m
+    assert result["volume_m3"] == pytest.approx(estimate)
+    assert result["unit_volume_m3"] == result["volume_m3"]
+    assert result["mass_kg"] == pytest.approx(estimate * recipe.density_kg_m3)
+    assert not result["authoritative_brep"]
+
+
 def test_custom_part_requires_density_provenance() -> None:
     with pytest.raises(ValueError, match="density_source provenance"):
         CustomPartRecipe(part_name="Arm", density_kg_m3=1580.0, density_source="")

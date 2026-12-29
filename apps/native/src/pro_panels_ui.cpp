@@ -200,7 +200,7 @@ void draw_unified_workflow_panel(
     if (ImGui::SmallButton("Export .vsp3")) {
         const auto path = lab::resolve_writable_state_dir({}, "exports") / "aerolab_model.vsp3";
         const auto xml = lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m,
-                                                      params.tip_chord_m, params.sweep_deg, params.prop_diameter_m);
+                                                      params.tip_chord_m, params.sweep_deg, params.installed_prop_diameter_m());
         const auto label = path.u8string();
         export_banner = !xml.empty() && lab::atomic_write_file(path, xml).ok
             ? "Exported OpenVSP geometry subset to " + std::string(label.begin(), label.end())

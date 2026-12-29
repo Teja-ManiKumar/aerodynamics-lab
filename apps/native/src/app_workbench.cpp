@@ -1355,6 +1355,18 @@ void AppWorkbench::new_part_sketch(SketchShapeKind kind) {
     if (part.freeform_mode) trigger_freeform_occt_build();
 }
 
+void AppWorkbench::install_part_on_multirotor() {
+    push_undo_snapshot();
+    const float root_angle = params.prop_pitch_deg;
+    static_cast<AircraftPreset &>(params) = AircraftPreset{};
+    params.attach_custom_part = true;
+    if (params.active_part.sketch_kind == SketchShapeKind::CustomPropeller) {
+        params.prop_pitch_deg = root_angle;
+    }
+    camera.target_m = {};
+    apply_family(VehicleFamily::Multirotor);
+}
+
 void AppWorkbench::switch_family(VehicleFamily family) {
     push_undo_snapshot();
     if (family != VehicleFamily::CustomPart && family != VehicleFamily::Benchmark200 &&

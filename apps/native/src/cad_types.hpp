@@ -386,6 +386,14 @@ struct CustomPartParams {
         return sketch_kind == SketchShapeKind::RoundedPlate && !revolve_360;
     }
 
+    int propeller_blades() const {
+        return std::clamp(circular_pattern_count, 2, 6);
+    }
+
+    double propeller_preview_volume_m3() const {
+        return propeller_blades() * (0.45 * 0.5 * length_m) * width_m * thickness_m;
+    }
+
     bool is_radial_extrusion() const {
         return !revolve_360 &&
                (sketch_kind == SketchShapeKind::RingDuct || sketch_kind == SketchShapeKind::HexMount);
@@ -645,6 +653,19 @@ struct AircraftDesignParams : AircraftPreset {
     // Editable Part Studio feature
     CustomPartParams active_part{};
     bool attach_custom_part = false;
+
+    bool has_custom_rotors() const {
+        return family == VehicleFamily::Multirotor && attach_custom_part &&
+               active_part.sketch_kind == SketchShapeKind::CustomPropeller;
+    }
+
+    float installed_prop_diameter_m() const {
+        return has_custom_rotors() ? active_part.length_m : prop_diameter_m;
+    }
+
+    int installed_prop_blades() const {
+        return has_custom_rotors() ? active_part.propeller_blades() : prop_blades;
+    }
 
     // Standard Part & Propulsion Library + Full Multi-Body Mechanical Mates
     std::vector<InsertedLibraryPart> inserted_parts{};

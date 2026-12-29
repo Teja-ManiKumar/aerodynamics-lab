@@ -386,12 +386,10 @@ const char *pitched_propeller_input_error(const CustomPartParams &part, float pi
     return nullptr;
 }
 
-bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg) {
-    if (pitched_propeller_input_error(part, pitch_deg, twist_deg)) return false;
+PropellerLoftProfile propeller_loft_profile(const CustomPartParams &part, float pitch_deg, float twist_deg) {
     const float hub_radius = propeller_hub_radius(part);
     const float root_radius = 0.55f * hub_radius;
     const float tip_radius = part.length_m * 0.5f;
-    const float tip_scale = 0.55f;
     const float angle = pitch_deg * std::acos(-1.0f) / 180.0f;
     const float tip_angle = (pitch_deg + twist_deg) * std::acos(-1.0f) / 180.0f;
     std::vector<std::array<float, 2>> section;
@@ -404,8 +402,14 @@ bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twi
         const float tip_tangential = x * std::cos(tip_angle) - z * std::sin(tip_angle);
         tangential_extent = std::max(tangential_extent, std::abs(tip_tangential));
     }
-    const float tip_offset = tangential_extent * tip_scale;
+    const float tip_offset = tangential_extent * PropellerLoftProfile::tip_scale;
     const float tip_station = std::sqrt(tip_radius * tip_radius - tip_offset * tip_offset);
+    return {hub_radius, root_radius, tip_station, std::move(section)};
+}
+
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg) {
+    if (pitched_propeller_input_error(part, pitch_deg, twist_deg)) return false;
+    const auto [hub_radius, root_radius, tip_station, section] = propeller_loft_profile(part, pitch_deg, twist_deg);
 
     FreeformSketchState hub;
     hub.workplane.origin_m[2] = -0.5f * part.thickness_m;
@@ -418,7 +422,7 @@ bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twi
 
     // Each closed pitched profile starts inside the hub. It lofts along a
     // radial workplane normal before the CAD worker fuses it to the hub.
-    const int count = std::max(2, part.circular_pattern_count);
+    const int count = part.propeller_blades();
     for (int blade = 0; blade < count; ++blade) {
         const float azimuth = 2.0f * std::acos(-1.0f) * blade / count;
         const float c = std::cos(azimuth), s = std::sin(azimuth);
@@ -430,7 +434,7 @@ bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twi
             loft.angle_deg = twist_deg;
         }
         loft.loft_offset_m = tip_station - root_radius;
-        loft.loft_scale = tip_scale;
+        loft.loft_scale = PropellerLoftProfile::tip_scale;
         auto &plane = loft.sketch.workplane;
         plane.preset = "CUSTOM";
         plane.origin_m = {root_radius*c, root_radius*s, 0};

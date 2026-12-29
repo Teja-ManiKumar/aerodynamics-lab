@@ -61,6 +61,10 @@ class CustomPartRecipe:
 
 
 def _analytic_unit_volume_m3(recipe: CustomPartRecipe) -> float:
+    if recipe.sketch_kind == "custom_propeller":
+        # The propeller preset uses length as tip diameter and pattern count as blade count.
+        blades = max(2, min(6, recipe.circular_pattern_count))
+        return blades * (0.45 * 0.5 * recipe.length_m) * recipe.width_m * recipe.thickness_m
     if recipe.revolve_360:
         r_out = max(0.02, 0.5 * recipe.width_m + 0.25 * recipe.length_m)
         r_in = min(recipe.hole_radius_m, 0.8 * r_out)
@@ -73,10 +77,6 @@ def _analytic_unit_volume_m3(recipe: CustomPartRecipe) -> float:
         r_out = max(0.03, recipe.width_m)
         r_in = max(0.005, min(r_out - recipe.thickness_m, 0.9 * r_out))
         return math.pi * (r_out * r_out - r_in * r_in) * (0.5 * recipe.length_m)
-    if recipe.sketch_kind == "custom_propeller":
-        prop_d = max(0.12, 1.4 * recipe.length_m)
-        blades = max(2, min(6, recipe.circular_pattern_count if recipe.circular_pattern_count >= 2 else 2))
-        return blades * (0.45 * 0.5 * prop_d) * recipe.width_m * recipe.thickness_m
     if recipe.sketch_kind == "custom_body_shell":
         return 0.42 * math.pi * (1.1 * recipe.width_m) ** 2 * (2.2 * recipe.length_m)
     if recipe.sketch_kind == "airfoil_section":
@@ -194,13 +194,17 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
     dxf_path_str: str | None = None
 
     unit_vol = _analytic_unit_volume_m3(recipe)
-    total_vol = unit_vol * recipe.circular_pattern_count
+    propeller = recipe.sketch_kind == "custom_propeller"
+    total_vol = unit_vol if propeller else unit_vol * recipe.circular_pattern_count
     total_mass = total_vol * recipe.density_kg_m3
-    feature_history = ["Sketch2D", "Revolve360" if recipe.revolve_360 else "ExtrudeBoss"]
-    if recipe.hole_radius_m > 0.0:
-        feature_history.append("CutHole")
-    if recipe.circular_pattern_count > 1:
-        feature_history.append(f"CircularPattern_x{recipe.circular_pattern_count}")
+    if propeller:
+        feature_history = ["PropellerPreview"]
+    else:
+        feature_history = ["Sketch2D", "Revolve360" if recipe.revolve_360 else "ExtrudeBoss"]
+        if recipe.hole_radius_m > 0.0:
+            feature_history.append("CutHole")
+        if recipe.circular_pattern_count > 1:
+            feature_history.append(f"CircularPattern_x{recipe.circular_pattern_count}")
 
     occt_used = False
     if export_dir is not None:

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace aerolab {
 
@@ -58,6 +59,15 @@ struct PickedFaceResult {
 void init_default_freeform_sketch(CustomPartParams &part);
 const char *tapered_body_shell_input_error(const CustomPartParams &part);
 bool author_tapered_body_shell(CustomPartParams &part);
+struct PropellerLoftProfile {
+    float hub_radius_m;
+    float root_radius_m;
+    float tip_station_m;
+    static constexpr float tip_scale = 0.55f;
+    std::vector<std::array<float, 2>> section;
+};
+
+PropellerLoftProfile propeller_loft_profile(const CustomPartParams &part, float pitch_deg, float twist_deg);
 const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
 bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
 

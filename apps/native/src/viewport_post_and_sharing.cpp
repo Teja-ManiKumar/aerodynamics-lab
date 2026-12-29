@@ -642,7 +642,7 @@ void draw_peer_sharing_and_hub_window(
                 {"design/project_full.json", full_proj_json},
                 {"design/params.json", ps.str()},
                 {"cad/active_scene.step", step_str},
-                {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.prop_diameter_m)},
+                {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.installed_prop_diameter_m())},
                 {"controls/status.txt", ctrl_rep.summary},
                 {"results/cae_evidence.json", rs.str()},
         };

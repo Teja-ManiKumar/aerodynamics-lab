@@ -876,7 +876,7 @@ void draw_engineering_suites_window(
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
                     examples.pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), params.conformal_mesh_tier);
-                    examples.pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.prop_blades, std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
+                    examples.pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.installed_prop_blades(), std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
                     const double c_rate = std::max(1.0, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
                     examples.pro_tfm_res = lab::solve_tfm_combustion_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), 273.15 + params.oat_c + 250.0);
                     examples.pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(c_rate, 273.15 + params.oat_c - 150.0);
@@ -1101,7 +1101,7 @@ void draw_engineering_suites_window(
                 examples.opt_ready = true;
                 examples.psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, examples.psd_g2, 12.5);
                 examples.psd_ready = true;
-                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
+                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.installed_prop_diameter_m()), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
                 examples.mech_rep = lab::solve_closed_loop_mechanism_reactions(examples.crank_deg, 420.0, 2.0, 18);
                 examples.ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, examples.oat_ice, examples.lwc_ice, 22.0, 12.0);
                 examples.rcb_rep = lab::run_rcb_domain_decomposition_check(4);
@@ -1148,7 +1148,7 @@ void draw_engineering_suites_window(
             }
             ImGui::SameLine();
             if (ImGui::Button("Run Overset/Mech/Icing/RCB")) {
-                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.prop_diameter_m), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
+                examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.installed_prop_diameter_m()), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
                 examples.mech_rep = lab::solve_closed_loop_mechanism_reactions(examples.crank_deg, 420.0, 2.0, 18);
                 examples.ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, examples.oat_ice, examples.lwc_ice, 22.0, 12.0);
                 examples.rcb_rep = lab::run_rcb_domain_decomposition_check(4);

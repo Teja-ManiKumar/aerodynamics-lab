@@ -59,6 +59,7 @@ public:
 
     // State manipulation + undo/redo + Phase 2 Document Lifecycle
     void switch_family(VehicleFamily family);
+    void install_part_on_multirotor();
     void new_part_sketch(SketchShapeKind kind);
     bool new_project(VehicleFamily family);
     bool open_project_file(const std::filesystem::path &path);

@@ -1410,6 +1410,73 @@ static void check_template_powertrain() {
     LAB_CHECK(wb->doc_meta.engineering_input_sha256 == trainer);
 }
 
+static void check_custom_propeller_installation() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::CustomPart));
+    auto &p = wb->params;
+    p.active_part.sketch_kind = SketchShapeKind::CustomPropeller;
+    p.active_part.length_m = 0.24f;
+    p.active_part.circular_pattern_count = 4;
+    p.active_part.hole_radius_m = 0.008f;
+    p.prop_pitch_deg = 16.5f;
+    wb->rebuild_geometry();
+    const auto source = wb->doc_meta.engineering_input_sha256;
+    const auto &preview = wb->analysis_scene;
+    LAB_CHECK(!preview.has_authoritative_custom_mass && preview.has_approximate_preview_geometry);
+    double inner = 1.0, outer = 0.0;
+    for (const auto &v : preview.vertices) {
+        const double radius = std::hypot(v.px, v.py);
+        inner = std::min(inner, radius);
+        outer = std::max(outer, radius);
+    }
+    LAB_CHECK(std::abs(inner - 0.008) < 1e-6 && std::abs(outer - 0.120) < 1e-6);
+    const double unit_mass = preview.custom_part_mass_kg;
+    LAB_CHECK(unit_mass > 0.0);
+    wb->install_part_on_multirotor();
+    LAB_CHECK(p.has_custom_rotors() && p.prop_pitch_deg == 16.5f);
+    const auto installed = wb->doc_meta.engineering_input_sha256;
+    LAB_CHECK(!source.empty() && installed != source);
+    wb->undo();
+    LAB_CHECK(p.family == VehicleFamily::CustomPart && !p.attach_custom_part);
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == source);
+    wb->redo();
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 == installed);
+    p.arm_length_m = 0.20f; // Adjacent hubs are 283 mm apart.
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->analysis_scene.installed_rotors.size() == 4);
+    for (const auto &rotor : wb->analysis_scene.installed_rotors) {
+        LAB_CHECK(rotor.diameter_m == p.active_part.length_m);
+        LAB_CHECK(rotor.blade_count == 4);
+    }
+    LAB_CHECK(wb->evidence.clearance_ok);
+    LAB_CHECK(std::abs(wb->evidence.bpf_hz - 320.0) < 1e-6);
+    const double installed_mass = wb->evidence.total_mass_kg;
+    for (const auto &rotor : wb->analysis_scene.installed_rotors) {
+        const auto &parts = wb->analysis_scene.assembly_parts;
+        LAB_CHECK(std::count_if(parts.begin(), parts.end(), [&](const auto &part) {
+            return part.is_custom_part && part.position_m == rotor.center_m &&
+                   part.mass_kg == unit_mass && part.provenance == "UNVERIFIED_ESTIMATE";
+        }) == 1);
+    }
+    WorkerIPC ipc(detect_repo_root());
+    const auto payload = lab::json::parse(ipc.build_project_payload_json(p));
+    LAB_CHECK(payload && payload->find("prop_diameter_m") && payload->find("prop_blades"));
+    float diameter = 0.0f;
+    int blades = 0;
+    LAB_CHECK(payload->find("prop_diameter_m")->try_float(diameter) && diameter == p.active_part.length_m);
+    LAB_CHECK(payload->find("prop_blades")->try_int(blades) && blades == 4);
+    double mass = 0.0;
+    LAB_CHECK(payload->find("mass_kg") && payload->find("mass_kg")->try_double(mass));
+    LAB_CHECK(std::abs(mass - installed_mass) < 1e-6);
+    p.attach_custom_part = false;
+    wb->rebuild_geometry();
+    LAB_CHECK(std::abs(installed_mass - wb->evidence.total_mass_kg - 4 * unit_mass) < 1e-6);
+    LAB_CHECK(!wb->evidence.clearance_ok);
+    LAB_CHECK(wb->analysis_scene.installed_rotors.front().diameter_m == p.prop_diameter_m);
+    LAB_CHECK(wb->analysis_scene.installed_rotors.front().blade_count == 2);
+}
+
 static void check_family_switch_isolation() {
     using namespace aerolab;
     auto wb = std::make_unique<AppWorkbench>();
@@ -1529,6 +1596,7 @@ static void check_native_flight_status() {
 int main() {
     check_jet_fuel_loading();
     check_native_flight_status();
+    check_custom_propeller_installation();
     check_family_switch_isolation();
     check_powertrain_catalog_match();
     check_template_powertrain();
@@ -1696,7 +1764,7 @@ int main() {
     giant_custom_prop.attach_custom_part = true;
     giant_custom_prop.arm_length_m = 0.25f;
     giant_custom_prop.active_part.sketch_kind = aerolab::SketchShapeKind::CustomPropeller;
-    giant_custom_prop.active_part.length_m = 0.42f; // 0.588 m prop diameter vs 0.353 m arm spacing
+    giant_custom_prop.active_part.length_m = 0.42f; // 0.420 m prop diameter vs 0.353 m arm spacing
     aerolab::LiveEvidenceSummary gcp_ev;
     aerolab::evaluate_live_physics_and_curves(giant_custom_prop, aerolab::build_cad_scene(giant_custom_prop), gcp_ev);
     LAB_CHECK(!gcp_ev.clearance_ok);

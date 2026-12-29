@@ -251,16 +251,34 @@ void add_hollow_duct(GeneratedCADScene &out, Vec3 center, float inner_r, float o
 }
 
 void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, float pitch_deg,
-                           int blades, float tilt_y_rad, bool highlight, float tilt_x_rad = 0.0f, float spin_rad = 0.0f) {
+                           int blades, float tilt_y_rad, bool highlight, float tilt_x_rad = 0.0f, float spin_rad = 0.0f,
+                           const CustomPartParams *custom = nullptr) {
     const float r_base = highlight ? 0.19f : 0.24f;
     const float g_base = highlight ? 0.45f : 0.52f;
     const float b_base = highlight ? 0.88f : 0.86f;
-    add_cylinder_z(out, hub, diameter_m * 0.055f, 0.024f, 16, 0.30f, 0.35f, 0.42f, 0.0f, {0.0f, tilt_y_rad, 0.0f});
+    PropellerLoftProfile loft{};
+    if (custom) {
+        if (const char *error = pitched_propeller_input_error(*custom, pitch_deg)) {
+            out.custom_part_validity = GeometryValidityStatus::Failed;
+            out.custom_part_validity_reason = error;
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            return;
+        }
+        loft = propeller_loft_profile(*custom, pitch_deg, 0.0f);
+    }
+    if (custom && custom->hole_radius_m > 0.0f) {
+        add_hollow_duct(out, hub, custom->hole_radius_m, loft.hub_radius_m, custom->thickness_m,
+                        32, 0.30f, 0.35f, 0.42f);
+    } else {
+        add_cylinder_z(out, hub, custom ? loft.hub_radius_m : diameter_m * 0.055f,
+                       custom ? custom->thickness_m : 0.024f, 16, 0.30f, 0.35f, 0.42f, 0.0f, {0.0f, tilt_y_rad, 0.0f});
+    }
 
     const float radius = diameter_m * 0.5f;
-    const int n_radial = 9;
-    const auto airfoil = sample_naca4_airfoil("4412", 8);
-    const int n_prof = static_cast<int>(airfoil.size());
+    const int n_radial = custom ? 1 : 9;
+    const auto airfoil = custom ? std::vector<AirfoilSectionPoint>{} : sample_naca4_airfoil("4412", 8);
+    const int n_prof = static_cast<int>(custom ? loft.section.size() : airfoil.size());
 
     for (int b = 0; b < blades; ++b) {
         ++out.active_solid_id;
@@ -269,6 +287,15 @@ void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, f
         std::vector<float> radial_cp(n_radial + 1, 0.0f);
 
         for (int i = 0; i <= n_radial; ++i) {
+            if (custom) {
+                const float station = i == 0 ? loft.root_radius_m : loft.tip_station_m;
+                const float scale = i == 0 ? 1.0f : loft.tip_scale;
+                for (int j = 0; j < n_prof; ++j) {
+                    const auto &pt = loft.section[j];
+                    rings[i][j] = hub + rotate_z({station, pt[0] * scale, pt[1] * scale}, az0);
+                }
+                continue;
+            }
             const float u = 0.14f + 0.86f * (static_cast<float>(i) / static_cast<float>(n_radial));
             const float r_pos = u * radius;
             const float chord = radius * (0.14f + 0.11f * mesh_sin(u * kPi)) * (1.0f - 0.35f * u * u);
@@ -472,9 +499,10 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
     add_fuse_cap(rings.back(), center.x + 0.5f * length_m, 1.0f);
 }
 
-void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
+void build_custom_sketch_solid(GeneratedCADScene &out, const AircraftDesignParams &params, Vec3 offset_m,
                                const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f,
                                const PbrAppearance *appearance = nullptr, bool apply_translucency = false) {
+    const auto &part = params.active_part;
     ++out.active_solid_id;
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
@@ -602,10 +630,10 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
     double unit_vol = 0.0;
 
     if (part.sketch_kind == SketchShapeKind::CustomPropeller) {
-        const float prop_d = std::max(0.12f, l * 1.4f);
-        const int blades = std::clamp(n_pat < 2 ? 2 : n_pat, 2, 6);
-        add_twisted_propeller(out, offset_m, prop_d, 18.0f, blades, 0.0f, true);
-        unit_vol = static_cast<double>(blades) * (0.45 * prop_d * 0.5) * w * t;
+        add_twisted_propeller(out, offset_m, part.length_m, params.prop_pitch_deg,
+                              part.propeller_blades(), 0.0f, true, 0.0f, 0.0f, &part);
+        if (out.custom_part_validity == GeometryValidityStatus::Failed) return;
+        unit_vol = part.propeller_preview_volume_m3();
     } else if (part.sketch_kind == SketchShapeKind::CustomBodyShell) {
         add_fuselage_loft(out, offset_m, std::max(0.20f, l * 2.2f), std::max(0.025f, w * 1.1f), 0.24f, 0.54f, 0.86f);
         // Thin-walled hollow composite fairing shell of wall thickness t
@@ -1336,7 +1364,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     }
 
     if (params.family == VehicleFamily::CustomPart) {
-        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
+        build_custom_sketch_solid(out, params, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
         const std::uint32_t custom_sid = out.active_solid_id;
         {
             lab::StructuralMaterialSpec custom_mat{};
@@ -1467,14 +1495,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
 
         const int nr = std::clamp(params.rotor_count, 1, 32);
-        const float active_prop_d =
-            (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                ? std::max(0.12f, params.active_part.length_m * 1.4f)
-                : params.prop_diameter_m;
-        const int active_blades =
-            (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                ? std::clamp(params.active_part.circular_pattern_count < 2 ? 2 : params.active_part.circular_pattern_count, 2, 6)
-                : params.prop_blades;
+        const float active_prop_d = params.installed_prop_diameter_m();
+        const int active_blades = params.installed_prop_blades();
         const double arm_mass_each = (params.frame_mass_kg * 0.55) / static_cast<double>(nr);
         for (int i = 0; i < nr; ++i) {
             const float angle = (nr == 2) ? (static_cast<float>(i) * kPi)
@@ -1513,8 +1535,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             const auto first_propeller_solid = out.active_solid_id + 1;
             add_twisted_propeller(out, prop_c, active_prop_d,
                                   params.prop_pitch_deg, active_blades, 0.0f,
-                                  is_sel(3 + i) || (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller),
-                                  0.0f, (i % 2 == 0 ? spin : -spin));
+                                  is_sel(3 + i) || params.has_custom_rotors(), 0.0f, (i % 2 == 0 ? spin : -spin),
+                                  params.has_custom_rotors() ? &params.active_part : nullptr);
             for (auto sid = first_propeller_solid; sid <= out.active_solid_id; ++sid) {
                 out.solid_regions.push_back({sid, sid == first_propeller_solid ? "propeller_hub" : "propeller_blade",
                                              "", 0.0, 0.0, 0.0, 0.0, false, "OUTSIDE_FRAME_SCREENING", false});
@@ -1532,7 +1554,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 add_explode_guide(out, tip, prop_c);
             }
             {
-                AssemblyPartSummary mp{"motor_esc_rotor_" + std::to_string(i + 1), "BLDC Copper + ESC + Prop",
+                AssemblyPartSummary mp{"motor_esc_rotor_" + std::to_string(i + 1),
+                                       params.has_custom_rotors() ? "BLDC Copper + ESC" : "BLDC Copper + ESC + Prop",
                                        params.motor_mass_kg + arm_mass_each, {tip.x, tip.y, tip.z}};
                 mp.half_extents_m = {0.028f, 0.028f, 0.018f};
                 out.assembly_parts.push_back(std::move(mp));
@@ -2028,23 +2051,30 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
 
     if (params.attach_custom_part && params.family != VehicleFamily::CustomPart) {
         if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell) {
-            build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.01f});
+            build_custom_sketch_solid(out, params, {0.0f, 0.0f, 0.01f});
             out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned Body)", params.active_part.material_name,
                                           out.custom_part_mass_kg, {0.0, 0.0, 0.01}, true});
         } else if (params.active_part.sketch_kind == SketchShapeKind::CustomPropeller) {
-            const int blades = std::clamp(params.active_part.circular_pattern_count < 2 ? 2 : params.active_part.circular_pattern_count, 2, 6);
-            const float prop_d = std::max(0.12f, params.active_part.length_m * 1.4f);
-            const double unit_vol = static_cast<double>(blades) * (0.45 * prop_d * 0.5) * params.active_part.width_m * params.active_part.thickness_m;
-            out.custom_part_volume_m3 = unit_vol;
-            out.custom_part_mass_kg = out.custom_part_volume_m3 * static_cast<double>(params.active_part.density_kg_m3);
             out.has_authoritative_custom_mass = false;
             out.has_approximate_preview_geometry = true;
-            out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
-            out.custom_part_validity_reason = params.active_part.unavailable_exact_preset();
-            out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned Props)", params.active_part.material_name,
-                                          out.custom_part_mass_kg, {0.0, 0.0, 0.015}, true});
+            if (out.custom_part_validity != GeometryValidityStatus::Failed) {
+                out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+                out.custom_part_validity_reason = params.active_part.unavailable_exact_preset();
+                out.custom_part_volume_m3 = params.active_part.propeller_preview_volume_m3();
+                out.custom_part_mass_kg = out.custom_part_volume_m3 * params.active_part.density_kg_m3;
+                if (params.has_custom_rotors()) {
+                    const float radius = params.installed_prop_diameter_m() * 0.5f;
+                    for (const auto &rotor : out.installed_rotors) {
+                        AssemblyPartSummary prop{"custom_prop_" + rotor.id, params.active_part.material_name,
+                                                 out.custom_part_mass_kg, rotor.center_m, true};
+                        prop.provenance = "UNVERIFIED_ESTIMATE";
+                        prop.half_extents_m = {radius, radius, params.active_part.thickness_m * 0.5f};
+                        out.assembly_parts.push_back(std::move(prop));
+                    }
+                }
+            }
         } else {
-            build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, -0.08f}, brep);
+            build_custom_sketch_solid(out, params, {0.0f, 0.0f, -0.08f}, brep);
             if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
                 out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned)", params.active_part.material_name,
                                               out.custom_part_mass_kg, {0.0, 0.0, -0.08}, true});
@@ -2828,10 +2858,9 @@ bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCA
         }) == 1;
     };
     if (!installed(flight_battery_name(p.battery_cells_s))) return false;
-    const bool custom = p.attach_custom_part && p.active_part.sketch_kind == SketchShapeKind::CustomPropeller;
-    if (custom && !positive(p.active_part.length_m)) return false;
-    const double diameter = custom ? std::max(0.12f, p.active_part.length_m * 1.4f) : p.prop_diameter_m;
-    const int blades = custom ? std::clamp(p.active_part.circular_pattern_count, 2, 6) : p.prop_blades;
+    if (p.has_custom_rotors() && pitched_propeller_input_error(p.active_part, p.prop_pitch_deg)) return false;
+    const double diameter = p.installed_prop_diameter_m();
+    const int blades = p.installed_prop_blades();
     if (!positive(diameter) || blades < 1) return false;
     // One motor and disk per declared station. Extra loose props have no drive mapping.
     for (int i = 1; i <= p.rotor_count; ++i) {
@@ -3092,11 +3121,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     if (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::CargoUAV) {
         const int nr = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
         if (nr >= 2) {
-            const double clr_prop_d =
-                (params.family == VehicleFamily::Multirotor && params.attach_custom_part &&
-                 params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                    ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
-                    : static_cast<double>(params.prop_diameter_m);
+            const double clr_prop_d = params.installed_prop_diameter_m();
             std::vector<lab::RotorDisk> disks;
             disks.reserve(nr);
             for (int i = 0; i < nr; ++i) {
@@ -3207,10 +3232,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double weight_n = std::max(0.5, summary.total_mass_kg * 9.80665);
     const bool wing_prop = uses_wing_propeller(params.family);
     const double wing_thrust_n = wing_static_thrust_estimate_n(params, scene, rho);
-    const double effective_prop_d = wing_prop ? wing_propeller_diameter_m(params) :
-                                    (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                                        ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
-                                        : static_cast<double>(params.prop_diameter_m);
+    const double effective_prop_d = wing_prop ? wing_propeller_diameter_m(params) : params.installed_prop_diameter_m();
     const double r_rot = (params.family == VehicleFamily::Helicopter)
                              ? (static_cast<double>(params.main_rotor_diameter_m) * 0.5)
                              : (effective_prop_d * 0.5);
@@ -3670,8 +3692,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                                ? (4.0 * kPi * r_rot * r_rot)
                                                : (params.family == VehicleFamily::Tailsitter ? (2.0 * kPi * r_rot * r_rot) : (kPi * r_rot * r_rot))));
     const double pitch_scale = std::clamp(static_cast<double>(params.prop_pitch_deg) / 16.0, 0.5, 1.8) *
-                               ((params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                                    ? std::clamp(0.85 + 0.08 * std::max(2, params.active_part.circular_pattern_count), 0.9, 1.35)
+                               (params.has_custom_rotors()
+                                    ? std::clamp(0.85 + 0.08 * params.installed_prop_blades(), 0.9, 1.35)
                                     : 1.0);
     // Helicopter lower-solidity single rotor operates near C_T ~ 0.0028 vs high-solidity drone props
     const double ct_coeff = (params.family == VehicleFamily::Helicopter) ? 0.0028 : 0.016;
@@ -3756,7 +3778,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     {
         lab::AeroacousticsParams ap;
         ap.rotor_count = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
-        ap.blade_count = std::max(2, params.prop_blades);
+        ap.blade_count = std::max(2, params.installed_prop_blades());
         ap.rotor_rpm = params.rotor_rpm;
         ap.rotor_diameter_m = effective_prop_d;
         ap.total_thrust_n = max_rotor_thrust_n;
@@ -3869,7 +3891,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                  ? static_cast<double>(params.motor_mass_kg)
                                  : std::max(0.02, params.frame_mass_kg * 0.08);
         mp_res.rotor_rpm = static_cast<double>(params.rotor_rpm);
-        mp_res.prop_blades = std::max(2, params.prop_blades);
+        mp_res.prop_blades = std::max(2, params.installed_prop_blades());
         const auto mres = lab::evaluate_modal_resonance(mp_res);
         summary.modal_f1_hz = mres.first_bending_hz;
         summary.rotor_1p_hz = mres.excitation_1p_hz;

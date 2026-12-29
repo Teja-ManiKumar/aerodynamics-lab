@@ -86,7 +86,7 @@ ResolvedHardwareIds resolve_hardware_ids(const AircraftDesignParams &params) {
     default: hw.catalog_power_id = !params.active_propulsion_part_id.empty() ? params.active_propulsion_part_id : "motor_mn3508_kv380"; break;
     }
 
-    const bool heavy_power = (params.battery_cells_s >= 10) || (params.prop_diameter_m >= 0.65f) ||
+    const bool heavy_power = (params.battery_cells_s >= 10) || (params.installed_prop_diameter_m() >= 0.65f) ||
                              (params.active_propulsion_part_id.find("p80") != std::string::npos) ||
                              (params.active_propulsion_part_id.find("u8ii") != std::string::npos) ||
                              (params.active_propulsion_part_id.find("x11") != std::string::npos);
@@ -811,8 +811,13 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     else if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell) kind = "custom_body_shell";
     else if (params.active_part.sketch_kind == SketchShapeKind::FreeformBrep) kind = "freeform_brep";
 
-    const double est_mass = params.frame_mass_kg + params.battery_mass_kg + params.payload_mass_kg +
-                            params.motor_mass_kg * std::clamp(params.rotor_count, 1, 32);
+    const int count = std::clamp(params.rotor_count, 1, 32);
+    double est_mass = params.frame_mass_kg + params.battery_mass_kg + params.payload_mass_kg +
+                      params.motor_mass_kg * count;
+    if (params.has_custom_rotors()) {
+        const auto &part = params.active_part;
+        est_mass += count * part.propeller_preview_volume_m3() * part.density_kg_m3;
+    }
 
     const auto hw = resolve_hardware_ids(params);
     std::ostringstream oss;
@@ -839,9 +844,9 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
         << "  \"arm_length_m\": " << params.arm_length_m << ",\n"
         << "  \"n_rotors\": " << params.rotor_count << ",\n"
-        << "  \"prop_diameter_m\": " << params.prop_diameter_m << ",\n"
+        << "  \"prop_diameter_m\": " << params.installed_prop_diameter_m() << ",\n"
         << "  \"prop_pitch_deg\": " << params.prop_pitch_deg << ",\n"
-        << "  \"prop_blades\": " << params.prop_blades << ",\n"
+        << "  \"prop_blades\": " << params.installed_prop_blades() << ",\n"
         << "  \"main_rotor_diameter_m\": " << params.main_rotor_diameter_m << ",\n"
         << "  \"tail_boom_length_m\": " << params.tail_boom_length_m << ",\n"
         << "  \"battery_mass_kg\": " << params.battery_mass_kg << ",\n"

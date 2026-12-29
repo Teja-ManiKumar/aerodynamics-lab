@@ -1942,9 +1942,11 @@ void AppWorkbench::draw_right_inspector() {
         if (params.family == VehicleFamily::Multirotor) {
             changed |= edit_precision_int("Rotors", &params.rotor_count, 1, 32, "ea", "User", 4, before_edit);
             changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.025f, 5.00f, 0.01f, "m", "%.3f", "User", 0.25f, &undo_done, before_edit);
-            changed |= edit_precision_float("Prop Diameter", &params.prop_diameter_m, 0.030f, 3.50f, 0.01f, "m", "%.3f", "User", 0.254f, &undo_done, before_edit);
-            changed |= edit_precision_float("Blade Pitch", &params.prop_pitch_deg, 4.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 14.0f, &undo_done, before_edit);
-            changed |= edit_precision_int("Prop Blades", &params.prop_blades, 2, 6, "ea", "User", 2, before_edit);
+            if (!params.has_custom_rotors()) {
+                changed |= edit_precision_float("Prop Diameter", &params.prop_diameter_m, 0.030f, 3.50f, 0.01f, "m", "%.3f", "User", 0.254f, &undo_done, before_edit);
+                changed |= edit_precision_float("Blade Pitch", &params.prop_pitch_deg, 4.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 14.0f, &undo_done, before_edit);
+                changed |= edit_precision_int("Prop Blades", &params.prop_blades, 2, 6, "ea", "User", 2, before_edit);
+            }
         } else if (params.family == VehicleFamily::CargoUAV) {
             changed |= edit_precision_float("Arm Length", &params.arm_length_m, 0.12f, 4.00f, 0.02f, "m", "%.3f", "User", 0.45f, &undo_done, before_edit);
             changed |= edit_precision_float("Cargo Mass", &params.cargo_mass_kg, 0.0f, 500.0f, 0.25f, "kg", "%.2f", "User", 2.0f, &undo_done, before_edit);
@@ -2061,8 +2063,8 @@ void AppWorkbench::draw_right_inspector() {
             }
             const bool shell_preview = params.family == VehicleFamily::CustomPart &&
                                        params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell;
-            const bool propeller_preview = params.family == VehicleFamily::CustomPart &&
-                                             params.active_part.sketch_kind == SketchShapeKind::CustomPropeller;
+            const bool propeller_preview = params.has_custom_rotors() ||
+                (params.family == VehicleFamily::CustomPart && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller);
             static const CustomPartParams preset{};
             const bool use_template = propeller_preview || shell_preview;
             changed |= edit_precision_float(propeller_preview ? "Tip Diameter" : "Part Length", &params.active_part.length_m, 0.04f, 0.60f, 0.005f, "m", "%.4f", "User", use_template ? preset.length_m : 0.22f, &undo_done, before_edit);
@@ -2095,31 +2097,39 @@ void AppWorkbench::draw_right_inspector() {
                     0.0f, 0.06f, 0.001f, "m", "%.4f", "User", 0.008f, &undo_done, before_edit);
                 changed |= edit_precision_float("Root Section Angle", &params.prop_pitch_deg,
                     -36.0f, 36.0f, 0.5f, "deg", "%.1f", "User", 18.0f, &undo_done, before_edit);
-                ImGui::SliderFloat("Root-to-Tip Twist", &freeform_ui.propeller_twist_deg, -72.0f, 72.0f, "%.1f deg");
-                ImGui::Text("Tip Section Angle: %.1f deg", params.prop_pitch_deg + freeform_ui.propeller_twist_deg);
+                if (!params.has_custom_rotors()) {
+                    ImGui::SliderFloat("Root-to-Tip Twist", &freeform_ui.propeller_twist_deg, -72.0f, 72.0f, "%.1f deg");
+                    ImGui::Text("Tip Section Angle: %.1f deg", params.prop_pitch_deg + freeform_ui.propeller_twist_deg);
+                    ImGui::TextWrapped("Twist applies only when you author the solid. Preview uses constant pitch.");
+                }
                 int blade_count = std::max(2, params.active_part.circular_pattern_count);
                 if (edit_precision_int("Blade Count", &blade_count, 2, 6, "", "User", 2, before_edit)) {
                     params.active_part.circular_pattern_count = blade_count;
                     changed = true;
                 }
                 const auto *propeller_error = pitched_propeller_input_error(
-                    params.active_part, params.prop_pitch_deg, freeform_ui.propeller_twist_deg);
+                    params.active_part, params.prop_pitch_deg, params.has_custom_rotors() ? 0.0f : freeform_ui.propeller_twist_deg);
                 if (propeller_error) ImGui::TextWrapped("%s", propeller_error);
-                ImGui::BeginDisabled(propeller_error != nullptr);
-                if (ImGui::Button("Author Propeller")) {
-                    before_edit();
-                    if (author_pitched_propeller(params.active_part, params.prop_pitch_deg, freeform_ui.propeller_twist_deg)) {
-                        freeform_ui = FreeformSketchUiState{};
-                        freeform_ui.open_window = true;
-                        changed = true;
+                if (params.has_custom_rotors()) {
+                    ImGui::TextWrapped("Custom rotor preview. Mass and performance are unvalidated estimates.");
+                } else {
+                    ImGui::BeginDisabled(propeller_error != nullptr);
+                    if (ImGui::Button("Author Propeller")) {
+                        before_edit();
+                        if (author_pitched_propeller(params.active_part, params.prop_pitch_deg, freeform_ui.propeller_twist_deg)) {
+                            freeform_ui = FreeformSketchUiState{};
+                            freeform_ui.open_window = true;
+                            changed = true;
+                        }
                     }
+                    ImGui::EndDisabled();
                 }
-                ImGui::EndDisabled();
             }
-            if (params.family == VehicleFamily::CustomPart && ImGui::Button("Test Part in Multirotor Sim")) {
-                push_undo_snapshot();
-                params.attach_custom_part = true;
-                switch_family(VehicleFamily::Multirotor);
+            if (params.family == VehicleFamily::CustomPart) {
+                ImGui::BeginDisabled(propeller_preview && (freeform_ui.propeller_twist_deg != 0.0f ||
+                    pitched_propeller_input_error(params.active_part, params.prop_pitch_deg)));
+                if (ImGui::Button("Test Part in Multirotor Sim")) install_part_on_multirotor();
+                ImGui::EndDisabled();
             }
         }
 
