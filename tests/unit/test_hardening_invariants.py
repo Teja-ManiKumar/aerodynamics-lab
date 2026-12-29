@@ -23,7 +23,7 @@ from physics.bridges.opensource_ecosystem import (  # noqa: E402
 )
 
 
-@pytest.mark.parametrize("bad", ['{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'])
+@pytest.mark.parametrize("bad", ['{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}', '{"x": [1e999]}'])
 def test_read_strict_json_rejects_nonfinite_constants(bad: str) -> None:
     with pytest.raises(ValueError, match="non-finite|Non-finite|finite"):
         read_strict_json(bad)

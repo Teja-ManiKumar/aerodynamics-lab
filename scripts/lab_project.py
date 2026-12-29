@@ -850,6 +850,8 @@ def main() -> int:
             for it in items:
                 x = float(it.get("x", 300.0))
                 y = float(it.get("y", 280.0))
+                if not math.isfinite(x) or not math.isfinite(y):
+                    raise ValueError("Drawing annotation coordinates must be finite")
                 label = html.escape(str(it.get("label", "DATUM A")), quote=True)
                 elems.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="#0284c7" stroke="#0f172a" stroke-width="1.5"/>')
                 elems.append(f'<text x="{x + 20:.1f}" y="{y + 5:.1f}" font-family="Consolas" font-size="14" fill="#0f172a">{label}</text>')
