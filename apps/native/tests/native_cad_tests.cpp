@@ -1435,6 +1435,11 @@ static void check_custom_propeller_installation() {
     LAB_CHECK(unit_mass > 0.0);
     wb->install_part_on_multirotor();
     LAB_CHECK(p.has_custom_rotors() && p.prop_pitch_deg == 16.5f);
+    LAB_CHECK(wb->evidence.thrust_to_weight < 1.0 && wb->evidence.validation_status == "FAIL");
+    LAB_CHECK(wb->evidence.est_endurance_min == 0.0);
+    LAB_CHECK(std::any_of(wb->feature_tree.begin(), wb->feature_tree.end(), [](const auto &node) {
+        return node.id == "rotors_1" && node.label.find("constant pitch") != std::string::npos;
+    }));
     const auto installed = wb->doc_meta.engineering_input_sha256;
     LAB_CHECK(!source.empty() && installed != source);
     wb->undo();
@@ -1475,6 +1480,12 @@ static void check_custom_propeller_installation() {
     LAB_CHECK(!wb->evidence.clearance_ok);
     LAB_CHECK(wb->analysis_scene.installed_rotors.front().diameter_m == p.prop_diameter_m);
     LAB_CHECK(wb->analysis_scene.installed_rotors.front().blade_count == 2);
+    p.arm_length_m = 0.30f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->evidence.thrust_to_weight > 1.05 && wb->evidence.est_endurance_min > 0.0);
+    p.motor_mass_kg = 0.0f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->evidence.est_endurance_min == 0.0);
 }
 
 static void check_family_switch_isolation() {

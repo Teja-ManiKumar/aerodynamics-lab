@@ -2293,7 +2293,10 @@ void AppWorkbench::draw_right_inspector() {
         } else if (params.family == VehicleFamily::Jet || params.family == VehicleFamily::Airliner) {
             ImGui::Text("Endurance estimate: %.1f min", evidence.est_endurance_min);
         } else if (params.family != VehicleFamily::RocketSpacecraft && params.family != VehicleFamily::CustomPart) {
-            ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
+            if (evidence.est_endurance_min > 0.0 && evidence.hover_throttle_pct <= 100.0)
+                ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
+            else
+                ImGui::TextWrapped("Hover unavailable. %s", evidence.status_detail.c_str());
         }
         if (!invalid_jet && !human_wing && params.family != VehicleFamily::RocketSpacecraft)
             ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);

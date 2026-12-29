@@ -3599,6 +3599,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (summary.rotor_tip_mach > 0.25 || summary.thrust_to_weight < 1.05 ||
             summary.loaded_bus_voltage_v < summary.cutoff_voltage_v || summary.motor_temp_c > 95.0 ||
             !fxr.structural_ok) {
+            summary.est_endurance_min = 0.0;
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
             summary.benchmark_source_tag = summary.rotor_tip_mach > 0.25
@@ -4022,6 +4023,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         } else {
             apply_monte_carlo_flight_success(params, summary, base_stab, check_tip, s_ref);
         }
+    }
+    // Keep the required power and throttle for diagnosis. A rejected hover
+    // operating point cannot support an endurance estimate.
+    if (!wing_prop && (missing_drive || summary.validation_status == "FAIL" ||
+                       summary.validation_status == "OUT_OF_ENVELOPE")) {
+        summary.est_endurance_min = 0.0;
     }
     if (summary.validation_status == "FAIL") {
         summary.monte_carlo_passed = 0;

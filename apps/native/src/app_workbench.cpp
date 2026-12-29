@@ -1689,7 +1689,12 @@ void AppWorkbench::redo() {
 
 void AppWorkbench::sync_feature_tree() {
     feature_tree.clear();
-    if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
+    if (params.has_custom_rotors() || (params.family == VehicleFamily::CustomPart &&
+                                      params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)) {
+        feature_tree.push_back({"sketch_1", "Propeller section", "Sketch"});
+        feature_tree.push_back({"solid_1", "Hub and blade loft preview", "Loft"});
+        feature_tree.push_back({"pat_1", "Blades x" + std::to_string(params.active_part.propeller_blades()), "Pattern"});
+    } else if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
         feature_tree.push_back({"sketch_1", "2D Profile Sketch", "Sketch"});
         feature_tree.push_back({"solid_1", params.active_part.revolve_360 ? "Revolve Boss" : "Extrude Boss",
                                 params.active_part.revolve_360 ? "Revolve" : "Extrude"});
@@ -1699,7 +1704,8 @@ void AppWorkbench::sync_feature_tree() {
     }
     if (params.family == VehicleFamily::Multirotor) {
         feature_tree.push_back({"frame_1", "Center Plate & Avionics", "Solid"});
-        feature_tree.push_back({"rotors_1", "Rotor Array (" + std::to_string(params.rotor_count) + "x Twisted)", "RotorArray"});
+        const char *profile = params.has_custom_rotors() ? "x constant pitch)" : "x Twisted)";
+        feature_tree.push_back({"rotors_1", "Rotor Array (" + std::to_string(params.rotor_count) + profile, "RotorArray"});
     } else if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::VTOL) {
         feature_tree.push_back({"fuse_1", "Fuselage Nose-Tail Loft", "Fuselage"});
         feature_tree.push_back({"wing_1", "NACA " + params.airfoil_code + " Wing Loft", "WingLoft"});
