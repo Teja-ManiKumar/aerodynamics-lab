@@ -1471,7 +1471,12 @@ int main() {
         const auto analysis = aerolab::build_cad_analysis_scene(params);
         LAB_CHECK(analysis.vertices.size() == 456);
         LAB_CHECK(analysis.indices.size() == 912 * 3);
-        LAB_CHECK(analysis.analysis_mesh_sha256 == "9521f1d47a57b4af5a37223f250926c00251b4522f010cd0e40baa7af2569d54");
+        const std::string expected_sha = "9521f1d47a57b4af5a37223f250926c00251b4522f010cd0e40baa7af2569d54";
+        if (analysis.analysis_mesh_sha256 != expected_sha) {
+            std::cerr << "analysis_mesh_sha256 actual=" << analysis.analysis_mesh_sha256
+                      << " expected=" << expected_sha << "\n";
+        }
+        LAB_CHECK(analysis.analysis_mesh_sha256 == expected_sha);
     }
 
     // The radial CAD presets use the same circle/hex profile and through-bore

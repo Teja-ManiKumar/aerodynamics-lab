@@ -91,6 +91,11 @@ add_library(lab_native_engine STATIC
 target_include_directories(lab_native_engine PUBLIC src)
 target_link_libraries(lab_native_engine PUBLIC lab_core imgui_docking glfw OpenGL::GL Threads::Threads)
 target_compile_features(lab_native_engine PUBLIC cxx_std_20)
+if(NOT MSVC)
+    # Keep multiply-add rounding consistent across x86_64 GCC/MSVC and ARM64 Clang
+    # so analysis_mesh_sha256 matches bit-for-bit across platforms.
+    target_compile_options(lab_native_engine PRIVATE -ffp-contract=off)
+endif()
 
 if(WIN32)
     target_link_libraries(lab_native_engine PUBLIC comdlg32 shell32 dwmapi psapi)
