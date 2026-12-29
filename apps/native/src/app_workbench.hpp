@@ -74,6 +74,7 @@ public:
     std::vector<lab::DocumentVersionEntry> list_versions() const;
     bool restore_version_snapshot(const lab::DocumentVersionEntry &entry);
     void push_undo_snapshot();
+    void set_measure_active(bool active);
     void undo();
     void redo();
     void rebuild_geometry();

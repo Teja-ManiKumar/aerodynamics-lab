@@ -1797,6 +1797,12 @@ void AppWorkbench::set_explode_factor(float factor) {
     rebuild_presentation();
 }
 
+void AppWorkbench::set_measure_active(bool active) {
+    if (export_banner == measure_ui.banner) export_banner.clear();
+    measure_ui = MeasurementToolState{};
+    measure_ui.active = active;
+}
+
 void AppWorkbench::rebuild_display_mesh() {
     auto next = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
                                 SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
@@ -1809,10 +1815,7 @@ void AppWorkbench::rebuild_display_mesh() {
         if (scene.indices != next.indices || scene.tri_face_ids != next.tri_face_ids ||
             !std::equal(scene.vertices.begin(), scene.vertices.end(),
                         next.vertices.begin(), next.vertices.end(), same_position)) {
-            if (export_banner == measure_ui.banner) export_banner.clear();
-            const bool active = measure_ui.active;
-            measure_ui = MeasurementToolState{};
-            measure_ui.active = active;
+            set_measure_active(measure_ui.active);
         }
     }
     scene = std::move(next);

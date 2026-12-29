@@ -5268,6 +5268,11 @@ static void run_modernization_native_tests() {
     LAB_CHECK(wb->measure_ui.last_distance_m == 0.0f && wb->export_banner.empty());
     wb->execute_viewport_pick(0.50f, 0.50f, true);
     LAB_CHECK(wb->measure_ui.has_p0 && !wb->measure_ui.has_p1);
+    wb->set_measure_active(false);
+    LAB_CHECK(!wb->measure_ui.active && !wb->measure_ui.has_p0 && wb->export_banner.empty());
+    wb->set_measure_active(true);
+    wb->execute_viewport_pick(0.50f, 0.50f, true);
+    LAB_CHECK(wb->measure_ui.has_p0 && !wb->measure_ui.has_p1);
     wb->export_banner = "Unrelated worker status";
     wb->params.arm_length_m -= 0.10f;
     wb->rebuild_geometry();

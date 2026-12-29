@@ -742,7 +742,7 @@ void AppWorkbench::draw_menu_bar() {
             rebuild_geometry();
         }
         if (ImGui::MenuItem("Measure Distance & Angle (2 Points)", nullptr, measure_ui.active)) {
-            measure_ui.active = !measure_ui.active;
+            set_measure_active(!measure_ui.active);
         }
         ImGui::EndMenu();
     }
@@ -1001,7 +1001,7 @@ void AppWorkbench::draw_quick_toolstrip() {
         }
         ImGui::SameLine();
         if (ImGui::Button(measure_ui.active ? "Measure: ON" : "Measure")) {
-            measure_ui.active = !measure_ui.active;
+            set_measure_active(!measure_ui.active);
         }
         ImGui::SameLine();
         if (ImGui::Button(section_cut.enabled ? "Section Cut: ON" : "Section Cut")) {
@@ -1396,9 +1396,11 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     bool fit_req = false;
     bool toggle_4v_req = false;
+    bool measure_requested = measure_ui.active;
     const bool vc_consumed = draw_view_cube_and_triad(
         ImGui::GetWindowDrawList(), vp_pos, vp_size, camera, viewport_layout, graphics,
-        measure_ui.active, fit_req, toggle_4v_req);
+        measure_requested, fit_req, toggle_4v_req);
+    if (measure_requested != measure_ui.active) set_measure_active(measure_requested);
     if (fit_req) fit_camera_to_selection_or_scene(selected_part_idx >= 0);
     if (toggle_4v_req) {
         viewport_layout = (viewport_layout == ViewportLayout::Single3D) ? ViewportLayout::Ortho4View : ViewportLayout::Single3D;
@@ -1424,7 +1426,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             fit_camera_to_selection_or_scene(selected_part_idx >= 0);
         }
         if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
-            measure_ui.active = !measure_ui.active;
+            set_measure_active(!measure_ui.active);
         }
         if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
             graphics.perspective_projection = !graphics.perspective_projection;
@@ -3104,7 +3106,7 @@ void AppWorkbench::draw_modals() {
             ImGui::CloseCurrentPopup();
         }
         if (match_cmd("Measure 3D Distance & Angle (M)") && ImGui::Selectable("Measure 3D Distance & Angle (M)")) {
-            measure_ui.active = !measure_ui.active;
+            set_measure_active(!measure_ui.active);
             ImGui::CloseCurrentPopup();
         }
         if (match_cmd("Graphics & Rendering Settings") && ImGui::Selectable("Graphics & Rendering Settings")) {
