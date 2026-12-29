@@ -46,7 +46,8 @@ def main() -> int:
                 raw = source.read(64 * 1024 + 1)
             if len(raw) > 64 * 1024:
                 raise ValueError("Resource request exceeds its size limit")
-            resources = json.loads(raw)
+            from desktop_worker.io import read_strict_json
+            resources = read_strict_json(raw)
         return supervise(args.session, args.session_id, args.owner_pid,
                          startup_timeout=args.startup_timeout, job_timeout=args.job_timeout,
                          idle_timeout=args.idle_timeout, resources=resources)

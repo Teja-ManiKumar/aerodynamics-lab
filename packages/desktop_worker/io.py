@@ -11,6 +11,15 @@ def json_bytes(payload: dict) -> bytes:
     return (json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
+def _reject_nonfinite_json(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant is not allowed: {token}")
+
+
+def read_strict_json(raw: str | bytes):
+    """Parse JSON while rejecting NaN, Infinity, and -Infinity tokens."""
+    return json.loads(raw, parse_constant=_reject_nonfinite_json)
+
+
 def _windows_access_lock(error: OSError) -> bool:
     winerror = getattr(error, "winerror", None)
     return os.name == "nt" and (winerror in (5, 32, 33) or (winerror is None and error.errno == 13))

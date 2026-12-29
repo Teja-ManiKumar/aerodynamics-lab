@@ -10,6 +10,7 @@ import tempfile
 import time
 from typing import Any
 
+from desktop_worker.io import json_bytes
 from desktop_worker.project_workflow import _project_write_lock
 
 LIFECYCLE_STATES = ("IN_WORK", "IN_REVIEW", "RELEASED", "OBSOLETE")
@@ -44,17 +45,20 @@ class PlmEngineeringVault:
             self._save()
 
     def _save(self) -> None:
-        data = json.dumps(self.db, indent=2, sort_keys=True) + "\n"
-        with tempfile.NamedTemporaryFile(dir=self.vault_dir, delete=False) as stream:
-            tmp = Path(stream.name)
+        raw = json_bytes(self.db)
+        descriptor, temporary = tempfile.mkstemp(prefix=".plm-vault-", dir=self.vault_dir)
+        tmp = Path(temporary)
         try:
-            tmp.write_text(data, encoding="utf-8")
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
             for delay in (0.02, 0.05, 0.1, 0.2, None):
                 try:
                     tmp.replace(self.db_path)
                     break
                 except PermissionError:
-                    # A short-lived Windows reader can prevent replacement.
+                    # A short-lived reader or test hook can briefly block replacement.
                     if delay is None:
                         raise
                     time.sleep(delay)

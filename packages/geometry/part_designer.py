@@ -214,7 +214,7 @@ def build_custom_part(recipe: CustomPartRecipe, export_dir: Path | None = None) 
         cq = None
         if stadium:
             try:
-                import cadquery as cq  # type: ignore
+                import cadquery as cq  # type: ignore[import-not-found]
             except ImportError:
                 pass
         if cq is not None:

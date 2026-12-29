@@ -187,10 +187,10 @@ def parse_xfoil_polar(pol_text: str) -> dict[str, Any]:
             if values[2] <= 0 or not math.isfinite(values[1] / values[2]):
                 raise ValueError("Unsupported drag")
             rows.append(dict(zip(keys, values)))
-    except (ValueError, OverflowError):
-        return {"valid": False, "airfoil": airfoil, "points": 0}
+    except (ValueError, OverflowError) as exc:
+        return {"valid": False, "airfoil": airfoil, "points": 0, "error": str(exc)}
     if not rows:
-        return {"valid": False, "airfoil": airfoil, "points": 0}
+        return {"valid": False, "airfoil": airfoil, "points": 0, "error": "No valid polar rows found"}
 
     best_cl = max(rows, key=lambda r: r["cl"])
     best_ld = max(rows, key=lambda r: r["cl"] / r["cd"])
@@ -327,8 +327,8 @@ def parse_px4_log_csv(csv_text: str) -> dict[str, Any]:
         fields, rows, duration = _flight_rows(csv_text, False)
         key = next((k for k in ("alt", "Alt", "altitude_m") if k in fields), None)
         altitude = max(_samples(rows, key)) if key else None
-    except (csv.Error, ValueError, OverflowError):
-        return {"valid": False, "rows": 0}
+    except (csv.Error, ValueError, OverflowError) as exc:
+        return {"valid": False, "rows": 0, "error": str(exc)}
     return {
         "valid": True,
         "format": "PX4_ArduPilot_CSV",
@@ -352,8 +352,8 @@ def parse_betaflight_blackbox_csv(csv_text: str) -> dict[str, Any]:
         rms = math.sqrt(math.fsum(v * v for v in samples) / len(samples)) if samples else None
         if rms is not None and not math.isfinite(rms):
             raise ValueError("RMS overflow")
-    except (csv.Error, ValueError, OverflowError):
-        return {"valid": False, "samples": 0}
+    except (csv.Error, ValueError, OverflowError) as exc:
+        return {"valid": False, "samples": 0, "error": str(exc)}
     return {
         "valid": True,
         "format": "Betaflight_Blackbox_CSV",

@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import fields
 from hashlib import sha256
+import html
 import json
 import math
 import os
@@ -23,7 +24,7 @@ from aeroforge_schemas.project import EngineeringProject, import_legacy_project 
 from app.services.project_assets import copy_assets  # noqa: E402
 from app.services.project_service import run_project  # noqa: E402
 from desktop_worker.environment_authoring import author_test_ground  # noqa: E402
-from desktop_worker.io import write_result, write_started  # noqa: E402
+from desktop_worker.io import read_strict_json, write_result, write_started  # noqa: E402
 from desktop_worker.learning_experiments import create_guided_experiment_bundle, save_and_reproduce_experiment  # noqa: E402
 from desktop_worker.project_workflow import (  # noqa: E402
     ProjectWorkflowError,
@@ -123,8 +124,8 @@ from physics.validation.protocol_registry import load_frozen_protocol_catalog, r
 
 
 def read_request(path: Path) -> dict:
-    """Object-based commands must reject non-object payloads before dispatch."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    """Object-based commands must reject non-object and non-finite payloads before dispatch."""
+    payload = read_strict_json(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Worker input must be a JSON object")
     return payload
@@ -818,7 +819,13 @@ def main() -> int:
             try:
                 with contextlib.redirect_stdout(buf):
                     exec(compile(code, "<aerolab_console>", "exec"), env_ns, env_ns)
-            except (Exception, SystemExit) as exc:
+            except (SystemExit, MemoryError, RecursionError) as exc:
+                raise ProjectWorkflowError(
+                    f"Python session terminated ({type(exc).__name__}): {exc}",
+                    category="python_session_fatal",
+                    recoverable=False,
+                ) from exc
+            except Exception as exc:
                 raise ValueError(f"Python session failed ({type(exc).__name__}): {exc}") from exc
             write_result(
                 args.output,
@@ -837,13 +844,13 @@ def main() -> int:
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760">',
                 '<rect width="1100" height="760" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>',
                 '<rect x="20" y="20" width="1060" height="720" fill="none" stroke="#334155" stroke-width="1.5"/>',
-                f'<text x="40" y="56" font-family="Consolas" font-size="20" fill="#0f172a">ASME Y14.5 ENGINEERING DRAWING — {spec.get("title", "Aerodynamics Lab Part")}</text>',
+                f'<text x="40" y="56" font-family="Consolas" font-size="20" fill="#0f172a">ASME Y14.5 ENGINEERING DRAWING — {html.escape(str(spec.get("title", "Aerodynamics Lab Part")), quote=True)}</text>',
                 '<rect x="140" y="130" width="640" height="380" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>',
             ]
             for it in items:
                 x = float(it.get("x", 300.0))
                 y = float(it.get("y", 280.0))
-                label = str(it.get("label", "DATUM A")).replace("<", "").replace(">", "")
+                label = html.escape(str(it.get("label", "DATUM A")), quote=True)
                 elems.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="#0284c7" stroke="#0f172a" stroke-width="1.5"/>')
                 elems.append(f'<text x="{x + 20:.1f}" y="{y + 5:.1f}" font-family="Consolas" font-size="14" fill="#0f172a">{label}</text>')
             elems.append('<rect x="740" y="610" width="320" height="110" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>')
@@ -867,7 +874,7 @@ def main() -> int:
             xml_txt = export_paraview_pvd(frames, out_pvd)
             write_result(args.output, {"status": "EXPORTED", "pvd_path": str(out_pvd), "frames": len(frames), "bytes": len(xml_txt)})
         elif args.command == "import-legacy":
-            raw = json.loads(args.input.read_text(encoding="utf-8"))
+            raw = read_strict_json(args.input.read_text(encoding="utf-8"))
             project = import_legacy_project(raw)
             payload = project.model_dump(mode="json")
             write_result(args.output, payload)
