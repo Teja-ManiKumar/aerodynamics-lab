@@ -147,7 +147,8 @@ def build_sbom(repo_root: Path = ROOT, *, package_dir: Path | None = None) -> di
     bundled_runtime_dlls: list[str] = []
     if package_dir is not None:
         resources = package_dir
-        binary_dirs = [package_dir]
+        # The Windows installer shortcuts launch the copy under bin/.
+        binary_dirs = [package_dir, package_dir / "bin"]
         if (package_dir / "usr/share/aerodynamics-lab").is_dir():
             resources = package_dir / "usr/share/aerodynamics-lab"
             binary_dirs = [package_dir / "usr/bin", package_dir / "usr/lib"]

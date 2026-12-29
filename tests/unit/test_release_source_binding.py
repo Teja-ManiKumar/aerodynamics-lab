@@ -85,6 +85,9 @@ def test_installer_keeps_shortcut_target_identical_to_selected_binary(tmp_path):
     assert manifest["native_executable_sha256"] == sha256(selected.read_bytes()).hexdigest()
     assert (stage / "bin/AerodynamicsLab.exe").read_bytes() == selected.read_bytes()
     assert (stage / "AerodynamicsLab.exe").read_bytes() == selected.read_bytes()
+    sbom = json.loads((stage / "SBOM_CycloneDX.json").read_bytes())
+    for path in ("AerodynamicsLab.exe", "bin/AerodynamicsLab.exe"):
+        assert sbom["built_artifact_sha256"][path] == manifest["native_executable_sha256"]
     assert packaging.verify_staged_package_integrity(stage, require_runnable=True)["integrity_ok"]
 
 
