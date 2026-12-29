@@ -187,6 +187,7 @@ private:
     int active_doc_revision_ = 1;
     WorkerJobContext last_result_ctx_;
     WorkerJobContext occt_result_ctx_;
+    WorkerJobContext cfd_result_ctx_;
     std::string occt_failure_;
     std::string occt_failed_feature_;
     std::string last_result_cmd_;

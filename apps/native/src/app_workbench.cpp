@@ -507,14 +507,22 @@ std::string study_iterative_status(const lab::DocumentEvidenceRecord &record,
     if (record.solver_id == "python_vlm_fea_screening") return "NOT_APPLICABLE";
     if (participants.incomplete()) return "NOT_CONVERGED";
     const auto *converged = record.metrics.find("converged");
+    const auto *field_avail = record.metrics.find("field_available");
+    const bool field_explicitly_missing = field_avail && field_avail->is_bool() && !field_avail->get_bool();
     if (const auto *status = record.metrics.find("iterative_convergence_status")) {
         const auto value = status->get_string();
-        if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE" ||
-            (value == "CONVERGED" && (!converged || converged->get_bool()))) {
+        if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE") {
+            return value;
+        }
+        if (value == "CONVERGED" && !field_explicitly_missing && (!converged || converged->get_bool())) {
+            if (record.solver_id == "lab_core_conformal_3d" &&
+                participants.fluid.empty() && participants.structure.empty()) {
+                return "UNKNOWN";
+            }
             return value;
         }
     } else if (converged && converged->is_bool()) {
-        return converged->get_bool() ? "CONVERGED" : "NOT_CONVERGED";
+        return (converged->get_bool() && !field_explicitly_missing) ? "CONVERGED" : "NOT_CONVERGED";
     }
     return "UNKNOWN";
 }
@@ -2412,9 +2420,11 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     const std::string project_id_snap = doc_meta.project_id;
     const auto live_parsed = lab::json::parse(
         WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
-                                         : doc_meta.engineering_input_sha256;
+    if (!live_parsed.has_value()) {
+        export_banner = "CFD dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed);
     doc_meta.engineering_input_sha256 = eng_sha_snap;
     const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
     const std::string source_snap = study_source(analysis_scene);
@@ -2618,6 +2628,14 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
     const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
+    const auto live_parsed_fea = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (!live_parsed_fea.has_value()) {
+        export_banner = "FEA dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed_fea);
+    doc_meta.engineering_input_sha256 = eng_sha_snap;
     std::string cfd_source_snap;
     cfg.complete_assembly_mass_kg = evidence.total_mass_kg;
     cfg.participating_structural_mass_kg =
@@ -2627,13 +2645,19 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             : 0.0; // Non-custom assemblies compare structural mesh mass against participating CAD solid volume * density (not battery/payload total mass)
     cfg.expected_assembly_mass_kg = cfg.participating_structural_mass_kg;
     cfg.nonstructural_lumped_mass_kg = evidence.nonstructural_lumped_mass_kg;
+    const bool cfd_cache_matches_snapshot =
+        cfd_fea_cache.has_field && cfd_fea_cache.last_unstruct_rans.transient_samples.empty() &&
+        cfd_fea_cache.design_rev_hash == rev_hash &&
+        !cfd_fea_cache.engineering_input_sha256.empty() &&
+        cfd_fea_cache.engineering_input_sha256 == eng_sha_snap &&
+        !cfd_fea_cache.analysis_mesh_sha256.empty() &&
+        cfd_fea_cache.analysis_mesh_sha256 == mesh_sha_snap &&
+        cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
+        cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0;
     if (multirotor_frame) {
         // The template supplies frame materials, but no rotor, payload, or joint load transfer.
         cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
-    } else if (cfd_fea_cache.has_field && cfd_fea_cache.last_unstruct_rans.transient_samples.empty() &&
-        cfd_fea_cache.design_rev_hash == rev_hash &&
-        cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
-        cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {
+    } else if (cfd_cache_matches_snapshot) {
         cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
         cfg.tri_cp = cfd_fea_cache.panel_cp;
         cfg.cfd_provenance.source_design_rev_hash = cfd_fea_cache.design_rev_hash;
@@ -2660,12 +2684,6 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         brep_cache.occt_exact_brep && cfg.mode == lab::NonlinearFeaMode::TotalLagrangianElastic;
     auto idx_copy = analysis_scene.indices;
     const std::string project_id_snap = doc_meta.project_id;
-    const auto live_parsed_fea = lab::json::parse(
-        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed_fea.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed_fea)
-                                         : doc_meta.engineering_input_sha256;
-    doc_meta.engineering_input_sha256 = eng_sha_snap;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
     // Only an explicitly coupled solve may inherit fluid fields or the CFD digest.
     EmbeddedCfdFeaCache base_cache;
@@ -2819,9 +2837,11 @@ void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_i
     const std::string project_id_snap = doc_meta.project_id;
     const auto live_parsed = lab::json::parse(
         WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
-                                         : doc_meta.engineering_input_sha256;
+    if (!live_parsed.has_value()) {
+        export_banner = "CFD dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed);
     if (!replay_study_id.empty() && (!transient || !live_parsed || eng_sha_snap != doc_meta.engineering_input_sha256 ||
         !current_transient_record(replay_study_id))) {
         export_banner = "Timed flow replay requires a current saved study and its matching analysis mesh.";
@@ -3076,9 +3096,11 @@ void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_i
         done.canceled = canceled;
 
         if (!canceled) {
+            const bool rans_attempted = !rans_config.empty();
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
-            const bool fluid_conv = rans_ok ? done.updated_cache.last_unstruct_rans.converged
-                                            : cfd_res.valid && cfd_res.converged;
+            const bool fluid_conv = rans_attempted
+                ? (rans_ok && done.updated_cache.last_unstruct_rans.converged)
+                : (cfd_res.valid && cfd_res.converged);
             const bool stress_available = fea_res.valid && !fea_res.nonfinite_detected &&
                 !fea_mesh.quad_faces.empty() && fea_res.quad_vm_mpa.size() == fea_mesh.quad_faces.size() &&
                 std::isfinite(fea_res.peak_von_mises_mpa) && std::isfinite(fea_res.max_disp_mm);

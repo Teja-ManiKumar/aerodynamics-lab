@@ -590,7 +590,7 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
     res.accepted_temp_a_k.push_back(ta);
     res.accepted_temp_b_k.push_back(tb);
 
-    res.converged = true;
+    res.converged = cfg.implicit_coupling;
     for (int step = 0; step < steps && t < cfg.duration_s; ++step) {
         const double end = step + 1 == steps ? cfg.duration_s : std::min(cfg.duration_s, (step + 1) * cfg.macro_interval_h_s);
         const double H = end - t;
@@ -720,7 +720,8 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
     res.interface_power_bond_residual_j = std::abs(int_pa_plus_pb);
     res.valid = std::isfinite(res.max_state_err_k) && std::isfinite(res.total_energy_balance_err_j) &&
                 std::isfinite(res.interface_power_bond_residual_j) &&
-                ((res.converged && res.accepted_steps > 0) || res.rejected_unconverged_intervals > 0);
+                (((!cfg.implicit_coupling || res.converged) && res.accepted_steps > 0) ||
+                 res.rejected_unconverged_intervals > 0);
     return res;
 }
 
@@ -825,6 +826,8 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
                 cfg.thermal_cap_j_k, cfg.thermal_cond_to_amb_w_k, saved.temp_k - 273.15, cfg.ambient_temp_k - 273.15,
                 p_r_w, h_eff, "COUPLED_DC_RESISTOR_LOSS");
             if (!th_step.valid || !std::isfinite(saved.temp_k + th_step.delta_temp_c) ||
+                !std::isfinite(th_step.total_heat_in_j) ||
+                !std::isfinite(saved.cumulative_heat_received_j + th_step.total_heat_in_j) ||
                 !std::isfinite(saved.cumulative_elec_energy_j + q_elec_j)) {
                 ck = saved;
                 res.aborted_early = true;

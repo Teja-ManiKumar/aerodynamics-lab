@@ -3606,7 +3606,8 @@ bool WorkerIPC::launch_python_command(
             std::filesystem::remove(mesh_p, ec);
             pending_occt_mesh_.store(!project_changed && !shutting_down_.load());
         };
-        if (cancelled) {
+        const bool cancelled_now = cancelled || cancel_requested_.load();
+        if (cancelled_now) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
             status_.failure_reason = "cancelled_by_user";
@@ -3645,6 +3646,7 @@ bool WorkerIPC::launch_python_command(
             if (cmd == "freeform-cad") {
                 pending_occt_mesh_.store(true);
             } else if (cmd == "embedded-cfd-fea") {
+                cfd_result_ctx_ = eff_ctx;
                 pending_cfd_fea_.store(true);
             }
             pending_result_.store(true);
@@ -3677,17 +3679,19 @@ bool WorkerIPC::consume_pending_occt_mesh(FreeformBrepCache &cache) {
 }
 
 bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {
-    if (!pending_cfd_fea_.exchange(false)) return false;
     WorkerJobContext ctx_snap;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        if (!pending_cfd_fea_.exchange(false)) return false;
+        if (!active_project_id_.empty() &&
+            (cfd_result_ctx_.project_id != active_project_id_ ||
+             cfd_result_ctx_.revision_id != active_revision_id_ ||
+             cfd_result_ctx_.document_revision != active_doc_revision_)) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
-        ctx_snap = last_result_ctx_;
+        ctx_snap = cfd_result_ctx_;
     }
     if (!load_embedded_cfd_fea_json(tmp_dir_ / "cfd_fea_field.json", cache)) {
         return false;

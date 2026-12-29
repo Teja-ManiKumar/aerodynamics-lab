@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -1547,6 +1548,28 @@ int main() {
             CHECK(th_ev_res.aborted && th_ev_res.thermal_limit_exceeded && !th_ev_res.charge_exhausted);
             CHECK(th_ev_res.earliest_event_kind == "THERMAL_LIMIT");
             CHECK(std::abs(th_ev_res.final_time_s - 5.0) < 1e-9);
+            CHECK(th_ev_res.pack_temperatures_c.back() == th_ev_res.final_pack_temp_c);
+
+            // Non-finite thermal conductance is rejected before stepping
+            auto bad_cond = th_ev;
+            bad_cond.pack_thermal_cond_w_k = std::numeric_limits<double>::quiet_NaN();
+            const auto bad_cond_res = lab::run_coupled_multirotor_rk4(bad_cond);
+            CHECK(!bad_cond_res.ok && bad_cond_res.aborted);
+
+            // Immediate pre-step voltage cutoff must not leak rejected voltage (10.8 V) into min_bus_voltage_v (init OCV 11.8 V)
+            auto vcut_pre = th_ev;
+            vcut_pre.min_bus_voltage_v = 11.2;
+            const auto vcut_pre_res = lab::run_coupled_multirotor_rk4(vcut_pre);
+            CHECK(!vcut_pre_res.ok && vcut_pre_res.voltage_cutoff_triggered);
+            CHECK(std::abs(vcut_pre_res.min_bus_voltage_v - 11.8) < 1e-12);
+
+            // Near-tie lookahead regression: h_vcut = h_therm + 5e-13 must pick THERMAL_LIMIT, not VOLTAGE_CUTOFF
+            auto tie_ev = th_ev;
+            tie_ev.max_pack_temp_c = 25.0 + 0.004 * 0.1; // h_therm = 0.004 s
+            tie_ev.min_bus_voltage_v = 10.8 - (1.6 * (1.0 / 36.0) * (0.004 + 5e-13)); // h_vcut = 0.004 + 5e-13 s
+            tie_ev.dt_s = 0.01; tie_ev.duration_s = 0.05;
+            const auto tie_res = lab::run_coupled_multirotor_rk4(tie_ev);
+            CHECK(tie_res.aborted && tie_res.earliest_event_kind == "THERMAL_LIMIT");
         }
 
         // (c) Nondimensionalized vector Aitken 4-Way FSI (§34)
@@ -1739,6 +1762,11 @@ int main() {
             CHECK(std::abs(f_res.final_temp_a_k - 330.0) < 1e-12);
             CHECK(std::abs(f_res.final_temp_b_k - 300.0) < 1e-12);
             CHECK(f_res.accepted_times_s.size() == 1);
+
+            // Explicit Jacobi mode completes without claiming iterative convergence
+            ok_cfg.implicit_coupling = false;
+            const auto e_res = lab::solve_two_body_thermal_coupling(ok_cfg);
+            CHECK(e_res.valid && !e_res.converged);
         }
         // Synthetic quadratic GCI fixture (§27): phi(h) = 2 + 3*h^2 -> p=2, phi_ext=2, GCI~2.8625954%
         {
