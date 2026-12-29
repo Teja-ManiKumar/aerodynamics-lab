@@ -1882,6 +1882,13 @@ void AppWorkbench::draw_right_inspector() {
     bool changed = false;
     bool undo_done = false;
     auto before_edit = [this]() { push_undo_snapshot(); };
+    auto edit_combo = [this](const char *label, int &value, const auto &items) {
+        int next = value;
+        if (!ImGui::Combo(label, &next, items, IM_ARRAYSIZE(items))) return false;
+        push_undo_snapshot();
+        value = next;
+        return true;
+    };
     auto edit_checkbox = [this](const char *label, bool *value) {
         bool next = *value;
         if (!ImGui::Checkbox(label, &next)) return false;
@@ -1940,7 +1947,8 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextDisabled("NACA Section:");
             for (int a = 0; a < 5; ++a) {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(airfoils[a])) {
+                if (ImGui::SmallButton(airfoils[a]) && params.airfoil_code != airfoils[a]) {
+                    before_edit();
                     params.airfoil_code = airfoils[a];
                     changed = true;
                 }
@@ -1963,7 +1971,7 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_int("Main Blades", &params.prop_blades, 2, 6, "ea", "User", 2, before_edit);
         } else if (params.family == VehicleFamily::HumanScale) {
             const char *hs_modes[] = {"Human-Scale eVTOL (N-1 + BRS)", "Daedalus HPA (Winged Cruise)", "Bio-Human Flapping (Hover Refusal)"};
-            changed |= ImGui::Combo("Phase 2 Study Mode", &params.human_scale_mode, hs_modes, 3);
+            changed |= edit_combo("Phase 2 Study Mode", params.human_scale_mode, hs_modes);
             changed |= edit_precision_float("Pilot Assumed", &params.pilot_mass_kg, 40.0f, 135.0f, 1.0f, "kg", "%.1f", "Est", 78.0f, &undo_done, before_edit);
             changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8, before_edit);
             changed |= edit_precision_float("Arm Radius", &params.arm_length_m, 0.85f, 4.50f, 0.10f, "m", "%.2f", "User", 1.85f, &undo_done, before_edit);
@@ -2064,10 +2072,8 @@ void AppWorkbench::draw_right_inspector() {
             ImGui::TextDisabled("Preloaded Hardware (Select Only):");
             const char *hw_items[] = {"MN3508 + 6S 10Ah", "ECOII 2807 + 4S", "70mm 12B EDF 6S",
                                       "Micro Coreless 1S", "KingTech K-45G4 45N", "JetCat P100-RX 100N"};
-            int selected_power = params.hardware_catalog_idx;
-            if (ImGui::Combo("Catalog Power", &selected_power, hw_items, IM_ARRAYSIZE(hw_items))) {
-                before_edit();
-                apply_powertrain_preset(selected_power);
+            if (edit_combo("Catalog Power", params.hardware_catalog_idx, hw_items)) {
+                apply_powertrain_preset(params.hardware_catalog_idx);
                 changed = true;
             }
             changed |= edit_precision_float("Frame Mass", &params.frame_mass_kg, 0.005f, 25000.0f, 0.05f, "kg", "%.3f", "User", 1.2f, &undo_done, before_edit);
@@ -2135,7 +2141,7 @@ void AppWorkbench::draw_right_inspector() {
 
             ImGui::Separator();
             const char *screw_sizes[] = {"M2 (ISO 4762)", "M2.5 (ISO 4762)", "M3 (ISO 4762)", "M4 (ISO 4762)", "M5 (ISO 4762)", "M6 (ISO 4762)"};
-            changed |= ImGui::Combo("Joint Screw", &params.screw_size_idx, screw_sizes, 6);
+            changed |= edit_combo("Joint Screw", params.screw_size_idx, screw_sizes);
             changed |= edit_checkbox("Ti-6Al-4V Fasteners (BOM/Bolts only)", &params.titanium_screws);
             changed |= edit_precision_int("Power Wire", &params.wire_awg, 10, 22, "AWG", "User", 14, before_edit);
             ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Explode (Presentation Only)").x - ImGui::GetStyle().ItemInnerSpacing.x);
@@ -2299,7 +2305,7 @@ void AppWorkbench::draw_right_inspector() {
                                params.family == VehicleFamily::RocketSpacecraft) ? 35000.0f : 4000.0f;
         changed |= edit_precision_float("Alt ASL", &params.altitude_asl_m, 0.0f, max_alt, 50.0f, "m", "%.0f", "User", 0.0f, &undo_done, before_edit);
         const char *cooling_grades[] = {"Poor", "Medium", "Good"};
-        changed |= ImGui::Combo("Motor Cooling", &params.motor_cooling_grade, cooling_grades, 3);
+        changed |= edit_combo("Motor Cooling", params.motor_cooling_grade, cooling_grades);
         changed |= edit_precision_float("Rotor RPM", &params.rotor_rpm, 800.0f, 16000.0f, 100.0f, "RPM", "%.0f", "User", 5400.0f, &undo_done, before_edit);
         changed |= edit_precision_int("Cells", &params.battery_cells_s, 1, 12, "S", "Cat", 6, before_edit);
         changed |= edit_precision_float("Cap", &params.battery_capacity_ah, 0.2f, 30.0f, 0.2f, "Ah", "%.2f", "Cat", 10.0f, &undo_done, before_edit);
