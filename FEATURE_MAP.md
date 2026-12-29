@@ -6,7 +6,41 @@ User-perspective sitemap of real desktop, CLI, and worker entry points grounded 
 
 ---
 
+## Replay queue for the RC57 inventory
+
+The 377 UI rows are exactly the Interface subset of the 1,609 untested product sites. Count them once. Select by stable ID, then check the current source expression because lines can move. The following PowerShell query reads both inventories without changing their status. Keep this order for the baseline. For follow-up batches, exclude already recorded IDs after selecting the batch.
+
+```powershell
+$inventory = '.local/results/astra-f8-remaining/rc57-current/current-inventory'
+$product = Import-Csv "$inventory/ASTRA_COMPLETE_PRODUCT_CAPABILITY_MATRIX.csv" |
+    Where-Object status -eq NOT_TESTED
+$ui = Import-Csv "$inventory/ASTRA_COMPLETE_UI_CONTROL_TEST_MATRIX.csv" |
+    Where-Object status -eq NOT_TESTED
+$queue = $ui | Group-Object workspace | Sort-Object @{Expression='Count';Descending=$true},Name |
+    ForEach-Object { $_.Group | Sort-Object source, @{Expression={$_.line -as [int]}}, id }
+$batch = 1
+$queue | Select-Object -Skip (($batch - 1) * 48) -First 48 |
+    Format-Table id,workspace,label,control_type,source,line -Wrap
+$product | Where-Object layer -ne Interface | Group-Object layer,source |
+    Sort-Object Name | Format-Table Count,Name
+```
+
+For each UI ID, record the executable hash, project, visible label, input, screenshot reference, actual state before and after, and the relevant saved field, export or worker result. Disabled items need their enabling condition. A click alone leaves a row partial. When a menu label is generated, resolve it from the displayed project.
+
+| Product layer | RC57 untested | Exercise and evidence |
+| --- | ---: | --- |
+| Interface | 377 | Use the eight batches above. Inspect the outcome and undo or reopen where applicable. |
+| Desktop | 36 | Match the flag in `apps/native/src/main.cpp` to its visible effect, exit status and output file. |
+| CLI | 267 | For each source script, exercise the option and a malformed value. Capture exit status, diagnostic and output schema. |
+| Worker | 74 | Dispatch in a separate test profile, inspect the result and error records, then repeat with a malformed request. |
+| Core | 382 | Locate the definition and its CTest fixture. Check numerical results against an independent reference and verify out-of-range behavior. |
+| Python | 473 | Locate the callable's pytest case and reference. Record input, units, expected tolerance and observed result. |
+
+Use `$product | Where-Object layer -eq Worker | Select-Object id,entry_point,source,line,verification` to enumerate a layer. Keep unsupported behavior, skipped checks and software-only comparisons separate from physical acceptance.
+
 ## 1. Project & File Lifecycle
+
+For `GUI-584aa7fa09a4`, save a disposable project and generate a newer recovery snapshot. Use **File → Restore Project Recovery Snapshot**. Verify that the unsaved dimension returns and the saved file stays unchanged until saved explicitly. For `GUI-86714c14b26c`, use **Verification → Run Bounded Parameter Sweep** and compare candidate count, failed rows and source design against the worker record.
 
 | Feature (user phrasing) | Entry / Route | How to exercise | Proof of working | Primary owner |
 | --- | --- | --- | --- | --- |
@@ -49,7 +83,7 @@ User-perspective sitemap of real desktop, CLI, and worker entry points grounded 
 | Feature (user phrasing) | Entry / Route | How to exercise | Proof of working | Primary owner |
 | --- | --- | --- | --- | --- |
 | Authoritative CLI & Worker | `scripts/lab_project.py` (`import-legacy`, `author-mission`, `run-mission`, CAD/composite/PLM commands) | Invoke with valid fixtures and malformed/missing/nonfinite JSON | Exit codes & schema errors explicit; `pytest tests/cad/test_reusable_worker.py tests/cad/test_worker_resources.py tests/integration/test_worker_admission.py tests/integration/test_worker_record_locking.py tests/integration/test_worker_retirement.py tests/integration/test_worker_request_errors.py` passes | `scripts/lab_project.py`, `packages/desktop_worker/` |
-| Pre-flight Receipt Schema Validator | `scripts/validate_release_receipts.py` | Run against `rc57-current/` before parity comparison | Rejects missing keys (`physical_acceptance` vs `software_only`), forged acceptance `true`, source mismatches, and nonfinite values in <1 s; `pytest tests/unit/test_release_receipt_schemas.py` passes | `scripts/validate_release_receipts.py` *(added on `antigravity/f8-completion`)* |
+| Pre-flight Receipt Schema Validator | `scripts/validate_release_receipts.py` | Before building, validate the last complete receipt directory. Before parity, validate the candidate directory with `--ledger <path-to-ASTRA_WORK_LEDGER.json>` after registering the frozen source. Stop on any nonzero exit. | Check section counts, candidate source, 13 dispatcher cases, eight measurement sets, acceptance flags and finite values. Run the archive hash and numerical parity checks separately. | `tests/unit/test_release_receipt_schemas.py` |
 | Governance Lock (§127) | `scripts/check_master_plan.py`, `reconcile_registry.py`, `export_contracts.py`, `build_scientific_dossier.py`, `generate_capability_matrix.py` | Run all 5 with `--check` | All 5 exit `0` | `scripts/` |
 | Packaging & Offline Runtime | `scripts/package_windows_app.py`, `scripts/package_unix_app.py`, `scripts/build_windows_installer.py`, `scripts/export_sbom.py` | Build one final frozen `RC58`, verify checksums/SBOM/offline launch | Manifest hashes match; unsigned status preserved; `pytest tests/unit/test_opensource_bridge_and_packaging.py tests/unit/test_release_source_binding.py` passes | `scripts/`, `packages/desktop_worker/windows_packaging.py` |
 
