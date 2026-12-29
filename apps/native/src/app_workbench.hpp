@@ -146,7 +146,7 @@ public:
     bool show_unsaved_guard_modal = false;
     bool show_graphics_settings_modal = false;
     bool reset_dock_layout_requested = false;
-    enum class PendingLifecycleAction { None = 0, NewProject = 1, OpenProject = 2, ExitApp = 3 };
+    enum class PendingLifecycleAction { None, NewProject, OpenProject, ExitApp, RestoreVersion, RestoreRecovery };
     PendingLifecycleAction pending_lifecycle_action = PendingLifecycleAction::None;
     VehicleFamily pending_new_family = VehicleFamily::Multirotor;
 
@@ -154,6 +154,10 @@ public:
     void request_new_project(VehicleFamily family);
     void request_open_project_dialog();
     void request_app_exit_guarded();
+    void request_version_restore(const lab::DocumentVersionEntry &entry);
+    void request_recovery_restore();
+    void finish_pending_action();
+    void cancel_pending_action();
     void apply_graphics_preset(GraphicsQualityPreset preset);
     void fit_camera_to_selection_or_scene(bool selected_only = false);
     void execute_viewport_pick(float u_norm, float v_norm, bool is_measure_click);
@@ -220,6 +224,8 @@ public:
     std::string export_banner;
 
 private:
+    void request_lifecycle_action(PendingLifecycleAction action);
+    lab::DocumentVersionEntry pending_version_;
     void apply_family(VehicleFamily family);
     void rebuild_presentation();
     void apply_powertrain_preset(int index);

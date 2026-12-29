@@ -3377,7 +3377,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     (void)fb_w;
     (void)fb_h;
     autosave_accum_s_ += dt_s;
-    if (autosave_accum_s_ >= 15.0f) {
+    // Saving while the user considers recovery would replace the snapshot being offered.
+    if (autosave_accum_s_ >= 15.0f && pending_lifecycle_action != PendingLifecycleAction::RestoreRecovery) {
         autosave_accum_s_ = 0.0f;
         autosave_session();
     }
@@ -3715,35 +3716,63 @@ bool AppWorkbench::has_unsaved_changes() const {
     return !undo_stack_.empty();
 }
 
+void AppWorkbench::request_lifecycle_action(PendingLifecycleAction action) {
+    pending_lifecycle_action = action;
+    if (has_unsaved_changes()) show_unsaved_guard_modal = true;
+    else finish_pending_action();
+}
+
 void AppWorkbench::request_new_project(VehicleFamily family) {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::NewProject;
-        pending_new_family = family;
-        show_unsaved_guard_modal = true;
-    } else {
-        new_project(family);
-    }
+    pending_new_family = family;
+    request_lifecycle_action(PendingLifecycleAction::NewProject);
 }
 
 void AppWorkbench::request_open_project_dialog() {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::OpenProject;
-        show_unsaved_guard_modal = true;
-    } else {
-        const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
-        if (!path.empty()) {
-            open_project_file(std::filesystem::path(path));
-        }
-    }
+    request_lifecycle_action(PendingLifecycleAction::OpenProject);
 }
 
 void AppWorkbench::request_app_exit_guarded() {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::ExitApp;
-        show_unsaved_guard_modal = true;
-    } else {
-        request_app_exit = true;
+    request_lifecycle_action(PendingLifecycleAction::ExitApp);
+}
+
+void AppWorkbench::request_version_restore(const lab::DocumentVersionEntry &entry) {
+    pending_version_ = entry;
+    request_lifecycle_action(PendingLifecycleAction::RestoreVersion);
+}
+
+void AppWorkbench::request_recovery_restore() {
+    request_lifecycle_action(PendingLifecycleAction::RestoreRecovery);
+}
+
+void AppWorkbench::cancel_pending_action() {
+    pending_lifecycle_action = PendingLifecycleAction::None;
+    pending_version_ = {};
+    show_unsaved_guard_modal = false;
+}
+
+void AppWorkbench::finish_pending_action() {
+    switch (pending_lifecycle_action) {
+    case PendingLifecycleAction::NewProject:
+        new_project(pending_new_family);
+        break;
+    case PendingLifecycleAction::OpenProject: {
+        const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
+        if (!path.empty()) open_project_file(std::filesystem::path(path));
+        break;
     }
+    case PendingLifecycleAction::ExitApp:
+        request_app_exit = true;
+        break;
+    case PendingLifecycleAction::RestoreVersion:
+        restore_version_snapshot(pending_version_);
+        break;
+    case PendingLifecycleAction::RestoreRecovery:
+        restore_last_session();
+        break;
+    case PendingLifecycleAction::None:
+        break;
+    }
+    cancel_pending_action();
 }
 
 void AppWorkbench::apply_graphics_preset(GraphicsQualityPreset preset) {

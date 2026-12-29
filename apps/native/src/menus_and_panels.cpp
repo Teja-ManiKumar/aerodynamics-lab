@@ -496,14 +496,14 @@ void AppWorkbench::draw_menu_bar() {
                 for (auto it = vers.rbegin(); it != vers.rend(); ++it) {
                     const std::string lbl = "v" + std::to_string(it->version) + " [" + it->id + "] " + it->note;
                     if (ImGui::MenuItem(lbl.c_str())) {
-                        restore_version_snapshot(*it);
+                        request_version_restore(*it);
                     }
                 }
             }
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Restore Project Recovery Snapshot")) {
-            restore_last_session();
+            request_recovery_restore();
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Build Exact Part STEP/STL/DXF (OCCT Worker)")) {
@@ -2775,37 +2775,31 @@ void AppWorkbench::draw_modals() {
     }
     if (ImGui::BeginPopupModal("Unsaved Changes Guard", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Current project has unsaved design or study changes.");
-        ImGui::TextDisabled("Save before switching or exiting to avoid losing your revision.");
+        const bool recovering = pending_lifecycle_action == PendingLifecycleAction::RestoreRecovery;
+        if (recovering)
+            ImGui::TextDisabled("Saving would replace the recovery snapshot. Cancel to keep your edits.");
+        else
+            ImGui::TextDisabled("Save before continuing to avoid losing your revision.");
         ImGui::Separator();
-        auto finish_pending = [&]() {
-            if (pending_lifecycle_action == PendingLifecycleAction::NewProject) {
-                new_project(pending_new_family);
-            } else if (pending_lifecycle_action == PendingLifecycleAction::OpenProject) {
-                const auto p = native_open_file_dialog("Aerodynamics Lab Project", "json");
-                if (!p.empty()) open_project_file(std::filesystem::path(p));
-            } else if (pending_lifecycle_action == PendingLifecycleAction::ExitApp) {
-                request_app_exit = true;
-            }
-            pending_lifecycle_action = PendingLifecycleAction::None;
-        };
-        if (ImGui::Button("Save & Continue")) {
+        if (!recovering && ImGui::Button("Save & Continue")) {
             bool saved = false;
             if (!doc_meta.active_file_path.empty()) saved = save_project_file(doc_meta.active_file_path);
             else {
                 const auto path = native_save_file_dialog("project.v2.json", "JSON Project", "json");
                 if (!path.empty()) saved = save_project_file(std::filesystem::path(path));
             }
-            if (saved) finish_pending();
+            if (saved) finish_pending_action();
+            else cancel_pending_action();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Discard Changes")) {
-            finish_pending();
+        if (!recovering) ImGui::SameLine();
+        if (ImGui::Button(recovering ? "Discard Changes & Recover" : "Discard Changes")) {
+            finish_pending_action();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
-            pending_lifecycle_action = PendingLifecycleAction::None;
+            cancel_pending_action();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
