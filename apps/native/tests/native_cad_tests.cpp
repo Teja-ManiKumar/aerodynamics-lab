@@ -953,6 +953,49 @@ static void check_native_solve_handle_reuse() {
 }
 #endif
 
+static std::string occt_test_payload(std::uint64_t revision) {
+    return R"({"ok":true,"is_valid":true,"brep_check_valid":true,"design_rev_hash":)" +
+        std::to_string(revision) + R"(,"shape_topology_kind":"SOLID","face_count":1,
+        "volume_m3":0.000166666666666667,"mass_kg":0.45,"center_of_mass_m":[0.025,0.025,0.025],
+        "tessellation":{
+            "vertices":[[0,0,0,0,0,1,0],[0.1,0,0,0,0,1,0],[0,0.1,0,0,0,1,0],[0,0,0.1,0,0,1,0]],
+            "indices":[0,2,1,0,1,3,0,3,2,1,2,3],"edges":[],
+            "faces":[{"face_id":0,"topo_id":"face","center_m":[0,0,0],"normal":[0,0,1],
+                      "u_axis":[1,0,0],"v_axis":[0,1,0]}]}})";
+}
+
+static void check_occt_mesh_rejection(const std::filesystem::path &path) {
+    aerolab::FreeformBrepCache cache;
+    const auto load = [&](const std::string &payload) {
+        std::ofstream(path, std::ios::binary) << payload;
+        return aerolab::load_occt_mesh_json(path, cache);
+    };
+    LAB_CHECK(load(occt_test_payload(42)));
+    const auto reject = [&](const std::string &field, const std::string &replacement) {
+        auto bad = occt_test_payload(43);
+        const auto offset = bad.find(field);
+        LAB_CHECK(offset != std::string::npos);
+        bad.replace(offset, field.size(), replacement);
+        LAB_CHECK(!load(bad));
+        LAB_CHECK(!cache.has_occt_mesh && !cache.occt_exact_brep && cache.indices.empty());
+        LAB_CHECK(cache.mass_kg == 0.0 && cache.cog_m[2] == 0.0);
+        LAB_CHECK(aerolab::restore_last_valid_brep_cache(cache));
+        LAB_CHECK(cache.design_rev_hash == 42 && cache.indices.size() == 12 && cache.cog_m[2] == 0.025);
+    };
+    reject(R"("brep_check_valid":true,)", "");
+    reject(R"("ok":true)", R"("ok":false,"ok":true)");
+    reject(R"("is_valid":true)", R"("is_valid":"true")");
+    reject(R"("design_rev_hash":43,)", "");
+    reject("1,2,3]", "1,2,4]");
+    reject("1,2,3]", "1,2,1.5]");
+    reject("1,2,3]", "1,2]");
+    reject("0.1,0,0,0,0,1,0]", "0.1,0,0,0,0,1]");
+    reject("0.1,0,0,0,0,1,0]", "1e50,0,0,0,0,1,0]");
+    reject("0.45", "1e999");
+    reject("[0.025,0.025,0.025]", "[0,0]");
+    reject(R"("face_id":0)", R"("face_id":1)");
+}
+
 static void check_saved_exact_study_mesh_recheck() {
     const auto root = std::filesystem::temp_directory_path() / ("aerolab_mesh_" + lab::generate_uuid_v4());
     {
@@ -961,12 +1004,9 @@ static void check_saved_exact_study_mesh_recheck() {
         wb->set_no_python_mode(true);
         LAB_CHECK(wb->new_project(aerolab::VehicleFamily::CustomPart));
         const auto mesh_payload = root / "occt.json";
-        LAB_CHECK(lab::atomic_write_file(mesh_payload, R"({
-            "ok": true, "is_valid": true, "brep_check_valid": true,
-            "volume_m3": 0.000166666666666667, "mass_kg": 0.45,
-            "vertices": [0,0,0,0,0,1,0, 0.1,0,0,0,0,1,0, 0,0.1,0,0,0,1,0, 0,0,0.1,0,0,1,0],
-            "indices": [0,2,1, 0,1,3, 0,3,2, 1,2,3]
-        })").ok);
+        check_occt_mesh_rejection(mesh_payload);
+        LAB_CHECK(lab::atomic_write_file(mesh_payload, occt_test_payload(
+            aerolab::compute_design_revision_hash(wb->params))).ok);
         const auto preview_mesh = wb->analysis_scene.analysis_mesh_sha256;
         LAB_CHECK(aerolab::load_occt_mesh_json(mesh_payload, wb->brep_cache));
         wb->rebuild_geometry();
@@ -2099,7 +2139,8 @@ int main() {
 
         const auto mesh_out = repo / ".local" / "tmp" / "native_exports" / "test_occt_mesh.json";
         const std::string ff_payload = aerolab::build_freeform_cad_payload_json(
-            ff_p.active_part, mesh_out, repo / ".local" / "tmp" / "native_exports");
+            ff_p.active_part, mesh_out, repo / ".local" / "tmp" / "native_exports",
+            aerolab::compute_design_revision_hash(ff_p));
         LAB_CHECK(ipc.launch_python_command("freeform-cad", ff_payload));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
@@ -3747,11 +3788,7 @@ int main() {
         const std::filesystem::path valid_mesh_p = p3_root / "valid_occt.json";
         {
             std::ofstream ofs(valid_mesh_p);
-            ofs << "{\"ok\": true, \"is_valid\": true, \"brep_check_valid\": true, \"volume_m3\": 0.0005, \"mass_kg\": 1.35, "
-                << "\"center_of_mass_m\": [0, 0, 0.02], \"vertices\": ["
-                << "0,0,0,0,0,1,0, 0.1,0,0,0,0,1,0, 0.1,0.1,0,0,0,1,0, 0,0.1,0,0,0,1,0"
-                << "], \"indices\": [0,1,2, 0,2,3], \"edges\": [0,0,0,0.1,0,0,0], "
-                << "\"faces\": [{\"face_id\": 0, \"topo_id\": \"f0:top:#0\", \"center_m\": [0.05,0.05,0], \"normal\": [0,0,1], \"u_axis\": [1,0,0], \"v_axis\": [0,1,0]}]}";
+            ofs << occt_test_payload(aerolab::compute_design_revision_hash(wb_p3.params));
         }
         LAB_CHECK(aerolab::load_occt_mesh_json(valid_mesh_p, wb_p3.brep_cache));
         LAB_CHECK(wb_p3.brep_cache.validity_status == aerolab::GeometryValidityStatus::ValidAuthoritative);
@@ -3759,7 +3796,7 @@ int main() {
         wb_p3.rebuild_geometry();
         LAB_CHECK(!wb_p3.scene.has_approximate_preview_geometry);
         LAB_CHECK(wb_p3.scene.has_authoritative_custom_mass);
-        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 1.35) < 1e-6);
+        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 0.45) < 1e-6);
 
         // A same-revision rebuild that cannot start must immediately revoke analysis authority.
         const auto before_retry = wb_p3.doc_meta.engineering_input_sha256;
@@ -3787,7 +3824,7 @@ int main() {
         LAB_CHECK(aerolab::restore_last_valid_brep_cache(wb_p3.brep_cache));
         wb_p3.rebuild_geometry();
         LAB_CHECK(wb_p3.scene.has_authoritative_custom_mass);
-        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 1.35) < 1e-6);
+        LAB_CHECK(std::abs(wb_p3.scene.custom_part_mass_kg - 0.45) < 1e-6);
 
         // B. 2D Sketch Solver 5-Way Classification + Preserve Last Valid on Contradiction
         {

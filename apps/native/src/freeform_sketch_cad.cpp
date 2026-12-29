@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <type_traits>
 #include <unordered_map>
 
 namespace aerolab {
@@ -1009,6 +1010,11 @@ bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
     cache.volume_m3 = cache.last_valid_volume_m3;
     cache.mass_kg = cache.last_valid_mass_kg;
     cache.cog_m = cache.last_valid_cog_m;
+    cache.design_rev_hash = cache.last_valid_rev_hash;
+    cache.healing_applied = cache.last_valid_healing_applied;
+    cache.healing_disclosure = cache.last_valid_healing_disclosure;
+    cache.failure_reason.clear();
+    cache.failed_feature_id.clear();
     cache.has_occt_mesh = true;
     cache.occt_exact_brep = true;
     cache.validity_status = GeometryValidityStatus::ValidAuthoritative;
@@ -1017,193 +1023,175 @@ bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
     return true;
 }
 
-bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
-                         const std::string &worker_failure) {
-    // Preserve last valid authoritative B-Rep snapshot before overwriting with a new or failed rebuild.
-    if (cache.has_occt_mesh && cache.occt_exact_brep &&
-        cache.validity_status == GeometryValidityStatus::ValidAuthoritative && !cache.indices.empty()) {
-        cache.last_valid_available = true;
-        cache.last_valid_vertices = cache.vertices;
-        cache.last_valid_indices = cache.indices;
-        cache.last_valid_tri_face_ids = cache.tri_face_ids;
-        cache.last_valid_edges = cache.edges;
-        cache.last_valid_faces = cache.faces;
-        cache.last_valid_volume_m3 = cache.volume_m3;
-        cache.last_valid_mass_kg = cache.mass_kg;
-        cache.last_valid_cog_m = cache.cog_m;
+namespace {
+using lab::json::Value;
+
+template<class T>
+bool read_occt_vector(const Value *field, std::array<T, 3> &out) {
+    const auto *values = field ? field->as_array() : nullptr;
+    if (!values || values->size() != out.size()) return false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if constexpr (std::is_same_v<T, float>) {
+            if (!(*values)[i].try_float(out[i])) return false;
+        } else if (!(*values)[i].try_double(out[i])) return false;
+    }
+    return true;
+}
+
+bool read_occt_row(const Value &value, std::array<float, 6> &xyz, int &id) {
+    const auto *row = value.as_array();
+    if (!row || row->size() != 7 || !row->back().try_int(id) || id < 0) return false;
+    for (std::size_t i = 0; i < xyz.size(); ++i) {
+        if (!(*row)[i].try_float(xyz[i])) return false;
+    }
+    return true;
+}
+
+bool read_occt_tessellation(const Value &mesh, int face_count, FreeformBrepCache &cache) {
+    const auto array = [&](const char *key) {
+        const auto *field = mesh.find(key);
+        return field ? field->as_array() : nullptr;
+    };
+    const auto *faces = array("faces");
+    const auto *vertices = array("vertices");
+    const auto *indices = array("indices");
+    const auto *edges = array("edges");
+    if (!faces || face_count <= 0 || faces->size() != static_cast<std::size_t>(face_count) ||
+        !vertices || vertices->size() < 3 || !indices || indices->empty() ||
+        indices->size() % 3 != 0 || !edges) return false;
+
+    cache.faces.reserve(faces->size());
+    for (const auto &item : *faces) {
+        BrepFaceMeta face;
+        const auto *id = item.find("face_id");
+        const auto *topo = item.find("topo_id");
+        if (!id || !id->try_int(face.face_id) || face.face_id != static_cast<int>(cache.faces.size()) ||
+            !topo || topo->get_string().empty() ||
+            !read_occt_vector(item.find("center_m"), face.center_m) ||
+            !read_occt_vector(item.find("normal"), face.normal) ||
+            !read_occt_vector(item.find("u_axis"), face.u_axis) ||
+            !read_occt_vector(item.find("v_axis"), face.v_axis)) return false;
+        face.topo_id = topo->get_string();
+        if (const auto *kind = item.find("kind")) face.kind = kind->get_string();
+        if (const auto *area = item.find("area_m2"); area && !area->try_double(face.area_m2)) return false;
+        cache.faces.push_back(std::move(face));
     }
 
-    auto mark_failed = [&](const std::string &reason) -> bool {
-        cache.last_attempted_rev_hash = cache.design_rev_hash;
-        cache.has_occt_mesh = false;
-        cache.occt_exact_brep = false;
+    std::vector<int> vertex_faces;
+    vertex_faces.reserve(vertices->size());
+    cache.vertices.reserve(vertices->size());
+    std::array<float, 6> v{};
+    int id = 0;
+    for (const auto &vertex : *vertices) {
+        if (!read_occt_row(vertex, v, id) || id >= face_count) return false;
+        vertex_faces.push_back(id);
+        cache.vertices.push_back({v[0], v[1], v[2], v[3], v[4], v[5], 0.76f, 0.82f, 0.90f, 0.0f});
+    }
+    cache.indices.reserve(indices->size());
+    cache.tri_face_ids.reserve(indices->size() / 3);
+    for (const auto &index : *indices) {
+        if (!index.try_int(id) || id < 0 || static_cast<std::size_t>(id) >= vertices->size()) return false;
+        // The worker tessellates one face at a time. All three vertices share its ID.
+        if (cache.indices.size() % 3 == 0) cache.tri_face_ids.push_back(vertex_faces[id]);
+        else if (vertex_faces[id] != cache.tri_face_ids.back()) return false;
+        cache.indices.push_back(static_cast<std::uint32_t>(id));
+    }
+    cache.edges.reserve(edges->size() * 2);
+    for (const auto &edge : *edges) {
+        if (!read_occt_row(edge, v, id)) return false;
+        cache.edges.push_back({v[0], v[1], v[2], 0.14f, 0.18f, 0.24f});
+        cache.edges.push_back({v[3], v[4], v[5], 0.14f, 0.18f, 0.24f});
+    }
+    return true;
+}
+} // namespace
+
+bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
+                         const std::string &worker_failure) {
+    FreeformBrepCache next;
+    const auto fail = [&](const std::string &reason) {
+        cache.last_attempted_rev_hash = next.design_rev_hash;
+        cache.design_rev_hash = next.design_rev_hash;
+        cache.has_occt_mesh = cache.occt_exact_brep = false;
         cache.validity_status = GeometryValidityStatus::Failed;
         cache.failure_reason = reason;
+        cache.failed_feature_id = next.failed_feature_id;
         cache.vertices.clear();
         cache.indices.clear();
         cache.tri_face_ids.clear();
         cache.edges.clear();
         cache.faces.clear();
-        cache.volume_m3 = 0.0;
-        cache.mass_kg = 0.0;
-        cache.status_summary = std::string("OCCT B-Rep Failed: ") + reason +
+        cache.volume_m3 = cache.mass_kg = 0.0;
+        cache.cog_m = {};
+        cache.healing_applied = false;
+        cache.healing_disclosure.clear();
+        cache.ambiguous_topo_refs.clear();
+        cache.unresolved_topo_refs.clear();
+        cache.status_summary = "OCCT B-Rep Failed: " + reason +
                                (cache.last_valid_available ? " (prior valid solid invalidated pending rebuild/restore)" : "");
         return false;
     };
-
-    cache.design_rev_hash = 0;
-    cache.failed_feature_id.clear();
-    if (!worker_failure.empty()) return mark_failed(worker_failure);
-    std::ifstream ifs(mesh_json_path);
-    if (!ifs) return mark_failed("Missing OCCT mesh payload");
-    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (text.empty()) return mark_failed("Empty OCCT mesh payload");
-
-    auto read_bool_opt = [&](const char *key, bool def_v) -> bool {
-        const std::string pat = std::string("\"") + key + "\"";
-        const auto kp = text.find(pat);
-        if (kp == std::string::npos) return def_v;
-        const auto col = text.find(':', kp + pat.size());
-        if (col == std::string::npos) return def_v;
-        const auto tpos = text.find("true", col + 1);
-        const auto fpos_b = text.find("false", col + 1);
-        const auto stop = text.find_first_of(",}\n", col + 1);
-        if (tpos != std::string::npos && (stop == std::string::npos || tpos < stop)) return true;
-        if (fpos_b != std::string::npos && (stop == std::string::npos || fpos_b < stop)) return false;
-        return def_v;
+    if (!worker_failure.empty()) return fail(worker_failure);
+    std::ifstream input(mesh_json_path, std::ios::binary);
+    if (!input) return fail("Missing OCCT mesh payload");
+    std::string error;
+    const auto root = lab::json::parse(std::string(std::istreambuf_iterator<char>(input), {}), &error);
+    if (!root || !root->is_object()) return fail("Invalid OCCT mesh payload: " + error);
+    const auto label = [&](const char *key) {
+        const auto *field = root->find(key);
+        return field ? field->get_string() : std::string{};
     };
-    {
-        const auto kp = text.find("\"design_rev_hash\"");
-        if (kp != std::string::npos) {
-            const auto colon = text.find(':', kp + 17);
-            if (colon != std::string::npos) {
-                const char *start = text.c_str() + colon + 1;
-                char *endp = nullptr;
-                const unsigned long long v = std::strtoull(start, &endp, 10);
-                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
-            }
-        }
-    }
-    const std::string err_msg = read_str_field(text, "error", "");
-    const bool ok_flag = read_bool_opt("ok", true) && (read_str_field(text, "status", "") != "failed");
-    const bool brep_ok = read_bool_opt("brep_check_valid", true) && read_bool_opt("is_valid", true);
-    if (!ok_flag) {
-        cache.failed_feature_id = read_str_field(text, "failed_feature", "");
-        const std::string failed_stage = read_str_field(text, "failed_stage", "");
-        std::string full_err = err_msg.empty() ? "Worker build failed" : err_msg;
-        if (!failed_stage.empty() && full_err.find(failed_stage) == std::string::npos) {
-            full_err += " [stage=" + failed_stage + "]";
-        }
-        return mark_failed(full_err);
-    }
-    cache.failed_feature_id.clear();
-
-    const auto v_nums = parse_number_array_section(text, "vertices");
-    const auto i_nums = parse_number_array_section(text, "indices");
-    const auto e_nums = parse_number_array_section(text, "edges");
-    const auto vol_nums = parse_number_array_section(text, "volume_m3");
-    if (v_nums.size() < 21 || i_nums.size() < 3) {
-        return mark_failed(err_msg.empty() ? "Empty tessellation in OCCT payload" : err_msg);
-    }
-
-    cache.vertices.clear();
-    cache.indices.clear();
-    cache.tri_face_ids.clear();
-    cache.edges.clear();
-    cache.faces.clear();
-
-    const std::size_t nv = v_nums.size() / 7;
-    std::vector<int> vert_fids(nv, -1);
-    cache.vertices.reserve(nv);
-    for (std::size_t i = 0; i < nv; ++i) {
-        const std::size_t k = i * 7;
-        cache.vertices.push_back({static_cast<float>(v_nums[k + 0]), static_cast<float>(v_nums[k + 1]),
-                                  static_cast<float>(v_nums[k + 2]), static_cast<float>(v_nums[k + 3]),
-                                  static_cast<float>(v_nums[k + 4]), static_cast<float>(v_nums[k + 5]),
-                                  0.76f, 0.82f, 0.90f, 0.0f});
-        vert_fids[i] = static_cast<int>(std::llround(v_nums[k + 6]));
-    }
-    for (std::size_t i = 0; i + 2 < i_nums.size(); i += 3) {
-        const auto a = static_cast<std::uint32_t>(i_nums[i + 0]);
-        const auto b = static_cast<std::uint32_t>(i_nums[i + 1]);
-        const auto c = static_cast<std::uint32_t>(i_nums[i + 2]);
-        if (a < nv && b < nv && c < nv) {
-            cache.indices.push_back(a); cache.indices.push_back(b); cache.indices.push_back(c);
-            cache.tri_face_ids.push_back(vert_fids[a]);
-        }
-    }
-    for (std::size_t i = 0; i + 6 < e_nums.size(); i += 7) {
-        cache.edges.push_back({static_cast<float>(e_nums[i + 0]), static_cast<float>(e_nums[i + 1]),
-                               static_cast<float>(e_nums[i + 2]), 0.14f, 0.18f, 0.24f});
-        cache.edges.push_back({static_cast<float>(e_nums[i + 3]), static_cast<float>(e_nums[i + 4]),
-                               static_cast<float>(e_nums[i + 5]), 0.14f, 0.18f, 0.24f});
-    }
-
-    auto read_scalar = [&](const char *key, double fallback) -> double {
-        const auto kp = text.find(std::string("\"") + key + "\"");
-        if (kp == std::string::npos) return fallback;
-        const auto cp = text.find(':', kp);
-        if (cp == std::string::npos) return fallback;
-        return std::atof(text.c_str() + cp + 1);
+    const auto flag = [&](const char *key) {
+        const auto *field = root->find(key);
+        return field && field->get_bool();
     };
-    cache.volume_m3 = read_scalar("volume_m3", 0.0);
-    cache.mass_kg = read_scalar("mass_kg", 0.0);
-    const auto cog = parse_number_array_section(text, "center_of_mass_m");
-    if (cog.size() == 3) cache.cog_m = {cog[0], cog[1], cog[2]};
-    cache.healing_applied = read_bool_opt("healing_applied", false);
-    cache.healing_disclosure = read_str_field(text, "healing_summary", "");
+    const auto *revision = root->find("design_rev_hash");
+    std::int64_t value = 0;
+    if (revision && revision->try_i64(value) && value > 0) next.design_rev_hash = static_cast<std::uint64_t>(value);
+    if (!flag("ok") || label("status") == "failed" || !label("error").empty()) {
+        next.failed_feature_id = label("failed_feature");
+        const auto stage = label("failed_stage");
+        error = label("error");
+        if (error.empty()) error = "Worker build failed";
+        if (!stage.empty() && error.find(stage) == std::string::npos) error += " [stage=" + stage + "]";
+        return fail(error);
+    }
+    if (!next.design_rev_hash) return fail("Missing or invalid OCCT design revision");
+    if (!flag("brep_check_valid") || !flag("is_valid") || label("shape_topology_kind") != "SOLID")
+        return fail("OCCT worker did not confirm a valid solid");
+    const auto *volume = root->find("volume_m3");
+    const auto *mass = root->find("mass_kg");
+    if (!volume || !volume->try_double(next.volume_m3) || next.volume_m3 <= 0 ||
+        !mass || !mass->try_double(next.mass_kg) || next.mass_kg <= 0 ||
+        !read_occt_vector(root->find("center_of_mass_m"), next.cog_m))
+        return fail("Invalid OCCT mass properties");
+    const auto *mesh = root->find("tessellation");
+    const auto *count = root->find("face_count");
+    int face_count = 0;
+    if (!mesh || !count || !count->try_int(face_count) || !read_occt_tessellation(*mesh, face_count, next))
+        return fail("Invalid OCCT tessellation");
 
-    // Parse faces list metadata
-    const auto fpos = text.find("\"faces\"");
-    if (fpos != std::string::npos) {
-        std::size_t scan = fpos;
-        while (true) {
-            const auto idp = text.find("\"face_id\"", scan);
-            if (idp == std::string::npos) break;
-            const auto brace_end = text.find('}', idp);
-            if (brace_end == std::string::npos) break;
-            const std::string slice = text.substr(idp, brace_end - idp + 1);
-            BrepFaceMeta fm;
-            fm.face_id = static_cast<int>(std::atoi(slice.c_str() + slice.find(':') + 1));
-            fm.topo_id = read_str_field(slice, "topo_id", "");
-            const auto cm = parse_number_array_section(slice, "center_m");
-            const auto nm = parse_number_array_section(slice, "normal");
-            const auto um = parse_number_array_section(slice, "u_axis");
-            const auto vm = parse_number_array_section(slice, "v_axis");
-            if (cm.size() == 3) fm.center_m = {static_cast<float>(cm[0]), static_cast<float>(cm[1]), static_cast<float>(cm[2])};
-            if (nm.size() == 3) fm.normal = {static_cast<float>(nm[0]), static_cast<float>(nm[1]), static_cast<float>(nm[2])};
-            if (um.size() == 3) fm.u_axis = {static_cast<float>(um[0]), static_cast<float>(um[1]), static_cast<float>(um[2])};
-            if (vm.size() == 3) fm.v_axis = {static_cast<float>(vm[0]), static_cast<float>(vm[1]), static_cast<float>(vm[2])};
-            cache.faces.push_back(fm);
-            scan = brace_end + 1;
-        }
-    }
-    cache.ambiguous_topo_refs.clear();
-    cache.unresolved_topo_refs.clear();
-    const bool valid_brep = !cache.indices.empty() && brep_ok && cache.volume_m3 > 0.0;
-    cache.has_occt_mesh = valid_brep;
-    cache.occt_exact_brep = valid_brep;
-    cache.validity_status = valid_brep ? GeometryValidityStatus::ValidAuthoritative : GeometryValidityStatus::Failed;
-    cache.failure_reason = valid_brep ? "" : "BRepCheck invalid or non-positive volume";
-    if (valid_brep) {
-        cache.last_valid_rev_hash = cache.design_rev_hash;
-        cache.last_valid_available = true;
-        cache.last_valid_vertices = cache.vertices;
-        cache.last_valid_indices = cache.indices;
-        cache.last_valid_tri_face_ids = cache.tri_face_ids;
-        cache.last_valid_edges = cache.edges;
-        cache.last_valid_faces = cache.faces;
-        cache.last_valid_volume_m3 = cache.volume_m3;
-        cache.last_valid_mass_kg = cache.mass_kg;
-        cache.last_valid_cog_m = cache.cog_m;
-    }
-    cache.status_summary = valid_brep
-                               ? ("OCCT B-Rep Ready (" + std::to_string(cache.faces.size()) + " faces, " +
-                                  std::to_string(cache.indices.size() / 3) + " tris)" +
-                                  (cache.healing_applied ? " [HEALED]" : ""))
-                               : ("OCCT B-Rep Failed: " + cache.failure_reason);
-    (void)vol_nums;
-    return cache.has_occt_mesh;
+    next.healing_applied = flag("healing_applied");
+    next.healing_disclosure = label("healing_summary");
+    next.has_occt_mesh = next.occt_exact_brep = true;
+    next.validity_status = GeometryValidityStatus::ValidAuthoritative;
+    next.last_valid_rev_hash = next.last_attempted_rev_hash = next.design_rev_hash;
+    next.last_valid_available = true;
+    next.last_valid_vertices = next.vertices;
+    next.last_valid_indices = next.indices;
+    next.last_valid_tri_face_ids = next.tri_face_ids;
+    next.last_valid_edges = next.edges;
+    next.last_valid_faces = next.faces;
+    next.last_valid_volume_m3 = next.volume_m3;
+    next.last_valid_mass_kg = next.mass_kg;
+    next.last_valid_cog_m = next.cog_m;
+    next.last_valid_healing_applied = next.healing_applied;
+    next.last_valid_healing_disclosure = next.healing_disclosure;
+    next.status_summary = "OCCT B-Rep Ready (" + std::to_string(next.faces.size()) + " faces, " +
+                          std::to_string(next.indices.size() / 3) + " tris)" +
+                          (next.healing_applied ? " [HEALED]" : "");
+    cache = std::move(next);
+    return true;
 }
 
 std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,

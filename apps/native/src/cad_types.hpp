@@ -797,6 +797,8 @@ struct FreeformBrepCache {
     std::vector<BrepFaceMeta> last_valid_faces;
     double last_valid_volume_m3 = 0.0;
     double last_valid_mass_kg = 0.0;
+    bool last_valid_healing_applied = false;
+    std::string last_valid_healing_disclosure;
     std::array<double, 3> last_valid_cog_m{0.0, 0.0, 0.0};
 };
 

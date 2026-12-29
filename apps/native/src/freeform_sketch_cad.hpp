@@ -69,11 +69,11 @@ PickedFaceResult pick_face_under_cursor(const GeneratedCADScene &scene, const Fr
 
 std::string build_freeform_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
                                             const std::filesystem::path &export_dir,
-                                            std::uint64_t design_rev_hash = 0);
+                                            std::uint64_t design_rev_hash);
 
 std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
                                              const std::filesystem::path &export_dir,
-                                             std::uint64_t design_rev_hash = 0);
+                                             std::uint64_t design_rev_hash);
 
 bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
                          const std::string &worker_failure = {});
