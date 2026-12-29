@@ -858,6 +858,34 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
     }
 }
 
+lab::RocketSpaceflightParams rocket_inputs(const AircraftDesignParams &params) {
+    lab::RocketSpaceflightParams rp;
+    if (params.rocket_saturn_v_preset) {
+        rp.dry_mass_stage1_kg = 131000.0;
+        rp.prop_mass_stage1_kg = 2169000.0;
+        rp.isp_stage1_s = 283.5;
+        rp.dry_mass_stage2_kg = 36500.0;
+        rp.prop_mass_stage2_kg = 443000.0;
+        rp.isp_stage2_s = 421.0;
+        rp.dry_mass_stage3_kg = 13500.0;
+        rp.prop_mass_stage3_kg = 109000.0;
+        rp.isp_stage3_s = 421.0;
+        rp.payload_mass_kg = 46000.0;
+        rp.liftoff_thrust_n = 34500000.0;
+        rp.nose_radius_m = 1.20;
+    } else {
+        rp.prop_mass_stage1_kg = std::max(500.0, static_cast<double>(params.rocket_stage1_prop_kg));
+        rp.prop_mass_stage2_kg = std::max(200.0, static_cast<double>(params.rocket_stage2_prop_kg));
+        rp.isp_stage1_s = std::max(120.0, static_cast<double>(params.rocket_isp1_s));
+        rp.payload_mass_kg = std::max(10.0, static_cast<double>(params.payload_mass_kg));
+        rp.liftoff_thrust_n = std::max(10000.0, static_cast<double>(params.rocket_thrust_kn) * 1000.0);
+        rp.nose_radius_m = std::max(0.05, static_cast<double>(params.rocket_nose_radius_m));
+    }
+    rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
+    rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
+    return rp;
+}
+
 } // namespace
 
 std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, int n_per_surface) {
@@ -1891,8 +1919,16 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_oriented_box(out, {-0.92f - stage_sep, fy, fz}, {0.24f, 0.018f, 0.12f}, 0.0f, 0.25f, 0.28f, 0.34f);
         }
         add_cylinder_z(out, {-1.08f - stage_sep, 0.0f, 0.0f}, 0.105f, 0.16f, 18, 0.22f, 0.24f, 0.28f, 0.2f, {0.0f, kPi * 0.5f, 0.0f});
-        // Interstage + Stage 2 + Payload Fairing / Re-entry Heatshield Capsule
-        add_cylinder_z(out, {0.36f, 0.0f, 0.0f}, 0.125f, 0.52f, 20, 0.22f, 0.28f, 0.36f, -0.1f, {0.0f, kPi * 0.5f, 0.0f});
+        // Schematic only. Split the same upper envelope for the fixed three-stage study.
+        const auto rocket = rocket_inputs(params);
+        const bool three_stage = rocket.dry_mass_stage3_kg > 0.0;
+        const float second_center = three_stage ? 0.25f : 0.36f;
+        add_cylinder_z(out, {second_center, 0.0f, 0.0f}, 0.125f, three_stage ? 0.30f : 0.52f,
+                       20, 0.22f, 0.28f, 0.36f, -0.1f, {0.0f, kPi * 0.5f, 0.0f});
+        if (three_stage) {
+            add_cylinder_z(out, {0.51f + 0.45f * stage_sep, 0.0f, 0.0f}, 0.115f, 0.22f,
+                           20, 0.78f, 0.79f, 0.82f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
+        }
         add_fuselage_loft(out, {0.82f + stage_sep * 0.9f, 0.0f, 0.0f}, 0.56f, 0.132f, 0.18f, 0.52f, 0.86f);
         if (stage_sep > 0.02f) {
             add_explode_guide(out, {-0.45f - stage_sep, 0.0f, 0.0f}, {0.82f + stage_sep * 0.9f, 0.0f, 0.0f});
@@ -1908,9 +1944,12 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         out.reference_area_m2 = kPi * 0.135 * 0.135;
         out.aspect_ratio = 8.5;
-        out.assembly_parts.push_back({"stage1_booster", "Al-Li Propellant Tank", 2200.0 + params.rocket_stage1_prop_kg, {-0.45, 0.0, 0.0}});
-        out.assembly_parts.push_back({"stage2_upper", "Vac Merlin / Cryo Stage", 480.0 + params.rocket_stage2_prop_kg, {0.36, 0.0, 0.0}});
-        out.assembly_parts.push_back({"reentry_payload", "TPS Heatshield + Sat", params.payload_mass_kg, {0.82, 0.0, 0.0}});
+        out.assembly_parts.push_back({"stage1_booster", "Booster", rocket.dry_mass_stage1_kg + rocket.prop_mass_stage1_kg, {-0.45, 0.0, 0.0}});
+        out.assembly_parts.push_back({"stage2_upper", "Second stage", rocket.dry_mass_stage2_kg + rocket.prop_mass_stage2_kg, {second_center, 0.0, 0.0}});
+        if (three_stage) {
+            out.assembly_parts.push_back({"stage3_upper", "Third stage", rocket.dry_mass_stage3_kg + rocket.prop_mass_stage3_kg, {0.51, 0.0, 0.0}});
+        }
+        out.assembly_parts.push_back({"reentry_payload", "Payload", rocket.payload_mass_kg, {0.82, 0.0, 0.0}});
     } else if (params.family == VehicleFamily::Airliner) {
         add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m, 0.89f, 0.92f, 0.95f);
         add_lofted_wing(out, {params.root_chord_m * 0.34f, 0.0f, -params.fuselage_radius_m * 0.35f + 0.16f * explode},
@@ -2940,6 +2979,9 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.monte_carlo_passed = 0;
     summary.monte_carlo_limiter.clear();
     summary.rotor_thrust_limit_n = 0.0;
+    summary.rocket_traj_t_s.clear();
+    summary.rocket_traj_alt_km.clear();
+    summary.rocket_traj_q_kpa.clear();
     std::vector<lab::MassPoint> pts;
     std::vector<lab::MassObjectInput> m_objs;
     pts.reserve(scene.assembly_parts.size());
@@ -3190,39 +3232,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.roll_moment_nm = 0.0;
 
     if (params.family == VehicleFamily::RocketSpacecraft) {
-        lab::RocketSpaceflightParams rp;
-        if (params.rocket_saturn_v_preset) {
-            rp.dry_mass_stage1_kg = 131000.0;
-            rp.prop_mass_stage1_kg = 2169000.0;
-            rp.isp_stage1_s = 283.5;
-            rp.dry_mass_stage2_kg = 36500.0;
-            rp.prop_mass_stage2_kg = 443000.0;
-            rp.isp_stage2_s = 421.0;
-            rp.dry_mass_stage3_kg = 13500.0;
-            rp.prop_mass_stage3_kg = 109000.0;
-            rp.isp_stage3_s = 421.0;
-            rp.payload_mass_kg = 46000.0;
-            rp.liftoff_thrust_n = 34500000.0;
-            rp.nose_radius_m = 1.20;
-            rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
-            rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
-        } else {
-            rp.prop_mass_stage1_kg = std::max(500.0, static_cast<double>(params.rocket_stage1_prop_kg));
-            rp.prop_mass_stage2_kg = std::max(200.0, static_cast<double>(params.rocket_stage2_prop_kg));
-            rp.isp_stage1_s = std::max(120.0, static_cast<double>(params.rocket_isp1_s));
-            rp.payload_mass_kg = std::max(10.0, static_cast<double>(params.payload_mass_kg));
-            rp.liftoff_thrust_n = std::max(10000.0, static_cast<double>(params.rocket_thrust_kn) * 1000.0);
-            rp.nose_radius_m = std::max(0.05, static_cast<double>(params.rocket_nose_radius_m));
-            rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
-            rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
-        }
+        auto rp = rocket_inputs(params);
         rp.wind_speed_m_s = wind_mag;
         rp.turbulence_frac = gust_frac;
         const auto rr = lab::evaluate_rocket_and_hypersonics(rp);
         const auto traj = lab::compute_rocket_ascent_trajectory(rp);
-        summary.rocket_traj_t_s.clear();
-        summary.rocket_traj_alt_km.clear();
-        summary.rocket_traj_q_kpa.clear();
         for (const auto &pt : traj) {
             summary.rocket_traj_t_s.push_back(static_cast<float>(pt.time_s));
             summary.rocket_traj_alt_km.push_back(static_cast<float>(pt.altitude_km));
@@ -3300,6 +3314,9 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         const auto jr = lab::evaluate_coupled_jet_cycle(jp);
         if (!jr.valid) {
             summary.skin_temp_c = jr.skin_temp_c;
+            summary.loaded_bus_voltage_v = summary.cutoff_voltage_v = 0.0;
+            summary.hover_or_cruise_current_a = summary.hover_throttle_pct = 0.0;
+            summary.motor_temp_c = summary.inlet_recovery_eta = summary.mach_cone_deg = 0.0;
             summary.thrust_to_weight = 0.0;
             summary.est_endurance_min = 0.0;
             summary.predicted_readiness_pct = 0.0;
@@ -3477,9 +3494,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.hover_or_cruise_current_a = hr.bus_current_a;
         summary.loaded_bus_voltage_v = hp.battery_voltage_v - hr.bus_current_a * 0.04;
         summary.cutoff_voltage_v = hp.battery_voltage_v * 0.78;
-        summary.est_endurance_min = hr.endurance_min;
+        const bool can_hover = hp.mode == 0 && hr.nominal_tw >= 1.0;
+        summary.est_endurance_min = can_hover ? hr.endurance_min : 0.0;
         summary.structural_fos = std::max(0.6, (18.0 * tol_factor) / std::max(1.0, hr.seat_impact_gz));
-        summary.hover_throttle_pct = std::clamp(100.0 / std::max(0.15, hr.nominal_tw * 1.15), 10.0, 140.0);
+        summary.hover_throttle_pct = can_hover ? std::clamp(100.0 / (hr.nominal_tw * 1.15), 10.0, 100.0) : 0.0;
         summary.motor_temp_c = static_cast<double>(params.oat_c) + hr.hover_or_cruise_power_w * 0.0022;
 
         if (!hr.all_modeled_gates_ok) {
@@ -4076,6 +4094,16 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
     mix_f(params.rotor_rpm);
     mix_f(params.mfg_tolerance_pct);
     mix_u64(static_cast<std::uint64_t>(params.wire_awg));
+    if (params.family == VehicleFamily::RocketSpacecraft) {
+        mix_u64(params.rocket_saturn_v_preset);
+        mix_f(params.rocket_stage1_prop_kg);
+        mix_f(params.rocket_stage2_prop_kg);
+        mix_f(params.rocket_isp1_s);
+        mix_f(params.rocket_thrust_kn);
+        mix_f(params.rocket_nose_radius_m);
+        mix_f(params.reentry_speed_km_s);
+        mix_f(params.reentry_alt_km);
+    }
     mix_f(params.wing_tc_ratio);
     mix_f(params.fuel_mass_kg);
     mix_f(params.cargo_mass_kg);

@@ -1452,6 +1452,22 @@ static void check_family_switch_isolation() {
         has_wing |= node.kind == "WingLoft";
     }
     LAB_CHECK(has_wing);
+    LAB_CHECK(wb->evidence.est_endurance_min == 0.0 && wb->evidence.hover_throttle_pct == 0.0);
+    p.human_scale_mode = 0;
+    p.altitude_asl_m = 12500.0f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->evidence.thrust_to_weight < 1.0 && wb->evidence.est_endurance_min == 0.0);
+
+    p.altitude_asl_m = 900.0f;
+    wb->switch_family(VehicleFamily::Airliner);
+    LAB_CHECK(p.altitude_asl_m == 900.0f);
+    wb->switch_family(VehicleFamily::Multirotor);
+    LAB_CHECK(p.altitude_asl_m == 900.0f);
+    LAB_CHECK(wb->new_project(VehicleFamily::Airliner));
+    LAB_CHECK(p.altitude_asl_m == 12500.0f);
+    const float initial_distance = wb->camera.distance_m;
+    wb->fit_camera_to_selection_or_scene();
+    LAB_CHECK(wb->camera.distance_m == initial_distance);
 }
 
 static void check_jet_fuel_loading() {
@@ -1473,6 +1489,8 @@ static void check_jet_fuel_loading() {
     p.jet_ramjet = true;
     wb->rebuild_geometry();
     LAB_CHECK(loaded.mach < 2.0 && loaded.validation_status == "INCONCLUSIVE");
+    LAB_CHECK(loaded.loaded_bus_voltage_v == 0.0 && loaded.hover_or_cruise_current_a == 0.0);
+    LAB_CHECK(loaded.motor_temp_c == 0.0 && loaded.inlet_recovery_eta == 0.0);
     LAB_CHECK(loaded.thrust_to_weight == 0 && loaded.est_endurance_min == 0);
     p.jet_ramjet = false;
     p.fuel_mass_kg = 0;
@@ -2131,7 +2149,17 @@ int main() {
     sat.family = aerolab::VehicleFamily::RocketSpacecraft;
     sat.rocket_saturn_v_preset = true;
     aerolab::LiveEvidenceSummary sat_ev;
-    aerolab::evaluate_live_physics_and_curves(sat, aerolab::build_cad_scene(sat), sat_ev);
+    const auto preset_scene = aerolab::build_cad_scene(sat);
+    aerolab::evaluate_live_physics_and_curves(sat, preset_scene, sat_ev);
+    LAB_CHECK(preset_scene.assembly_parts.size() == 4);
+    double assembly_mass = 0.0;
+    for (const auto &part : preset_scene.assembly_parts) assembly_mass += part.mass_kg;
+    LAB_CHECK(assembly_mass == 2948000.0 && sat_ev.total_mass_kg == assembly_mass);
+    LAB_CHECK(sat_ev.rocket_traj_t_s.back() == 375.0f);
+    auto two_stage = sat;
+    two_stage.rocket_saturn_v_preset = false;
+    LAB_CHECK(aerolab::compute_design_revision_hash(two_stage) != aerolab::compute_design_revision_hash(sat));
+    LAB_CHECK(aerolab::build_cad_scene(two_stage).assembly_parts.size() == 3);
     LAB_CHECK(sat_ev.rocket_orbit_ok && sat_ev.rocket_dv_m_s > 11100.0);
 
     aerolab::AircraftDesignParams air;
@@ -2145,6 +2173,8 @@ int main() {
     air.wing_tc_ratio = 0.095f;
     air.alpha_deg = 2.5f;
     aerolab::LiveEvidenceSummary air_ev;
+    aerolab::evaluate_live_physics_and_curves(air, aerolab::build_cad_scene(air), sat_ev);
+    LAB_CHECK(sat_ev.rocket_traj_t_s.empty() && sat_ev.rocket_traj_alt_km.empty() && sat_ev.rocket_traj_q_kpa.empty());
     aerolab::evaluate_live_physics_and_curves(air, aerolab::build_cad_scene(air), air_ev);
     LAB_CHECK(air_ev.validation_status == "DEVELOPMENT" && air_ev.cabin_delta_p_kpa > 45.0 && air_ev.hoop_fos > 1.5);
 

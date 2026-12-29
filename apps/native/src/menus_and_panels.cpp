@@ -154,8 +154,10 @@ bool edit_precision_int(const char *label, int *val, int min_v, int max_v,
 }
 
 void draw_polar_plot(const LiveEvidenceSummary &ev) {
-    if (ev.rocket_traj_t_s.size() >= 2) {
-        ImGui::TextUnformatted("Rocket Ascent (Alt km [Blue] & q kPa [Orange])");
+    if (ev.rocket_traj_t_s.size() >= 2 && ev.rocket_traj_t_s.back() > 0.0f &&
+        ev.rocket_traj_alt_km.size() == ev.rocket_traj_t_s.size() &&
+        ev.rocket_traj_q_kpa.size() == ev.rocket_traj_t_s.size()) {
+        ImGui::TextWrapped("Illustrative ascent. Altitude in km (blue), dynamic pressure in kPa (orange).");
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 size(std::max(140.0f, avail.x), 118.0f);
         const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -168,32 +170,33 @@ void draw_polar_plot(const LiveEvidenceSummary &ev) {
         const float pad_l = 32.0f, pad_r = 10.0f, pad_t = 10.0f, pad_b = 18.0f;
         const float gx0 = p0.x + pad_l, gx1 = p1.x - pad_r;
         const float gy0 = p0.y + pad_t, gy1 = p1.y - pad_b;
-        const float t_max = std::max(10.0f, ev.rocket_traj_t_s.back());
-        float alt_max = 100.0f, q_max = 35.0f;
+        const float t_max = ev.rocket_traj_t_s.back();
+        float alt_max = 0.0f, q_max = 0.0f;
         for (float a : ev.rocket_traj_alt_km) alt_max = std::max(alt_max, a);
         for (float qk : ev.rocket_traj_q_kpa) q_max = std::max(q_max, qk);
 
         for (std::size_t i = 0; i + 1 < ev.rocket_traj_t_s.size(); ++i) {
             const float u0 = ev.rocket_traj_t_s[i] / t_max;
             const float u1 = ev.rocket_traj_t_s[i + 1] / t_max;
-            const float va0 = std::clamp(ev.rocket_traj_alt_km[i] / alt_max, 0.0f, 1.0f);
-            const float va1 = std::clamp(ev.rocket_traj_alt_km[i + 1] / alt_max, 0.0f, 1.0f);
+            const float va0 = std::clamp(ev.rocket_traj_alt_km[i] / std::max(0.001f, alt_max), 0.0f, 1.0f);
+            const float va1 = std::clamp(ev.rocket_traj_alt_km[i + 1] / std::max(0.001f, alt_max), 0.0f, 1.0f);
             dl->AddLine(ImVec2(gx0 + u0 * (gx1 - gx0), gy1 - va0 * (gy1 - gy0)),
                         ImVec2(gx0 + u1 * (gx1 - gx0), gy1 - va1 * (gy1 - gy0)),
                         IM_COL32(37, 99, 235, 255), 2.2f);
-            const float vq0 = std::clamp(ev.rocket_traj_q_kpa[i] / q_max, 0.0f, 1.0f);
-            const float vq1 = std::clamp(ev.rocket_traj_q_kpa[i + 1] / q_max, 0.0f, 1.0f);
+            const float vq0 = std::clamp(ev.rocket_traj_q_kpa[i] / std::max(0.001f, q_max), 0.0f, 1.0f);
+            const float vq1 = std::clamp(ev.rocket_traj_q_kpa[i + 1] / std::max(0.001f, q_max), 0.0f, 1.0f);
             dl->AddLine(ImVec2(gx0 + u0 * (gx1 - gx0), gy1 - vq0 * (gy1 - gy0)),
                         ImVec2(gx0 + u1 * (gx1 - gx0), gy1 - vq1 * (gy1 - gy0)),
                         IM_COL32(234, 88, 12, 255), 2.0f);
         }
-        char top_lbl[32], q_lbl[32];
+        char top_lbl[32], q_lbl[32], end_lbl[32];
+        std::snprintf(end_lbl, sizeof(end_lbl), "%.0fs", t_max);
         std::snprintf(top_lbl, sizeof(top_lbl), "%.0fkm", alt_max);
         std::snprintf(q_lbl, sizeof(q_lbl), "MaxQ %.0fkPa", q_max);
         dl->AddText(ImVec2(p0.x + 3.0f, gy0), IM_COL32(37, 99, 235, 255), top_lbl);
         dl->AddText(ImVec2(gx1 - 76.0f, gy0), IM_COL32(234, 88, 12, 255), q_lbl);
         dl->AddText(ImVec2(gx0, p1.y - 16.0f), IM_COL32(95, 108, 125, 255), "0s");
-        dl->AddText(ImVec2(gx1 - 36.0f, p1.y - 16.0f), IM_COL32(95, 108, 125, 255), "420s");
+        dl->AddText(ImVec2(gx1 - 36.0f, p1.y - 16.0f), IM_COL32(95, 108, 125, 255), end_lbl);
         ImGui::Dummy(size);
         return;
     }
@@ -1990,6 +1993,8 @@ void AppWorkbench::draw_right_inspector() {
                 changed |= edit_precision_float("Cruise Throt", &params.jet_throttle_pct, 20.0f, 105.0f, 5.0f, "%", "%.0f", "User", 82.0f, &undo_done, before_edit);
                 changed |= edit_precision_float("Wing t/c", &params.wing_tc_ratio, 0.07f, 0.14f, 0.005f, "-", "%.3f", "User", 0.11f, &undo_done, before_edit);
             }
+            if (params.family == VehicleFamily::Airliner || params.family == VehicleFamily::Jet)
+                ImGui::TextDisabled("Wing t/c affects screening only.");
             const char *airfoils[] = {"2412", "0012", "4412", "23012", "6412"};
             ImGui::TextDisabled("NACA Section:");
             for (int a = 0; a < 5; ++a) {
@@ -2020,9 +2025,13 @@ void AppWorkbench::draw_right_inspector() {
             const char *hs_modes[] = {"Human-Scale eVTOL (N-1 + BRS)", "Daedalus HPA (Winged Cruise)", "Bio-Human Flapping (Hover Refusal)"};
             changed |= edit_combo("Phase 2 Study Mode", params.human_scale_mode, hs_modes);
             changed |= edit_precision_float("Pilot Assumed", &params.pilot_mass_kg, 40.0f, 135.0f, 1.0f, "kg", "%.1f", "Est", 78.0f, &undo_done, before_edit);
-            changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8, before_edit);
-            changed |= edit_precision_float("Arm Radius", &params.arm_length_m, 0.85f, 4.50f, 0.10f, "m", "%.2f", "User", 1.85f, &undo_done, before_edit);
-            changed |= edit_precision_float("Rotor Dia", &params.prop_diameter_m, 0.45f, 3.00f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
+            if (params.human_scale_mode == 0) {
+                changed |= edit_precision_int("Redundant Rotors", &params.rotor_count, 4, 32, "ea", "User", 8, before_edit);
+                changed |= edit_precision_float("Arm Radius", &params.arm_length_m, 0.85f, 4.50f, 0.10f, "m", "%.2f", "User", 1.85f, &undo_done, before_edit);
+                changed |= edit_precision_float("Rotor Dia", &params.prop_diameter_m, 0.45f, 3.00f, 0.05f, "m", "%.2f", "User", 1.20f, &undo_done, before_edit);
+            } else {
+                ImGui::TextDisabled("Retained power system mass included");
+            }
             changed |= edit_precision_float("BRS Canopy", &params.brs_canopy_area_m2, 20.0f, 250.0f, 2.0f, "m2", "%.1f", "User", 65.0f, &undo_done, before_edit);
             changed |= edit_precision_float("BRS Deploy Alt", &params.brs_deploy_alt_m, 15.0f, 250.0f, 5.0f, "m", "%.0f", "User", 45.0f, &undo_done, before_edit);
             changed |= edit_precision_float("Seat Crush", &params.seat_stroke_m, 0.05f, 0.55f, 0.02f, "m", "%.2f", "User", 0.25f, &undo_done, before_edit);
@@ -2205,10 +2214,14 @@ void AppWorkbench::draw_right_inspector() {
             changed |= edit_precision_float("Descent Rate", &params.heli_descent_m_s, -10.0f, 5.0f, 0.2f, "m/s", "%.1f", "User", 0.0f, &undo_done, before_edit);
         } else if (params.family == VehicleFamily::RocketSpacecraft) {
             changed |= edit_checkbox("Saturn V 3-Stage AS-506", &params.rocket_saturn_v_preset);
-            changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 50.0f, 50000.0f, 50.0f, "kg", "%.0f", "User", 500.0f, &undo_done, before_edit);
-            changed |= edit_precision_float("Stage 1 Prop", &params.rocket_stage1_prop_kg, 2000.0f, 35000.0f, 250.0f, "kg", "%.0f", "User", 12000.0f, &undo_done, before_edit);
-            changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
-            changed |= edit_precision_float("Nose Heatshield R", &params.rocket_nose_radius_m, 0.15f, 1.60f, 0.05f, "m", "%.2f", "User", 0.45f, &undo_done, before_edit);
+            if (params.rocket_saturn_v_preset) {
+                ImGui::TextWrapped("Fixed three-stage inputs. The view is schematic. Clear the preset to edit the two-stage design.");
+            } else {
+                changed |= edit_precision_float("Payload Mass", &params.payload_mass_kg, 50.0f, 50000.0f, 50.0f, "kg", "%.0f", "User", 500.0f, &undo_done, before_edit);
+                changed |= edit_precision_float("Stage 1 Prop", &params.rocket_stage1_prop_kg, 2000.0f, 35000.0f, 250.0f, "kg", "%.0f", "User", 12000.0f, &undo_done, before_edit);
+                changed |= edit_precision_float("Thrust", &params.rocket_thrust_kn, 150.0f, 750.0f, 10.0f, "kN", "%.0f", "User", 280.0f, &undo_done, before_edit);
+                changed |= edit_precision_float("Nose Heatshield R", &params.rocket_nose_radius_m, 0.15f, 1.60f, 0.05f, "m", "%.2f", "User", 0.45f, &undo_done, before_edit);
+            }
             changed |= edit_precision_float("Re-entry", &params.reentry_speed_km_s, 2.0f, 11.2f, 0.2f, "km/s", "%.2f", "User", 7.8f, &undo_done, before_edit);
             explode_slider();
         }
@@ -2253,7 +2266,15 @@ void AppWorkbench::draw_right_inspector() {
             fmt_compact(tw_buf, sizeof(tw_buf), evidence.thrust_to_weight);
             ImGui::Text("Mass: %s kg | T/W: %sx", m_buf, tw_buf);
         }
-        if (uses_wing_propeller(params.family)) {
+        const bool invalid_jet = params.family == VehicleFamily::Jet && evidence.loaded_bus_voltage_v <= 0.0;
+        const bool human_wing = params.family == VehicleFamily::HumanScale && params.human_scale_mode != 0;
+        if (invalid_jet) {
+            ImGui::TextWrapped("%s", evidence.status_detail.c_str());
+        } else if (human_wing) {
+            ImGui::TextDisabled("Wing study. Hover unavailable.");
+        } else if (params.family == VehicleFamily::HumanScale && evidence.thrust_to_weight < 1.0) {
+            ImGui::TextDisabled("Hover unavailable. T/W below 1.");
+        } else if (uses_wing_propeller(params.family)) {
             ImGui::TextDisabled("Static T/W: UNVERIFIED_ESTIMATE");
             if (evidence.thrust_to_weight > 0.0 && evidence.loaded_bus_voltage_v >= evidence.cutoff_voltage_v)
                 ImGui::Text("Cruise estimate: %.1f min", evidence.est_endurance_min);
@@ -2264,7 +2285,7 @@ void AppWorkbench::draw_right_inspector() {
         } else if (params.family != VehicleFamily::RocketSpacecraft && params.family != VehicleFamily::CustomPart) {
             ImGui::Text("Throt: %.0f%% | Hover: %.0f min", evidence.hover_throttle_pct, evidence.est_endurance_min);
         }
-        if (params.family != VehicleFamily::RocketSpacecraft && params.family != VehicleFamily::CustomPart)
+        if (!invalid_jet && !human_wing && params.family != VehicleFamily::RocketSpacecraft)
             ImGui::Text("Pack: %.1f V | %.1f A | %.0f C", evidence.loaded_bus_voltage_v, evidence.hover_or_cruise_current_a, evidence.motor_temp_c);
         fmt_compact(rho_buf, sizeof(rho_buf), evidence.air_density_kg_m3);
         const bool use_study = evidence.cfd_fea_solved || params.family == VehicleFamily::CustomPart;
@@ -2281,7 +2302,7 @@ void AppWorkbench::draw_right_inspector() {
         ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
                     evidence.resonance_safe ? "No Res" : "RES RISK");
         if (params.family == VehicleFamily::RocketSpacecraft) {
-            ImGui::Text("Delta-V: %.0f m/s | Orbit: %s", evidence.rocket_dv_m_s, evidence.rocket_orbit_ok ? "LEO OK" : "Suborbital");
+            ImGui::Text("Delta-V estimate: %.0f m/s", evidence.rocket_dv_m_s);
             ImGui::Text("TPS: %.0f C | Kn: %.4f", evidence.rocket_tps_c, evidence.rocket_kn);
         } else {
             ImGui::Text("SPL: %.1f dBA | RF: %.1f dB | RCS: %.1f dBsm", evidence.spl_dba, evidence.rf_margin_db, evidence.rcs_dbsm);
@@ -2289,13 +2310,14 @@ void AppWorkbench::draw_right_inspector() {
         if (params.family == VehicleFamily::Helicopter) {
             ImGui::Text("mu: %.2f | Gyro: %.1f Nm | VRS: %s", evidence.heli_mu, evidence.heli_gyro_nm, evidence.heli_vrs ? "FAIL" : "OK");
         } else if (params.family == VehicleFamily::Jet) {
-            ImGui::Text("M: %.2f | MDD: %.2f | eta_r: %.3f | T_aw: %.0fC", evidence.mach, evidence.m_dd, evidence.inlet_recovery_eta, evidence.skin_temp_c);
+            if (invalid_jet) ImGui::Text("M: %.2f | T_aw: %.0fC", evidence.mach, evidence.skin_temp_c);
+            else ImGui::Text("M: %.2f | MDD: %.2f | eta_r: %.3f | T_aw: %.0fC", evidence.mach, evidence.m_dd, evidence.inlet_recovery_eta, evidence.skin_temp_c);
         } else if (params.family == VehicleFamily::Airliner) {
             ImGui::Text("M: %.2f | Cabin dP: %.1fkPa | Hoop FoS: %.2fx", evidence.mach, evidence.cabin_delta_p_kpa, evidence.hoop_fos);
         } else if (params.family == VehicleFamily::HumanScale) {
-            ImGui::Text("N-1 T/W: %.2fx (%s) | BRS Sink: %.2f m/s (%s)", evidence.human_n1_tw,
-                        evidence.human_n1_ok ? "OK" : "FAIL", evidence.human_brs_sink_m_s,
-                        evidence.human_brs_ok ? "OK" : "FAIL");
+            if (!human_wing)
+                ImGui::Text("N-1 T/W: %.2fx (%s)", evidence.human_n1_tw, evidence.human_n1_ok ? "OK" : "FAIL");
+            ImGui::Text("BRS Sink: %.2f m/s (%s)", evidence.human_brs_sink_m_s, evidence.human_brs_ok ? "OK" : "FAIL");
             ImGui::Text("Eiband Seat Impact: %.1f G (%s) | No Crewed Auth", evidence.human_seat_gz,
                         evidence.human_eiband_ok ? "<=15G OK" : "FAIL");
         } else if (params.family == VehicleFamily::CargoUAV) {

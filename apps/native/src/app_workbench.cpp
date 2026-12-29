@@ -338,6 +338,8 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     const DisplayUnitSystem keep_units = params.unit_system;
     params = AircraftDesignParams{};
     params.unit_system = keep_units;
+    // Only a new project owns the environment. Family changes retain the user's test conditions.
+    if (family == VehicleFamily::Airliner) params.altitude_asl_m = 12500.0f;
     if (family == VehicleFamily::Multirotor)
         params.nonlinear_fea_mode = static_cast<int>(lab::NonlinearFeaMode::TotalLagrangianElastic);
     freeform_ui = FreeformSketchUiState{};
@@ -1606,13 +1608,11 @@ void AppWorkbench::apply_family(VehicleFamily family) {
         params.jet_throttle_pct = 86.0f;
         params.jet_afterburner = false;
         params.jet_ramjet = false;
-        params.altitude_asl_m = 12500.0f;
         params.airspeed_m_s = 250.8f;
         params.alpha_deg = 2.5f;
         params.airfoil_code = "2412";
         params.screw_size_idx = 5;
         params.wire_awg = 10;
-        camera.distance_m = 3.25f;
     } else if (family == VehicleFamily::HumanScale) {
         params.project_name = "Human-Scale Flight Study";
         // The estimated HV system has no equivalent in the small UAV catalog.
@@ -1648,6 +1648,7 @@ void AppWorkbench::apply_family(VehicleFamily family) {
     }
     init_default_mates_for_params(params);
     rebuild_geometry();
+    if (family == VehicleFamily::Airliner) fit_camera_to_selection_or_scene();
 }
 
 void AppWorkbench::push_undo_snapshot() {
@@ -1718,7 +1719,12 @@ void AppWorkbench::sync_feature_tree() {
         feature_tree.push_back({"fwing_elevons", "Coupled Elevons + Pusher", "RotorArray"});
     } else if (params.family == VehicleFamily::RocketSpacecraft) {
         feature_tree.push_back({"rkt_s1", "Stage 1 Booster + Grid/Stabilizer Fins", "Fuselage"});
-        feature_tree.push_back({"rkt_s2", "Stage 2 Upper + Payload Heatshield", "Fuselage"});
+        if (params.rocket_saturn_v_preset) {
+            feature_tree.push_back({"rkt_s2", "Stage 2 (schematic)", "Fuselage"});
+            feature_tree.push_back({"rkt_s3", "Stage 3 + Payload (schematic)", "Fuselage"});
+        } else {
+            feature_tree.push_back({"rkt_s2", "Stage 2 Upper + Payload Heatshield", "Fuselage"});
+        }
     } else if (params.family == VehicleFamily::Airliner) {
         feature_tree.push_back({"air_fuse", "Pressurized Tube + Cockpit Loft", "Fuselage"});
         feature_tree.push_back({"air_wing", "NASA CRM Supercritical Swept Wing", "WingLoft"});
