@@ -1242,7 +1242,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
     const DocumentIdentityMeta *meta,
     double duration_s,
     InventionExperimentMode mode) const {
-    const double fuselage_mass = std::max(0.0, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg));
+    const bool synthetic_mode = (mode == InventionExperimentMode::SyntheticConceptScreening);
+    const double fuselage_mass = std::max(0.0, static_cast<double>(params.frame_mass_kg) + static_cast<double>(params.battery_mass_kg));
     const double payload_mass = std::max(0.0, static_cast<double>(params.payload_mass_kg));
     const double arm_len = std::max(0.08, static_cast<double>(params.arm_length_m));
     const double span_m = static_cast<double>(params.wingspan_m);
@@ -1251,18 +1252,22 @@ std::string WorkerIPC::build_custom_invention_payload_json(
     const double mean_c = std::max(0.04, 0.5 * (root_c + tip_c));
     const double wing_area = std::max(0.02, span_m * mean_c);
     const bool include_wing = (params.family == VehicleFamily::FixedWing ||
+                               (!synthetic_mode && params.family == VehicleFamily::Seaplane) ||
                                params.family == VehicleFamily::VTOL ||
                                params.family == VehicleFamily::FlyingWing ||
                                params.family == VehicleFamily::MorphingWing ||
                                params.family == VehicleFamily::Tailsitter ||
                                params.family == VehicleFamily::CustomPart) &&
                               (span_m > 0.1 && root_c > 0.02);
-    const double wing_mass = std::max(0.15, 0.35 * std::max(0.1, fuselage_mass));
+    const bool wing_prop = uses_wing_propeller(params.family);
+    // The authoritative frame already includes the wing. Split its mass only once.
+    const double wing_mass = synthetic_mode ? std::max(0.15, 0.35 * std::max(0.1, fuselage_mass))
+        : !include_wing ? 0.0 : wing_prop ? wing_propeller_layout(params).wing_mass_kg
+        : 0.35 * params.frame_mass_kg;
     const std::string geom_rev = (meta && !meta->revision_id.empty()) ? meta->revision_id : "rev1";
     const int doc_rev_num = meta ? meta->document_revision : 1;
     const std::string proj_id = (meta && !meta->project_id.empty()) ? meta->project_id : "unsaved-local-project";
     const std::string input_sha = meta ? meta->engineering_input_sha256 : "";
-    const bool synthetic_mode = (mode == InventionExperimentMode::SyntheticConceptScreening);
 
     std::ostringstream oss;
     oss << std::setprecision(15)
@@ -1285,7 +1290,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
         << "    \"backend_id\": \"" << (meta ? json_escape(meta->experiment_backend_id) : "lab_core") << "\",\n"
         << "    \"duration_s\": " << std::max(0.25, duration_s) << "\n"
         << "  },\n"
-        << "  \"fuselage_mass_kg\": " << (synthetic_mode ? std::max(0.1, fuselage_mass) : fuselage_mass) << ",\n"
+        << "  \"fuselage_mass_kg\": " << (synthetic_mode ? std::max(0.1, fuselage_mass) : fuselage_mass - wing_mass) << ",\n"
         << "  \"payload_mass_kg\": " << payload_mass << ",\n";
 
     if (synthetic_mode) {
@@ -1484,31 +1489,30 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             }
             oss << "}";
         }
-    } else if (params.family == VehicleFamily::CustomPart) {
-        // Authoritative standalone/custom physical objects have zero category-fabricated rotors unless authored explicitly.
-    } else {
-        const int nr = std::max(0, std::min(params.rotor_count, 32));
-        constexpr double kPiInv = 3.14159265358979323846;
-        const double tilt_rad = (params.family == VehicleFamily::VTOL)
-            ? (static_cast<double>(params.vtol_tilt_deg) * kPiInv / 180.0)
-            : 0.0;
-        const std::array<double, 3> fdir{std::sin(tilt_rad), 0.0, std::cos(tilt_rad)};
-        const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(
-            params.active_propulsion_part_id, static_cast<double>(params.motor_mass_kg));
-        for (int i = 0; i < nr; ++i) {
-            const double ang = (nr == 1)
-                ? 0.0
-                : ((kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr));
-            const double rx = (nr == 1) ? 0.0 : arm_len * std::cos(ang);
-            const double ry = (nr == 1) ? 0.0 : arm_len * std::sin(ang);
-            const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+    } else if (params.rotor_count > 0) {
+        std::vector<RotorOccurrenceSpec> drives;
+        if (wing_prop) {
+            const auto [x, y, z] = wing_propeller_layout(params).hub_m;
+            drives.push_back({"wing_propeller", {x, y, z}, {1.0, 0.0, 0.0}});
+        } else if (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::CargoUAV ||
+                   params.family == VehicleFamily::VTOL) {
+            // Loose inserted propellers are not powered template motors.
+            auto airframe = params;
+            airframe.inserted_parts.clear();
+            drives = build_cad_analysis_scene(airframe).installed_rotors;
+        }
+        const auto cap = resolve_authoritative_rotor_capability(params.active_propulsion_part_id, params.motor_mass_kg);
+        for (const auto &drive : drives) {
+            const auto &[x, y, z] = drive.center_m;
+            const auto &[ax, ay, az] = drive.thrust_axis;
+            const double yaw_coeff = -drive.spin_direction * drive.torque_per_thrust_nm_n * az;
             emit_comma_if_needed();
-            oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
-                << rx << ", " << ry << ", 0.02], \"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2]
+            oss << "    {\"id\": \"" << json_escape(drive.id) << "\", \"kind\": \"rotor\", \"pos_m\": ["
+                << x << ", " << y << ", " << z << "], \"force_dir\": [" << ax << ", " << ay << ", " << az
                 << "], \"yaw_torque_per_n\": " << yaw_coeff
-                << ", \"yaw_torque_provenance\": \"ASSUMED_DEFAULT_YAW_TORQUE_COEFF\""
-                << ", \"placement_provenance\": \"PARAMETRIC_CIRCLE_PLACEMENT_ESTIMATE\""
-                << ", \"mass_kg\": " << cap.mass_kg
+                << ", \"yaw_torque_provenance\": \"TEMPLATE_AXIS_PROJECTION_ESTIMATE\""
+                << ", \"placement_provenance\": \"PARAMETRIC_TEMPLATE\""
+                << ", \"mass_kg\": " << params.motor_mass_kg
                 << ", \"propulsion_data_available\": " << (cap.data_available ? "true" : "false")
                 << ", \"data_source\": \"" << json_escape(cap.data_source) << "\""
                 << ", \"model_id\": \"" << json_escape(cap.model_id) << "\""

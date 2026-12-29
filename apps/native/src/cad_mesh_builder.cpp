@@ -1574,7 +1574,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                         8.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false, 0.0f, is_analysis ? 0.0f : (params.rc_pitch * 15.0f));
         add_oriented_box(out, {-params.fuselage_length_m * 0.44f - 0.24f * explode, 0.0f, params.fuselage_radius_m * 1.45f + 0.14f * explode},
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.16f}, 0.0f, 0.72f, 0.77f, 0.83f);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.51f + 0.22f * explode, 0.0f, 0.0f},
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx + 0.22f * explode, hy, hz},
                               wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
         // Chin EO/IR gimbal ball turret + Tricycle wheeled landing gear (Predator / Recon style)
         const float eo_x = params.fuselage_length_m * 0.34f;
@@ -1596,7 +1598,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, params.frame_mass_kg * 0.55, {0.0, 0.0, 0.04}});
+        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, layout.wing_mass_kg, {0.0, 0.0, 0.04}});
         out.assembly_parts.push_back({"fuselage_pod", "Composite Shell", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}});
         out.assembly_parts.push_back({"propulsion_pack", "Motor + LiPo", params.battery_mass_kg + params.motor_mass_kg, {0.15, 0.0, 0.0}});
         out.assembly_parts.push_back({"payload_avionics", "IMU + GNSS", params.payload_mass_kg, {-0.05, 0.0, 0.0}});
@@ -1633,7 +1635,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                         6.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false);
         add_oriented_box(out, {-params.fuselage_length_m * 0.44f, 0.0f, 0.28f},
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.15f}, 0.0f, 0.72f, 0.77f, 0.83f);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.51f, 0.0f, 0.14f},
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
                               wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false);
         // Twin stepped V-hull floats + tubular mounting struts + calm water surface lines
         const float f_len = std::max(0.75f, params.fuselage_length_m * 0.95f);
@@ -1652,7 +1656,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, params.frame_mass_kg * 0.45, {0.0, 0.0, 0.24}});
+        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, layout.wing_mass_kg, {0.0, 0.0, 0.24}});
         out.assembly_parts.push_back({"twin_stepped_floats", "Hydro Hull + Struts", params.frame_mass_kg * 0.55, {0.0, 0.0, -0.14}});
         out.assembly_parts.push_back({"propulsion_pack", "Catalog Motor + LiPo", params.battery_mass_kg + params.motor_mass_kg, {0.18, 0.0, 0.12}});
         out.assembly_parts.push_back({"payload_avionics", "IMU + GNSS", params.payload_mass_kg, {-0.05, 0.0, 0.14}});
@@ -1780,12 +1784,14 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         add_lofted_wing(out, {-params.fuselage_length_m * 0.36f, 0.0f, 0.02f},
                         t_span, params.root_chord_m * 0.58f, params.tip_chord_m * 0.45f,
                         18.0f, params.tail_tilt_deg, 0.0f, "0012", 0.52f, 0.64f, 0.78f, false);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.45f, 0.0f, 0.0f},
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
                               wing_propeller_diameter_m(params), params.prop_pitch_deg, 2, kPi * 0.5f, false);
         const double area_eff = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m * (1.0 - 0.30 * tuck);
         out.reference_area_m2 = area_eff;
         out.aspect_ratio = (span_eff * span_eff) / std::max(0.01, area_eff);
-        out.assembly_parts.push_back({"morphing_wing_feathers", "CFRP + PA12 Flexures", params.frame_mass_kg, {0.0, 0.0, 0.03}});
+        out.assembly_parts.push_back({"morphing_wing_feathers", "CFRP + PA12 Flexures", layout.wing_mass_kg, {0.0, 0.0, 0.03}});
         // Preserve the existing 1.4 * motor_mass budget, placing the declared
         // motor at the propeller hub. The residual servo mass is an estimate.
         out.assembly_parts.push_back({"morph_propulsion", "Motor", params.motor_mass_kg,
@@ -1870,12 +1876,14 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             const float wx = params.root_chord_m * 0.45f - std::abs(sy) * std::tan(params.sweep_deg * kPi / 180.0f) - params.tip_chord_m * 0.5f;
             add_oriented_box(out, {wx, sy, 0.055f}, {params.tip_chord_m * 1.15f, 0.014f, 0.13f}, 0.0f, 0.86f, 0.45f, 0.16f);
         }
-        add_twisted_propeller(out, {-params.root_chord_m * 0.72f, 0.0f, 0.0f},
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
                               wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"swept_flying_wing", "Reflex Airfoil Core", params.frame_mass_kg, {0.0, 0.0, 0.0}});
+        out.assembly_parts.push_back({"swept_flying_wing", "Reflex Airfoil Core", layout.wing_mass_kg, {0.0, 0.0, 0.0}});
         out.assembly_parts.push_back({"pusher_propulsion", "Catalog Motor + Esc", params.motor_mass_kg, {-0.20, 0.0, 0.0}});
         out.assembly_parts.push_back({"battery_pack", "4S Flight Pack", params.battery_mass_kg, {0.10, 0.0, 0.0}});
         out.assembly_parts.push_back({"fpv_avionics", "FC + GPS + Servo", params.payload_mass_kg, {0.02, 0.0, 0.02}});
@@ -2878,6 +2886,21 @@ bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCA
 bool uses_wing_propeller(VehicleFamily family) {
     return family == VehicleFamily::FixedWing || family == VehicleFamily::Seaplane ||
            family == VehicleFamily::FlyingWing || family == VehicleFamily::MorphingWing;
+}
+
+WingPropellerLayout wing_propeller_layout(const AircraftDesignParams &p) {
+    switch (p.family) {
+    case VehicleFamily::FixedWing:
+        return {{p.fuselage_length_m * 0.51f, 0.0f, 0.0f}, p.frame_mass_kg * 0.55};
+    case VehicleFamily::Seaplane:
+        return {{p.fuselage_length_m * 0.51f, 0.0f, 0.14f}, p.frame_mass_kg * 0.45};
+    case VehicleFamily::MorphingWing:
+        return {{p.fuselage_length_m * 0.45f, 0.0f, 0.0f}, p.frame_mass_kg};
+    case VehicleFamily::FlyingWing:
+        return {{-p.root_chord_m * 0.72f, 0.0f, 0.0f}, p.frame_mass_kg};
+    default:
+        return {};
+    }
 }
 
 static double apply_project_thrust_limit(const AircraftDesignParams &p, double estimated_thrust_n) {

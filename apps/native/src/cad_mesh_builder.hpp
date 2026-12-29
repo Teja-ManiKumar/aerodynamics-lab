@@ -13,6 +13,11 @@ bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCA
 
 // Single-prop wing templates share one disk definition across geometry and screening.
 bool uses_wing_propeller(VehicleFamily family);
+struct WingPropellerLayout {
+    std::array<float, 3> hub_m;
+    double wing_mass_kg;
+};
+WingPropellerLayout wing_propeller_layout(const AircraftDesignParams &params);
 double wing_static_thrust_estimate_n(const AircraftDesignParams &params,
                                      const GeneratedCADScene &scene, double density_kg_m3);
 

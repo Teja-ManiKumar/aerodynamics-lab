@@ -1604,7 +1604,45 @@ static void check_native_flight_status() {
     LAB_CHECK(!rejected.last_ok && rejected.job_id.empty() && rejected.document_revision == 2);
 }
 
+static void check_invention_template_drives() {
+    using namespace aerolab;
+    WorkerIPC ipc(detect_repo_root());
+    AircraftDesignParams p;
+    p.active_propulsion_part_id = "motor_ecoii_2807_1300kv";
+    p.motor_mass_kg = 0.103f;
+    p.rotor_count = 4;
+    p.family = VehicleFamily::FixedWing;
+    const auto payload = [&]() {
+        const auto obj = lab::json::parse(ipc.build_custom_invention_payload_json(p, nullptr, 1.0));
+        LAB_CHECK(obj && obj->find("effectors") && obj->find("effectors")->as_array());
+        return *obj;
+    };
+    const auto trainer = payload();
+    const auto &props = *trainer.find("effectors")->as_array();
+    LAB_CHECK(props.size() == 1);
+    const auto &prop = props.front();
+    LAB_CHECK(lab::json::serialize_jcs(*prop.find("force_dir")) == "[1,0,0]");
+    double x = 0, motor = 0, body = 0, wing = 0;
+    LAB_CHECK(prop.find("pos_m")->as_array()->front().try_double(x));
+    LAB_CHECK(std::abs(x - p.fuselage_length_m * 0.51) < 1e-6);
+    LAB_CHECK(prop.find("mass_kg")->try_double(motor) && std::abs(motor - p.motor_mass_kg) < 1e-6);
+    LAB_CHECK(trainer.find("fuselage_mass_kg")->try_double(body));
+    LAB_CHECK(trainer.find("surfaces")->as_array()->front().find("mass_kg")->try_double(wing));
+    LAB_CHECK(std::abs(body + wing - p.frame_mass_kg - p.battery_mass_kg) < 1e-6);
+
+    p.family = VehicleFamily::Jet;
+    LAB_CHECK(payload().find("effectors")->as_array()->empty());
+    p.family = VehicleFamily::VTOL;
+    p.vtol_tilt_deg = 45.0f;
+    const auto vtol = payload();
+    const auto &ducts = *vtol.find("effectors")->as_array();
+    LAB_CHECK(ducts.size() == 4);
+    LAB_CHECK(ducts[0].find("force_dir")->as_array()->front().try_double(x) && x > 0.7);
+    LAB_CHECK(ducts[1].find("force_dir")->as_array()->front().try_double(x) && x == 0.0);
+}
+
 int main() {
+    check_invention_template_drives();
     check_jet_fuel_loading();
     check_native_flight_status();
     check_custom_propeller_installation();
