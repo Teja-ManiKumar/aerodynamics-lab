@@ -771,7 +771,15 @@ void AppWorkbench::draw_menu_bar() {
             ipc_->launch_python_command("layout-bom", ipc_->build_project_payload_json(params));
         }
         if (ImGui::MenuItem("Run Multiphysics Audit (Acoustics / VRS / Cav / RCS)")) {
-            ipc_->launch_python_command("multiphysics-audit", ipc_->build_project_payload_json(params));
+            auto request = lab::json::parse(ipc_->build_project_payload_json(params));
+            if (!request || !(evidence.total_mass_kg > 0.0) || !std::isfinite(evidence.total_mass_kg)) {
+                export_banner = "Multiphysics audit refused. Check project inputs and assembly mass.";
+            } else {
+                request->set("mass_kg", evidence.total_mass_kg);
+                if (ipc_->launch_python_command("multiphysics-audit", lab::json::serialize_pretty(*request)))
+                    export_banner.clear();
+                else export_banner = "Could not start multiphysics audit.";
+            }
         }
         ImGui::EndMenu();
     }
@@ -812,8 +820,9 @@ void AppWorkbench::draw_menu_bar() {
         }
         ImGui::Separator();
         if (ImGui::MenuItem("HIL Software Probe (MAVLink Codec and Port List)")) {
-            ipc_->launch_python_command("hil-probe", "{\"mode\": \"live_serial\", \"rc_throttle\": 0.58}");
-            show_part_export_modal = true;
+            if (ipc_->launch_python_command("hil-probe", "{\"mode\": \"live_serial\", \"rc_throttle\": 0.58}"))
+                export_banner.clear();
+            else export_banner = "Could not start HIL software probe.";
         }
         ImGui::EndMenu();
     }

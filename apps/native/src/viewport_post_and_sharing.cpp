@@ -5,6 +5,7 @@
 #include "lab/ecosystem_bridges.hpp"
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/peer_bundle.hpp"
+#include "lab/engineering_document.hpp"
 
 #include <imgui.h>
 
@@ -369,9 +370,10 @@ void draw_interactive_xy_chart(
 void draw_live_polar_and_convergence_window(
     AircraftDesignParams &params,
     EmbeddedCfdFeaCache &cache,
-    std::atomic<bool> &cfd_cancel_flag) {
+    std::atomic<bool> &cfd_cancel_flag,
+    std::string &export_banner) {
     if (!params.open_polar_convergence) return;
-    ImGui::SetNextWindowSize(ImVec2(580.0f, 440.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(580.0f, 540.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Live VLM Polars & CFD Convergence Monitor", &params.open_polar_convergence)) {
         ImGui::End();
         return;
@@ -391,17 +393,24 @@ void draw_live_polar_and_convergence_window(
     cache.live_vlm_polar = lab::solve_vlm_live_polar(ws);
 
     const auto &vp = cache.live_vlm_polar;
-    ImGui::Text("C++20 Live VLM (%.2f ms): CL=%.3f  CD=%.4f  L/D=%.1f  e=%.3f  SM=%.1f%% MAC",
+    ImGui::TextWrapped("Isolated wing screening (unvalidated). Uses wing parameters only.");
+    ImGui::TextWrapped("Live VLM (%.2f ms)  CL=%.3f  CD=%.4f  L/D=%.1f  e=%.3f  SM=%.1f%% MAC",
                 vp.elapsed_ms, vp.cl, vp.cd_total, vp.cl / std::max(1e-5, vp.cd_total), vp.oswald_e, vp.static_margin_pct);
-    ImGui::SameLine();
+    ImGui::BeginDisabled(!vp.valid || vp.alpha_sweep_deg.empty());
     if (ImGui::SmallButton("Export Polar CSV")) {
-        const auto ed = lab::resolve_writable_state_dir({}, "exports");
-        std::ofstream pf(lab::to_fs_path(ed / "vlm_polar.csv"), std::ios::trunc);
-        pf << "alpha_deg,CL,CD,Cm\n";
+        const auto path = lab::resolve_writable_state_dir({}, "exports") / "vlm_polar.csv";
+        std::ostringstream pf;
+        pf << "alpha_deg,CL,CD,Cm,scope,physical_validation_status\n";
         for (std::size_t i = 0; i < vp.alpha_sweep_deg.size(); ++i) {
-            pf << vp.alpha_sweep_deg[i] << "," << vp.cl_sweep[i] << "," << vp.cd_sweep[i] << "," << vp.cm_sweep[i] << "\n";
+            pf << vp.alpha_sweep_deg[i] << "," << vp.cl_sweep[i] << "," << vp.cd_sweep[i] << "," << vp.cm_sweep[i]
+               << ",ISOLATED_WING,UNVALIDATED\n";
         }
+        const auto label = path.u8string();
+        export_banner = pf && lab::atomic_write_file(path, pf.str()).ok
+            ? "Exported isolated wing polar to " + std::string(label.begin(), label.end())
+            : "Polar export failed. Check the export directory.";
     }
+    ImGui::EndDisabled();
     if (!vp.cl_sweep.empty()) {
         std::vector<float> cd_scaled(vp.cd_sweep.size());
         for (std::size_t i = 0; i < vp.cd_sweep.size(); ++i) cd_scaled[i] = 10.0f * vp.cd_sweep[i];
@@ -421,7 +430,7 @@ void draw_live_polar_and_convergence_window(
     }
     if (!cache.live_residuals.empty()) {
         const auto &last_r = cache.live_residuals.back();
-        ImGui::Text("Latest Iter %d: log10(Mass)=%.2f log10(Mom)=%.2f log10(E)=%.2f | CL=%.3f CD=%.4f",
+        ImGui::TextWrapped("Latest Iter %d: log10(Mass)=%.2f log10(Mom)=%.2f log10(E)=%.2f | CL=%.3f CD=%.4f",
                     last_r.iter, last_r.log10_mass_res, last_r.log10_mom_res, last_r.log10_energy_res,
                     last_r.cl, last_r.cd);
         std::vector<float> iters, r_mass, r_mom;

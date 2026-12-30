@@ -81,12 +81,7 @@ from physics.structures.wingbox_fea_fsi import (  # noqa: E402
 from optimization.bounded_sweep import run_bounded_sweep  # noqa: E402
 from physics.validation.virtual_evidence_scorecard import compute_virtual_evidence_scorecard  # noqa: E402
 from physics.aerodynamics.fixed_wing import run_fixed_wing_mission  # noqa: E402
-from physics.aerodynamics.aeroacoustics_and_vrs import (  # noqa: E402
-    evaluate_helicopter_vrs_and_asymmetry,
-    evaluate_hydro_cavitation,
-    evaluate_rf_and_rcs,
-    evaluate_rotor_and_jet_aeroacoustics,
-)
+from physics.aerodynamics.aeroacoustics_and_vrs import audit_aircraft  # noqa: E402
 from physics.aerodynamics.rockets_and_cfd import evaluate_multistage_rocket, export_and_run_detailed_cfd_fea  # noqa: E402
 from physics.aerodynamics.embedded_3d_cfd_fea import run_embedded_3d_cfd_fea  # noqa: E402
 from physics.aerodynamics.rotorcraft_vtol import run_helicopter_autorotation_mission, run_vtol_transition_corridor  # noqa: E402
@@ -551,23 +546,7 @@ def main() -> int:
             bat = import_electrophysics_powerpack(spec)
             write_result(args.output, bat.model_dump(mode="json"))
         elif args.command == "multiphysics-audit":
-            spec = read_request(args.input)
-            payload = {
-                "aeroacoustics": evaluate_rotor_and_jet_aeroacoustics(
-                    is_jet=bool(spec.get("aircraft_family") == "jet"),
-                    rotor_rpm=float(spec.get("rotor_rpm", 4800.0)),
-                    jet_mach=float(spec.get("airspeed_m_s", 92.0)) / 340.3,
-                ),
-                "helicopter_highspeed": evaluate_helicopter_vrs_and_asymmetry(
-                    horizontal_speed_m_s=float(spec.get("airspeed_m_s", 12.0)),
-                ),
-                "cavitation": evaluate_hydro_cavitation(prop_rpm=float(spec.get("rotor_rpm", 3800.0))),
-                "rf_rcs": evaluate_rf_and_rcs(
-                    sweep_deg=float(spec.get("sweep_deg", 26.0)),
-                    rain_mm_h=float(spec.get("rain_mm_h", 0.0)),
-                ),
-            }
-            write_result(args.output, payload)
+            write_result(args.output, audit_aircraft(read_request(args.input)))
         elif args.command == "rocket-sim":
             spec = read_request(args.input)
             payload = evaluate_multistage_rocket(

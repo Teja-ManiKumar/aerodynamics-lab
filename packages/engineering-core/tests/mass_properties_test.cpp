@@ -776,6 +776,18 @@ int main() {
             std::cerr << "Explicit Bird-Strike Contact FEA check failed\n";
             return 53;
         }
+        const double reaction = r_imp.peak_impact_accel_g * 9.80665 * imp_cfg.impactor_mass_kg;
+        if (std::abs(reaction - r_imp.peak_contact_force_n) > 1e-10 * r_imp.peak_contact_force_n) {
+            std::cerr << "Impactor reaction " << reaction << " N differs from total contact force "
+                      << r_imp.peak_contact_force_n << " N\n";
+            return 53;
+        }
+        imp_cfg.impactor_mass_kg = 0.0;
+        const auto invalid_impact = lab::solve_nonlinear_fea_and_composites(wv, wi, imp_cfg);
+        if (invalid_impact.valid || invalid_impact.termination_reason != "INVALID_IMPACTOR_MASS") {
+            std::cerr << "Zero impactor mass must be refused\n";
+            return 53;
+        }
     }
 
     // Large-Assembly Spatial BVH (2,000 parts) + Class-A Gordon Continuity & Discrete Curvature

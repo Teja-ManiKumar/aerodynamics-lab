@@ -33,7 +33,8 @@ void build_volume_marching_tets_isosurface(
 void draw_live_polar_and_convergence_window(
     AircraftDesignParams &params,
     EmbeddedCfdFeaCache &cache,
-    std::atomic<bool> &cfd_cancel_flag);
+    std::atomic<bool> &cfd_cancel_flag,
+    std::string &export_banner);
 
 // Serverless $0/month .aerobundle Peer Sharing, Ancestry Diff & Static Community Hub browser.
 void draw_peer_sharing_and_hub_window(

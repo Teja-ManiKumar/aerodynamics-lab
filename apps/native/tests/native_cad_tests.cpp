@@ -2419,12 +2419,21 @@ int main() {
 
     // Live Python worker end-to-end check across ALL menu worker commands
     for (const std::string &cmd : {"fixed-wing-sim", "layout-bom", "6dof-fixed-wing", "vtol-transition",
-                                   "autorotation-sim", "adverse-weather", "bounded-sweep", "phase1-eval", "phase3-4-eval"}) {
+                                   "autorotation-sim", "adverse-weather", "bounded-sweep", "phase1-eval", "phase3-4-eval",
+                                   "multiphysics-audit", "hil-probe"}) {
         LAB_CHECK(ipc.launch_python_command(cmd, ipc.build_project_payload_json(nominal_quad)));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
         LAB_CHECK(ipc.snapshot_status().last_ok);
         if (cmd == "adverse-weather") {
             LAB_CHECK(ipc.snapshot_status().summary_line.find("INCONCLUSIVE") != std::string::npos);
+        } else if (cmd == "hil-probe") {
+            const auto line = ipc.snapshot_status().summary_line;
+            LAB_CHECK(line.find("MAVLink codec loopback passed") != std::string::npos);
+            LAB_CHECK(line.find("No hardware link verified") != std::string::npos);
+        } else if (cmd == "multiphysics-audit") {
+            const auto line = ipc.snapshot_status().summary_line;
+            LAB_CHECK(line.find("cavitation NOT_APPLICABLE") != std::string::npos);
+            LAB_CHECK(line.find("helicopter_highspeed NOT_APPLICABLE") != std::string::npos);
         }
     }
     // Synthetic fixture for the input contract only. Production never supplies measurements.

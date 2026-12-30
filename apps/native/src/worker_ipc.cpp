@@ -3272,7 +3272,7 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
 }
 
 static std::string worker_result_summary(const std::string &cmd, const std::filesystem::path &file) {
-    if (cmd != "compare-source" && cmd != "adverse-weather" &&
+    if (cmd != "compare-source" && cmd != "adverse-weather" && cmd != "hil-probe" && cmd != "multiphysics-audit" &&
         cmd != "vtol-transition" && cmd != "autorotation-sim") return {};
     std::error_code ec;
     const auto size = std::filesystem::file_size(file, ec);
@@ -3281,6 +3281,30 @@ static std::string worker_result_summary(const std::string &cmd, const std::file
     std::string text(static_cast<std::size_t>(size), '\0');
     if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
     const auto result = lab::json::parse(text);
+    if (cmd == "hil-probe") {
+        const auto *codec = result ? result->find("mavlink_loopback_ok") : nullptr;
+        const auto *ports = result ? result->find("serial_ports_detected") : nullptr;
+        if (!codec || !codec->is_bool() || !ports || !ports->is_array())
+            return "HIL software probe INCONCLUSIVE (missing codec or port list)";
+        std::string line = codec->get_bool() ? "MAVLink codec loopback passed." : "MAVLink codec loopback FAILED.";
+        line += " No hardware link verified. Serial ports";
+        if (ports->as_array()->empty()) line += " none detected";
+        for (const auto &entry : *ports->as_array()) {
+            if (const auto *port = entry.find("port"); port && port->is_string())
+                line += " " + port->get_string();
+        }
+        return line;
+    }
+    if (cmd == "multiphysics-audit") {
+        std::string line = "Multiphysics screening (UNVALIDATED, estimated parameters)";
+        for (const char *key : {"aeroacoustics", "helicopter_highspeed", "cavitation", "rf_rcs"}) {
+            const auto *screen = result ? result->find(key) : nullptr;
+            const auto *verdict = screen ? screen->find("verdict") : nullptr;
+            line += std::string("\n") + key + " " +
+                (verdict && verdict->is_string() ? verdict->get_string() : "INCONCLUSIVE");
+        }
+        return line;
+    }
     if (cmd != "compare-source") {
         const bool weather = cmd == "adverse-weather";
         const auto *screen = result ? (weather ? result->find("icing") : &*result) : nullptr;

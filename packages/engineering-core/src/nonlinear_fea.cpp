@@ -657,6 +657,11 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
         return res;
     }
 
+    if (cfg.mode == NonlinearFeaMode::ExplicitBirdStrikeContact && cfg.impactor_mass_kg <= 0.0) {
+        res.termination_reason = "INVALID_IMPACTOR_MASS";
+        return res;
+    }
+
     StructuralMaterialSpec resolved_mat{};
     bool has_resolved_mat = false;
     bool material_temp_out_of_range = false;
@@ -1841,15 +1846,15 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
                 const double pen = imp_r - r_dist;
                 if (pen > 0.0) {
                     const double fc = k_pen * pen;
+                    // The nodal update below subtracts f_int once. The projectile
+                    // receives the opposite reaction summed over all contacts.
                     f_int[3 * ni + 2] += fc;
                     fc_tot_z += fc;
-                    const double accel_imp = fc / std::max(0.05, cfg.impactor_mass_kg);
-                    max_fc = std::max(max_fc, fc_tot_z);
-                    max_g = std::max(max_g, accel_imp / kGravity);
-                    vel[3 * ni + 2] -= (fc / std::max(1e-5, m_node[3 * ni + 2])) * dt;
                 }
             }
-            const double az_imp = fc_tot_z / std::max(0.05, cfg.impactor_mass_kg);
+            const double az_imp = fc_tot_z / cfg.impactor_mass_kg;
+            max_fc = std::max(max_fc, fc_tot_z);
+            max_g = std::max(max_g, az_imp / kGravity);
             imp_vz += az_imp * dt;
             imp_z += imp_vz * dt;
 
@@ -1883,8 +1888,10 @@ NonlinearFeaResult solve_nonlinear_fea_impl(
             res.valid = false;
             return res;
         }
-        res.converged = (res.clamp_activations == 0);
-        res.termination_reason = res.converged ? "CONVERGED_EXPLICIT_DYNAMIC" : "DISPLACEMENT_CLAMP_TRIGGERED";
+        res.converged = res.clamp_activations == 0 && max_fc > 0.0;
+        if (res.clamp_activations != 0) res.termination_reason = "DISPLACEMENT_CLAMP_TRIGGERED";
+        else if (max_fc == 0.0) res.termination_reason = "NO_CONTACT_DURING_EXPLICIT_STEPS";
+        else res.termination_reason = "CONVERGED_EXPLICIT_DYNAMIC";
         double mx_u = 0.0;
         for (int ni = 0; ni < res.n_nodes; ++ni) {
             const double um = std::sqrt(u_tot[3*ni]*u_tot[3*ni] + u_tot[3*ni+1]*u_tot[3*ni+1] + u_tot[3*ni+2]*u_tot[3*ni+2]);
