@@ -6,6 +6,7 @@ from pathlib import Path
 
 from desktop_worker.plm_vault import run_plm_vault_action
 from geometry.class_a_surfacing import evaluate_gordon_class_a_network
+from physics.aerodynamics.rans_and_area_rule import solve_compressible_2d_screening
 from physics.aerodynamics.viscous_3d_cfd import run_viscous_3d_navier_stokes
 from physics.autonomy.gnc_autopilot_hil import run_autopilot_hil_sitl_cosim
 from physics.structures.nonlinear_composites_fea import solve_nonlinear_composite_impact_fea
@@ -28,6 +29,33 @@ def test_viscous_3d_cfd_subsonic_transonic_and_ddes() -> None:
     assert trans["cd_wave"] > 0.0
     assert trans["strouhal_shedding"] > 0.05
     assert trans["max_wall_temp_k"] > 290.0
+
+
+def test_tm4074_compares_the_symmetric_section_at_measured_conditions() -> None:
+    spec = {"airspeed_m_s": 18.0, "alpha_deg": 5.5, "camber_frac": 0.04}
+    result = run_viscous_3d_navier_stokes(spec)
+    check = result["tm4074_naca0012_check"]
+    assert check["available"] and check["policy_status"] == "DEVELOPMENT"
+    assert check["ref_alpha_deg"] == 6.09 and check["ref_cl_2d"] == 0.6546
+    assert check["ref_mach"] == 0.15 and check["ref_reynolds"] == 6_000_000
+    ref = solve_compressible_2d_screening(
+        alpha_deg=6.09, mach=0.15, reynolds=6_000_000, camber_frac=0.0, thickness_frac=0.12, n_chord=48
+    )
+    assert check["model_cl_2d"] == round(ref["cl"], 4)
+    assert check["delta_cl_2d"] == round(ref["cl"] - 0.6546, 4)
+    assert result["mach_inf"] != check["ref_mach"]
+
+
+def test_tm4074_refuses_missing_altered_and_out_of_range_references(tmp_path: Path) -> None:
+    spec = {"alpha_deg": 5.5}
+    assert not run_viscous_3d_navier_stokes(spec, repo_root=tmp_path)["tm4074_naca0012_check"]["available"]
+    relative = Path("data/benchmarks/public/nasa_tm4074_ladson_naca0012/ladson_naca0012_benchmark.json")
+    source = (Path(__file__).resolve().parents[2] / relative).read_text(encoding="utf-8")
+    target = tmp_path / relative
+    target.parent.mkdir(parents=True)
+    target.write_text(source.replace("0.6546", "0.9999"), encoding="utf-8")
+    assert not run_viscous_3d_navier_stokes(spec, repo_root=tmp_path)["tm4074_naca0012_check"]["available"]
+    assert not run_viscous_3d_navier_stokes({"alpha_deg": 21})["tm4074_naca0012_check"]["available"]
 
 
 def test_nonlinear_composite_plastic_and_impact_fea() -> None:
@@ -79,7 +107,7 @@ def test_class_a_surfacing_and_stateful_pdm_vault(tmp_path: Path) -> None:
     assert r_rel["lifecycle"] == "RELEASED"
 
 
-def test_hil_udp_lockstep_and_disconnect_failsafe() -> None:
+def test_hil_udp_lockstep_and_disconnect_refusal() -> None:
     out = run_autopilot_hil_sitl_cosim({
         "firmware_kind": "px4",
         "duration_s": 2.0,
@@ -89,5 +117,8 @@ def test_hil_udp_lockstep_and_disconnect_failsafe() -> None:
     assert out["udp_loopback_ok"] is True
     assert out["udp_disconnect_timeout_caught"] is True
     assert out["sensor_delay_ms"] > 0.0
-    assert out["link_loss_failsafe_steps"] > 0
-    assert out["cosim_stable"] is True
+    assert out["udp_timing_scope"] == "local_software_sensor_to_actuator_roundtrip"
+    assert out["execution_status"] == "INCONCLUSIVE_LINK_LOSS"
+    assert out["link_loss_at_s"] == out["final_time_s"] == 1.2
+    assert out["link_loss_failsafe_steps"] == 0
+    assert out["cosim_stable"] is False

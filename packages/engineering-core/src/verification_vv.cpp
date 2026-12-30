@@ -1,4 +1,5 @@
 #include "lab/verification_vv.hpp"
+#include "lab/engineering_document.hpp"
 #include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/conformal_volume_mesher.hpp"
 #include "lab/controls_and_systems.hpp"
@@ -23,8 +24,40 @@
 #include <limits>
 #include <numbers>
 #include <sstream>
+#include <system_error>
 
 namespace lab {
+namespace {
+struct VerificationFile {
+    const std::filesystem::path path;
+    explicit VerificationFile(const char *extension)
+        : path(std::filesystem::temp_directory_path() / ("aerolab_vv_" + generate_uuid_v4() + extension)) {}
+    ~VerificationFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+void check_stop(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+}
+
+// The verification fixtures own their solver configurations. Allow the desktop
+// to interrupt long runs while leaving ordinary batch verification unchanged.
+template <typename Config, typename Solver, typename... Args>
+auto verification_solve(std::stop_token stop, Config cfg, Solver solve, const Args &...args) {
+    check_stop(stop);
+    if (stop.stop_possible()) {
+        cfg.progress_cb = [stop, previous = cfg.progress_cb](const auto &progress) {
+            return !stop.stop_requested() && (!previous || previous(progress));
+        };
+    }
+    auto result = solve(args..., cfg);
+    check_stop(stop);
+    return result;
+}
+} // namespace
+
 bool evaluate_production_qualification(
     GciStudyReport &report,
     const QualificationThresholds &thresh) {
@@ -156,37 +189,43 @@ RichardsonOrderAssessment assess_richardson_order_unequal(double f1, double f2, 
         out.regime = "indeterminate_zero_diff";
         return out;
     }
-    const double signed_ratio = e32 / e21;
-    if (signed_ratio < 0.0) {
+    if (!std::isfinite(e21) || !std::isfinite(e32)) {
+        out.regime = "invalid_input";
+        return out;
+    }
+    double a = std::log(r21);
+    double b = std::log(r32);
+    double log_ratio = std::log(std::abs(e32)) - std::log(std::abs(e21));
+    if (std::signbit(e32) != std::signbit(e21)) {
         out.oscillatory = true;
         out.regime = "oscillatory";
-        out.observed_order_p = std::log(std::abs(signed_ratio)) / std::log(r21);
+        if (r21 == r32) out.observed_order_p = log_ratio / a;
         return out;
     }
-    if (signed_ratio <= 1.0 && r21 >= r32 * 0.999 && r32 >= r21 * 0.999) {
-        out.divergent = true;
-        out.regime = "monotone_divergent";
-        out.observed_order_p = std::log(signed_ratio) / std::log(r21);
-        return out;
+
+    // For f(h) = f(0) + C h^p, e32/e21 = (exp(bp)-1)/(1-exp(-ap)).
+    // This ratio increases from b/a at p=0. For a negative root, exchange
+    // the two grid intervals and solve for -p using the reciprocal ratio.
+    const bool divergent = log_ratio <= std::log(b / a);
+    if (divergent) {
+        std::swap(a, b);
+        log_ratio = -log_ratio;
     }
-    // Celik et al. (ASME J. Fluids Eng. 2008) fixed-point iteration for unequal refinement ratios r21, r32
-    const double s = (signed_ratio > 0.0) ? 1.0 : -1.0;
-    const double ln_ratio = std::log(std::abs(signed_ratio));
-    const double inv_ln_r21 = 1.0 / std::log(r21);
-    double p = std::clamp(std::abs(ln_ratio) * inv_ln_r21, 0.05, 8.0);
-    for (int it = 0; it < 40; ++it) {
-        const double num = std::pow(r21, p) - s;
-        const double den = std::pow(r32, p) - s;
-        if (num <= 1e-12 || den <= 1e-12) break;
-        const double q = std::log(num / den);
-        const double p_next = (ln_ratio + q) * inv_ln_r21;
-        if (!std::isfinite(p_next)) break;
-        const double diff = std::abs(p_next - p);
-        p = 0.5 * p + 0.5 * p_next;
-        if (diff < 1e-9) break;
+    double p = log_ratio / a;
+    if (r21 != r32) {
+        // log(1 + e32/e21) / b bounds the positive root from above.
+        // Work in log space so large ratios cannot overflow the bracket.
+        double low = 0.0;
+        double high = (std::max(0.0, log_ratio) + std::log1p(std::exp(-std::abs(log_ratio)))) / b;
+        for (int iteration = 0; iteration < 80; ++iteration) {
+            p = 0.5 * (low + high);
+            const double model = b * p + std::log(-std::expm1(-b * p)) - std::log(-std::expm1(-a * p));
+            if (model < log_ratio) low = p;
+            else high = p;
+        }
     }
-    out.observed_order_p = p;
-    if (!std::isfinite(p) || p <= 0.0) {
+    out.observed_order_p = divergent ? -p : p;
+    if (divergent) {
         out.divergent = true;
         out.regime = "monotone_divergent";
         return out;
@@ -879,11 +918,10 @@ GeometryMeshingVvSummary run_geometry_and_meshing_verification() {
         std::vector<std::array<float, 3>> v; std::vector<std::uint32_t> idx;
         build_verification_wing_mesh(1.2, 0.32, 0.22, 10.0, 0.14, v, idx);
         const auto msh = generate_conformal_cfd_volume_mesh(v, idx, {}, 35.0, 0.004, 18, 12, 12);
-        const auto tmp_vtu = (std::filesystem::temp_directory_path() / "aerolab_vv_cutcell_roundtrip.vtu").string();
+        const VerificationFile roundtrip(".vtu");
+        const auto tmp_vtu = roundtrip.path.string();
         const bool wrote = export_conformal_cfd_mesh_vtu(msh, tmp_vtu);
         const auto insp = inspect_vtu_file(tmp_vtu, &msh);
-        std::error_code ec;
-        std::filesystem::remove(tmp_vtu, ec);
         s.vtu_polyhedral_roundtrip_ok =
             msh.valid && wrote && insp.valid && insp.has_polyhedron_face_stream &&
             (insp.n_points == static_cast<int>(msh.nodes_m.size())) &&
@@ -2200,7 +2238,8 @@ CutCellOperatorVvSummary run_cutcell_operator_and_refinement_verification() {
     return s;
 }
 
-DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
+DirectCfdVerificationSuite run_direct_cfd_solver_verification(std::stop_token stop) {
+    check_stop(stop);
     DirectCfdVerificationSuite s;
     const std::vector<std::array<float, 3>> empty_v;
     const std::vector<std::uint32_t> empty_i;
@@ -2222,7 +2261,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         cfg.airspeed_m_s = 30.0;
         cfg.alpha_deg = 5.0;
         cfg.max_outer_iters = 20;
-        const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+        const auto res = verification_solve(stop, cfg, solve_viscous_3d_cfd, empty_v, empty_i);
         const std::size_t expected_nc = static_cast<std::size_t>(cfg.nx * cfg.ny * cfg.nz);
         if (!res.valid || res.field_u.size() != expected_nc) { r.valid = false; return s; }
         const double alp = 5.0 * kPi / 180.0;
@@ -2271,7 +2310,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             cfg.convergence_cont_tol = 1e-8;
             cfg.convergence_mom_tol = 1e-8;
             cfg.convergence_qoi_tol = 1e-8;
-            const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+            const auto res = verification_solve(stop, cfg, solve_viscous_3d_cfd, empty_v, empty_i);
             const std::size_t expected_nc = static_cast<std::size_t>(cfg.nx * cfg.ny * nzv);
             if (!res.valid || res.field_u.size() != expected_nc) { r.valid = false; continue; }
             double e2 = 0.0, einf = 0.0;
@@ -2346,7 +2385,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             cfg.convergence_cont_tol = 1e-8;
             cfg.convergence_mom_tol = 1e-8;
             cfg.convergence_qoi_tol = 1e-8;
-            const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+            const auto res = verification_solve(stop, cfg, solve_viscous_3d_cfd, empty_v, empty_i);
             const std::size_t expected_nc = static_cast<std::size_t>(cfg.nx * cfg.ny * nzv);
             if (!res.valid || res.field_u.size() != expected_nc) { r.valid = false; continue; }
             double e2 = 0.0, einf = 0.0;
@@ -2453,7 +2492,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
                 fz = rho * (ue * wx + ve * wy + we * wz) + pz - mu * lap_w;
                 sm = 0.0; // exact divergence-free manufactured field
             };
-            const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+            const auto res = verification_solve(stop, cfg, solve_viscous_3d_cfd, empty_v, empty_i);
             const std::size_t expected_nc = static_cast<std::size_t>(ng * ng * ng);
             if (!res.valid || res.field_u.size() != expected_nc) { r.valid = false; continue; }
             double e2 = 0.0, einf = 0.0;
@@ -2579,7 +2618,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
                 fz = rho * (ue * wx + ve * wy + we * wz) + pz - mu * (-3.0 * k * k * we);
                 sm = 0.0;
             };
-            const auto res = solve_viscous_3d_cfd(empty_v, empty_i, cfg);
+            const auto res = verification_solve(stop, cfg, solve_viscous_3d_cfd, empty_v, empty_i);
             double e2 = 0.0, einf = 0.0, su2 = 0.0, sv2 = 0.0, sw2 = 0.0, sp2 = 0.0;
             double pm_num = 0.0, pm_ex = 0.0;
             int cnt = 0;
@@ -2640,7 +2679,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             rcfg.flow_from_pos_x = false;
             rcfg.max_iters = 25;
             rcfg.inviscid_euler_only = true;
-            const auto rr = solve_unstructured_compressible_rans(box, empty_v, empty_i, rcfg);
+            const auto rr = verification_solve(stop, rcfg, solve_unstructured_compressible_rans, box, empty_v, empty_i);
             const double p_inf = 101325.0, t_inf = 288.15;
             const double rho_inf = p_inf / (287.058 * t_inf);
             const double u_mag = mach * std::sqrt(1.4 * 287.058 * t_inf);
@@ -2688,7 +2727,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
                 const double p = left ? pL : pR;
                 return {rho, 0.0, 0.0, 0.0, p / 0.4, 1e-6 * rho, 1.0 * rho};
             };
-            const auto rr = solve_unstructured_compressible_rans(tube, empty_v, empty_i, rcfg);
+            const auto rr = verification_solve(stop, rcfg, solve_unstructured_compressible_rans, tube, empty_v, empty_i);
             double l1_rho = 0.0, l2_rho = 0.0, linf_rho = 0.0;
             for (int i = 0; i < nxc; ++i) {
                 const double x = (i + 0.5) / nxc;
@@ -2724,14 +2763,14 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
         ViscousCfdConfig vc;
         vc.nx = 24; vc.ny = 18; vc.nz = 18; vc.max_outer_iters = 160;
         vc.airspeed_m_s = 25.0; vc.alpha_deg = 0.0; vc.chord_ref_m = 0.30; vc.ref_area_m2 = kPi * 0.15 * 0.15;
-        const auto vr = solve_viscous_3d_cfd(vs, is, vc);
+        const auto vr = verification_solve(stop, vc, solve_viscous_3d_cfd, vs, is);
 
         const auto cm = generate_conformal_cfd_volume_mesh(vs, is, {}, 120.0, 0.004, 22, 14, 14);
         UnstructuredCompRansConfig rc;
         rc.mach_freestream = 0.35; rc.alpha_deg = 0.0; rc.max_iters = 320;
         rc.ref_area_m2 = kPi * 0.15 * 0.15; rc.chord_ref_m = 0.30;
         rc.enable_srd_cut_cells = true;
-        const auto rr = solve_unstructured_compressible_rans(cm, vs, is, rc);
+        const auto rr = verification_solve(stop, rc, solve_unstructured_compressible_rans, cm, vs, is);
 
         const bool vis_telescoping_ok =
             std::isfinite(vr.interior_cell_mom_residual_sum_n[0]) &&
@@ -2805,7 +2844,7 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
             cfg.max_outer_iters = 360;
             cfg.convergence_cont_tol = 1e-6;
             cfg.convergence_mom_tol = 1e-6;
-            const auto hr = solve_viscous_3d_cfd(vs, is, cfg);
+            const auto hr = verification_solve(stop, cfg, solve_viscous_3d_cfd, vs, is);
             out_umax = 1e9; out_prel = 1e9; out_buoy_err_pct = 1e9;
             if (!hr.valid || !hr.converged || !hr.neumann_pressure_nullspace_handled || !hr.conservation_ok ||
                 hr.closure_name != "Laminar_NS" || hr.turbulence_model_label != "None_Laminar" ||
@@ -2863,11 +2902,13 @@ DirectCfdVerificationSuite run_direct_cfd_solver_verification() {
     return s;
 }
 
-CanonicalVvDossier run_canonical_vv_dossiers() {
+CanonicalVvDossier run_canonical_vv_dossiers(std::stop_token stop) {
+    check_stop(stop);
     CanonicalVvDossier d;
     d.cfd_poisson_mms = run_cfd_mms_order_verification();
     d.fea_elastic_mms = run_fea_mms_order_verification();
-    d.direct_cfd_checks = run_direct_cfd_solver_verification();
+    d.direct_cfd_checks = run_direct_cfd_solver_verification(stop);
+    check_stop(stop);
     d.geometry_meshing_checks = run_geometry_and_meshing_verification();
     d.force_integration_checks = run_force_and_channel_verification();
     d.cutcell_operator_checks = run_cutcell_operator_and_refinement_verification();
@@ -2894,7 +2935,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.ref_area_m2 = 0.60;
         cfg.save_checkpoint_path = ckpt_save;
         cfg.load_checkpoint_path = ckpt_load;
-        return solve_viscous_3d_cfd(v, idx, cfg);
+        return verification_solve(stop, cfg, solve_viscous_3d_cfd, v, idx);
     };
 
     // Controlled Single-Factor Subsonic Comparison (identical wing 1.80,0.36,0.36,0,0.16; S_ref=0.648; chord=0.36; max_it=600,800,1200; bounds)
@@ -2911,7 +2952,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
-        return solve_viscous_3d_cfd(v, idx, cfg);
+        return verification_solve(stop, cfg, solve_viscous_3d_cfd, v, idx);
     };
     // Authoritative steady cut-cell sequence (enable_cut_cell_redistribution = false, consistent volume preconditioning)
     const auto cc_ctrl_c = run_subsonic_ctrl(34, 22, 20, 600, true, false, false);
@@ -2931,9 +2972,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     const auto r_fine = scale_hist_ref(cc_ctrl_f);
 
     // Full 2N vs (N save + N resume) bit-exact checkpoint verification + corruption & incompatibility rejection
-    namespace fs = std::filesystem;
-    const std::string ckpt = (fs::temp_directory_path() / "aerolab_vv_ckpt.aerorst").string();
-    const std::string rans_ckpt = (fs::temp_directory_path() / "aerolab_vv_rans_ckpt.aerorans").string();
+    const VerificationFile viscous_file(".aerorst"), rans_file(".aerorans");
+    const auto ckpt = viscous_file.path.string();
+    const auto rans_ckpt = rans_file.path.string();
     const auto r_unint = run_subsonic_wing(22, 14, 12, "", "", 32);
     const auto r_half = run_subsonic_wing(22, 14, 12, ckpt, "", 16);
     const auto r_resumed = run_subsonic_wing(22, 14, 12, "", ckpt, 16);
@@ -2972,18 +3013,18 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
     r_c_unint.mach_freestream = 0.55;
     r_c_unint.alpha_deg = 3.0;
     r_c_unint.max_iters = 20;
-    const auto rans_unint = solve_unstructured_compressible_rans(box_ckpt, empty_v, empty_i, r_c_unint);
+    const auto rans_unint = verification_solve(stop, r_c_unint, solve_unstructured_compressible_rans, box_ckpt, empty_v, empty_i);
 
     UnstructuredCompRansConfig r_c_half = r_c_unint;
     r_c_half.max_iters = 10;
     r_c_half.checkpoint_out_path = rans_ckpt;
     r_c_half.checkpoint_every_iters = 10;
-    const auto rans_half = solve_unstructured_compressible_rans(box_ckpt, empty_v, empty_i, r_c_half);
+    const auto rans_half = verification_solve(stop, r_c_half, solve_unstructured_compressible_rans, box_ckpt, empty_v, empty_i);
 
     UnstructuredCompRansConfig r_c_res = r_c_unint;
     r_c_res.checkpoint_in_path = rans_ckpt;
     r_c_res.max_iters = 20;
-    const auto rans_resumed = solve_unstructured_compressible_rans(box_ckpt, empty_v, empty_i, r_c_res);
+    const auto rans_resumed = verification_solve(stop, r_c_res, solve_unstructured_compressible_rans, box_ckpt, empty_v, empty_i);
 
     auto eq_opt = [](double a, double b) {
         return (std::isnan(a) && std::isnan(b)) || (a == b);
@@ -3000,7 +3041,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         (rans_resumed.convergence_history.size() == rans_unint.convergence_history.size());
 
     const auto box_other = build_box_conformal_mesh(12, 6, 6, 1.0, 0.5, 0.5, true);
-    const auto rans_incompat = solve_unstructured_compressible_rans(box_other, empty_v, empty_i, r_c_res);
+    const auto rans_incompat = verification_solve(stop, r_c_res, solve_unstructured_compressible_rans, box_other, empty_v, empty_i);
     {
         std::fstream rf(rans_ckpt, std::ios::binary | std::ios::in | std::ios::out);
         if (rf.is_open()) {
@@ -3012,11 +3053,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             rf.write(&b, 1);
         }
     }
-    const auto rans_corrupt = solve_unstructured_compressible_rans(box_ckpt, empty_v, empty_i, r_c_res);
-
-    std::error_code ec;
-    fs::remove(ckpt, ec);
-    fs::remove(rans_ckpt, ec);
+    const auto rans_corrupt = verification_solve(stop, r_c_res, solve_unstructured_compressible_rans, box_ckpt, empty_v, empty_i);
 
     d.restart_bit_exact_ok = viscous_ckpt_match;
     d.negative_ckpt_rejected_ok =
@@ -3141,7 +3178,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.nx = nx; cfg.ny = ny; cfg.nz = nz; cfg.max_outer_iters = max_it;
         cfg.airspeed_m_s = 0.15 * 340.294; cfg.alpha_deg = 6.0;
         cfg.chord_ref_m = 0.36; cfg.ref_area_m2 = 0.648;
-        return solve_viscous_3d_cfd(v, idx, cfg);
+        return verification_solve(stop, cfg, solve_viscous_3d_cfd, v, idx);
     };
     const auto tr_s_c = run_subsonic_true_ref(34, 22, 20, 650, 1.0);
     const auto tr_s_m = run_subsonic_true_ref(44, 28, 26, 850, 1.0);
@@ -3186,7 +3223,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             cfg.dynamic_viscosity_override_pa_s = mu;
             cfg.outlet_gauge_pressure_pa = gauge_p;
             cfg.chord_ref_m = D; cfg.ref_area_m2 = S_ref;
-            return solve_viscous_3d_cfd(sv, si, cfg);
+            return verification_solve(stop, cfg, solve_viscous_3d_cfd, sv, si);
         };
         jp_c = run_jp(28, 22, 22, 1000, 0.0);
         jp_m = run_jp(36, 28, 28, 1800, 0.0);
@@ -3236,7 +3273,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             c_big.airspeed_m_s = V; c_big.alpha_deg = 0.0;
             c_big.air_density_kg_m3 = rho; c_big.dynamic_viscosity_override_pa_s = mu;
             c_big.chord_ref_m = D; c_big.ref_area_m2 = S_ref;
-            const auto jp_big = solve_viscous_3d_cfd(sv, si, c_big);
+            const auto jp_big = verification_solve(stop, c_big, solve_viscous_3d_cfd, sv, si);
             d.sphere_domain_sensitivity_cd_diff_pct = 100.0 * std::abs(jp_big.cd_total - jp_m.cd_total) / std::max(1e-9, jp_m.cd_total);
         }
 
@@ -3253,8 +3290,8 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
             c_fix.airspeed_m_s = V; c_fix.alpha_deg = 0.0;
             c_fix.air_density_kg_m3 = rho; c_fix.dynamic_viscosity_override_pa_s = mu;
             c_fix.chord_ref_m = D; c_fix.ref_area_m2 = S_ref;
-            const auto r_tess72 = solve_viscous_3d_cfd(sv72, si72, c_fix);
-            const auto r_sh = solve_viscous_3d_cfd(sv_sh, si_sh, c_fix);
+            const auto r_tess72 = verification_solve(stop, c_fix, solve_viscous_3d_cfd, sv72, si72);
+            const auto r_sh = verification_solve(stop, c_fix, solve_viscous_3d_cfd, sv_sh, si_sh);
             d.sphere_tessellation_sensitivity_dcd = std::abs(r_tess72.cd_total - jp_m.cd_total);
             d.sphere_grid_offset_sensitivity_dcd = std::abs(r_sh.cd_total - jp_m.cd_total);
         }
@@ -3289,7 +3326,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.alpha_deg = 10.0;
         cfg.chord_ref_m = 1.0;
         cfg.ref_area_m2 = 3.0;
-        return solve_viscous_3d_cfd(v, idx, cfg);
+        return verification_solve(stop, cfg, solve_viscous_3d_cfd, v, idx);
     };
     const auto tmr_c = run_tmr_0012(26, 12, 18, 550);
     const auto tmr_m = run_tmr_0012(34, 16, 24, 750);
@@ -3325,7 +3362,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
         cfg.ref_area_m2 = 0.522;
         cfg.chord_ref_m = 0.29;
         cfg.max_iters = 500;
-        const auto rr = solve_unstructured_compressible_rans(cmesh, v, idx, cfg);
+        const auto rr = verification_solve(stop, cfg, solve_unstructured_compressible_rans, cmesh, v, idx);
         double vol_sum = 0.0;
         for (const auto &c : cmesh.cells) vol_sum += c.volume_m3;
         const double h_eff = std::cbrt(vol_sum / std::max<std::size_t>(1, cmesh.cells.size()));
@@ -3503,7 +3540,9 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << "| NASA TMR NACA 0012 Re=6e6 M=0.15 a=10 (AR=3) | INCOMPATIBLE_REFERENCE | CL=("
        << tmr_c.cl << "," << tmr_m.cl << "," << tmr_f.cl << ") | " << d.nasa_tmr_naca0012_val.blocker_reason << " |\n"
        << "| Swept Transonic M=0.84 3-Grid Comp-RANS | " << (d.onera_m6_wing.passed ? "PASS" : "FAIL")
-       << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb=" << d.onera_m6_wing.momentum_imbalance_vec_pct << "% |\n"
+       << " | Peak M = " << onera_f.max_local_mach << " (cd=" << onera_c.cd << "," << onera_m.cd << "," << onera_f.cd << "; conv=" << tr_all_conv << ") | GCI=" << fmt_gci(d.onera_m6_wing) << ", mom_imb="
+       << (d.onera_m6_wing.momentum_imbalance_available && std::isfinite(d.onera_m6_wing.momentum_imbalance_vec_pct)
+               ? std::to_string(d.onera_m6_wing.momentum_imbalance_vec_pct) + "%" : "N/A") << " |\n"
        << "| Rectangular Mindlin CQUAD8 vs Navier | " << (d.nafems_le1_membrane.passed ? "PASS" : "FAIL")
        << " | err = " << q8_nav.relative_error_pct << "% (w=" << q8_nav.max_deflection_mm << " vs " << q8_nav.navier_plate_analytical_mm << " mm) | Fluid cons N/A; FEA eq ok |\n"
        << "| Phase 6A Structural Integrity & Neg Tests | " << (d.structural_phase6a.all_passed ? "PASS" : "FAIL")
@@ -3539,6 +3578,7 @@ CanonicalVvDossier run_canonical_vv_dossiers() {
        << "  \"negative_ckpt_rejected_ok\": " << (d.negative_ckpt_rejected_ok ? "true" : "false") << "\n"
        << "}\n";
     d.json_summary = js.str();
+    check_stop(stop);
     return d;
 }
 
@@ -4607,7 +4647,16 @@ StructuralPhase6aVvReport run_structural_phase6a_verification() {
         const auto rh = solve_fea_on_conformal_mesh_ext(m, cfg_het);
         const double exact_het_mass = 0.5 * L * W * H * (2700.0 + 7850.0);
         const double exact_het_com_x = L * (2700.0 * 0.25 + 7850.0 * 0.75) / (2700.0 + 7850.0);
+        // One tapered brick, h(x) = H (1 + x/L). Its mass centroid
+        // differs from the arithmetic mean of the corner positions.
+        auto taper = build_structured_hex_box_mesh(L, W, H, 1, 1, 1);
+        const double z0 = taper.nodes_m[taper.hex_elements.front()[0]][2];
+        for (auto &p : taper.nodes_m) p[2] += (p[2] - z0) * p[0] / L;
+        const auto rt = solve_fea_on_conformal_mesh_ext(taper, cfg_g);
         rep.gravity_rotation_hetero_ok =
+            rt.valid && std::abs(rt.equilibrium.structural_mass_kg - 1.5 * exact_mass) < 1e-8 &&
+            std::abs(rt.equilibrium.center_of_mass_m[0] - 5.0 * L / 9.0) < 1e-10 &&
+            std::abs(rt.equilibrium.center_of_mass_m[2] - z0 - 7.0 * H / 9.0) < 1e-10 &&
             rg.valid && rg.converged && rg.equilibrium.equilibrium_verified &&
             rep.gravity_mass_err_kg < 1e-10 && rep.gravity_reaction_err_n < 1e-8 &&
             std::abs(rg.equilibrium.center_of_mass_m[0] - 0.5 * L) < 1e-10 &&
@@ -4780,6 +4829,17 @@ StructuralPhase6aVvReport run_structural_phase6a_verification() {
             std::swap(minv.hex_elements[0][1], minv.hex_elements[0][3]);
             const auto r = solve_fea_on_conformal_mesh_ext(minv, base_cfg);
             rep.neg_inverted_hex_rejected = (!r.valid && !r.converged && r.inverted_elements > 0 && r.min_jacobian < 0.0);
+            // A folded corner can have positive determinants at every Gauss point.
+            auto folded = build_structured_hex_box_mesh(0.18, 0.082, 0.018, 1, 1, 1);
+            const auto &hex = folded.hex_elements.front();
+            for (int k = 0; k < 3; ++k) {
+                const double low = folded.nodes_m[hex[0]][k];
+                auto &high = folded.nodes_m[hex[6]][k];
+                high = low + 0.58 * (high - low);
+            }
+            const auto corner = solve_fea_on_conformal_mesh_ext(folded, base_cfg);
+            rep.neg_inverted_hex_rejected &= !corner.valid && !corner.converged &&
+                corner.inverted_elements > 0 && corner.min_jacobian < 0;
         }
         // N4: Degenerate zero-volume geometry
         {
@@ -6513,10 +6573,25 @@ Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verifica
         const auto fea_q = solve_nonlinear_fea_and_composites(qv, qi, fea_cfg);
         rep.n08_cad_mass_kg = fea_q.equilibrium.geometry_solid_mass_kg;
         rep.n08_fea_mesh_mass_kg = fea_q.equilibrium.structural_mass_kg;
+        std::ostringstream structural;
+        structural << " frame=" << fea_q.termination_reason << " connected_components="
+                   << fea_q.equilibrium.connected_components << " min_J=" << fea_q.min_jacobian
+                   << " elements=" << fea_q.n_elements << " accepted=" << fea_q.authoritative_result_accepted;
+        rep.detail = structural.str();
+        // Hub and arms share faces only. Their interiors are disjoint.
+        constexpr double volume = 0.10 * 0.10 * 0.16 + 4 * 0.25 * 0.01 * 0.01;
+        constexpr double mass = volume * 1550.0;
+        const double force_z = fea_cfg.aero_lift_n - mass * fea_cfg.load_factor_g * 9.80665;
         rep.n08_quad_fea_mass_reconciliation_ok =
             fea_q.valid && fea_q.equilibrium.all_regions_mapped &&
-            (rep.n08_fea_mesh_mass_kg > rep.n08_cad_mass_kg * 2.5) &&
-            !fea_q.equilibrium.mass_consistency_verified &&
+            fea_q.min_jacobian > 0 && fea_q.equilibrium.connected_components == 1 &&
+            std::abs(fea_q.equilibrium.mesh_integrated_volume_m3 - volume) < 1e-6 * volume &&
+            std::abs(rep.n08_cad_mass_kg - mass) < 1e-6 * mass &&
+            std::abs(rep.n08_fea_mesh_mass_kg - mass) < 1e-6 * mass &&
+            std::abs(fea_q.equilibrium.applied_force_total_n[2] - force_z) < 1e-4 &&
+            std::all_of(fea_q.equilibrium.center_of_mass_m.begin(), fea_q.equilibrium.center_of_mass_m.end(),
+                        [](double c) { return std::abs(c) < 1e-8; }) &&
+            fea_q.equilibrium.mass_consistency_verified &&
             !fea_q.authoritative_result_accepted;
     }
 
@@ -6533,7 +6608,7 @@ Phase7CredibilityUncertaintyVvReport run_phase7_credibility_uncertainty_verifica
         << " chan=" << (rep.channel_measured_order_ok ? 1 : 0)
         << " rb=" << (rep.failed_coupling_rollback_ok ? 1 : 0)
         << " n04=(" << rep.n04_cfd_rep_vol_m3 << "/" << rep.n04_cad_vol_m3 << ")"
-        << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")";
+        << " n08=(" << rep.n08_fea_mesh_mass_kg << "/" << rep.n08_cad_mass_kg << ")" << rep.detail;
     rep.detail = det.str();
     return rep;
 }
@@ -6590,6 +6665,27 @@ PhaseF8VerificationReport run_phase_f8_verification() {
 
     // 2. 10 Domain Shapes + Thin X-frame Adaptive Alignment vs Coarse Fail-Closed
     std::string failed_shapes;
+    // Use the same geometry criteria as qualify_3grid_viscous_study.
+    // The reference for a faceted input is its measured triangle boundary,
+    // with an additional independent analytic check for primitive shapes.
+    auto represents = [](const auto& mesh, int parts, double volume, double area) {
+        const auto matches = [](double got, double expected) {
+            return std::isfinite(got) && expected > 0 && std::abs(got - expected) <= 0.10 * expected;
+        };
+        return mesh.valid && mesh.mesh_status == MeshStatus::OK && mesh.cut_cells > 0 &&
+               mesh.axis_bounds_valid && mesh.solid_contained_in_domain && mesh.fluid_region_count == 1 &&
+               mesh.total_component_count == parts && mesh.unresolved_component_count == 0 &&
+               mesh.geometry_accuracy_status == "DOMAIN_RESOLVED" && mesh.max_closure_error <= 1e-9 &&
+               mesh.volume_error_rel <= 0.10 && mesh.area_error_rel <= 0.10 &&
+               matches(mesh.represented_solid_volume_m3, volume) && matches(mesh.represented_wall_area_m2, area);
+    };
+    auto mesh_ok = [&](const ConformalCfdMesh& mesh, int parts, double volume, double area) {
+        return represents(mesh, parts, volume, area) && mesh.connectivity_valid && mesh.watertight_sealed &&
+               mesh.min_cell_volume_m3 > 0.0 && mesh.inverted_or_degenerate_cells == 0 &&
+               mesh.cell_vol_frac.size() == mesh.cells.size() &&
+               std::all_of(mesh.cell_vol_frac.begin(), mesh.cell_vol_frac.end(),
+                           [](double f) { return f > 0.0 && f <= 1.0; });
+    };
     {
         int passed = 0;
         // Shape 1: Unit box
@@ -6598,7 +6694,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, nullptr, -0.2f, -0.1f, -0.1f, 0.2f, 0.1f, 0.1f, 1);
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.cluster_to_body = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, 0.016, 0.4)) ++passed;
             else failed_shapes += "1,";
         }
         // Shape 2: Overlapping 2-box assembly
@@ -6608,7 +6704,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, &sids,  0.0f, -0.1f, -0.1f, 0.4f, 0.1f, 0.1f, 2);
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10; c.allow_overlapping_multi_part = true; c.tri_solid_ids = sids;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.006) ++passed;
+            if (mesh_ok(cm, 2, 0.024, 0.56)) ++passed;
             else failed_shapes += "2,";
         }
         // Shape 3: Cylinder/fuselage along X
@@ -6630,7 +6726,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             }
             CutCellMeshConfig c; c.nx = 14; c.ny = 10; c.nz = 10;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, kPi * 0.08 * 0.08 * 0.6, 2 * kPi * 0.08 * 0.68)) ++passed;
             else failed_shapes += "3,";
         }
         // Shape 4: Sphere
@@ -6659,7 +6755,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             for (int jj = 0; jj < n_lon; ++jj) si.insert(si.end(), {uint32_t(rl + jj), bot, uint32_t(rl + (jj + 1) % n_lon)});
             CutCellMeshConfig c; c.nx = 14; c.ny = 12; c.nz = 12;
             const auto cm = build_cutcell_cfd_mesh(sv, si, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            if (mesh_ok(cm, 1, 4 * kPi * R * R * R / 3, 4 * kPi * R * R)) ++passed;
             else failed_shapes += "4,";
         }
         // Shape 5: Thin flat plate with align_axes_to_thin_features
@@ -6668,7 +6764,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, nullptr, -0.2f, -0.2f, -0.004f, 0.2f, 0.2f, 0.004f, 1);
             CutCellMeshConfig c; c.nx = 14; c.ny = 14; c.nz = 10; c.align_axes_to_thin_features = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            if (mesh_ok(cm, 1, 0.00128, 0.3328)) ++passed;
             else failed_shapes += "5,";
         }
         // Shape 6: Closed NACA 0012 wing
@@ -6677,7 +6773,18 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             build_nasa_tmr_naca0012_wing_mesh(0.8, 0.25, 16, 8, v, idx);
             CutCellMeshConfig c; c.nx = 16; c.ny = 12; c.nz = 10; c.align_axes_to_thin_features = true;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            // Integrate the original closed profile in XZ, independently of
+            // 3D triangle orientation, then extrude over the declared span.
+            double section = 0.0, perimeter = 0.0;
+            for (int i = 0; i < 32; ++i) {
+                const auto& a = v[i];
+                const auto& b = v[(i+1) % 32];
+                section += 0.5 * (a[0]*b[2] - b[0]*a[2]);
+                perimeter += std::hypot(a[0]-b[0], a[2]-b[2]);
+            }
+            const double wing_volume = std::abs(section) * 0.8;
+            const double wing_area = 2 * std::abs(section) + 0.8 * perimeter;
+            if (mesh_ok(cm, 1, wing_volume, wing_area)) ++passed;
             else failed_shapes += "6,";
         }
         // Shape 7: Annular toroidal duct
@@ -6704,7 +6811,18 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             const auto cm_coarse = build_cutcell_cfd_mesh(v, idx, {}, c_coarse);
             CutCellMeshConfig c; c.nx = 18; c.ny = 28; c.nz = 28;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (!cm_coarse.valid && cm.valid && cm.mesh_status == MeshStatus::OK && cm.cut_cells > 0) ++passed;
+            // The 16 x 10 faceted torus already loses about 9% of the smooth
+            // volume. Test the original mesh against its actual polyhedron
+            // and require the refined mesh to meet the smooth reference too.
+            const double faceted_volume = 0.5 * nv * rm * rm * std::sin(2 * kPi / nv)
+                                         * nu * Rm * std::sin(2 * kPi / nu);
+            const double area = 4 * kPi * kPi * Rm * rm;
+            c.nx *= 2; c.ny *= 2; c.nz *= 2;
+            const auto fine = build_cutcell_cfd_mesh(v, idx, {}, c);
+            if (!cm_coarse.valid && cm_coarse.mesh_status != MeshStatus::OK &&
+                mesh_ok(cm, 1, faceted_volume, area) &&
+                mesh_ok(fine, 1, 2 * kPi * kPi * Rm * rm * rm, area) &&
+                fine.volume_error_rel < cm.volume_error_rel) ++passed;
             else failed_shapes += "7(" + cm.status_detail + "),";
         }
         // Shape 8: Multi-fin rocket/body overlapping assembly
@@ -6715,7 +6833,7 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             push_box(v, idx, &sids, -0.32f, -0.14f, -0.005f, -0.15f, -0.04f, 0.005f, 3);
             CutCellMeshConfig c; c.nx = 16; c.ny = 14; c.nz = 12; c.allow_overlapping_multi_part = true; c.align_axes_to_thin_features = true; c.tri_solid_ids = sids;
             const auto cm = build_cutcell_cfd_mesh(v, idx, {}, c);
-            if (cm.valid && cm.mesh_status == MeshStatus::OK && cm.represented_solid_volume_m3 > 0.0) ++passed;
+            if (mesh_ok(cm, 3, 0.00482, 0.3088)) ++passed;
             else failed_shapes += "8,";
         }
         // Shape 9: Hollow open-top container shell -> fail-closed INVALID_SURFACE
@@ -6743,9 +6861,25 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             c_aligned.allow_overlapping_multi_part = true;
             c_aligned.tri_solid_ids = qsid;
             const auto r_aligned = solve_viscous_3d_cfd(qv, qi, c_aligned);
+            // Four arms abut the hub at one complete cross-section apiece.
+            // Each hidden hub patch cancels the corresponding exposed arm tip.
+            constexpr double hub_side = 0.10, hub_depth = 0.08;
+            constexpr double arm_length = 0.28 - hub_side / 2.0;
+            constexpr double arm_width = 0.016, arm_depth = 0.012;
+            constexpr double reference_volume = hub_side * hub_side * hub_depth +
+                                                4 * arm_length * arm_width * arm_depth;
+            constexpr double reference_area = 2 * hub_side * hub_side + 4 * hub_side * hub_depth +
+                                              4 * 2 * arm_length * (arm_width + arm_depth);
             rep.thin_xframe_aligned_resolved_ok =
-                r_aligned.valid && (r_aligned.cut_cells > 0) &&
-                (r_aligned.represented_solid_volume_m3 > 0.0005);
+                represents(r_aligned, 5, reference_volume, reference_area) &&
+                r_aligned.domain_geometry_resolved && r_aligned.mesh_mapping_verified &&
+                r_aligned.numerical_admissibility_ok && r_aligned.effective_volume_consistent &&
+                r_aligned.redistribution_conservation_ok &&
+                std::isfinite(r_aligned.min_cut_alpha) && r_aligned.min_cut_alpha > 0 && r_aligned.min_cut_alpha <= 1 &&
+                std::isfinite(r_aligned.continuity_residual) && std::isfinite(r_aligned.momentum_residual);
+            rep.frame_volume_m3 = r_aligned.represented_solid_volume_m3;
+            rep.frame_wall_area_m2 = r_aligned.represented_wall_area_m2;
+            rep.frame_flow_converged = r_aligned.converged;
 
             ViscousCfdConfig c_coarse;
             c_coarse.nx = 8; c_coarse.ny = 8; c_coarse.nz = 6;
@@ -6753,7 +6887,11 @@ PhaseF8VerificationReport run_phase_f8_verification() {
             c_coarse.allow_overlapping_multi_part = true;
             c_coarse.tri_solid_ids = qsid;
             const auto r_coarse = solve_viscous_3d_cfd(qv, qi, c_coarse);
-            rep.coarse_xframe_unaligned_fails_closed_ok = !r_coarse.domain_geometry_resolved;
+            rep.coarse_xframe_unaligned_fails_closed_ok =
+                !r_coarse.domain_geometry_resolved && !r_coarse.valid && !r_coarse.numerical_admissibility_ok &&
+                !r_coarse.converged && !r_coarse.spatial_convergence_qualified && !r_coarse.physical_validation_ok &&
+                r_coarse.unresolved_component_count > 0 && r_coarse.mesh_status == MeshStatus::INSUFFICIENT_MESH_RESOLUTION &&
+                r_coarse.termination_reason == "UNRESOLVED_SUBGRID_COMPONENT";
 
             if (rep.thin_xframe_aligned_resolved_ok && rep.coarse_xframe_unaligned_fails_closed_ok) ++passed;
             else failed_shapes += "10(al=" + std::to_string(rep.thin_xframe_aligned_resolved_ok) + ",co=" + std::to_string(rep.coarse_xframe_unaligned_fails_closed_ok) + "),";
@@ -6845,6 +6983,8 @@ PhaseF8VerificationReport run_phase_f8_verification() {
 
     std::ostringstream det;
     det << "union=(" << rep.two_box_union_vol_m3 << "m3/" << rep.two_box_union_area_m2 << "m2)"
+        << " frame_geometry=(" << rep.frame_volume_m3 << "m3/" << rep.frame_wall_area_m2
+        << "m2) frame_flow_converged=" << rep.frame_flow_converged
         << " shapes=" << rep.domain_shapes_passed << "/" << rep.domain_shapes_total
         << (failed_shapes.empty() ? "" : (" fail[" + failed_shapes + "]"))
         << " c3d8i_cant=" << rep.c3d8i_cantilever_fine_err_pct << "%"

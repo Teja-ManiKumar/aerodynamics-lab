@@ -1,6 +1,7 @@
 #include "worker_ipc.hpp"
 
 #include "cad_mesh_builder.hpp"
+#include "flight_identity.hpp"
 #include "freeform_sketch_cad.hpp"
 #include "library_and_mates_ui.hpp"
 #include "lab/engineering_document.hpp"
@@ -19,6 +20,7 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -26,6 +28,7 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <imgui.h>
 #else
 #include <cerrno>
 #include <limits.h>
@@ -83,7 +86,7 @@ ResolvedHardwareIds resolve_hardware_ids(const AircraftDesignParams &params) {
     default: hw.catalog_power_id = !params.active_propulsion_part_id.empty() ? params.active_propulsion_part_id : "motor_mn3508_kv380"; break;
     }
 
-    const bool heavy_power = (params.battery_cells_s >= 10) || (params.prop_diameter_m >= 0.65f) ||
+    const bool heavy_power = (params.battery_cells_s >= 10) || (params.installed_prop_diameter_m() >= 0.65f) ||
                              (params.active_propulsion_part_id.find("p80") != std::string::npos) ||
                              (params.active_propulsion_part_id.find("u8ii") != std::string::npos) ||
                              (params.active_propulsion_part_id.find("x11") != std::string::npos);
@@ -350,16 +353,27 @@ void WorkerIPC::set_active_project_context(
     const std::string &revision_id,
     int doc_rev) {
     std::lock_guard lock(mu_);
-    const bool switched = !active_project_id_.empty() && !project_id.empty() && active_project_id_ != project_id;
+    const bool project_switched = !active_project_id_.empty() && active_project_id_ != project_id;
+    const bool switched = !active_project_id_.empty() &&
+        (project_switched || active_revision_id_ != revision_id || active_doc_revision_ != doc_rev);
     active_project_id_ = project_id;
     active_revision_id_ = revision_id;
     active_doc_revision_ = doc_rev;
     if (switched) {
-        // Supersede any pending results from the previous project so they cannot land in the new project.
-        if (pending_result_.exchange(false) || pending_occt_mesh_.exchange(false) || pending_cfd_fea_.exchange(false)) {
+        // Drain each independent mailbox, even if the general flag was already set.
+        const bool had_result = pending_result_.exchange(false);
+        const bool had_mesh = pending_occt_mesh_.exchange(false);
+        const bool had_field = pending_cfd_fea_.exchange(false);
+        if (project_switched && !busy_.load()) {
+            WorkerJobStatus ready;
+            ready.session_id = session_id_;
+            ready.log_lines = std::move(status_.log_lines);
+            status_ = std::move(ready);
+        }
+        if (had_result || had_mesh || had_field) {
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             status_.result_superseded = true;
-            status_.summary_line = "Superseded previous project worker output on project switch.";
+            status_.summary_line = "Discarded worker output from a previous project or revision.";
         }
     }
 }
@@ -389,10 +403,11 @@ void WorkerIPC::append_log(const std::string &line) {
 }
 
 bool WorkerIPC::cancel_active_job() {
-    if (!busy_.load()) return false;
-    cancel_requested_.store(true);
     {
         std::lock_guard lock(mu_);
+        // Completion also clears busy_ under mu_. Only one operation can win.
+        if (!busy_.load()) return false;
+        cancel_requested_.store(true);
         status_.lifecycle_state = WorkerLifecycleState::CancellationRequested;
         status_.summary_line = "Cancellation requested by user for active worker job.";
     }
@@ -402,7 +417,10 @@ bool WorkerIPC::cancel_active_job() {
 
 WorkerJobStatus WorkerIPC::snapshot_status() const {
     std::lock_guard lock(mu_);
-    return status_;
+    auto snapshot = status_;
+    if (snapshot.lifecycle_state == WorkerLifecycleState::Idle && no_python_mode())
+        snapshot.summary_line = "Ready (local C++20 lab_core, Python worker disabled)";
+    return snapshot;
 }
 
 void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
@@ -410,28 +428,61 @@ void WorkerIPC::run_cpp_rk4_multirotor(const AircraftDesignParams &params, LiveE
     run_cpp_rk4_flight(params, summary, scene);
 }
 
+namespace {
+void capture_flight_input(const AircraftDesignParams &params, LiveEvidenceSummary &summary) {
+    const auto doc = lab::json::parse(WorkerIPC::build_document_v2_json(params, {}));
+    if (doc) summary.flight_input_sha256 = lab::compute_v2_engineering_input_sha256(*doc);
+}
+
+template<class Result>
+void copy_motion(LiveEvidenceSummary &summary, const Result &r) {
+    summary.traj_t_s = r.times_s;
+    summary.traj_pos_m = r.positions_m;
+    summary.traj_quat_wxyz = r.quaternions_wxyz;
+    summary.traj_vel_world_m_s = r.velocities_m_s;
+    summary.traj_omega_body_rad_s = r.omegas_body_rad_s;
+}
+
+void finish_trajectory(LiveEvidenceSummary &summary) {
+    summary.result_sha256 = WorkerIPC::compute_trajectory_result_digest_v5(summary);
+    summary.trajectory_digest_version = summary.result_sha256.empty() ? 0 : 5;
+}
+} // namespace
+
+void WorkerIPC::publish_native_flight(const LiveEvidenceSummary &summary, bool ok, std::string message) {
+    std::lock_guard lock(mu_);
+    // An active background job owns the status panel and cancellation controls.
+    status_.log_lines.push_back(message);
+    if (status_.log_lines.size() > 200) status_.log_lines.erase(status_.log_lines.begin());
+    if (busy_.load()) return;
+    WorkerJobStatus result;
+    result.session_id = session_id_;
+    result.project_id = active_project_id_;
+    result.revision_id = active_revision_id_;
+    result.document_revision = active_doc_revision_;
+    result.input_sha256 = summary.flight_input_sha256;
+    result.active_command = "native-rk4";
+    result.last_ok = ok;
+    result.lifecycle_state = ok ? WorkerLifecycleState::Completed : WorkerLifecycleState::Failed;
+    result.summary_line = std::move(message);
+    result.log_lines = std::move(status_.log_lines);
+    status_ = std::move(result);
+}
+
 void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
                                    const GeneratedCADScene *scene) {
+    summary.clear_trajectory();
+    summary.flight_dynamics_model = "NOT_RUN";
     const bool no_flight_model =
         (params.family == VehicleFamily::CustomPart && !params.attach_custom_part) ||
         params.family == VehicleFamily::RocketSpacecraft ||
         params.family == VehicleFamily::Benchmark200 ||
         params.family == VehicleFamily::Benchmark2000;
     if (no_flight_model) {
-        summary.has_trajectory = false;
-        summary.playing = false;
-        summary.playback_time_s = 0.0f;
-        summary.duration_s = 0.0f;
-        summary.traj_t_s.clear();
-        summary.traj_pos_m.clear();
-        summary.traj_quat_wxyz.clear();
         summary.validation_status = "UNSUPPORTED";
         summary.status_detail =
             "6-DoF Sim Refused: Selected CAD/benchmark configuration has no aircraft propulsion/flight dynamics model.";
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
 
@@ -447,27 +498,34 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
                              ? 7.4
                              : (static_cast<double>(cells) * 3.85);
     const double min_v = (summary.cutoff_voltage_v > 1.0) ? summary.cutoff_voltage_v : (static_cast<double>(cells) * 3.20);
-    if (!std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
+    GeneratedCADScene derived_scene;
+    if (!scene && params.family == VehicleFamily::Multirotor) {
+        derived_scene = build_cad_analysis_scene(params, nullptr);
+        scene = &derived_scene;
+    }
+    bool inconsistent_drive = params.family == VehicleFamily::Multirotor &&
+                              !multirotor_drive_available(params, *scene);
+    if (uses_wing_propeller(params.family)) {
+        const double capacity = scene
+            ? wing_static_thrust_estimate_n(params, *scene, summary.air_density_kg_m3)
+            : wing_static_thrust_estimate_n(params, build_cad_scene(params), summary.air_density_kg_m3);
+        const double declared = summary.total_mass_kg * 9.80665 * summary.thrust_to_weight;
+        inconsistent_drive = !(capacity > 0.0) || !std::isfinite(declared) ||
+            std::abs(declared - capacity) > 1e-9 * capacity;
+    }
+    if (inconsistent_drive || !std::isfinite(summary.total_mass_kg) || summary.total_mass_kg <= 0.0 ||
         !std::isfinite(summary.thrust_to_weight) || summary.thrust_to_weight <= 0.0) {
-        summary.has_trajectory = false;
-        summary.playing = false;
-        summary.playback_time_s = 0.0f;
-        summary.duration_s = 0.0f;
-        summary.traj_t_s.clear();
-        summary.traj_pos_m.clear();
-        summary.traj_quat_wxyz.clear();
         if (summary.validation_status != "FAIL") {
             summary.validation_status = "UNAVAILABLE";
         }
-        summary.status_detail =
+        summary.status_detail = inconsistent_drive ?
+            "6-DoF Sim Refused: unavailable or inconsistent propulsion capacity." :
             "6-DoF Sim Refused: Zero or non-finite declared propulsion thrust/mass capacity (no fabricated thrust fallback).";
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
 
+    capture_flight_input(params, summary);
     const double mass_kg = summary.total_mass_kg;
 
     lab::MultirotorSimStepResult res;
@@ -483,11 +541,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.aspect_ratio = std::max(2.0, (b * b) / s_ref);
         fw_cfg.span_efficiency = 0.82;
         if (summary.inertia_tensor_valid) {
-            fw_cfg.inertia_diag_kg_m2 = {
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[0]),
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[4]),
-                std::max(1e-5, summary.inertia_about_cog_kg_m2[8]),
-            };
+            fw_cfg.inertia_tensor_kg_m2 = summary.inertia_about_cog_kg_m2;
         } else {
             // Explicit category screening inertia estimate when assembly part extents are unavailable
             fw_cfg.inertia_diag_kg_m2 = {
@@ -512,22 +566,17 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         fw_cfg.pack_r0_ohm = std::max(0.005, static_cast<double>(params.battery_r0_ohm));
         fw_cfg.current_per_n_a = std::clamp(summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665), 0.15, 12.0);
         try {
+            if (summary.inertia_tensor_valid && !summary.inertia_mass_consistent) {
+                throw std::invalid_argument("Assembly mass and inertia refer to different mass distributions");
+            }
+            fw_cfg.dt_s = lab::fixed_wing_screening_step_s(fw_cfg);
+            summary.flight_config_sha256 = flight_digest(fw_cfg);
             res = lab::run_fixed_wing_rk4(fw_cfg);
         } catch (const std::exception &ex) {
-            summary.has_trajectory = false;
-            summary.playing = false;
-            summary.playback_time_s = 0.0f;
-            summary.duration_s = 0.0f;
-            summary.traj_t_s.clear();
-            summary.traj_pos_m.clear();
-            summary.traj_quat_wxyz.clear();
             summary.flight_dynamics_model = "FIXED_WING_6DOF_INAPPLICABLE";
             if (summary.validation_status != "FAIL") summary.validation_status = "UNSUPPORTED";
             summary.status_detail = std::string("6-DoF Sim Refused: ") + ex.what();
-            std::lock_guard lock(mu_);
-            status_.last_ok = false;
-            status_.summary_line = summary.status_detail;
-            status_.log_lines.push_back(status_.summary_line);
+            publish_native_flight(summary, false, summary.status_detail);
             return;
         }
         summary.flight_dynamics_model = res.model_fidelity;
@@ -543,40 +592,16 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         }
         const double declared_tw = summary.thrust_to_weight;
         const double max_total_t = (mass_kg * 9.80665 * declared_tw);
-        GeneratedCADScene fallback_scene;
-        const GeneratedCADScene *eff_scene = scene;
-        if (!eff_scene || eff_scene->installed_rotors.empty()) {
-            fallback_scene = build_cad_analysis_scene(params, nullptr);
-            eff_scene = &fallback_scene;
-        }
-        if (eff_scene && !eff_scene->installed_rotors.empty()) {
-            const int nr_inst = static_cast<int>(eff_scene->installed_rotors.size());
-            const double per_rotor_max = max_total_t / static_cast<double>(nr_inst);
-            for (const auto &ir : eff_scene->installed_rotors) {
-                lab::RotorComponentSpec rs;
-                rs.position_body_m = ir.center_m;
-                rs.thrust_axis_body = ir.thrust_axis;
-                rs.spin_direction = ir.spin_direction;
-                rs.torque_per_thrust_nm_n = ir.torque_per_thrust_nm_n;
-                rs.max_thrust_n = per_rotor_max;
-                ccfg.rotors.push_back(rs);
-            }
-        } else {
-            const int nr = std::clamp(params.rotor_count, 2, 32);
-            const double per_rotor_max = max_total_t / static_cast<double>(nr);
-            const double arm_r = std::max(0.05, static_cast<double>(params.arm_length_m));
-            constexpr double kPiRk = 3.14159265358979323846;
-            for (int i = 0; i < nr; ++i) {
-                const double ang = (nr == 2) ? (static_cast<double>(i) * kPiRk)
-                                             : ((kPiRk / static_cast<double>(nr)) + 2.0 * kPiRk * static_cast<double>(i) / static_cast<double>(nr));
-                lab::RotorComponentSpec rs;
-                rs.position_body_m = {arm_r * std::cos(ang), arm_r * std::sin(ang), 0.015};
-                rs.thrust_axis_body = {0.0, 0.0, 1.0};
-                rs.spin_direction = (i % 2 == 0) ? 1 : -1;
-                rs.torque_per_thrust_nm_n = 0.015;
-                rs.max_thrust_n = per_rotor_max;
-                ccfg.rotors.push_back(rs);
-            }
+        const int nr_inst = static_cast<int>(scene->installed_rotors.size());
+        const double per_rotor_max = max_total_t / static_cast<double>(nr_inst);
+        for (const auto &ir : scene->installed_rotors) {
+            lab::RotorComponentSpec rs;
+            rs.position_body_m = ir.center_m;
+            rs.thrust_axis_body = ir.thrust_axis;
+            rs.spin_direction = ir.spin_direction;
+            rs.torque_per_thrust_nm_n = ir.torque_per_thrust_nm_n;
+            rs.max_thrust_n = per_rotor_max;
+            ccfg.rotors.push_back(rs);
         }
         ccfg.closed_loop_altitude_hold = true;
         ccfg.target_altitude_m = 4.5;
@@ -593,54 +618,45 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         ccfg.rotor_current_per_n_a = std::max(0.05, summary.hover_or_cruise_current_a / std::max(0.05, mass_kg * 9.80665));
         ccfg.dt_s = 0.01;
         ccfg.duration_s = 3.2;
+        summary.flight_config_sha256 = flight_digest(ccfg);
+        summary.flight_mesh_sha256 = scene->analysis_mesh_sha256;
         const auto cres = lab::run_coupled_multirotor_rk4(ccfg);
+        summary.flight_output_sha256 = flight_digest(cres);
         summary.has_trajectory = cres.ok && !cres.times_s.empty();
         summary.playing = summary.has_trajectory && !cres.aborted;
         summary.playback_time_s = 0.0f;
         summary.duration_s = static_cast<float>(cres.final_time_s);
         double max_z = ccfg.initial_position_m[2];
-        summary.traj_t_s = cres.times_s;
-        if (cres.positions_m.size() == cres.times_s.size() && cres.quaternions_wxyz.size() == cres.times_s.size()) {
-            summary.traj_pos_m = cres.positions_m;
-            summary.traj_quat_wxyz = cres.quaternions_wxyz;
-            for (const auto &pos : cres.positions_m) {
-                max_z = std::max(max_z, pos[2]);
-            }
-        } else {
-            summary.traj_pos_m.clear();
-            summary.traj_quat_wxyz.clear();
-            summary.traj_pos_m.reserve(cres.altitudes_m.size());
-            summary.traj_quat_wxyz.reserve(cres.altitudes_m.size());
-            for (std::size_t idx = 0; idx < cres.altitudes_m.size(); ++idx) {
-                const double az = cres.altitudes_m[idx];
-                max_z = std::max(max_z, az);
-                summary.traj_pos_m.push_back({cres.final_position_m[0], cres.final_position_m[1], az});
-                summary.traj_quat_wxyz.push_back(cres.final_quaternion_wxyz);
-            }
-        }
+        copy_motion(summary, cres);
+        summary.traj_soc_fraction = cres.soc_fractions;
+        summary.traj_pack_temperature_c = cres.pack_temperatures_c;
+        summary.traj_electrical_energy_j = cres.cumulative_energy_j;
+        for (const auto &pos : cres.positions_m) max_z = std::max(max_z, pos[2]);
         summary.max_altitude_m = max_z;
         summary.min_bus_voltage_v = cres.min_bus_voltage_v;
         summary.flight_dynamics_model = cres.model_fidelity + " (" + ccfg.inertia_provenance + ")";
         const bool thrust_starved = cres.saturated && (max_z < ccfg.initial_position_m[2] + 0.1) && (declared_tw < 1.0);
         const bool sim_aborted = cres.aborted || !cres.ok || thrust_starved;
-        std::lock_guard lock(mu_);
-        status_.last_ok = !sim_aborted;
+        std::string message;
         if (sim_aborted) {
-            const std::string why = cres.aborted
+            const std::string why = cres.aborted || !cres.ok
                 ? cres.error_or_reason
                 : "Rotor thrust saturated below hover weight (T/W < 1.0)";
-            status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
-            summary.validation_status = "FAIL";
+            message = "6-DoF ABORTED at t=" + std::to_string(cres.final_time_s).substr(0, 4) + " s: " + why;
             summary.predicted_readiness_pct = 0.0;
             summary.status_detail = "6-DoF Sim Aborted: " + why;
         } else {
-            status_.summary_line = "C++20 Coupled 6-DoF complete: " + std::to_string(cres.step_count) +
+            message = "C++20 Coupled 6-DoF complete: " + std::to_string(cres.step_count) +
                                    " steps, max Z=" + std::to_string(summary.max_altitude_m).substr(0, 4) +
                                    " m, Vmin=" + std::to_string(cres.min_bus_voltage_v).substr(0, 4) + " V";
         }
-        summary.validation_status = (sim_aborted ? "FAIL" : summary.validation_status);
-        status_.log_lines.push_back(status_.summary_line);
-        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
+        if (sim_aborted) summary.validation_status =
+            (thrust_starved || cres.voltage_cutoff_triggered || cres.charge_exhausted || cres.thermal_limit_exceeded)
+                ? "FAIL" : "INCONCLUSIVE";
+        summary.flight_termination = thrust_starved && !cres.aborted ? "INSUFFICIENT_THRUST" :
+            (sim_aborted ? cres.error_or_reason : "COMPLETED");
+        finish_trajectory(summary);
+        publish_native_flight(summary, !sim_aborted, std::move(message));
         return;
     } else {
         lab::MultirotorSimConfig cfg;
@@ -662,6 +678,7 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
         cfg.target_altitude_m = 4.5;
         cfg.dt_s = 0.01;
         cfg.duration_s = 3.2;
+        summary.flight_config_sha256 = flight_digest(cfg);
         res = lab::run_multirotor_rk4(cfg);
         summary.flight_dynamics_model = res.model_fidelity;
     }
@@ -672,63 +689,99 @@ void WorkerIPC::run_cpp_rk4_flight(const AircraftDesignParams &params, LiveEvide
     summary.duration_s = static_cast<float>(res.final_time_s);
     summary.max_altitude_m = res.max_altitude_m;
     summary.min_bus_voltage_v = res.min_bus_voltage_v;
-    summary.traj_t_s = res.times_s;
-    summary.traj_pos_m = res.positions_m;
-    summary.traj_quat_wxyz = res.quaternions_wxyz;
+    copy_motion(summary, res);
+    summary.flight_output_sha256 = flight_digest(res);
+    summary.flight_termination = res.aborted || !res.ok ? res.error_or_reason : "COMPLETED";
 
-    std::lock_guard lock(mu_);
-    status_.last_ok = res.ok && !res.aborted;
-    if (res.aborted) {
-        status_.summary_line = "6-DoF ABORTED at t=" + std::to_string(res.final_time_s).substr(0, 4) +
+    std::string message;
+    if (res.aborted || !res.ok) {
+        message = "6-DoF ABORTED at t=" + std::to_string(res.final_time_s).substr(0, 4) +
                                " s: " + res.error_or_reason;
-        summary.validation_status = "FAIL";
+        summary.validation_status = res.aborted ? "FAIL" : "INCONCLUSIVE";
         summary.predicted_readiness_pct = 0.0;
         summary.status_detail = "6-DoF Sim Aborted: " + res.error_or_reason;
     } else {
         const char *mode_lbl = is_winged ? "Fixed-Wing/Jet 6-DoF" : "Rotary 6-DoF";
-        status_.summary_line = std::string("C++20 ") + mode_lbl + " complete: " + std::to_string(res.step_count) +
+        message = std::string("C++20 ") + mode_lbl + " complete: " + std::to_string(res.step_count) +
                                " steps, max Z=" + std::to_string(res.max_altitude_m).substr(0, 4) +
                                " m, range X=" + std::to_string(res.final_position_m[0]).substr(0, 5) + " m";
     }
-    status_.log_lines.push_back(status_.summary_line);
-    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
+    finish_trajectory(summary);
+    publish_native_flight(summary, res.ok && !res.aborted, std::move(message));
 }
 
 void WorkerIPC::run_passive_rigid_body_rk4(
     const AircraftDesignParams &params,
     const lab::RigidBodyDynamicsConfig &cfg,
     LiveEvidenceSummary &summary) {
-    (void)params;
+    summary.clear_trajectory();
+    capture_flight_input(params, summary);
+    summary.flight_config_sha256 = flight_digest(cfg);
     const auto rb = lab::integrate_rigid_body_rk4(cfg);
-    summary.traj_t_s.clear();
-    summary.traj_pos_m.clear();
-    summary.traj_quat_wxyz.clear();
     if (!rb.ok) {
         summary.has_trajectory = false;
         summary.playing = false;
         summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_REFUSED";
         summary.status_detail = "Passive Rigid-Body 6-DoF Refused: " + rb.error_or_reason;
-        std::lock_guard lock(mu_);
-        status_.last_ok = false;
-        status_.summary_line = summary.status_detail;
-        status_.log_lines.push_back(status_.summary_line);
+        publish_native_flight(summary, false, summary.status_detail);
         return;
     }
     summary.has_trajectory = true;
     summary.playing = false;
     summary.playback_time_s = 0.0f;
     summary.duration_s = static_cast<float>(rb.final_time_s);
-    summary.max_altitude_m = std::max(cfg.initial_cog_position_world_m[2], rb.final_cog_position_world_m[2]);
-    summary.traj_t_s = {0.0, rb.final_time_s};
-    summary.traj_pos_m = {cfg.initial_cog_position_world_m, rb.final_cog_position_world_m};
-    summary.traj_quat_wxyz = {cfg.initial_quaternion_wxyz, rb.final_quaternion_wxyz};
+    summary.max_altitude_m = cfg.initial_cog_position_world_m[2];
+    for (const auto &pos : rb.positions_m) summary.max_altitude_m = std::max(summary.max_altitude_m, pos[2]);
+    copy_motion(summary, rb);
+    summary.traj_external_work_j = rb.external_work_j;
+    summary.flight_termination = rb.error_or_reason;
+    summary.flight_output_sha256 = flight_digest(rb);
     summary.flight_dynamics_model = "PASSIVE_RIGID_BODY_6DOF_FULL_INERTIA";
     summary.status_detail = "Passive 6-DoF rigid-body RK4 complete (no propulsion required).";
-    summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
-    std::lock_guard lock(mu_);
-    status_.last_ok = true;
-    status_.summary_line = summary.status_detail;
-    status_.log_lines.push_back(status_.summary_line);
+    finish_trajectory(summary);
+    publish_native_flight(summary, true, summary.status_detail);
+}
+
+std::string WorkerIPC::build_fixed_wing_flight_json(const AircraftDesignParams &params,
+                                                    const LiveEvidenceSummary &summary) const {
+    if (!(summary.total_mass_kg > 0.0) || !std::isfinite(summary.total_mass_kg)) return {};
+    auto request = lab::json::parse(build_project_payload_json(params));
+    if (!request) return {};
+    request->set("mass_kg", summary.total_mass_kg);
+    if (summary.inertia_tensor_valid) {
+        if (!summary.inertia_mass_consistent) return {};
+        const auto &tensor = summary.inertia_about_cog_kg_m2;
+        request->set("inertia_diag_kg_m2", lab::json::Array{tensor[0], tensor[4], tensor[8]});
+        request->set("inertia_tensor_kg_m2", lab::json::Array{
+            lab::json::Array{tensor[0], tensor[1], tensor[2]},
+            lab::json::Array{tensor[3], tensor[4], tensor[5]},
+            lab::json::Array{tensor[6], tensor[7], tensor[8]},
+        });
+    }
+    return lab::json::serialize_pretty(*request);
+}
+
+std::string WorkerIPC::build_rotorcraft_flight_json(const AircraftDesignParams &params,
+                                                    const LiveEvidenceSummary &summary, double wing_area_m2) const {
+    const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
+    if (!positive(summary.total_mass_kg)) return {};
+    lab::json::Value request{lab::json::Object{}};
+    request.set("mass_kg", summary.total_mass_kg);
+    if (params.family == VehicleFamily::VTOL) {
+        if (!positive(wing_area_m2) || !positive(summary.rotor_thrust_limit_n) || !std::isfinite(params.oat_c)) return {};
+        request.set("wing_area_m2", wing_area_m2);
+        request.set("max_rotor_thrust_n", summary.rotor_thrust_limit_n);
+        request.set("ambient_temp_c", static_cast<double>(params.oat_c));
+    } else if (params.family == VehicleFamily::Helicopter) {
+        if (!positive(params.main_rotor_diameter_m) || !positive(params.rotor_rpm) ||
+            !std::isfinite(params.heli_descent_m_s)) return {};
+        request.set("rotor_radius_m", 0.5 * params.main_rotor_diameter_m);
+        request.set("initial_rpm", static_cast<double>(params.rotor_rpm));
+        request.set("initial_vertical_speed_m_s", static_cast<double>(params.heli_descent_m_s));
+    } else {
+        return {};
+    }
+    return lab::json::serialize_pretty(request);
 }
 
 std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &params) const {
@@ -758,8 +811,13 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
     else if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell) kind = "custom_body_shell";
     else if (params.active_part.sketch_kind == SketchShapeKind::FreeformBrep) kind = "freeform_brep";
 
-    const double est_mass = params.frame_mass_kg + params.battery_mass_kg + params.payload_mass_kg +
-                            params.motor_mass_kg * std::clamp(params.rotor_count, 1, 32);
+    const int count = std::clamp(params.rotor_count, 1, 32);
+    double est_mass = params.frame_mass_kg + params.battery_mass_kg + params.payload_mass_kg +
+                      params.motor_mass_kg * count;
+    if (params.has_custom_rotors()) {
+        const auto &part = params.active_part;
+        est_mass += count * part.propeller_preview_volume_m3() * part.density_kg_m3;
+    }
 
     const auto hw = resolve_hardware_ids(params);
     std::ostringstream oss;
@@ -786,9 +844,9 @@ std::string WorkerIPC::build_project_payload_json(const AircraftDesignParams &pa
         << "  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
         << "  \"arm_length_m\": " << params.arm_length_m << ",\n"
         << "  \"n_rotors\": " << params.rotor_count << ",\n"
-        << "  \"prop_diameter_m\": " << params.prop_diameter_m << ",\n"
+        << "  \"prop_diameter_m\": " << params.installed_prop_diameter_m() << ",\n"
         << "  \"prop_pitch_deg\": " << params.prop_pitch_deg << ",\n"
-        << "  \"prop_blades\": " << params.prop_blades << ",\n"
+        << "  \"prop_blades\": " << params.installed_prop_blades() << ",\n"
         << "  \"main_rotor_diameter_m\": " << params.main_rotor_diameter_m << ",\n"
         << "  \"tail_boom_length_m\": " << params.tail_boom_length_m << ",\n"
         << "  \"battery_mass_kg\": " << params.battery_mass_kg << ",\n"
@@ -938,7 +996,7 @@ std::string WorkerIPC::build_part_payload_json(const AircraftDesignParams &param
         << "  \"revolve_360\": " << (params.active_part.revolve_360 ? "true" : "false") << ",\n"
         << "  \"circular_pattern_count\": " << params.active_part.circular_pattern_count << ",\n"
         << "  \"density_kg_m3\": " << params.active_part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"" << json_escape(params.active_part.custom_density_override ? "project_custom_density_override" : params.active_part.density_provenance) << "\",\n"
+        << "  \"density_source\": \"" << json_escape(params.active_part.density_source()) << "\",\n"
         << "  \"material_id\": \"" << json_escape(params.structural_material_id) << "\",\n"
         << "  \"airfoil_code\": \"" << json_escape(params.airfoil_code) << "\",\n"
         << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\"\n"
@@ -963,10 +1021,10 @@ std::string WorkerIPC::build_drawing_payload_json(const AircraftDesignParams &pa
 }
 
 std::string WorkerIPC::build_assembly_step_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
-    const auto step_p = (export_dir / "assembly_xcaf.step").generic_string();
+    const auto step_p = (export_dir / "assembly_envelopes.step").generic_string();
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"assembly_name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"assembly_name\": \"Mate bounding boxes - " << json_escape(params.project_name) << "\",\n"
         << "  \"exploded_factor\": " << params.explode_factor << ",\n"
         << "  \"export_step_path\": \"" << json_escape(step_p) << "\",\n"
         << "  \"bodies\": [\n";
@@ -996,6 +1054,7 @@ std::string WorkerIPC::build_assembly_step_payload_json(const AircraftDesignPara
 }
 
 std::string WorkerIPC::build_ewis_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary, const std::filesystem::path &export_dir) const {
+    if (params.family == VehicleFamily::CustomPart || !std::isfinite(summary.hover_or_cruise_current_a)) return {};
     std::ostringstream oss;
     oss << "{\n"
         << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
@@ -1016,10 +1075,10 @@ std::string WorkerIPC::build_ewis_payload_json(const AircraftDesignParams &param
     return oss.str();
 }
 
-std::string WorkerIPC::build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
+std::string WorkerIPC::build_example_ecad_payload_json(const std::filesystem::path &export_dir) const {
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"board_name\": \"" << json_escape(params.project_name) << "_FC\",\n"
+        << "  \"board_name\": \"Example_FC\",\n"
         << "  \"board_width_mm\": 84.0,\n"
         << "  \"board_length_mm\": 44.0,\n"
         << "  \"board_thickness_mm\": 1.6,\n"
@@ -1038,57 +1097,70 @@ std::string WorkerIPC::build_ecad_payload_json(const AircraftDesignParams &param
     return oss.str();
 }
 
-std::string WorkerIPC::build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const {
-    std::ostringstream oss;
-    oss << "{\n"
-        << "  \"title\": \"" << json_escape(params.project_name) << "\",\n"
-        << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
-        << "  \"mfg_tolerance_pct\": " << params.mfg_tolerance_pct << ",\n"
-        << "  \"bom_items\": [\n";
-    const std::size_t n = std::max<std::size_t>(1, std::min<std::size_t>(6, scene.assembly_parts.size()));
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::string nm = (i < scene.assembly_parts.size()) ? scene.assembly_parts[i].name : params.active_part.part_name;
-        oss << "    {\"item\": " << (i + 1) << ", \"part\": \"" << json_escape(nm) << "\", \"qty\": 1, \"material\": \"" << json_escape(params.active_part.material_name) << "\"}"
-            << (i + 1 < n ? "," : "") << "\n";
-    }
-    oss << "  ]\n}\n";
-    return oss.str();
+std::string WorkerIPC::build_example_drawing_mbd_payload_json(const std::filesystem::path &export_dir) const {
+    return lab::json::serialize_pretty(lab::json::Object{
+        {"title", "Example drilled block"},
+        {"drawing_number", "EXAMPLE-001"},
+        {"export_dir", export_dir.generic_string()},
+    });
 }
 
-std::string WorkerIPC::build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const {
-    const double hover_ref = (summary.total_mass_kg > 0.1) ? summary.loaded_bus_voltage_v : 22.7;
-    const bool has_pinned_ref = (!params.attach_custom_part && params.family == VehicleFamily::Multirotor &&
-                                 params.hardware_catalog_idx == 0 && !params.use_bench_calibration);
-    std::ostringstream oss;
-    oss << "{\n"
-        << "  \"channel\": \"bus_voltage\",\n"
-        << "  \"unit\": \"V\",\n"
-        << "  \"tolerance_abs\": 0.8,\n"
-        << "  \"source_available\": " << (has_pinned_ref ? "true" : "false") << ",\n"
-        << "  \"frozen_run\": {\n"
-        << "    \"telemetry\": {\n"
-        << "      \"t\": [0.0, 0.5, 1.0],\n"
-        << "      \"bus_voltage\": [" << hover_ref << ", " << (hover_ref - 0.15) << ", " << (hover_ref - 0.30) << "]\n"
-        << "    }\n"
-        << "  },\n"
-        << "  \"source_record\": {\n";
-    if (has_pinned_ref) {
-        // Immutable frozen SIT/UIUC 6S reference trace (never derived from current model voltage)
-        oss << "    \"source_id\": \"pinned_sit_uiuc_dev\",\n"
-            << "    \"source_sha256\": \"immutable_sit_uiuc_6s_mn3508_v1\",\n"
-            << "    \"unit\": \"V\",\n"
-            << "    \"t_s\": [0.0, 0.5, 1.0],\n"
-            << "    \"values\": [22.80, 22.62, 22.48]\n";
-    } else {
-        oss << "    \"source_id\": \"UNAVAILABLE_CUSTOM_OR_NON_MATCHING_HARDWARE\",\n"
-            << "    \"source_sha256\": \"none\",\n"
-            << "    \"unit\": \"V\",\n"
-            << "    \"t_s\": [],\n"
-            << "    \"values\": []\n";
+std::string WorkerIPC::build_compare_payload_json(const LiveEvidenceSummary &flight,
+                                                  const std::string &engineering_input_sha256,
+                                                  const std::string &measurement_json) {
+    using lab::json::Array;
+    using lab::json::Object;
+    using lab::json::Value;
+    if (!flight.has_trajectory || flight.trajectory_digest_version != 5 ||
+        flight.flight_termination != "COMPLETED" || engineering_input_sha256.empty() ||
+        flight.flight_input_sha256 != engineering_input_sha256 ||
+        flight.traj_t_s.size() < 2 || flight.traj_t_s.size() != flight.traj_pos_m.size() ||
+        flight.result_sha256.empty() || compute_trajectory_result_digest_v5(flight) != flight.result_sha256) {
+        return {};
     }
-    oss << "  }\n"
-        << "}\n";
-    return oss.str();
+
+    // A catalog selection identifies neither a measured run nor its conditions.
+    // Only the explicitly supplied, same-design altitude record is comparable.
+    auto source = lab::json::parse(measurement_json);
+    if (!source || !source->is_object()) return {};
+    const auto field = [&](const char *key) {
+        const auto *v = source->find(key);
+        return v ? v->get_string() : std::string{};
+    };
+    if (field("source_id").empty() || field("kind") != "measured" ||
+        field("engineering_input_sha256") != engineering_input_sha256 ||
+        field("channel") != "z" || field("unit") != "m" ||
+        field("frame") != "local_right_handed_z_up" || field("time_base") != "flight_elapsed_s") return {};
+    const auto *tol = source->find("tolerance_abs");
+    const auto *unc = source->find("measurement_uncertainty_abs");
+    double tolerance = 0.0, uncertainty = 0.0;
+    if (!tol || !tol->try_double(tolerance) || tolerance <= 0 ||
+        !unc || !unc->try_double(uncertainty) || uncertainty < 0) return {};
+
+    Array times, heights;
+    for (std::size_t i = 0; i < flight.traj_t_s.size(); ++i) {
+        const double t = flight.traj_t_s[i], z = flight.traj_pos_m[i][2];
+        if (!std::isfinite(t) || !std::isfinite(z) || (i && t <= flight.traj_t_s[i - 1])) return {};
+        times.emplace_back(t);
+        heights.emplace_back(z);
+    }
+    // The worker checks sample order and overlap before interpolation.
+    source->set("source_sha256", lab::sha256_hex_str(measurement_json));
+    Value telemetry{Object{}};
+    telemetry.set("t", std::move(times));
+    telemetry.set("z", std::move(heights));
+    Value frozen{Object{}};
+    frozen.set("telemetry", std::move(telemetry));
+    frozen.set("project_sha256", engineering_input_sha256);
+    frozen.set("result_sha256", flight.result_sha256);
+    frozen.set("status", "inconclusive"); // The trace alone establishes no design pass probability.
+    Value request{Object{}};
+    request.set("channel", "z");
+    request.set("unit", "m");
+    request.set("tolerance_abs", tolerance);
+    request.set("frozen_run", std::move(frozen));
+    request.set("source_record", std::move(*source));
+    return lab::json::serialize_jcs(request);
 }
 
 namespace {
@@ -1134,23 +1206,10 @@ struct ResolvedRotorCapability {
 };
 
 ResolvedRotorCapability resolve_authoritative_rotor_capability(
-    const AircraftDesignParams &params,
     const std::string &part_id,
     double fallback_mass_kg) {
     ResolvedRotorCapability out;
     out.mass_kg = (fallback_mass_kg > 0.0) ? fallback_mass_kg : 0.1;
-    if (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.0f) {
-        out.data_available = true;
-        out.max_force_n = static_cast<double>(params.cal_measured_max_thrust_n);
-        out.model_id = part_id.empty() ? "user_bench_thrust_stand" : part_id;
-        out.data_source = "BENCH_CALIBRATION_OVERRIDE";
-        if (!part_id.empty()) {
-            if (const auto *cat = lab::find_standard_part_by_id(part_id); cat && cat->mass_kg > 0.0) {
-                out.mass_kg = cat->mass_kg;
-            }
-        }
-        return out;
-    }
     if (!part_id.empty()) {
         if (const auto *cat = lab::find_standard_part_by_id(part_id); cat != nullptr && cat->max_thrust_n > 0.0) {
             out.data_available = true;
@@ -1174,7 +1233,8 @@ std::string WorkerIPC::build_custom_invention_payload_json(
     const DocumentIdentityMeta *meta,
     double duration_s,
     InventionExperimentMode mode) const {
-    const double fuselage_mass = std::max(0.0, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg));
+    const bool synthetic_mode = (mode == InventionExperimentMode::SyntheticConceptScreening);
+    const double fuselage_mass = std::max(0.0, static_cast<double>(params.frame_mass_kg) + static_cast<double>(params.battery_mass_kg));
     const double payload_mass = std::max(0.0, static_cast<double>(params.payload_mass_kg));
     const double arm_len = std::max(0.08, static_cast<double>(params.arm_length_m));
     const double span_m = static_cast<double>(params.wingspan_m);
@@ -1183,18 +1243,22 @@ std::string WorkerIPC::build_custom_invention_payload_json(
     const double mean_c = std::max(0.04, 0.5 * (root_c + tip_c));
     const double wing_area = std::max(0.02, span_m * mean_c);
     const bool include_wing = (params.family == VehicleFamily::FixedWing ||
+                               (!synthetic_mode && params.family == VehicleFamily::Seaplane) ||
                                params.family == VehicleFamily::VTOL ||
                                params.family == VehicleFamily::FlyingWing ||
                                params.family == VehicleFamily::MorphingWing ||
                                params.family == VehicleFamily::Tailsitter ||
                                params.family == VehicleFamily::CustomPart) &&
                               (span_m > 0.1 && root_c > 0.02);
-    const double wing_mass = std::max(0.15, 0.35 * std::max(0.1, fuselage_mass));
+    const bool wing_prop = uses_wing_propeller(params.family);
+    // The authoritative frame already includes the wing. Split its mass only once.
+    const double wing_mass = synthetic_mode ? std::max(0.15, 0.35 * std::max(0.1, fuselage_mass))
+        : !include_wing ? 0.0 : wing_prop ? wing_propeller_layout(params).wing_mass_kg
+        : 0.35 * params.frame_mass_kg;
     const std::string geom_rev = (meta && !meta->revision_id.empty()) ? meta->revision_id : "rev1";
     const int doc_rev_num = meta ? meta->document_revision : 1;
     const std::string proj_id = (meta && !meta->project_id.empty()) ? meta->project_id : "unsaved-local-project";
     const std::string input_sha = meta ? meta->engineering_input_sha256 : "";
-    const bool synthetic_mode = (mode == InventionExperimentMode::SyntheticConceptScreening);
 
     std::ostringstream oss;
     oss << std::setprecision(15)
@@ -1217,7 +1281,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
         << "    \"backend_id\": \"" << (meta ? json_escape(meta->experiment_backend_id) : "lab_core") << "\",\n"
         << "    \"duration_s\": " << std::max(0.25, duration_s) << "\n"
         << "  },\n"
-        << "  \"fuselage_mass_kg\": " << (synthetic_mode ? std::max(0.1, fuselage_mass) : fuselage_mass) << ",\n"
+        << "  \"fuselage_mass_kg\": " << (synthetic_mode ? std::max(0.1, fuselage_mass) : fuselage_mass - wing_mass) << ",\n"
         << "  \"payload_mass_kg\": " << payload_mass << ",\n";
 
     if (synthetic_mode) {
@@ -1274,6 +1338,16 @@ std::string WorkerIPC::build_custom_invention_payload_json(
 
     // Authoritative Current Project Mode: never invent rotors from 0, never scale thrust from weight,
     // never fabricate circular positions or pusher thrusters absent from the project.
+    // The project thrust-stand capacity is shared by the propulsion effectors.
+    // Individual force limits still require explicit or catalogue data.
+    if (params.use_bench_calibration && params.cal_measured_max_thrust_n != 0.0f) {
+        const double total = params.cal_measured_max_thrust_n;
+        if (!std::isfinite(total) || total <= 0.0) {
+            oss << "  \"declared_total_propulsion_thrust_limit_n\": -1,\n";
+        } else {
+            oss << "  \"declared_total_propulsion_thrust_limit_n\": " << total << ",\n";
+        }
+    }
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     oss << "  \"payload_pos_m\": [0.0, 0.0, 0.0],\n"
         << "  \"airspeed_m_s\": " << airspeed << ",\n"
@@ -1360,7 +1434,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
                     cap.data_source = drv->get_string();
                 }
             } else {
-                cap = resolve_authoritative_rotor_capability(params, part_id, explicit_mass);
+                cap = resolve_authoritative_rotor_capability(part_id, explicit_mass);
             }
 
             emit_comma_if_needed();
@@ -1386,7 +1460,7 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             const std::array<double, 3> fdir = ip->has_orientation_quat
                 ? rotate_z_by_quat_wxyz(ip->orientation_wxyz)
                 : rotate_z_by_euler_deg(ip->rot_deg);
-            const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(params, ip->catalog_id, ip->mass_kg);
+            const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(ip->catalog_id, ip->mass_kg);
             const std::string eid = !ip->instance_id.empty() ? ip->instance_id : ("inserted_motor_" + std::to_string(i));
             const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
             emit_comma_if_needed();
@@ -1406,31 +1480,30 @@ std::string WorkerIPC::build_custom_invention_payload_json(
             }
             oss << "}";
         }
-    } else if (params.family == VehicleFamily::CustomPart) {
-        // Authoritative standalone/custom physical objects have zero category-fabricated rotors unless authored explicitly.
-    } else {
-        const int nr = std::max(0, std::min(params.rotor_count, 32));
-        constexpr double kPiInv = 3.14159265358979323846;
-        const double tilt_rad = (params.family == VehicleFamily::VTOL)
-            ? (static_cast<double>(params.vtol_tilt_deg) * kPiInv / 180.0)
-            : 0.0;
-        const std::array<double, 3> fdir{std::sin(tilt_rad), 0.0, std::cos(tilt_rad)};
-        const ResolvedRotorCapability cap = resolve_authoritative_rotor_capability(
-            params, params.active_propulsion_part_id, static_cast<double>(params.motor_mass_kg));
-        for (int i = 0; i < nr; ++i) {
-            const double ang = (nr == 1)
-                ? 0.0
-                : ((kPiInv / static_cast<double>(nr)) + 2.0 * kPiInv * static_cast<double>(i) / static_cast<double>(nr));
-            const double rx = (nr == 1) ? 0.0 : arm_len * std::cos(ang);
-            const double ry = (nr == 1) ? 0.0 : arm_len * std::sin(ang);
-            const double yaw_coeff = (i % 2 == 0) ? -0.025 : 0.025;
+    } else if (params.rotor_count > 0) {
+        std::vector<RotorOccurrenceSpec> drives;
+        if (wing_prop) {
+            const auto [x, y, z] = wing_propeller_layout(params).hub_m;
+            drives.push_back({"wing_propeller", {x, y, z}, {1.0, 0.0, 0.0}});
+        } else if (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::CargoUAV ||
+                   params.family == VehicleFamily::VTOL) {
+            // Loose inserted propellers are not powered template motors.
+            auto airframe = params;
+            airframe.inserted_parts.clear();
+            drives = build_cad_analysis_scene(airframe).installed_rotors;
+        }
+        const auto cap = resolve_authoritative_rotor_capability(params.active_propulsion_part_id, params.motor_mass_kg);
+        for (const auto &drive : drives) {
+            const auto &[x, y, z] = drive.center_m;
+            const auto &[ax, ay, az] = drive.thrust_axis;
+            const double yaw_coeff = -drive.spin_direction * drive.torque_per_thrust_nm_n * az;
             emit_comma_if_needed();
-            oss << "    {\"id\": \"rotor_" << i << "\", \"kind\": \"rotor\", \"pos_m\": ["
-                << rx << ", " << ry << ", 0.02], \"force_dir\": [" << fdir[0] << ", " << fdir[1] << ", " << fdir[2]
+            oss << "    {\"id\": \"" << json_escape(drive.id) << "\", \"kind\": \"rotor\", \"pos_m\": ["
+                << x << ", " << y << ", " << z << "], \"force_dir\": [" << ax << ", " << ay << ", " << az
                 << "], \"yaw_torque_per_n\": " << yaw_coeff
-                << ", \"yaw_torque_provenance\": \"ASSUMED_DEFAULT_YAW_TORQUE_COEFF\""
-                << ", \"placement_provenance\": \"PARAMETRIC_CIRCLE_PLACEMENT_ESTIMATE\""
-                << ", \"mass_kg\": " << cap.mass_kg
+                << ", \"yaw_torque_provenance\": \"TEMPLATE_AXIS_PROJECTION_ESTIMATE\""
+                << ", \"placement_provenance\": \"PARAMETRIC_TEMPLATE\""
+                << ", \"mass_kg\": " << params.motor_mass_kg
                 << ", \"propulsion_data_available\": " << (cap.data_available ? "true" : "false")
                 << ", \"data_source\": \"" << json_escape(cap.data_source) << "\""
                 << ", \"model_id\": \"" << json_escape(cap.model_id) << "\""
@@ -1546,6 +1619,7 @@ const char *op_kind_to_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "shell";
     case FreeformOpKind::Sweep: return "sweep";
     case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::TwistedLoft: return "twisted_loft";
     case FreeformOpKind::SubdivShell: return "subdiv_shell";
     case FreeformOpKind::DirectPushPull: return "direct_push_pull";
     case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
@@ -1565,6 +1639,7 @@ FreeformOpKind op_kind_from_str(const std::string &s) {
     if (s == "shell") return FreeformOpKind::Shell;
     if (s == "sweep") return FreeformOpKind::Sweep;
     if (s == "aero_loft") return FreeformOpKind::AeroLoft;
+    if (s == "twisted_loft") return FreeformOpKind::TwistedLoft;
     if (s == "subdiv_shell" || s == "tspline_cage") return FreeformOpKind::SubdivShell;
     if (s == "direct_push_pull") return FreeformOpKind::DirectPushPull;
     if (s == "sheet_metal_flange") return FreeformOpKind::SheetMetalFlange;
@@ -1960,9 +2035,22 @@ lab::json::Value build_owned_v2_doc_impl(
     dp.set("wing_asymmetry_diff", static_cast<double>(params.wing_asymmetry_diff));
     dp.set("tail_spread_pct", static_cast<double>(params.tail_spread_pct));
     dp.set("tail_tilt_rad", static_cast<double>(params.tail_tilt_deg) * kDeg2RadDoc);
-    if (!params.structural_material_id.empty() && params.structural_material_id != "cfrp_quasi_iso") {
+    const auto *saved_discipline = meta.has_authoritative_doc ? meta.authoritative_doc.find("discipline_params") : nullptr;
+    const auto was_explicit = [saved_discipline](const char *key) {
+        const auto *value = saved_discipline ? saved_discipline->find(key) : nullptr;
+        return value && !value->is_null();
+    };
+    const bool nondefault_material =
+        !params.structural_material_id.empty() && params.structural_material_id != "cfrp_quasi_iso";
+    // Keep the implicit default of older files, while updating catalog values
+    // that a saved document explicitly mirrors even for the default material.
+    if (nondefault_material || was_explicit("structural_material_id")) {
         dp.set("structural_material_id", params.structural_material_id);
+    }
+    if (nondefault_material || was_explicit("structural_youngs_modulus_pa")) {
         dp.set("structural_youngs_modulus_pa", params.structural_youngs_modulus_pa);
+    }
+    if (nondefault_material || was_explicit("structural_yield_mpa")) {
         dp.set("structural_yield_mpa", params.structural_yield_mpa);
     }
     doc.set("discipline_params", std::move(dp));
@@ -1998,6 +2086,9 @@ lab::json::Value build_owned_v2_doc_impl(
     ps.set("circular_pattern_count", params.active_part.circular_pattern_count);
     ps.set("material_name", params.active_part.material_name);
     ps.set("density_kg_m3", static_cast<double>(params.active_part.density_kg_m3));
+    if (params.active_part.custom_density_override) {
+        ps.set("density_override_source", params.active_part.density_source());
+    }
     ps.set("freeform_mode", params.active_part.freeform_mode);
     ps.set("picked_face_id", params.active_part.picked_face_id);
     ps.set("attach_custom_part", params.attach_custom_part);
@@ -2263,10 +2354,18 @@ lab::json::Value build_owned_v2_doc_impl(
     prefs.set("open_tutorial_gallery", params.open_tutorial_gallery);
     prefs.set("open_polar_convergence", params.open_polar_convergence);
     prefs.set("open_peer_sharing", params.open_peer_sharing);
-    prefs.set("no_python_mode", params.no_python_mode);
     prefs.set("pdm_user", params.pdm_user);
     prefs.set("pdm_status_line", params.pdm_status_line);
     prefs.set("pick_face_action", params.pick_face_action);
+    const auto &finish = params.custom_part_appearance;
+    lab::json::Value appearance{lab::json::Object{}};
+    appearance.set("preset_id", finish.preset_id);
+    appearance.set("base_color_srgb", vec3_to_json(finish.base_color[0], finish.base_color[1], finish.base_color[2]));
+    appearance.set("metalness", static_cast<double>(finish.metalness));
+    appearance.set("roughness", static_cast<double>(finish.roughness));
+    appearance.set("f0", static_cast<double>(finish.f0));
+    appearance.set("opacity", static_cast<double>(finish.opacity));
+    prefs.set("custom_part_appearance", std::move(appearance));
     doc.set("presentation_preferences", std::move(prefs));
 
     return doc;
@@ -2769,6 +2868,21 @@ bool WorkerIPC::load_document_v2_json(
         read_i(*ps, "circular_pattern_count", cand.active_part.circular_pattern_count);
         if (const auto *mn = ps->find("material_name"); mn && mn->is_string()) cand.active_part.material_name = mn->get_string();
         read_f(*ps, "density_kg_m3", cand.active_part.density_kg_m3, true);
+        if (const auto *src = ps->find("density_override_source"); src && src->is_string()) {
+            cand.active_part.custom_density_override = true;
+            cand.active_part.density_provenance = src->get_string();
+        } else {
+            lab::StructuralMaterialSpec material{};
+            if (lab::lookup_structural_material(cand.structural_material_id, material)) {
+                if (!ps->find("density_kg_m3")) cand.active_part.density_kg_m3 = static_cast<float>(material.density_kg_m3);
+                // Preserve authored legacy numbers without inventing a catalog source.
+                cand.active_part.density_provenance =
+                    std::abs(cand.active_part.density_kg_m3 - material.density_kg_m3) < 1e-3
+                    ? "material_catalog:" + material.id : "UNVERIFIED_ESTIMATE:legacy_part_density";
+            } else {
+                cand.active_part.density_provenance = "UNVERIFIED_ESTIMATE:unknown_material";
+            }
+        }
         read_b(*ps, "freeform_mode", cand.active_part.freeform_mode);
         read_i(*ps, "picked_face_id", cand.active_part.picked_face_id);
         read_b(*ps, "attach_custom_part", cand.attach_custom_part);
@@ -3107,10 +3221,31 @@ bool WorkerIPC::load_document_v2_json(
         read_b(*prefs, "open_tutorial_gallery", cand.open_tutorial_gallery);
         read_b(*prefs, "open_polar_convergence", cand.open_polar_convergence);
         read_b(*prefs, "open_peer_sharing", cand.open_peer_sharing);
-        read_b(*prefs, "no_python_mode", cand.no_python_mode);
         if (const auto *pu = prefs->find("pdm_user"); pu && pu->is_string()) cand.pdm_user = pu->get_string();
         if (const auto *psl = prefs->find("pdm_status_line"); psl && psl->is_string()) cand.pdm_status_line = psl->get_string();
         read_i(*prefs, "pick_face_action", cand.pick_face_action);
+        if (cand.pick_face_action < 0 || cand.pick_face_action > 2) cand.pick_face_action = 0;
+        if (const auto *appearance = prefs->find("custom_part_appearance"); appearance && !appearance->is_null()) {
+            auto &finish = cand.custom_part_appearance;
+            const auto *preset = appearance->find("preset_id");
+            const auto *color = appearance->find("base_color_srgb");
+            const auto *rgb = color ? color->as_array() : nullptr;
+            auto channel = [](const lab::json::Value *value, float &out) {
+                return value && value->try_float(out) && out >= 0.0f && out <= 1.0f;
+            };
+            if (!preset || !preset->is_string() || !rgb || rgb->size() != 3 ||
+                !channel(&(*rgb)[0], finish.base_color[0]) ||
+                !channel(&(*rgb)[1], finish.base_color[1]) ||
+                !channel(&(*rgb)[2], finish.base_color[2]) ||
+                !channel(appearance->find("metalness"), finish.metalness) ||
+                !channel(appearance->find("roughness"), finish.roughness) ||
+                !channel(appearance->find("f0"), finish.f0) ||
+                !channel(appearance->find("opacity"), finish.opacity)) {
+                if (error_out) *error_out = "Invalid custom part appearance";
+                return false;
+            }
+            finish.preset_id = preset->get_string();
+        }
     }
 
     if (!valid || cand.rotor_count < 1 || cand.rotor_count > 32 || cand.battery_cells_s < 1 || cand.payload_mass_kg < 0.0f) {
@@ -3136,6 +3271,99 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
     return load_document_v2_json(json_text, params, unused_meta);
 }
 
+static std::string worker_result_summary(const std::string &cmd, const std::filesystem::path &file) {
+    if (cmd != "compare-source" && cmd != "adverse-weather" && cmd != "hil-probe" && cmd != "multiphysics-audit" &&
+        cmd != "vtol-transition" && cmd != "autorotation-sim" && cmd != "viscous-3d-cfd" &&
+        cmd != "run-python-session") return {};
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(file, ec);
+    if (ec || size > 8 * 1024 * 1024) return {};
+    std::ifstream input(lab::to_fs_path(file), std::ios::binary);
+    std::string text(static_cast<std::size_t>(size), '\0');
+    if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
+    const auto result = lab::json::parse(text);
+    if (cmd == "run-python-session") {
+        const auto *out = result ? result->find("stdout") : nullptr;
+        if (!out || !out->is_string()) return {};
+        const auto output = out->get_string();
+        const auto last = output.find_last_not_of("\r\n");
+        if (last == std::string::npos) return "Python finished without output";
+        // Keep the status panel bounded and never split a UTF-8 character.
+        auto end = std::min({last + 1, output.find_first_of("\r\n\0", 0, 3), std::size_t{160}});
+        while (end && end < output.size() && (output[end] & 0xc0) == 0x80) --end;
+        return "Python output: " + output.substr(0, end) + (end <= last ? " ... (see job_out.json)" : "");
+    }
+    if (cmd == "viscous-3d-cfd") {
+        const auto *check = result ? result->find("tm4074_naca0012_check") : nullptr;
+        const auto *available = check ? check->find("available") : nullptr;
+        if (!available || !available->get_bool()) {
+            const auto *reason = check ? check->find("reason") : nullptr;
+            return std::string("NASA TM-4074 INCONCLUSIVE. ") +
+                (reason && reason->is_string() ? reason->get_string() : "No reference comparison");
+        }
+        const auto *angle = check->find("ref_alpha_deg");
+        const auto *measured = check->find("ref_cl_2d");
+        const auto *model = check->find("model_cl_2d");
+        const auto *delta = check->find("delta_cl_2d");
+        double alpha, ref_cl, model_cl, delta_cl;
+        if (!angle || !angle->try_double(alpha) || !measured || !measured->try_double(ref_cl) ||
+            !model || !model->try_double(model_cl) || !delta || !delta->try_double(delta_cl))
+            return "NASA TM-4074 INCONCLUSIVE. Missing angle or lift coefficient.";
+        std::ostringstream out;
+        out << "NASA TM-4074 NACA 0012 (DEVELOPMENT)\n" << std::fixed << std::setprecision(2)
+            << alpha << " deg, 80-grit CL " << std::setprecision(4) << ref_cl
+            << ", model " << model_cl << ", delta " << delta_cl;
+        return out.str();
+    }
+    if (cmd == "hil-probe") {
+        const auto *codec = result ? result->find("mavlink_loopback_ok") : nullptr;
+        const auto *ports = result ? result->find("serial_ports_detected") : nullptr;
+        if (!codec || !codec->is_bool() || !ports || !ports->is_array())
+            return "HIL software probe INCONCLUSIVE (missing codec or port list)";
+        std::string line = codec->get_bool() ? "MAVLink codec loopback passed." : "MAVLink codec loopback FAILED.";
+        line += " No hardware link verified. Serial ports";
+        if (ports->as_array()->empty()) line += " none detected";
+        for (const auto &entry : *ports->as_array()) {
+            if (const auto *port = entry.find("port"); port && port->is_string())
+                line += " " + port->get_string();
+        }
+        return line;
+    }
+    if (cmd == "multiphysics-audit") {
+        std::string line = "Multiphysics screening (UNVALIDATED, estimated parameters)";
+        for (const char *key : {"aeroacoustics", "helicopter_highspeed", "cavitation", "rf_rcs"}) {
+            const auto *screen = result ? result->find(key) : nullptr;
+            const auto *verdict = screen ? screen->find("verdict") : nullptr;
+            line += std::string("\n") + key + " " +
+                (verdict && verdict->is_string() ? verdict->get_string() : "INCONCLUSIVE");
+        }
+        return line;
+    }
+    if (cmd != "compare-source") {
+        const bool weather = cmd == "adverse-weather";
+        const auto *screen = result ? (weather ? result->find("icing") : &*result) : nullptr;
+        const auto *verdict = screen ? screen->find("verdict") : nullptr;
+        if (!verdict || !verdict->is_string()) return cmd + " INCONCLUSIVE (missing verdict)";
+        std::string line = weather ? "Rain screening complete. Icing " : cmd + " ";
+        line += verdict->get_string() + " (UNVALIDATED)";
+        if (const auto *reason = screen->find("abort_reason"); reason && reason->is_string())
+            line += " " + reason->get_string();
+        if (const auto *missing = screen->find("missing_inputs"); missing && missing->is_array()) {
+            line += " Missing";
+            for (const auto &key : *missing->as_array()) line += " " + key.get_string();
+        }
+        return line;
+    }
+    const auto *twin = result ? result->find("dual_digital_twin") : nullptr;
+    const auto *score = twin ? twin->find("physical_evidence_match_pct") : nullptr;
+    const auto *aligned = result ? result->find("measured_aligned") : nullptr;
+    double pct = 0;
+    if (!aligned || !aligned->get_bool() || !score || !score->try_double(pct) || pct < 0 || pct > 100) return {};
+    std::ostringstream out;
+    out << "DEVELOPMENT comparison for recorded revision " << std::fixed << std::setprecision(2) << pct << "% match";
+    return out.str();
+}
+
 bool WorkerIPC::launch_python_command(
     const std::string &cmd,
     const std::string &input_json,
@@ -3150,18 +3378,10 @@ bool WorkerIPC::launch_python_command(
         std::lock_guard lock(mu_);
         if (eff_ctx.project_id.empty()) eff_ctx.project_id = active_project_id_;
         if (eff_ctx.revision_id.empty()) eff_ctx.revision_id = active_revision_id_;
-        if (eff_ctx.document_revision <= 0) eff_ctx.document_revision = active_doc_revision_;
+        if (!ctx || eff_ctx.document_revision <= 0) eff_ctx.document_revision = active_doc_revision_;
     }
     if (eff_ctx.input_sha256.empty() && !input_json.empty()) {
-        // Record compact deterministic FNV-1a / length tag when caller did not pre-compute V2 JCS SHA-256
-        std::uint64_t h = 14695981039346656037ULL;
-        for (unsigned char ch : input_json) {
-            h ^= ch;
-            h *= 1099511628211ULL;
-        }
-        std::ostringstream hs;
-        hs << "fnv1a64:" << std::hex << h;
-        eff_ctx.input_sha256 = hs.str();
+        eff_ctx.input_sha256 = lab::sha256_hex_str(input_json);
     }
     const int budget_timeout_ms = (eff_ctx.timeout_ms == 0)
         ? 0
@@ -3220,15 +3440,14 @@ bool WorkerIPC::launch_python_command(
         }
     }
 
-    if (busy_.exchange(true)) {
-        return false;
-    }
-    cancel_requested_.store(false);
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
-    }
     {
         std::lock_guard lock(mu_);
+        if (busy_.load() || shutting_down_.load()) return false;
+        cancel_requested_.store(false);
+        busy_.store(true);
+        // A new writer will reuse the channel's on-disk payload.
+        if (cmd == "embedded-cfd-fea") pending_cfd_fea_.store(false);
+        if (cmd == "freeform-cad") pending_occt_mesh_.store(false);
         status_.running = true;
         status_.last_ok = false;
         status_.skipped_no_python = false;
@@ -3250,12 +3469,13 @@ bool WorkerIPC::launch_python_command(
         status_.log_lines.push_back("> python scripts/lab_project.py " + cmd + " [job=" + job_id.substr(0, 8) + "]");
     }
 
+    if (worker_thread_.joinable()) worker_thread_.join();
     const std::uint64_t seq = ++job_seq_;
     worker_thread_ = std::thread([this, cmd, input_json, note, eff_ctx, job_id, budget_timeout_ms, seq]() {
         const auto t_start = std::chrono::steady_clock::now();
         {
             std::lock_guard lock(mu_);
-            status_.lifecycle_state = WorkerLifecycleState::Starting;
+            if (!cancel_requested_.load()) status_.lifecycle_state = WorkerLifecycleState::Starting;
         }
         std::error_code ec;
         const auto job_dir = tmp_dir_ / ("job_" + std::to_string(seq) + "_" + job_id.substr(0, 8));
@@ -3349,8 +3569,10 @@ bool WorkerIPC::launch_python_command(
                             std::lock_guard lock(mu_);
                             status_.python_runtime_source = runtime_source;
                             status_.process_tree_contained = true;
-                            status_.lifecycle_state = WorkerLifecycleState::Running;
-                            status_.summary_line = "Running local worker: " + cmd + "...";
+                            if (!cancel_requested_.load()) {
+                                status_.lifecycle_state = WorkerLifecycleState::Running;
+                                status_.summary_line = "Running local worker: " + cmd + "...";
+                            }
                         }
                         DWORD wait_rc = WAIT_TIMEOUT;
                         for (int ms = 0; ms < budget_timeout_ms; ms += 50) {
@@ -3427,8 +3649,10 @@ bool WorkerIPC::launch_python_command(
                     std::lock_guard lock(mu_);
                     status_.python_runtime_source = runtime_source;
                     status_.process_tree_contained = tree_contained;
-                    status_.lifecycle_state = WorkerLifecycleState::Running;
-                    status_.summary_line = "Running local worker: " + cmd + "...";
+                    if (!cancel_requested_.load()) {
+                        status_.lifecycle_state = WorkerLifecycleState::Running;
+                        status_.summary_line = "Running local worker: " + cmd + "...";
+                    }
                 }
                 int status = 0;
                 bool finished = false;
@@ -3483,6 +3707,7 @@ bool WorkerIPC::launch_python_command(
         }
 #endif
         const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+        const auto result_summary = rc == 0 ? worker_result_summary(cmd, out_file) : std::string{};
         std::string err_detail = spawn_error;
         if (err_detail.empty() && rc != 0 && std::filesystem::exists(err_file, ec)) {
             std::ifstream efs(lab::to_fs_path(err_file));
@@ -3497,30 +3722,48 @@ bool WorkerIPC::launch_python_command(
         status_.elapsed_ms = elapsed_ms;
         status_.python_runtime_source = runtime_source;
         status_.process_tree_contained = tree_contained;
-        const bool project_changed = !active_project_id_.empty() && !eff_ctx.project_id.empty() &&
-                                     (active_project_id_ != eff_ctx.project_id);
+        const bool project_changed = !active_project_id_.empty() &&
+            (active_project_id_ != eff_ctx.project_id || active_revision_id_ != eff_ctx.revision_id ||
+             active_doc_revision_ != eff_ctx.document_revision);
+        if (cmd == "freeform-cad") {
+            occt_result_ctx_ = eff_ctx;
+            occt_failure_.clear();
+            occt_failed_feature_.clear();
+        }
+        cancelled = cancelled || cancel_requested_.load();
+        auto publish_occt_failure = [&]() {
+            const auto mesh_p = tmp_dir_ / "occt_mesh.json";
+            occt_failure_ = status_.summary_line;
+            // Only take diagnostics from a bounded, explicit failure response.
+            // Never load geometry from disk after a worker error, even if cleanup fails.
+            if (!cancelled && !timed_out && spawn_error.empty() &&
+                std::filesystem::file_size(mesh_p, ec) <= 65536 && !ec) {
+                std::ifstream input(lab::to_fs_path(mesh_p));
+                const std::string text((std::istreambuf_iterator<char>(input)), {});
+                if (auto doc = lab::json::parse(text); doc && doc->is_object() &&
+                    doc->find("ok") && !doc->find("ok")->get_bool(true) &&
+                    doc->find("status") && doc->find("status")->get_string() == "failed") {
+                    if (auto reason = doc->find("error"); reason && !reason->get_string().empty())
+                        occt_failure_ = reason->get_string().substr(0, 512);
+                    if (auto feature = doc->find("failed_feature"))
+                        occt_failed_feature_ = feature->get_string().substr(0, 128);
+                }
+            }
+            std::filesystem::remove(mesh_p, ec);
+            pending_occt_mesh_.store(!project_changed && !shutting_down_.load());
+        };
         if (cancelled) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Cancelled;
             status_.failure_reason = "cancelled_by_user";
             status_.summary_line = "Worker cancelled cleanly on " + cmd;
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::filesystem::remove(mesh_p, ec);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (timed_out) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::TimedOut;
             status_.failure_reason = "timeout_" + std::to_string(budget_timeout_ms) + "ms";
             status_.summary_line = "Worker timed out (" + std::to_string(budget_timeout_ms) + " ms) on " + cmd;
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
-                if (efs.is_open()) {
-                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
-                }
-                pending_occt_mesh_.store(!project_changed);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (!spawn_error.empty() || rc != 0) {
             status_.last_ok = false;
             status_.lifecycle_state = WorkerLifecycleState::Failed;
@@ -3528,19 +3771,13 @@ bool WorkerIPC::launch_python_command(
             status_.summary_line = !spawn_error.empty()
                 ? ("Worker launch failed on " + cmd + ": " + spawn_error)
                 : ("Worker exited (" + std::to_string(rc) + ") on " + cmd);
-            if (cmd == "freeform-cad") {
-                const auto mesh_p = tmp_dir_ / "occt_mesh.json";
-                std::ofstream efs(lab::to_fs_path(mesh_p), std::ios::out | std::ios::trunc);
-                if (efs.is_open()) {
-                    efs << "{\"ok\": false, \"error\": \"" << json_escape(status_.summary_line) << "\"}";
-                }
-                pending_occt_mesh_.store(!project_changed);
-            }
+            if (cmd == "freeform-cad") publish_occt_failure();
         } else if (project_changed || shutting_down_.load()) {
             status_.last_ok = false;
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
-            status_.failure_reason = shutting_down_.load() ? "shutdown_in_progress" : "project_switched_during_execution";
+            status_.failure_reason = shutting_down_.load() ? "shutdown_in_progress" :
+                (active_project_id_ == eff_ctx.project_id ? "revision_changed_during_execution" : "project_switched_during_execution");
             status_.summary_line = "Discarded worker result for " + cmd + " (" + status_.failure_reason + ")";
         } else {
             status_.last_ok = true;
@@ -3551,9 +3788,11 @@ bool WorkerIPC::launch_python_command(
             last_result_cmd_ = cmd;
             last_result_job_id_ = job_id;
             status_.summary_line = "Worker finished: " + cmd + " -> " + job_dir.filename().string() + "/" + out_file.filename().string();
+            if (!result_summary.empty()) status_.summary_line = result_summary + " (rev " + std::to_string(eff_ctx.document_revision) + ")";
             if (cmd == "freeform-cad") {
                 pending_occt_mesh_.store(true);
             } else if (cmd == "embedded-cfd-fea") {
+                cfd_result_ctx_ = eff_ctx;
                 pending_cfd_fea_.store(true);
             }
             pending_result_.store(true);
@@ -3565,31 +3804,40 @@ bool WorkerIPC::launch_python_command(
 }
 
 bool WorkerIPC::consume_pending_occt_mesh(FreeformBrepCache &cache) {
-    if (!pending_occt_mesh_.exchange(false)) return false;
+    std::string failure, feature;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        if (!pending_occt_mesh_.exchange(false)) return false;
+        if (!active_project_id_.empty() &&
+            (occt_result_ctx_.project_id != active_project_id_ ||
+             occt_result_ctx_.revision_id != active_revision_id_ ||
+             occt_result_ctx_.document_revision != active_doc_revision_)) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
+        failure = occt_failure_;
+        feature = occt_failed_feature_;
     }
-    return load_occt_mesh_json(tmp_dir_ / "occt_mesh.json", cache);
+    load_occt_mesh_json(tmp_dir_ / "occt_mesh.json", cache, failure);
+    if (!failure.empty()) cache.failed_feature_id = feature;
+    return true;
 }
 
 bool WorkerIPC::consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache) {
-    if (!pending_cfd_fea_.exchange(false)) return false;
     WorkerJobContext ctx_snap;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        if (!pending_cfd_fea_.exchange(false)) return false;
+        if (!active_project_id_.empty() &&
+            (cfd_result_ctx_.project_id != active_project_id_ ||
+             cfd_result_ctx_.revision_id != active_revision_id_ ||
+             cfd_result_ctx_.document_revision != active_doc_revision_)) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
-        ctx_snap = last_result_ctx_;
+        ctx_snap = cfd_result_ctx_;
     }
     if (!load_embedded_cfd_fea_json(tmp_dir_ / "cfd_fea_field.json", cache)) {
         return false;
@@ -3605,134 +3853,30 @@ bool WorkerIPC::poll_completed_results(LiveEvidenceSummary &summary) {
         return false;
     }
     std::filesystem::path out_file;
+    WorkerJobContext request;
     {
         std::lock_guard lock(mu_);
-        if (!active_project_id_.empty() && !last_result_ctx_.project_id.empty() &&
-            last_result_ctx_.project_id != active_project_id_) {
+        // CAD, sweep and screening outputs are not flight telemetry.
+        if (last_result_cmd_ != "6dof-fixed-wing" && last_result_cmd_ != "simulate") return false;
+        request = last_result_ctx_;
+        if ((!active_project_id_.empty() && request.project_id != active_project_id_) ||
+            request.revision_id != active_revision_id_ || request.document_revision != active_doc_revision_) {
             status_.result_superseded = true;
             status_.lifecycle_state = WorkerLifecycleState::ResultSuperseded;
             return false;
         }
-        out_file = last_out_file_.empty() ? (tmp_dir_ / "job_out.json") : last_out_file_;
+        out_file = last_out_file_;
     }
     std::ifstream ifs(lab::to_fs_path(out_file));
-    if (!ifs) return false;
-    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    auto parse_scalars = [&](const char *key) -> std::vector<double> {
-        std::vector<double> vals;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return vals;
-        auto pos = text.find('[', kpos);
-        auto end = (pos != std::string::npos) ? text.find(']', pos) : std::string::npos;
-        if (pos == std::string::npos || end == std::string::npos) return vals;
-        const char *p = text.c_str() + pos + 1;
-        const char *limit = text.c_str() + end;
-        while (p < limit) {
-            while (p < limit && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
-            if (p >= limit) break;
-            char *next = nullptr;
-            const double v = std::strtod(p, &next);
-            if (next == p) break;
-            vals.push_back(v);
-            p = next;
-        }
-        return vals;
-    };
-    auto parse_triples = [&](const char *key) -> std::vector<std::array<double, 3>> {
-        std::vector<std::array<double, 3>> pts;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return pts;
-        auto pos = text.find('[', kpos);
-        if (pos == std::string::npos) return pts;
-        int depth = 0;
-        for (std::size_t i = pos; i < text.size(); ++i) {
-            if (text[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    double x = 0, y = 0, z = 0;
-                    if (std::sscanf(text.c_str() + i + 1, "%lf , %lf , %lf", &x, &y, &z) == 3) {
-                        pts.push_back({x, y, z});
-                    }
-                }
-            } else if (text[i] == ']') {
-                --depth;
-                if (depth <= 0) break;
-            }
-        }
-        return pts;
-    };
-    auto parse_quats = [&](const char *key) -> std::vector<std::array<double, 4>> {
-        std::vector<std::array<double, 4>> qs;
-        const auto kpos = text.find(key);
-        if (kpos == std::string::npos) return qs;
-        auto pos = text.find('[', kpos);
-        if (pos == std::string::npos) return qs;
-        int depth = 0;
-        for (std::size_t i = pos; i < text.size(); ++i) {
-            if (text[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    double w = 1, x = 0, y = 0, z = 0;
-                    if (std::sscanf(text.c_str() + i + 1, "%lf , %lf , %lf , %lf", &w, &x, &y, &z) == 4) {
-                        qs.push_back({w, x, y, z});
-                    }
-                }
-            } else if (text[i] == ']') {
-                --depth;
-                if (depth <= 0) break;
-            }
-        }
-        return qs;
-    };
-    auto pts = parse_triples("\"positions_m\"");
-    if (pts.empty()) pts = parse_triples("\"trajectory_positions_m\"");
-    if (pts.empty()) {
-        // Also support sixdof_fixed_wing.py telemetry format: {"telemetry": {"x": [...], "y": [...], "z": [...]}}
-        const auto xs = parse_scalars("\"x\"");
-        const auto ys = parse_scalars("\"y\"");
-        const auto zs = parse_scalars("\"z\"");
-        const std::size_t n = std::min({xs.size(), ys.size(), zs.size()});
-        if (n >= 2) {
-            pts.reserve(n);
-            for (std::size_t i = 0; i < n; ++i) pts.push_back({xs[i], ys[i], zs[i]});
-        }
-    }
-    if (!pts.empty()) {
-        summary.has_trajectory = true;
-        summary.playing = true;
-        summary.playback_time_s = 0.0f;
-        summary.traj_pos_m = std::move(pts);
-
-        auto t_vals = parse_scalars("\"times_s\"");
-        if (t_vals.size() != summary.traj_pos_m.size()) {
-            t_vals = parse_scalars("\"t\"");
-        }
-        if (t_vals.size() == summary.traj_pos_m.size() && t_vals.back() > 0.0) {
-            summary.traj_t_s = std::move(t_vals);
-            summary.duration_s = static_cast<float>(summary.traj_t_s.back());
-        } else {
-            summary.duration_s = 2.5f;
-            summary.traj_t_s.resize(summary.traj_pos_m.size());
-            for (std::size_t i = 0; i < summary.traj_pos_m.size(); ++i) {
-                summary.traj_t_s[i] = (summary.traj_pos_m.size() > 1)
-                                          ? (summary.duration_s * static_cast<double>(i) / static_cast<double>(summary.traj_pos_m.size() - 1))
-                                          : 0.0;
-            }
-        }
-
-        auto q_vals = parse_quats("\"quaternions_wxyz\"");
-        if (q_vals.size() != summary.traj_pos_m.size()) {
-            q_vals = parse_quats("\"q_wxyz\"");
-        }
-        if (q_vals.size() == summary.traj_pos_m.size()) {
-            summary.traj_quat_wxyz = std::move(q_vals);
-        } else {
-            summary.traj_quat_wxyz.assign(summary.traj_pos_m.size(), {1.0, 0.0, 0.0, 0.0});
-        }
-        summary.result_sha256 = compute_trajectory_result_digest_v4(summary);
-        return true;
-    }
-    summary.result_sha256.clear();
+    const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (load_flight_telemetry(text, request.input_sha256, summary)) return true;
+    summary.clear_trajectory();
+    summary.status_detail = "Flight result unavailable. Missing or inconsistent telemetry.";
+    std::lock_guard lock(mu_);
+    status_.last_ok = false;
+    status_.lifecycle_state = WorkerLifecycleState::Failed;
+    status_.failure_reason = "INVALID_TRAJECTORY_TELEMETRY";
+    status_.summary_line = summary.status_detail;
     return false;
 }
 
@@ -3779,6 +3923,13 @@ std::string WorkerIPC::compute_trajectory_result_digest_v4(const LiveEvidenceSum
 
 #ifdef _WIN32
 namespace {
+HWND project_dialog_owner() {
+    // Activation may point at another instance while switching windows.
+    return ImGui::GetCurrentContext()
+               ? static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw)
+               : nullptr;
+}
+
 std::wstring resolve_default_projects_dir_w() {
     std::filesystem::path dir;
     if (const char *up = std::getenv("USERPROFILE"); up && *up) {
@@ -3813,7 +3964,7 @@ std::string native_open_file_dialog(const char *filter_desc, const char *ext) {
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = project_dialog_owner();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;
@@ -3842,7 +3993,7 @@ std::string native_save_file_dialog(const char *default_name, const char *filter
     const std::wstring init_dir_w = resolve_default_projects_dir_w();
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = project_dialog_owner();
     ofn.lpstrFilter = filter_w;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = MAX_PATH;

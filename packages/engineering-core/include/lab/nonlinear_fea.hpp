@@ -82,6 +82,7 @@ struct NonlinearFeaConfig {
     std::vector<std::pair<int, std::array<double, 3>>> nodal_forces_n{};
     std::vector<CompositePlySpec> plies{};
     std::vector<float> tri_cp{};        // optional CFD pressure mapping
+    bool integrate_single_solid_mass = false; // Clipped mass for elastic screening on an exact single solid
 };
 
 struct PlyFailureSummary {
@@ -99,6 +100,7 @@ struct PlyFailureSummary {
 };
 
 struct NonlinearFeaResult {
+    std::string computational_mesh_sha256;
     bool valid = false;
     bool converged = false;
     bool linear_solve_converged = false;

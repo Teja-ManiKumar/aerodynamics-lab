@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED: %s (line %d)\n", #cond, __LINE__); return 1; } } while (0)
 
@@ -24,6 +25,22 @@ int main() {
     std::printf("G06_HLLC_SHOCK l1=%.4f mass_err=%.2e beta=%.2fdeg p2/p1=%.2f\n",
                 shk.sod_rho_l1_error, shk.sod_mass_conserved_err, shk.oblique_beta_analytic_deg, shk.oblique_p2_p1_analytic);
     CHECK(shk.valid && shk.shock_verified);
+    // With gamma=1.4, M=2 and beta=45 degrees, tan(theta)=5/19 and Mn^2=2.
+    const double theta = std::atan(5.0 / 19.0) * 180.0 / std::numbers::pi;
+    const auto weak = lab::solve_muscl_hllc_shock_and_wedge(180, 2.0, theta);
+    CHECK(std::abs(weak.oblique_beta_analytic_deg - 45.0) < 1e-8);
+    CHECK(std::abs(weak.oblique_p2_p1_analytic - 13.0 / 6.0) < 1e-8);
+    CHECK(!std::isfinite(weak.oblique_beta_num_deg) && !std::isfinite(weak.oblique_p2_p1_num));
+    for (const auto &unsupported : {
+            lab::solve_muscl_hllc_shock_and_wedge(180, 0.0529, 13.5),
+            lab::solve_muscl_hllc_shock_and_wedge(180, 1.25, 13.5),
+            lab::solve_muscl_hllc_shock_and_wedge(180, 2.0, -1.0),
+            lab::solve_muscl_hllc_shock_and_wedge(180, NAN, 10.0)}) {
+        CHECK(unsupported.shock_verified);  // The independent Sod check still runs.
+        CHECK(!unsupported.valid);
+        CHECK(!std::isfinite(unsupported.oblique_beta_analytic_deg));
+        CHECK(!std::isfinite(unsupported.oblique_p2_p1_analytic));
+    }
 
     // G26: Conservative Mortar/RBF Load Transfer (Exact Force & Moment Conservation)
     const auto mtr = lab::verify_mortar_load_conservation(48, 30);

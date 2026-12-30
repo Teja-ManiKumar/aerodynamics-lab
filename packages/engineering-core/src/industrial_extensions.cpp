@@ -478,18 +478,13 @@ IsoSurfaceMesh extract_cfd_isosurface_marching_tets(
     IsoSurfaceMesh mesh;
     mesh.iso_value = iso_value;
     const int nx = cfd.nx, ny = cfd.ny, nz = cfd.nz;
-    const int total = nx * ny * nz;
-    if (!cfd.valid || nx < 2 || ny < 2 || nz < 2 || static_cast<int>(cfd.field_cp.size()) != total) {
-        return mesh;
-    }
-    const auto &scalar = (field_kind == 0) ? cfd.field_mach : cfd.field_cp;
-    const double dx = (cfd.domain_max_m[0] - cfd.domain_min_m[0]) / nx;
-    const double dy = (cfd.domain_max_m[1] - cfd.domain_min_m[1]) / ny;
-    const double dz = (cfd.domain_max_m[2] - cfd.domain_min_m[2]) / nz;
+    if (!has_complete_viscous_field(cfd) || (field_kind != 0 && field_kind != 1) ||
+        !std::isfinite(iso_value)) return mesh;
+    const auto &scalar = field_kind == 0 ? cfd.field_mach : cfd.field_cp;
     auto cid = [ny, nz](int i, int j, int k) { return (i * ny + j) * nz + k; };
 
-    // Decompose each cell brick into 5 non-overlapping tetrahedra for crack-free Marching Tetrahedra
-    const int tets[5][4] = {{0, 1, 2, 5}, {0, 2, 3, 7}, {0, 5, 7, 4}, {2, 5, 7, 6}, {0, 5, 2, 7}};
+    // Use the same face diagonals on neighbouring bricks.
+    const int tets[6][4] = {{0,1,2,6}, {0,2,3,6}, {0,3,7,6}, {0,7,4,6}, {0,4,5,6}, {0,5,1,6}};
     const int co[8][3] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1}};
 
     auto emit_tri = [&](const std::array<float, 3> &p0, const std::array<float, 3> &p1, const std::array<float, 3> &p2) {
@@ -519,11 +514,8 @@ IsoSurfaceMesh extract_cfd_isosurface_marching_tets(
                     cv[c] = scalar[id];
                     if (cv[c] >= iso_value) any_above = true;
                     else any_below = true;
-                    cp[c] = {
-                        static_cast<float>(cfd.domain_min_m[0] + (ii + 0.5) * dx),
-                        static_cast<float>(cfd.domain_min_m[1] + (jj + 0.5) * dy),
-                        static_cast<float>(cfd.domain_min_m[2] + (kk + 0.5) * dz),
-                    };
+                    for (int d = 0; d < 3; ++d)
+                        cp[c][d] = static_cast<float>(cfd.cell_centroids_m[id][d]);
                 }
                 if (any_solid || !any_above || !any_below) continue;
 
@@ -534,8 +526,8 @@ IsoSurfaceMesh extract_cfd_isosurface_marching_tets(
                         else out_pts[no++] = t[m];
                     }
                     auto lerp_e = [&](int a, int b) -> std::array<float, 3> {
-                        const float den = cv[b] - cv[a];
-                        const float s = (std::abs(den) > 1e-8f) ? std::clamp((iso_value - cv[a]) / den, 0.0f, 1.0f) : 0.5f;
+                        const double den = double(cv[b]) - cv[a];
+                        const float s = static_cast<float>(std::clamp((double(iso_value) - cv[a]) / den, 0.0, 1.0));
                         return {cp[a][0] + s * (cp[b][0] - cp[a][0]),
                                 cp[a][1] + s * (cp[b][1] - cp[a][1]),
                                 cp[a][2] + s * (cp[b][2] - cp[a][2])};
@@ -563,40 +555,62 @@ IsoSurfaceMesh extract_cfd_isosurface_marching_tets(
 VolumetricProbeSample sample_cfd_point_probe(const ViscousCfdResult &cfd, const std::array<float, 3> &pos_m) {
     VolumetricProbeSample s;
     s.pos_m = pos_m;
-    const int nx = cfd.nx, ny = cfd.ny, nz = cfd.nz;
-    if (!cfd.valid || nx < 2 || ny < 2 || nz < 2 || static_cast<int>(cfd.field_u.size()) != nx * ny * nz) {
-        return s;
-    }
-    const double dx = (cfd.domain_max_m[0] - cfd.domain_min_m[0]) / nx;
-    const double dy = (cfd.domain_max_m[1] - cfd.domain_min_m[1]) / ny;
-    const double dz = (cfd.domain_max_m[2] - cfd.domain_min_m[2]) / nz;
-    const double fx = std::clamp((pos_m[0] - cfd.domain_min_m[0]) / dx - 0.5, 0.0, static_cast<double>(nx - 2));
-    const double fy = std::clamp((pos_m[1] - cfd.domain_min_m[1]) / dy - 0.5, 0.0, static_cast<double>(ny - 2));
-    const double fz = std::clamp((pos_m[2] - cfd.domain_min_m[2]) / dz - 0.5, 0.0, static_cast<double>(nz - 2));
-    const int ix = static_cast<int>(fx), iy = static_cast<int>(fy), iz = static_cast<int>(fz);
-    const float tx = static_cast<float>(fx - ix), ty = static_cast<float>(fy - iy), tz = static_cast<float>(fz - iz);
+    if (!has_complete_viscous_field(cfd)) return s;
+    for (float x : pos_m) if (!std::isfinite(x)) return s;
+    const int ny = cfd.ny, nz = cfd.nz;
     auto cid = [ny, nz](int i, int j, int k) { return (i * ny + j) * nz + k; };
 
-    auto trilerp = [&](const std::vector<float> &f) {
-        float acc = 0.0f;
-        for (int a = 0; a < 2; ++a)
-            for (int b = 0; b < 2; ++b)
-                for (int c = 0; c < 2; ++c) {
-                    const float w = (a ? tx : 1.0f - tx) * (b ? ty : 1.0f - ty) * (c ? tz : 1.0f - tz);
-                    acc += w * f[cid(ix + a, iy + b, iz + c)];
+    // Trilinear interpolation requires a rectilinear local stencil. Skip distorted
+    // cut-cell bricks instead of moving samples to an invented uniform grid.
+    for (int i = 0; i + 1 < cfd.nx; ++i) {
+        for (int j = 0; j + 1 < ny; ++j) {
+            for (int k = 0; k + 1 < nz; ++k) {
+                const auto &lo = cfd.cell_centroids_m[cid(i, j, k)];
+                const auto &hi = cfd.cell_centroids_m[cid(i + 1, j + 1, k + 1)];
+                double t[3]{};
+                bool inside = true;
+                for (int d = 0; d < 3; ++d) {
+                    if (hi[d] <= lo[d] || pos_m[d] < lo[d] || pos_m[d] > hi[d]) {
+                        inside = false;
+                        break;
+                    }
+                    t[d] = (pos_m[d] - lo[d]) / (hi[d] - lo[d]);
                 }
-        return acc;
-    };
-
-    s.in_solid = (cfd.field_solid[cid(ix, iy, iz)] != 0);
-    s.u_m_s = trilerp(cfd.field_u);
-    s.v_m_s = trilerp(cfd.field_v);
-    s.w_m_s = trilerp(cfd.field_w);
-    s.speed_m_s = std::sqrt(s.u_m_s * s.u_m_s + s.v_m_s * s.v_m_s + s.w_m_s * s.w_m_s);
-    s.cp = trilerp(cfd.field_cp);
-    s.mach = trilerp(cfd.field_mach);
-    s.temp_k = trilerp(cfd.field_temp_k);
-    s.valid = true;
+                if (!inside) continue;
+                std::array<int, 8> ids{};
+                std::array<double, 8> weights{};
+                bool solid = false;
+                for (int n = 0; n < 8; ++n) {
+                    const int x = n & 1, y = (n >> 1) & 1, z = n >> 2;
+                    ids[n] = cid(i + x, j + y, k + z);
+                    const auto &pt = cfd.cell_centroids_m[ids[n]];
+                    if (pt[0] != (x ? hi : lo)[0] || pt[1] != (y ? hi : lo)[1] || pt[2] != (z ? hi : lo)[2])
+                        inside = false;
+                    weights[n] = (x ? t[0] : 1 - t[0]) * (y ? t[1] : 1 - t[1]) * (z ? t[2] : 1 - t[2]);
+                    if (weights[n] > 0 && cfd.field_solid[ids[n]]) solid = true;
+                }
+                if (!inside) continue;
+                if (solid) {
+                    s.in_solid = true;
+                    return s;
+                }
+                auto sample = [&](const std::vector<float> &values) {
+                    double value = 0;
+                    for (int n = 0; n < 8; ++n) value += weights[n] * values[ids[n]];
+                    return static_cast<float>(value);
+                };
+                s.u_m_s = sample(cfd.field_u);
+                s.v_m_s = sample(cfd.field_v);
+                s.w_m_s = sample(cfd.field_w);
+                s.speed_m_s = std::hypot(s.u_m_s, s.v_m_s, s.w_m_s);
+                s.cp = sample(cfd.field_cp);
+                s.mach = sample(cfd.field_mach);
+                s.temp_k = sample(cfd.field_temp_k);
+                s.valid = std::isfinite(s.speed_m_s);
+                return s;
+            }
+        }
+    }
     return s;
 }
 

@@ -12,6 +12,7 @@
 #include "lab/multiphysics_domain_pro.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/solver_upgrades_g04_g30.hpp"
+#include "lab/solver_identity.hpp"
 #include "lab/thermal_physics.hpp"
 #include "lab/units_and_sparse.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -30,6 +32,48 @@
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED: %s (line %d)\n", #cond, __LINE__); return 1; } } while (0)
 
 int main() {
+    // Keep dimensions and extrema fixed. The identity has to cover every
+    // element, not just the counts and extrema of the published field.
+    {
+        auto changed = [](const auto &data, auto mutate) {
+            auto copy = data;
+            mutate(copy);
+            return lab::solver_digest("probe", data) != lab::solver_digest("probe", copy);
+        };
+        lab::ConformalFeaMesh mesh;
+        mesh.nodes_m = {{{0,0,0}}, {{0.2,0.3,0.4}}, {{1,1,1}}};
+        mesh.hex_elements.push_back({0,1,2,3,4,5,6,7});
+        CHECK(changed(mesh, [](auto &x) { x.nodes_m[1][2] += 1e-12; }));
+        CHECK(changed(mesh, [](auto &x) { std::swap(x.hex_elements[0][1], x.hex_elements[0][2]); }));
+        lab::ConformalCfdMesh fluid;
+        fluid.cells.resize(2);
+        fluid.faces.resize(1);
+        fluid.faces[0].owner = 0;
+        CHECK(changed(fluid, [](auto &x) { x.faces[0].owner = 1; }));
+        CHECK(changed(fluid, [](auto &x) { x.cells[1].centroid_m[0] += 1e-9; }));
+        lab::NonlinearFeaResult solid;
+        solid.nodal_disp_m = {0, 1e-6, 1e-3};
+        solid.elem_stress_avg_pa.resize(3);
+        solid.elem_strain_avg.resize(3);
+        CHECK(changed(solid, [](auto &x) { x.nodal_disp_m[1] += 1e-15; }));
+        CHECK(changed(solid, [](auto &x) { x.elem_stress_avg_pa[1][2] += 1; }));
+        CHECK(changed(solid, [](auto &x) { x.elem_strain_avg[1][3] += 1e-13; }));
+        lab::ViscousCfdResult flow;
+        flow.field_temp_k = {270, 300, 350};
+        flow.field_u = {-5, 0, 5};
+        CHECK(changed(flow, [](auto &x) { x.field_temp_k[1] += 0.5f; }));
+        CHECK(changed(flow, [](auto &x) { x.field_u[1] += 0.001f; }));
+        CHECK(changed(flow, [](auto &x) { x.termination_reason = "STOP"; }));
+        CHECK(!changed(flow, [](auto &x) { x.elapsed_ms += 100; }));
+        lab::NonlinearFeaConfig loads;
+        loads.region_materials.resize(2);
+        CHECK(changed(loads, [](auto &x) { x.region_materials[1].density_kg_m3 += 1; }));
+        CHECK(changed(loads, [](auto &x) { x.fixed_node_indices.push_back(2); }));
+        lab::ViscousCfdConfig config;
+        CHECK(changed(config, [](auto &x) { x.dt_s *= 0.5; }));
+        CHECK(changed(config, [](auto &x) { x.turbulence_intensity += 0.01; }));
+        CHECK(!changed(config, [](auto &x) { x.slice_axis = 2; x.slice_norm = 0.1; }));
+    }
     // 1. Verify strong dimensional SI arithmetic & fail-closed Reynolds number checks
     using namespace lab::units;
     static_assert(std::is_same_v<decltype(Mass(1.0) * Acceleration(1.0)), Force>, "Force = Mass * Acceleration");
@@ -818,6 +862,108 @@ int main() {
         reg_a.solid_id = 101; reg_a.material_id = "mat_a"; reg_a.density_kg_m3 = 1000.0; reg_a.youngs_modulus_pa = 68.0e9;
         reg_b.solid_id = 202; reg_b.material_id = "mat_b"; reg_b.density_kg_m3 = 3000.0; reg_b.youngs_modulus_pa = 120.0e9;
         het_cfg.region_materials = {reg_a, reg_b};
+        // Right triangular extrusion. Its area, centroid and force under
+        // constant acceleration are independent of the background grid.
+        {
+            const std::vector<std::array<float, 3>> v{
+                {0,0,0}, {1,0,0}, {0,0.5f,0}, {0,0,0.125f}, {1,0,0.125f}, {0,0.5f,0.125f}};
+            const std::vector<std::uint32_t> tri{
+                0,2,1, 3,4,5, 0,1,4, 0,4,3, 1,2,5, 1,5,4, 2,0,3, 2,3,5};
+            auto prism = het_cfg;
+            prism.tri_solid_ids.assign(8, 101);
+            prism.region_materials = {reg_a};
+            prism.body_accel_m_s2 = {0,0,-10};
+            for (const int count : {3, 6}) {
+                prism.nx = prism.ny = count;
+                const auto cut = lab::solve_nonlinear_fea_and_composites(v, tri, prism);
+                const auto &eq = cut.equilibrium;
+                std::printf("PRISM n=%d mass=%.12g x=%.12g Fz=%.12g\n", count,
+                    eq.structural_mass_kg, eq.center_of_mass_m[0], eq.applied_force_total_n[2]);
+                CHECK(std::abs(eq.structural_mass_kg - 31.25) < 1e-10);
+                CHECK(cut.valid && cut.n_elements == count * (count + 1));
+                CHECK(std::abs(eq.center_of_mass_m[0] - 1.0/3) < 1e-11);
+                CHECK(std::abs(eq.center_of_mass_m[1] - 1.0/6) < 1e-11);
+                CHECK(std::abs(eq.center_of_mass_m[2] - 0.0625) < 1e-11);
+                CHECK(std::abs(eq.applied_force_total_n[2] + 312.5) < 1e-9);
+                CHECK(!cut.structural_fos_available && !cut.authoritative_result_accepted);
+                CHECK(!cut.model_within_applicability);
+            }
+
+            // Independent small-strain H8 integration over the triangular domain,
+            // with the same support and gravity but quadrature on the occupied half-cells.
+            struct ElasticReference {
+                double youngs, poisson, density;
+                int grid;
+                double displacement_mm, strain_energy_j;
+            };
+            for (const auto &ref : std::array{
+                    ElasticReference{68.9e9, 0.33, 2700, 3, 8.81117396689e-5, 4.88934478770e-6},
+                    ElasticReference{68.9e9, 0.33, 2700, 6, 1.12505669297e-3, 5.98839429537e-5},
+                    ElasticReference{68.9e9, 0.33, 2700, 9, 9.08152150833e-4, 3.89260837897e-5},
+                    ElasticReference{200e9, 0.29, 7850, 3, 9.04253334310e-5, 1.43744654875e-5},
+                    ElasticReference{200e9, 0.29, 7850, 6, 1.15541535849e-3, 1.80513016737e-4},
+                    ElasticReference{200e9, 0.29, 7850, 9, 9.30956380966e-4, 1.16984478420e-4}}) {
+                lab::NonlinearFeaConfig elastic;
+                elastic.mode = lab::NonlinearFeaMode::TotalLagrangianElastic;
+                elastic.nx = elastic.ny = ref.grid;
+                elastic.nz = 2;
+                elastic.load_steps = 2;
+                elastic.youngs_modulus_pa = ref.youngs;
+                elastic.poisson_ratio = ref.poisson;
+                elastic.density_kg_m3 = ref.density;
+                elastic.load_factor_g = 1.0;
+                elastic.body_accel_m_s2 = {0,0,-10};
+                elastic.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+                const auto result = lab::solve_nonlinear_fea_and_composites(v, tri, elastic);
+                CHECK(result.valid && result.converged);
+                CHECK(std::abs(result.max_disp_mm / ref.displacement_mm - 1.0) < 1e-5);
+                CHECK(std::abs(result.equilibrium.strain_energy_element_j / ref.strain_energy_j - 1.0) < 1e-5);
+                CHECK(std::abs(result.equilibrium.structural_mass_kg - ref.density / 32.0) < 1e-9);
+                CHECK(result.element_type_label == "C3D8_TotalLagrangian_ClippedExtrusion");
+                CHECK(result.structural_fos_status == "UNQUALIFIED_CUT_CELL_STIFFNESS");
+                CHECK(!result.structural_fos_available && !result.authoritative_result_accepted);
+            }
+        }
+        // A sloping tetrahedron intersects cells at partial heights in all three grid directions.
+        {
+            const std::vector<std::array<float, 3>> v{
+                {0.125f, -0.25f, 0.0625f}, {1.125f, -0.25f, 0.0625f},
+                {0.125f, 0.25f, 0.0625f}, {0.125f, -0.25f, 0.1875f}};
+            const std::vector<std::uint32_t> tri{0,2,1, 0,1,3, 0,3,2, 1,2,3};
+            constexpr double mass = 1000.0 / 96.0;
+            constexpr std::array<double, 3> center{0.375, -0.125, 0.09375};
+            constexpr std::array<double, 3> accel{1.25, 2.5, -10.0};
+            auto tetra = het_cfg;
+            tetra.integrate_single_solid_mass = true;
+            tetra.tri_solid_ids.assign(4, 101);
+            tetra.region_materials = {reg_a};
+            tetra.participating_structural_mass_kg = mass;
+            tetra.body_accel_m_s2 = accel;
+            for (const int count : {4, 7}) {
+                tetra.nx = tetra.ny = tetra.nz = count;
+                const auto cut = lab::solve_nonlinear_fea_and_composites(v, tri, tetra);
+                const auto &eq = cut.equilibrium;
+                std::printf("TETRA n=%d mass=%.12g Fz=%.12g status=%s\n", count,
+                    eq.structural_mass_kg, eq.applied_force_total_n[2], eq.mass_consistency_status.c_str());
+                CHECK(cut.valid && eq.mass_consistency_verified);
+                CHECK(std::abs(eq.structural_mass_kg - mass) < 1e-9);
+                CHECK(eq.region_masses_kg.size() == 1 && std::abs(eq.region_masses_kg.at("mat_a") - mass) < 1e-9);
+                CHECK(eq.mass_consistency_status == "CLIPPED_SOLID_MASS_INTEGRATED");
+                for (int axis = 0; axis < 3; ++axis) {
+                    const int j = (axis + 1) % 3, k = (axis + 2) % 3;
+                    const double moment = mass * (center[j] * accel[k] - center[k] * accel[j]);
+                    CHECK(std::abs(eq.center_of_mass_m[axis] - center[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_force_total_n[axis] - mass * accel[axis]) < 1e-9);
+                    CHECK(std::abs(eq.applied_moment_total_nm[axis] - moment) < 1e-9);
+                }
+                CHECK(!cut.structural_fos_available && !cut.authoritative_result_accepted);
+                CHECK(!cut.model_within_applicability);
+            }
+            tetra.participating_structural_mass_kg = mass * 1.2;
+            const auto mismatch = lab::solve_nonlinear_fea_and_composites(v, tri, tetra);
+            CHECK(std::abs(mismatch.equilibrium.structural_mass_kg - mass) < 1e-9);
+            CHECK(!mismatch.equilibrium.mass_consistency_verified && !mismatch.structural_fos_available);
+        }
         het_cfg.nonstructural_lumped_mass_kg = 1.5;
         het_cfg.complete_assembly_mass_kg = 9.5;
         het_cfg.participating_structural_mass_kg = 8.0;
@@ -830,6 +976,91 @@ int main() {
         CHECK(std::abs(het_res.equilibrium.center_of_mass_m[0] - 0.25) < 1e-5);
         CHECK(het_res.equilibrium.region_masses_kg.count("mat_a") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_a") - 2.0) < 1e-6);
         CHECK(het_res.equilibrium.region_masses_kg.count("mat_b") == 1 && std::abs(het_res.equilibrium.region_masses_kg.at("mat_b") - 6.0) < 1e-6);
+
+        // The second body is carried separately in the BOM. Its envelope
+        // must not contribute stiffness, mass or a second gravity load.
+        auto single = het_cfg;
+        single.region_materials[1].participate_structural = false;
+        single.participating_structural_mass_kg = 2.0;
+        single.nonstructural_lumped_mass_kg = 7.5;
+        const auto body = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
+        CHECK(body.valid && body.equilibrium.mass_consistency_verified);
+        auto mismatched_cfg = single;
+        mismatched_cfg.participating_structural_mass_kg = 4.0;
+        const auto mismatch = lab::solve_nonlinear_fea_and_composites(two_v, two_i, mismatched_cfg);
+        CHECK(mismatch.valid && !mismatch.equilibrium.mass_consistency_verified);
+        CHECK(!mismatch.authoritative_result_accepted);
+        CHECK(!mismatch.structural_fos_available && std::isnan(mismatch.structural_fos));
+        CHECK(mismatch.structural_fos_status == "UNAVAILABLE_UNVERIFIED_MESH_MASS");
+        CHECK(std::abs(body.equilibrium.structural_mass_kg - 2.0) < 1e-6);
+        CHECK(std::abs(body.equilibrium.geometry_solid_mass_kg - 2.0) < 1e-6);
+        CHECK(std::abs(body.equilibrium.center_of_mass_m[0] - 0.1) < 1e-6);
+        CHECK(body.equilibrium.region_masses_kg.count("mat_b") == 0);
+        CHECK(body.equilibrium.lumped_nonstructural_mass_kg == 7.5);
+        CHECK(!body.authoritative_result_accepted);
+        CHECK(!body.structural_fos_available && std::isnan(body.structural_fos));
+        CHECK(body.structural_fos_status == "UNAVAILABLE_INCOMPLETE_ASSEMBLY_LOADS");
+        CHECK(body.tri_vm_mpa.empty());
+        auto ambiguous = single;
+        ambiguous.region_materials.erase(ambiguous.region_materials.begin());
+        const auto missing = lab::solve_nonlinear_fea_and_composites(two_v, two_i, ambiguous);
+        CHECK(!missing.valid && !missing.equilibrium.mass_consistency_verified);
+        CHECK(missing.termination_reason == "INCOMPLETE_STRUCTURAL_PARTICIPATION_MAP");
+        CHECK(missing.equilibrium.unmapped_solid_ids_count == 1);
+        auto indexed = single;
+        indexed.fixed_node_indices.push_back(0);
+        const auto remap = lab::solve_nonlinear_fea_and_composites(two_v, two_i, indexed);
+        CHECK(!remap.valid && remap.termination_reason == "STRUCTURAL_SUBSET_REQUIRES_LOAD_OR_INDEX_REMAP");
+        single.region_materials[0].participate_structural = false;
+        const auto none = lab::solve_nonlinear_fea_and_composites(two_v, two_i, single);
+        CHECK(!none.valid && none.termination_reason == "NO_PARTICIPATING_STRUCTURAL_SOLIDS");
+
+        // Two sheared vertical extrusions with different heights and densities cut the same grid.
+        // A carried body has no contribution to the integrated gravity force or moment.
+        {
+            std::vector<std::array<float, 3>> v;
+            std::vector<std::uint32_t> triangles;
+            std::vector<int> ids;
+            append_box(0, -0.0625f, 0, 0.125f, 0.0625f, 0.03125f, 101, v, triangles, ids);
+            append_box(0.125f, -0.03125f, 0, 0.375f, 0.0625f, 0.015625f, 202, v, triangles, ids);
+            append_box(0.5f, -0.0625f, 0, 0.75f, 0.0625f, 0.125f, 303, v, triangles, ids);
+            for (auto &p : v) p[0] += 0.5f * p[1];
+            auto carried = reg_b;
+            carried.solid_id = 303;
+            carried.participate_structural = false;
+            auto cfg = het_cfg;
+            cfg.participating_structural_mass_kg = 0.0;
+            cfg.tri_solid_ids = ids;
+            cfg.region_materials = {reg_a, reg_b, carried};
+            cfg.body_accel_m_s2 = {1, 2, -10};
+            constexpr double mass_a = 0.125 * 0.125 * 0.03125 * 1000.0;
+            constexpr double mass_b = 0.25 * 0.09375 * 0.015625 * 3000.0;
+            constexpr double mass = mass_a + mass_b;
+            constexpr std::array<double, 3> first_moment{
+                0.0625 * mass_a + 0.2578125 * mass_b,
+                0.015625 * mass_b,
+                0.015625 * mass_a + 0.0078125 * mass_b};
+            constexpr std::array<double, 3> moment{
+                -10 * first_moment[1] - 2 * first_moment[2],
+                first_moment[2] + 10 * first_moment[0],
+                2 * first_moment[0] - first_moment[1]};
+            for (const int count : {3, 6}) {
+                cfg.nx = cfg.ny = cfg.nz = count;
+                const auto frame = lab::solve_nonlinear_fea_and_composites(v, triangles, cfg);
+                const auto &eq = frame.equilibrium;
+                CHECK(frame.valid && !frame.model_within_applicability);
+                CHECK(eq.mass_consistency_status == "COMPONENT_MASS_INTEGRATED");
+                CHECK(std::abs(eq.structural_mass_kg - mass) < 1e-10);
+                CHECK(std::abs(eq.region_masses_kg.at("mat_a") - mass_a) < 1e-10);
+                CHECK(std::abs(eq.region_masses_kg.at("mat_b") - mass_b) < 1e-10);
+                for (int axis = 0; axis < 3; ++axis) {
+                    CHECK(std::abs(eq.center_of_mass_m[axis] * mass - first_moment[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_force_total_n[axis] - mass * cfg.body_accel_m_s2[axis]) < 1e-10);
+                    CHECK(std::abs(eq.applied_moment_total_nm[axis] - moment[axis]) < 1e-10);
+                }
+                CHECK(!frame.structural_fos_available && !frame.authoritative_result_accepted && frame.tri_vm_mpa.empty());
+            }
+        }
 
         // (c) Service-temperature exceedance sets model_within_applicability=false even when enforce_material_temp_limits=false
         lab::NonlinearFeaConfig hot_cfg;
@@ -859,6 +1090,43 @@ int main() {
         CHECK(cdm_res.f12_assumed_hoffman);
         CHECK(!cdm_res.ply_local_stress_verified);
         CHECK(cdm_res.global_worst_ply_hashin_fi > 0.0);
+
+        // Rectangular compression fixture reaches the transverse Hashin branch
+        // in the global screening report while retaining the local stress gate.
+        const std::vector<std::array<float, 3>> compression_vertices{
+            {0, 0, 0}, {1, 0, 0}, {1, 0.1f, 0}, {0, 0.1f, 0},
+            {0, 0, 0.1f}, {1, 0, 0.1f}, {1, 0.1f, 0.1f}, {0, 0.1f, 0.1f}};
+        const std::vector<std::uint32_t> compression_faces{
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+            3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5};
+        auto compression_cfg = cdm_cfg;
+        compression_cfg.nx = 4;
+        compression_cfg.ny = 3;
+        compression_cfg.nz = 2;
+        compression_cfg.material_id.clear();
+        compression_cfg.plies = {{"T700_EPOXY_UD", 90.0, 0.15}};
+        compression_cfg.aero_lift_n = 0.0;
+        compression_cfg.enable_gravity_inertia = false;
+        compression_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+        constexpr int nodes_per_face = 4 * 3;
+        for (int i = 0; i < nodes_per_face; ++i) {
+            compression_cfg.fixed_node_indices.push_back(i);
+            compression_cfg.nodal_forces_n.push_back({4 * nodes_per_face + i, {-5000.0, 0.0, 0.0}});
+        }
+        const auto compression_result =
+            lab::solve_nonlinear_fea_and_composites(compression_vertices, compression_faces, compression_cfg);
+        CHECK(compression_result.valid && compression_result.converged);
+        CHECK(compression_result.n_nodes == 60 && compression_result.n_elements == 24);
+        CHECK(!compression_result.ply_local_stress_verified && compression_result.ply_report.size() == 1);
+        const auto &compression_ply = compression_result.ply_report.front();
+        CHECK(compression_ply.sigma1_mpa > 0.0 && compression_ply.sigma2_mpa < 0.0);
+        // In this stress state the analytical transverse-compression branch
+        // is below zero, so fiber tension controls the reported index.
+        const double shear_squared = std::pow(compression_ply.tau12_mpa / 98.0, 2);
+        const double fiber_index = std::pow(compression_ply.sigma1_mpa / 2550.0, 2) + shear_squared;
+        const double matrix_index = std::pow(compression_ply.sigma2_mpa / 196.0, 2) + shear_squared +
+            (std::pow(240.0 / 196.0, 2) - 1.0) * compression_ply.sigma2_mpa / 240.0;
+        CHECK(matrix_index < 0.0 && std::abs(compression_ply.hashin_fi - fiber_index) < 1e-12);
 
         // Helper to build a structured (nx x 1 x 1) conformal H8 mesh
         auto make_bar_mesh = [](int nx_cells, double lx, double ly, double lz) {
@@ -1118,6 +1386,16 @@ int main() {
             CHECK(bres.aborted && bres.charge_exhausted);
             CHECK(std::abs(bres.final_time_s - 18.0) < 1e-9);
             CHECK(std::abs(bres.final_soc_fraction) < 1e-12);
+
+            // A 1 A load on 36 C reaches zero just after the last sample.
+            bcfg.duration_s = bcfg.dt_s = 0.01;
+            bcfg.initial_soc_fraction = (bcfg.duration_s + 5e-13) / 36.0;
+            const auto residual = lab::run_coupled_multirotor_rk4(bcfg);
+            CHECK(residual.ok && !residual.charge_exhausted && residual.final_soc_fraction > 0.0);
+            bcfg.initial_soc_fraction = 0.5;
+            bcfg.battery_ocv_empty_v = std::numeric_limits<double>::quiet_NaN();
+            const auto invalid = lab::run_coupled_multirotor_rk4(bcfg);
+            CHECK(invalid.aborted && invalid.step_count == 0 && invalid.times_s.empty());
         }
 
         // (f) Passive translation (§72), offset force (§73), and full off-diagonal inertia tensor (§74)
@@ -1229,6 +1507,7 @@ int main() {
             CHECK(part_res.equilibrium.mass_consistency_status == "UNCHECKED_INCOMPLETE_REGION_MATERIAL_MAPPING");
             CHECK(!part_res.equilibrium.mass_consistency_verified);
             CHECK(!part_res.authoritative_result_accepted);
+            CHECK(!part_res.structural_fos_available && std::isnan(part_res.structural_fos));
         }
 
         // (b) Coupled multirotor full 6-DoF trajectory history (§71-72) + earliest-event coordination (§37)
@@ -1247,6 +1526,18 @@ int main() {
             tcfg.dt_s = 0.01; tcfg.duration_s = 0.25;
             const auto tres = lab::run_coupled_multirotor_rk4(tcfg);
             CHECK(tres.ok && tres.positions_m.size() == tres.times_s.size() && tres.quaternions_wxyz.size() == tres.times_s.size());
+            CHECK(tres.times_s.size() == static_cast<std::size_t>(tres.step_count) + 1);
+            CHECK(tres.velocities_m_s.size() == tres.times_s.size() && tres.omegas_body_rad_s.size() == tres.times_s.size());
+            CHECK(tres.soc_fractions.size() == tres.times_s.size() && tres.pack_temperatures_c.size() == tres.times_s.size());
+            CHECK(tres.cumulative_energy_j.size() == tres.times_s.size());
+            CHECK(tres.soc_fractions.front() == tcfg.initial_soc_fraction && tres.soc_fractions.back() == tres.final_soc_fraction);
+            CHECK(tres.pack_temperatures_c.back() == tres.final_pack_temp_c && tres.cumulative_energy_j.back() == tres.energy_consumed_j);
+            CHECK(tres.cumulative_energy_j.front() == tcfg.initial_energy_consumed_j);
+            CHECK(tres.velocities_m_s.back() == tres.final_velocity_m_s && tres.omegas_body_rad_s.back() == tres.final_omega_body_rad_s);
+            auto excessive = tcfg;
+            excessive.dt_s = 1e-20;
+            const auto over = lab::run_coupled_multirotor_rk4(excessive);
+            CHECK(!over.ok && over.aborted && over.times_s.empty() && over.error_or_reason.find("50000") != std::string::npos);
             CHECK(std::abs(tres.positions_m.front()[0] - 0.0) < 1e-12 && std::abs(tres.positions_m.front()[1] - 0.0) < 1e-12);
             CHECK(std::abs(tres.positions_m.back()[0] - tres.positions_m.front()[0]) > 1e-4);
             CHECK(std::abs(tres.positions_m.back()[1] - tres.positions_m.front()[1]) > 1e-4);
@@ -1267,6 +1558,29 @@ int main() {
             CHECK(th_ev_res.aborted && th_ev_res.thermal_limit_exceeded && !th_ev_res.charge_exhausted);
             CHECK(th_ev_res.earliest_event_kind == "THERMAL_LIMIT");
             CHECK(std::abs(th_ev_res.final_time_s - 5.0) < 1e-9);
+            CHECK(th_ev_res.pack_temperatures_c.back() == th_ev_res.final_pack_temp_c);
+
+            // Non-finite thermal conductance is rejected before stepping
+            auto bad_cond = th_ev;
+            bad_cond.pack_thermal_cond_w_k = std::numeric_limits<double>::quiet_NaN();
+            const auto bad_cond_res = lab::run_coupled_multirotor_rk4(bad_cond);
+            CHECK(!bad_cond_res.ok && bad_cond_res.aborted);
+
+            // Immediate pre-step voltage cutoff must not leak rejected voltage (10.8 V) into min_bus_voltage_v (init OCV 11.8 V)
+            auto vcut_pre = th_ev;
+            vcut_pre.min_bus_voltage_v = 11.2;
+            const auto vcut_pre_res = lab::run_coupled_multirotor_rk4(vcut_pre);
+            CHECK(!vcut_pre_res.ok && vcut_pre_res.voltage_cutoff_triggered);
+            CHECK(vcut_pre_res.step_count == 0 && vcut_pre_res.net_force_body_n[2] == 0.0);
+            CHECK(std::abs(vcut_pre_res.min_bus_voltage_v - 11.8) < 1e-12);
+
+            // Near-tie lookahead regression: h_vcut = h_therm + 5e-13 must pick THERMAL_LIMIT, not VOLTAGE_CUTOFF
+            auto tie_ev = th_ev;
+            tie_ev.max_pack_temp_c = 25.0 + 0.004 * 0.1; // h_therm = 0.004 s
+            tie_ev.min_bus_voltage_v = 10.8 - (1.6 * (1.0 / 36.0) * (0.004 + 5e-13)); // h_vcut = 0.004 + 5e-13 s
+            tie_ev.dt_s = 0.01; tie_ev.duration_s = 0.05;
+            const auto tie_res = lab::run_coupled_multirotor_rk4(tie_ev);
+            CHECK(tie_res.aborted && tie_res.earliest_event_kind == "THERMAL_LIMIT");
         }
 
         // (c) Nondimensionalized vector Aitken 4-Way FSI (§34)
@@ -1380,6 +1694,70 @@ int main() {
 
     // 14. F7 Credibility, Failed-Coupling Rollback & GCI Safeguards (§13, §27)
     {
+        // Very small but finite intervals must either execute or be rejected before allocation.
+        {
+            const auto huge = lab::solve_rc_series_transient(5., 1000., .001, 1., 1e-11, 0.);
+            CHECK(!huge.valid && huge.times_s.empty());
+            const auto short_rc = lab::solve_rc_series_transient(5., 1., 1e-15, 1e-15, 1e-15, 0.);
+            CHECK(short_rc.valid && short_rc.final_time_s == 1e-15);
+            CHECK(std::abs(short_rc.final_vc_v - 5. * (1. - std::exp(-1.))) < 1e-13);
+            const auto fine_rc = lab::solve_rc_series_transient(1., 1., 1., 1e-17, 1e-17, 0.);
+            CHECK(fine_rc.valid && std::abs(fine_rc.final_vc_v / 1e-17 - 1.) < 1e-12);
+            CHECK(!lab::solve_rc_series_transient(1., 1e200, 1e200, 1., 1., 0.).valid);
+            const auto weak = lab::integrate_lumped_thermal_body(200., 1e-22, 25., 25., 20., 10., "weak_sink");
+            CHECK(weak.valid && std::abs(weak.delta_temp_c - 1.) < 1e-12);
+            CHECK(!lab::integrate_lumped_thermal_body(200., 0., 25., 25., 1e308, 10., "overflow").valid);
+            lab::ElectroThermalCouplingConfig c;
+            c.macro_interval_h_s = 1e-11;
+            const auto huge_et = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(!huge_et.valid && huge_et.accepted_intervals == 0);
+            c.duration_s = 1e-13;
+            c.macro_interval_h_s = 1e-13;
+            const auto tiny = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(tiny.valid && tiny.final_time_s == c.duration_s && tiny.accepted_intervals == 1);
+            c.duration_s = 1.0;
+            c.macro_interval_h_s = 0.3;
+            c.thermal_cond_to_amb_w_k = -1.;
+            const auto refused = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(!refused.valid && refused.accepted_intervals == 0);
+            c.thermal_cond_to_amb_w_k = 0.;
+            c.use_finite_battery = true;
+            c.battery_capacity_ah = 1e12;
+            c.initial_soc_fraction = 5e-13;
+            const auto remaining = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(remaining.valid && !remaining.aborted_early && remaining.final_time_s == 1.);
+            CHECK(remaining.final_soc_fraction > 0. && remaining.accepted_intervals == 4);
+            c.battery_capacity_ah = .01;
+            c.initial_soc_fraction = .5;
+            c.duration_s = 12.;
+            c.macro_interval_h_s = 2.75;
+            const auto full = lab::solve_dc_circuit_to_thermal_coupled(c);
+            CHECK(full.valid && full.aborted_early && full.final_time_s == 9.);
+            CHECK(std::abs(full.cumulative_heat_received_j - 180.) < 1e-11);
+            for (int trial : {0, 2, 3}) {
+                c.reject_trial_on_interval = trial;
+                const auto retry = lab::solve_dc_circuit_to_thermal_coupled(c);
+                CHECK(retry.valid && retry.rollbacks_executed == 1);
+                CHECK(retry.accepted_times_s == full.accepted_times_s && retry.accepted_socs == full.accepted_socs);
+                CHECK(retry.accepted_temps_k == full.accepted_temps_k);
+                CHECK(retry.cumulative_elec_energy_j == full.cumulative_elec_energy_j);
+            }
+            lab::TwoBodyThermalConfig pair;
+            pair.macro_interval_h_s = 1e-11;
+            const auto over = lab::solve_two_body_thermal_coupling(pair);
+            CHECK(!over.valid && !over.converged && over.accepted_times_s.empty());
+            pair.macro_interval_h_s = 0.3;
+            pair.duration_s = 1e-13;
+            const auto small = lab::solve_two_body_thermal_coupling(pair);
+            CHECK(small.valid && small.final_time_s == pair.duration_s && small.accepted_steps == 1);
+            pair.duration_s = 1.;
+            pair.cap_a_j_k = 1e308;
+            CHECK(!lab::solve_two_body_thermal_coupling(pair).valid);
+            pair.cap_a_j_k = 1.;
+            pair.initial_temp_b_k = -1.;
+            CHECK(!lab::solve_two_body_thermal_coupling(pair).valid);
+        }
+
         // Failed implicit coupling interval restores last accepted physical state without advancing time (§13)
         {
             lab::TwoBodyThermalConfig ok_cfg;
@@ -1395,6 +1773,11 @@ int main() {
             CHECK(std::abs(f_res.final_temp_a_k - 330.0) < 1e-12);
             CHECK(std::abs(f_res.final_temp_b_k - 300.0) < 1e-12);
             CHECK(f_res.accepted_times_s.size() == 1);
+
+            // Explicit Jacobi mode completes without claiming iterative convergence
+            ok_cfg.implicit_coupling = false;
+            const auto e_res = lab::solve_two_body_thermal_coupling(ok_cfg);
+            CHECK(e_res.valid && !e_res.converged);
         }
         // Synthetic quadratic GCI fixture (§27): phi(h) = 2 + 3*h^2 -> p=2, phi_ext=2, GCI~2.8625954%
         {

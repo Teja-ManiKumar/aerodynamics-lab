@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #define CHECK(cond)                                                                                  \
@@ -141,21 +142,63 @@ int main() {
     {
         const auto graph = lab::build_default_flight_control_graph();
         const auto rep = lab::compile_control_graph_c99(graph);
-        CHECK(rep.valid && rep.misra_passed);
+        CHECK(rep.source_scan_passed && !rep.source_c.empty());
+        CHECK(rep.inputs_checked == 5 && rep.inputs_varied == 5);
         if (rep.sil_compiled_executed) {
-            CHECK(rep.px4_compile_verified && rep.sil_verified);
+            CHECK(rep.valid && rep.wrapper_host_compiled && rep.sil_verified);
             CHECK(rep.max_abs_sil_err >= 0.0 && rep.max_abs_sil_err < 1e-10);
-            CHECK(rep.mcdc_coverage_pct >= 99.9);
+            CHECK(rep.tracked_branch_pct >= 99.9);
         } else {
-            CHECK(!rep.sil_verified && rep.sil_status == "NOT_COMPILED_NO_TOOLCHAIN");
+            CHECK(!rep.valid && !rep.sil_verified && rep.sil_status == "C99_COMPILATION_UNAVAILABLE_OR_FAILED");
         }
         CHECK(rep.px4_module_cpp.find("aero_ctrl_step") != std::string::npos);
         CHECK(rep.stm32_hal_c.find("Aerolab_TIM_Callback_200Hz") != std::string::npos);
+        auto filtered = graph;
+        filtered.blocks.push_back({"notch", "biquad_notch", {"theta_ref"}, 20.0, 2.0});
+        filtered.output_block_id = "notch";
+        const auto filter_result = lab::compile_control_graph_c99(filtered);
+        if (rep.sil_compiled_executed) CHECK(filter_result.sil_verified);
+        CHECK(filter_result.summary.find("MISRA-C:2012 PASS") == std::string::npos);
+        CHECK(filter_result.summary.find("MC/DC=") == std::string::npos);
+        lab::ControlGraphSpec custom_filter;
+        custom_filter.blocks = {
+            {"custom_sensor", "input", {}, 0.0},
+            {"reference_channel", "input", {}, 0.0},
+            {"difference", "sum", {"custom_sensor", "reference_channel"}, 1.0, -1.0},
+            {"filter", "biquad_notch", {"difference"}, 20.0, 2.0},
+        };
+        custom_filter.output_block_id = "filter";
+        const auto custom_result = lab::compile_control_graph_c99(custom_filter);
+        CHECK(custom_result.inputs_checked == 2 && custom_result.inputs_varied == 2);
+        if (rep.sil_compiled_executed) {
+            CHECK(custom_result.valid && custom_result.sil_verified);
+            CHECK(custom_result.summary.find("inputs varied=2/2") != std::string::npos);
+        }
+        filtered.blocks.back().p0 = 100.0; // exactly Nyquist
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
+        filtered.blocks.back().kind = "unknown_filter";
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
+        filtered.blocks.back().kind = "gain";
+        filtered.blocks.back().inputs.clear();
+        CHECK(!lab::compile_control_graph_c99(filtered).valid);
+
+        // An arbitrary input ID must also receive nonzero host-test stimuli.
+        // This finite gain has a nonfinite response to a 2-unit input; a
+        // verification trajectory stuck at zero would incorrectly pass it.
+        lab::ControlGraphSpec unsafe_custom_input;
+        unsafe_custom_input.blocks = {
+            {"custom_sensor", "input", {}, 0.0},
+            {"overflow_gain", "gain", {"custom_sensor"}, std::numeric_limits<double>::max()},
+        };
+        unsafe_custom_input.output_block_id = "overflow_gain";
+        const auto unsafe_result = lab::compile_control_graph_c99(unsafe_custom_input);
+        CHECK(!unsafe_result.valid);
+        CHECK(unsafe_result.summary.find("Nonfinite control reference output") != std::string::npos);
 
         const auto lin = lab::linearize_aircraft_trim_abcd(3.2, 1.65, 0.22, 0.08, 22.0);
         CHECK(lin.valid && lin.short_period_wn_hz > 0.1 && lin.synth_kp_pitch > 0.5);
         std::cout << "[PASS] C++20 Control Compiler + Linearizer | sil=" << rep.sil_status
-                  << " err=" << rep.max_abs_sil_err << " mcdc=" << rep.mcdc_coverage_pct
+                  << " err=" << rep.max_abs_sil_err << " tracked_branch_pct=" << rep.tracked_branch_pct
                   << "% sp_wn=" << lin.short_period_wn_hz << "Hz kp=" << lin.synth_kp_pitch << "\n";
     }
 
@@ -185,10 +228,13 @@ int main() {
         m2.author_handle = "bob";
         m2.parent_sha256 = sha1;
         m2.ancestry = {sha1};
+        m2.note = "Wing \"B\" with\ttab";
         CHECK(lab::export_aerobundle_file(p2, m2, {{"design/params.json", "{\"wingspan_m\": 2.1}"}, {"cad/wing.step", "ISO-10303-21;"}, {"controls/ctrl.c", "/*C99*/"}}));
 
         const auto b2 = lab::import_and_verify_aerobundle_file(p2);
         CHECK(b2.valid && b2.manifest.parent_sha256 == sha1);
+        CHECK(b2.manifest.ancestry == m2.ancestry && b2.manifest.note == m2.note);
+        CHECK(b2.manifest.file_sha256.size() == b2.files.size() - 1);
         const auto diff = lab::compare_aerobundles(b1, b2);
         CHECK(diff.valid && diff.modified == 1 && diff.added == 1);
         std::filesystem::remove(p1);
@@ -297,54 +343,12 @@ int main() {
                   << " tip_w=" << fsi.wingtip_deflection_mm << "mm Tmot=" << fsi.peak_motor_temp_c << "C\n";
     }
 
-    // 12. Ensure & Verify Community Hub Starter .aerobundle Archives in examples/bundles/
-    {
-        std::filesystem::path bdir;
-        for (const auto &cand : {std::filesystem::path("examples/bundles"),
-                                 std::filesystem::path("../../../examples/bundles"),
-                                 std::filesystem::path("../../../../examples/bundles")}) {
-            if (std::filesystem::exists(cand.parent_path().parent_path() / "data" / "community_hub_index.json")) {
-                bdir = cand;
-                break;
-            }
-        }
-        if (!bdir.empty()) {
-            std::filesystem::create_directories(bdir);
-            struct SeedDef { const char *id; const char *title; const char *status; double span; double rc; double tc; double swp; };
-            const SeedDef seeds[] = {
-                {"swept_uav_misra_starter", "Swept Fixed-Wing UAV + MISRA-C Pitch Hold", "UNVALIDATED_CUSTOM", 1.80, 0.30, 0.14, 18.0},
-                {"ducted_vtol_mrf_seed", "Coaxial Ducted VTOL Tiltrotor + MRF RANS Seed", "UNVALIDATED_CUSTOM", 1.40, 0.24, 0.16, 6.0},
-                {"crm_airfoil_vsp3_benchmark", "Transonic Airfoil + OpenVSP .vsp3 Geometry Seed", "DEVELOPMENT", 2.40, 0.42, 0.14, 35.0},
-            };
-            const auto graph = lab::build_default_flight_control_graph();
-            const auto ctrl = lab::compile_control_graph_c99(graph);
-            for (const auto &sd : seeds) {
-                const auto fpath = (bdir / (std::string(sd.id) + ".aerobundle")).string();
-                if (!std::filesystem::exists(fpath)) {
-                    lab::PeerBundleManifest man;
-                    man.project_name = sd.title;
-                    man.author_handle = "aerolab_core";
-                    man.note = sd.title;
-                    man.validation_status = sd.status;
-                    const auto wbox = lab::brep_extrude_profile({{0, 0}, {sd.rc, 0}, {sd.tc, sd.span * 0.5}, {0, sd.span * 0.5}}, 0.03);
-                    const std::string pj = "{\"project_name\": \"" + std::string(sd.title) +
-                                           "\", \"wingspan_m\": " + std::to_string(sd.span) +
-                                           ", \"root_chord_m\": " + std::to_string(sd.rc) +
-                                           ", \"tip_chord_m\": " + std::to_string(sd.tc) +
-                                           ", \"sweep_deg\": " + std::to_string(sd.swp) + "}";
-                    CHECK(lab::export_aerobundle_file(fpath, man, {
-                        {"design/params.json", pj},
-                        {"cad/active_scene.step", lab::export_brep_to_step_ap214(wbox, sd.id)},
-                        {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(sd.title, sd.span, sd.rc, sd.tc, sd.swp, 0.38)},
-                        {"controls/aero_ctrl_graph.c", ctrl.source_c},
-                        {"controls/aero_ctrl_graph.h", ctrl.header_h},
-                    }));
-                }
-                const auto ver = lab::import_and_verify_aerobundle_file(fpath);
-                CHECK(ver.valid && ver.integrity_verified && ver.manifest.project_name == sd.title);
-            }
-            std::cout << "[PASS] Community Hub Starter .aerobundle Packs Verified (" << bdir.string() << ")\n";
-        }
+    // 12. Verify the shipped starter files. A missing fixture must fail the test.
+    const auto bundles = std::filesystem::path(__FILE__).parent_path() / "../../../examples/bundles";
+    for (const auto *id : {"swept_uav_misra_starter", "ducted_vtol_mrf_seed", "crm_airfoil_vsp3_benchmark"}) {
+        const auto path = bundles / (std::string(id) + ".aerobundle");
+        const auto archive = lab::import_and_verify_aerobundle_file(path.string());
+        CHECK(archive.valid && archive.integrity_verified && archive.files.contains("design/params.json"));
     }
 
     return 0;

@@ -37,7 +37,7 @@ from aeroforge_schemas.project import (
     Family,
     import_legacy_project,
 )
-from app.services.project_assets import asset_bytes, copy_assets, verify_assets
+from app.services.project_assets import copy_assets, verify_asset, verify_assets
 from desktop_worker.io import write_result
 
 SUPPORTED_DOCUMENT_VERSION = "1.0"
@@ -119,7 +119,7 @@ def _verify_assets_classified(project: Any, asset_root: Path) -> None:
     assets = project.geometry.assets if hasattr(project, "geometry") else project.assets
     for asset in assets:
         try:
-            asset_bytes(asset_root, asset.path, asset.sha256)
+            verify_asset(asset_root, asset.path, asset.sha256)
         except FileNotFoundError as exc:
             raise ProjectWorkflowError("missing_asset", f"Missing project asset {asset.path}: {exc}") from exc
         except ValueError as exc:
@@ -294,11 +294,23 @@ def _copy_v2_assets(doc: EngineeringDocumentV2, source_root: Path, destination: 
     copy_assets(SimpleNamespace(assets=doc.geometry.assets), source_root, destination)  # type: ignore[arg-type]
 
 
-def _write_jcs_file(destination: Path, payload_text: str) -> None:
+def _publish_record(source: str | Path, destination: Path) -> None:
+    """Retry transient Windows locks on either a record or a staged generation."""
     from desktop_worker.io import _windows_access_lock
-    import os
+
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as error:
+            if not _windows_access_lock(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _write_jcs_file(destination: Path, payload_text: str) -> None:
     import tempfile
-    import time
 
     descriptor, temporary = tempfile.mkstemp(prefix=".lab-docv2-", dir=destination.parent)
     try:
@@ -306,15 +318,7 @@ def _write_jcs_file(destination: Path, payload_text: str) -> None:
             stream.write(payload_text)
             stream.flush()
             os.fsync(stream.fileno())
-        deadline = time.monotonic() + 0.5
-        while True:
-            try:
-                os.replace(temporary, destination)
-                break
-            except OSError as error:
-                if not _windows_access_lock(error) or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
+        _publish_record(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -454,20 +458,29 @@ def _verify_recovery_manifest_and_doc(
         raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing valid engineering_input_sha256", recoverable=False)
     if not expected_rev_id:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery manifest missing revision_id", recoverable=False)
+    if committed_meta is not None:
+        generation = committed_meta.get("generation")
+        document_revision = committed_meta.get("document_revision")
+        if (type(generation) is not int or generation < 1 or
+                type(manifest.get("generation")) is not int or generation != manifest["generation"] or
+                type(document_revision) is not int or document_revision < 1 or
+                type(manifest.get("document_revision")) is not int or
+                document_revision != manifest["document_revision"] or
+                committed_meta.get("revision_id") != manifest.get("revision_id") or
+                committed_meta.get("document_sha256") != expected_sha):
+            raise ProjectWorkflowError("corrupt_recovery", "Committed pointer mismatches recovery manifest identity", recoverable=False)
 
     doc = inspect_and_validate_document_v2(snapshot_path.read_text(encoding="utf-8"), asset_root)
     if doc.metadata.project_id.lower() != expected_project_id.lower():
         raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot project_id mismatches requested project", recoverable=False)
     if doc.metadata.revision_id.lower() != expected_rev_id:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot revision_id mismatches manifest", recoverable=False)
+    if committed_meta is not None and doc.metadata.document_revision != manifest["document_revision"]:
+        raise ProjectWorkflowError("corrupt_recovery", "Recovery snapshot document_revision mismatches manifest", recoverable=False)
     if doc.fingerprint() != expected_sha:
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed JCS SHA-256 check", recoverable=False)
-    if doc.engineering_input_sha256() != expected_eng_sha:
+    if expected_eng_sha not in (doc.engineering_input_sha256(), doc.legacy_null_materials_sha256()):
         raise ProjectWorkflowError("corrupt_recovery", "Recovery v2 snapshot failed engineering fingerprint check", recoverable=False)
-    if committed_meta is not None:
-        cmd_sha = committed_meta.get("document_sha256")
-        if not isinstance(cmd_sha, str) or cmd_sha != expected_sha:
-            raise ProjectWorkflowError("corrupt_recovery", "Committed pointer digest mismatches recovery manifest", recoverable=False)
     return doc, manifest
 
 
@@ -543,7 +556,7 @@ def write_recovery_snapshot_v2(
                 raise ProjectWorkflowError("recovery_conflict", f"Generation directory collision on {gen_name}")
             if fault_stage == "at_commit":
                 raise ProjectWorkflowError("recovery_fault", "Simulated fault at committed generation pointer")
-            os.replace(stage_dir, gen_dir)
+            _publish_record(stage_dir, gen_dir)
         except Exception:
             shutil.rmtree(stage_dir, ignore_errors=True)
             raise

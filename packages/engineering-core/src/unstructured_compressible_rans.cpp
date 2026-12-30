@@ -1,17 +1,21 @@
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/engineering_document.hpp"
+#include "lab/solver_identity.hpp"
 #include "lab/spatial_bvh.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <string_view>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -196,8 +200,8 @@ inline double tet_signed_volume6(
     return ab[0] * cx + ab[1] * cy + ab[2] * cz;
 }
 
-std::uint64_t fnv1a_bytes(const void *data, std::size_t len) {
-    std::uint64_t h = 14695981039346656037ULL;
+std::uint64_t fnv1a_bytes(const void *data, std::size_t len,
+                          std::uint64_t h = 14695981039346656037ULL) {
     const auto *p = static_cast<const unsigned char *>(data);
     for (std::size_t i = 0; i < len; ++i) {
         h ^= static_cast<std::uint64_t>(p[i]);
@@ -221,14 +225,45 @@ struct RansCheckpointHeader {
     std::uint64_t payload_hash;
 };
 
-template <typename T>
-void append_pod(std::vector<unsigned char> &buf, const T &val) {
-    const auto *p = reinterpret_cast<const unsigned char *>(&val);
-    buf.insert(buf.end(), p, p + sizeof(T));
+struct RansCheckpointIdentity {
+    std::string mesh_sha256;
+    std::string configuration_sha256;
+};
+
+constexpr std::uint32_t kRansCheckpointVersion = 2;
+constexpr std::size_t kDigestLength = 64;
+
+RansCheckpointIdentity checkpoint_identity(const ConformalCfdMesh &mesh,
+                                           const std::vector<std::array<float, 3>> &surface_vertices,
+                                           const std::vector<std::uint32_t> &surface_indices,
+                                           const UnstructuredCompRansConfig &cfg) {
+    ScientificDigest geometry("rans.restart.geometry.v2");
+    geometry.field("mesh", mesh);
+    geometry.field("surface_vertices", surface_vertices);
+    geometry.field("surface_indices", surface_indices);
+
+    // Iteration budgets, termination criteria and snapshot cadence affect when
+    // an unchanged calculation stops, not the meaning of its retained state.
+    auto numerical_config = cfg;
+    numerical_config.max_iters = numerical_config.checkpoint_every_iters = 0;
+    numerical_config.transient_sample_stride = 0;
+    numerical_config.mass_res_tol = numerical_config.mom_res_tol = numerical_config.energy_res_tol = 0.0;
+    return {geometry.finish(), solver_digest("rans.restart.configuration.v2", numerical_config)};
+}
+
+std::uint64_t checkpoint_checksum(const RansCheckpointHeader &header, std::string_view payload) {
+    if (header.version == 1) return fnv1a_bytes(payload.data(), payload.size());
+    const auto header_checksum = fnv1a_bytes(&header, offsetof(RansCheckpointHeader, payload_hash));
+    return fnv1a_bytes(payload.data(), payload.size(), header_checksum);
 }
 
 template <typename T>
-bool read_pod(const std::vector<unsigned char> &buf, std::size_t &off, T &val) {
+void append_pod(std::string &buf, const T &val) {
+    buf.append(reinterpret_cast<const char *>(&val), sizeof(T));
+}
+
+template <typename T>
+bool read_pod(std::string_view buf, std::size_t &off, T &val) {
     if (off + sizeof(T) > buf.size()) return false;
     std::memcpy(&val, buf.data() + off, sizeof(T));
     off += sizeof(T);
@@ -237,6 +272,7 @@ bool read_pod(const std::vector<unsigned char> &buf, std::size_t &off, T &val) {
 
 bool write_rans_checkpoint(
     const std::string &path,
+    const RansCheckpointIdentity &identity,
     int nc,
     int nf,
     int iter_done,
@@ -251,20 +287,23 @@ bool write_rans_checkpoint(
     const std::vector<double> &y_prod,
     const std::vector<LiveRansProgress> &history) {
     if (path.empty()) return false;
-    std::vector<unsigned char> payload;
-    payload.reserve(static_cast<std::size_t>(nc) * (sizeof(ConsState) + 3 * sizeof(double)) +
-                    history.size() * sizeof(LiveRansProgress));
+    std::string bytes(sizeof(RansCheckpointHeader), '\0');
+    bytes.reserve(bytes.size() + 2 * kDigestLength +
+                  static_cast<std::size_t>(nc) * (sizeof(ConsState) + 3 * sizeof(double)) +
+                  history.size() * sizeof(LiveRansProgress));
+    bytes += identity.mesh_sha256;
+    bytes += identity.configuration_sha256;
     for (int i = 0; i < nc; ++i) {
-        append_pod(payload, q[i]);
-        append_pod(payload, y_fuel[i]);
-        append_pod(payload, y_ox[i]);
-        append_pod(payload, y_prod[i]);
+        append_pod(bytes, q[i]);
+        append_pod(bytes, y_fuel[i]);
+        append_pod(bytes, y_ox[i]);
+        append_pod(bytes, y_prod[i]);
     }
-    for (const auto &h : history) append_pod(payload, h);
+    for (const auto &h : history) append_pod(bytes, h);
 
     RansCheckpointHeader hdr{};
     std::memcpy(hdr.magic, "AERORANS", 8);
-    hdr.version = 1;
+    hdr.version = kRansCheckpointVersion;
     hdr.n_cells = nc;
     hdr.n_faces = nf;
     hdr.iter_done = iter_done;
@@ -274,21 +313,16 @@ bool write_rans_checkpoint(
     hdr.r_mom_init = r_mom_init;
     hdr.r_en_init = r_en_init;
     hdr.clamps = clamps;
-    hdr.payload_hash = fnv1a_bytes(payload.data(), payload.size());
-
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(reinterpret_cast<const char *>(&hdr), sizeof(hdr));
-    if (!payload.empty()) {
-        out.write(reinterpret_cast<const char *>(payload.data()), static_cast<std::streamsize>(payload.size()));
-    }
-    return static_cast<bool>(out);
+    hdr.payload_hash = checkpoint_checksum(hdr, std::string_view(bytes).substr(sizeof(hdr)));
+    std::memcpy(bytes.data(), &hdr, sizeof(hdr));
+    return atomic_write_file(path, bytes).ok;
 }
 
 bool read_rans_checkpoint(
     const std::string &path,
     int expected_nc,
     int expected_nf,
+    const RansCheckpointIdentity *expected_identity,
     int &iter_done,
     double &sim_time_s,
     double &r_mass_init,
@@ -301,42 +335,71 @@ bool read_rans_checkpoint(
     std::vector<double> &y_prod,
     std::vector<LiveRansProgress> &history,
     std::string &out_error) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(to_fs_path(path), std::ios::binary);
     if (!in) {
         out_error = "CHECKPOINT_NOT_FOUND";
         return false;
     }
     RansCheckpointHeader hdr{};
     in.read(reinterpret_cast<char *>(&hdr), sizeof(hdr));
-    if (!in || std::memcmp(hdr.magic, "AERORANS", 8) != 0 || hdr.version != 1) {
+    if (!in || std::memcmp(hdr.magic, "AERORANS", 8) != 0 ||
+        (hdr.version != 1 && hdr.version != kRansCheckpointVersion)) {
         out_error = "CHECKPOINT_BAD_HEADER";
         return false;
     }
     if (hdr.n_cells <= 0 || hdr.n_cells != expected_nc ||
-        (expected_nf > 0 && hdr.n_faces != expected_nf) || hdr.n_history < 0) {
+        (expected_nf > 0 && hdr.n_faces != expected_nf)) {
         out_error = "CHECKPOINT_INCOMPATIBLE_MESH";
         return false;
     }
-    const std::size_t expected_payload =
-        static_cast<std::size_t>(hdr.n_cells) * (sizeof(ConsState) + 3 * sizeof(double)) +
-        static_cast<std::size_t>(hdr.n_history) * sizeof(LiveRansProgress);
-    std::vector<unsigned char> payload(expected_payload);
-    if (expected_payload > 0) {
-        in.read(reinterpret_cast<char *>(payload.data()), static_cast<std::streamsize>(expected_payload));
-        if (!in) {
-            out_error = "CHECKPOINT_TRUNCATED";
-            return false;
-        }
+    if (hdr.iter_done <= 0 || hdr.n_history != hdr.iter_done || !std::isfinite(hdr.sim_time_s) ||
+        hdr.sim_time_s < 0.0 || !std::isfinite(hdr.r_mass_init) || !std::isfinite(hdr.r_mom_init) ||
+        !std::isfinite(hdr.r_en_init) || hdr.r_mass_init < 0.0 || hdr.r_mom_init < 0.0 || hdr.r_en_init < 0.0) {
+        out_error = "CHECKPOINT_INVALID_METADATA";
+        return false;
     }
-    if (in.peek() != std::char_traits<char>::eof()) {
+    const std::size_t identity_bytes = hdr.version == 1 ? 0 : 2 * kDigestLength;
+    const std::size_t expected_payload =
+        identity_bytes + static_cast<std::size_t>(hdr.n_cells) * (sizeof(ConsState) + 3 * sizeof(double)) +
+        static_cast<std::size_t>(hdr.n_history) * sizeof(LiveRansProgress);
+    // Check the actual file length before allocating from its recorded counts.
+    const auto payload_start = in.tellg();
+    in.seekg(0, std::ios::end);
+    const auto payload_size = in.tellg() - payload_start;
+    if (!in || payload_size < 0 || static_cast<std::uint64_t>(payload_size) < expected_payload) {
+        out_error = "CHECKPOINT_TRUNCATED";
+        return false;
+    }
+    if (static_cast<std::uint64_t>(payload_size) > expected_payload) {
         out_error = "CHECKPOINT_TRAILING_BYTES";
         return false;
     }
-    if (fnv1a_bytes(payload.data(), payload.size()) != hdr.payload_hash) {
+    in.seekg(payload_start);
+    std::string payload(expected_payload, '\0');
+    if (!in.read(payload.data(), static_cast<std::streamsize>(expected_payload))) {
+        out_error = "CHECKPOINT_TRUNCATED";
+        return false;
+    }
+    if (checkpoint_checksum(hdr, payload) != hdr.payload_hash) {
         out_error = "CHECKPOINT_CHECKSUM_MISMATCH";
         return false;
     }
-    std::size_t off = 0;
+    if (expected_identity) {
+        if (hdr.version == 1) {
+            out_error = "CHECKPOINT_IDENTITY_UNAVAILABLE";
+            return false;
+        }
+        const std::string_view payload_view(payload);
+        if (payload_view.substr(0, kDigestLength) != expected_identity->mesh_sha256) {
+            out_error = "CHECKPOINT_INCOMPATIBLE_MESH";
+            return false;
+        }
+        if (payload_view.substr(kDigestLength, kDigestLength) != expected_identity->configuration_sha256) {
+            out_error = "CHECKPOINT_INCOMPATIBLE_CONFIGURATION";
+            return false;
+        }
+    }
+    std::size_t off = identity_bytes;
     q.resize(hdr.n_cells);
     y_fuel.resize(hdr.n_cells);
     y_ox.resize(hdr.n_cells);
@@ -380,7 +443,7 @@ bool inspect_rans_checkpoint(
     std::vector<double> yf, yo, yp;
     std::vector<LiveRansProgress> hist;
     return read_rans_checkpoint(
-        path, expected_cells, -1, iter_done, sim_t, rmi, rmoi, rei, clamps, q, yf, yo, yp, hist, out_error);
+        path, expected_cells, -1, nullptr, iter_done, sim_t, rmi, rmoi, rei, clamps, q, yf, yo, yp, hist, out_error);
 }
 
 CurvedPrismMeshResult generate_curved_prism_bl_mesh(
@@ -963,6 +1026,8 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.mesh_type_label = mesh.mesh_type_label;
         return res;
     }
+    // Use the validated geometric volume consistently in gradients,
+    // integrated sources, time advancement and conservative redistribution.
     for (const auto &c : mesh.cells) {
         if (!std::isfinite(c.volume_m3) || c.volume_m3 <= 0.0) {
             res.termination_reason = "INVALID_MESH_NONPOSITIVE_VOLUME";
@@ -981,9 +1046,50 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.termination_reason = "INVALID_INPUT";
         return res;
     }
+    const bool use_lusgs = cfg.linear_solver == RansLinearSolver::BlockLusgs;
+    if (!use_lusgs && cfg.linear_solver != RansLinearSolver::PointImplicit) {
+        res.termination_reason = "UNSUPPORTED_RANS_LINEAR_SOLVER";
+        return res;
+    }
+    if (cfg.unsteady_global_dt && (!std::isfinite(cfg.fixed_dt_s) || cfg.fixed_dt_s < 0.0)) {
+        res.termination_reason = "INVALID_TRANSIENT_TIMESTEP";
+        return res;
+    }
+
+    const bool save_checkpoint = !cfg.checkpoint_out_path.empty() && cfg.checkpoint_every_iters > 0;
+    const bool load_checkpoint = !cfg.checkpoint_in_path.empty();
+    RansCheckpointIdentity restart_identity;
+    if (save_checkpoint || load_checkpoint) {
+        if (cfg.initial_state_cb || cfg.mms_source_cb) {
+            res.checkpoint_error = res.termination_reason = "CHECKPOINT_UNIDENTIFIED_MODEL_CALLBACK";
+            return res;
+        }
+        restart_identity = checkpoint_identity(mesh, surf_verts, surf_indices, cfg);
+    }
 
     const int nc = static_cast<int>(mesh.cells.size());
     const int nf = static_cast<int>(mesh.faces.size());
+    const int iters = std::max(1, cfg.max_iters);
+    const int sample_stride = cfg.transient_sample_stride;
+    std::vector<RansTransientSample> samples;
+    if (sample_stride != 0) {
+        // These snapshots represent elapsed time on the explicit global clock.
+        if (sample_stride < 1 || sample_stride >= iters || !cfg.unsteady_global_dt ||
+            cfg.implicit_block_jacobi || cfg.linear_solver != RansLinearSolver::PointImplicit || load_checkpoint) {
+            res.termination_reason = "UNSUPPORTED_TRANSIENT_SAMPLING_CONFIGURATION";
+            return res;
+        }
+        constexpr std::size_t max_samples = 64;
+        constexpr std::size_t max_sample_bytes = 64 * 1024 * 1024;
+        constexpr std::size_t bytes_per_sample_cell = 7 * sizeof(double);
+        const auto sample_count = static_cast<std::size_t>(1 + (iters - 1) / sample_stride);
+        if (sample_count > max_samples || static_cast<std::size_t>(nc) >
+            max_sample_bytes / (sample_count * bytes_per_sample_cell)) {
+            res.termination_reason = "TRANSIENT_SAMPLING_BUDGET_EXCEEDED";
+            return res;
+        }
+        samples.reserve(sample_count);
+    }
     res.n_cells = nc;
     res.n_faces = nf;
     res.boundary_cut_cells = mesh.cut_cells;
@@ -1126,7 +1232,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     res.used_implicit = cfg.implicit_block_jacobi;
     res.used_wall_functions = cfg.use_wall_functions && !cfg.inviscid_euler_only;
     res.used_reacting_species = cfg.enable_reacting_species && !cfg.inviscid_euler_only;
-    res.used_lusgs = (cfg.linear_solver != RansLinearSolver::PointImplicit);
+    res.used_lusgs = use_lusgs;
     res.used_mrf = cfg.enable_mrf && (std::abs(cfg.mrf_omega_rad_s) > 1e-6);
 
     // Pre-index cell-to-neighbor topology for fast LU-SGS and Berger-Giuliani cut-cell SRD
@@ -1142,13 +1248,13 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     const bool has_cut_cells = cfg.enable_srd_cut_cells &&
                                (static_cast<int>(mesh.cell_vol_frac.size()) == nc);
     int small_cut_count = 0;
-    if (has_cut_cells) {
+    if (has_cut_cells && cfg.redistribution_mode != RansRedistributionMode::None) {
         for (int i = 0; i < nc; ++i) {
             if (mesh.cell_vol_frac[i] > 0.0 && mesh.cell_vol_frac[i] < 0.5) ++small_cut_count;
         }
     }
     res.srd_redistributed_cells = small_cut_count;
-    if (!has_cut_cells || small_cut_count == 0 || cfg.redistribution_mode == RansRedistributionMode::None) {
+    if (small_cut_count == 0) {
         res.redistribution_method_label = "None";
         res.redistribution_conservation_verified = true;
     } else if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
@@ -1158,7 +1264,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         res.redistribution_method_label = "Pairwise_Conservative_Increment_Smoother";
         res.redistribution_conservation_verified = true;
     }
-    res.interior_face_conservation_verified = true;
+    res.interior_face_conservation_verified = cfg.verify_interior_face_flux_balance;
     res.interior_face_flux_pair_max_err.fill(0.0);
     res.redistribution_abs_err.fill(0.0);
 
@@ -1219,7 +1325,6 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     std::vector<std::array<double, 7>> dq_star(nc), dq_final(nc);
     std::vector<double> cell_dt_loc(nc, 1e-5), cell_diag_d(nc, 1.0);
 
-    const int iters = std::max(1, cfg.max_iters);
     const double m_flux_ref = std::max(1e-9, rho_inf * u_ref * mean_face_area);
     const double mom_flux_ref = std::max(1e-9, (rho_inf * u_ref * u_ref + 0.05 * p_inf) * mean_face_area);
     const double e_flux_ref = std::max(1e-6, (kGamma / (kGamma - 1.0)) * p_inf * u_ref * mean_face_area);
@@ -1236,11 +1341,11 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     double bndry_inflow_energy = 0.0;
     double bndry_farfield_area_sum = 0.0;
 
-    if (!cfg.checkpoint_in_path.empty()) {
+    if (load_checkpoint) {
         std::string ckpt_err;
         int iter_done = 0;
         if (!read_rans_checkpoint(
-                cfg.checkpoint_in_path, nc, nf, iter_done, sim_time_s,
+                cfg.checkpoint_in_path, nc, nf, &restart_identity, iter_done, sim_time_s,
                 r_mass_init, r_mom_init, r_en_init, res.clamp_counts,
                 q, y_fuel, y_ox, y_prod, res.convergence_history, ckpt_err)) {
             res.checkpoint_error = ckpt_err;
@@ -1449,7 +1554,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             const int nvars = cfg.inviscid_euler_only ? 5 : 7;
             for (int i = 0; i < nc; ++i) {
-                const double inv_vol = 1.0 / std::max(1e-12, mesh.cells[i].volume_m3);
+                const double inv_vol = 1.0 / mesh.cells[i].volume_m3;
                 for (int v = 0; v < nvars; ++v) {
                     for (int d = 0; d < 3; ++d) grad_prim[i][v][d] *= inv_vol;
                 }
@@ -1759,7 +1864,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
 
         if (cfg.mms_source_cb) {
             for (int i = 0; i < nc; ++i) {
-                const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                const double vol = mesh.cells[i].volume_m3;
                 const auto src = cfg.mms_source_cb(mesh.cells[i].centroid_m);
                 for (int m = 0; m < 5; ++m) rhs[i][m] += vol * src[m];
             }
@@ -1776,7 +1881,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             } else {
                 for (int i = 0; i < nc; ++i) {
                     const PrimState &pr = prim_c[i];
-                    const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+                    const double vol = mesh.cells[i].volume_m3;
                     const double h_c = std::cbrt(vol);
                     const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
                     const double dt_iso = cfl * h_c / std::max(10.0, eig);
@@ -1785,10 +1890,14 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 }
             }
         }
+        if (cfg.unsteady_global_dt && (!std::isfinite(global_dt) || global_dt < 1e-12 || global_dt >= 1e20)) {
+            res.termination_reason = "TRANSIENT_TIMESTEP_OUTSIDE_SUPPORTED_RANGE";
+            return res;
+        }
         std::vector<double> k_diag_extra(nc, 0.0), o_diag_extra(nc, 0.0);
         for (int i = 0; i < nc; ++i) {
             const PrimState &pr = prim_c[i];
-            const double vol = std::max(1e-12, mesh.cells[i].volume_m3);
+            const double vol = mesh.cells[i].volume_m3;
             const double h_c = std::cbrt(vol);
             const double eig = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) + pr.c;
             const double dt_iso = cfl * h_c / std::max(10.0, eig);
@@ -1855,10 +1964,10 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                              (cfg.implicit_block_jacobi ? (0.5 * spec_radius_sum[i] + visc_spec_sum[i]) : 0.0);
         }
         if (cfg.unsteady_global_dt) {
-            sim_time_s += (global_dt < 1e20 ? global_dt : 0.0);
+            sim_time_s += global_dt;
         }
 
-        if (cfg.linear_solver == RansLinearSolver::BlockLusgs || cfg.linear_solver == RansLinearSolver::Gmres) {
+        if (use_lusgs) {
             std::vector<double> eig_cell(nc, 0.0);
             std::vector<double> lusgs_diag(nc, 1.0);
             for (int i = 0; i < nc; ++i) {
@@ -1867,7 +1976,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                 for (const auto &[nbr, af] : cell_nbrs[i]) {
                     nbr_spec += 0.5 * (eig_cell[i] + (std::sqrt(prim_c[nbr].u * prim_c[nbr].u + prim_c[nbr].v * prim_c[nbr].v + prim_c[nbr].w * prim_c[nbr].w) + prim_c[nbr].c)) * af;
                 }
-                const double vol_i = std::max(1e-12, mesh.cells[i].volume_m3);
+                const double vol_i = mesh.cells[i].volume_m3;
                 lusgs_diag[i] = vol_i / std::max(1e-12, cell_dt_loc[i]) + 0.5 * nbr_spec + visc_spec_sum[i];
             }
             for (int i = 0; i < nc; ++i) {
@@ -1912,8 +2021,7 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             }
             if (res.nonfinite_detected) break;
         }
-        if (has_cut_cells && small_cut_count > 0 && !res.nonfinite_detected &&
-            cfg.redistribution_mode != RansRedistributionMode::None) {
+        if (small_cut_count > 0 && !res.nonfinite_detected) {
             const int n_eq = cfg.inviscid_euler_only ? 5 : 7;
             if (cfg.redistribution_mode == RansRedistributionMode::FirstOrderOverlapWeighted) {
                 std::vector<double> comp_vals(nc, 0.0);
@@ -2073,10 +2181,10 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
         prog.cd = std::isfinite(cur_cd) ? cur_cd : 0.0;
         res.convergence_history.push_back(prog);
 
-        if (!cfg.checkpoint_out_path.empty() && cfg.checkpoint_every_iters > 0 &&
+        if (save_checkpoint &&
             ((it + 1) % cfg.checkpoint_every_iters == 0 || it + 1 == iters)) {
             res.checkpoint_written = write_rans_checkpoint(
-                cfg.checkpoint_out_path, nc, nf, it + 1, sim_time_s,
+                cfg.checkpoint_out_path, restart_identity, nc, nf, it + 1, sim_time_s,
                 r_mass_init, r_mom_init, r_en_init, res.clamp_counts,
                 q, y_fuel, y_ox, y_prod, res.convergence_history);
         }
@@ -2085,6 +2193,29 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             res.canceled_by_user = true;
             res.termination_reason = "CANCELLED";
             break;
+        }
+        if (sample_stride > 0 && ((it + 1) % sample_stride == 0 || it + 1 == iters)) {
+            const double prior_time = samples.empty() ? 0.0 : samples.back().time_s;
+            if (!std::isfinite(sim_time_s) || sim_time_s <= prior_time) {
+                res.termination_reason = "TRANSIENT_CLOCK_DID_NOT_ADVANCE";
+                return res;
+            }
+            auto &sample = samples.emplace_back();
+            sample.step = it + 1;
+            sample.time_s = sim_time_s;
+            sample.pressure_pa.resize(nc);
+            sample.density_kg_m3.resize(nc);
+            sample.temperature_k.resize(nc);
+            sample.mach.resize(nc);
+            sample.velocity_m_s.resize(nc);
+            for (int i = 0; i < nc; ++i) {
+                const PrimState pr = cons_to_prim(q[i], cfg.enable_positivity_floors);
+                sample.pressure_pa[i] = pr.p;
+                sample.density_kg_m3[i] = pr.rho;
+                sample.temperature_k[i] = pr.T;
+                sample.mach[i] = std::sqrt(pr.u * pr.u + pr.v * pr.v + pr.w * pr.w) / std::max(1.0, pr.c);
+                sample.velocity_m_s[i] = {pr.u, pr.v, pr.w};
+            }
         }
         const double cur_m_res = r_mass_last / m_norm_den;
         const double cur_mom_res = r_mom_last / mom_norm_den;
@@ -2203,13 +2334,15 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
     for (const auto &f : mesh.faces) {
         if (f.neighbor < 0 && f.patch == PolyPatchType::Wall) wall_cells.push_back(f.owner);
     }
-    const double q_dyn = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
+    res.surface_cp_pressure_scale_pa = std::max(1e-6, 0.5 * rho_inf * u_ref * u_ref);
 
     // Map compressible Cp, Cf, T back onto arbitrary CAD surface triangles
     const std::size_t n_tris = surf_indices.size() / 3;
     res.tri_cp.assign(n_tris, 0.0f);
     res.tri_cf.assign(n_tris, static_cast<float>(res.mean_cf));
     res.tri_temp_k.assign(n_tris, static_cast<float>(t_inf));
+    if (!samples.empty() && !wall_cells.empty()) res.transient_surface_cells.resize(n_tris);
+    res.transient_reference_pressure_pa = p_inf;
     for (std::size_t t = 0; t < n_tris && !wall_cells.empty(); ++t) {
         const auto &a = surf_verts[surf_indices[3 * t]];
         const auto &b = surf_verts[surf_indices[3 * t + 1]];
@@ -2222,8 +2355,9 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
             const double d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bd2) { bd2 = d2; bc = wc; }
         }
-        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / q_dyn, -3.0, 2.0));
+        res.tri_cp[t] = static_cast<float>(std::clamp((res.cell_p_pa[bc] - p_inf) / res.surface_cp_pressure_scale_pa, -3.0, 2.0));
         res.tri_temp_k[t] = static_cast<float>(res.cell_temp_k[bc]);
+        if (!res.transient_surface_cells.empty()) res.transient_surface_cells[t] = bc;
     }
 
     const bool residuals_ok = std::isfinite(res.mass_residual) &&
@@ -2233,13 +2367,17 @@ UnstructuredCompRansResult solve_unstructured_compressible_rans(
                               (res.momentum_residual <= cfg.mom_res_tol) &&
                               (res.energy_residual <= cfg.energy_res_tol);
     const bool coeffs_finite_if_avail = !res.coeffs_available || (std::isfinite(res.cl) && std::isfinite(res.cd));
-    res.converged = !res.canceled_by_user && !res.nonfinite_detected && residuals_ok &&
+    res.converged = !cfg.unsteady_global_dt && !res.canceled_by_user && !res.nonfinite_detected && residuals_ok &&
                     std::isfinite(res.max_local_mach) && coeffs_finite_if_avail && (res.peak_temp_k > 20.0);
-    if (!res.canceled_by_user && !res.nonfinite_detected) {
-        res.termination_reason = res.converged ? "CONVERGED" : "ITERATION_LIMIT";
-    }
     res.valid = !res.canceled_by_user && !res.nonfinite_detected && !res.cell_p_pa.empty() &&
                 coeffs_finite_if_avail && std::isfinite(res.max_local_mach) && (res.peak_temp_k > 20.0);
+    if (!res.canceled_by_user && !res.nonfinite_detected) {
+        res.termination_reason = cfg.unsteady_global_dt && res.valid ? "TIME_WINDOW_COMPLETED" :
+                                 res.converged ? "CONVERGED" : "ITERATION_LIMIT";
+    }
+    if (sample_stride > 0 && res.valid) {
+        res.transient_samples = std::move(samples);
+    }
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
     return res;
 }

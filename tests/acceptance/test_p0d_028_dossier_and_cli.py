@@ -24,7 +24,7 @@ def test_cli_extended_engineering_commands(tmp_path):
     jobs = [
         ("export-drawing", {"wingspan_m": 1.8, "svg_path": str(svg), "dxf_path": str(dxf)}, lambda d: svg.is_file() and dxf.is_file()),
         ("6dof-fixed-wing", {"wingspan_m": 1.8, "duration_s": 0.5}, lambda d: d["aircraft_family"] == "fixed_wing" and d["status"] == "completed"),
-        ("autorotation-sim", {"flare_altitude_m": 8.0}, lambda d: d["aircraft_family"] == "helicopter" and d["verdict"] == "NO_MODELED_LIMIT_BREACHED"),
+        ("autorotation-sim", {"flare_altitude_m": 8.0}, lambda d: d["aircraft_family"] == "helicopter" and d["verdict"] == "INCONCLUSIVE"),
         ("sitl-mission", {"firmware_kind": "px4"}, lambda d: d["firmware_kind"] == "px4" and d["verdict"] == "NO_MODELED_LIMIT_BREACHED"),
     ]
     for cmd, body, check_fn in jobs:

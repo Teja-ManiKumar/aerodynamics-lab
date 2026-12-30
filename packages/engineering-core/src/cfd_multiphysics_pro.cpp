@@ -112,7 +112,8 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     double airspeed_m_s,
     double alpha_deg) {
     ConformalCfdSolveResult res;
-    if (!mesh.valid || mesh.cells.empty()) return res;
+    if (!mesh.valid || mesh.cells.empty() ||
+        !inlet_cad_face_ids.empty() || !outlet_cad_face_ids.empty()) return res;
 
     const int nc = static_cast<int>(mesh.cells.size());
     const int nf = static_cast<int>(mesh.faces.size());
@@ -124,12 +125,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     const double alp = alpha_deg * kPi / 180.0;
     const std::array<double, 3> u_vec{-u_inf * std::cos(alp), 0.0, u_inf * std::sin(alp)};
 
-    auto is_in_list = [](int fid, const std::vector<int> &lst) {
-        return (fid >= 0) && std::find(lst.begin(), lst.end(), fid) != lst.end();
-    };
-
-    // Assemble steady FVM velocity-potential Poisson system div(grad(phi)) = 0 using actual UnstructuredFace geometry
-    // (Inlet / Outlet / user-picked face BCs enforce Neumann normal flux u_inf.n or Dirichlet exit phi=0)
+    // Assemble div(grad(phi)) = 0 with freestream inlet flux and zero outlet potential.
     std::vector<int> rows, cols;
     std::vector<double> vals;
     std::vector<double> diag(nc, 0.0), rhs(nc, 0.0);
@@ -138,13 +134,6 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
         const auto &f = mesh.faces[f_idx];
         const int c0 = f.owner;
         const int c1 = f.neighbor;
-        PolyPatchType patch = f.patch;
-        if (f_idx < static_cast<int>(mesh.boundary_face_cad_ids.size())) {
-            const int cad_fid = mesh.boundary_face_cad_ids[f_idx];
-            if (is_in_list(cad_fid, inlet_cad_face_ids)) patch = PolyPatchType::Inlet;
-            else if (is_in_list(cad_fid, outlet_cad_face_ids)) patch = PolyPatchType::Outlet;
-        }
-
         if (c1 >= 0) {
             const double dx = mesh.cells[c1].centroid_m[0] - mesh.cells[c0].centroid_m[0];
             const double dy = mesh.cells[c1].centroid_m[1] - mesh.cells[c0].centroid_m[1];
@@ -155,11 +144,11 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
             diag[c1] += cond;
             rows.push_back(c0); cols.push_back(c1); vals.push_back(-cond);
             rows.push_back(c1); cols.push_back(c0); vals.push_back(-cond);
-        } else if (patch == PolyPatchType::Inlet) {
+        } else if (f.patch == PolyPatchType::Inlet) {
             // Fixed inward/outward freestream flux: grad(phi).S_f = u_vec . S_f
             const double flux = u_vec[0] * f.normal_area_m2[0] + u_vec[1] * f.normal_area_m2[1] + u_vec[2] * f.normal_area_m2[2];
             rhs[c0] -= flux;
-        } else if (patch == PolyPatchType::Outlet) {
+        } else if (f.patch == PolyPatchType::Outlet) {
             const double dx = f.centroid_m[0] - mesh.cells[c0].centroid_m[0];
             const double dy = f.centroid_m[1] - mesh.cells[c0].centroid_m[1];
             const double dz = f.centroid_m[2] - mesh.cells[c0].centroid_m[2];
@@ -215,6 +204,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
     }
 
     const double q_dyn = 0.5 * rho * u_inf * u_inf;
+    res.surface_cp_pressure_scale_pa = std::max(1.0, q_dyn);
     double fx_wall = 0.0, fz_wall = 0.0, area_wall = 0.0;
     for (const auto &f : mesh.faces) {
         if (f.patch == PolyPatchType::Inlet) {
@@ -266,7 +256,7 @@ ConformalCfdSolveResult solve_cfd_on_conformal_mesh(
             const double d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < best_d2) { best_d2 = d2; best_c = wc; }
         }
-        const float cp = static_cast<float>(std::clamp((res.cell_p_pa[best_c] - 101325.0) / std::max(1.0, q_dyn), -2.5, 1.2));
+        const float cp = static_cast<float>(std::clamp((res.cell_p_pa[best_c] - 101325.0) / res.surface_cp_pressure_scale_pa, -2.5, 1.2));
         res.tri_cp[t] = cp;
         min_cp = std::min<double>(min_cp, cp);
     }

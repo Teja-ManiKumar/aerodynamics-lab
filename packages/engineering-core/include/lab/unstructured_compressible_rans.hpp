@@ -14,7 +14,7 @@ namespace lab {
 enum class RansLinearSolver {
     PointImplicit = 0,
     BlockLusgs = 1,
-    Gmres = 2,
+    Gmres = 2, // Reserved. Unsupported by the current RANS solver.
 };
 
 enum class CompThermalBc {
@@ -120,7 +120,10 @@ struct UnstructuredCompRansConfig {
     bool enable_positivity_floors = true;
     bool unsteady_global_dt = false;
     double fixed_dt_s = 0.0;
+    int transient_sample_stride = 0; // Retain completed global time steps for export. Zero disables sampling.
     double cfl_override = -1.0;
+    // Continuation requires the same mesh, surface and numerical configuration.
+    // Iteration limits, residual stopping criteria and write cadence may change.
     std::string checkpoint_in_path{};
     std::string checkpoint_out_path{};
     int checkpoint_every_iters = 0;
@@ -145,6 +148,16 @@ struct CurvedPrismMeshResult {
     double estimated_y_plus = 1.0;
     double initial_y_plus_design_estimate = 1.0;
     ConformalCfdMesh mesh;
+};
+
+struct RansTransientSample {
+    int step = 0;
+    double time_s = 0.0;
+    std::vector<double> pressure_pa;
+    std::vector<double> density_kg_m3;
+    std::vector<double> temperature_k;
+    std::vector<double> mach;
+    std::vector<std::array<double, 3>> velocity_m_s;
 };
 
 struct UnstructuredCompRansResult {
@@ -240,12 +253,19 @@ struct UnstructuredCompRansResult {
     std::vector<double> cell_omega;
     std::vector<double> cell_mut_pa_s;
     std::vector<std::array<double, 3>> cell_vel_m_s;
+    double surface_cp_pressure_scale_pa = 0.0; // denominator used to form tri_cp
     std::vector<float> tri_cp;
     std::vector<float> tri_cf;
     std::vector<float> tri_temp_k;
     std::vector<LiveRansProgress> convergence_history;
+    std::vector<RansTransientSample> transient_samples;
+    // Projection used on the solver's input surface, in analysis triangle order.
+    std::vector<int> transient_surface_cells;
+    double transient_reference_pressure_pa = 0.0;
 };
 
+// Check the stored structure and checksum, including legacy snapshots.
+// The solver separately checks the source identities before restoring a state.
 bool inspect_rans_checkpoint(
     const std::string &path,
     int expected_cells,

@@ -1,4 +1,6 @@
+import errno
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -48,6 +50,53 @@ def test_real_capacity_and_controlled_workspace_observation(tmp_path):
     assert observed["disk_free_bytes"] > 0
     (tmp_path / "bytes.bin").write_bytes(b"abc")
     assert workspace_size(tmp_path) == 3
+
+
+def test_workspace_scan_keeps_counting_when_cad_scratch_disappears(tmp_path, monkeypatch):
+    session = tmp_path / "session"
+    temporary_solid = session / "scratch" / "lab-solid-fixture"
+    temporary_solid.mkdir(parents=True)
+    (temporary_solid / "solid.step").write_bytes(b"temporary")
+    (session / "record.json").write_bytes(b"abc")
+    committed = session / "committed"
+    committed.mkdir()
+    (committed / "asset.step").write_bytes(b"12345")
+
+    real_scandir = os.scandir
+    removed_paths = []
+
+    def scandir_during_cleanup(path):
+        if Path(path) == temporary_solid:
+            # Simulate removal after enumeration, before opening the directory.
+            # Renaming a real directory here is susceptible to Windows file locks.
+            removed_paths.append(Path(path))
+            raise FileNotFoundError(errno.ENOENT, "CAD scratch removed", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir_during_cleanup)
+
+    assert workspace_size(session) == 8
+    assert removed_paths == [temporary_solid]
+
+
+def test_workspace_scan_refuses_missing_root(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        workspace_size(tmp_path / "missing-session")
+
+
+def test_workspace_scan_refuses_unreadable_child(tmp_path, monkeypatch):
+    inaccessible = tmp_path / "inaccessible"
+    inaccessible.mkdir()
+    real_scandir = os.scandir
+
+    def scandir_with_denied_child(path):
+        if Path(path) == inaccessible:
+            raise PermissionError("inaccessible fixture directory")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir_with_denied_child)
+    with pytest.raises(PermissionError, match="inaccessible fixture directory"):
+        workspace_size(tmp_path)
 
 
 def test_16gb_host_uses_available_memory_and_still_refuses_low_headroom():

@@ -7,15 +7,21 @@
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/thermal_physics.hpp"
+#include "lab/standard_library.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
+#include <utility>
 
 namespace aerolab {
 
@@ -42,6 +48,8 @@ bool AppWorkbench::init(gl33::Dispatch *gl, const std::filesystem::path &repo_ro
     doc_meta.recovery_session_id = lab::generate_uuid_v4();
     doc_meta.document_revision = 1;
     ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
+    if (params.family == VehicleFamily::Multirotor)
+        params.nonlinear_fea_mode = static_cast<int>(lab::NonlinearFeaMode::TotalLagrangianElastic);
     init_default_mates_for_params(params);
     load_or_init_keymap();
     apply_light_cad_theme();
@@ -81,20 +89,16 @@ void AppWorkbench::init_headless_for_tests(const std::filesystem::path &repo_roo
 }
 
 AppWorkbench::~AppWorkbench() {
-    cfd_cancel_flag.store(true);
-    if (native_solver_thread_.joinable()) {
-        native_solver_thread_.join();
-    }
+    stop_native_solver();
 }
 
 void AppWorkbench::shutdown() {
     cfd_cancel_flag.store(true);
+    engineering_suite.verification.cancel_and_wait();
     if (ipc_) {
         ipc_->cancel_active_job();
     }
-    if (native_solver_thread_.joinable()) {
-        native_solver_thread_.join();
-    }
+    stop_native_solver();
     autosave_session();
     if (ipc_) {
         ipc_->shutdown_worker();
@@ -144,21 +148,6 @@ std::uint64_t read_committed_recovery_gen(const std::filesystem::path &state_dir
         return static_cast<std::uint64_t>(g);
     }
     return 0;
-}
-
-std::filesystem::path resolve_committed_recovery_dir(const std::filesystem::path &state_dir, const std::string &project_id) {
-    const auto rec_dir = state_dir / "recovery" / project_id;
-    const auto cpath = rec_dir / "committed.v2.json";
-    std::ifstream ifs(cpath, std::ios::binary);
-    if (ifs.is_open()) {
-        const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
-            if (const auto *gd = parsed->find("generation_dir"); gd && gd->is_string() && !gd->get_string().empty()) {
-                return rec_dir / gd->get_string();
-            }
-        }
-    }
-    return rec_dir;
 }
 
 } // namespace
@@ -212,11 +201,10 @@ bool AppWorkbench::autosave_session() {
 }
 
 void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
+    queued_occt_.reset();
     if (cancel_jobs) {
         cfd_cancel_flag.store(true);
-        if (native_solver_thread_.joinable()) {
-            native_solver_thread_.join();
-        }
+        wait_for_native_solver_idle();
         std::lock_guard<std::mutex> lk(native_solver_mutex_);
         pending_native_solve_.reset();
         pending_live_residuals_.clear();
@@ -232,9 +220,7 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     measure_ui = MeasurementToolState{};
     evidence.playback_time_s = 0.0f;
     evidence.has_trajectory = false;
-    evidence.traj_t_s.clear();
-    evidence.traj_pos_m.clear();
-    evidence.traj_quat_wxyz.clear();
+    evidence.clear_trajectory();
     boundary_report = EnvironmentalBoundaryReport{};
     boundary_dirty = true;
     if (viewport_) {
@@ -242,17 +228,33 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
     }
 }
 
+void AppWorkbench::prepare_project_replacement(const std::string &project_id) {
+    peer_parent_sha_.clear();
+    if (project_id == doc_meta.project_id) {
+        push_undo_snapshot();
+    } else {
+        // These stacks contain only parameters and cannot restore project ownership.
+        undo_stack_.clear();
+        redo_stack_.clear();
+    }
+    reset_transient_results_and_replay(true);
+    picked_tri_idx = -1;
+    picked_face_id_view = -1;
+    picked_solid_id_view = 0;
+    hidden_solid_ids.clear();
+    isolated_solid_idx = -1;
+}
+
 bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     std::string text;
     std::string err;
     std::uint64_t rec_gen = 0;
-    std::string err_cat;
-    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err, {}, &rec_gen, &err_cat)) {
+    std::filesystem::path gen_dir;
+    if (!lab::recover_project_snapshot_cpp(state_dir, project_id, text, &err, {}, &rec_gen, nullptr, &gen_dir)) {
         export_banner = "Recovery failed: " + err;
         return false;
     }
-    const auto gen_dir = resolve_committed_recovery_dir(state_dir, project_id);
     AircraftDesignParams loaded{};
     DocumentIdentityMeta loaded_meta{};
     CameraOrbitState cam_cand = camera;
@@ -264,13 +266,19 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
         export_banner = "Recovery validation failed: " + err;
         return false;
     }
-    push_undo_snapshot();
-    reset_transient_results_and_replay(true);
+    prepare_project_replacement(loaded_meta.project_id);
     loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                           ? doc_meta.recovery_session_id
                                           : lab::generate_uuid_v4();
     loaded_meta.recovery_generation = rec_gen;
-    loaded_meta.active_file_path = (doc_meta.project_id == loaded_meta.project_id) ? doc_meta.active_file_path : "";
+    if (doc_meta.project_id == loaded_meta.project_id) {
+        loaded_meta.active_file_path = doc_meta.active_file_path;
+        loaded_meta.loaded_target_file_path = doc_meta.loaded_target_file_path;
+        loaded_meta.loaded_target_jcs_sha256 = doc_meta.loaded_target_jcs_sha256;
+    } else {
+        last_saved_doc_sha_.clear();
+    }
+    restored_without_saved_baseline_ = last_saved_doc_sha_.empty();
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     if (ipc_) {
@@ -281,7 +289,8 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
     shading_mode = sh_cand;
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
-    rebuild_geometry();
+    rebuild_geometry(true);
+    restore_study_history();
     export_banner = "Restored recovery snapshot for project " + doc_meta.project_id;
     return true;
 }
@@ -289,15 +298,9 @@ bool AppWorkbench::restore_recovery_for_project(const std::string &project_id) {
 bool AppWorkbench::restore_last_session() {
     if (lab::is_valid_uuid(doc_meta.project_id)) {
         const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
-        std::string text;
-        std::string err;
-        if (lab::recover_project_snapshot_cpp(state_dir, doc_meta.project_id, text, &err)) {
-            return restore_recovery_for_project(doc_meta.project_id);
-        }
-        // Only fall back to legacy single-file autosave when no project-scoped generation or pointer existed at all
+        // Fall back to the legacy single-file autosave when there is no project-scoped store.
         if (std::filesystem::exists(state_dir / "recovery" / doc_meta.project_id)) {
-            export_banner = "Recovery failed: " + err;
-            return false;
+            return restore_recovery_for_project(doc_meta.project_id);
         }
     }
     const auto legacy_src = repo_root_ / ".local" / "recovery" / "autosave_session.json";
@@ -311,8 +314,9 @@ bool AppWorkbench::restore_last_session() {
     DocumentIdentityMeta loaded_meta{};
     std::string err;
     if (!text.empty() && WorkerIPC::load_document_v2_json(text, loaded, loaded_meta, nullptr, nullptr, nullptr, nullptr, &err)) {
-        push_undo_snapshot();
-        reset_transient_results_and_replay(true);
+        prepare_project_replacement(loaded_meta.project_id);
+        last_saved_doc_sha_.clear();
+        restored_without_saved_baseline_ = true;
         loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                               ? doc_meta.recovery_session_id
                                               : lab::generate_uuid_v4();
@@ -322,7 +326,8 @@ bool AppWorkbench::restore_last_session() {
             ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
         }
         last_engineering_rev_hash_ = compute_design_revision_hash(params);
-        rebuild_geometry();
+        rebuild_geometry(true);
+        restore_study_history();
         export_banner = "Restored and migrated legacy autosave session cleanly.";
         return true;
     }
@@ -331,12 +336,15 @@ bool AppWorkbench::restore_last_session() {
 }
 
 bool AppWorkbench::new_project(VehicleFamily family) {
+    peer_parent_sha_.clear();
     reset_transient_results_and_replay(true);
-    const bool keep_no_py = params.no_python_mode;
     const DisplayUnitSystem keep_units = params.unit_system;
     params = AircraftDesignParams{};
-    params.no_python_mode = keep_no_py;
     params.unit_system = keep_units;
+    // Only a new project owns the environment. Family changes retain the user's test conditions.
+    if (family == VehicleFamily::Airliner) params.altitude_asl_m = 12500.0f;
+    if (family == VehicleFamily::Multirotor)
+        params.nonlinear_fea_mode = static_cast<int>(lab::NonlinearFeaMode::TotalLagrangianElastic);
     freeform_ui = FreeformSketchUiState{};
     undo_stack_.clear();
     redo_stack_.clear();
@@ -350,6 +358,7 @@ bool AppWorkbench::new_project(VehicleFamily family) {
     last_autosaved_rev_ = 0;
     last_autosaved_doc_sha_.clear();
     last_saved_doc_sha_.clear();
+    restored_without_saved_baseline_ = false;
     study_history.clear();
     hidden_solid_ids.clear();
     isolated_solid_idx = -1;
@@ -371,12 +380,23 @@ bool AppWorkbench::new_project(VehicleFamily family) {
 }
 
 bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
+    return open_project_file_checked(path, nullptr);
+}
+
+bool AppWorkbench::open_project_file_checked(const std::filesystem::path &path,
+                                             const lab::DocumentVersionEntry *version) {
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
         export_banner = "Open failed (cannot read file): " + path.string();
         return false;
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto raw_disk = lab::json::parse(text);
+    const std::string disk_digest = raw_disk ? lab::json::jcs_sha256_hex(*raw_disk) : std::string{};
+    if (version && (disk_digest.empty() || disk_digest != version->document_sha256)) {
+        export_banner = "Version restore failed: snapshot document digest does not match its index";
+        return false;
+    }
     AircraftDesignParams loaded{};
     DocumentIdentityMeta loaded_meta{};
     CameraOrbitState cam_cand = camera;
@@ -389,20 +409,22 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         export_banner = "Open failed (" + (err.empty() ? std::string("corrupt or unsupported JSON") : err) + "): " + path.string();
         return false;
     }
-    push_undo_snapshot();
+    if (version && (loaded_meta.project_id != version->project_id ||
+                    loaded_meta.revision_id != version->revision_id ||
+                    loaded_meta.document_revision != version->document_revision)) {
+        export_banner = "Version restore failed: snapshot identity does not match its index";
+        return false;
+    }
+    prepare_project_replacement(loaded_meta.project_id);
     loaded_meta.active_file_path = path.string();
     loaded_meta.loaded_target_file_path = path.string();
-    if (const auto raw_disk = lab::json::parse(text); raw_disk.has_value()) {
-        loaded_meta.loaded_target_jcs_sha256 = lab::json::jcs_sha256_hex(*raw_disk);
-    }
+    loaded_meta.loaded_target_jcs_sha256 = disk_digest;
     loaded_meta.source_asset_root = path.parent_path().string();
     loaded_meta.recovery_session_id = lab::is_valid_uuid(doc_meta.recovery_session_id)
                                           ? doc_meta.recovery_session_id
                                           : lab::generate_uuid_v4();
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
     loaded_meta.recovery_generation = read_committed_recovery_gen(state_dir, loaded_meta.project_id);
-    reset_transient_results_and_replay(true);
-    study_history.clear();
     params = std::move(loaded);
     doc_meta = std::move(loaded_meta);
     if (ipc_) {
@@ -413,7 +435,547 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
     shading_mode = sh_cand;
     viewport_layout = vl_cand;
     last_engineering_rev_hash_ = compute_design_revision_hash(params);
+    rebuild_geometry(true);
+    restore_study_history();
+    // Change detection uses the in-memory serialization. The conflict guard
+    // separately keeps the original file digest, including for migrated files.
+    const std::string saved = WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
+    last_saved_doc_sha_.clear();
+    if (const auto parsed = lab::json::parse(saved)) {
+        last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
+    }
+    restored_without_saved_baseline_ = false;
+    export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
+    return true;
+}
+
+namespace {
+
+struct ConformalParticipantStates {
+    std::string_view fluid;
+    std::string_view structure;
+
+    bool incomplete() const {
+        return fluid == "NOT_CONVERGED" || fluid == "UNAVAILABLE" ||
+               structure == "NOT_CONVERGED" || structure == "UNAVAILABLE";
+    }
+};
+
+ConformalParticipantStates conformal_participant_states(const lab::DocumentEvidenceRecord &record) {
+    if (record.solver_id != "lab_core_conformal_3d") return {};
+    const auto text = [&](const char *key) {
+        const auto *value = record.metrics.find(key);
+        return value ? value->get_string() : std::string{};
+    };
+    const auto state = [&](const char *key) -> std::string_view {
+        const auto value = text(key);
+        if (value == "CONVERGED") return "CONVERGED";
+        if (value == "NOT_CONVERGED") return "NOT_CONVERGED";
+        if (value == "UNAVAILABLE") return "UNAVAILABLE";
+        if (value == "NOT_APPLICABLE") return "NOT_APPLICABLE";
+        return {};
+    };
+    const auto explicitly_unavailable = [&](const char *key) {
+        const auto *field = record.metrics.find(key);
+        return field && field->is_bool() && !field->get_bool();
+    };
+
+    ConformalParticipantStates participants{
+        state("fluid_iterative_convergence_status"), state("structural_iterative_convergence_status")};
+    if (explicitly_unavailable("fluid_field_available") || participants.fluid == "NOT_APPLICABLE") {
+        participants.fluid = "UNAVAILABLE";
+    } else if (const auto termination = text("fluid_termination"); !termination.empty()) {
+        if (termination != "CONVERGED" && termination != "POTENTIAL_CONVERGED") participants.fluid = "NOT_CONVERGED";
+        else if (participants.fluid.empty()) participants.fluid = "CONVERGED";
+    }
+    const auto kind = text("kind_label");
+    const auto termination = text("structural_termination");
+    // Older records describe a flow-only run by its omitted structural participant.
+    if (kind == "Conformal 3D Flow" || termination == "multirotor assembly joint and load transfer unavailable") {
+        participants.structure = "NOT_APPLICABLE";
+    } else if (explicitly_unavailable("structural_field_available") || participants.structure == "NOT_APPLICABLE") {
+        participants.structure = "UNAVAILABLE";
+    } else if (!termination.empty()) {
+        if (termination != "CONVERGED" && termination != "CONVERGED_ZERO_RHS" &&
+            termination != "CONVERGED_ALL_DOFS_PRESCRIBED") {
+            participants.structure = "NOT_CONVERGED";
+        } else if (participants.structure.empty()) {
+            participants.structure = "CONVERGED";
+        }
+    }
+    return participants;
+}
+
+std::string study_iterative_status(const lab::DocumentEvidenceRecord &record,
+                                  ConformalParticipantStates participants) {
+    // Historical Python screening stored field availability in "converged".
+    if (record.solver_id == "python_vlm_fea_screening") return "NOT_APPLICABLE";
+    if (participants.incomplete()) return "NOT_CONVERGED";
+    const auto *converged = record.metrics.find("converged");
+    const auto *field_avail = record.metrics.find("field_available");
+    const bool missing_participant = record.solver_id == "lab_core_conformal_3d" &&
+        (participants.fluid != "CONVERGED" ||
+         (participants.structure != "CONVERGED" && participants.structure != "NOT_APPLICABLE"));
+    const bool can_confirm = !missing_participant && (!field_avail || field_avail->get_bool());
+    if (const auto *status = record.metrics.find("iterative_convergence_status")) {
+        const auto value = status->get_string();
+        if (value == "NOT_CONVERGED" || value == "NOT_APPLICABLE") {
+            return value;
+        }
+        if (value == "CONVERGED" && can_confirm && (!converged || converged->get_bool())) {
+            return value;
+        }
+    } else if (converged && converged->is_bool()) {
+        if (!converged->get_bool()) return "NOT_CONVERGED";
+        if (can_confirm) return "CONVERGED";
+    }
+    return "UNKNOWN";
+}
+
+std::string study_execution_status(const lab::DocumentEvidenceRecord &record,
+                                   std::string_view iterative_status) {
+    const auto *execution = record.metrics.find("execution_status");
+    const auto status = execution ? execution->get_string("UNKNOWN") : "UNKNOWN";
+    if (status == "COMPLETED" && record.solver_id == "lab_core_conformal_3d" &&
+        iterative_status != "CONVERGED") {
+        const auto *field = record.metrics.find("field_available");
+        return field && field->get_bool() ? "PARTIAL" : "UNKNOWN";
+    }
+    return status;
+}
+
+std::string_view effective_evidence_status(const lab::DocumentEvidenceRecord &record,
+                                           std::string_view active_input_sha256,
+                                           bool has_cad_port_picks) {
+    if (has_cad_port_picks && !active_input_sha256.empty() &&
+        record.engineering_input_sha256 == active_input_sha256 &&
+        (record.solver_id == "lab_core_conformal_3d" || record.solver_id == "lab_core_viscous_cfd" ||
+         record.solver_id == "lab_core_conformal_transient" ||
+         record.solver_id == "python_vlm_fea_screening")) {
+        return "BOUNDARY UNVERIFIED";
+    }
+    if (record.status == "CURRENT" && (record.engineering_input_sha256.empty() ||
+                                       record.engineering_input_sha256 != active_input_sha256)) {
+        return "STALE";
+    }
+    return record.status;
+}
+
+constexpr auto kMeshRecheckPending = "analysis_mesh_recheck_pending";
+
+bool mesh_recheck_pending(const lab::DocumentEvidenceRecord &record) {
+    const auto *pending = record.metrics.find(kMeshRecheckPending);
+    return record.status == "STALE" && pending && pending->get_bool();
+}
+
+std::string_view pressure_lineage_status(const std::vector<lab::DocumentEvidenceRecord> &records,
+                                         std::size_t index) {
+    const auto &study = records[index];
+    const auto *source_id = study.metrics.find("cfd_source_study_id");
+    const auto *upstream = study.metrics.find("upstream_result_sha256");
+    const auto *load_source = study.metrics.find("load_source");
+    const bool pressure_loaded = load_source &&
+        load_source->get_string() == "CFD_Surface_Pressure_MomentConservingTransfer";
+    // Coupled runs can calculate their own pressure internally without a separate source study.
+    if (!source_id && !upstream && !(pressure_loaded && study.solver_id == "lab_core_nonlinear_fea")) return {};
+
+    const auto id = source_id ? source_id->get_string() : std::string{};
+    const auto digest = upstream ? upstream->get_string() : std::string{};
+    if (id.empty() || digest.empty()) return "Missing source study ID or result digest";
+    if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        return "Invalid source result digest";
+    }
+    if (id == study.evidence_id) return "Source points to this study";
+    const lab::DocumentEvidenceRecord *source = nullptr;
+    for (const auto &candidate : records) {
+        if (candidate.evidence_id != id) continue;
+        if (source) return "Duplicate source study ID";
+        source = &candidate;
+    }
+    if (!source) return "Source study missing from project";
+    if (source->solver_id != "lab_core_viscous_cfd" && source->solver_id != "lab_core_conformal_3d" &&
+        source->solver_id != "python_vlm_fea_screening") return "Source study does not produce pressure";
+    const auto *field = source->metrics.find("fluid_field_available");
+    if (!field) field = source->metrics.find("field_available");
+    if (field && field->is_bool() && !field->get_bool()) return "Source study has no pressure field";
+    const auto *source_result = source->metrics.find("result_sha256");
+    if (!source_result || source_result->get_string().empty()) return "Source study has no result digest";
+    if (source_result->get_string() != digest) return "Source result digest mismatch";
+    if (!study.engineering_input_sha256.empty() && !source->engineering_input_sha256.empty() &&
+        study.engineering_input_sha256 != source->engineering_input_sha256) return "Source engineering input mismatch";
+    const auto *source_mesh = source->metrics.find("analysis_mesh_sha256");
+    const auto *study_mesh = study.metrics.find("analysis_mesh_sha256");
+    if (source_mesh && study_mesh && !source_mesh->get_string().empty() && !study_mesh->get_string().empty() &&
+        source_mesh->get_string() != study_mesh->get_string()) return "Source analysis mesh mismatch";
+    const auto *source_scale = source->metrics.find("surface_cp_pressure_scale_pa");
+    const auto *study_scale = study.metrics.find("surface_cp_pressure_scale_pa");
+    if (source_scale && study_scale) {
+        double parent = 0.0, child = 0.0;
+        if (!source_scale->try_double(parent) || !study_scale->try_double(child) ||
+            !std::isfinite(parent) || !std::isfinite(child) || parent <= 0.0 || parent != child) {
+            return "Source surface Cp pressure scale mismatch";
+        }
+    }
+    return "Matches recorded source";
+}
+
+std::string viscous_mesh_failure_detail(const lab::ViscousCfdResult &result) {
+    std::ostringstream detail;
+    detail.imbue(std::locale::classic());
+    detail << std::fixed << std::setprecision(1);
+    detail << "Grid " << result.nx << " x " << result.ny << " x " << result.nz << ".";
+    if (std::isfinite(result.volume_error_rel) && std::isfinite(result.area_error_rel)) {
+        detail << " Solid-volume error " << 100.0 * result.volume_error_rel
+               << "% and wall-area error " << 100.0 * result.area_error_rel << "%.";
+    }
+    if (result.unresolved_component_count > 0) {
+        detail << "\n" << result.unresolved_component_count << " of " << result.total_component_count
+               << " components contain no interior grid point.";
+        if (!result.unresolved_solid_ids.empty()) {
+            detail << " Affected CAD solid IDs";
+            const auto shown = std::min<std::size_t>(result.unresolved_solid_ids.size(), 8);
+            for (std::size_t i = 0; i < shown; ++i) detail << ' ' << result.unresolved_solid_ids[i];
+            if (shown < result.unresolved_solid_ids.size()) detail << " and " << result.unresolved_solid_ids.size() - shown << " more";
+            detail << '.';
+        }
+    }
+    if (result.split_cell_fragments_detected > 0) {
+        detail << "\nThe mesh detected split fluid faces in " << result.split_cell_fragments_detected
+               << " grid cells. Inspect the gaps and overlapping surfaces near these cell centers.";
+        detail << std::setprecision(4);
+        for (const auto &[i, j, k] : result.split_grid_bricks_sample) {
+            detail << "\nCell (" << i << ", " << j << ", " << k << ") at ("
+                   << 0.5 * (result.x_coords_m[i] + result.x_coords_m[i+1]) << ", "
+                   << 0.5 * (result.y_coords_m[j] + result.y_coords_m[j+1]) << ", "
+                   << 0.5 * (result.z_coords_m[k] + result.z_coords_m[k+1]) << ") m.";
+        }
+        detail << "\nIncrease clearance or prepare a simplified watertight fluid boundary before retrying.";
+    } else if (result.unresolved_component_count > 0) {
+        detail << "\nTry a finer grid or simplify the unresolved thin parts in a copy of the project.";
+    }
+    return detail.str();
+}
+
+} // namespace
+
+std::string_view AppWorkbench::study_evidence_status(std::size_t index) const {
+    // Both restore and publication append study rows in document evidence order.
+    if (index >= study_history.size() || index >= doc_meta.evidence_records.size()) {
+        return "UNKNOWN";
+    }
+    const auto &study = study_history[index];
+    const auto &record = doc_meta.evidence_records[index];
+    if (study.study_id != record.evidence_id || study.document_revision != record.document_revision) {
+        return "UNKNOWN";
+    }
+    if (record.engineering_input_sha256.empty()) {
+        return "NO INPUT ID";
+    }
+    return effective_evidence_status(record, doc_meta.engineering_input_sha256, params.has_cad_flow_port_picks());
+}
+
+std::string_view AppWorkbench::study_pressure_lineage_status(std::size_t index) const {
+    if (index >= study_history.size() || index >= doc_meta.evidence_records.size() ||
+        study_history[index].study_id != doc_meta.evidence_records[index].evidence_id) return {};
+    return pressure_lineage_status(doc_meta.evidence_records, index);
+}
+
+bool AppWorkbench::study_mesh_recheck_pending(std::size_t index) const {
+    return index < study_history.size() && index < doc_meta.evidence_records.size() &&
+        study_history[index].study_id == doc_meta.evidence_records[index].evidence_id &&
+        mesh_recheck_pending(doc_meta.evidence_records[index]);
+}
+
+const lab::DocumentEvidenceRecord *AppWorkbench::current_retained_cfd_source(std::string_view solver_id) const {
+    const auto &cache = cfd_fea_cache;
+    if (!cache.has_field || cache.cfd_running ||
+        cache.project_id != doc_meta.project_id || params.has_cad_flow_port_picks() ||
+        cache.design_rev_hash != compute_design_revision_hash(params) ||
+        cache.analysis_mesh_sha256.empty() || cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256 ||
+        cache.engineering_input_sha256.empty() || cache.engineering_input_sha256 != doc_meta.engineering_input_sha256 ||
+        cache.cfd_result_sha256.empty()) return nullptr;
+
+    const auto document = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (!document || lab::compute_v2_engineering_input_sha256(*document) != cache.engineering_input_sha256) return nullptr;
+
+    // A structural child can retain the field from its original CFD study.
+    const auto &source_id = cache.cfd_source_study_id.empty() ? cache.active_study_id : cache.cfd_source_study_id;
+    const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
+                                    [&](const auto &record) { return record.evidence_id == source_id; });
+    if (source == doc_meta.evidence_records.end() || source->solver_id != solver_id ||
+        source->status != "CURRENT" || source->engineering_input_sha256 != cache.engineering_input_sha256) return nullptr;
+    const auto *mesh = source->metrics.find("analysis_mesh_sha256");
+    const auto *result = source->metrics.find("result_sha256");
+    if (!mesh || mesh->get_string() != cache.analysis_mesh_sha256 ||
+        !result || result->get_string() != cache.cfd_result_sha256) return nullptr;
+    return &*source;
+}
+
+std::filesystem::path AppWorkbench::export_viscous_field(bool collection) {
+    const auto &cache = cfd_fea_cache;
+    const auto &field = cache.viscous_res;
+    export_banner = "CFD export requires a current viscous study with a retained volume field.";
+    if (!cache.has_viscous_3d) return {};
+    const auto *source = current_retained_cfd_source("lab_core_viscous_cfd");
+    if (!source) return {};
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto dir = exports / ("viscous-" + lab::generate_uuid_v4());
+    const auto output = dir / (collection ? "field.pvd" : "field.vtk");
+    const lab::ViscousFieldExportIdentity identity{
+        source->evidence_id, source->engineering_input_sha256, cache.cfd_result_sha256};
+    export_banner = "CFD export failed. Check the retained volume field and writable export directory.";
+    if (collection) {
+        const auto grid = dir / "field.vts";
+        if (!lab::export_viscous_vts(field, grid, identity)) return {};
+        // This collection represents one untimed sample.
+        const std::string manifest =
+            "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+            "  <!-- DEVELOPMENT | unvalidated | " + std::string(field.converged ? "CONVERGED" : "NOT CONVERGED") +
+            " | study " + source->evidence_id + " | input " + source->engineering_input_sha256 +
+            " | result " + cache.cfd_result_sha256 +
+            " -->\n  <Collection><DataSet group=\"\" part=\"0\" file=\"field.vts\"/></Collection>\n</VTKFile>\n";
+        if (!lab::atomic_write_file(output, manifest).ok) return {};
+    } else if (!lab::export_viscous_vtk_legacy(field, output, identity)) {
+        return {};
+    }
+    const auto label = output.u8string();
+    export_banner = std::string("Unvalidated CFD snapshot ") + (field.converged ? "" : "(not converged) ") +
+                    std::string(label.begin(), label.end());
+    return output;
+}
+
+std::filesystem::path AppWorkbench::export_conformal_flow_field(bool potential) {
+    const auto &cache = cfd_fea_cache;
+    const auto &rans = cache.last_unstruct_rans;
+    const auto &screening = cache.last_conformal_potential;
+    const std::string solver = potential ? "Conformal Potential Screening" : "Conformal RANS";
+    export_banner = "Export requires a current " + solver + " study with a retained volume field.";
+    if (potential ? !screening.valid : !rans.valid) return {};
+    const auto *source = current_retained_cfd_source("lab_core_conformal_3d");
+    if (!source) return {};
+    const auto *computational_mesh = source->metrics.find("computational_mesh_sha256");
+    if (!computational_mesh) return {};
+    const auto computational_mesh_sha = computational_mesh->get_string();
+    std::string field_sha;
+    if (potential) {
+        const auto *recorded = source->metrics.find("potential_field_sha256");
+        if (!recorded) return {};
+        field_sha = recorded->get_string();
+    }
+    const lab::ConformalFlowVtuIdentity identity{
+        source->evidence_id, source->engineering_input_sha256, cache.cfd_result_sha256,
+        cache.analysis_mesh_sha256, computational_mesh_sha, field_sha};
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto dir = exports / ("conformal-" + lab::generate_uuid_v4());
+    const auto pending = dir / "field.vtu.partial";
+    const auto output = dir / "field.vtu";
+    const auto pending_path = lab::to_fs_path(pending);
+    std::error_code ec;
+    const bool written = potential ? lab::export_conformal_potential_vtu(cache.last_cfd_mesh, screening, pending, identity)
+                                   : lab::export_conformal_rans_vtu(cache.last_cfd_mesh, rans, pending, identity);
+    if (written) {
+        std::filesystem::rename(pending_path, lab::to_fs_path(output), ec);
+        if (!ec) {
+            const auto label = output.u8string();
+            export_banner = "Unvalidated " + solver + " snapshot " +
+                ((potential ? screening.converged : rans.converged) ? "" : "(fluid not converged) ") +
+                std::string(label.begin(), label.end());
+            return output;
+        }
+    }
+    std::filesystem::remove(pending_path, ec);
+    export_banner = "Conformal VTU export failed. Check the retained volume field and writable export directory.";
+    return {};
+}
+
+std::filesystem::path AppWorkbench::export_conformal_transient_flow() {
+    export_banner = "Export requires a current transient conformal study with retained time steps.";
+    const auto *source = current_retained_cfd_source("lab_core_conformal_transient");
+    if (!source) return {};
+    const auto *mesh = source->metrics.find("computational_mesh_sha256");
+    const auto *field = source->metrics.find("transient_field_sha256");
+    if (!mesh || !field) return {};
+    const auto mesh_sha = mesh->get_string();
+    const auto field_sha = field->get_string();
+    const auto &cache = cfd_fea_cache;
+    const lab::ConformalFlowVtuIdentity identity{source->evidence_id, source->engineering_input_sha256,
+        cache.cfd_result_sha256, cache.analysis_mesh_sha256, mesh_sha, field_sha};
+    const auto exports = ipc_ ? ipc_->exports_dir() : lab::resolve_writable_state_dir(repo_root_, "exports");
+    const auto destination = exports / ("transient-" + lab::generate_uuid_v4());
+    export_banner = "Transient export failed. Check the stored field identity and export directory.";
+    if (!lab::export_conformal_transient_pvd(cache.last_cfd_mesh, cache.last_unstruct_rans, destination, identity)) return {};
+    const auto file = destination / "flow.pvd";
+    const auto label = file.u8string();
+    export_banner = "Unvalidated transient flow series " + std::string(label.begin(), label.end());
+    return file;
+}
+
+// Preserve the solver's original panel loads and saved result identity. The
+// viewport derives uncapped Cp from the selected cell pressures at every time.
+static std::vector<float> project_transient_cp(const EmbeddedCfdFeaCache &cache,
+                                               const std::vector<double> &pressures_pa) {
+    const auto &rans = cache.last_unstruct_rans;
+    const auto &cells = rans.transient_surface_cells;
+    const double reference_pa = rans.transient_reference_pressure_pa;
+    const double dynamic_pa = rans.surface_cp_pressure_scale_pa;
+    if (!rans.valid || cells.empty() || pressures_pa.size() != cache.last_cfd_mesh.cells.size() ||
+        cells.size() != cache.panel_cp.size() || !(reference_pa > 0.0) || !std::isfinite(reference_pa) ||
+        !(dynamic_pa > 0.0) || !std::isfinite(dynamic_pa)) return {};
+    std::vector<float> cp;
+    cp.reserve(cells.size());
+    for (const int cell : cells) {
+        if (cell < 0 || static_cast<std::size_t>(cell) >= pressures_pa.size()) return {};
+        const double pressure = pressures_pa[static_cast<std::size_t>(cell)];
+        const double coefficient = (pressure - reference_pa) / dynamic_pa;
+        if (!(pressure > 0.0) || !std::isfinite(coefficient) ||
+            std::abs(coefficient) > std::numeric_limits<float>::max()) return {};
+        cp.push_back(static_cast<float>(coefficient));
+    }
+    return cp;
+}
+
+bool AppWorkbench::select_transient_pressure_frame(int frame) {
+    auto &cache = cfd_fea_cache;
+    if (frame == -1) {
+        cache.viewed_pressure_frame = -1;
+        cache.viewed_pressure_cp.clear();
+        rebuild_geometry();
+        return true;
+    }
+
+    const auto &rans = cache.last_unstruct_rans;
+    if (frame < 0 || static_cast<std::size_t>(frame) >= rans.transient_samples.size() ||
+        cache.final_pressure_cp.empty() || cache.panel_cp.size() != analysis_scene.indices.size() / 3 ||
+        !current_retained_cfd_source("lab_core_conformal_transient") ||
+        !current_transient_record(cache.active_study_id)) return false;
+    const auto &sample = rans.transient_samples[static_cast<std::size_t>(frame)];
+    if (!(sample.time_s > 0.0) || !std::isfinite(sample.time_s)) return false;
+    auto cp = project_transient_cp(cache, sample.pressure_pa);
+    if (cp.empty()) return false;
+    cache.viewed_pressure_cp = std::move(cp);
+    cache.viewed_pressure_frame = frame;
+    shading_mode = ShadingMode::SurfaceCp;
     rebuild_geometry();
+    return cache.viewed_pressure_frame == frame;
+}
+
+const lab::DocumentEvidenceRecord *AppWorkbench::current_transient_record(std::string_view study_id) const {
+    if (study_id.empty() || params.has_cad_flow_port_picks() || analysis_scene.analysis_mesh_sha256.empty()) return nullptr;
+    const auto source = std::find_if(doc_meta.evidence_records.begin(), doc_meta.evidence_records.end(),
+                                    [&](const auto &record) { return record.evidence_id == study_id; });
+    if (source == doc_meta.evidence_records.end() || source->solver_id != "lab_core_conformal_transient" ||
+        source->status != "CURRENT" || source->qualification_state != "DEVELOPMENT" ||
+        source->engineering_input_sha256 != doc_meta.engineering_input_sha256) return nullptr;
+    if (std::any_of(source + 1, doc_meta.evidence_records.end(),
+                    [&](const auto &record) { return record.evidence_id == study_id; })) return nullptr;
+    const auto matches = [&](const char *key, std::string_view expected) {
+        const auto *value = source->metrics.find(key);
+        return value && value->get_string() == expected;
+    };
+    if (!matches("analysis_mesh_sha256", analysis_scene.analysis_mesh_sha256) ||
+        !matches("execution_status", "COMPLETED") || !matches("iterative_convergence_status", "NOT_APPLICABLE") ||
+        !matches("physical_validation_status", "UNVALIDATED")) return nullptr;
+    return &*source;
+}
+
+lab::json::Value AppWorkbench::build_engineering_report_request(const std::filesystem::path &output) const {
+    lab::json::Value report{lab::json::Object{}};
+    report.set("project_name", params.project_name);
+    report.set("family", lab::classify_native_family_enum(static_cast<int>(params.family)).vehicle_family);
+    report.set("output_html", output.generic_string());
+    if (params.family != VehicleFamily::CustomPart) report.set("wingspan_m", static_cast<double>(params.wingspan_m));
+    report.set("airspeed_m_s", static_cast<double>(params.airspeed_m_s));
+    if (evidence.total_mass_kg > 0 && std::isfinite(evidence.total_mass_kg)) report.set("mass_kg", evidence.total_mass_kg);
+    if (params.family != VehicleFamily::CustomPart) {
+        if (std::isfinite(evidence.cl)) report.set("cl", evidence.cl);
+        if (std::isfinite(evidence.cd)) report.set("cd", evidence.cd);
+    }
+    if (evidence.cfd_fea_solved && std::isfinite(cfd_fea_cache.structural_fos)) {
+        report.set("structural_fos", cfd_fea_cache.structural_fos);
+    }
+
+    lab::json::Array rows;
+    rows.reserve(doc_meta.evidence_records.size());
+    for (std::size_t index = 0; index < doc_meta.evidence_records.size(); ++index) {
+        const auto &record = doc_meta.evidence_records[index];
+        std::string status(effective_evidence_status(
+            record, doc_meta.engineering_input_sha256, params.has_cad_flow_port_picks()));
+
+        std::string observation;
+        const auto append = [&observation](const char *label, std::string_view value) {
+            if (value.empty()) return;
+            if (!observation.empty()) observation += '\n';
+            observation += label;
+            observation += ": ";
+            observation += value;
+        };
+        append("Study ID", record.evidence_id);
+        append("Solver ID", record.solver_id);
+        append("Document revision", std::to_string(record.document_revision));
+        append("Revision ID", record.revision_id);
+        append("Engineering input SHA-256", record.engineering_input_sha256);
+        const auto participants = conformal_participant_states(record);
+        const auto iterative_status = study_iterative_status(record, participants);
+        append("Iterative convergence", iterative_status);
+        append("Fluid convergence", participants.fluid);
+        append("Structural convergence", participants.structure);
+        if (record.metrics.find("execution_status")) append("Execution", study_execution_status(record, iterative_status));
+        if (status == "BOUNDARY UNVERIFIED") {
+            append("Boundary conditions", "The recorded inputs contain unsupported CAD inlet/outlet picks.");
+        }
+        if (mesh_recheck_pending(record)) {
+            append("Analysis mesh status", "Rebuild exact CAD to check the recorded analysis mesh");
+        }
+        append("Pressure lineage", pressure_lineage_status(doc_meta.evidence_records, index));
+        append("Recorded summary", record.summary);
+        const std::pair<const char *, const char *> fields[]{
+            {"solver_label", "Solver"},
+            {"fluid_termination", "Fluid termination"},
+            {"structural_termination", "Structural termination"},
+            {"load_source", "Load source"},
+            {"mass_consistency_status", "Mass integration"},
+            {"structural_element_type", "Structural discretization"},
+            {"cfd_source_study_id", "Source CFD study ID"},
+            {"upstream_result_sha256", "Upstream result SHA-256"},
+            {"result_sha256", "Result SHA-256"},
+            {"request_sha256", "Request SHA-256"},
+            {"analysis_mesh_sha256", "Analysis mesh SHA-256"},
+            {"computational_mesh_sha256", "Computational mesh SHA-256"},
+            {"potential_field_sha256", "Potential field and mesh SHA-256"},
+            {"transient_field_sha256", "Transient fields and mesh SHA-256"},
+            {"boundary_conditions_sha256", "Boundary conditions SHA-256"},
+            {"configuration_sha256", "Configuration SHA-256"},
+            {"source_sha256", "Source SHA-256"},
+            {"output_sha256", "Output SHA-256"},
+        };
+        for (const auto &[key, label] : fields) {
+            if (const auto *value = record.metrics.find(key)) append(label, value->get_string());
+        }
+        if (const auto *value = record.metrics.find("transient_end_time_s"); value && value->is_number()) {
+            append("Transient end time (s)", lab::json::serialize_jcs(*value));
+        }
+        double scale = 0.0;
+        if (const auto *value = record.metrics.find("surface_cp_pressure_scale_pa");
+            value && value->try_double(scale) && std::isfinite(scale) && scale > 0.0) {
+            append("Surface Cp pressure scale (Pa)", lab::json::serialize_jcs(*value));
+        }
+        int version = 0;
+        if (const auto *value = record.metrics.find("result_digest_version"); value && value->try_int(version)) {
+            append("Result digest version", std::to_string(version));
+        }
+        const auto *kind = record.metrics.find("kind_label");
+        rows.emplace_back(lab::json::Array{kind ? kind->get_string(record.solver_id) : record.solver_id,
+                                           std::move(status), std::move(observation)});
+    }
+    report.set("vv_rows", std::move(rows));
+    return report;
+}
+
+void AppWorkbench::restore_study_history() {
+    study_history.clear();
+    study_history.reserve(doc_meta.evidence_records.size());
     for (const auto &ev : doc_meta.evidence_records) {
         StudyLineageRecord rec;
         rec.study_id = ev.evidence_id;
@@ -429,30 +991,34 @@ bool AppWorkbench::open_project_file(const std::filesystem::path &path) {
         if (const auto *am = ev.metrics.find("analysis_mesh_sha256"); am && am->is_string()) {
             rec.analysis_mesh_sha256 = am->get_string();
         }
+        auto read_metric_text = [&](const char *name) {
+            const auto *v = ev.metrics.find(name);
+            return v ? v->get_string() : std::string{};
+        };
+        rec.request_sha256 = read_metric_text("request_sha256");
+        rec.result_sha256 = read_metric_text("result_sha256");
+        rec.boundary_conditions_sha256 = read_metric_text("boundary_conditions_sha256");
+        rec.computational_mesh_sha256 = read_metric_text("computational_mesh_sha256");
+        rec.upstream_result_sha256 = read_metric_text("upstream_result_sha256");
+        if (const auto *v = ev.metrics.find("result_digest_version")) v->try_int(rec.result_digest_version);
         rec.document_revision = ev.document_revision;
         if (const auto *cid = ev.metrics.find("cfd_source_study_id"); cid && cid->is_string()) {
             rec.cfd_source_study_id = cid->get_string();
         }
-        if (const auto *cv = ev.metrics.find("converged"); cv && cv->is_bool()) {
-            rec.converged = cv->get_bool();
-        } else {
-            rec.converged = false;
-        }
-        rec.accepted = (ev.qualification_state == "ACCEPTED");
+        const auto participants = conformal_participant_states(ev);
+        if (const auto* field = ev.metrics.find("field_available"))
+            rec.field_available = field->get_bool();
+        rec.iterative_status = study_iterative_status(ev, participants);
+        rec.execution_status = study_execution_status(ev, rec.iterative_status);
+        rec.fluid_iterative_status = participants.fluid;
+        rec.structural_iterative_status = participants.structure;
+        rec.structural_termination = read_metric_text("structural_termination");
+        rec.converged = rec.iterative_status == "CONVERGED";
+        // A project file cannot authenticate external physical approval.
+        rec.accepted = false;
         rec.summary = "[Saved History] " + ev.summary;
         study_history.push_back(std::move(rec));
     }
-    if (!loaded_meta.loaded_target_jcs_sha256.empty()) {
-        last_saved_doc_sha_ = loaded_meta.loaded_target_jcs_sha256;
-    } else {
-        const std::string txt = WorkerIPC::build_document_v2_json(
-            params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
-        if (const auto parsed = lab::json::parse(txt); parsed.has_value()) {
-            last_saved_doc_sha_ = lab::json::jcs_sha256_hex(*parsed);
-        }
-    }
-    export_banner = "Opened v2.0 project [" + doc_meta.project_id.substr(0, 8) + "]: " + path.string();
-    return true;
 }
 
 lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
@@ -532,6 +1098,8 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     }
 
     out.main_document_saved = true;
+    last_saved_doc_sha_ = doc_sha;
+    restored_without_saved_baseline_ = false;
     doc_meta.active_file_path = path.string();
     doc_meta.loaded_target_file_path = path.string();
     doc_meta.loaded_target_jcs_sha256 = doc_sha;
@@ -558,7 +1126,6 @@ lab::SaveOperationResult AppWorkbench::save_project_file_detailed(
     doc_meta.recovery_generation = new_gen;
     last_autosaved_rev_ = compute_design_revision_hash(params);
     last_autosaved_doc_sha_ = doc_sha;
-    last_saved_doc_sha_ = doc_sha;
     out.status = lab::SaveStatus::CompleteSuccess;
     out.recovery_snapshot_saved = true;
     out.detail = "Main document, assets, and recovery snapshot verified";
@@ -684,13 +1251,36 @@ std::vector<lab::DocumentVersionEntry> AppWorkbench::list_versions() const {
 
 bool AppWorkbench::restore_version_snapshot(const lab::DocumentVersionEntry &entry) {
     const auto state_dir = lab::resolve_writable_state_dir(repo_root_, "state");
-    const auto full_path = state_dir / std::filesystem::path(entry.path);
+    const std::filesystem::path id(entry.id);
+    const auto expected_path = std::filesystem::path("versions") / entry.project_id / id / "project.v2.json";
+    const auto full_path = state_dir / expected_path;
+    if (!lab::is_valid_uuid(entry.project_id) || id.empty() || id.has_root_path() ||
+        id.has_parent_path() || id == "." || id == ".." ||
+        std::filesystem::path(entry.path) != expected_path ||
+        !is_inside_immutable_versions_dir(state_dir, full_path)) {
+        export_banner = "Version restore failed: invalid snapshot path";
+        return false;
+    }
     const std::string prev_active = doc_meta.active_file_path;
     const std::string prev_loaded_target = doc_meta.loaded_target_file_path;
     const std::string prev_loaded_sha = doc_meta.loaded_target_jcs_sha256;
     const std::string prev_pid = doc_meta.project_id;
-    if (!open_project_file(full_path)) {
+    const auto prev_recovery_generation = doc_meta.recovery_generation;
+    const std::string prev_saved_doc_sha = last_saved_doc_sha_;
+    const bool prev_restored_without_baseline = restored_without_saved_baseline_;
+    if (!open_project_file_checked(full_path, &entry)) {
         return false;
+    }
+    // Compare the working version against the primary document's saved state.
+    // A detached restore still needs saving, even before the first edit.
+    if (prev_pid == doc_meta.project_id) {
+        // Restoring history does not adopt recovery edits committed by another session.
+        doc_meta.recovery_generation = prev_recovery_generation;
+        last_saved_doc_sha_ = prev_saved_doc_sha;
+        restored_without_saved_baseline_ = prev_restored_without_baseline || prev_saved_doc_sha.empty();
+    } else {
+        last_saved_doc_sha_.clear();
+        restored_without_saved_baseline_ = true;
     }
     // Critical safety invariant: restoring a historical version MUST NOT set active_file_path
     // to the immutable snapshot file inside versions/<project_id>/.
@@ -745,32 +1335,104 @@ void AppWorkbench::apply_light_cad_theme() {
     colors[ImGuiCol_Text] = ImVec4(0.11f, 0.14f, 0.18f, 1.00f);
 }
 
+void AppWorkbench::new_part_sketch(SketchShapeKind kind) {
+    // A new sketch is one undoable edit. The profile picker, by contrast,
+    // deliberately changes an existing part without resetting its dimensions.
+    push_undo_snapshot();
+    auto &part = params.active_part;
+    part = CustomPartParams{};
+    part.sketch_kind = kind;
+    freeform_ui = FreeformSketchUiState{};
+    if (kind == SketchShapeKind::CustomPropeller) {
+        part.part_name = "Custom Propeller";
+        part.circular_pattern_count = 2;
+        params.prop_pitch_deg = 18.0f;
+    } else if (kind == SketchShapeKind::CustomBodyShell) {
+        part.part_name = "Custom Body Shell";
+        part.thickness_m = 0.005f;
+    } else if (kind == SketchShapeKind::FreeformBrep) {
+        init_default_freeform_sketch(part);
+        freeform_ui.open_window = true;
+    }
+    apply_family(VehicleFamily::CustomPart);
+    if (part.freeform_mode) trigger_freeform_occt_build();
+}
+
+void AppWorkbench::install_part_on_multirotor() {
+    push_undo_snapshot();
+    const float root_angle = params.prop_pitch_deg;
+    static_cast<AircraftPreset &>(params) = AircraftPreset{};
+    params.attach_custom_part = true;
+    if (params.active_part.sketch_kind == SketchShapeKind::CustomPropeller) {
+        params.prop_pitch_deg = root_angle;
+    }
+    camera.target_m = {};
+    apply_family(VehicleFamily::Multirotor);
+}
+
 void AppWorkbench::switch_family(VehicleFamily family) {
     push_undo_snapshot();
+    if (family != VehicleFamily::CustomPart && family != VehicleFamily::Benchmark200 &&
+        family != VehicleFamily::Benchmark2000) {
+        static_cast<AircraftPreset &>(params) = AircraftPreset{};
+    }
+    camera.target_m = {};
+    apply_family(family);
+}
+
+void AppWorkbench::apply_powertrain_preset(int index) {
+    // A template may override these nominal values after choosing its hardware.
+    struct Preset {
+        const char *propulsion;
+        const char *energy_store;
+        int cells;
+        float capacity_ah;
+        float resistance_ohm;
+        float mass_kg;
+    };
+    static constexpr std::array<Preset, 6> presets{{
+        {"motor_mn3508_kv380", "bat_6s_10000_hv", 6, 10.0f, 0.025f, 1.55f},
+        {"motor_ecoii_2807_1300kv", "bat_4s_4500_lipo", 4, 4.5f, 0.018f, 0.55f},
+        {"edf_70mm_12b_6s", "bat_6s_5000_60c", 6, 5.0f, 0.015f, 0.78f},
+        {"motor_coreless_7x20_1s", "bat_1s_500mah", 1, 0.5f, 0.065f, 0.012f},
+        {"turbine_kingtech_k45g4", "tank_jeta1_2500ml", 2, 2.2f, 0.020f, 0.90f},
+        {"turbine_jetcat_p100rx", "tank_jeta1_2500ml", 3, 3.0f, 0.020f, 1.45f},
+    }};
+    const auto &preset = presets.at(index);
+    params.hardware_catalog_idx = index;
+    params.active_propulsion_part_id = preset.propulsion;
+    params.active_battery_part_id = preset.energy_store;
+    if (params.family == VehicleFamily::Jet) {
+        if (const auto *engine = lab::find_standard_part_by_id(preset.propulsion))
+            params.motor_mass_kg = static_cast<float>(engine->mass_kg);
+        if (index != 4 && index != 5) {
+            params.jet_afterburner = false;
+            params.jet_ramjet = false;
+        }
+    }
+    params.battery_cells_s = preset.cells;
+    params.battery_capacity_ah = preset.capacity_ah;
+    params.battery_r0_ohm = preset.resistance_ohm;
+    params.battery_mass_kg = preset.mass_kg;
+}
+
+void AppWorkbench::apply_family(VehicleFamily family) {
     reset_transient_results_and_replay(true);
     params.family = family;
     if (family == VehicleFamily::Multirotor) {
         params.project_name = "Quad MN3508 Baseline";
-        params.hardware_catalog_idx = 0;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.motor_mass_kg = 0.103f;
-        params.battery_cells_s = 6;
-        params.battery_capacity_ah = 10.0f;
-        params.battery_r0_ohm = 0.025f;
         params.rotor_rpm = 4800.0f;
         params.airspeed_m_s = 18.0f;
         camera.distance_m = 1.65f;
     } else if (family == VehicleFamily::FixedWing) {
         params.project_name = "Fixed-Wing Trainer";
-        params.hardware_catalog_idx = 1;
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 0.55f;
         params.payload_mass_kg = 0.35f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.65f;
         params.sweep_deg = 12.0f;
         params.airspeed_m_s = 18.0f;
@@ -778,18 +1440,17 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 2.40f;
     } else if (family == VehicleFamily::Helicopter) {
         params.project_name = "Helicopter Rotorcraft";
-        params.hardware_catalog_idx = 0;
+        params.rotor_count = 1;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.rotor_rpm = 1450.0f;
         params.airspeed_m_s = 18.0f;
         camera.distance_m = 2.25f;
     } else if (family == VehicleFamily::VTOL) {
         params.project_name = "VTOL Tiltrotor";
-        params.hardware_catalog_idx = 0;
+        apply_powertrain_preset(0);
         params.frame_mass_kg = 1.20f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.35f;
         params.wingspan_m = 1.65f;
         params.rotor_rpm = 4200.0f;
@@ -797,13 +1458,9 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 2.45f;
     } else if (family == VehicleFamily::Seaplane) {
         params.project_name = "Twin-Float Seaplane";
-        params.hardware_catalog_idx = 1;
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 1.45f;
-        params.battery_mass_kg = 0.55f;
         params.payload_mass_kg = 0.35f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.75f;
         params.root_chord_m = 0.28f;
         params.tip_chord_m = 0.18f;
@@ -817,13 +1474,9 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 2.55f;
     } else if (family == VehicleFamily::Jet) {
         params.project_name = "Swept Micro-Turbojet UAV";
-        params.hardware_catalog_idx = 4; // KingTech K-45G4 45 N
+        apply_powertrain_preset(4);
         params.frame_mass_kg = 2.80f;
-        params.battery_mass_kg = 0.90f; // Jet-A1 + ECU pack
         params.payload_mass_kg = 0.60f;
-        params.battery_cells_s = 2;
-        params.battery_capacity_ah = 2.2f;
-        params.battery_r0_ohm = 0.020f;
         params.wingspan_m = 1.35f;
         params.root_chord_m = 0.38f;
         params.tip_chord_m = 0.14f;
@@ -840,14 +1493,11 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 2.25f;
     } else if (family == VehicleFamily::InsectFlapper) {
         params.project_name = "Insect Micro-Flapper MAV";
-        params.hardware_catalog_idx = 3; // Coreless 7x20mm + 1S
+        apply_powertrain_preset(3);
         params.frame_mass_kg = 0.014f;
         params.battery_mass_kg = 0.010f;
         params.payload_mass_kg = 0.004f;
         params.motor_mass_kg = 0.004f;
-        params.battery_cells_s = 1;
-        params.battery_capacity_ah = 0.50f;
-        params.battery_r0_ohm = 0.065f;
         params.wingspan_m = 0.16f;
         params.root_chord_m = 0.028f;
         params.tip_chord_m = 0.016f;
@@ -860,14 +1510,11 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 0.55f;
     } else if (family == VehicleFamily::MorphingWing) {
         params.project_name = "Morphing-Wing Glider (PigeonBot)";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.65f;
         params.battery_mass_kg = 0.35f;
         params.payload_mass_kg = 0.12f;
         params.motor_mass_kg = 0.055f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.15f;
         params.root_chord_m = 0.22f;
         params.tip_chord_m = 0.14f;
@@ -883,21 +1530,18 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 1.75f;
     } else if (family == VehicleFamily::CargoUAV) {
         params.project_name = "Cargo Hex Slung-Load Carrier";
-        params.hardware_catalog_idx = 0; // MN3508 + 6S
+        apply_powertrain_preset(0);
+        params.battery_r0_ohm = 0.020f;
         params.rotor_count = 6;
         params.arm_length_m = 0.48f;
         params.prop_diameter_m = 0.38f;
         params.prop_pitch_deg = 15.0f;
         params.frame_mass_kg = 1.85f;
-        params.battery_mass_kg = 1.55f;
         params.payload_mass_kg = 0.25f;
         params.cargo_mass_kg = 1.80f;
         params.cable_length_m = 1.20f;
         params.payload_released = false;
         params.motor_mass_kg = 0.103f;
-        params.battery_cells_s = 6;
-        params.battery_capacity_ah = 10.0f;
-        params.battery_r0_ohm = 0.020f;
         params.rotor_rpm = 5400.0f;
         params.airspeed_m_s = 12.0f;
         params.screw_size_idx = 3; // M4 ISO 4762
@@ -905,14 +1549,12 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 2.45f;
     } else if (family == VehicleFamily::Tailsitter) {
         params.project_name = "VTOL Tailsitter (dRehmFlight)";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        params.rotor_count = 2;
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.92f;
         params.battery_mass_kg = 0.48f;
         params.payload_mass_kg = 0.16f;
         params.motor_mass_kg = 0.068f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.05f;
         params.root_chord_m = 0.28f;
         params.tip_chord_m = 0.18f;
@@ -928,14 +1570,11 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 1.85f;
     } else if (family == VehicleFamily::FlyingWing) {
         params.project_name = "Swept Reflex Flying Wing";
-        params.hardware_catalog_idx = 1; // ECOII 2807 + 4S
+        apply_powertrain_preset(1);
         params.frame_mass_kg = 0.72f;
         params.battery_mass_kg = 0.46f;
         params.payload_mass_kg = 0.14f;
         params.motor_mass_kg = 0.065f;
-        params.battery_cells_s = 4;
-        params.battery_capacity_ah = 4.5f;
-        params.battery_r0_ohm = 0.018f;
         params.wingspan_m = 1.25f;
         params.root_chord_m = 0.30f;
         params.tip_chord_m = 0.14f;
@@ -968,7 +1607,7 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         camera.distance_m = 3.20f;
     } else if (family == VehicleFamily::Airliner) {
         params.project_name = "NASA CRM Transonic Airliner";
-        params.hardware_catalog_idx = 5;
+        apply_powertrain_preset(5);
         params.frame_mass_kg = 4.20f;
         params.battery_mass_kg = 1.80f;
         params.payload_mass_kg = 1.20f;
@@ -984,16 +1623,16 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         params.jet_throttle_pct = 86.0f;
         params.jet_afterburner = false;
         params.jet_ramjet = false;
-        params.altitude_asl_m = 12500.0f;
         params.airspeed_m_s = 250.8f;
         params.alpha_deg = 2.5f;
         params.airfoil_code = "2412";
         params.screw_size_idx = 5;
         params.wire_awg = 10;
-        camera.distance_m = 3.25f;
     } else if (family == VehicleFamily::HumanScale) {
-        params.project_name = "Human-Scale Octo eVTOL (60kg Pilot + BRS)";
-        params.hardware_catalog_idx = 0;
+        params.project_name = "Human-Scale Flight Study";
+        // The estimated HV system has no equivalent in the small UAV catalog.
+        params.active_propulsion_part_id.clear();
+        params.active_battery_part_id.clear();
         params.human_scale_mode = 0;
         params.pilot_mass_kg = 60.0f;
         params.frame_mass_kg = 82.0f;
@@ -1014,7 +1653,7 @@ void AppWorkbench::switch_family(VehicleFamily family) {
         params.airspeed_m_s = 12.0f;
         params.screw_size_idx = 5;
         params.wire_awg = 10;
-        camera.distance_m = 4.80f;
+        camera.distance_m = 6.50f;
     } else if (family == VehicleFamily::Benchmark2000) {
         params.project_name = "2,000-Part Instanced Wingbox Benchmark";
         camera.distance_m = 2.40f;
@@ -1024,6 +1663,7 @@ void AppWorkbench::switch_family(VehicleFamily family) {
     }
     init_default_mates_for_params(params);
     rebuild_geometry();
+    if (family == VehicleFamily::Airliner) fit_camera_to_selection_or_scene();
 }
 
 void AppWorkbench::push_undo_snapshot() {
@@ -1052,7 +1692,12 @@ void AppWorkbench::redo() {
 
 void AppWorkbench::sync_feature_tree() {
     feature_tree.clear();
-    if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
+    if (params.has_custom_rotors() || (params.family == VehicleFamily::CustomPart &&
+                                      params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)) {
+        feature_tree.push_back({"sketch_1", "Propeller section", "Sketch"});
+        feature_tree.push_back({"solid_1", "Hub and blade loft preview", "Loft"});
+        feature_tree.push_back({"pat_1", "Blades x" + std::to_string(params.active_part.propeller_blades()), "Pattern"});
+    } else if (params.family == VehicleFamily::CustomPart || params.attach_custom_part) {
         feature_tree.push_back({"sketch_1", "2D Profile Sketch", "Sketch"});
         feature_tree.push_back({"solid_1", params.active_part.revolve_360 ? "Revolve Boss" : "Extrude Boss",
                                 params.active_part.revolve_360 ? "Revolve" : "Extrude"});
@@ -1062,7 +1707,8 @@ void AppWorkbench::sync_feature_tree() {
     }
     if (params.family == VehicleFamily::Multirotor) {
         feature_tree.push_back({"frame_1", "Center Plate & Avionics", "Solid"});
-        feature_tree.push_back({"rotors_1", "Rotor Array (" + std::to_string(params.rotor_count) + "x Twisted)", "RotorArray"});
+        const char *profile = params.has_custom_rotors() ? "x constant pitch)" : "x Twisted)";
+        feature_tree.push_back({"rotors_1", "Rotor Array (" + std::to_string(params.rotor_count) + profile, "RotorArray"});
     } else if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::VTOL) {
         feature_tree.push_back({"fuse_1", "Fuselage Nose-Tail Loft", "Fuselage"});
         feature_tree.push_back({"wing_1", "NACA " + params.airfoil_code + " Wing Loft", "WingLoft"});
@@ -1094,15 +1740,23 @@ void AppWorkbench::sync_feature_tree() {
         feature_tree.push_back({"fwing_elevons", "Coupled Elevons + Pusher", "RotorArray"});
     } else if (params.family == VehicleFamily::RocketSpacecraft) {
         feature_tree.push_back({"rkt_s1", "Stage 1 Booster + Grid/Stabilizer Fins", "Fuselage"});
-        feature_tree.push_back({"rkt_s2", "Stage 2 Upper + Payload Heatshield", "Fuselage"});
+        if (params.rocket_saturn_v_preset) {
+            feature_tree.push_back({"rkt_s2", "Stage 2 (schematic)", "Fuselage"});
+            feature_tree.push_back({"rkt_s3", "Stage 3 + Payload (schematic)", "Fuselage"});
+        } else {
+            feature_tree.push_back({"rkt_s2", "Stage 2 Upper + Payload Heatshield", "Fuselage"});
+        }
     } else if (params.family == VehicleFamily::Airliner) {
         feature_tree.push_back({"air_fuse", "Pressurized Tube + Cockpit Loft", "Fuselage"});
         feature_tree.push_back({"air_wing", "NASA CRM Supercritical Swept Wing", "WingLoft"});
         feature_tree.push_back({"air_tfan", "Twin Underwing High-Bypass Turbofans", "RotorArray"});
     } else if (params.family == VehicleFamily::HumanScale) {
         feature_tree.push_back({"hs_cage", "Roll Cage + Energy-Absorbing Seat", "Fuselage"});
-        feature_tree.push_back({"hs_pilot", "60kg Pilot + 4-Pt Harness + BRS Pack", "Solid"});
-        feature_tree.push_back({"hs_rotors", "N-1 Fault-Tolerant Propulsion Array", "RotorArray"});
+        feature_tree.push_back({"hs_pilot", "Pilot + 4-Pt Harness + BRS Pack", "Solid"});
+        if (params.human_scale_mode == 0)
+            feature_tree.push_back({"hs_rotors", "Redundant Propulsion Array", "RotorArray"});
+        else
+            feature_tree.push_back({"hs_wing", params.human_scale_mode == 1 ? "Cruise Wing" : "Flapping Wing", "WingLoft"});
     } else if (params.family == VehicleFamily::Benchmark2000) {
         feature_tree.push_back({"b2k_struct", "180 Wing Ribs, Spars, Stringers & Frames", "WingLoft"});
         feature_tree.push_back({"b2k_inst", "1,820 GPU-Instanced ISO Fasteners + SpatialBVH", "Standards"});
@@ -1135,15 +1789,97 @@ void AppWorkbench::update_selection_presentation() {
 }
 
 void AppWorkbench::rebuild_geometry() {
+    rebuild_geometry(false);
+}
+
+void AppWorkbench::set_explode_factor(float factor) {
+    if (!std::isfinite(factor)) return;
+    factor = std::clamp(factor, 0.0f, 1.5f);
+    if (factor == params.explode_factor) return;
+    params.explode_factor = factor;
+    rebuild_presentation();
+}
+
+void AppWorkbench::set_measure_active(bool active) {
+    if (export_banner == measure_ui.banner) export_banner.clear();
+    measure_ui = MeasurementToolState{};
+    measure_ui.active = active;
+}
+
+void AppWorkbench::rebuild_display_mesh() {
+    auto next = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
+                                SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+    if ((!hidden_solid_ids.empty() || isolated_solid_idx >= 0) &&
+        (scene.tri_solid_ids != next.tri_solid_ids || scene.assembly_parts.size() != next.assembly_parts.size())) {
+        hidden_solid_ids.clear();
+        isolated_solid_idx = -1;
+    }
+    // Picks are world coordinates on the displayed triangles. Camera and
+    // shading changes preserve them, but an exploded or moving mesh may not.
+    if (measure_ui.has_p0) {
+        const auto same_position = [](const MeshVertex &a, const MeshVertex &b) {
+            return a.px == b.px && a.py == b.py && a.pz == b.pz;
+        };
+        if (scene.indices != next.indices || scene.tri_face_ids != next.tri_face_ids ||
+            !std::equal(scene.vertices.begin(), scene.vertices.end(),
+                        next.vertices.begin(), next.vertices.end(), same_position)) {
+            set_measure_active(measure_ui.active);
+        }
+    }
+    scene = std::move(next);
+}
+
+void AppWorkbench::rebuild_presentation() {
+    rebuild_display_mesh();
+    const auto t_up0 = std::chrono::steady_clock::now();
+    if (viewport_) {
+        viewport_->upload_scene(scene);
+        viewport_->set_hidden_solids(hidden_solid_ids);
+        // Upload empty buffers too, so invalidating a study clears its overlays.
+        rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
+    }
+    last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
+    update_selection_presentation();
+}
+
+void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
     const auto t_reb0 = std::chrono::steady_clock::now();
+    auto &part = params.active_part;
+    lab::StructuralMaterialSpec material{};
+    if (lab::lookup_structural_material(params.structural_material_id, material)) {
+        // Saved v2 material scalars mirror the selection. Use the catalog before
+        // computing the new input identity so mismatched legacy studies go stale.
+        params.structural_youngs_modulus_pa = material.youngs_modulus_pa;
+        params.structural_yield_mpa = material.yield_strength_pa * 1e-6;
+        if ((params.family == VehicleFamily::CustomPart || params.attach_custom_part) &&
+            !part.custom_density_override && part.density_provenance.starts_with("material_catalog:")) {
+            part.density_kg_m3 = static_cast<float>(material.density_kg_m3);
+            part.density_provenance = "material_catalog:" + material.id;
+            part.material_name = material.name;
+        }
+    }
     ++geometry_rebuild_count;
     const std::uint64_t cur_rev = compute_design_revision_hash(params);
-    if (last_engineering_rev_hash_ != 0 && cur_rev != last_engineering_rev_hash_) {
+    // The fast design hash is used for display caches. Some engineering inputs
+    // change the physical model without changing any mesh coordinates.
+    const auto previous_input = doc_meta.engineering_input_sha256;
+    if (const auto v2_parsed = lab::json::parse(
+            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
+        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
+    } else {
+        doc_meta.engineering_input_sha256.clear();
+    }
+    const bool engineering_changed = !previous_input.empty() && previous_input != doc_meta.engineering_input_sha256;
+    const bool design_changed = last_engineering_rev_hash_ != 0 &&
+        (cur_rev != last_engineering_rev_hash_ || engineering_changed);
+    if (design_changed) {
         if (!doc_meta.revision_id.empty()) {
             doc_meta.parent_revision_id = doc_meta.revision_id;
         }
         doc_meta.revision_id = lab::generate_uuid_v4();
         doc_meta.document_revision += 1;
+        evidence.clear_trajectory();
+        if (viewport_) viewport_->upload_trajectory_path({});
         for (auto &ev : doc_meta.evidence_records) {
             if (ev.status == "CURRENT") {
                 ev.status = "STALE";
@@ -1151,10 +1887,7 @@ void AppWorkbench::rebuild_geometry() {
         }
     }
     last_engineering_rev_hash_ = cur_rev;
-    if (const auto v2_parsed = lab::json::parse(
-            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
-        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
-    }
+    if (ipc_) ipc_->set_active_project_context(doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision);
     if (brep_cache.has_occt_mesh && brep_cache.design_rev_hash != 0 && brep_cache.design_rev_hash != cur_rev) {
         brep_cache.has_occt_mesh = false;
         brep_cache.occt_exact_brep = false;
@@ -1170,26 +1903,54 @@ void AppWorkbench::rebuild_geometry() {
          cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
         (!cfd_fea_cache.analysis_mesh_sha256.empty() &&
          cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
-    if (cache_has_any && cache_stale) {
+    const bool discard_live_fields = cache_has_any && cache_stale;
+    const bool discard_refusal = cache_stale && !cfd_fea_cache.cfd_mesh_refusal_reason.empty();
+    if (discard_live_fields || discard_refusal) {
+        if (export_banner == cfd_fea_cache.status_summary) export_banner.clear();
+        const bool running = cfd_fea_cache.cfd_running;
         cfd_fea_cache = EmbeddedCfdFeaCache{};
-        for (auto &ev : doc_meta.evidence_records) {
-            if (ev.status == "CURRENT" && ev.engineering_input_sha256 != doc_meta.engineering_input_sha256) {
-                ev.status = "STALE";
+        cfd_fea_cache.cfd_running = running;
+    }
+    if (shading_mode != ShadingMode::SurfaceCp && cfd_fea_cache.viewed_pressure_frame >= 0) {
+        cfd_fea_cache.viewed_pressure_frame = -1;
+        cfd_fea_cache.viewed_pressure_cp.clear();
+    }
+    if (cache_has_any && !discard_live_fields) {
+        cfd_fea_cache.surface_to_analysis_triangle = analysis_scene.surface_to_analysis_triangle;
+    }
+    // Exact CAD can replace a procedural mesh without changing the document inputs.
+    // Check saved studies even when there are no live fields, such as after Open.
+    const bool can_rebuild_exact_part = params.family == VehicleFamily::CustomPart || params.attach_custom_part;
+    const bool exact_part_valid = brep_cache.has_occt_mesh && brep_cache.occt_exact_brep &&
+        brep_cache.validity_status == GeometryValidityStatus::ValidAuthoritative &&
+        analysis_scene.has_authoritative_custom_mass;
+    for (auto &ev : doc_meta.evidence_records) {
+        const bool pending = mesh_recheck_pending(ev);
+        if (ev.status != "CURRENT" && !pending) continue;
+        const auto *digest = ev.metrics.find("analysis_mesh_sha256");
+        const auto recorded_mesh = digest ? digest->get_string() : std::string{};
+        const bool same_input = !ev.engineering_input_sha256.empty() &&
+            ev.engineering_input_sha256 == doc_meta.engineering_input_sha256;
+        // A legacy order can recheck saved history. Live arrays and new
+        // requests are always bound to analysis_mesh_sha256 above.
+        const bool mesh_changed = !recorded_mesh.empty() && recorded_mesh != analysis_scene.analysis_mesh_sha256 &&
+            recorded_mesh != analysis_scene.legacy_analysis_mesh_sha256;
+        if (pending) {
+            const bool rechecked = same_input && !recorded_mesh.empty() && !mesh_changed && exact_part_valid;
+            if (design_changed || !same_input || !can_rebuild_exact_part || rechecked) {
+                auto &metrics = std::get<lab::json::Object>(ev.metrics.data);
+                std::erase_if(metrics, [](const auto &field) { return field.first == kMeshRecheckPending; });
+                if (rechecked && !design_changed && can_rebuild_exact_part) ev.status = "CURRENT";
+            }
+        } else if (mesh_changed || (discard_live_fields && !same_input)) {
+            ev.status = "STALE";
+            // Opening a project restores the recipe before its exact CAD mesh.
+            if (reopening_saved_project && mesh_changed && same_input && can_rebuild_exact_part) {
+                ev.metrics.set(kMeshRecheckPending, true);
             }
         }
     }
-    scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &custom_part_appearance);
-    const auto t_up0 = std::chrono::steady_clock::now();
-    if (viewport_) {
-        viewport_->upload_scene(scene);
-        viewport_->set_hidden_solids(hidden_solid_ids);
-        if (params.show_isosurface && cfd_fea_cache.has_field) {
-            build_volume_marching_tets_isosurface(scene, params, cfd_fea_cache, viewport_.get());
-        }
-    }
-    last_gpu_upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_up0).count();
-    update_selection_presentation();
+    rebuild_presentation();
     evaluate_live_physics_and_curves(params, analysis_scene, evidence, &cfd_fea_cache);
     {
         lab::LiveVlmWingSpec ws;
@@ -1208,17 +1969,22 @@ void AppWorkbench::rebuild_geometry() {
 }
 
 void AppWorkbench::set_no_python_mode(bool enabled) {
-    params.no_python_mode = enabled;
     if (ipc_) {
         ipc_->set_no_python_mode(enabled);
     }
-    if (enabled) {
-        export_banner = "Zero-Python C++20 Mode Active (--no-python): CAD, VLM, CFD, FEA, Controls & Sharing 100% Native.";
-    }
+    export_banner = enabled
+        ? "Native-only mode (--no-python). Python worker actions are unavailable."
+        : "Native-only mode off. Python actions require a working local runtime.";
 }
 
 void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
     for (const auto &p : paths) {
+        auto ext = std::filesystem::path(p).extension().string();
+        for (auto &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".aerobundle" || ext == ".zip") {
+            request_peer_fork(p);
+            return;
+        }
         if (import_external_file_cpp(p, params, scene, cfd_fea_cache, viewport_.get(), export_banner,
                                      [this]() { rebuild_geometry(); })) {
             push_undo_snapshot();
@@ -1228,59 +1994,186 @@ void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
 
 void AppWorkbench::trigger_freeform_occt_build() {
     if (!ipc_) return;
+    queued_occt_.reset();
     cfd_fea_cache = EmbeddedCfdFeaCache{};
-    const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    if (const auto v2_parsed = lab::json::parse(
-            WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
-        doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
-    }
-    brep_cache.last_attempted_rev_hash = rev_hash;
     brep_cache.validity_status = GeometryValidityStatus::Pending;
+    // An explicit rebuild can use the same design revision. Refresh the analysis
+    // scene and revoke authority from the previous B-Rep before dispatching.
+    rebuild_geometry();
+    const std::uint64_t rev_hash = last_engineering_rev_hash_;
+    brep_cache.last_attempted_rev_hash = rev_hash;
     brep_cache.status_summary = "OCCT B-Rep rebuild pending...";
+    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
+    if (ipc_->is_busy()) {
+        // Do not remove the in-flight worker's mesh. Coalesce newer requests
+        // for this project and dispatch only if the revision is still current.
+        queued_occt_ = ctx;
+        export_banner = brep_cache.status_summary = "OCCT rebuild queued behind the active worker";
+        return;
+    }
     std::error_code ec;
     lab::create_directories_long_safe(ipc_->exports_dir(), ec);
     const auto occt_out_p = ipc_->tmp_dir() / "occt_mesh.json";
     std::filesystem::remove(occt_out_p, ec);
     const std::string payload = build_part_occt_cad_payload_json(
         params.active_part, occt_out_p, ipc_->exports_dir(), rev_hash);
-    WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
-    ipc_->launch_python_command("freeform-cad", payload, "", &ctx);
+    std::string failure;
+    if (payload.empty()) {
+        if (const auto error = params.active_part.parametric_input_error()) failure = error;
+        else if (const auto unavailable = params.active_part.unavailable_exact_preset()) failure = unavailable;
+        else if (params.active_part.sketch_kind == SketchShapeKind::AirfoilSection)
+            failure = "Airfoil rib bore must fit completely inside the profile";
+        else failure = "Overlapping plate patterns require explicit placement before exact build";
+    } else if (ipc_->launch_python_command("freeform-cad", payload, "", &ctx)) {
+        return;
+    } else {
+        failure = ipc_->snapshot_status().summary_line;
+    }
+    load_occt_mesh_json({}, brep_cache, failure);
+    brep_cache.last_attempted_rev_hash = rev_hash;
+    last_failed_feature_id.clear();
+    last_failed_feature_msg.clear();
+    export_banner = brep_cache.status_summary;
+    rebuild_geometry();
+}
+
+void AppWorkbench::report_solver_refusal(std::string message, EmbeddedCfdFeaCache *diagnostics) {
+    cfd_fea_cache = EmbeddedCfdFeaCache{};
+    if (diagnostics) {
+        cfd_fea_cache.last_cfd_mesh = std::move(diagnostics->last_cfd_mesh);
+        cfd_fea_cache.viscous_mesh_failure_detail = std::move(diagnostics->viscous_mesh_failure_detail);
+    }
+    cfd_fea_cache.design_rev_hash = compute_design_revision_hash(params);
+    cfd_fea_cache.project_id = doc_meta.project_id;
+    cfd_fea_cache.engineering_input_sha256 = doc_meta.engineering_input_sha256;
+    cfd_fea_cache.analysis_mesh_sha256 = analysis_scene.analysis_mesh_sha256;
+    cfd_fea_cache.cfd_mesh_refusal_reason = message;
+    cfd_fea_cache.status_summary = message;
+    export_banner = std::move(message);
+    rebuild_geometry();
 }
 
 bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {
     if (analysis_scene.has_approximate_preview_geometry &&
         (params.family == VehicleFamily::CustomPart || params.attach_custom_part)) {
-        export_banner = std::string("Refused ") + solver_name + ": geometry is a non-authoritative preview (" +
-                        analysis_scene.custom_part_validity_reason + ")";
-        cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
-        cfd_fea_cache.status_summary = export_banner;
+        report_solver_refusal(std::string("Refused ") + solver_name + ": geometry is a non-authoritative preview (" +
+                            analysis_scene.custom_part_validity_reason + ")");
         return true;
     }
     return false;
 }
 
+bool AppWorkbench::reject_unresolved_custom_structure(const char *solver_name) {
+    if (params.family != VehicleFamily::CustomPart || analysis_scene.all_solid_materials_resolved) {
+        return false;
+    }
+    const auto &regions = analysis_scene.solid_regions;
+    const auto unresolved = std::find_if(regions.begin(), regions.end(), [](const auto &region) {
+        return region.participate_structural && !region.material_resolved;
+    });
+    if (unresolved == regions.end()) return false;
+
+    const char *reason = unresolved->material_provenance == "UNRESOLVED_UNKNOWN_MATERIAL_ID"
+                             ? "unknown structural material for solid "
+                             : "unassigned structural material for solid ";
+    export_banner = std::string("Refused ") + solver_name + " (" + reason +
+                    std::to_string(unresolved->solid_id) + ", " + unresolved->material_provenance + ")";
+    return true;
+}
+
+bool AppWorkbench::reject_saved_cad_flow_port_picks() {
+    if (!params.has_cad_flow_port_picks()) return false;
+    export_banner = "CFD refused. CAD inlet/outlet picks are unsupported. Clear saved CFD face picks in Simulation Setup.";
+    return true;
+}
+
 void AppWorkbench::trigger_embedded_cfd_fea_solve() {
     if (!ipc_) return;
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("3D CFD/FEA Launch")) return;
+    const auto triangles = analysis_scene.indices.size() / 3;
+    if (analysis_scene.vertices.empty() || triangles < 4 || triangles > 12000 ||
+        analysis_scene.indices.size() % 3 != 0) {
+        export_banner = "Screening refused. Supply an analysis surface with 4 to 12000 triangles.";
+        return;
+    }
+    if (reject_unresolved_custom_structure("3D CFD/FEA Launch")) return;
+    // The Python lattice uses the nominal span, chords and sweep even when
+    // the structural mesh is supplied. Only matching planforms are eligible.
+    switch (params.family) {
+    case VehicleFamily::FixedWing:
+    case VehicleFamily::Seaplane:
+    case VehicleFamily::Jet:
+    case VehicleFamily::Airliner:
+    case VehicleFamily::FlyingWing:
+    case VehicleFamily::Tailsitter:
+        break;
+    case VehicleFamily::MorphingWing:
+        if (params.morph_tuck_pct == 0 && params.wingspan_m >= 0.45f) break;
+        [[fallthrough]];
+    default:
+        export_banner = "Python VLM requires a wing matching the nominal planform. Use a CAD mesh study for this geometry.";
+        return;
+    }
     if (const auto v2_parsed = lab::json::parse(
             WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
         doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);
     }
     std::error_code ec;
     const auto emb_dir = ipc_->exports_dir() / "embedded_3d_run";
-    lab::create_directories_long_safe(emb_dir, ec);
     const std::string payload = build_embedded_cfd_fea_payload_json(
         params, analysis_scene, evidence, ipc_->tmp_dir() / "cfd_fea_field.json", emb_dir);
+    if (payload.empty()) {
+        export_banner = "Screening refused (unknown structural material): " + params.structural_material_id;
+        return;
+    }
+    lab::create_directories_long_safe(emb_dir, ec);
     WorkerJobContext ctx{doc_meta.project_id, doc_meta.revision_id, doc_meta.document_revision, doc_meta.engineering_input_sha256, -1};
     if (ipc_->launch_python_command("embedded-cfd-fea", payload, "Running Python VLM + Wingbox Screening...", &ctx)) {
         export_banner = "Running Python VLM + Wingbox Screening...";
     }
 }
 
-void AppWorkbench::wait_for_native_solver() {
+void AppWorkbench::start_native_solver(std::function<void()> job) {
+    {
+        std::lock_guard lock(native_solver_mutex_);
+        if (!native_solver_thread_.joinable()) {
+            // Keep the OpenMP worker pool associated with one host thread across studies.
+            native_solver_thread_ = std::jthread([this](std::stop_token stop) {
+                std::unique_lock lock(native_solver_mutex_);
+                while (native_solver_cv_.wait(lock, stop, [this] { return static_cast<bool>(native_solver_job_); })) {
+                    auto work = std::exchange(native_solver_job_, {});
+                    lock.unlock();
+                    work();
+                    work = {};
+                    lock.lock();
+                    native_solver_busy_.store(false);
+                    native_solver_cv_.notify_all();
+                }
+            });
+        }
+        native_solver_job_ = std::move(job);
+        native_solver_busy_.store(true);
+    }
+    native_solver_cv_.notify_all();
+}
+
+void AppWorkbench::wait_for_native_solver_idle() {
+    std::unique_lock lock(native_solver_mutex_);
+    native_solver_cv_.wait(lock, [this] { return !native_solver_busy_.load(); });
+}
+
+void AppWorkbench::stop_native_solver() {
+    cfd_cancel_flag.store(true);
     if (native_solver_thread_.joinable()) {
+        wait_for_native_solver_idle();
+        native_solver_thread_.request_stop();
         native_solver_thread_.join();
     }
+}
+
+void AppWorkbench::wait_for_native_solver() {
+    wait_for_native_solver_idle();
     std::optional<PendingNativeSolve> ready;
     {
         std::lock_guard<std::mutex> lk(native_solver_mutex_);
@@ -1308,7 +2201,11 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.status_summary = export_banner;
         return;
     }
-    if (done.design_rev_hash != cur_rev ||
+    const auto document = lab::json::parse(WorkerIPC::build_document_v2_json(
+        params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (done.design_rev_hash != cur_rev || !document ||
+        done.engineering_input_sha256 != lab::compute_v2_engineering_input_sha256(*document) ||
+        study_source(analysis_scene) != done.content.source ||
         (!done.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
          done.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
         (!done.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
@@ -1317,24 +2214,44 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         cfd_fea_cache.status_summary = export_banner;
         return;
     }
+    if (!done.replay_study_id.empty()) {
+        const auto *source = current_transient_record(done.replay_study_id);
+        auto &cache = done.updated_cache;
+        if (!source || done.failed || !cache.has_field) {
+            export_banner = "Timed flow replay could not reproduce the saved study.";
+            return;
+        }
+        done.content.publish(cache, source->solver_id, done.engineering_input_sha256,
+                             done.fluid_participant_ok, done.struct_participant_ok);
+        const auto matches = [&](const char *key, const std::string &actual) {
+            const auto *value = source->metrics.find(key);
+            return !actual.empty() && value && value->get_string() == actual;
+        };
+        const auto &rans = cache.last_unstruct_rans;
+        const auto *count = source->metrics.find("transient_sample_count");
+        const auto *end = source->metrics.find("transient_end_time_s");
+        double stored_count = 0.0, stored_end = 0.0;
+        if (!matches("request_sha256", cache.request_sha256) || !matches("result_sha256", cache.result_sha256) ||
+            !matches("computational_mesh_sha256", done.content.mesh) || !matches("configuration_sha256", done.content.config) ||
+            !matches("boundary_conditions_sha256", done.content.boundary) || !matches("source_sha256", done.content.source) ||
+            !matches("output_sha256", done.content.output) ||
+            !matches("transient_field_sha256", lab::conformal_transient_field_sha256(cache.last_cfd_mesh, rans)) ||
+            !matches("fluid_termination", rans.termination_reason) ||
+            !count || !count->try_double(stored_count) || stored_count != static_cast<double>(rans.transient_samples.size()) ||
+            !end || !end->try_double(stored_end) || stored_end != rans.sim_time_s) {
+            export_banner = "Timed flow replay differs from the saved study. Export was withheld.";
+            return;
+        }
+        cache.active_study_id = source->evidence_id;
+        cache.cfd_result_sha256 = cache.result_sha256;
+        cfd_fea_cache = std::move(cache);
+        shading_mode = done.suggested_shading;
+        export_banner = "Timed flow replay matched the saved study. Export is available in Results.";
+        rebuild_geometry();
+        return;
+    }
     if (done.failed) {
-        export_banner = done.export_banner;
-        cfd_fea_cache.has_field = false;
-        cfd_fea_cache.has_viscous_3d = false;
-        cfd_fea_cache.has_nonlinear_fea = false;
-        cfd_fea_cache.has_conformal_fea = false;
-        cfd_fea_cache.panel_cp.clear();
-        cfd_fea_cache.panel_vm_mpa.clear();
-        cfd_fea_cache.panel_cf.clear();
-        cfd_fea_cache.panel_y_plus.clear();
-        cfd_fea_cache.panel_damage_fi.clear();
-        cfd_fea_cache.panel_plastic_strain.clear();
-        cfd_fea_cache.result_sha256.clear();
-        cfd_fea_cache.cfd_source_study_id.clear();
-        cfd_fea_cache.structural_loaded_from_cfd = false;
-        cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
-        cfd_fea_cache.cfd_mesh_refusal_reason = done.export_banner;
-        cfd_fea_cache.status_summary = done.export_banner;
+        report_solver_refusal(std::move(done.export_banner), &done.updated_cache);
         return;
     }
     cfd_fea_cache = std::move(done.updated_cache);
@@ -1345,167 +2262,116 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         ev.evidence_id = lab::generate_uuid_v4();
         ev.status = "CURRENT";
         ev.qualification_state = "DEVELOPMENT";
+        const bool transient = done.kind == PendingNativeSolve::Kind::ConformalTransient;
         ev.solver_id = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
                            ? "lab_core_viscous_cfd"
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                   ? "lab_core_nonlinear_fea"
-                                  : "lab_core_conformal_3d");
+                                  : (transient ? "lab_core_conformal_transient" : "lab_core_conformal_3d"));
         ev.document_revision = doc_meta.document_revision;
         ev.revision_id = doc_meta.revision_id;
         ev.engineering_input_sha256 = done.engineering_input_sha256;
         ev.summary = done.export_banner;
         lab::json::Value m{lab::json::Object{}};
-        const bool is_fluid_study = (done.kind == PendingNativeSolve::Kind::ViscousCfd ||
+        const bool is_fluid_study = (transient || done.kind == PendingNativeSolve::Kind::ViscousCfd ||
                                      done.kind == PendingNativeSolve::Kind::Conformal3D);
         const bool is_struct_study = (done.kind == PendingNativeSolve::Kind::NonlinearFea ||
                                       done.kind == PendingNativeSolve::Kind::Conformal3D);
-        if (is_fluid_study) {
+        if (is_fluid_study && cfd_fea_cache.n_fluid_cells > 0) {
             if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
             if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
             if (cfd_fea_cache.n_fluid_cells > 0) m.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
         }
-        if (is_struct_study) {
-            if (cfd_fea_cache.peak_vm_mpa > 0.0) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-            if (cfd_fea_cache.max_disp_mm > 0.0) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-            if (!cfd_fea_cache.nonlinear_res.load_source_label.empty()) {
-                m.set("load_source", cfd_fea_cache.nonlinear_res.load_source_label);
+        const bool conformal = done.kind == PendingNativeSolve::Kind::Conformal3D;
+        if (transient) {
+            const auto &rans = cfd_fea_cache.last_unstruct_rans;
+            m.set("transient_field_sha256", lab::conformal_transient_field_sha256(cfd_fea_cache.last_cfd_mesh, rans));
+            m.set("transient_sample_count", static_cast<int>(rans.transient_samples.size()));
+            m.set("transient_end_time_s", rans.sim_time_s);
+            m.set("fluid_termination", rans.termination_reason);
+        }
+        if (conformal) {
+            const bool fluid_field = !cfd_fea_cache.panel_cp.empty();
+            const bool structure_requested = params.family != VehicleFamily::Multirotor;
+            m.set("fluid_field_available", fluid_field);
+            m.set("fluid_iterative_convergence_status", !fluid_field ? "UNAVAILABLE" :
+                  done.fluid_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
+            const auto &rans = cfd_fea_cache.last_unstruct_rans;
+            if (done.rans_attempted) {
+                m.set("fluid_termination", rans.valid ? rans.termination_reason :
+                      "RANS_FAILED: " + rans.termination_reason);
             }
-            if (!cfd_fea_cache.nonlinear_res.equilibrium.mass_consistency_status.empty()) {
-                m.set("mass_consistency_status", cfd_fea_cache.nonlinear_res.equilibrium.mass_consistency_status);
+            if (const auto &potential = cfd_fea_cache.last_conformal_potential; potential.valid) {
+                m.set("potential_field_sha256", lab::conformal_potential_field_sha256(cfd_fea_cache.last_cfd_mesh, potential));
+                if (!done.rans_attempted)
+                    m.set("fluid_termination", potential.converged ? "POTENTIAL_CONVERGED" : "NOT_CONVERGED");
+            }
+            m.set("structural_field_available", cfd_fea_cache.has_conformal_fea);
+            m.set("structural_iterative_convergence_status", !structure_requested ? "NOT_APPLICABLE" :
+                  !cfd_fea_cache.has_conformal_fea ? "UNAVAILABLE" :
+                  done.struct_participant_ok ? "CONVERGED" : "NOT_CONVERGED");
+            m.set("structural_termination", cfd_fea_cache.last_conformal_fea_res.termination_reason);
+        }
+        if (is_struct_study && (!conformal || cfd_fea_cache.has_conformal_fea)) {
+            if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
+            if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
+            const auto record_structure = [&](const auto &result) {
+                if (!result.load_source_label.empty()) m.set("load_source", result.load_source_label);
+                if (!result.equilibrium.mass_consistency_status.empty())
+                    m.set("mass_consistency_status", result.equilibrium.mass_consistency_status);
+            };
+            if (conformal) {
+                record_structure(cfd_fea_cache.last_conformal_fea_res);
+            } else {
+                const auto &result = cfd_fea_cache.nonlinear_res;
+                record_structure(result);
+                m.set("structural_element_type", result.element_type_label);
             }
         }
         if (!done.cfd_source_study_id.empty()) {
             m.set("cfd_source_study_id", done.cfd_source_study_id);
         }
-        // Content-based result digest v4 covering active fields, coordinates/connectivity, BCs, materials/rotors, units & termination (§28-29)
-        {
-            lab::json::Value res_payload{lab::json::Object{}};
-            res_payload.set("digest_version", 4);
-            res_payload.set("result_type",
-                            is_fluid_study && is_struct_study
-                                ? "conformal_3d_coupled"
-                                : (is_fluid_study ? "viscous_3d_cfd" : "nonlinear_c3d8_fea"));
-            res_payload.set("solver_id", ev.solver_id);
-            res_payload.set("solver_label",
-                            (done.kind == PendingNativeSolve::Kind::NonlinearFea)
-                                ? cfd_fea_cache.structural_solver_label
-                                : cfd_fea_cache.aero_solver_label);
-            res_payload.set("engineering_input_sha256", ev.engineering_input_sha256);
-            res_payload.set("analysis_mesh_sha256", done.analysis_mesh_sha256);
-            res_payload.set("upstream_cfd_study_id", done.cfd_source_study_id);
-
-            // Geometry & coordinate/connectivity summary
-            {
-                lab::json::Value geom_desc{lab::json::Object{}};
-                geom_desc.set("vertex_count", static_cast<int>(analysis_scene.vertices.size()));
-                geom_desc.set("index_count", static_cast<int>(analysis_scene.indices.size()));
-                geom_desc.set("rotor_count", static_cast<int>(analysis_scene.installed_rotors.size()));
-                if (!analysis_scene.vertices.empty()) {
-                    const auto &vf = analysis_scene.vertices.front();
-                    const auto &vl = analysis_scene.vertices.back();
-                    lab::json::Array fa, la;
-                    fa.push_back(vf.px); fa.push_back(vf.py); fa.push_back(vf.pz);
-                    la.push_back(vl.px); la.push_back(vl.py); la.push_back(vl.pz);
-                    geom_desc.set("first_vertex_m", std::move(fa));
-                    geom_desc.set("last_vertex_m", std::move(la));
-                }
-                res_payload.set("geometry_descriptor", std::move(geom_desc));
-            }
-            // Active boundary conditions & component/material assignment summary
-            {
-                auto int_arr = [](const std::vector<int> &v) {
-                    lab::json::Array a;
-                    for (int x : v) a.push_back(x);
-                    return a;
-                };
-                lab::json::Value bc_desc{lab::json::Object{}};
-                bc_desc.set("fea_fixed_face_ids", int_arr(params.fea_fixed_face_ids));
-                bc_desc.set("fea_loaded_face_ids", int_arr(params.fea_loaded_face_ids));
-                bc_desc.set("cfd_inlet_face_ids", int_arr(params.cfd_inlet_face_ids));
-                bc_desc.set("cfd_outlet_face_ids", int_arr(params.cfd_outlet_face_ids));
-                res_payload.set("boundary_conditions", std::move(bc_desc));
-
-                lab::json::Value mat_desc{lab::json::Object{}};
-                mat_desc.set("structural_material_id", cfd_fea_cache.structural_material_id);
-                mat_desc.set("structural_youngs_modulus_pa", cfd_fea_cache.structural_youngs_modulus_pa);
-                res_payload.set("material_descriptor", std::move(mat_desc));
-            }
-
-            lab::json::Value units{lab::json::Object{}};
-            if (is_fluid_study) {
-                units.set("panel_cp", "dimensionless");
-                units.set("panel_cf", "dimensionless");
-                units.set("panel_y_plus", "dimensionless");
-                units.set("integrated_cl", "dimensionless");
-                units.set("integrated_cd", "dimensionless");
-                res_payload.set("fluid_termination",
-                                cfd_fea_cache.viscous_res.valid
-                                    ? cfd_fea_cache.viscous_res.termination_reason
-                                    : cfd_fea_cache.last_unstruct_rans.termination_reason);
-                res_payload.set("fluid_converged", done.fluid_participant_ok);
-                res_payload.set("n_fluid_cells", cfd_fea_cache.n_fluid_cells);
-                if (std::isfinite(cfd_fea_cache.integrated_cl)) res_payload.set("integrated_cl", cfd_fea_cache.integrated_cl);
-                if (std::isfinite(cfd_fea_cache.integrated_cd)) res_payload.set("integrated_cd", cfd_fea_cache.integrated_cd);
-                lab::json::Array cp_arr, cf_arr, yp_arr;
-                for (float v : cfd_fea_cache.panel_cp) cp_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_cf) cf_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_y_plus) yp_arr.push_back(static_cast<double>(v));
-                res_payload.set("panel_cp", std::move(cp_arr));
-                res_payload.set("panel_cf", std::move(cf_arr));
-                res_payload.set("panel_y_plus", std::move(yp_arr));
-            }
-            if (is_struct_study) {
-                units.set("panel_vm_mpa", "MPa");
-                units.set("max_disp_mm", "mm");
-                units.set("structural_mass_kg", "kg");
-                res_payload.set("structural_termination",
-                                cfd_fea_cache.has_nonlinear_fea
-                                    ? cfd_fea_cache.nonlinear_res.termination_reason
-                                    : cfd_fea_cache.last_conformal_fea_res.termination_reason);
-                res_payload.set("structural_converged", done.struct_participant_ok);
-                res_payload.set("n_solid_elems", cfd_fea_cache.n_solid_elems);
-                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) res_payload.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-                if (std::isfinite(cfd_fea_cache.max_disp_mm)) res_payload.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-                if (std::isfinite(cfd_fea_cache.global_damage_fi)) res_payload.set("global_damage_fi", cfd_fea_cache.global_damage_fi);
-                if (cfd_fea_cache.has_nonlinear_fea) {
-                    res_payload.set("load_source", cfd_fea_cache.nonlinear_res.load_source_label);
-                    res_payload.set("all_regions_mapped", cfd_fea_cache.nonlinear_res.equilibrium.all_regions_mapped);
-                    res_payload.set("structural_mass_kg", cfd_fea_cache.nonlinear_res.equilibrium.structural_mass_kg);
-                    lab::json::Value rm_obj{lab::json::Object{}};
-                    for (const auto &[rid, rmass] : cfd_fea_cache.nonlinear_res.equilibrium.region_masses_kg) {
-                        rm_obj.set(rid, rmass);
-                    }
-                    res_payload.set("region_masses_kg", std::move(rm_obj));
-                } else {
-                    res_payload.set("load_source", cfd_fea_cache.last_conformal_fea_res.load_source_label);
-                    res_payload.set("structural_mass_kg", cfd_fea_cache.last_conformal_fea_res.equilibrium.structural_mass_kg);
-                }
-                lab::json::Array vm_arr, eps_arr, dfi_arr;
-                for (float v : cfd_fea_cache.panel_vm_mpa) vm_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_plastic_strain) eps_arr.push_back(static_cast<double>(v));
-                for (float v : cfd_fea_cache.panel_damage_fi) dfi_arr.push_back(static_cast<double>(v));
-                res_payload.set("panel_vm_mpa", std::move(vm_arr));
-                res_payload.set("panel_plastic_strain", std::move(eps_arr));
-                res_payload.set("panel_damage_fi", std::move(dfi_arr));
-            }
-            res_payload.set("field_units", std::move(units));
-            cfd_fea_cache.result_sha256 = lab::json::jcs_sha256_hex(res_payload);
-            m.set("result_sha256", cfd_fea_cache.result_sha256);
-            m.set("result_digest_version", 4);
+        const double surface_cp_scale = cfd_fea_cache.cfd_ref_dynamic_pressure_pa;
+        if (!cfd_fea_cache.panel_cp.empty() && std::isfinite(surface_cp_scale) && surface_cp_scale > 0.0) {
+            m.set("surface_cp_pressure_scale_pa", surface_cp_scale);
         }
+        // Hash the dispatched source and completed solver objects only.
+        // Study occurrence and project identifiers belong to lineage.
+        done.content.publish(cfd_fea_cache, ev.solver_id, done.engineering_input_sha256,
+                             done.fluid_participant_ok, done.struct_participant_ok);
+        cfd_fea_cache.cfd_result_sha256 = is_fluid_study ? cfd_fea_cache.result_sha256 : done.content.upstream;
+        m.set("result_digest_version", 5);
+        m.set("result_sha256", cfd_fea_cache.result_sha256);
+        m.set("request_sha256", cfd_fea_cache.request_sha256);
+        m.set("computational_mesh_sha256", done.content.mesh);
+        m.set("boundary_conditions_sha256", done.content.boundary);
+        m.set("configuration_sha256", done.content.config);
+        m.set("source_sha256", done.content.source);
+        m.set("output_sha256", done.content.output);
+        m.set("field_units", done.content.units);
+        m.set("field_support", done.content.support);
+        if (!done.content.upstream.empty()) m.set("upstream_result_sha256", done.content.upstream);
         {
             StudyLineageRecord rec;
             rec.study_id = ev.evidence_id;
-            rec.kind = (done.kind == PendingNativeSolve::Kind::ViscousCfd)
+            rec.kind = transient ? "Conformal Transient Flow" : (done.kind == PendingNativeSolve::Kind::ViscousCfd)
                            ? "Viscous 3D CFD"
                            : ((done.kind == PendingNativeSolve::Kind::NonlinearFea)
-                                  ? "Nonlinear C3D8 FEA"
-                                  : "Conformal 3D Coupled");
+                                  ? (params.family == VehicleFamily::Multirotor
+                                         ? "Multirotor frame screening" : "Nonlinear C3D8 FEA")
+                                  : (params.family == VehicleFamily::Multirotor
+                                         ? "Conformal 3D Flow" : "Conformal 3D Coupled"));
             rec.solver_label = (done.kind == PendingNativeSolve::Kind::NonlinearFea)
                                    ? cfd_fea_cache.structural_solver_label
                                    : cfd_fea_cache.aero_solver_label;
             rec.engineering_input_sha256 = ev.engineering_input_sha256;
             rec.analysis_mesh_sha256 = done.analysis_mesh_sha256;
+            rec.request_sha256 = cfd_fea_cache.request_sha256;
+            rec.computational_mesh_sha256 = done.content.mesh;
+            rec.boundary_conditions_sha256 = done.content.boundary;
+            rec.result_sha256 = cfd_fea_cache.result_sha256;
+            rec.upstream_result_sha256 = done.content.upstream;
+            rec.result_digest_version = 5;
             rec.document_revision = doc_meta.document_revision;
             if (done.kind == PendingNativeSolve::Kind::NonlinearFea) {
                 rec.converged = done.struct_participant_ok && cfd_fea_cache.nonlinear_res.valid && cfd_fea_cache.nonlinear_res.converged;
@@ -1513,30 +2379,50 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
             } else if (done.kind == PendingNativeSolve::Kind::ViscousCfd) {
                 rec.converged = done.fluid_participant_ok && cfd_fea_cache.viscous_res.valid && cfd_fea_cache.viscous_res.converged;
                 rec.cfd_source_study_id.clear();
-            } else {
+            } else if (conformal) {
                 // Coupled Conformal 3D requires EVERY active participant to converge (§30).
-                rec.converged = done.fluid_participant_ok && done.struct_participant_ok;
+                rec.converged = done.fluid_participant_ok &&
+                    (params.family == VehicleFamily::Multirotor || done.struct_participant_ok);
                 rec.cfd_source_study_id = done.cfd_source_study_id;
+                const auto &mesh = cfd_fea_cache.last_cfd_mesh;
+                if (mesh.split_bricks_partitioned > 0) {
+                    m.set("partitioned_background_bricks", mesh.split_bricks_partitioned);
+                    m.set("mesh_volume_error_rel", mesh.volume_error_rel);
+                    m.set("mesh_wall_area_error_rel", mesh.area_error_rel);
+                    m.set("mesh_geometry_status", mesh.geometry_accuracy_status);
+                }
             }
             m.set("converged", rec.converged);
+            rec.iterative_status = transient ? "NOT_APPLICABLE" : rec.converged ? "CONVERGED" : "NOT_CONVERGED";
+            rec.field_available = cfd_fea_cache.has_field;
+            rec.execution_status = (transient || rec.converged) ? "COMPLETED" : "PARTIAL";
+            m.set("execution_status", rec.execution_status);
+            m.set("field_available", rec.field_available);
+            m.set("iterative_convergence_status", rec.iterative_status);
+            m.set("physical_validation_status", "UNVALIDATED");
             m.set("kind_label", rec.kind);
             m.set("solver_label", rec.solver_label);
             m.set("analysis_mesh_sha256", rec.analysis_mesh_sha256);
             ev.metrics = std::move(m);
+            if (conformal) {
+                const auto participants = conformal_participant_states(ev);
+                rec.fluid_iterative_status = participants.fluid;
+                rec.structural_iterative_status = participants.structure;
+                rec.structural_termination = cfd_fea_cache.last_conformal_fea_res.termination_reason;
+            }
             cfd_fea_cache.active_study_id = rec.study_id;
             cfd_fea_cache.cfd_source_study_id = rec.cfd_source_study_id;
-            cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();
+            if (!conformal) cfd_fea_cache.structural_loaded_from_cfd = !rec.cfd_source_study_id.empty();
             rec.accepted = false;
             rec.summary = done.export_banner;
             study_history.push_back(std::move(rec));
         }
         doc_meta.evidence_records.push_back(std::move(ev));
     }
-    if (!done.macro_stmt.empty()) {
-        record_macro_action(done.macro_stmt);
+    if (done.macro_input) {
+        record_cfd_macro(done.macro_input->airspeed_m_s, done.macro_input->alpha_deg);
     }
     rebuild_geometry();
-    rebuild_isosurface_and_vectors(scene, params, cfd_fea_cache, viewport_.get());
 }
 
 void AppWorkbench::run_viscous_3d_cfd_cpp() {
@@ -1544,7 +2430,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("Viscous 3D CFD")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
@@ -1560,11 +2446,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     auto idx_copy = analysis_scene.indices;
     const auto surf_chk = lab::validate_cad_surface_integrity(v_pos, idx_copy, analysis_scene.tri_face_ids, false);
     if (!surf_chk.valid || surf_chk.has_degenerate_tris || !surf_chk.closed) {
-        export_banner = "REFUSED 3D Viscous CFD (INVALID_MESH: " + surf_chk.detail + ")";
-        cfd_fea_cache.has_field = false;
-        cfd_fea_cache.has_viscous_3d = false;
-        cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
-        cfd_fea_cache.status_summary = export_banner;
+        report_solver_refusal("REFUSED 3D Viscous CFD (INVALID_MESH: " + surf_chk.detail + ")");
         return;
     }
 
@@ -1573,8 +2455,9 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     if (params.viscous_cfd_res == 0) { cfg.nx = 24; cfg.ny = 14; cfg.nz = 12; }
     else if (params.viscous_cfd_res == 2) { cfg.nx = 44; cfg.ny = 24; cfg.nz = 18; }
     else { cfg.nx = 32; cfg.ny = 18; cfg.nz = 14; }
-    const int default_iters = (params.viscous_cfd_res == 0) ? 240 : ((params.viscous_cfd_res == 2) ? 720 : 420);
-    cfg.max_outer_iters = (params.viscous_cfd_max_iters > 0) ? std::clamp(params.viscous_cfd_max_iters, 16, 4000) : default_iters;
+    cfg.max_outer_iters = params.viscous_cfd_max_iters > 0
+        ? std::clamp(params.viscous_cfd_max_iters, 16, 4000)
+        : params.viscous_grid_iterations(params.viscous_cfd_res);
     cfg.convergence_cont_tol = std::clamp(static_cast<double>(params.viscous_cfd_cont_tol), 1e-7, 1e-1);
     cfg.convergence_mom_tol = std::clamp(static_cast<double>(params.viscous_cfd_mom_tol), 1e-7, 1e-1);
     const bool adaptive_fine_grid = (params.viscous_cfd_res >= 1);
@@ -1648,16 +2531,16 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     const std::string project_id_snap = doc_meta.project_id;
     const auto live_parsed = lab::json::parse(
         WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
-                                         : doc_meta.engineering_input_sha256;
+    if (!live_parsed.has_value()) {
+        export_banner = "CFD dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed);
     doc_meta.engineering_input_sha256 = eng_sha_snap;
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
-    const float airspeed_snap = params.airspeed_m_s;
-    const float alpha_snap = params.alpha_deg;
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -1669,13 +2552,9 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         pending_progress_frac_ = 0.0f;
     }
     export_banner = "Running 3D Viscous CFD asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap,
-                                          base_cache = std::move(base_cache),
-                                          airspeed_snap, alpha_snap]() mutable {
+                                          mesh_sha_snap, source_snap, doc_rev_snap]() mutable {
         std::vector<lab::LiveRansProgress> streamed_hist;
         cfg.progress_cb = [this, &cfg, &streamed_hist](const lab::ViscousIterDiag &d) -> bool {
             lab::LiveRansProgress lp;
@@ -1696,9 +2575,16 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
         const auto r = lab::solve_viscous_3d_cfd(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::ViscousCfd;
+        done.content.config = lab::solver_digest("viscous.config", cfg);
+        done.content.boundary = fluid_boundary(cfg);
+        done.content.mesh = r.computational_mesh_sha256;
+        done.content.output = lab::solver_digest("viscous.result", r);
+        done.content.units = "Cp,Cf,y+,Mach,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; force:N; moment:N*m";
+        done.content.support = "surface triangles; Cartesian cells; cut faces; residual iteration";
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
         done.canceled = cfd_cancel_flag.load() || r.canceled_by_user;
@@ -1707,8 +2593,10 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.failed = true;
                 done.export_banner = "REFUSED 3D Viscous CFD (" +
                                      std::string(lab::mesh_status_name(r.mesh_status)) + ": " + r.termination_reason + ")";
+                if (r.mesh_status != lab::MeshStatus::OK && r.total_component_count > 0) {
+                    done.updated_cache.viscous_mesh_failure_detail = viscous_mesh_failure_detail(r);
+                }
             } else {
-                done.updated_cache = std::move(base_cache);
                 done.fluid_participant_ok = r.valid && r.converged;
                 done.struct_participant_ok = true;
                 done.updated_cache.cfd_running = false;
@@ -1736,23 +2624,6 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache.panel_y_plus = r.tri_y_plus;
                 done.updated_cache.streamlines_3d = r.streamlines_3d;
                 done.updated_cache.viscous_res = r;
-                done.updated_cache.has_nonlinear_fea = false;
-                done.updated_cache.has_conformal_fea = false;
-                done.updated_cache.structural_loaded_from_cfd = false;
-                done.updated_cache.cfd_source_study_id.clear();
-                done.updated_cache.structural_solver_label.clear();
-                done.updated_cache.structural_material_id.clear();
-                done.updated_cache.structural_youngs_modulus_pa = 0.0;
-                done.updated_cache.n_solid_elems = 0;
-                done.updated_cache.peak_vm_mpa = 0.0;
-                done.updated_cache.max_disp_mm = 0.0;
-                done.updated_cache.global_damage_fi = 0.0;
-                done.updated_cache.structural_fos = kNaN;
-                done.updated_cache.panel_vm_mpa.clear();
-                done.updated_cache.panel_damage_fi.clear();
-                done.updated_cache.panel_plastic_strain.clear();
-                done.updated_cache.nonlinear_res = {};
-                done.updated_cache.last_conformal_fea_res = {};
                 if (!r.tri_cp.empty()) {
                     done.updated_cache.peak_suction_cp = *std::min_element(r.tri_cp.begin(), r.tri_cp.end());
                 }
@@ -1772,15 +2643,13 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
                 done.updated_cache.status_summary = msg;
                 done.export_banner = msg;
                 done.suggested_shading = ShadingMode::SurfaceCp;
-                done.macro_stmt = "session.solve_viscous_cfd(airspeed_m_s=" + std::to_string(airspeed_snap) +
-                                  ", alpha_deg=" + std::to_string(alpha_snap) + ")";
+                done.macro_input = CfdMacroInput{cfg.airspeed_m_s, cfg.alpha_deg};
             }
         }
         {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
 }
 
@@ -1789,11 +2658,11 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
     if (reject_preview_custom_geometry_for_solver("Nonlinear FEA")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
     }
+    if (reject_unresolved_custom_structure("Nonlinear FEA")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(analysis_scene.vertices.size());
     for (const auto &v : analysis_scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -1804,6 +2673,15 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
 
     lab::NonlinearFeaConfig cfg;
     cfg.mode = static_cast<lab::NonlinearFeaMode>(std::clamp(params.nonlinear_fea_mode, 0, 3));
+    const bool multirotor_frame = params.family == VehicleFamily::Multirotor;
+    if (multirotor_frame && cfg.mode != lab::NonlinearFeaMode::TotalLagrangianElastic) {
+        export_banner = "Refused multirotor frame screening. Select Total Lagrangian (Isotropic) for the mixed-material frame.";
+        return;
+    }
+    if (multirotor_frame && !analysis_scene.all_solid_materials_resolved) {
+        export_banner = "Refused multirotor frame screening. A participating solid has no structural material assignment.";
+        return;
+    }
     cfg.load_factor_g = static_cast<double>(params.fea_load_factor_g);
     cfg.aero_lift_n = 0.0; // Never combine gravity (total_mass * g) into upward aerodynamic lift; populated explicitly below
     cfg.impact_velocity_m_s = static_cast<double>(params.bird_velocity_m_s);
@@ -1816,10 +2694,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
         cfg.tri_solid_ids.push_back(static_cast<int>(sid));
     }
     {
-        std::string mat_key = params.structural_material_id;
-        if (mat_key.empty()) {
-            mat_key = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM) ? "cfrp_quasi_iso" : "alu_6061_t6";
-        }
+        const std::string &mat_key = params.structural_material_id;
         lab::StructuralMaterialSpec mat_spec{};
         if (lab::lookup_structural_material(mat_key, mat_spec)) {
             cfg.material_id = mat_spec.id;
@@ -1830,7 +2705,7 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
             if (!analysis_scene.solid_regions.empty()) {
                 for (const auto &sr : analysis_scene.solid_regions) {
-                    if (!sr.material_resolved) continue; // Never substitute fallback properties as resolved material (§12)
+                    if (sr.participate_structural && !sr.material_resolved) continue;
                     lab::SolidRegionMaterialSpec reg;
                     reg.solid_id = static_cast<int>(sr.solid_id);
                     reg.material_id = sr.material_id;
@@ -1861,8 +2736,17 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
     }
     cfg.plies = params.composite_plies;
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
+    const auto live_parsed_fea = lab::json::parse(
+        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
+    if (!live_parsed_fea.has_value()) {
+        export_banner = "FEA dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed_fea);
+    doc_meta.engineering_input_sha256 = eng_sha_snap;
     std::string cfd_source_snap;
     cfg.complete_assembly_mass_kg = evidence.total_mass_kg;
     cfg.participating_structural_mass_kg =
@@ -1872,9 +2756,19 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             : 0.0; // Non-custom assemblies compare structural mesh mass against participating CAD solid volume * density (not battery/payload total mass)
     cfg.expected_assembly_mass_kg = cfg.participating_structural_mass_kg;
     cfg.nonstructural_lumped_mass_kg = evidence.nonstructural_lumped_mass_kg;
-    if (cfd_fea_cache.has_field && cfd_fea_cache.design_rev_hash == rev_hash &&
+    const bool cfd_cache_matches_snapshot =
+        cfd_fea_cache.has_field && cfd_fea_cache.last_unstruct_rans.transient_samples.empty() &&
+        cfd_fea_cache.design_rev_hash == rev_hash &&
+        !cfd_fea_cache.engineering_input_sha256.empty() &&
+        cfd_fea_cache.engineering_input_sha256 == eng_sha_snap &&
+        !cfd_fea_cache.analysis_mesh_sha256.empty() &&
+        cfd_fea_cache.analysis_mesh_sha256 == mesh_sha_snap &&
         cfd_fea_cache.panel_cp.size() == analysis_scene.indices.size() / 3 &&
-        cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0) {
+        cfd_fea_cache.cfd_ref_dynamic_pressure_pa > 0.0;
+    if (multirotor_frame) {
+        // The template supplies frame materials, but no rotor, payload, or joint load transfer.
+        cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
+    } else if (cfd_cache_matches_snapshot) {
         cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
         cfg.tri_cp = cfd_fea_cache.panel_cp;
         cfg.cfd_provenance.source_design_rev_hash = cfd_fea_cache.design_rev_hash;
@@ -1886,41 +2780,51 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             cfd_fea_cache.has_viscous_3d && cfd_fea_cache.viscous_res.valid &&
             cfd_fea_cache.viscous_res.spatial_convergence_qualified &&
             cfd_fea_cache.viscous_res.physical_validation_ok;
-        cfd_source_snap = cfd_fea_cache.active_study_id;
-    } else if (std::abs(evidence.lift_n) > 1e-12) {
+        // A conformal run produces its own pressure. A separate FEA may inherit an upstream study.
+        cfd_source_snap = !cfd_fea_cache.cfd_source_study_id.empty()
+            ? cfd_fea_cache.cfd_source_study_id : cfd_fea_cache.active_study_id;
+    } else if (params.family != VehicleFamily::CustomPart &&
+               std::isfinite(evidence.lift_n) && std::abs(evidence.lift_n) > 1e-12) {
         cfg.load_source = lab::StructuralLoadSource::IntegratedForceElliptical;
         cfg.aero_lift_n = static_cast<double>(evidence.lift_n);
     } else {
         cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
         cfg.aero_lift_n = 0.0;
     }
+    cfg.integrate_single_solid_mass = cfg.participating_structural_mass_kg > 0.0 &&
+        brep_cache.occt_exact_brep && cfg.mode == lab::NonlinearFeaMode::TotalLagrangianElastic;
     auto idx_copy = analysis_scene.indices;
     const std::string project_id_snap = doc_meta.project_id;
-    const auto live_parsed_fea = lab::json::parse(
-        WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed_fea.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed_fea)
-                                         : doc_meta.engineering_input_sha256;
-    doc_meta.engineering_input_sha256 = eng_sha_snap;
     const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
+    // Only an explicitly coupled solve may inherit fluid fields or the CFD digest.
+    EmbeddedCfdFeaCache base_cache;
+    if (cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure) {
+        base_cache = cfd_fea_cache;
+    }
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
     cfd_fea_cache.cfd_progress_frac = 0.0f;
     export_banner = "Running Nonlinear FEA asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
                                           cfg, rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap, cfd_source_snap,
+                                          mesh_sha_snap, source_snap, doc_rev_snap, cfd_source_snap, multirotor_frame,
                                           base_cache = std::move(base_cache)]() mutable {
         const auto r = lab::solve_nonlinear_fea_and_composites(v_pos, idx_copy, cfg);
         PendingNativeSolve done;
         done.kind = PendingNativeSolve::Kind::NonlinearFea;
+        done.content.config = lab::solver_digest("nonlinear.config", cfg);
+        done.content.boundary = structural_boundary(cfg);
+        done.content.mesh = r.computational_mesh_sha256;
+        done.content.output = lab::solver_digest("nonlinear.result", r);
+        done.content.units = "u:m; stress:Pa; von Mises:MPa; strain:1; mass:kg; energy:J; force:N";
+        done.content.support = "H8 nodes; H8 elements; surface triangles; plies";
+        if (cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure)
+            done.content.upstream = base_cache.cfd_result_sha256;
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
         done.cfd_source_study_id = cfd_source_snap;
@@ -1933,29 +2837,8 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 done.updated_cache = std::move(base_cache);
                 done.fluid_participant_ok = true;
                 done.struct_participant_ok = r.valid && r.converged;
-                if (cfg.load_source != lab::StructuralLoadSource::CfdSurfacePressure) {
-                    // Study isolation (§16): uncoupled structural solves must not carry stale fluid fields
-                    const double kNaN = std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.has_viscous_3d = false;
-                    done.updated_cache.aero_solver_label.clear();
-                    done.updated_cache.cfd_source_study_id.clear();
-                    done.updated_cache.structural_loaded_from_cfd = false;
-                    done.updated_cache.n_aero_panels = 0;
-                    done.updated_cache.n_fluid_cells = 0;
-                    done.updated_cache.n_boundary_cut_cells = 0;
-                    done.updated_cache.n_actual_prism_cells = 0;
-                    done.updated_cache.integrated_cl = kNaN;
-                    done.updated_cache.integrated_cd = kNaN;
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = 0.0;
-                    done.updated_cache.cfd_ref_pressure_pa = 0.0;
-                    done.updated_cache.peak_suction_cp = 0.0;
-                    done.updated_cache.panel_cp.clear();
-                    done.updated_cache.panel_cf.clear();
-                    done.updated_cache.panel_y_plus.clear();
-                    done.updated_cache.streamlines_3d.clear();
-                    done.updated_cache.viscous_res = {};
-                    done.updated_cache.last_unstruct_rans = {};
-                }
+                done.updated_cache.has_conformal_fea = false;
+                done.updated_cache.last_conformal_fea_res = {};
                 done.updated_cache.cfd_running = false;
                 done.updated_cache.cfd_progress_frac = 1.0f;
                 done.updated_cache.has_field = true;
@@ -1995,11 +2878,17 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
                 char msg[280];
                 std::snprintf(msg, sizeof(msg), "%s [%s%s]: VM(gp)=%.3g MPa, Disp=%.3g mm, FoS=%s, FPF=%s/LPF=%s, Imp=%.0f N",
                               r.solver_name.c_str(), r.termination_reason.c_str(),
-                              r.equilibrium.mass_consistency_verified ? "" : "|MASS_MISMATCH",
+                              !r.equilibrium.mass_consistency_verified ? "|MASS_MISMATCH" :
+                                  (r.authoritative_result_accepted ? "" : "|UNQUALIFIED"),
                               r.peak_von_mises_mpa, r.max_disp_mm,
                               fos_buf, fpf_buf, lpf_buf, r.peak_contact_force_n);
-                done.updated_cache.status_summary = msg;
-                done.export_banner = msg;
+                done.export_banner = multirotor_frame ? std::string("Frame screening: ") + msg : msg;
+                if (r.equilibrium.mass_consistency_status == "COMPONENT_MASS_INTEGRATED") {
+                    done.export_banner += " | Gravity: summed component mass";
+                } else if (r.equilibrium.mass_consistency_status == "CLIPPED_SOLID_MASS_INTEGRATED") {
+                    done.export_banner += " | Gravity: integrated solid mass";
+                }
+                done.updated_cache.status_summary = done.export_banner;
                 done.suggested_shading = (cfg.mode == lab::NonlinearFeaMode::ProgressiveCompositeCDM ||
                                           cfg.mode == lab::NonlinearFeaMode::J2ElastoPlastic)
                                              ? ShadingMode::PlasticCompositeDamage
@@ -2010,20 +2899,36 @@ void AppWorkbench::run_nonlinear_fea_cpp() {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
 }
 
 void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
-    if (native_solver_busy_.load()) {
+    run_conformal_flow(false);
+}
+
+void AppWorkbench::run_conformal_transient_flow() {
+    run_conformal_flow(true);
+}
+
+void AppWorkbench::replay_conformal_transient_flow(const std::string &study_id) {
+    if (study_id.empty()) {
+        export_banner = "Select a saved timed flow study to replay.";
+        return;
+    }
+    run_conformal_flow(true, study_id);
+}
+
+void AppWorkbench::run_conformal_flow(bool transient, std::string replay_study_id) {
+    if (native_solver_busy_.load() || (!replay_study_id.empty() && cfd_fea_cache.cfd_running)) {
         export_banner = "Native 3D solver is already running...";
         return;
     }
-    if (native_solver_thread_.joinable()) native_solver_thread_.join();
+    if (reject_saved_cad_flow_port_picks()) return;
     if (reject_preview_custom_geometry_for_solver("Arbitrary-3D Conformal Solve")) return;
     if (analysis_scene.vertices.empty() || analysis_scene.indices.size() < 6) {
         analysis_scene = build_cad_analysis_scene(params, &brep_cache);
     }
+    if (!transient && reject_unresolved_custom_structure("Arbitrary-3D Conformal Solve")) return;
     std::vector<std::array<float, 3>> v_pos;
     v_pos.reserve(analysis_scene.vertices.size());
     for (const auto &v : analysis_scene.vertices) v_pos.push_back({v.px, v.py, v.pz});
@@ -2034,35 +2939,53 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
 
     int cfd_nx = 20, cfd_ny = 12, cfd_nz = 10;
     int fea_nx = 10, fea_ny = 6, fea_nz = 5;
+    const bool refined_frame_flow = params.family == VehicleFamily::Multirotor && params.conformal_mesh_tier == 2;
     if (params.conformal_mesh_tier == 0) { cfd_nx = 14; cfd_ny = 9; cfd_nz = 8; fea_nx = 7; fea_ny = 4; fea_nz = 4; }
     else if (params.conformal_mesh_tier == 2) { cfd_nx = 28; cfd_ny = 16; cfd_nz = 14; fea_nx = 14; fea_ny = 8; fea_nz = 6; }
+    if (refined_frame_flow) { cfd_nx = 96; cfd_ny = 64; cfd_nz = 64; }
 
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
     const std::string project_id_snap = doc_meta.project_id;
     const auto live_parsed = lab::json::parse(
         WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout));
-    const std::string eng_sha_snap = live_parsed.has_value()
-                                         ? lab::compute_v2_engineering_input_sha256(*live_parsed)
-                                         : doc_meta.engineering_input_sha256;
+    if (!live_parsed.has_value()) {
+        export_banner = "CFD dispatch refused: could not serialize authoritative document snapshot.";
+        return;
+    }
+    const std::string eng_sha_snap = lab::compute_v2_engineering_input_sha256(*live_parsed);
+    if (!replay_study_id.empty() && (!transient || !live_parsed || eng_sha_snap != doc_meta.engineering_input_sha256 ||
+        !current_transient_record(replay_study_id))) {
+        export_banner = "Timed flow replay requires a current saved study and its matching analysis mesh.";
+        return;
+    }
     doc_meta.engineering_input_sha256 = eng_sha_snap;
-    const std::string mesh_sha_snap = analysis_scene.analysis_mesh_sha256;
+    const std::string mesh_sha_snap = compute_scene_mesh_sha256(analysis_scene);
+    const std::string source_snap = study_source(analysis_scene);
     const std::uint64_t doc_rev_snap = doc_meta.document_revision;
-    const std::string mat_key_snap = !params.structural_material_id.empty() ? params.structural_material_id : "alu_6061_t6";
+    const double thermal_delta_snap = static_cast<double>(params.oat_c) - 25.0;
+    lab::StructuralMaterialSpec mat_spec{};
+    if (!transient && !lab::lookup_structural_material(params.structural_material_id, mat_spec)) {
+        export_banner = "REFUSED Conformal 3D solve (unknown structural material)";
+        return;
+    }
+    if (params.family == VehicleFamily::CustomPart) {
+        mat_spec.density_kg_m3 = params.active_part.density_kg_m3;
+    }
     auto idx_copy = analysis_scene.indices;
     auto fids_copy = analysis_scene.tri_face_ids;
-    auto cfd_in = params.cfd_inlet_face_ids;
-    auto cfd_out = params.cfd_outlet_face_ids;
     auto fea_fix = params.fea_fixed_face_ids;
     auto fea_load = params.fea_loaded_face_ids;
+    const bool structure_supported = !transient && params.family != VehicleFamily::Multirotor;
+    std::vector<int> cfd_solid_ids;
+    if (refined_frame_flow) cfd_solid_ids.assign(analysis_scene.tri_solid_ids.begin(), analysis_scene.tri_solid_ids.end());
     const double airspeed = std::max(0.0, static_cast<double>(params.airspeed_m_s));
     const double ambient_temp_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
     const double alpha_deg = static_cast<double>(params.alpha_deg);
     const double ref_area_snap = (analysis_scene.reference_area_m2 > 1e-6) ? analysis_scene.reference_area_m2 : 0.0;
     const double chord_ref_snap = std::max(0.05, static_cast<double>(params.root_chord_m));
     const std::array<double, 3> moment_ref_snap = evidence.center_of_mass_m;
-    const double lift_n = static_cast<double>(evidence.lift_n);
-    const double air_density_snap = std::max(0.01, evidence.air_density_kg_m3);
-    EmbeddedCfdFeaCache base_cache = cfd_fea_cache;
+    const double lift_n = (params.family != VehicleFamily::CustomPart && std::isfinite(evidence.lift_n))
+        ? evidence.lift_n : 0.0;
 
     cfd_cancel_flag.store(false);
     cfd_fea_cache.cfd_running = true;
@@ -2073,41 +2996,43 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         pending_live_residuals_.clear();
         pending_progress_frac_ = 0.0f;
     }
-    export_banner = "Running Conformal 3D CFD/FEA asynchronously...";
-    native_solver_busy_.store(true);
-
-    native_solver_thread_ = std::thread([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
-                                          fids_copy = std::move(fids_copy), cfd_in = std::move(cfd_in),
-                                          cfd_out = std::move(cfd_out), fea_fix = std::move(fea_fix),
+    export_banner = !replay_study_id.empty() ? "Replaying saved timed flow..." :
+        transient ? "Running Conformal Transient Flow..." : "Running Conformal 3D CFD/FEA asynchronously...";
+    start_native_solver([this, v_pos = std::move(v_pos), idx_copy = std::move(idx_copy),
+                                          fids_copy = std::move(fids_copy), fea_fix = std::move(fea_fix),
                                           fea_load = std::move(fea_load), cfd_nx, cfd_ny, cfd_nz,
-                                          fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, air_density_snap, alpha_deg,
+                                          fea_nx, fea_ny, fea_nz, airspeed, ambient_temp_k, alpha_deg,
                                           ref_area_snap, chord_ref_snap, moment_ref_snap, lift_n,
                                           rev_hash, project_id_snap, eng_sha_snap,
-                                          mesh_sha_snap, doc_rev_snap, mat_key_snap,
-                                          base_cache = std::move(base_cache)]() mutable {
-        const auto cfd_mesh = lab::generate_conformal_cfd_volume_mesh(
-            v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
+                                          mesh_sha_snap, source_snap, doc_rev_snap, mat_spec, thermal_delta_snap,
+                                          structure_supported, refined_frame_flow, transient,
+                                          replay_study_id = std::move(replay_study_id),
+                                          cfd_solid_ids = std::move(cfd_solid_ids)]() mutable {
+        const auto cfd_mesh = [&] {
+            if (!refined_frame_flow) {
+                return lab::generate_conformal_cfd_volume_mesh(
+                    v_pos, idx_copy, fids_copy, airspeed, 0.004, cfd_nx, cfd_ny, cfd_nz);
+            }
+            lab::CutCellMeshConfig cfg;
+            cfg.nx = cfd_nx;
+            cfg.ny = cfd_ny;
+            cfg.nz = cfd_nz;
+            cfg.focus_cells_near_body = true;
+            cfg.allow_overlapping_multi_part = true;
+            cfg.reject_split_cell_fragments = false;
+            cfg.tri_solid_ids = std::move(cfd_solid_ids);
+            return lab::build_cutcell_cfd_mesh(v_pos, idx_copy, fids_copy, cfg);
+        }();
 
         PendingNativeSolve done;
-        done.kind = PendingNativeSolve::Kind::Conformal3D;
+        done.kind = transient ? PendingNativeSolve::Kind::ConformalTransient : PendingNativeSolve::Kind::Conformal3D;
+        done.replay_study_id = std::move(replay_study_id);
         done.project_id = project_id_snap;
         done.engineering_input_sha256 = eng_sha_snap;
         done.analysis_mesh_sha256 = mesh_sha_snap;
+        done.content.source = source_snap;
         done.design_rev_hash = rev_hash;
         done.document_revision = doc_rev_snap;
-        done.updated_cache = std::move(base_cache);
-        done.updated_cache.has_viscous_3d = false;
-        done.updated_cache.has_nonlinear_fea = false;
-        done.updated_cache.viscous_res = {};
-        done.updated_cache.nonlinear_res = {};
-        done.updated_cache.last_unstruct_rans = {};
-        done.updated_cache.last_conformal_fea_res = {};
-        done.updated_cache.panel_y_plus.clear();
-        done.updated_cache.panel_damage_fi.clear();
-        done.updated_cache.panel_plastic_strain.clear();
-        done.updated_cache.panel_cf.clear();
-        done.updated_cache.structural_loaded_from_cfd = false;
-        done.updated_cache.cfd_source_study_id.clear();
         done.updated_cache.cfd_running = false;
         done.updated_cache.cfd_progress_frac = 1.0f;
         done.updated_cache.design_rev_hash = rev_hash;
@@ -2117,26 +3042,36 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         done.updated_cache.analysis_mesh_sha256 = mesh_sha_snap;
         done.updated_cache.last_cfd_mesh = cfd_mesh;
 
-        if (!cfd_mesh.valid || cfd_mesh.mesh_status != lab::MeshStatus::OK) {
+        if (!cfd_mesh.valid || cfd_mesh.mesh_status != lab::MeshStatus::OK ||
+            (refined_frame_flow && cfd_mesh.geometry_accuracy_status != "DOMAIN_RESOLVED")) {
             done.failed = true;
-            done.export_banner = "REFUSED CFD Solve (" + std::string(lab::mesh_status_name(cfd_mesh.mesh_status)) +
-                                 ": " + cfd_mesh.status_detail + ")";
+            done.export_banner = cfd_mesh.valid && refined_frame_flow
+                ? "Refused Conformal 3D flow: " + cfd_mesh.geometry_accuracy_status
+                : "REFUSED CFD Solve (" + std::string(lab::mesh_status_name(cfd_mesh.mesh_status)) +
+                    ": " + cfd_mesh.status_detail + ")";
             {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
 
-        const auto cfd_res = lab::solve_cfd_on_conformal_mesh(
-            cfd_mesh, v_pos, idx_copy, cfd_in, cfd_out, airspeed, alpha_deg);
+        auto cfd_res = (transient || refined_frame_flow) ? lab::ConformalCfdSolveResult{} :
+            lab::solve_cfd_on_conformal_mesh(cfd_mesh, v_pos, idx_copy, {}, {}, airspeed, alpha_deg);
 
+        std::string rans_config;
         bool canceled = cfd_cancel_flag.load();
-        if (!canceled && cfd_res.valid) {
+        if (!canceled && (transient || refined_frame_flow || cfd_res.valid)) {
             lab::UnstructuredCompRansConfig rcfg;
             rcfg.linear_solver = lab::RansLinearSolver::BlockLusgs;
             rcfg.max_iters = 24;
+            if (transient) {
+                rcfg.linear_solver = lab::RansLinearSolver::PointImplicit;
+                rcfg.implicit_block_jacobi = false;
+                rcfg.unsteady_global_dt = true;
+                rcfg.max_iters = 12;
+                rcfg.transient_sample_stride = 4;
+            }
             rcfg.static_temp_k = ambient_temp_k;
             const double a_inf = std::sqrt(1.4 * 287.052874 * ambient_temp_k);
             rcfg.mach_freestream = std::max(0.0, airspeed / a_inf);
@@ -2153,6 +3088,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 }
                 return !cfd_cancel_flag.load();
             };
+            rans_config = lab::solver_digest("conformal.rans.config", rcfg);
             done.updated_cache.last_unstruct_rans =
                 lab::solve_unstructured_compressible_rans(cfd_mesh, v_pos, idx_copy, rcfg);
             canceled = canceled || done.updated_cache.last_unstruct_rans.canceled_by_user;
@@ -2165,11 +3101,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
-        const auto fea_mesh = lab::generate_conformal_solid_fea_mesh(
-            v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz);
+        const auto fea_mesh = structure_supported
+            ? lab::generate_conformal_solid_fea_mesh(v_pos, idx_copy, fids_copy, fea_nx, fea_ny, fea_nz)
+            : lab::ConformalFeaMesh{};
         if (cfd_cancel_flag.load()) {
             done.canceled = true;
             done.export_banner = "Conformal 3D CFD/FEA solve canceled by user.";
@@ -2177,7 +3113,6 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                 std::lock_guard<std::mutex> lk(native_solver_mutex_);
                 pending_native_solve_ = std::move(done);
             }
-            native_solver_busy_.store(false);
             return;
         }
         lab::ConformalFeaLoadConfig fea_cfg;
@@ -2185,65 +3120,128 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
         fea_cfg.loaded_face_ids = fea_load;
         fea_cfg.allow_default_cantilever_bc = fea_fix.empty();
         fea_cfg.reference_temp_c = 25.0;
-        fea_cfg.thermal_delta_c = static_cast<double>(params.oat_c - 25.0f);
+        fea_cfg.thermal_delta_c = thermal_delta_snap;
         fea_cfg.enforce_material_temp_limits = false;
-        {
-            lab::StructuralMaterialSpec mat_spec{};
-            if (lab::lookup_structural_material(mat_key_snap, mat_spec)) {
-                fea_cfg.material_id = mat_spec.id;
-                fea_cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
-                fea_cfg.poisson_ratio = mat_spec.poisson_ratio;
-                fea_cfg.density_kg_m3 = mat_spec.density_kg_m3;
-                fea_cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
-                fea_cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
-            }
-        }
+        fea_cfg.material_id = mat_spec.id;
+        fea_cfg.youngs_modulus_pa = mat_spec.youngs_modulus_pa;
+        fea_cfg.poisson_ratio = mat_spec.poisson_ratio;
+        fea_cfg.density_kg_m3 = mat_spec.density_kg_m3;
+        fea_cfg.yield_strength_mpa = mat_spec.yield_strength_pa * 1e-6;
+        fea_cfg.thermal_expansion_per_k = mat_spec.thermal_expansion_per_k;
         const bool have_rans_cp = done.updated_cache.last_unstruct_rans.valid &&
                                   done.updated_cache.last_unstruct_rans.tri_cp.size() == idx_copy.size() / 3;
         const bool have_pot_cp = cfd_res.valid && cfd_res.tri_cp.size() == idx_copy.size() / 3;
-        const double q_ref_cfd = 0.5 * air_density_snap * airspeed * airspeed;
-        if ((have_rans_cp || have_pot_cp) && q_ref_cfd > 0.0) {
+        const double cp_scale_pa = done.updated_cache.last_unstruct_rans.valid
+            ? done.updated_cache.last_unstruct_rans.surface_cp_pressure_scale_pa : cfd_res.surface_cp_pressure_scale_pa;
+        const bool pressure_scale_available = airspeed > 0.0 && std::isfinite(cp_scale_pa) && cp_scale_pa > 0.0;
+        if (structure_supported &&
+            (done.updated_cache.last_unstruct_rans.valid ? have_rans_cp : have_pot_cp) && pressure_scale_available) {
             fea_cfg.load_source = lab::StructuralLoadSource::CfdSurfacePressure;
             fea_cfg.tri_verts = v_pos;
             fea_cfg.tri_indices = idx_copy;
             fea_cfg.tri_cp = have_rans_cp ? done.updated_cache.last_unstruct_rans.tri_cp : cfd_res.tri_cp;
             fea_cfg.cfd_provenance.source_design_rev_hash = rev_hash;
             fea_cfg.cfd_provenance.expected_design_rev_hash = rev_hash;
-            fea_cfg.cfd_provenance.dynamic_pressure_pa = q_ref_cfd;
+            fea_cfg.cfd_provenance.dynamic_pressure_pa = cp_scale_pa;
             fea_cfg.cfd_provenance.reference_pressure_pa = 0.0;
             fea_cfg.cfd_provenance.solver_name = have_rans_cp ? "Unstructured_Comp_RANS" : "Conformal_Potential";
             // Converged exploratory CFD is never automatically upgraded to independent physical qualification.
             fea_cfg.cfd_provenance.cfd_qualified = false;
-        } else {
+        } else if (structure_supported) {
             fea_cfg.load_source = lab::StructuralLoadSource::ExplicitNodalAndBodyLoads;
             fea_cfg.total_force_n = {0.0, 0.0, lift_n};
             fea_cfg.body_accel_m_s2 = {0.0, 0.0, -9.80665};
         }
-        const auto fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
+        lab::ArbitraryMeshFeaResult fea_res;
+        if (structure_supported) {
+            fea_res = lab::solve_fea_on_conformal_mesh_ext(fea_mesh, fea_cfg);
+        } else {
+            fea_res.termination_reason = "multirotor assembly joint and load transfer unavailable";
+        }
+        {
+            lab::ScientificDigest mesh("conformal.mesh");
+            mesh.field("fluid", cfd_mesh);
+            if (structure_supported) mesh.field("solid", fea_mesh);
+            done.content.mesh = mesh.finish();
+            lab::ScientificDigest bc("conformal.boundary");
+            // Preserve the boundary identity of runs using the generated farfield.
+            bc.field("inlet", std::vector<int>{});
+            bc.field("outlet", std::vector<int>{});
+            bc.field("airspeed_m_s", airspeed);
+            bc.field("alpha_deg", alpha_deg);
+            bc.field("temperature_k", ambient_temp_k);
+            bc.field("surface_cp_pressure_scale_pa", pressure_scale_available ? cp_scale_pa : 0.0);
+            if (structure_supported) {
+                bc.field("fixed", fea_fix);
+                bc.field("loaded", fea_load);
+                bc.field("source", fea_cfg.load_source);
+                bc.field("surface_cp", fea_cfg.tri_cp);
+                bc.field("body_acceleration", fea_cfg.body_accel_m_s2);
+                bc.field("force", fea_cfg.total_force_n);
+                bc.field("thermal_delta_c", thermal_delta_snap);
+            }
+            done.content.boundary = bc.finish();
+            lab::ScientificDigest config("conformal.config");
+            if (structure_supported) {
+                config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz, fea_nx, fea_ny, fea_nz});
+            } else {
+                config.field("grid", std::array{cfd_nx, cfd_ny, cfd_nz});
+            }
+            config.field("rans_config", rans_config);
+            if (refined_frame_flow) config.field("body_focused_fragments", true);
+            if (structure_supported) config.field("structural_config", fea_cfg);
+            if (!refined_frame_flow) config.field("fluid_spacing", 0.004);
+            done.content.config = config.finish();
+            lab::ScientificDigest output("conformal.result");
+            output.field("potential", cfd_res);
+            if (!rans_config.empty()) output.field("rans", done.updated_cache.last_unstruct_rans);
+            output.field("structure", fea_res);
+            done.content.output = output.finish();
+            done.content.units = transient ? "time:s; p:Pa; velocity:m/s; density:kg/m3; temperature:K; Mach:1" : structure_supported
+                ? "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K; u:m; von Mises:MPa; mass:kg; energy:J"
+                : "Cp,Cf,Cl,Cd:1; p:Pa; velocity:m/s; temperature:K";
+            done.content.support = transient ? "timed volume fields on a stationary fluid mesh" : structure_supported
+                ? "fluid cells and faces; H8 nodes and elements; boundary quads; surface triangles"
+                : "fluid cells and faces; surface triangles";
+        }
         done.canceled = canceled;
 
         if (!canceled) {
+            done.rans_attempted = !rans_config.empty();
             const bool rans_ok = done.updated_cache.last_unstruct_rans.valid;
-            const bool fluid_conv = rans_ok ? done.updated_cache.last_unstruct_rans.converged : cfd_res.valid;
-            const bool struct_conv = fea_res.valid && fea_res.converged;
+            const bool fluid_conv = done.rans_attempted
+                ? (rans_ok && done.updated_cache.last_unstruct_rans.converged)
+                : (cfd_res.valid && cfd_res.converged);
+            const bool stress_available = fea_res.valid && !fea_res.nonfinite_detected &&
+                !fea_mesh.quad_faces.empty() && fea_res.quad_vm_mpa.size() == fea_mesh.quad_faces.size() &&
+                std::isfinite(fea_res.peak_von_mises_mpa) && std::isfinite(fea_res.max_disp_mm);
+            const bool struct_conv = stress_available && fea_res.converged;
             done.fluid_participant_ok = fluid_conv;
             done.struct_participant_ok = struct_conv;
-            done.updated_cache.has_field = cfd_res.valid || rans_ok || fea_res.valid;
+            done.updated_cache.has_field = cfd_res.valid || rans_ok || stress_available;
             done.updated_cache.cfd_mesh_refusal_reason.clear();
             if (!done.updated_cache.has_field) {
                 done.failed = true;
-                done.export_banner = "Arbitrary 3D Conformal Solve failed (" + fea_res.termination_reason + ")";
+                done.export_banner = "Arbitrary 3D Conformal Solve failed (" +
+                    ((transient || refined_frame_flow) ? done.updated_cache.last_unstruct_rans.termination_reason
+                                                       : fea_res.termination_reason) + ")";
             } else {
                 if (rans_ok) {
                     const auto &rr = done.updated_cache.last_unstruct_rans;
                     done.updated_cache.n_fluid_cells = rr.n_cells;
                     done.updated_cache.n_boundary_cut_cells = rr.boundary_cut_cells;
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
-                    done.updated_cache.integrated_cl = rr.coeffs_available ? rr.cl : std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.integrated_cd = rr.coeffs_available ? rr.cd : std::numeric_limits<double>::quiet_NaN();
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    const bool show_coefficients = !transient && rr.coeffs_available && (!refined_frame_flow ||
+                        (rr.converged && rr.mass_conservation_available && rr.global_mass_imbalance_pct < 2.0 &&
+                         rr.momentum_conservation_available && rr.energy_conservation_available));
+                    done.updated_cache.integrated_cl = show_coefficients ? rr.cl : std::numeric_limits<double>::quiet_NaN();
+                    done.updated_cache.integrated_cd = show_coefficients ? rr.cd : std::numeric_limits<double>::quiet_NaN();
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = pressure_scale_available ? cp_scale_pa : 0.0;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.panel_cp = rr.tri_cp;
+                    if (transient) {
+                        done.updated_cache.final_pressure_cp = project_transient_cp(done.updated_cache, rr.cell_p_pa);
+                    }
                     done.updated_cache.panel_cf = rr.tri_cf;
                     if (!rr.tri_cp.empty()) {
                         done.updated_cache.peak_suction_cp = *std::min_element(rr.tri_cp.begin(), rr.tri_cp.end());
@@ -2254,14 +3252,16 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                     done.updated_cache.n_actual_prism_cells = cfd_mesh.prism_bl_cells;
                     done.updated_cache.integrated_cl = cfd_res.cl;
                     done.updated_cache.integrated_cd = cfd_res.cd;
-                    done.updated_cache.cfd_ref_dynamic_pressure_pa = q_ref_cfd;
+                    done.updated_cache.cfd_ref_dynamic_pressure_pa = pressure_scale_available ? cp_scale_pa : 0.0;
                     done.updated_cache.cfd_ref_pressure_pa = 0.0;
                     done.updated_cache.peak_suction_cp = cfd_res.peak_suction_cp;
                     done.updated_cache.panel_cp = cfd_res.tri_cp;
                 }
-                if (cfd_res.valid) {
+                if (rans_ok || cfd_res.valid) {
+                    const auto &velocity = rans_ok ? done.updated_cache.last_unstruct_rans.cell_vel_m_s
+                                                   : cfd_res.cell_vel_m_s;
                     done.updated_cache.streamlines_3d.clear();
-                    if (!cfd_res.cell_vel_m_s.empty() && !cfd_mesh.cells.empty()) {
+                    if (velocity.size() == cfd_mesh.cells.size() && !velocity.empty()) {
                         std::array<double, 3> bmin{1e9, 1e9, 1e9}, bmax{-1e9, -1e9, -1e9};
                         for (const auto &vp_pt : v_pos) {
                             for (int d = 0; d < 3; ++d) { bmin[d] = std::min<double>(bmin[d], vp_pt[d]); bmax[d] = std::max<double>(bmax[d], vp_pt[d]); }
@@ -2280,7 +3280,7 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                                         const double d2 = (cc[0] - p[0]) * (cc[0] - p[0]) + (cc[1] - p[1]) * (cc[1] - p[1]) + (cc[2] - p[2]) * (cc[2] - p[2]);
                                         if (d2 < bd2) { bd2 = d2; best_c = ci; }
                                     }
-                                    const auto &uv = cfd_res.cell_vel_m_s[best_c];
+                                    const auto &uv = velocity[best_c];
                                     const double um = std::max(0.5, std::sqrt(uv[0] * uv[0] + uv[1] * uv[1] + uv[2] * uv[2]));
                                     const double ds = (0.09 * char_l) / um;
                                     p[0] += uv[0] * ds; p[1] += uv[1] * ds; p[2] += uv[2] * ds;
@@ -2290,7 +3290,11 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                         }
                     }
                 }
-                if (fea_res.valid && !fea_mesh.quad_faces.empty()) {
+                done.updated_cache.last_conformal_fea_res.termination_reason = fea_res.termination_reason;
+                if (stress_available) {
+                    done.updated_cache.structural_loaded_from_cfd =
+                        fea_cfg.load_source == lab::StructuralLoadSource::CfdSurfacePressure;
+                    done.updated_cache.structural_solver_label = "Native Conformal C3D8I FEM";
                     done.updated_cache.has_conformal_fea = true;
                     done.updated_cache.last_conformal_fea_res = fea_res;
                     done.updated_cache.n_solid_elems = fea_res.n_elements;
@@ -2323,41 +3327,137 @@ void AppWorkbench::run_conformal_3d_arbitrary_solve_cpp() {
                         done.updated_cache.panel_vm_mpa[t] = fea_res.quad_vm_mpa[best_q];
                     }
                 }
-                char msg[300];
+                // Report only the fields actually produced by each participant.
                 const auto &rr = done.updated_cache.last_unstruct_rans;
-                if (rr.valid) {
-                    std::snprintf(msg, sizeof(msg),
-                                  "Comp-RANS Conformal [%s]: CL=%.3f CD=%.4f m_imb=%.2f%% clamps=%d | FEA VM=%.1f MPa",
-                                  rr.termination_reason.c_str(), rr.cl, rr.cd, rr.global_mass_imbalance_pct,
-                                  rr.clamp_activations, fea_res.peak_von_mises_mpa);
+                auto &cache = done.updated_cache;
+                char fluid[240], structure[160];
+                if (transient) {
+                    cache.aero_solver_label = "Native Conformal Transient RANS";
+                    std::snprintf(fluid, sizeof(fluid), "Transient RANS: %zu volume samples to %.6g s (DEVELOPMENT)",
+                                  rr.transient_samples.size(), rr.sim_time_s);
+                } else if (rr.valid) {
+                    cache.aero_solver_label = "Native Conformal Unstruct Comp-RANS";
+                    std::snprintf(fluid, sizeof(fluid), "Comp-RANS Conformal [%s] m_imb=%.2f%% clamps=%d",
+                                  rr.termination_reason.c_str(), rr.global_mass_imbalance_pct, rr.clamp_activations);
+                } else if (cfd_res.valid) {
+                    cache.aero_solver_label = "Native Conformal Potential Screening";
+                    std::snprintf(fluid, sizeof(fluid), "Potential Screening Conformal: CFD=%d cells", cfd_res.n_cells);
                 } else {
-                    std::snprintf(msg, sizeof(msg),
-                                  "Potential Screening Conformal: CFD=%d cells (CL=%.3f CD=%.4f) | FEA=%d elems (VM=%.1f MPa)",
-                                  cfd_res.n_cells, cfd_res.cl, cfd_res.cd, fea_res.n_elements,
-                                  fea_res.peak_von_mises_mpa);
+                    std::snprintf(fluid, sizeof(fluid), "CFD unavailable");
                 }
-                done.updated_cache.structural_material_id = fea_cfg.material_id;
-                done.updated_cache.structural_youngs_modulus_pa = fea_cfg.youngs_modulus_pa;
-                done.updated_cache.aero_solver_label = rr.valid ? "Native Conformal Unstruct Comp-RANS" : "Native Conformal Potential Screening";
-                done.updated_cache.structural_solver_label = "Native Conformal C3D8I FEM";
-                done.updated_cache.status_summary = msg;
-                done.export_banner = msg;
-                done.suggested_shading = ShadingMode::StressVonMises;
+                std::string summary = fluid;
+                if (done.rans_attempted && !rr.valid) {
+                    summary += " | RANS failed: " + rr.termination_reason;
+                }
+                if (std::isfinite(cache.integrated_cl) && std::isfinite(cache.integrated_cd)) {
+                    std::snprintf(fluid, sizeof(fluid), " CL=%.3f CD=%.4f", cache.integrated_cl, cache.integrated_cd);
+                    summary += fluid;
+                } else if (refined_frame_flow && rr.valid) {
+                    summary += " | Pressure screening field available";
+                }
+                if (stress_available) {
+                    cache.structural_material_id = fea_cfg.material_id;
+                    cache.structural_youngs_modulus_pa = fea_cfg.youngs_modulus_pa;
+                    std::snprintf(structure, sizeof(structure), "FEA VM=%.5g MPa [%s]",
+                                  cache.peak_vm_mpa, fea_res.termination_reason.c_str());
+                } else {
+                    std::snprintf(structure, sizeof(structure), "FEA unavailable [%s]", fea_res.termination_reason.c_str());
+                }
+                cache.status_summary = transient ? summary : summary + " | " + structure;
+                done.export_banner = cache.status_summary;
+                done.suggested_shading = stress_available ? ShadingMode::StressVonMises :
+                    (cache.panel_cp.empty() ? ShadingMode::ShadedEdges : ShadingMode::SurfaceCp);
+                if (cfd_res.valid) cache.last_conformal_potential = std::move(cfd_res);
             }
         }
         {
             std::lock_guard<std::mutex> lk(native_solver_mutex_);
             pending_native_solve_ = std::move(done);
         }
-        native_solver_busy_.store(false);
     });
+}
+
+void AppWorkbench::consume_screening_result() {
+    if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {
+        const std::uint64_t cur_rev = compute_design_revision_hash(params);
+        const bool stale_or_other_proj =
+            cfd_fea_cache.project_id != doc_meta.project_id ||
+            cfd_fea_cache.panel_cp.size() != analysis_scene.indices.size() / 3 ||
+            cfd_fea_cache.analysis_mesh_sha256.empty() ||
+            cfd_fea_cache.engineering_input_sha256.empty() ||
+            (cfd_fea_cache.design_rev_hash != cur_rev) ||
+            (!cfd_fea_cache.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
+             cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
+            (!cfd_fea_cache.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
+             cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
+        if (stale_or_other_proj) {
+            cfd_fea_cache = EmbeddedCfdFeaCache{};
+            export_banner = "Discarded stale or cross-project 3D CFD/FEA job";
+        } else {
+            export_banner = cfd_fea_cache.status_summary;
+            if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
+                shading_mode = ShadingMode::SurfaceCp;
+            }
+            StudyLineageRecord rec;
+            rec.study_id = lab::generate_uuid_v4();
+            rec.kind = "Python VLM+FEA Screening";
+            rec.solver_label = cfd_fea_cache.aero_solver_label;
+            rec.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
+            rec.analysis_mesh_sha256 = cfd_fea_cache.analysis_mesh_sha256;
+            rec.request_sha256 = cfd_fea_cache.request_sha256;
+            rec.computational_mesh_sha256 = cfd_fea_cache.computational_mesh_sha256;
+            rec.boundary_conditions_sha256 = cfd_fea_cache.boundary_conditions_sha256;
+            rec.result_sha256 = cfd_fea_cache.result_sha256;
+            cfd_fea_cache.cfd_result_sha256 = rec.result_sha256;
+            rec.document_revision = doc_meta.document_revision;
+            rec.execution_status = "COMPLETED";
+            rec.field_available = cfd_fea_cache.has_field;
+            rec.iterative_status = "NOT_APPLICABLE";
+            rec.accepted = false;
+            cfd_fea_cache.active_study_id = rec.study_id;
+            rec.summary = cfd_fea_cache.status_summary;
+            lab::DocumentEvidenceRecord ev;
+            ev.evidence_id = cfd_fea_cache.active_study_id;
+            ev.status = "CURRENT";
+            ev.qualification_state = "DEVELOPMENT";
+            ev.solver_id = "python_vlm_fea_screening";
+            ev.document_revision = doc_meta.document_revision;
+            ev.revision_id = doc_meta.revision_id;
+            ev.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
+            ev.summary = cfd_fea_cache.status_summary;
+            {
+                lab::json::Value m{lab::json::Object{}};
+                m.set("execution_status", rec.execution_status);
+                m.set("field_available", rec.field_available);
+                m.set("iterative_convergence_status", rec.iterative_status);
+                m.set("discretization_verified", false);
+                m.set("physical_validation_status", "UNVALIDATED_CUSTOM");
+                m.set("request_sha256", cfd_fea_cache.request_sha256);
+                m.set("computational_mesh_sha256", cfd_fea_cache.computational_mesh_sha256);
+                m.set("boundary_conditions_sha256", cfd_fea_cache.boundary_conditions_sha256);
+                m.set("kind_label", "Python VLM+FEA Screening");
+                m.set("solver_label", cfd_fea_cache.aero_solver_label);
+                m.set("analysis_mesh_sha256", cfd_fea_cache.analysis_mesh_sha256);
+                if (!cfd_fea_cache.result_sha256.empty()) m.set("result_sha256", cfd_fea_cache.result_sha256);
+                if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
+                if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
+                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
+                if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
+                ev.metrics = std::move(m);
+            }
+            doc_meta.evidence_records.push_back(std::move(ev));
+            study_history.push_back(std::move(rec));
+        }
+        rebuild_geometry();
+    }
 }
 
 void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     (void)fb_w;
     (void)fb_h;
     autosave_accum_s_ += dt_s;
-    if (autosave_accum_s_ >= 15.0f) {
+    // Saving while the user considers recovery would replace the snapshot being offered.
+    if (autosave_accum_s_ >= 15.0f && pending_lifecycle_action != PendingLifecycleAction::RestoreRecovery) {
         autosave_accum_s_ = 0.0f;
         autosave_session();
     }
@@ -2381,68 +3481,18 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         }
         rebuild_geometry();
     }
-    if (ipc_ && ipc_->consume_pending_cfd_fea(cfd_fea_cache)) {
-        const std::uint64_t cur_rev = compute_design_revision_hash(params);
-        const bool stale_or_other_proj =
-            (!cfd_fea_cache.project_id.empty() && cfd_fea_cache.project_id != doc_meta.project_id) ||
-            (cfd_fea_cache.design_rev_hash != cur_rev) ||
-            (!cfd_fea_cache.engineering_input_sha256.empty() && !doc_meta.engineering_input_sha256.empty() &&
-             cfd_fea_cache.engineering_input_sha256 != doc_meta.engineering_input_sha256) ||
-            (!cfd_fea_cache.analysis_mesh_sha256.empty() && !analysis_scene.analysis_mesh_sha256.empty() &&
-             cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
-        if (stale_or_other_proj) {
-            cfd_fea_cache = EmbeddedCfdFeaCache{};
-            export_banner = "Discarded stale or cross-project 3D CFD/FEA job";
+    if (queued_occt_ && ipc_ && !ipc_->is_busy()) {
+        const auto request = std::move(*queued_occt_);
+        queued_occt_.reset();
+        if (request.project_id == doc_meta.project_id && request.revision_id == doc_meta.revision_id &&
+            request.document_revision == doc_meta.document_revision &&
+            request.input_sha256 == doc_meta.engineering_input_sha256) {
+            trigger_freeform_occt_build();
         } else {
-            export_banner = cfd_fea_cache.status_summary;
-            if (shading_mode == ShadingMode::ShadedEdges || shading_mode == ShadingMode::ShadedOnly) {
-                shading_mode = ShadingMode::SurfaceCp;
-            }
-            StudyLineageRecord rec;
-            rec.study_id = lab::generate_uuid_v4();
-            rec.kind = "Python VLM+FEA Screening";
-            rec.solver_label = cfd_fea_cache.aero_solver_label;
-            rec.engineering_input_sha256 = !cfd_fea_cache.engineering_input_sha256.empty()
-                                               ? cfd_fea_cache.engineering_input_sha256
-                                               : doc_meta.engineering_input_sha256;
-            cfd_fea_cache.engineering_input_sha256 = rec.engineering_input_sha256;
-            rec.analysis_mesh_sha256 = !cfd_fea_cache.analysis_mesh_sha256.empty()
-                                           ? cfd_fea_cache.analysis_mesh_sha256
-                                           : analysis_scene.analysis_mesh_sha256;
-            cfd_fea_cache.analysis_mesh_sha256 = rec.analysis_mesh_sha256;
-            rec.document_revision = doc_meta.document_revision;
-            rec.converged = cfd_fea_cache.has_field;
-            rec.accepted = false;
-            cfd_fea_cache.active_study_id = rec.study_id;
-            rec.summary = cfd_fea_cache.status_summary;
-            study_history.push_back(std::move(rec));
-
-            lab::DocumentEvidenceRecord ev;
-            ev.evidence_id = cfd_fea_cache.active_study_id;
-            ev.status = "CURRENT";
-            ev.qualification_state = "DEVELOPMENT";
-            ev.solver_id = "python_vlm_fea_screening";
-            ev.document_revision = doc_meta.document_revision;
-            ev.revision_id = doc_meta.revision_id;
-            ev.engineering_input_sha256 = cfd_fea_cache.engineering_input_sha256;
-            ev.summary = cfd_fea_cache.status_summary;
-            {
-                lab::json::Value m{lab::json::Object{}};
-                m.set("converged", cfd_fea_cache.has_field);
-                m.set("kind_label", "Python VLM+FEA Screening");
-                m.set("solver_label", cfd_fea_cache.aero_solver_label);
-                m.set("analysis_mesh_sha256", cfd_fea_cache.analysis_mesh_sha256);
-                if (!cfd_fea_cache.result_sha256.empty()) m.set("result_sha256", cfd_fea_cache.result_sha256);
-                if (std::isfinite(cfd_fea_cache.integrated_cl)) m.set("cl", cfd_fea_cache.integrated_cl);
-                if (std::isfinite(cfd_fea_cache.integrated_cd)) m.set("cd", cfd_fea_cache.integrated_cd);
-                if (std::isfinite(cfd_fea_cache.peak_vm_mpa)) m.set("peak_vm_mpa", cfd_fea_cache.peak_vm_mpa);
-                if (std::isfinite(cfd_fea_cache.max_disp_mm)) m.set("max_disp_mm", cfd_fea_cache.max_disp_mm);
-                ev.metrics = std::move(m);
-            }
-            doc_meta.evidence_records.push_back(std::move(ev));
+            export_banner = brep_cache.status_summary = "Skipped superseded OCCT request. Rebuild the current revision.";
         }
-        rebuild_geometry();
     }
+    consume_screening_result();
     {
         std::optional<PendingNativeSolve> ready;
         {
@@ -2487,8 +3537,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
                 params.rc_pitch = std::cos(params.motion_study_time_s * 1.9f) * 0.6f;
             }
         }
-        scene = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
-                            SceneBuildPurpose::Presentation, &graphics, &custom_part_appearance);
+        rebuild_display_mesh();
         if (viewport_) {
             viewport_->upload_scene(scene);
         }
@@ -2567,6 +3616,9 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { trigger_freeform_occt_build(); });
+    if (freeform_ui.open_window && compute_design_revision_hash(params) != last_engineering_rev_hash_) {
+        rebuild_geometry();
+    }
     draw_standard_library_window(
         lib_mates_ui, params, evidence, export_banner,
         [this]() { push_undo_snapshot(); },
@@ -2576,27 +3628,45 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_engineering_suites_window(
-        params, evidence, cfd_fea_cache, scene, shading_mode, ipc_.get(), export_banner,
+        engineering_suite, params, evidence, cfd_fea_cache, analysis_scene, shading_mode, ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { run_viscous_3d_cfd_cpp(); },
         [this]() { run_nonlinear_fea_cpp(); },
         [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
+        [this]() { export_viscous_field(false); },
         &doc_meta);
     draw_unified_workflow_panel(
         params, scene, freeform_ui, cfd_fea_cache, shading_mode, viewport_.get(), ipc_.get(), export_banner,
         [this]() { rebuild_geometry(); },
         [this]() { trigger_embedded_cfd_fea_solve(); },
-        [this]() { run_conformal_3d_arbitrary_solve_cpp(); });
-    draw_control_node_editor_window(params, ipc_.get(), export_banner);
-    draw_y145_drawing_sheet_window(params, scene, ipc_.get(), export_banner);
+        [this]() { run_conformal_3d_arbitrary_solve_cpp(); },
+        [this]() { export_viscous_field(true); },
+        [this]() { draw_transient_pressure_control(); });
+    if (params.open_node_editor) {
+        auto edited = params;
+        draw_control_node_editor_window(edited, ipc_.get(), export_banner);
+        params.open_node_editor = edited.open_node_editor;
+        if (params.ctrl_output_node_id != edited.ctrl_output_node_id || params.ctrl_nodes != edited.ctrl_nodes) {
+            const auto id = ImGui::GetActiveID();
+            const bool finishing_drag = !id && control_edit_id_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            if (!finishing_drag && (!id || id != control_edit_id_)) push_undo_snapshot();
+            control_edit_id_ = id;
+            params.ctrl_nodes = std::move(edited.ctrl_nodes);
+            params.ctrl_output_node_id = edited.ctrl_output_node_id;
+            rebuild_geometry();
+        } else if (!ImGui::IsAnyItemActive()) {
+            control_edit_id_ = 0;
+        }
+    }
+    draw_y145_drawing_sheet_window(drawing_sheet_, doc_meta.project_id, params, analysis_scene, ipc_.get(), export_banner);
     draw_parametric_variables_window(
         params,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_python_console_window(params, ipc_.get(), export_banner);
-    draw_live_polar_and_convergence_window(params, cfd_fea_cache, cfd_cancel_flag);
-    draw_peer_sharing_and_hub_window(params, scene, cfd_fea_cache, ipc_.get(), export_banner, [this]() { rebuild_geometry(); });
+    draw_live_polar_and_convergence_window(params, cfd_fea_cache, cfd_cancel_flag, export_banner);
+    draw_peer_sharing_and_hub_window();
     draw_tutorial_gallery_window(
         params, scene, evidence, cfd_fea_cache, viewport_.get(), ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },
@@ -2610,73 +3680,101 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
     draw_modals();
 }
 
-void AppWorkbench::record_macro_action(const std::string &py_stmt) {
-    if (!py_stmt.empty() && macro_journal_.size() < 256) {
-        macro_journal_.push_back(py_stmt);
+void AppWorkbench::record_cfd_macro(double airspeed_m_s, double alpha_deg) {
+    if (macro_journal_.size() >= 256) {
+        macro_overflow_ = true;
+        return;
     }
+    macro_journal_.push_back({airspeed_m_s, alpha_deg});
 }
 
-bool AppWorkbench::save_macro_script() const {
-    const auto jdir = lab::resolve_writable_state_dir(repo_root_, "journals");
-    std::error_code ec;
-    lab::create_directories_long_safe(jdir, ec);
-    const auto dst = jdir / "session_macro.py";
-    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << "\"\"\"Recorded Aerodynamics Lab SDK Macro Journal.\"\"\"\n"
-        << "from aerolab import AerolabSession\n\n"
-        << "session = AerolabSession()\n";
+bool AppWorkbench::save_macro_script(const std::filesystem::path &path, std::string &error) const {
+    error.clear();
     if (macro_journal_.empty()) {
-        ofs << "res_cfd = session.solve_viscous_cfd(airspeed_m_s=" << params.airspeed_m_s << ", alpha_deg=" << params.alpha_deg << ")\n";
-        ofs << "res_fea = session.solve_nonlinear_fea()\n";
-    } else {
-        for (const auto &line : macro_journal_) {
-            ofs << line << "\n";
+        error = "No viscous CFD inputs recorded this session. No macro saved.";
+        return false;
+    }
+    if (macro_overflow_) {
+        error = "Session exceeds the 256 CFD input limit. No partial macro saved.";
+        return false;
+    }
+    std::ostringstream script;
+    script.imbue(std::locale::classic());
+    script << std::setprecision(std::numeric_limits<double>::max_digits10)
+           << "# DEVELOPMENT screening only. Recorded session airspeeds and angles of attack.\n"
+           << "# SDK defaults supply the remaining inputs. Native geometry, mesh, solver settings,\n"
+           << "# convergence, results and other actions are excluded. This cannot replay a native study.\n"
+           << "from aerolab import AerolabSession\n\n"
+           << "session = AerolabSession()\n";
+    for (const auto &input : macro_journal_) {
+        if (!std::isfinite(input.airspeed_m_s) || input.airspeed_m_s <= 0 || !std::isfinite(input.alpha_deg)) {
+            error = "Recorded CFD inputs are outside SDK support. No macro saved.";
+            return false;
+        }
+        script << "session.solve_viscous_cfd(airspeed_m_s=" << input.airspeed_m_s
+               << ", alpha_deg=" << input.alpha_deg << ")\n";
+    }
+    if (!script || !lab::atomic_write_file(path, script.str()).ok) {
+        error = "Failed to save session macro.";
+        return false;
+    }
+    return true;
+}
+
+bool FunctionKeys::matches(const std::string &binding, const std::string &pressed, int modifiers) {
+    return modifiers == 0 && binding == pressed &&
+           std::find(allowed.begin(), allowed.end(), pressed) != allowed.end();
+}
+
+bool FunctionKeys::valid() const {
+    std::set<std::string> unique;
+    for (const auto *key : {&cut, &zebra, &flow, &structural}) {
+        if (!matches(*key, *key, 0) || !unique.insert(*key).second) return false;
+    }
+    return true;
+}
+
+void FunctionKeys::rebind(std::string &binding, const std::string &choice) {
+    if (!matches(choice, choice, 0)) return;
+    for (auto *key : {&cut, &zebra, &flow, &structural}) {
+        if (*key == choice) {
+            binding.swap(*key);
+            return;
         }
     }
-    ofs << "session.export_html_report({'project_name': '" << params.project_name
-        << "', 'wingspan_m': " << params.wingspan_m << ", 'airspeed_m_s': " << params.airspeed_m_s << "})\n";
-    return ofs.good();
+    binding = choice;
 }
 
 bool AppWorkbench::save_keymap() const {
+    if (!keys.valid()) return false;
     const auto cfg_dir = lab::resolve_writable_state_dir(repo_root_, "config");
     std::error_code ec;
     lab::create_directories_long_safe(cfg_dir, ec);
-    const auto dst = cfg_dir / "keymap.json";
-    std::ofstream ofs(lab::to_fs_path(dst), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << "{\n"
-        << "  \"command_palette\": \"Ctrl+K\",\n"
-        << "  \"cut_view\": \"" << key_cut_view << "\",\n"
-        << "  \"zebra\": \"" << key_zebra << "\",\n"
-        << "  \"viscous_cfd\": \"" << key_viscous_cfd << "\",\n"
-        << "  \"nonlinear_fea\": \"" << key_nl_fea << "\"\n"
-        << "}\n";
-    return ofs.good();
+    if (ec) return false;
+    const lab::json::Object obj{
+        {"command_palette", "Ctrl+K"}, {"cut_view", keys.cut}, {"zebra", keys.zebra},
+        {"viscous_cfd", keys.flow}, {"nonlinear_fea", keys.structural}};
+    return lab::atomic_write_file(cfg_dir / "keymap.json", lab::json::serialize_pretty(obj)).ok;
 }
 
 void AppWorkbench::load_or_init_keymap() {
     const auto src = lab::resolve_writable_state_dir(repo_root_, "config") / "keymap.json";
     std::ifstream ifs(lab::to_fs_path(src));
     if (!ifs.is_open()) {
-        save_keymap();
+        std::error_code ec;
+        if (std::filesystem::exists(lab::to_fs_path(src), ec) || ec || !save_keymap())
+            export_banner = "Keymap unavailable. Current shortcuts retained.";
         return;
     }
     const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    auto extract_val = [&](const char *k, std::string &dst) {
-        const std::string pat = std::string("\"") + k + "\"";
-        const auto pos = txt.find(pat);
-        if (pos == std::string::npos) return;
-        const auto q1 = txt.find('"', txt.find(':', pos) + 1);
-        if (q1 == std::string::npos) return;
-        const auto q2 = txt.find('"', q1 + 1);
-        if (q2 != std::string::npos && q2 > q1 + 1) dst = txt.substr(q1 + 1, q2 - q1 - 1);
+    const auto obj = lab::json::parse(txt);
+    const auto read = [&](const char *name) {
+        const auto *field = obj ? obj->find(name) : nullptr;
+        return field ? field->get_string() : std::string{};
     };
-    extract_val("cut_view", key_cut_view);
-    extract_val("zebra", key_zebra);
-    extract_val("viscous_cfd", key_viscous_cfd);
-    extract_val("nonlinear_fea", key_nl_fea);
+    FunctionKeys candidate{read("cut_view"), read("zebra"), read("viscous_cfd"), read("nonlinear_fea")};
+    if (candidate.valid()) keys = candidate;
+    else export_banner = "Invalid or conflicting keymap. Current shortcuts retained.";
 }
 
 bool AppWorkbench::export_viewport_png(const std::string &path) {
@@ -2686,6 +3784,7 @@ bool AppWorkbench::export_viewport_png(const std::string &path) {
 }
 
 bool AppWorkbench::has_unsaved_changes() const {
+    if (restored_without_saved_baseline_) return true;
     if (!last_saved_doc_sha_.empty()) {
         const std::string cur_txt = WorkerIPC::build_document_v2_json(
             params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout);
@@ -2696,35 +3795,67 @@ bool AppWorkbench::has_unsaved_changes() const {
     return !undo_stack_.empty();
 }
 
+void AppWorkbench::request_lifecycle_action(PendingLifecycleAction action) {
+    pending_lifecycle_action = action;
+    if (has_unsaved_changes()) show_unsaved_guard_modal = true;
+    else finish_pending_action();
+}
+
 void AppWorkbench::request_new_project(VehicleFamily family) {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::NewProject;
-        pending_new_family = family;
-        show_unsaved_guard_modal = true;
-    } else {
-        new_project(family);
-    }
+    pending_new_family = family;
+    request_lifecycle_action(PendingLifecycleAction::NewProject);
 }
 
 void AppWorkbench::request_open_project_dialog() {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::OpenProject;
-        show_unsaved_guard_modal = true;
-    } else {
-        const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
-        if (!path.empty()) {
-            open_project_file(std::filesystem::path(path));
-        }
-    }
+    request_lifecycle_action(PendingLifecycleAction::OpenProject);
 }
 
 void AppWorkbench::request_app_exit_guarded() {
-    if (has_unsaved_changes()) {
-        pending_lifecycle_action = PendingLifecycleAction::ExitApp;
-        show_unsaved_guard_modal = true;
-    } else {
-        request_app_exit = true;
+    request_lifecycle_action(PendingLifecycleAction::ExitApp);
+}
+
+void AppWorkbench::request_version_restore(const lab::DocumentVersionEntry &entry) {
+    pending_version_ = entry;
+    request_lifecycle_action(PendingLifecycleAction::RestoreVersion);
+}
+
+void AppWorkbench::request_recovery_restore() {
+    request_lifecycle_action(PendingLifecycleAction::RestoreRecovery);
+}
+
+void AppWorkbench::cancel_pending_action() {
+    pending_peer_.reset();
+    pending_lifecycle_action = PendingLifecycleAction::None;
+    pending_version_ = {};
+    show_unsaved_guard_modal = false;
+}
+
+void AppWorkbench::finish_pending_action() {
+    switch (pending_lifecycle_action) {
+    case PendingLifecycleAction::ForkBundle:
+        finish_peer_fork();
+        break;
+    case PendingLifecycleAction::NewProject:
+        new_project(pending_new_family);
+        break;
+    case PendingLifecycleAction::OpenProject: {
+        const auto path = native_open_file_dialog("Aerodynamics Lab Project", "json");
+        if (!path.empty()) open_project_file(std::filesystem::path(path));
+        break;
     }
+    case PendingLifecycleAction::ExitApp:
+        request_app_exit = true;
+        break;
+    case PendingLifecycleAction::RestoreVersion:
+        restore_version_snapshot(pending_version_);
+        break;
+    case PendingLifecycleAction::RestoreRecovery:
+        restore_last_session();
+        break;
+    case PendingLifecycleAction::None:
+        break;
+    }
+    cancel_pending_action();
 }
 
 void AppWorkbench::apply_graphics_preset(GraphicsQualityPreset preset) {
@@ -2876,7 +4007,8 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
             measure_ui.face0 = fid;
             measure_ui.has_p0 = true;
             measure_ui.has_p1 = false;
-            export_banner = "Measure Point 1 set (Face #" + std::to_string(fid) + ") - click second point.";
+            measure_ui.banner = fid < 0 ? "Preview point selected. Click a second point."
+                                        : "Face #" + std::to_string(fid) + " selected. Click a second point.";
         } else {
             measure_ui.p1 = best_pos;
             measure_ui.n1 = best_n;
@@ -2893,8 +4025,9 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
             char mbuf[128];
             std::snprintf(mbuf, sizeof(mbuf), "Measured: %.2f mm (Angle: %.1f deg)",
                           measure_ui.last_distance_m * 1000.0f, measure_ui.last_angle_deg);
-            export_banner = mbuf;
+            measure_ui.banner = mbuf;
         }
+        export_banner = measure_ui.banner;
         return;
     }
 
@@ -2903,7 +4036,7 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
     picked_solid_id_view = sid;
     if (sid != 0u) {
         for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
-            if (scene.assembly_parts[i].solid_id == sid) {
+            if (scene.assembly_parts[i].owns_solid(sid)) {
                 selected_part_idx = i;
                 break;
             }

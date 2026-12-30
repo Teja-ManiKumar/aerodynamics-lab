@@ -190,9 +190,17 @@ def generate_cnc_gcode(
     spindle_rpm: int = 14000,
     output_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate deterministic 3-axis CNC roughing/finishing ISO G-code (.nc) for CAD aerospace parts."""
+    """Generate a rectangular raster example, without machining or clearance qualification."""
+    if not part_name.isprintable() or not part_name.strip():
+        raise ValueError("CAM example requires a single-line part name")
+    comment_name = part_name.translate(str.maketrans("()", "[]"))
+    if not all(math.isfinite(v) and v > 0.0 for v in (span_mm, chord_mm, stepover_mm, cut_depth_mm, feed_mm_min, spindle_rpm)):
+        raise ValueError("CAM dimensions, rates and depth must be positive and finite")
+    if stepover_mm < 1.0 or span_mm / stepover_mm > 100000:
+        raise ValueError("Unsupported CAM preview step or work budget")
     lines = [
-        f"(AerodynamicsLab CAM Post-Processor | Part: {part_name})",
+        "(SIMULATION EXAMPLE ONLY - rectangular fixture - machine setup unverified)",
+        f"(AerodynamicsLab CAM Post-Processor | Part: {comment_name})",
         "G21 G90 G17 (Metric, Absolute, XY Plane)",
         f"S{spindle_rpm} M3 (Spindle CW)",
         "G0 Z15.000",
@@ -213,6 +221,8 @@ def generate_cnc_gcode(
         "part_name": part_name,
         "line_count": len(lines),
         "tool_passes": n_passes + 1,
+        "classification": "SIMULATION_EXAMPLE_ONLY",
+        "machine_clearance_verified": False,
         "gcode_preview": lines[:10],
         "output_path": str(output_path) if output_path else None,
     }

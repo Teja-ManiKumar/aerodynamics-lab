@@ -6,30 +6,30 @@
   "packs": [
     {
       "id": "swept_uav_misra_starter",
-      "title": "Swept Fixed-Wing UAV + MISRA-C Pitch Hold",
+      "title": "Swept UAV wing",
       "author_handle": "aerolab_core",
       "parent_sha256": "root",
       "validation_status": "UNVALIDATED_CUSTOM",
-      "summary": "Open-format 1.8m swept wing AP214 STEP + 24-block control graph C99 + VLM polar seed.",
-      "download_url": "https://raw.githubusercontent.com/god88844-hub/aerodynamics-lab/main/examples/bundles/swept_uav_misra_starter.aerobundle"
+      "summary": "1.8 m span, 18 deg sweep. Imports wing geometry into a fixed-wing draft.",
+      "download_url": "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/examples/bundles/swept_uav_misra_starter.aerobundle"
     },
     {
       "id": "ducted_vtol_mrf_seed",
-      "title": "Coaxial Ducted VTOL Tiltrotor + MRF RANS Seed",
+      "title": "VTOL wing reference",
       "author_handle": "aerolab_core",
       "parent_sha256": "root",
       "validation_status": "UNVALIDATED_CUSTOM",
-      "summary": "Multi-frame sliding MRF rotor zone + C3D10 bulkhead stress seed in a signed .aerobundle.",
-      "download_url": "https://raw.githubusercontent.com/god88844-hub/aerodynamics-lab/main/examples/bundles/ducted_vtol_mrf_seed.aerobundle"
+      "summary": "1.4 m span, 6 deg sweep. Imports wing geometry into a fixed-wing draft.",
+      "download_url": "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/examples/bundles/ducted_vtol_mrf_seed.aerobundle"
     },
     {
       "id": "crm_airfoil_vsp3_benchmark",
-      "title": "Transonic Airfoil + OpenVSP .vsp3 Geometry Seed",
+      "title": "Transonic wing reference",
       "author_handle": "aerolab_core",
       "parent_sha256": "root",
-      "validation_status": "DEVELOPMENT",
-      "summary": "Parametric supercritical airfoil + OpenVSP v3 interchange file for zero-server peer remixing.",
-      "download_url": "https://raw.githubusercontent.com/god88844-hub/aerodynamics-lab/main/examples/bundles/crm_airfoil_vsp3_benchmark.aerobundle"
+      "validation_status": "UNVALIDATED_CUSTOM",
+      "summary": "2.4 m span, 35 deg sweep. Imports wing geometry into a fixed-wing draft.",
+      "download_url": "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/examples/bundles/crm_airfoil_vsp3_benchmark.aerobundle"
     }
   ]
 }

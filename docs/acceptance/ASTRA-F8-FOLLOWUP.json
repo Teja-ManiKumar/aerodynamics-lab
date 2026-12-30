@@ -1,0 +1,188 @@
+{
+  "schema": "astra_f8_followup_1",
+  "production_source": "5b03013350da7db895fd41f358413db7822c4ae7",
+  "qualification": "restricted engineering evaluation",
+  "independent_physical_acceptances": 0,
+  "exact_source_remote_ci": "unrun",
+  "package": {
+    "source": "5b03013350da7db895fd41f358413db7822c4ae7",
+    "source_worktree_dirty": false,
+    "runtime": "capability_verified",
+    "archive_sha256": "8ca43d3f7d7e396d17f66a29335245de29fe1a8c013fc59646a18c7bffbd5b5f",
+    "executable_sha256": "8bd8322330e6d3711499f618fc3ecf6ced084b1dd91d4496b3d36a299bc4c023",
+    "zip_entries": 12707,
+    "verified_payloads": 12705,
+    "verified_trackable_sources": 354,
+    "signature": "NotSigned"
+  },
+  "suites": {
+    "native": {
+      "total": 18,
+      "passed": 18,
+      "failures": [],
+      "skipped": 0,
+      "exit": 0,
+      "seconds": 1941.666342
+    },
+    "backend": {
+      "total": 1730,
+      "passed": 1697,
+      "failures": [],
+      "skipped": 33,
+      "exit": 0,
+      "seconds": 4105.0529237
+    },
+    "graphics": {
+      "total": 1,
+      "passed": 1,
+      "failures": [],
+      "skipped": 0,
+      "exit": 0,
+      "seconds": 47.2433309
+    },
+    "workers": {
+      "total": 36,
+      "passed": 36,
+      "failures": [],
+      "skipped": 0
+    },
+    "cad_acceptance": {
+      "total": 5,
+      "passed": 5,
+      "failures": [],
+      "skipped": 0
+    },
+    "cad_project": {
+      "passed": 77
+    },
+    "wsl_native": {
+      "total": 1,
+      "passed": 1,
+      "failures": [],
+      "skipped": 0,
+      "command_exit": 0,
+      "rendered_presets": [
+        "part",
+        "fixed-wing"
+      ],
+      "executable_sha256": "ab35220f3b9ddd00d0e19a4f177a01eaafbba41a490b5333a7ccce79e859ef45"
+    }
+  },
+  "desktop": {
+    "source": "5b03013350da7db895fd41f358413db7822c4ae7",
+    "tested_controls": [
+      "Open Project",
+      "Save Version Snapshot",
+      "Part Length +",
+      "Save Project",
+      "Restore Version Snapshot",
+      "Exit",
+      "Save & Continue"
+    ],
+    "opened_fixture": "RC20 synthetic rounded plate via native file chooser in isolated profile",
+    "old_length_m": 0.25,
+    "edited_length_m": 0.2549999952316284,
+    "restored_length_m": 0.25,
+    "primary_preserved_until_save": true,
+    "historical_snapshot_preserved": true,
+    "primary_matched_historical_bytes_after_save": true,
+    "study_ids": [
+      "35a0fc4d-21eb-4fb9-871d-7961a4e31fc2",
+      "f18a74a2-64d3-4a09-8a7d-a0dbe3a59a74"
+    ],
+    "live_field_observation": "Field Not Solved",
+    "unsaved_guard_observed": true,
+    "sample_count": 132,
+    "sample_responsive": 132,
+    "peak_sampled_working_set_bytes": 314507264.0,
+    "elapsed_seconds": 165.670581,
+    "exit": 0
+  },
+  "packaged_assets": {
+    "interpreter_sha256": "79da12a25593240a25a214c3de88bcec67c93d2641d8a9bfd1d329bfdf7a27b5",
+    "asset_service_sha256": "d5ff8d4a0f10fb7f10eeb53c61d0903854327f4d7b33f3082fcc4838d293bb41",
+    "workflow_sha256": "fece3bb9d0cb01afc4d503fd27342fa2c1c3ee1954bbaa8fdb20dcae78e37be4",
+    "fixture_bytes": 3120000,
+    "fixture_sha256": "217ac5e5857fd15a306de1c48c0fa33bbaba21897716bc6f2636d7321b47ed82",
+    "validated_destinations": [
+      "primary",
+      "version",
+      "recovery"
+    ],
+    "corrupt_source": "corrupt_asset",
+    "prior_document_preserved": true
+  },
+  "graphics_benchmarks": [
+    {
+      "window_mode": "visible_native_opengl_imgui_dwmflush",
+      "parts": 200,
+      "unique_non_instanced_triangles": 9896,
+      "prototype_triangles": 0,
+      "instanced_component_count": 0,
+      "instanced_triangles": 0,
+      "triangles": 9896,
+      "edge_segments": 4048,
+      "frames": 60,
+      "mean_fps": 60.0019,
+      "p50_ms": 16.6695,
+      "p95_ms": 18.948,
+      "p99_ms": 19.2493,
+      "max_ms": 19.2493,
+      "cpu_render_mean_ms": 4.97661,
+      "cpu_render_p95_ms": 5.8598,
+      "geometry_rebuilds_during_loop": 0,
+      "selection_updates_during_loop": 2,
+      "gpu_uploads_during_loop": 0,
+      "gpu_cache_hits_during_loop": 0,
+      "last_geometry_rebuild_ms": 15.9193,
+      "last_gpu_upload_ms": 1.2463,
+      "last_selection_update_ms": 0.0013,
+      "peak_working_set_bytes": 328421376,
+      "private_bytes": 132034560
+    },
+    {
+      "window_mode": "visible_native_opengl_imgui_dwmflush",
+      "parts": 2000,
+      "unique_non_instanced_triangles": 2160,
+      "prototype_triangles": 32,
+      "instanced_component_count": 1820,
+      "instanced_triangles": 58240,
+      "triangles": 60400,
+      "edge_segments": 4320,
+      "frames": 60,
+      "mean_fps": 57.1224,
+      "p50_ms": 16.7626,
+      "p95_ms": 30.6479,
+      "p99_ms": 35.0957,
+      "max_ms": 35.0957,
+      "cpu_render_mean_ms": 6.08108,
+      "cpu_render_p95_ms": 14.8158,
+      "geometry_rebuilds_during_loop": 0,
+      "selection_updates_during_loop": 2,
+      "gpu_uploads_during_loop": 0,
+      "gpu_cache_hits_during_loop": 0,
+      "last_geometry_rebuild_ms": 10.1774,
+      "last_gpu_upload_ms": 0.6625,
+      "last_selection_update_ms": 0.001,
+      "peak_working_set_bytes": 325222400,
+      "private_bytes": 129740800
+    }
+  ],
+  "strict_detector_replay_exit": 1,
+  "historical_dispositions": {
+    "rc20_source": "384b05a1778551fd11263c27c4d9d1fc42e143e5",
+    "inherited_register_count": 144,
+    "new_finding": "A92",
+    "scoped_retests": [
+      "D04",
+      "N06",
+      "F8-04",
+      "A52"
+    ],
+    "fixed_and_regression_verified": 80,
+    "partially_repaired": 17,
+    "detected_and_restricted": 10,
+    "not_reproduced": 38
+  },
+  "evidence_root": ".local/results/astra-f8-followup"
+}

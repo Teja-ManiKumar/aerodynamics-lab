@@ -1,4 +1,4 @@
-"""US Standard Atmosphere 1976 (0..32 km geopotential) with Sutherland viscosity and moist-air density."""
+"""US Standard Atmosphere 1976 (-0.5..32 km geopotential) with dry-air viscosity and optional moist-air density."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ R_WATER_VAPOR = 461.495  # J/(kg*K)
 GAMMA_AIR = 1.4
 G0 = 9.80665
 EARTH_RADIUS_ISA_M = 6356766.0
+MIN_GEOPOTENTIAL_ALTITUDE_M = -500.0
+MAX_GEOPOTENTIAL_ALTITUDE_M = 32000.0
 SUTHERLAND_C1 = 1.458e-6
 SUTHERLAND_S = 110.4
 
@@ -39,7 +41,7 @@ def geometric_to_geopotential_m(geometric_alt_m: float) -> float:
 
 
 def saturation_vapor_pressure_pa(temperature_k: float) -> float:
-    """Magnus-Tetens saturation vapor pressure over liquid water/plane surface (domain [-50 C, +80 C])."""
+    """Magnus-Tetens saturation pressure over liquid water with an input guard of [-55 C, 100 C]."""
     if not math.isfinite(temperature_k) or temperature_k <= 0.0:
         raise ValueError("temperature_k must be finite and > 0 K")
     t_c = temperature_k - 273.15
@@ -70,7 +72,13 @@ def isa_atmosphere_1976(
         h = float(altitude_m)
         alt_ref = "GEOPOTENTIAL_MSL_M"
     elif kind_norm in ("geometric", "geometric_msl"):
+        minimum_z = MIN_GEOPOTENTIAL_ALTITUDE_M / (1.0 - MIN_GEOPOTENTIAL_ALTITUDE_M / EARTH_RADIUS_ISA_M)
+        maximum_z = MAX_GEOPOTENTIAL_ALTITUDE_M / (1.0 - MAX_GEOPOTENTIAL_ALTITUDE_M / EARTH_RADIUS_ISA_M)
+        if not minimum_z <= altitude_m <= maximum_z:
+            raise ValueError("Geometric altitude_m must correspond to [-500, 32000] geopotential m for ISA-1976 layers")
         h = geometric_to_geopotential_m(float(altitude_m))
+        # The input is within the geometric interval. Correct any conversion roundoff at its endpoints.
+        h = min(MAX_GEOPOTENTIAL_ALTITUDE_M, max(MIN_GEOPOTENTIAL_ALTITUDE_M, h))
         alt_ref = "GEOMETRIC_MSL_M_CONVERTED_TO_GEOPOTENTIAL"
     else:
         raise ValueError(
@@ -78,7 +86,7 @@ def isa_atmosphere_1976(
             "(never treat raw AGL silently as MSL)."
         )
 
-    if h < -500.0 or h > 32000.0:
+    if not MIN_GEOPOTENTIAL_ALTITUDE_M <= h <= MAX_GEOPOTENTIAL_ALTITUDE_M:
         raise ValueError("Geopotential altitude_m must lie within [-500, 32000] m for ISA-1976 layers")
 
     # Continuous base pressures computed from exact hydrostatic layer equations (NASA TM-X-74335)

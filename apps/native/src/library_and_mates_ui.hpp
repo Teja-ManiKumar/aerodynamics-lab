@@ -29,6 +29,16 @@ struct LibraryAndMatesUiState {
 
 void init_default_mates_for_params(AircraftDesignParams &params);
 
+struct PowertrainCatalogMatch {
+    bool motor_mass = false;
+    bool battery_mass = false;
+    bool cells = false;
+    bool capacity = false;
+    bool resistance = false;
+};
+
+PowertrainCatalogMatch powertrain_catalog_match(const AircraftDesignParams &params);
+
 void apply_library_item_to_params(const lab::StandardPartSpec &item, AircraftDesignParams &params, std::string &banner);
 
 void insert_library_item_into_scene(const lab::StandardPartSpec &item, AircraftDesignParams &params,

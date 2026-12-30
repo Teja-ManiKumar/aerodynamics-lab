@@ -114,6 +114,7 @@ private:
 
     gl33::GLuint vao_edges_ = 0, vbo_edges_ = 0;
     gl33::GLsizei edge_vert_count_ = 0;
+    std::vector<std::size_t> solid_edge_offsets_;
 
     gl33::GLuint vao_wake_ = 0, vbo_wake_ = 0;
     gl33::GLsizei wake_vert_count_ = 0;

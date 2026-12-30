@@ -32,13 +32,13 @@ struct HilJitterFaultReport {
     bool passed = false;
     int steps = 0;
     double target_dt_us = 2500.0;
-    double p99_jitter_us = 0.0;
-    double max_jitter_us = 0.0;
-    int deadline_misses = 0;
-    bool imu_bias_rejected = false;
-    bool packet_drop_survived = false;
-    bool motor_loss_reallocated = false;
-    bool watchdog_failsafe_triggered = false;
+    double p99_host_step_us = 0.0;
+    double max_host_step_us = 0.0;
+    int host_budget_overruns = 0;
+    int biased_sensor_samples_verified = 0;
+    int dropped_command_holds_verified = 0;
+    int cutout_steps_verified = 0;
+    bool watchdog_timeout_verified = false;
 };
 
 struct SobolUqReport {
@@ -63,7 +63,8 @@ MeshHealReport heal_dirty_surface_mesh(
     std::vector<std::array<float, 3>> &verts,
     std::vector<std::uint32_t> &indices);
 
-// Measure deterministic lockstep HIL control step timing jitter and verify fault-injection survival.
+// Exercise an in-process sensor and command-link fixture on a logical clock.
+// Host compute durations and the synthetic command responses are software evidence.
 HilJitterFaultReport run_deterministic_hil_fault_campaign(int steps = 200);
 
 // Saltelli Sobol global sensitivity indices (S_i, S_Ti) across mass, CD0, battery Wh, and hover efficiency.

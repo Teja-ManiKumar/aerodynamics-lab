@@ -45,23 +45,35 @@ def integrate_fixed(
     after every step (e.g. quaternion renormalization). Returns (times, states)
     including both endpoints.
     """
+    if not all(map(math.isfinite, (t0, t1, dt))):
+        raise ValueError("integration times and step must be finite")
     if dt <= 0.0:
         raise ValueError("dt must be > 0")
     if t1 <= t0:
         raise ValueError("t1 must be > t0")
 
-    steps = max(1, math.ceil((t1 - t0) / dt - 1e-12))
+    count = (t1 - t0) / dt
+    if not math.isfinite(count) or count > 2**53 or t0 + dt <= t0:
+        raise ValueError("time grid cannot be represented on this clock")
+    steps = max(1, math.ceil(count))
     times = [t0]
     states = [np.asarray(x0, dtype=float).copy()]
     x = np.asarray(x0, dtype=float).copy()
     t = t0
-    for _ in range(steps):
+    for i in range(1, steps + 1):
         check_time_limit()
-        h = min(dt, t1 - t)
+        # Compute from the origin to avoid drift, including a partial final
+        # interval. Integrate the actual elapsed time between recorded samples.
+        end = t1 if i == steps else min(t1, t0 + i * dt)
+        h = end - t
+        if h <= 0.0:
+            raise ValueError("integration step cannot advance the clock")
         x = rk4_step(f, t, x, h)
         if post_step is not None:
             x = np.asarray(post_step(x), dtype=float)
-        t += h
+        t = end
         times.append(t)
         states.append(x.copy())
+        if t == t1:
+            break
     return np.array(times), np.array(states)

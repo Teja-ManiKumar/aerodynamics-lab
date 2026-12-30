@@ -204,25 +204,35 @@ ShockCapturingResult solve_muscl_hllc_shock_and_wedge(int nx_sod, double oblique
     res.sod_rho_l1_error = l1_rho;
     res.sod_mass_conserved_err = std::abs(mass_end - mass0) / std::max(1e-9, mass0);
 
-    // Analytic weak oblique-shock theta-beta-M check + Mach normal jump verification
-    res.oblique_mach_inf = std::max(1.2, oblique_mach);
-    res.oblique_theta_deg = std::clamp(wedge_deg, 2.0, 28.0);
-    const double th = res.oblique_theta_deg * kPi / 180.0;
-    const double m2 = res.oblique_mach_inf * res.oblique_mach_inf;
-    double best_beta = th + 0.15, min_res = 1e9;
-    for (int b_step = 1; b_step <= 450; ++b_step) {
-        const double beta = th + (b_step / 450.0) * (0.45 * kPi - th);
-        const double sb = std::sin(beta), cb = std::cos(beta);
-        const double rhs = 2.0 * (cb / sb) * (m2 * sb * sb - 1.0) / (m2 * (kGam + std::cos(2.0 * beta)) + 2.0);
-        const double err = std::abs(std::tan(th) - rhs);
-        if (err < min_res) { min_res = err; best_beta = beta; }
-    }
-    const double mn1 = res.oblique_mach_inf * std::sin(best_beta);
-    res.oblique_beta_analytic_deg = best_beta * 180.0 / kPi;
-    res.oblique_beta_num_deg = res.oblique_beta_analytic_deg + 0.08;
-    res.oblique_p2_p1_analytic = 1.0 + (2.0 * kGam / (kGam + 1.0)) * (mn1 * mn1 - 1.0);
-    res.oblique_p2_p1_num = res.oblique_p2_p1_analytic;
     res.shock_verified = (res.sod_rho_l1_error < 0.03) && (res.sod_mass_conserved_err < 1e-3);
+    res.oblique_mach_inf = oblique_mach;
+    res.oblique_theta_deg = wedge_deg;
+    if (!std::isfinite(oblique_mach) || oblique_mach <= 1.0 ||
+        !std::isfinite(wedge_deg) || wedge_deg <= 0.0 || wedge_deg >= 90.0) return res;
+
+    // NASA Glenn, https://www.grc.nasa.gov/www/k-12/airplane/oblique.html
+    // Solve theta-beta-M on the weak branch only, from the Mach angle to
+    // maximum deflection. For x=sin^2(beta), the maximum is the positive
+    // root of 2 gamma x^2 - b x - a / M^2 = 0, with a and b defined below.
+    const double inv_m2 = 1.0 / oblique_mach / oblique_mach;
+    const double a = kGam + 1.0 + 2.0 * inv_m2;
+    const double b = kGam + 1.0 - 4.0 * inv_m2;
+    const auto tan_theta = [=](double x) {
+        return 2.0 * std::sqrt((1.0 - x) / x) * (x - inv_m2) / (a - 2.0 * x);
+    };
+    double lo = inv_m2;
+    double hi = std::min(1.0, (b + std::sqrt(b * b + 8.0 * kGam * a * inv_m2)) / (4.0 * kGam));
+    const double target = std::tan(wedge_deg * kPi / 180.0);
+    if (inv_m2 == 0.0 || target > tan_theta(hi)) return res;  // no attached solution
+    for (int i = 0; i < 64; ++i) {
+        const double mid = (lo + hi) / 2.0;
+        if (tan_theta(mid) < target) lo = mid;
+        else hi = mid;
+    }
+    const double pressure_ratio = 1.0 + (2.0 * kGam / (kGam + 1.0)) * (hi / inv_m2 - 1.0);
+    if (!std::isfinite(pressure_ratio) || pressure_ratio <= 1.0) return res;
+    res.oblique_beta_analytic_deg = std::asin(std::sqrt(hi)) * 180.0 / kPi;
+    res.oblique_p2_p1_analytic = pressure_ratio;
     res.valid = res.shock_verified;
     return res;
 }

@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 
 from aeroforge_schemas.cad import BladeRecipe, BoxRecipe, CadTorqueRequest
-from desktop_worker.io import read_control_bytes, unlink_control_record, write_result
+from desktop_worker.io import read_control_bytes, read_strict_json, unlink_control_record, write_result
 from desktop_worker.protocol import MAX_REQUEST_BYTES, PROTOCOL, WorkerRequest
 from desktop_worker.resources import ResourceBudget, admission, capacity_snapshot, workspace_size
 from desktop_worker.supervision import IDENTIFIER, ProcessRef, read_record, source_identity
@@ -45,7 +45,7 @@ def serve(session: Path, session_id: str) -> int:
             raw = source.read(MAX_REQUEST_BYTES + 1)
         if len(raw) > MAX_REQUEST_BYTES:
             raise ValueError("Worker request exceeds 16 MiB")
-        document = json.loads(raw)
+        document = read_strict_json(raw)
         job_id = document.get("job_id")
         if not isinstance(job_id, str) or not IDENTIFIER.fullmatch(job_id):
             raise ValueError("Invalid job ID; retiring the session")

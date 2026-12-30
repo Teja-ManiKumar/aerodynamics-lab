@@ -8,7 +8,7 @@ namespace lab {
 
 struct ControlBlockSpec {
     std::string block_id;
-    std::string kind; // input|constant|gain|sum|product|integrator|derivative|pid|lag|lead_lag|biquad_notch|rate_limiter|deadband|saturation|lookup1d|lookup2d|trim_mixer|quat_to_euler|mode_switch|fault_latch|hysteresis|lowpass2|cross_product|output
+    std::string kind; // biquad_notch takes center frequency in Hz (p0) and dimensionless Q (p1)
     std::vector<std::string> inputs;
     double p0 = 1.0;
     double p1 = 0.0;
@@ -27,14 +27,16 @@ struct ControlGraphSpec {
 
 struct ControlCompileReport {
     bool valid = false;
-    bool misra_passed = false;
+    bool source_scan_passed = false;
     bool sil_verified = false;
     bool sil_compiled_executed = false;
-    bool px4_compile_verified = false;
+    bool wrapper_host_compiled = false;
     int blocks_compiled = 0;
     int steps_verified = 0;
+    int inputs_checked = 0;
+    int inputs_varied = 0;
     double max_abs_sil_err = -1.0;
-    double mcdc_coverage_pct = 0.0;
+    double tracked_branch_pct = -1.0; // unavailable unless branch bits were emitted and read
     std::string sil_status = "NOT_COMPILED";
     std::string header_h;
     std::string source_c;
@@ -64,7 +66,8 @@ struct LinearizedAbcdResult {
 // Build default multi-mode flight pitch+rate CAS ControlGraph cleanly in C++20.
 ControlGraphSpec build_default_flight_control_graph();
 
-// Compile arbitrary 24-block DAG+FSM ControlGraph -> MISRA-C:2012 C99 + SIL (<1e-11) + MC/DC + PX4/STM32 targets.
+// Generate C99 from a supported control graph and execute a host-only SIL check when a compiler is available.
+// PX4 and STM32 adapters are examples; target and standards qualification require independent evidence.
 ControlCompileReport compile_control_graph_c99(const ControlGraphSpec &graph);
 
 // 6-DoF numerical Jacobian trim linearization (12-state A, B) + automatic LQR/PID gain synthesis.

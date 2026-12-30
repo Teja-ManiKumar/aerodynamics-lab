@@ -20,6 +20,30 @@ from physics.environment.adverse_weather import evaluate_microburst_wind_shear
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_audit_respects_vehicle_and_propeller_medium(tmp_path: Path) -> None:
+    def audit(**spec):
+        src, dst = tmp_path / "input.json", tmp_path / "audit.json"
+        src.write_text(json.dumps(spec), encoding="utf-8")
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "lab_project.py"),
+                        "multiphysics-audit", str(src), str(dst)], check=True)
+        return json.loads(dst.read_text(encoding="utf-8"))
+
+    wing = audit(aircraft_family="fixed_wing", rotor_rpm=6200, prop_blades=3)
+    assert wing["cavitation"]["verdict"] == "NOT_APPLICABLE"
+    assert wing["helicopter_highspeed"]["verdict"] == "NOT_APPLICABLE"
+    assert wing["aeroacoustics"]["bpf_hz"] == 310
+    heli = audit(aircraft_family="helicopter", mass_kg=3.2, main_rotor_diameter_m=1.48,
+                 rotor_rpm=1450, airspeed_m_s=1.2, heli_descent_m_s=-2.1)
+    assert heli["helicopter_highspeed"]["vrs_entered"]
+    assert heli["helicopter_highspeed"]["verdict"] == "FAIL"
+    floats = audit(aircraft_family="seaplane", rotor_rpm=6200)
+    assert floats["cavitation"]["verdict"] == "INCONCLUSIVE"
+    marine = audit(aircraft_family="seaplane", marine_propeller={
+        "prop_diameter_m": 0.14, "prop_rpm": 16000, "submergence_depth_m": 0.35,
+    })
+    assert marine["cavitation"]["verdict"] == "FAIL"
+
+
 def test_aeroacoustics_vrs_cavitation_and_rf_stealth() -> None:
     ac_drone = evaluate_rotor_and_jet_aeroacoustics(rotor_count=4, blade_count=2, rotor_rpm=4800.0)
     assert ac_drone["bpf_hz"] == 160.0 and 55.0 < ac_drone["total_spl_dba"] < 90.0

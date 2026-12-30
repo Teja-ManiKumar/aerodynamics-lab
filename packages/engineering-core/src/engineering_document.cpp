@@ -1128,7 +1128,11 @@ FileWriteResult atomic_write_file(
             }
             last_err = GetLastError();
         }
-        if ((last_err == ERROR_SHARING_VIOLATION || last_err == ERROR_ACCESS_DENIED) &&
+        // ERROR_UNABLE_TO_REMOVE_REPLACED also leaves both original names
+        // intact, so a temporary obstruction can be retried without losing
+        // the destination or the already flushed replacement.
+        if ((last_err == ERROR_SHARING_VIOLATION || last_err == ERROR_ACCESS_DENIED ||
+             last_err == ERROR_UNABLE_TO_REMOVE_REPLACED) &&
             std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
@@ -1378,14 +1382,22 @@ std::filesystem::path resolve_writable_state_dir(
         std::error_code ec;
         create_directories_long_safe(dir, ec);
         if (ec) return false;
-        const auto probe = to_fs_path(dir / ".write_probe.tmp");
-        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) return false;
-        ofs << "ok";
-        ofs.close();
-        const bool good = !ofs.fail();
-        std::filesystem::remove(probe, ec);
-        return good;
+        // Never truncate an existing file or share a probe between callers.
+        const auto probe = to_fs_path(dir / (".write_probe." + generate_uuid_v4() + ".tmp"));
+#ifdef _WIN32
+        HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const bool good = WriteFile(h, "ok", 2, &written, nullptr) && written == 2;
+        return CloseHandle(h) && good;
+#else
+        const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0) return false;
+        const bool good = ::write(fd, "ok", 2) == 2;
+        const bool closed = ::close(fd) == 0;
+        return ::unlink(probe.c_str()) == 0 && closed && good;
+#endif
     };
 
 #ifdef _WIN32
@@ -1545,12 +1557,23 @@ std::string compute_v2_engineering_input_sha256(const json::Value &doc_v2) {
         if (const auto *v = doc_v2.find(k)) {
             if (std::string(k) == "part_studio" && v->is_object()) {
                 json::Value ps_norm = *v;
+                if (const auto *source = ps_norm.find("density_override_source"); source && source->is_null()) {
+                    std::erase_if(*std::get_if<json::Object>(&ps_norm.data),
+                                  [](const auto &kv) { return kv.first == "density_override_source"; });
+                }
                 if (is_default_workplane(ps_norm.find("active_workplane"))) {
                     if (auto *obj = std::get_if<json::Object>(&ps_norm.data)) {
                         std::erase_if(*obj, [](const auto &kv) { return kv.first == "active_workplane"; });
                     }
                 }
                 subset.set(k, std::move(ps_norm));
+            } else if (std::string(k) == "discipline_params" && v->is_object()) {
+                json::Value dp_norm = *v;
+                std::erase_if(*std::get_if<json::Object>(&dp_norm.data), [](const auto &kv) {
+                    return kv.second.is_null() && (kv.first == "structural_material_id" ||
+                        kv.first == "structural_youngs_modulus_pa" || kv.first == "structural_yield_mpa");
+                });
+                subset.set(k, std::move(dp_norm));
             } else {
                 subset.set(k, *v);
             }
@@ -2170,12 +2193,12 @@ bool validate_v2_document_strict(
                 int iv = 0;
                 if (!v.try_int(iv)) return fail("invalid_project", "discipline_params." + k + " must be int");
             } else if (k == "structural_material_id") {
-                if (!v.is_string() || v.get_string().empty()) {
+                if (!v.is_null() && (!v.is_string() || v.get_string().empty())) {
                     return fail("invalid_project", "discipline_params.structural_material_id must be a non-empty string");
                 }
             } else if (k == "structural_youngs_modulus_pa" || k == "structural_yield_mpa") {
                 double d = 0.0;
-                if (!v.try_double(d) || d <= 0.0) {
+                if (!v.is_null() && (!v.try_double(d) || d <= 0.0)) {
                     return fail("invalid_project", "discipline_params." + k + " must be finite and > 0");
                 }
             } else {
@@ -2189,9 +2212,14 @@ bool validate_v2_document_strict(
         if (!ps->is_object()) return fail("invalid_project", "part_studio must be an object");
         if (!check_allowed_keys(*ps, "part_studio", {
                 "part_name", "sketch_kind", "width_m", "length_m", "thickness_m", "hole_radius_m",
-                "revolve_360", "circular_pattern_count", "material_name", "density_kg_m3",
+                "revolve_360", "circular_pattern_count", "material_name", "density_kg_m3", "density_override_source",
                 "freeform_mode", "picked_face_id", "active_workplane", "freeform_sketch",
                 "freeform_features", "attach_custom_part"})) return false;
+        if (const auto *source = ps->find("density_override_source"); source && !source->is_null()) {
+            if (!source->is_string() || source->get_string().empty() || !ps->find("density_kg_m3")) {
+                return fail("invalid_project", "Invalid part_studio density override");
+            }
+        }
         if (!chk_num(*ps, "width_m", "part_studio", true, false) ||
             !chk_num(*ps, "length_m", "part_studio", true, false) ||
             !chk_num(*ps, "thickness_m", "part_studio", true, false) ||
@@ -3048,28 +3076,40 @@ bool check_project_write_conflict_cpp(
         }
     }
 
-    std::error_code ec;
-    if (!target_file_path.empty() && !expected_target_file_path.empty() &&
-        !expected_target_jcs_sha256.empty() && path_exists_long_safe(target_file_path, ec)) {
-        const auto p_tgt = std::filesystem::weakly_canonical(target_file_path, ec);
-        const auto p_exp = std::filesystem::weakly_canonical(std::filesystem::path(expected_target_file_path), ec);
-        if (!ec && p_tgt == p_exp) {
-            std::ifstream tfs(to_fs_path(target_file_path), std::ios::binary);
-            if (!tfs.is_open()) {
-                if (error_out) *error_out = "Cannot inspect existing project file for conflict check";
-                return false;
+    if (!target_file_path.empty() && !expected_target_file_path.empty() && !expected_target_jcs_sha256.empty()) {
+        auto conflict = [&](const char *detail) {
+            if (error_out) {
+                *error_out = "Stale-session primary file conflict on " + target_file_path.filename().string() +
+                             ": " + detail;
             }
-            std::string disk_text((std::istreambuf_iterator<char>(tfs)), std::istreambuf_iterator<char>());
-            if (const auto dp = json::parse(disk_text); dp.has_value()) {
-                const std::string disk_sha = json::jcs_sha256_hex(*dp);
-                if (disk_sha != expected_target_jcs_sha256) {
-                    if (error_out) {
-                        *error_out = "Stale-session primary file conflict on " + target_file_path.filename().string() +
-                                     ": on-disk document changed since loaded/last saved by this session";
-                    }
-                    return false;
-                }
-            }
+            return false;
+        };
+        std::error_code ec;
+        const auto target = to_fs_path(target_file_path);
+        const auto expected = to_fs_path(std::filesystem::path(expected_target_file_path));
+        const auto canonical_target = std::filesystem::weakly_canonical(target, ec);
+        if (ec) return conflict("cannot resolve the requested path");
+        const auto canonical_expected = std::filesystem::weakly_canonical(expected, ec);
+        if (ec) return conflict("cannot resolve the previously loaded path");
+        bool same_target = canonical_target == canonical_expected;
+        if (!same_target) {
+            // Also recognize aliases, including Windows paths with different case.
+            const bool target_exists = std::filesystem::exists(target, ec);
+            if (ec) return conflict("cannot inspect the requested path");
+            if (target_exists && std::filesystem::exists(expected, ec))
+                same_target = std::filesystem::equivalent(target, expected, ec);
+            if (ec) return conflict("cannot compare the document paths");
+        }
+        if (same_target) {
+            std::ifstream stream(target, std::ios::binary);
+            if (!stream) return conflict("cannot inspect the previously loaded document");
+            std::ostringstream bytes;
+            bytes << stream.rdbuf();
+            if (!bytes || stream.bad()) return conflict("empty or unreadable document on disk");
+            const auto disk = json::parse(bytes.str());
+            if (!disk) return conflict("document on disk is no longer valid JSON");
+            if (json::jcs_sha256_hex(*disk) != expected_target_jcs_sha256)
+                return conflict("on-disk document changed since loaded/last saved by this session");
         }
     }
     return true;
@@ -3453,7 +3493,8 @@ bool recover_project_snapshot_cpp(
     std::string *error_out,
     const std::filesystem::path &restore_assets_to_root,
     std::uint64_t *out_generation,
-    std::string *out_error_category) {
+    std::string *out_error_category,
+    std::filesystem::path *out_verified_asset_root) {
     auto fail = [&](const char *cat, const std::string &msg) -> bool {
         if (out_error_category) *out_error_category = cat;
         if (error_out) *error_out = msg;
@@ -3471,6 +3512,7 @@ bool recover_project_snapshot_cpp(
     std::filesystem::path man_path;
     std::string committed_doc_sha;
     std::string committed_rev_id;
+    int committed_doc_rev = 0;
     std::uint64_t gen_num = 0;
     bool has_committed_ptr = false;
 
@@ -3498,9 +3540,12 @@ bool recover_project_snapshot_cpp(
             return fail("corrupt_recovery", "Committed recovery pointer has invalid generation_dir");
         }
         std::int64_t g = 0;
-        if (cp->find("generation") && cp->find("generation")->try_i64(g) && g >= 1) {
-            gen_num = static_cast<std::uint64_t>(g);
+        if (!cp->find("generation") || !cp->find("generation")->try_i64(g) || g < 1 ||
+            !cp->find("document_revision") || !cp->find("document_revision")->try_int(committed_doc_rev) ||
+            committed_doc_rev < 1) {
+            return fail("corrupt_recovery", "Committed recovery pointer has invalid generation or document revision");
         }
+        gen_num = static_cast<std::uint64_t>(g);
         if (cp->find("document_sha256") && cp->find("document_sha256")->is_string()) {
             committed_doc_sha = cp->find("document_sha256")->get_string();
         }
@@ -3550,7 +3595,12 @@ bool recover_project_snapshot_cpp(
         return fail("corrupt_recovery", "Recovery manifest missing required digests or revision identity");
     }
     if (has_committed_ptr) {
-        if (committed_doc_sha != es_v->get_string() || (!committed_rev_id.empty() && committed_rev_id != rid_v->get_string())) {
+        std::int64_t manifest_generation = 0;
+        const auto *generation = mp->find("generation");
+        if (!generation || !generation->try_i64(manifest_generation) || manifest_generation < 1 ||
+            static_cast<std::uint64_t>(manifest_generation) != gen_num ||
+            committed_doc_sha != es_v->get_string() || committed_rev_id != rid_v->get_string() ||
+            committed_doc_rev != man_doc_rev) {
             return fail("corrupt_recovery", "Committed recovery pointer mismatches generation manifest");
         }
     }
@@ -3603,6 +3653,7 @@ bool recover_project_snapshot_cpp(
     }
 
     if (out_generation) *out_generation = gen_num;
+    if (out_verified_asset_root) *out_verified_asset_root = gen_dir;
     out_v2_json_text = std::move(text);
     return true;
 }

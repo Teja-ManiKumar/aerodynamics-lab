@@ -51,8 +51,11 @@ def ingest_and_audit_physical_evidence(spec: dict[str, Any], *, out_dir: Path | 
     else:
         csv_text = DEFAULT_SAMPLE_CSV
 
-    dataset_kind = str(spec.get("dataset_kind", "unverified_supplied_csv" if has_external_csv else "built_in_example_sample")).strip()
-    partition_role = str(spec.get("partition_role", "unspecified" if has_external_csv else "demo_only")).strip().lower()
+    if has_external_csv:
+        dataset_kind = str(spec.get("dataset_kind", "unverified_supplied_csv")).strip()
+        partition_role = str(spec.get("partition_role", "unspecified")).strip().lower()
+    else:
+        dataset_kind, partition_role = "built_in_example_sample", "demo_only"
     channel = str(spec.get("channel", "airspeed_m_s")).strip()
     tol_abs = max(1e-6, float(spec.get("tolerance_abs", 1.0)))
     max_gap_s = max(0.01, float(spec.get("max_sample_gap_s", 1.0)))

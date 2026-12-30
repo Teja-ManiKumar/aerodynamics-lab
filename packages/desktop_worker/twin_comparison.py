@@ -8,6 +8,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -94,23 +95,43 @@ def compare_frozen_run_and_source(
     """Compare a frozen simulation run against a pinned source telemetry record."""
     if tolerance_abs <= 0 or not math.isfinite(tolerance_abs):
         raise ValueError("tolerance_abs must be finite and > 0")
+    if source_record.get("kind", "measured") != "measured" or source_record.get("channel", channel) != channel:
+        raise ValueError("Expected measured samples for the requested channel")
     sim_telemetry = frozen_run.get("result", {}).get("telemetry", frozen_run.get("telemetry", {}))
-    sim_t = [float(x) for x in sim_telemetry.get("t", [])]
-    sim_y = [float(x) for x in sim_telemetry.get(channel, [])]
+
+    def samples_for(record: dict[str, Any], key: str) -> list[float]:
+        values = record.get(key, [])
+        if not isinstance(values, list) or any(type(x) not in (int, float) or not math.isfinite(x) for x in values):
+            raise ValueError(f"{key} must be an array of finite numbers")
+        return [float(x) for x in values]
+
+    sim_t = samples_for(sim_telemetry, "t")
+    sim_y = samples_for(sim_telemetry, channel)
     if len(sim_t) < 2 or len(sim_t) != len(sim_y):
         raise ValueError(f"Frozen run lacks valid telemetry channel {channel!r}")
 
-    src_t = [float(x) for x in source_record.get("t_s", [])]
-    src_y = [float(x) for x in source_record.get("values", [])]
+    src_t = samples_for(source_record, "t_s")
+    src_y = samples_for(source_record, "values")
     if len(src_t) < 2 or len(src_t) != len(src_y):
         raise ValueError("Source measurement requires at least two (t_s, values) samples")
+    digest = source_record.get("source_sha256")
+    if "source_sha256" in source_record and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)):
+        raise ValueError("Invalid source SHA-256")
+    for times in (sim_t, src_t):
+        if any(b <= a for a, b in zip(times, times[1:])):
+            raise ValueError("Comparison timestamps must increase strictly")
+    if src_t[0] < sim_t[0] or src_t[-1] > sim_t[-1]:
+        raise ValueError("Source timestamps outside the frozen run")
     src_unit = source_record.get("unit")
     if src_unit != unit:
         raise ValueError(f"Unit mismatch: expected {unit!r}, got {src_unit!r}")
 
     # Linear interpolation purely to evaluate residual at source timestamps;
     # every output sample retains its provenance tag ('measured', 'calculated', or 'interpolated').
-    interp_sim = [float(np.interp(t, sim_t, sim_y)) for t in src_t]
+    interp_sim = np.interp(src_t, sim_t, sim_y).tolist()
+    times = np.asarray(sim_t)
+    indices = np.searchsorted(times, src_t)
+    at_tick = np.minimum(times[indices] - src_t, src_t - times[np.maximum(0, indices - 1)]) <= 1e-12
     abs_errors = [abs(s - m) for s, m in zip(interp_sim, src_y)]
     mae = sum(abs_errors) / len(abs_errors)
     max_err = max(abs_errors)
@@ -122,12 +143,12 @@ def compare_frozen_run_and_source(
         {
             "t_s": t,
             "calculated_or_interpolated_value": s,
-            "calculated_channel_kind": "calculated" if any(abs(t - st) <= 1e-12 for st in sim_t) else "interpolated",
+            "calculated_channel_kind": "calculated" if exact else "interpolated",
             "measured_value": m,
             "measured_channel_kind": "measured",
             "abs_residual": err,
         }
-        for t, s, m, err in zip(src_t, interp_sim, src_y, abs_errors)
+        for t, s, m, err, exact in zip(src_t, interp_sim, src_y, abs_errors, at_tick)
     ]
 
     comparison = {
@@ -157,6 +178,11 @@ def compare_frozen_run_and_source(
         "physical_status": "DEVELOPMENT_COMPARISON_ONLY",
         "samples": samples,
     }
+    if "result_sha256" in frozen_run:
+        comparison["result_sha256"] = frozen_run["result_sha256"]
+    for key in ("source_id", "time_base"):
+        if key in source_record:
+            comparison[key] = source_record[key]
     comparison["dual_digital_twin"] = compute_dual_digital_twin_metrics(frozen_run, comparison=comparison)
     return comparison
 

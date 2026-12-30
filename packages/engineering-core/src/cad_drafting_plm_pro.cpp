@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
+#include <numeric>
 #include <sstream>
 
 namespace lab {
@@ -135,24 +136,41 @@ ToleranceStackupResult solve_tolerance_stackup_1d_3d(
     const std::vector<ToleranceContributor> &chain,
     double spec_min_clearance_mm) {
     ToleranceStackupResult res;
-    if (chain.empty()) return res;
+    if (chain.empty() || !std::isfinite(spec_min_clearance_mm)) return res;
 
-    double nom = 0.0, wc = 0.0, var_rss = 0.0;
+    double nom = 0.0, wc = 0.0, rss = 0.0;
     for (const auto &c : chain) {
-        const double mean_shift = 0.5 * (c.tol_plus_mm - c.tol_minus_mm);
-        const double half_tol = 0.5 * (std::abs(c.tol_plus_mm) + std::abs(c.tol_minus_mm));
+        if ((c.sign != 1 && c.sign != -1) || !std::isfinite(c.nominal_mm) ||
+            !std::isfinite(c.tol_plus_mm) || !std::isfinite(c.tol_minus_mm) ||
+            c.tol_plus_mm < 0.0 || c.tol_minus_mm < 0.0) {
+            return res;
+        }
+        const double mean_shift = std::midpoint(c.tol_plus_mm, -c.tol_minus_mm);
+        const double half_tol = std::midpoint(c.tol_plus_mm, c.tol_minus_mm);
         nom += c.sign * (c.nominal_mm + mean_shift);
         wc += half_tol;
-        var_rss += half_tol * half_tol;
+        rss = std::hypot(rss, half_tol);
     }
+    const double min_gap = nom - wc;
+    const double min_gap_rss = nom - rss;
+    if (!std::isfinite(nom) || !std::isfinite(wc) || !std::isfinite(rss) ||
+        !std::isfinite(min_gap) || !std::isfinite(min_gap_rss)) {
+        return res;
+    }
+
     res.nominal_gap_mm = nom;
     res.worst_case_plus_minus_mm = wc;
-    res.rss_3sigma_plus_minus_mm = std::sqrt(var_rss);
-    res.min_gap_wc_mm = nom - wc;
-    const double sigma = std::max(1e-6, res.rss_3sigma_plus_minus_mm / 3.0);
-    res.cpk_rss = (nom - spec_min_clearance_mm) / (3.0 * sigma);
-    res.rss_passes_zero_interference = (nom - res.rss_3sigma_plus_minus_mm >= spec_min_clearance_mm);
-    res.valid = std::isfinite(res.cpk_rss) && (res.worst_case_plus_minus_mm >= res.rss_3sigma_plus_minus_mm);
+    res.rss_3sigma_plus_minus_mm = rss;
+    res.min_gap_wc_mm = min_gap;
+    res.rss_passes_zero_interference = min_gap_rss >= spec_min_clearance_mm;
+    if (rss > 0.0) {
+        const double cpk = (nom - spec_min_clearance_mm) / rss;
+        if (std::isfinite(cpk)) {
+            res.cpk_rss = cpk;
+            res.cpk_rss_defined = true;
+        }
+    }
+    res.valid = true;
     return res;
 }
 

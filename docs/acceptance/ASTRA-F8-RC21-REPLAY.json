@@ -1,0 +1,214 @@
+{
+  "production_source": "5b03013350da7db895fd41f358413db7822c4ae7",
+  "qualification": "restricted engineering evaluation",
+  "a82": {
+    "status": "historical exact replay reproduced with emulated AVX-512; native portability restricted",
+    "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+    "acceptance_tests_passed": 19,
+    "strict_full_replays_passed": 2,
+    "train_only_cases": {
+      "intel-sde-skx": {
+        "case": "intel-sde-skx",
+        "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+        "libc": [
+          "glibc",
+          "2.43"
+        ],
+        "numpy": "2.4.6",
+        "scipy": "1.17.1",
+        "openblas_coretype": null,
+        "blas_threads": "1",
+        "numpy_disabled": null,
+        "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+        "calibration_sha256": "cc2587ac7727c9ebd9f3904a0a023533e4c9eaa5b633d62c046817df5aaf4633",
+        "exact_train_calibration": true,
+        "differing_thresholds": 0,
+        "max_threshold_absolute_delta": 0.0
+      },
+      "intel-sde-icx": {
+        "case": "intel-sde-icx",
+        "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+        "libc": [
+          "glibc",
+          "2.43"
+        ],
+        "numpy": "2.4.6",
+        "scipy": "1.17.1",
+        "openblas_coretype": null,
+        "blas_threads": "1",
+        "numpy_disabled": null,
+        "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+        "calibration_sha256": "cc2587ac7727c9ebd9f3904a0a023533e4c9eaa5b633d62c046817df5aaf4633",
+        "exact_train_calibration": true,
+        "differing_thresholds": 0,
+        "max_threshold_absolute_delta": 0.0
+      },
+      "intel-sde-spr": {
+        "case": "intel-sde-spr",
+        "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+        "libc": [
+          "glibc",
+          "2.43"
+        ],
+        "numpy": "2.4.6",
+        "scipy": "1.17.1",
+        "openblas_coretype": null,
+        "blas_threads": "1",
+        "numpy_disabled": null,
+        "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+        "calibration_sha256": "cc2587ac7727c9ebd9f3904a0a023533e4c9eaa5b633d62c046817df5aaf4633",
+        "exact_train_calibration": true,
+        "differing_thresholds": 0,
+        "max_threshold_absolute_delta": 0.0
+      },
+      "skx-no-numpy-v4": {
+        "case": "skx-no-numpy-v4",
+        "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+        "libc": [
+          "glibc",
+          "2.43"
+        ],
+        "numpy": "2.4.6",
+        "scipy": "1.17.1",
+        "openblas_coretype": null,
+        "blas_threads": "1",
+        "numpy_disabled": "X86_V4",
+        "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+        "calibration_sha256": "cc2587ac7727c9ebd9f3904a0a023533e4c9eaa5b633d62c046817df5aaf4633",
+        "exact_train_calibration": true,
+        "differing_thresholds": 0,
+        "max_threshold_absolute_delta": 0.0
+      },
+      "skx-blas-haswell": {
+        "case": "skx-blas-haswell",
+        "python": "3.11.18 (main, Oct 26 2026, 02:48:29) [GCC 15.2.0]",
+        "libc": [
+          "glibc",
+          "2.43"
+        ],
+        "numpy": "2.4.6",
+        "scipy": "1.17.1",
+        "openblas_coretype": "Haswell",
+        "blas_threads": "1",
+        "numpy_disabled": null,
+        "frozen_file_sha256": "ea4986afe82f65bbf249437f47a3fd6ba63a206c180b9604a2eb1ad6ee2926e7",
+        "calibration_sha256": "0e3b0b65ada8a8afa9519978e930f0f44c14268711e864a987d1a50952bcdae1",
+        "exact_train_calibration": false,
+        "differing_thresholds": 5,
+        "max_threshold_absolute_delta": 6.661338147750939e-15
+      }
+    }
+  },
+  "runtime_cases": {
+    "total": 48,
+    "success": 26,
+    "expected_refusals": 22
+  },
+  "plate": {
+    "reference_m3": 0.0007316632134672193,
+    "rectangle_m3": 0.000785807256842043,
+    "reference_mass": 1.1560278772782064,
+    "rel_tol": 1e-07,
+    "recipe": {
+      "mass": 1.1560278772782064,
+      "volume": 0.0007316632134672193,
+      "mass_error": 0.0,
+      "backend": "cadquery_occt",
+      "ok": true,
+      "STEP_m3": 0.000731663213467228,
+      "faces": [
+        "PLANE",
+        "CYLINDER",
+        "CYLINDER",
+        "PLANE",
+        "PLANE",
+        "PLANE",
+        "CYLINDER"
+      ],
+      "valid": true,
+      "center_mm": [
+        2.562161218584423e-15,
+        2.5454289936070253e-15,
+        6.000000000000002
+      ],
+      "inertia_mm5": [
+        [
+          1208107166.4238775,
+          5.852360659020034e-05,
+          -4.3996806198262095e-11
+        ],
+        [
+          5.852360659020034e-05,
+          11083176573.746653,
+          -7.450580596923825e-09
+        ],
+        [
+          -4.3996806198262095e-11,
+          -7.450580596923825e-09,
+          12273723823.04732
+        ]
+      ]
+    },
+    "slot": {
+      "mass": 1.1560278772782067,
+      "volume": 0.0007316632134672194,
+      "mass_error": 2.220446049250313e-16,
+      "backend": "cadquery_occt_xcaf",
+      "ok": true,
+      "STEP_m3": 0.0007316632134672282,
+      "faces": [
+        "PLANE",
+        "CYLINDER",
+        "CYLINDER",
+        "PLANE",
+        "PLANE",
+        "PLANE",
+        "CYLINDER"
+      ],
+      "valid": true,
+      "center_mm": [
+        -3.3768257790039697e-15,
+        4.836253356769053e-14,
+        6.0
+      ],
+      "inertia_mm5": [
+        [
+          11083176573.746653,
+          5.819497610716198e-05,
+          1.8627588360686786e-09
+        ],
+        [
+          5.819497610716198e-05,
+          1208107166.4238777,
+          -1.501926332369974e-08
+        ],
+        [
+          1.8627588360686786e-09,
+          -1.501926332369974e-08,
+          12273723823.047318
+        ]
+      ]
+    }
+  },
+  "governance_passed": [
+    "check_master_plan",
+    "reconcile_registry",
+    "export_contracts",
+    "build_scientific_dossier",
+    "generate_capability_matrix"
+  ],
+  "dependency_audits": {
+    "api_exit": 0,
+    "cad_exit": 0
+  },
+  "retained_archives": {
+    "ASTRA_EVIDENCE_RC21_5b030133.zip": "a06dd7b082c5af3e228bfaa10e5fa699dd167b89e39f9adfddc930a723347582",
+    "ASTRA_EVIDENCE_RC21_LOCAL_SUPPLEMENT_5b030133.zip": "ef9f8f3d7bb09082625adcb911e0941f83aa1a2159f004852eab0d8a6e75bc0d"
+  },
+  "archive": {
+    "file": "ASTRA_EVIDENCE_RC21_FINAL_5b030133.zip",
+    "bytes": 478212016,
+    "sha256": "75b11d1ac559bbda61761abd2ec02693c0f8115701ce294771af74068a5ade91",
+    "verified_payloads": 193
+  }
+}

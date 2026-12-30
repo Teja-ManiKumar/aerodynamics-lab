@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "packages"), str(ROOT / "packages/shared-schemas"), str(ROOT / "apps/api")]
 
 from desktop_worker.windows_packaging import (  # noqa: E402
-    _find_mingw_runtime_dlls,
+    verify_staged_package_integrity,
     stage_portable_python_runtime,
     stage_standalone_package,
 )
@@ -44,23 +44,23 @@ Filename: "{app}\\bin\\AerodynamicsLab.exe"; Description: "Launch Aerodynamics L
 """
 
 PS_INSTALLER = r"""param(
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\AerodynamicsLab"
+    [string]$InstallDir,
+    [switch]$SkipShortcut
 )
 $ErrorActionPreference = "Stop"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$SourceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $InstallDir -Recurse -Force
-$exe = Join-Path $InstallDir "bin\AerodynamicsLab.exe"
-if (Test-Path $exe) {
-    $ws = New-Object -ComObject WScript.Shell
-    $sc = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Aerodynamics Lab.lnk"))
-    $sc.TargetPath = $exe
-    $sc.WorkingDirectory = $InstallDir
-    $sc.Save()
-    Write-Output "Installed Aerodynamics Lab + Desktop shortcut to $InstallDir"
-} else {
-    Write-Output "Staged payload installed to $InstallDir (build apps/native/build/AerodynamicsLab.exe to populate bin/)."
+$destination = & (Join-Path $PSScriptRoot 'install_windows.ps1') -InstallDir $InstallDir -PassThru
+if (-not $SkipShortcut) {
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Aerodynamics Lab.lnk"))
+        $sc.TargetPath = Join-Path $destination "AerodynamicsLab.exe"
+        $sc.WorkingDirectory = $destination
+        $sc.Save()
+    } catch {
+        Write-Warning "Aerodynamics Lab installed, but the Desktop shortcut could not be created: $_"
+    }
 }
+Write-Output "Installed Aerodynamics Lab offline to $destination"
 """
 
 
@@ -70,6 +70,7 @@ def build_release_bundle(
     zip_path: Path | None = None,
     python_runtime_dir: Path | None = None,
     bundle_cad_runtime: bool = False,
+    native_executable: Path | None = None,
 ) -> dict[str, object]:
     """Stage full offline payload + native .exe (if built) + installer scripts + SHA256SUMS + SBOM."""
     rt_dir = python_runtime_dir
@@ -77,23 +78,18 @@ def build_release_bundle(
         staged_rt = Path(output_dir).resolve() / "python_runtime"
         stage_portable_python_runtime(staged_rt)
         rt_dir = staged_rt
-    summary = stage_standalone_package(output_dir, repo_root=ROOT, python_runtime_dir=rt_dir, bundle_sbom=False)
+    summary = stage_standalone_package(
+        output_dir, repo_root=ROOT, python_runtime_dir=rt_dir, bundle_sbom=False,
+        native_executable=native_executable,
+    )
     bin_dir = output_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    native_exe = next(
-        (
-            candidate
-            for candidate in (
-                ROOT / "apps" / "native" / "build" / "AerodynamicsLab.exe",
-                ROOT / "apps" / "native" / "build" / "Release" / "AerodynamicsLab.exe",
-            )
-            if candidate.is_file()
-        ),
-        None,
-    )
-    if native_exe is not None:
-        shutil.copy2(native_exe, bin_dir / "AerodynamicsLab.exe")
-        for dll in _find_mingw_runtime_dlls():
+    # Shortcuts and the root launcher must use the same staged bytes,
+    # even when another build exists in the conventional output directory.
+    staged_exe = output_dir / "AerodynamicsLab.exe"
+    if summary["native_binary_bundled"] and staged_exe.is_file():
+        shutil.copy2(staged_exe, bin_dir / staged_exe.name)
+        for dll in output_dir.glob("*.dll"):
             shutil.copy2(dll, bin_dir / dll.name)
 
     (output_dir / "AerodynamicsLab.iss").write_text(INNO_TEMPLATE, encoding="utf-8")
@@ -127,7 +123,17 @@ def build_release_bundle(
     manifest_data["sbom_sha256"] = sbom["sbom_sha256"]
     manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
 
+    if native_executable is not None:
+        report = verify_staged_package_integrity(
+            output_dir, require_runnable=True, expected_platform="windows",
+            require_python_runtime=bool(bundle_cad_runtime or python_runtime_dir),
+        )
+        if not report["integrity_ok"] or not (bin_dir / "AerodynamicsLab.exe").is_file():
+            raise ValueError(f"Windows installer payload failed verification: {report['mismatches']}")
+
     result: dict[str, object] = {
+        "distribution_kind": summary["distribution_kind"],
+        "native_executable_sha256": manifest_data["native_executable_sha256"],
         "schema_version": "1.0",
         "release_dir": str(output_dir),
         "native_exe_included": (bin_dir / "AerodynamicsLab.exe").is_file(),
@@ -145,6 +151,7 @@ def build_release_bundle(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--native-executable", type=Path, required=True, help="Windows executable from this build")
     parser.add_argument("--zip", dest="zip_path", type=Path)
     parser.add_argument("--bundle-cad-runtime", action="store_true")
     parser.add_argument("--python-runtime", type=Path, default=None)
@@ -154,6 +161,7 @@ def main() -> int:
             build_release_bundle(
                 args.output_dir,
                 zip_path=args.zip_path,
+                native_executable=args.native_executable,
                 python_runtime_dir=args.python_runtime,
                 bundle_cad_runtime=args.bundle_cad_runtime,
             ),

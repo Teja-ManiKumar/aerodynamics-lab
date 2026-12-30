@@ -35,7 +35,7 @@ jobs:
           if (-not $nativeExe) { throw "AerodynamicsLab.exe not found" }
           Copy-Item -Force $nativeExe.FullName .local\release\AerodynamicsLab.exe
           Copy-Item -Force $nativeExe.FullName apps\native\build\AerodynamicsLab.exe -ErrorAction SilentlyContinue
-          python scripts/package_windows_app.py dist\AerodynamicsLab-Stage --bundle-cad-runtime --verify-runtime --zip dist\AerodynamicsLab-Windows-x64.zip
+          python scripts/package_windows_app.py dist\AerodynamicsLab-Stage --native-executable .local\release\AerodynamicsLab.exe --bundle-cad-runtime --verify-runtime --zip dist\AerodynamicsLab-Windows-x64.zip
           python -c "import sys; sys.path.insert(0, 'packages'); from desktop_worker.windows_packaging import verify_staged_package_integrity; r = verify_staged_package_integrity('dist/AerodynamicsLab-Stage', require_runnable=True, require_python_runtime=True, verify_runtime=True, expected_platform='windows', expected_arch='x86_64'); assert r['integrity_ok'], r; print('WIN_INTEGRITY_OK', r['verified_files'], r['actual_payload_file_count'])"
       - uses: actions/upload-artifact@v4
         with:

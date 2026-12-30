@@ -28,6 +28,7 @@ from physics.environment.adverse_weather import (
 from physics.integration.rk4 import rk4_step
 from physics.propulsion.dataset import PowertrainDataset
 from physics.propulsion.loader import ComponentLibrary
+from physics.scenarios.mission_authoring import AltitudeSensor, MissionPlan, force_intervals, mission_intervals
 from physics.validation.credibility import propagate_upstream_qualification
 
 R_SPECIFIC_DRY_AIR = 287.058
@@ -146,18 +147,22 @@ def run_authoritative_desktop_simulation(
     )
     provenance = capture_provenance()
     params = dict(project.experiment.parameters or {})
-    mission = params.get("mission") if isinstance(params.get("mission"), dict) else None
+    mission = MissionPlan.model_validate(params["mission"]) if "mission" in params else None
 
-    requested_dt_s = float(dt_s if dt_s is not None else (mission.get("controller_dt_s", 0.004) if mission else 0.004))
+    requested_dt_s = float(dt_s if dt_s is not None else (mission.controller_dt_s if mission else 0.004))
     if requested_dt_s <= 0 or not math.isfinite(requested_dt_s):
         raise ValueError("dt_s must be finite and > 0")
 
-    phases = list(mission.get("phases", [])) if mission else []
+    phases = [p.model_dump() for p in mission.phases] if mission else []
     duration_s = float(sum(float(p.get("duration_s", 0.0)) for p in phases)) if phases else float(params.get("duration_s", 1.0))
     if duration_s <= 0 or not math.isfinite(duration_s):
         raise ValueError("Simulation duration must be > 0")
 
-    steps = max(1, math.ceil(duration_s / requested_dt_s - 1e-12))
+    requested_steps = duration_s / requested_dt_s
+    if not math.isfinite(requested_steps):
+        raise ValueError("step_budget_exceeded: unrepresentable step count")
+    # A rounded quotient just above an integer must not create an extra zero-length tick.
+    steps = max(1, math.ceil(math.nextafter(requested_steps, 0.0)))
     if steps > step_budget:
         raise ValueError(f"step_budget_exceeded: requested {steps} steps > step_budget {step_budget}")
 
@@ -242,9 +247,7 @@ def run_authoritative_desktop_simulation(
             unverified.append("SEVERE_ICE_ACCRETION_SCREENING_THRESHOLD_EXCEEDED")
 
     rho_scale = (plant.drag.rho_kg_m3 / SEA_LEVEL_AIR_DENSITY) if plant.drag is not None else 1.0
-    seed = int(mission.get("seed", project.experiment.seed) if mission else project.experiment.seed)
-    noise_std = float(mission.get("sensor_noise_z_std_m", 0.0) if mission else 0.0)
-    rng = np.random.default_rng(np.random.PCG64(seed))
+    disturbances = mission.disturbances if mission else []
 
     n_rotors = len(plant.rotors)
     hover_trim = plant.hover_trim(STANDARD_GRAVITY)
@@ -258,6 +261,8 @@ def run_authoritative_desktop_simulation(
     )
 
     times = [0.0]
+    heights = [initial_z]
+    sensor = AltitudeSensor(mission, initial_z)
     states = [state.copy()]
     thrust_history = [hover_trim.copy()]
     voltage_history = [25.2]
@@ -266,11 +271,28 @@ def run_authoritative_desktop_simulation(
     abort_kind: str | None = None
     max_quat_drift = 0.0
     t = 0.0
-    effective_dt = duration_s / steps
+    last_step_dt = 0.0
     kp_z = 3.5 * plant.body.mass_kg
     kd_z = 4.0 * plant.body.mass_kg
 
-    for step_idx in range(steps):
+    def advance(start: float, end: float, x: np.ndarray, thrust: np.ndarray, *, refine: bool = False) -> np.ndarray:
+        for left, right, force in force_intervals(disturbances, start, end):
+            acceleration = force / plant.body.mass_kg
+
+            def derivative(_t: float, y: np.ndarray) -> np.ndarray:
+                result = plant.derivs(y, thrust, gravity=True)
+                result[3:6] += acceleration
+                return result
+
+            h = right - left
+            if refine:
+                h *= 0.5
+                x = rk4_step(derivative, left, x, h)
+                left += h
+            x = rk4_step(derivative, left, x, h)
+        return x
+
+    for next_t, phase in mission_intervals(mission, duration_s, requested_dt_s, step_budget):
         if cancel_check is not None and bool(cancel_check()):
             abort_kind = "cancelled"
             abort_reason = "simulation_cancelled_by_caller"
@@ -296,12 +318,14 @@ def run_authoritative_desktop_simulation(
                     [float(np.interp(t, wx_wind_times, wx_gusts[:, ax])) for ax in range(3)],
                     dtype=float,
                 )
-        h = min(requested_dt_s, duration_s - t)
-        effective_dt = h
+        h = next_t - t
         target_z = _mission_altitude_target(t, phases, initial_z)
-        z_meas = float(state[2]) + (float(rng.normal(0.0, noise_std)) if noise_std > 0 else 0.0)
+        z_meas = sensor.observe(times, heights)
         vz = float(state[5])
-        total_thrust_cmd = max(0.0, plant.body.mass_kg * STANDARD_GRAVITY + kp_z * (target_z - z_meas) - kd_z * vz)
+        if phase and phase.manual_throttle_norm is not None:
+            total_thrust_cmd = phase.manual_throttle_norm * 2.0 * plant.body.mass_kg * STANDARD_GRAVITY
+        else:
+            total_thrust_cmd = max(0.0, plant.body.mass_kg * STANDARD_GRAVITY + kp_z * (target_z - z_meas) - kd_z * vz)
 
         # Equal fraction scaled over nominal hover trim so lateral/vertical geometry stays consistent.
         scale = total_thrust_cmd / max(1e-9, float(np.sum(hover_trim)))
@@ -315,14 +339,14 @@ def run_authoritative_desktop_simulation(
 
         # Simple causal pack sag proportional to total electrical current estimate.
         est_current_a = float(np.sum(thrust_cmd)) * 1.4
-        v_bus = max(0.0, 25.2 - 0.05 * est_current_a - 0.015 * step_idx * h)
+        v_bus = max(0.0, 25.2 - 0.05 * est_current_a - 0.015 * t)
         if v_bus < limits["min_bus_voltage_v"]:
             verdicts["battery"] = "FAIL"
             abort_kind = "physical_limit"
             abort_reason = f"Battery loaded bus voltage {v_bus:.2f} V dropped below cutoff {limits['min_bus_voltage_v']:.2f} V"
             break
 
-        raw_next = rk4_step(lambda _t, x: plant.derivs(x, thrust_cmd, gravity=True), t, state, h)
+        raw_next = advance(t, next_t, state, thrust_cmd)
         if not bool(np.all(np.isfinite(raw_next))):
             abort_kind = "numerical_failure"
             abort_reason = "nonfinite_rk4_state"
@@ -331,8 +355,11 @@ def run_authoritative_desktop_simulation(
         max_quat_drift = max(max_quat_drift, abs(float(np.linalg.norm(q_raw)) - 1.0))
         state = normalize_state(raw_next)
         state[6:10] = normalize(state[6:10])
-        t = (step_idx + 1) * h if abs((step_idx + 1) * h - duration_s) > 1e-12 else duration_s
+        t = next_t
+        last_step_dt = h
         times.append(t)
+        heights.append(float(state[2]))
+        sensor.record_command_sample(z_meas)
         states.append(state.copy())
         thrust_history.append(thrust_cmd.copy())
         voltage_history.append(v_bus)
@@ -341,19 +368,30 @@ def run_authoritative_desktop_simulation(
     states_arr = np.vstack(states)
     thrust_arr = np.vstack(thrust_history)
 
-    # One single-step RK4 Richardson error proxy against half-step on last state/thrust.
-    half = effective_dt * 0.5
-    s_half = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t, state, half)
-    s_half = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t + half, s_half, half)
-    s_full = rk4_step(lambda _t, x: plant.derivs(x, thrust_arr[-1], gravity=True), t, state, effective_dt)
-    num_err_est = float(np.linalg.norm(s_half[:6] - s_full[:6]) / 15.0)
+    completed_steps = len(times) - 1
+    effective_dt = t / completed_steps if completed_steps else 0.0
+    # Replay the last accepted interval with the same frozen inputs. The position
+    # error is in metres, so velocity components do not belong in this norm.
+    num_err_est = None
+    if completed_steps and abort_kind is None:
+        s_half = advance(times[-2], t, states_arr[-2], thrust_arr[-1], refine=True)
+        num_err_est = float(np.linalg.norm(s_half[:3] - state[:3]) / 15.0)
 
     status = "failed" if abort_reason else ("inconclusive" if unverified else "completed")
+    # Preserve the exported nanosecond grid where it represents the actual
+    # clock. Keep full precision for intervals that rounding would merge.
+    timestamps = times
+    if requested_dt_s == round(requested_dt_s, 9):
+        rounded = [round(v, 9) for v in times[:-1]] + [t]
+        if all(b > a for a, b in zip(rounded, rounded[1:])):
+            timestamps = rounded
     telemetry = {
-        "t": [round(float(v), 9) for v in times],
+        "t": timestamps,
         "x": states_arr[:, 0].tolist(),
         "y": states_arr[:, 1].tolist(),
         "z": states_arr[:, 2].tolist(),
+        "sensor_sample_time_s": sensor.sample_times,
+        "z_sensed_m": sensor.values,
         "vx": states_arr[:, 3].tolist(),
         "vy": states_arr[:, 4].tolist(),
         "vz": states_arr[:, 5].tolist(),
@@ -361,16 +399,21 @@ def run_authoritative_desktop_simulation(
         "omega_body_rad_s": states_arr[:, 10:13].tolist(),
         "motor_thrusts_n": thrust_arr.tolist(),
         "v_bus_v": voltage_history,
-        "channel_provenance": {k: "calculated" for k in ("t", "x", "y", "z", "vx", "vy", "vz", "q_wxyz", "motor_thrusts_n", "v_bus_v")},
+        "channel_provenance": {k: "calculated" for k in (
+            "t", "x", "y", "z", "vx", "vy", "vz", "q_wxyz", "motor_thrusts_n", "v_bus_v",
+            "sensor_sample_time_s", "z_sensed_m",
+        )},
     }
     execution_fidelity = {
         "backend_id": "authoritative_rk4_double_precision",
         "integrator": "rk4_float64",
         "requested_dt_s": requested_dt_s,
         "effective_dt_s": effective_dt,
-        "step_count": len(times) - 1,
+        "effective_dt_basis": "elapsed_time_per_accepted_step" if completed_steps else "no_accepted_steps",
+        "last_step_dt_s": last_step_dt,
+        "step_count": completed_steps,
         "step_budget": step_budget,
-        "solver_rate_hz": round(1.0 / effective_dt, 3),
+        "solver_rate_hz": round(completed_steps / t, 3) if completed_steps else 0.0,
         "quaternion_max_norm_drift": max_quat_drift,
         "numerical_error_estimate": num_err_est,
         "wall_elapsed_s": round(wall_elapsed_s, 6),
@@ -383,7 +426,9 @@ def run_authoritative_desktop_simulation(
     if unverified:
         upstream_statuses.setdefault("bom_parameters", "UNVERIFIED_ESTIMATE")
     budget_ok = (abort_kind != "budget_exceeded") and (wall_elapsed_s <= wall_budget_s) and ((len(times) - 1) <= step_budget)
-    local_diagnostic_ok = bool(math.isfinite(num_err_est) and num_err_est < 1e-2 and len(times) >= 3)
+    local_diagnostic_ok = bool(
+        num_err_est is not None and math.isfinite(num_err_est) and num_err_est < 1e-2 and completed_steps >= 2
+    )
 
     # Whole-trajectory temporal qualification is never granted by user params or endpoint-only comparison.
     whole_traj_verified = False
@@ -421,8 +466,13 @@ def run_authoritative_desktop_simulation(
             r_fine = np.array(ref_res["final_position_m"], dtype=float)
             r_coarse = states_arr[-1, 0:3]
             endpoint_pos_diff_m = float(np.linalg.norm(r_fine - r_coarse))
-            endpoint_pos_est_m = float(endpoint_pos_diff_m / 15.0)
-            endpoint_pos_diagnostic_ok = bool(math.isfinite(endpoint_pos_est_m) and endpoint_pos_est_m < 1e-2)
+            # The 2^4 - 1 denominator assumes a uniform 2:1 refinement. A
+            # clipped final interval still permits comparing the endpoint states.
+            if math.isclose(effective_dt, requested_dt_s, rel_tol=1e-14) and math.isclose(
+                dt_ratio, 2.0, rel_tol=1e-14
+            ):
+                endpoint_pos_est_m = float(endpoint_pos_diff_m / 15.0)
+                endpoint_pos_diagnostic_ok = bool(math.isfinite(endpoint_pos_est_m) and endpoint_pos_est_m < 1e-2)
 
             v_fine = np.array([ref_tel["vx"][-1], ref_tel["vy"][-1], ref_tel["vz"][-1]], dtype=float)
             v_coarse = states_arr[-1, 3:6]
@@ -460,7 +510,7 @@ def run_authoritative_desktop_simulation(
         iterative_converged=False,
         iterative_applicable=False,  # Explicit RK4 time integration is non-iterative
         discretization_verified=False,
-        diagnostics_available=(not bool(unverified)) and math.isfinite(num_err_est) and math.isfinite(max_quat_drift) and (abort_kind != "numerical_failure"),
+        diagnostics_available=not unverified and num_err_est is not None and math.isfinite(num_err_est) and math.isfinite(max_quat_drift),
         independent_validation_accepted=False,
         limit_exceeded=(abort_kind == "physical_limit"),
         budget_exceeded=(not budget_ok),

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,9 @@ struct CoupledMultirotorResult {
     std::vector<std::array<double, 3>> velocities_m_s;
     std::vector<std::array<double, 4>> quaternions_wxyz;
     std::vector<std::array<double, 3>> omegas_body_rad_s;
+    std::vector<double> soc_fractions;
+    std::vector<double> pack_temperatures_c;
+    std::vector<double> cumulative_energy_j;
 };
 
 struct FixedWingSimConfig {
@@ -141,6 +145,9 @@ struct FixedWingSimConfig {
     double nominal_bus_voltage_v = 15.4;
     double pack_r0_ohm = 0.018;
     double current_per_n_a = 1.1;
+    // Full row-major inertia about the CoG in the engineering body frame.
+    // When supplied, it supersedes the legacy diagonal estimate.
+    std::optional<std::array<double, 9>> inertia_tensor_kg_m2;
 };
 
 struct FixedWingAeroEval {
@@ -170,9 +177,13 @@ struct MultirotorSimStepResult {
     std::vector<double> times_s;
     std::vector<std::array<double, 3>> positions_m;
     std::vector<std::array<double, 4>> quaternions_wxyz;
+    std::vector<std::array<double, 3>> velocities_m_s;
+    std::vector<std::array<double, 3>> omegas_body_rad_s;
 };
 
 MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg);
+// Bound the desktop controller interval using the linearized pitch damping at launch.
+double fixed_wing_screening_step_s(const FixedWingSimConfig &cfg);
 MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg);
 CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig &cfg);
 FixedWingAeroEval evaluate_fixed_wing_aero_frd(
@@ -240,6 +251,12 @@ struct RigidBodyDynamicsResult {
     std::array<double, 3> final_accel_world_m_s2 = {0.0, 0.0, 0.0};
     std::array<double, 3> final_alpha_body_rad_s2 = {0.0, 0.0, 0.0};
     double max_quat_norm_drift = 0.0;
+    std::vector<double> times_s;
+    std::vector<std::array<double, 3>> positions_m;
+    std::vector<std::array<double, 4>> quaternions_wxyz;
+    std::vector<std::array<double, 3>> velocities_m_s;
+    std::vector<std::array<double, 3>> omegas_body_rad_s;
+    std::vector<double> external_work_j;
 };
 
 struct FrictionContactCheck {

@@ -65,6 +65,29 @@ def test_sat_obb_collision_sweep_exploded_and_xcaf_assembly_step(tmp_path: Path)
     assert "Propulsion_Left" in step_txt and "Tilt Boom" in step_txt
 
 
+@pytest.mark.parametrize("operation", ["sweep", "step"])
+def test_inconsistent_assembly_refuses_sweep_and_step_export(tmp_path: Path, operation: str) -> None:
+    spec = {
+        "bodies": [{"id": "base", "grounded": True}, {"id": "link"}],
+        "mates": [
+            {"id": "mount_a", "kind": "rigid", "parent_body": "base", "child_body": "link",
+             "anchor_parent_m": [0.3, 0.0, 0.0]},
+            {"id": "mount_b", "kind": "rigid", "parent_body": "base", "child_body": "link",
+             "anchor_parent_m": [0.5, 0.0, 0.0]},
+        ],
+    }
+    assert solve_mechanical_mates(spec)["valid"] is False
+    step_path = tmp_path / "invalid.step"
+    if operation == "step":
+        pytest.importorskip("cadquery")
+    with pytest.raises(ValueError, match="Invalid kinematic solution"):
+        if operation == "sweep":
+            sweep_mate_envelope(spec, steps=3)
+        else:
+            export_assembly_step_xcaf(spec, step_path)
+    assert not step_path.exists()
+
+
 def test_fastener_torque_preload_bearing_tearout_and_pattern_stacks() -> None:
     safe_j = evaluate_bolted_joint_mechanics({
         "thread_size": "M4",
@@ -142,6 +165,38 @@ def test_ewis_3d_routing_derating_emi_bend_radius_and_nailboard(tmp_path: Path) 
     assert tight["all_bend_radius_ok"] is False
 
 
+def test_harness_checks_between_samples_and_fails_closed_at_blocked_connector(tmp_path: Path) -> None:
+    cq = pytest.importorskip("cadquery")
+    spec = {
+        "nodes": [{"id": "A", "pos_m": [0, 0, 0]}, {"id": "B", "pos_m": [1, 0, 0]}],
+        "wires": [{"from_node": "A", "to_node": "B", "awg": 16, "current_a": 3}],
+        "keepout_boxes": [{"id": "tab", "center_m": [0.05, 0, 0], "half_extents_m": [0.002, 0.003, 0.003]}],
+    }
+    routed = evaluate_ewis_harness(spec)
+    assert routed["obstacle_detours"] == 1
+    assert routed["all_route_clearance_ok"]
+    assert routed["wires"][0]["geom_length_m"] > 1
+    assert routed["compliance_status"] == "SCREEN_PASS_UNVALIDATED"
+    path = tmp_path / "preview.step"
+    assert build_ewis_3d_bundle_step(routed, path)
+    cable = cq.importers.importStep(str(path)).val()
+    keepout = cq.Solid.makeBox(4, 6, 6, cq.Vector(48, -3, -3))
+    assert cable.isValid()
+    assert cable.distance(keepout) > 6
+    assert cable.BoundingBox().zlen < 30
+    valid_bytes = path.read_bytes()
+
+    spec["keepout_boxes"][0]["center_m"][0] = 0
+    blocked = evaluate_ewis_harness(spec)
+    assert not blocked["all_route_clearance_ok"]
+    assert blocked["compliance_status"] == "NON_COMPLIANT"
+    artifact = tmp_path / "blocked.step"
+    assert build_ewis_3d_bundle_step(blocked, artifact) is False
+    assert not artifact.exists()
+    assert build_ewis_3d_bundle_step(blocked, path) is False
+    assert path.read_bytes() == valid_bytes
+
+
 def test_ecad_idf_roundtrip_3d_pcb_and_drc(tmp_path: Path) -> None:
     pytest.importorskip("cadquery")
 
@@ -175,12 +230,19 @@ def test_ecad_idf_roundtrip_3d_pcb_and_drc(tmp_path: Path) -> None:
     assert len(bad_res["drc_violations"]) >= 2
 
 
+def test_missing_step_cannot_fall_back_to_example_drawing(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    with pytest.raises(FileNotFoundError):
+        export_engineering_drawing_mbd({"step_path": str(tmp_path / "missing.step")}, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
 def test_hlr_engineering_drawing_section_bom_mbd_and_cli(tmp_path: Path) -> None:
     pytest.importorskip("cadquery")
     ezdxf = pytest.importorskip("ezdxf")
 
     dwg = export_engineering_drawing_mbd({
-        "title": "Motor Arm Bracket",
+        "title": "Motor Arm & Bracket",
         "drawing_number": "DWG-ARM-101",
         "revision": "B",
         "width_mm": 85.0,
@@ -198,7 +260,12 @@ def test_hlr_engineering_drawing_section_bom_mbd_and_cli(tmp_path: Path) -> None
     assert {"VISIBLE", "HIDDEN", "SECTION_CUT", "HATCH", "DIM_GDT", "BALLOONS", "BOM_TABLE"}.issubset(layer_names)
     svg_txt = Path(dwg["svg_path"]).read_text(encoding="utf-8")
     assert "SECTION A-A" in svg_txt and "DWG-ARM-101 REV B" in svg_txt
+    assert "Motor Arm &amp; Bracket" in svg_txt
+    assert "EXAMPLE DRILLED BLOCK" in svg_txt and "Released" not in svg_txt
+    assert any("EXAMPLE DRILLED BLOCK" in t.dxf.text for t in dxf_doc.modelspace().query("TEXT"))
     pmi_data = json.loads(Path(dwg["mbd_pmi_json"]).read_text(encoding="utf-8"))
+    assert pmi_data["geometry_source"] == "EXAMPLE_DRILLED_BLOCK"
+    assert pmi_data["qualification"] == "ILLUSTRATIVE_ONLY"
     assert pmi_data["standard"].startswith("ASME Y14.5")
 
     # End-to-end CLI invocation check for drawing-mbd + fastener-joint

@@ -6,9 +6,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lab {
@@ -239,6 +241,7 @@ struct ControlVolumeForceReport {
 };
 
 struct ViscousCfdResult {
+    std::string computational_mesh_sha256;
     bool valid = false;
     bool converged = false;
     bool numerical_admissibility_ok = false;
@@ -320,7 +323,11 @@ struct ViscousCfdResult {
     double subcell_solid_volume_m3 = 0.0;
     int total_component_count = 0;
     int unresolved_component_count = 0;
+    int fluid_region_count = 0;
     std::vector<int> source_solid_ids{};
+    std::vector<int> unresolved_solid_ids;
+    int split_cell_fragments_detected = 0;
+    std::vector<std::array<int, 3>> split_grid_bricks_sample;
     std::string geometry_accuracy_status = "UNINITIALIZED";
     bool gross_volume_guard_passed = false;
     bool domain_geometry_resolved = false;
@@ -355,7 +362,7 @@ struct ViscousCfdResult {
     double reynolds = 0.0;
     double mach_inf = 0.0;
     double peak_local_mach = 0.0;
-    bool coeffs_available = true;
+    bool coeffs_available = false;
     double cl = 0.0;
     double cd_total = 0.0;
     double cd_pressure = 0.0;
@@ -593,8 +600,18 @@ void build_verification_cylinder_mesh(
     std::vector<std::array<float, 3>> &out_verts,
     std::vector<std::uint32_t> &out_indices);
 
-// Export 3D volumetric FVM CFD field (Cp, Mach, Temperature_K, Velocity) to ParaView Legacy ASCII .vtk
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::string &vtk_path);
+// Cell-centred solver samples in metres, with explicit coordinates and solid mask.
+struct ViscousFieldExportIdentity {
+    std::string_view study_id;
+    std::string_view engineering_input_sha256;
+    std::string_view result_sha256;
+};
+
+bool has_complete_viscous_field(const ViscousCfdResult &res);
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path,
+                              ViscousFieldExportIdentity identity = {});
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path,
+                        ViscousFieldExportIdentity identity = {});
 
 struct PoiseuilleValidationResult {
     bool valid = false;

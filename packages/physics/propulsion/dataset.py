@@ -330,11 +330,15 @@ class PowertrainDataset:
                 rpm = vals[0] + (vals[-1] - vals[0]) * (voltage - v1) / (v2 - v1)
             else:
                 rpm = vals[0] * (voltage / self.planes[0].voltage_v)
+            outside_voltage = self._voltage_extrapolated(voltage)
             return QueryResult(
                 value=rpm,
                 plane_voltage_v=self.planes[-1].voltage_v,
+                voltage_corrected=all(voltage != p.voltage_v for p in self.planes),
+                voltage_extrapolated=outside_voltage,
                 throttle_extrapolated=True,
-                note="rpm extrapolated below the lowest measured throttle knot (50 %)",
+                note="rpm extrapolated below the lowest measured throttle knot (50 %)"
+                + (" and beyond measured voltage support" if outside_voltage else ""),
             )
         if len(covering) >= 2:
             p1, p2 = covering[0], covering[-1]
@@ -345,15 +349,24 @@ class PowertrainDataset:
                 value=rpm,
                 plane_voltage_v=p1.voltage_v,
                 voltage_corrected=abs(voltage - p1.voltage_v) > 1e-9,
-                voltage_extrapolated=self._voltage_extrapolated(voltage),
-                note="rpm linearly interpolated in voltage between measured planes",
+                voltage_extrapolated=not p1.voltage_v <= voltage <= p2.voltage_v,
+                note=(
+                    "rpm linearly interpolated in voltage between measured planes"
+                    if p1.voltage_v <= voltage <= p2.voltage_v
+                    else "rpm linearly extrapolated beyond the covering voltage planes"
+                ),
             )
         plane = covering[0]
         rpm_at_plane = float(plane.rpm_from_throttle(throttle_pct))
         if abs(voltage - plane.voltage_v) <= V_TOLERANCE_V:
+            # Snapping the numerical lookup does not extend measured voltage support.
+            outside_voltage = self._voltage_extrapolated(voltage)
             return QueryResult(
                 value=rpm_at_plane,
                 plane_voltage_v=plane.voltage_v,
+                voltage_extrapolated=outside_voltage,
+                note="voltage outside measured range, nearest knot used within tolerance"
+                if outside_voltage else "",
             )
         # Far from the plane voltage: rpm scales proportionally with voltage
         # at fixed throttle — empirically supported by the two-plane MN3508

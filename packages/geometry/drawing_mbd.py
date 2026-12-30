@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -157,10 +158,14 @@ def export_engineering_drawing_mbd(spec: dict[str, Any], out_dir: Path, stem: st
     dwg_no = str(spec.get("drawing_number", "DWG-AL-001"))
     rev = str(spec.get("revision", "A"))
 
-    # Resolve solid either from freeform_cad spec or STEP file or default test box
-    if spec.get("step_path") and Path(spec["step_path"]).exists():
-        solid = cq.importers.importStep(str(spec["step_path"])).val()
+    if "step_path" in spec:
+        step = Path(spec["step_path"])
+        if not step.is_file():
+            raise FileNotFoundError(f"Drawing STEP input is missing: {step}")
+        source = "STEP"
+        solid = cq.importers.importStep(str(step)).val()
     elif spec.get("features"):
+        source = "FREEFORM_CAD"
         from geometry.freeform_cad import build_freeform_cad_model
         ff_spec = dict(spec)
         ff_spec.setdefault("part_name", title)
@@ -168,6 +173,7 @@ def export_engineering_drawing_mbd(spec: dict[str, Any], out_dir: Path, stem: st
         res_ff = build_freeform_cad_model(ff_spec, export_dir=out_dir / "_hlr_tmp")
         solid = cq.importers.importStep(res_ff["exports"]["step"]).val()
     else:
+        source = "EXAMPLE_DRILLED_BLOCK"
         w = float(spec.get("width_mm", 90.0))
         d = float(spec.get("depth_mm", 60.0))
         h = float(spec.get("height_mm", 28.0))
@@ -186,14 +192,12 @@ def export_engineering_drawing_mbd(spec: dict[str, Any], out_dir: Path, stem: st
     section_aa = _section_cut_shape(solid.wrapped, plane_y_mm=0.5 * (bmin_mm[1] + bmax_mm[1]))
     pmi = build_mbd_pmi_metadata(spec, bmin_mm, bmax_mm)
 
+    pmi.update(geometry_source=source, qualification="ILLUSTRATIVE_ONLY")
+    scope = f'{source.replace("_", " ")} | ILLUSTRATIVE PMI ONLY | NOT FOR MANUFACTURE'
     bom_items = spec.get("bom_items") or [
-        {"item": 1, "part": title, "qty": 1, "material": spec.get("material", "Al 6061-T6 / CFRP")},
-        {"item": 2, "part": "ISO 4762 M3x12 Bolt", "qty": 4, "material": "Steel 12.9"},
-        {"item": 3, "part": "ISO 7040 M3 Nyloc Nut", "qty": 4, "material": "Steel Cl.8"},
+        {"item": 1, "part": title, "qty": 1, "material": spec.get("material", "Unspecified")},
     ]
-    revisions = spec.get("revisions") or [
-        {"rev": rev, "date": "2026-12-01", "desc": "Released HLR + Section A-A + AP242 PMI"},
-    ]
+    revisions = spec.get("revisions") or []
 
     # Build multi-layer DXF R2010
     dxf_doc = ezdxf.new("R2010")
@@ -259,7 +263,7 @@ def export_engineering_drawing_mbd(spec: dict[str, Any], out_dir: Path, stem: st
         by = 345.0
         svg.append(f'  <line x1="{bx}" y1="{by}" x2="{bx - 22}" y2="{by + 45}" stroke="#dc2626" stroke-width="1.2"/>')
         svg.append(f'  <circle cx="{bx}" cy="{by}" r="12" fill="#ffffff" stroke="#dc2626" stroke-width="1.8"/>')
-        svg.append(f'  <text x="{bx - 4}" y="{by + 4}" font-family="monospace" font-size="11" font-weight="bold" fill="#dc2626">{b_item["item"]}</text>')
+        svg.append(f'  <text x="{bx - 4}" y="{by + 4}" font-family="monospace" font-size="11" font-weight="bold" fill="#dc2626">{escape(str(b_item["item"]))}</text>')
         msp.add_circle((bx * 0.25, by * 0.25), radius=4.0, dxfattribs={"layer": "BALLOONS"})
         msp.add_text(str(b_item["item"]), height=3.5, dxfattribs={"layer": "BALLOONS", "insert": (bx * 0.25 - 1.5, by * 0.25 - 1.5)})
 
@@ -279,15 +283,17 @@ def export_engineering_drawing_mbd(spec: dict[str, Any], out_dir: Path, stem: st
         by = 590 + b_idx * 24
         row_t = f'#{b_item["item"]} | QTY {b_item["qty"]} | {b_item["part"]} | {b_item["material"]}'
         svg.append(f'  <rect x="740" y="{by}" width="590" height="22" fill="#f8fafc" stroke="#cbd5e1"/>')
-        svg.append(f'  <text x="750" y="{by + 15}" font-family="monospace" font-size="11" fill="#1e293b">{row_t}</text>')
+        svg.append(f'  <text x="750" y="{by + 15}" font-family="monospace" font-size="11" fill="#1e293b">{escape(row_t)}</text>')
         msp.add_text(row_t, height=3.0, dxfattribs={"layer": "BOM_TABLE", "insert": (10.0, -90.0 - b_idx * 8.0)})
 
     # Revision Block & Title Block
-    rev_str = f'REV {revisions[-1]["rev"]} ({revisions[-1]["date"]}): {revisions[-1]["desc"]}'
+    msp.add_text(scope, height=3.5, dxfattribs={"layer": "TITLE_BLOCK", "insert": (10.0, -150.0)})
+    rev_str = f'REV {revisions[-1]["rev"]} ({revisions[-1]["date"]}): {revisions[-1]["desc"]}' if revisions else f"REV {rev}"
     svg.append('  <rect x="18" y="760" width="1364" height="182" fill="#f1f5f9" stroke="#0f172a" stroke-width="2"/>')
-    svg.append(f'  <text x="36" y="792" font-family="monospace" font-size="17" font-weight="bold" fill="#0f172a">AERODYNAMICS LAB - 2D ENGINEERING DRAWING &amp; MBD PMI ({dwg_no} REV {rev})</text>')
-    svg.append(f'  <text x="36" y="822" font-family="monospace" font-size="13" fill="#1e293b">TITLE: {title} | PROJECTION: ISO THIRD-ANGLE | ENVELOPE: {pmi["overall_dimensions_mm"]["length_x"]:.2f} x {pmi["overall_dimensions_mm"]["width_y"]:.2f} x {pmi["overall_dimensions_mm"]["height_z"]:.2f} mm</text>')
-    svg.append(f'  <text x="36" y="852" font-family="monospace" font-size="12" fill="#334155">{rev_str} | UNITS: SI MILLIMETERS | DATUMS: A / B / C</text>')
+    svg.append(f'  <text x="36" y="792" font-family="monospace" font-size="17" font-weight="bold" fill="#0f172a">AERODYNAMICS LAB - 2D ENGINEERING DRAWING &amp; MBD PMI ({escape(dwg_no)} REV {escape(rev)})</text>')
+    svg.append(f'  <text x="36" y="822" font-family="monospace" font-size="13" fill="#1e293b">TITLE: {escape(title)} | PROJECTION: ISO THIRD-ANGLE | ENVELOPE: {pmi["overall_dimensions_mm"]["length_x"]:.2f} x {pmi["overall_dimensions_mm"]["width_y"]:.2f} x {pmi["overall_dimensions_mm"]["height_z"]:.2f} mm</text>')
+    svg.append(f'  <text x="36" y="852" font-family="monospace" font-size="12" fill="#334155">{escape(rev_str)} | UNITS: SI MILLIMETERS | DATUMS: A / B / C</text>')
+    svg.append(f'  <text x="36" y="890" font-family="monospace" font-size="16" font-weight="bold" fill="#991b1b">{scope}</text>')
     svg.append("</svg>")
 
     svg_path = out_dir / f"{stem}.svg"

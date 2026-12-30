@@ -25,10 +25,24 @@ int main() {
                 heal.removed_slivers, heal.flipped_normals_fixed, heal.stitched_vertices, heal.open_boundary_edges);
     CHECK(heal.valid && heal.removed_slivers >= 1 && heal.stitched_vertices >= 1 && heal.flipped_normals_fixed >= 1);
 
-    const auto hil = lab::run_deterministic_hil_fault_campaign(200);
-    std::printf("HIL_JITTER p99=%.2fus max=%.2fus misses=%d passed=%d\n",
-                hil.p99_jitter_us, hil.max_jitter_us, hil.deadline_misses, hil.passed ? 1 : 0);
-    CHECK(hil.valid && hil.passed);
+    const auto short_run = lab::run_deterministic_hil_fault_campaign(40);
+    CHECK(short_run.valid && !short_run.passed && short_run.biased_sensor_samples_verified == 20);
+    CHECK(short_run.dropped_command_holds_verified == 0 && short_run.cutout_steps_verified == 0 &&
+          !short_run.watchdog_timeout_verified);
+    const auto partial_cutout = lab::run_deterministic_hil_fault_campaign(120);
+    CHECK(partial_cutout.valid && !partial_cutout.passed && partial_cutout.dropped_command_holds_verified == 6 &&
+          partial_cutout.cutout_steps_verified == 20 && !partial_cutout.watchdog_timeout_verified);
+    CHECK(!lab::run_deterministic_hil_fault_campaign(158).watchdog_timeout_verified);
+    CHECK(lab::run_deterministic_hil_fault_campaign(159).watchdog_timeout_verified);
+
+    const auto link = lab::run_deterministic_hil_fault_campaign(200);
+    std::printf("SOFTWARE_LINK host_p99=%.2fus bias=%d hold=%d cutout=%d watchdog=%d passed=%d\n",
+                link.p99_host_step_us, link.biased_sensor_samples_verified, link.dropped_command_holds_verified,
+                link.cutout_steps_verified, link.watchdog_timeout_verified, link.passed);
+    CHECK(link.valid && link.passed && link.biased_sensor_samples_verified == 50 &&
+          link.dropped_command_holds_verified == 6 && link.cutout_steps_verified == 40 &&
+          link.watchdog_timeout_verified);
+    CHECK(link.p99_host_step_us >= 0.0 && link.max_host_step_us >= link.p99_host_step_us);
 
     const auto uq = lab::run_sobol_variance_uq(256);
     std::printf("SOBOL_UQ mean=%.2fmin sum_S1=%.3f passed=%d\n",

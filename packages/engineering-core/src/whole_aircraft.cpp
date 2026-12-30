@@ -48,6 +48,15 @@ CoupledJetResult evaluate_coupled_jet_cycle(const CoupledJetParams &p) {
     }
     out.mach_cone_half_angle_deg = (p.mach > 1.001) ? (std::asin(1.0 / p.mach) * 180.0 / kPi) : 90.0;
 
+    // Skin heating remains assessable even outside the propulsion envelope.
+    out.skin_temp_c = (t_k * (1.0 + 0.89 * 0.2 * p.mach * p.mach)) - 273.15;
+    out.skin_ok = out.skin_temp_c <= p.skin_limit_c;
+    if ((p.is_turbine && (!std::isfinite(p.fuel_mass_kg) || p.fuel_mass_kg <= 0.0)) ||
+        (!p.is_turbine && (p.ramjet_mode || p.afterburner_on)) ||
+        (p.ramjet_mode && (p.afterburner_on || p.mach < 2.0 || p.mach > 6.0))) {
+        return out;
+    }
+
     // Coupled nozzle expansion & turbine/EDF Brayton cycle
     const double sigma = rho / 1.225;
     const double th = std::clamp(p.throttle_frac, 0.0, 1.08);
@@ -71,13 +80,9 @@ CoupledJetResult evaluate_coupled_jet_cycle(const CoupledJetParams &p) {
         out.egt_c = p.oat_c + 58.0 * std::pow(th, 1.6) + (p.cooling_grade == 0 ? 18.0 : 0.0);
     }
 
-    // Adiabatic wall stagnation skin heating T_aw = T_inf * (1 + r * 0.2 * M^2), r=0.89 turbulent recovery
-    out.skin_temp_c = (t_k * (1.0 + 0.89 * 0.2 * p.mach * p.mach)) - 273.15;
-
     const double cd_total = 0.020 + out.spillage_cd + out.cd_wave + (p.cl_incomp * p.cl_incomp) / (kPi * 5.2 * 0.82);
     const double total_drag_n = q * p.wing_area_m2 * cd_total;
     out.egt_ok = p.ramjet_mode ? (out.egt_c <= p.max_egt_c + 220.0) : (out.egt_c <= p.max_egt_c);
-    out.skin_ok = (out.skin_temp_c <= p.skin_limit_c);
     out.mach_ok = p.ramjet_mode ? (p.mach <= std::max(p.max_mach, 5.5)) : (p.mach <= (p.afterburner_on ? std::max(p.max_mach, 2.2) : p.max_mach));
     out.thrust_ok = (out.nozzle_thrust_n >= total_drag_n * 0.95);
     out.valid = true;

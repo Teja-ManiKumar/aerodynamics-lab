@@ -18,6 +18,25 @@ constexpr double kPi = std::numbers::pi_v<double>;
 constexpr double kRSpecificAir = 287.05287;
 constexpr double kG0 = 9.80665;
 constexpr double kEarthRadiusM = 6356766.0;
+constexpr double kMaxSupportedGeometricAltitudeM = 84852.0;
+
+struct IsaLayer {
+    double base_geopotential_m;
+    double molecular_lapse_k_per_m;
+};
+
+// U.S. Standard Atmosphere, 1976, Table 4. Layer boundaries are geopotential.
+constexpr std::array kIsaLayers{
+    IsaLayer{0.0, -0.0065}, IsaLayer{11000.0, 0.0}, IsaLayer{20000.0, 0.001},
+    IsaLayer{32000.0, 0.0028}, IsaLayer{47000.0, 0.0}, IsaLayer{51000.0, -0.0028},
+    IsaLayer{71000.0, -0.002},
+};
+
+// Table 8, geometric heights from 80 to 86 km at 0.5 km intervals.
+constexpr std::array kMolarMassRatios{
+    1.000000, 0.999996, 0.999989, 0.999971, 0.999941, 0.999909, 0.999870,
+    0.999829, 0.999786, 0.999741, 0.999694, 0.999641, 0.999579,
+};
 
 struct IsaAirState {
     bool valid = false;
@@ -25,53 +44,50 @@ struct IsaAirState {
     double temp_k = 288.15;
     double density_kg_m3 = 1.225;
     double mu_pa_s = 1.7894e-5;
+    double gas_constant_j_kg_k = kRSpecificAir;
 };
 
 IsaAirState compute_isa_1976_state(double altitude_geom_m, double temp_offset_k = 0.0) {
     IsaAirState s;
     if (!std::isfinite(altitude_geom_m) || !std::isfinite(temp_offset_k) || altitude_geom_m < -500.0 ||
-        altitude_geom_m > 84852.0) {
+        altitude_geom_m > kMaxSupportedGeometricAltitudeM) {
         return s;
     }
     const double h_gp = (kEarthRadiusM * altitude_geom_m) / (kEarthRadiusM + altitude_geom_m);
-    const double p0 = 101325.0;
-    const double t0 = 288.15;
-    const double l0 = -0.0065;
-    double p_pa = p0;
-    double t_isa = t0;
-    if (h_gp <= 11000.0) {
-        t_isa = t0 + l0 * h_gp;
-        p_pa = p0 * std::pow(t_isa / t0, -kG0 / (kRSpecificAir * l0));
-    } else if (h_gp <= 20000.0) {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        t_isa = t11;
-        p_pa = p11 * std::exp(-kG0 * (h_gp - 11000.0) / (kRSpecificAir * t11));
-    } else if (h_gp <= 32000.0) {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        const double p20 = p11 * std::exp(-kG0 * (20000.0 - 11000.0) / (kRSpecificAir * t11));
-        const double l20 = 0.0010;
-        t_isa = t11 + l20 * (h_gp - 20000.0);
-        p_pa = p20 * std::pow(t_isa / t11, -kG0 / (kRSpecificAir * l20));
-    } else {
-        const double t11 = t0 + l0 * 11000.0;
-        const double p11 = p0 * std::pow(t11 / t0, -kG0 / (kRSpecificAir * l0));
-        const double p20 = p11 * std::exp(-kG0 * (20000.0 - 11000.0) / (kRSpecificAir * t11));
-        const double t32 = t11 + 0.0010 * 12000.0;
-        const double p32 = p20 * std::pow(t32 / t11, -kG0 / (kRSpecificAir * 0.0010));
-        const double l32 = 0.0028;
-        t_isa = t32 + l32 * (std::min(h_gp, 47000.0) - 32000.0);
-        p_pa = p32 * std::pow(t_isa / t32, -kG0 / (kRSpecificAir * l32));
+    double p_pa = 101325.0;
+    double molecular_temp_k = 288.15;
+    for (std::size_t i = 0; i < kIsaLayers.size(); ++i) {
+        const auto &layer = kIsaLayers[i];
+        const double next_h = i + 1 < kIsaLayers.size() ? kIsaLayers[i + 1].base_geopotential_m : h_gp;
+        const double delta_h = std::min(h_gp, next_h) - layer.base_geopotential_m;
+        const double lapse = layer.molecular_lapse_k_per_m;
+        const double next_temp_k = molecular_temp_k + lapse * delta_h;
+        if (lapse == 0.0) {
+            p_pa *= std::exp(-kG0 * delta_h / (kRSpecificAir * molecular_temp_k));
+        } else {
+            p_pa *= std::pow(next_temp_k / molecular_temp_k, -kG0 / (kRSpecificAir * lapse));
+        }
+        molecular_temp_k = next_temp_k;
+        if (h_gp <= next_h) {
+            break;
+        }
     }
-    const double t_k = t_isa + temp_offset_k;
+
+    double mass_ratio = 1.0;
+    if (altitude_geom_m > 80000.0) {
+        const double table_index = (altitude_geom_m - 80000.0) / 500.0;
+        const auto lower = static_cast<std::size_t>(table_index);
+        mass_ratio = std::lerp(kMolarMassRatios[lower], kMolarMassRatios[lower + 1], table_index - lower);
+    }
+    const double t_k = molecular_temp_k * mass_ratio + temp_offset_k;
     if (t_k <= 75.0 || t_k > 1200.0 || p_pa <= 0.0) {
         return s;
     }
     s.valid = true;
     s.pressure_pa = p_pa;
     s.temp_k = t_k;
-    s.density_kg_m3 = p_pa / (kRSpecificAir * t_k);
+    s.gas_constant_j_kg_k = kRSpecificAir / mass_ratio;
+    s.density_kg_m3 = p_pa / (s.gas_constant_j_kg_k * t_k);
     s.mu_pa_s = 1.458e-6 * std::pow(t_k, 1.5) / (t_k + 110.4);
     return s;
 }
@@ -100,7 +116,8 @@ Coupled4WayResult solve_coupled_4way_multiphysics(const Coupled4WayParams &p) {
         out.termination_reason = "INVALID_AMBIENT_TEMP";
         return out;
     }
-    const double rho = std::isfinite(p.air_density_kg_m3) ? p.air_density_kg_m3 : (isa.pressure_pa / (kRSpecificAir * t_inf_k));
+    const double rho = std::isfinite(p.air_density_kg_m3)
+        ? p.air_density_kg_m3 : isa.pressure_pa / (isa.gas_constant_j_kg_k * t_inf_k);
     if (!std::isfinite(rho) || rho <= 0.0) {
         out.termination_reason = "INVALID_AIR_DENSITY";
         return out;
@@ -518,6 +535,17 @@ Tier2EnduranceResult run_long_session_tier2_endurance(int cycles) {
     return res;
 }
 
+namespace {
+// Limit retained samples and substep work before integer conversion or allocation.
+int coupling_steps(double duration, double interval, int substeps = 1) {
+    constexpr int max_steps = 200000;
+    const double count = std::ceil(duration / interval);
+    if (substeps < 1 || substeps > max_steps || !std::isfinite(count) || count > max_steps / substeps)
+        return 0;
+    return std::max(1, static_cast<int>(count));
+}
+} // namespace
+
 TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig &cfg) {
     TwoBodyThermalResult res;
     if (!std::isfinite(cfg.cap_a_j_k) || !std::isfinite(cfg.cap_b_j_k) ||
@@ -525,7 +553,14 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
         !std::isfinite(cfg.initial_temp_b_k) || !std::isfinite(cfg.duration_s) ||
         !std::isfinite(cfg.macro_interval_h_s) || cfg.cap_a_j_k <= 0.0 || cfg.cap_b_j_k <= 0.0 ||
         cfg.conductance_w_k < 0.0 || cfg.duration_s <= 0.0 || cfg.macro_interval_h_s <= 0.0 ||
-        cfg.substeps_per_macro < 1) {
+        cfg.initial_temp_a_k <= 0.0 || cfg.initial_temp_b_k <= 0.0 ||
+        (cfg.implicit_coupling && (!std::isfinite(cfg.tol_temp_k) || cfg.tol_temp_k < 0.0 || cfg.max_implicit_iters < 1))) {
+        res.termination_reason = "INVALID_THERMAL_COUPLING_INPUT";
+        return res;
+    }
+    const int steps = coupling_steps(cfg.duration_s, cfg.macro_interval_h_s, cfg.substeps_per_macro);
+    if (!steps || (cfg.implicit_coupling && cfg.max_implicit_iters > 200000)) {
+        res.termination_reason = "THERMAL_COUPLING_STEP_BUDGET_EXCEEDED";
         return res;
     }
 
@@ -546,14 +581,19 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
     double int_pa_plus_pb = 0.0;
     const double e_initial = cap_a * cfg.initial_temp_a_k + cap_b * cfg.initial_temp_b_k;
 
+    if (!std::isfinite(e_initial) || !std::isfinite(cap_a + cap_b) || !std::isfinite(tau_rate) ||
+        !std::isfinite(res.analytical_temp_a_k) || !std::isfinite(res.analytical_temp_b_k)) {
+        res.termination_reason = "UNREPRESENTABLE_THERMAL_REFERENCE";
+        return res;
+    }
     res.accepted_times_s.push_back(t);
     res.accepted_temp_a_k.push_back(ta);
     res.accepted_temp_b_k.push_back(tb);
 
-    const int max_steps = static_cast<int>(std::ceil(cfg.duration_s / cfg.macro_interval_h_s)) + 2;
-    res.converged = true;
-    for (int step = 0; step < max_steps && t < cfg.duration_s - 1e-12; ++step) {
-        const double H = std::min(cfg.macro_interval_h_s, cfg.duration_s - t);
+    res.converged = cfg.implicit_coupling;
+    for (int step = 0; step < steps && t < cfg.duration_s; ++step) {
+        const double end = step + 1 == steps ? cfg.duration_s : std::min(cfg.duration_s, (step + 1) * cfg.macro_interval_h_s);
+        const double H = end - t;
         const int n_sub = cfg.substeps_per_macro;
         const double h_sub = H / static_cast<double>(n_sub);
 
@@ -645,8 +685,18 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
             }
         }
 
+        if (!std::isfinite(ta) || !std::isfinite(tb) || !std::isfinite(int_pa_plus_pb) ||
+            ta <= 0.0 || tb <= 0.0 || h_sub <= 0.0) {
+            ta = ck_ta;
+            tb = ck_tb;
+            int_pa_plus_pb = ck_bond;
+            res.converged = false;
+            res.terminated_early = true;
+            res.termination_reason = "INVALID_THERMAL_TRIAL_ROLLED_BACK";
+            break;
+        }
         if (interval_accepted) {
-            t += H;
+            t = end;
             ++res.accepted_steps;
             res.accepted_times_s.push_back(t);
             res.accepted_temp_a_k.push_back(ta);
@@ -668,7 +718,10 @@ TwoBodyThermalResult solve_two_body_thermal_coupling(const TwoBodyThermalConfig 
     const double e_final = cap_a * ta + cap_b * tb;
     res.total_energy_balance_err_j = std::abs(e_final - e_initial);
     res.interface_power_bond_residual_j = std::abs(int_pa_plus_pb);
-    res.valid = std::isfinite(ta) && std::isfinite(tb) && (res.accepted_steps > 0 || res.rejected_unconverged_intervals > 0);
+    res.valid = std::isfinite(res.max_state_err_k) && std::isfinite(res.total_energy_balance_err_j) &&
+                std::isfinite(res.interface_power_bond_residual_j) &&
+                (((!cfg.implicit_coupling || res.converged) && res.accepted_steps > 0) ||
+                 res.rejected_unconverged_intervals > 0);
     return res;
 }
 
@@ -683,7 +736,17 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
         res.termination_reason = "INVALID_COUPLED_INPUT";
         return res;
     }
-    if (cfg.use_finite_battery && (!std::isfinite(cfg.battery_capacity_ah) || cfg.battery_capacity_ah <= 0.0 ||
+    const int steps = coupling_steps(cfg.duration_s, cfg.macro_interval_h_s);
+    if (!steps) {
+        res.termination_reason = "ELECTROTHERMAL_STEP_BUDGET_EXCEEDED";
+        return res;
+    }
+    if (cfg.initial_temp_k <= 0.0 || cfg.ambient_temp_k <= 0.0 ||
+        !std::isfinite(cfg.thermal_cond_to_amb_w_k) || cfg.thermal_cond_to_amb_w_k < 0.0) {
+        res.termination_reason = "INVALID_THERMAL_INPUT";
+        return res;
+    }
+    if (cfg.use_finite_battery && (!std::isfinite(cfg.battery_capacity_ah * 3600.0) || cfg.battery_capacity_ah <= 0.0 ||
                                    !std::isfinite(cfg.initial_soc_fraction) || cfg.initial_soc_fraction <= 0.0 ||
                                    cfg.initial_soc_fraction > 1.0)) {
         res.termination_reason = "INVALID_BATTERY_STATE";
@@ -701,6 +764,10 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
     }
     const double i_a = dc_branch.branches[0].current_a;
     const double p_r_w = dc_branch.branches[0].power_loss_w; // Actual computed electrical Joule power
+    if (!std::isfinite(i_a) || i_a <= 0.0 || !std::isfinite(p_r_w) || p_r_w <= 0.0) {
+        res.termination_reason = "UNREPRESENTABLE_CIRCUIT_OUTPUT";
+        return res;
+    }
     res.computed_current_a = i_a;
     res.computed_resistor_power_w = p_r_w;
 
@@ -717,13 +784,14 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
     ck.accepted_history_len = 1;
 
     const double q_coulombs = cfg.battery_capacity_ah * 3600.0;
-    const int max_steps = static_cast<int>(std::ceil(cfg.duration_s / cfg.macro_interval_h_s)) + 2;
+    const double depletion_time = cfg.use_finite_battery ? cfg.initial_soc_fraction * q_coulombs / i_a : 0.0;
     res.termination_reason = "COMPLETED_REQUESTED_DURATION";
 
-    for (int step = 0; step < max_steps && ck.time_s < cfg.duration_s - 1e-12; ++step) {
+    for (int step = 0; step < steps && ck.time_s < cfg.duration_s; ++step) {
         const ElectroThermalCheckpoint saved = ck; // Checkpoint before attempting interval
 
-        const double H = std::min(cfg.macro_interval_h_s, cfg.duration_s - saved.time_s);
+        const double end = step + 1 == steps ? cfg.duration_s : std::min(cfg.duration_s, (step + 1) * cfg.macro_interval_h_s);
+        const double H = end - saved.time_s;
         // Simulate a rejected coupling iteration and assert full state rollback (§83)
         if (step == cfg.reject_trial_on_interval) {
             ElectroThermalCheckpoint trial = saved;
@@ -742,30 +810,33 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
         }
 
         // Earliest-event coordination inside H (§84): check battery depletion crossing before thermal advance
-        double h_eff = H;
-        bool hits_depletion = false;
-        if (cfg.use_finite_battery && i_a > 0.0) {
-            const double dsoc_full = (i_a * H) / q_coulombs;
-            if (dsoc_full >= saved.soc_fraction - 1e-12) {
-                h_eff = std::max(0.0, std::min(H, (saved.soc_fraction * q_coulombs) / i_a));
-                hits_depletion = true;
-            }
+        // Current is constant. Evaluate the event on the absolute clock so
+        // rounding a small SOC near zero cannot create an early termination.
+        const bool hits_depletion = cfg.use_finite_battery && depletion_time <= end;
+        const double accepted_end = hits_depletion ? depletion_time : end;
+        const double h_eff = accepted_end - saved.time_s;
+        if (h_eff <= 0.0) {
+            res.aborted_early = true;
+            res.termination_reason = "UNREPRESENTABLE_EVENT_TIME";
+            break;
         }
-
-        if (h_eff > 1e-15) {
+        {
             const double q_elec_j = p_r_w * h_eff;
             const auto th_step = integrate_lumped_thermal_body(
                 cfg.thermal_cap_j_k, cfg.thermal_cond_to_amb_w_k, saved.temp_k - 273.15, cfg.ambient_temp_k - 273.15,
                 p_r_w, h_eff, "COUPLED_DC_RESISTOR_LOSS");
-            if (!th_step.valid) {
+            if (!th_step.valid || !std::isfinite(saved.temp_k + th_step.delta_temp_c) ||
+                !std::isfinite(th_step.total_heat_in_j) ||
+                !std::isfinite(saved.cumulative_heat_received_j + th_step.total_heat_in_j) ||
+                !std::isfinite(saved.cumulative_elec_energy_j + q_elec_j)) {
                 ck = saved;
                 res.aborted_early = true;
                 res.termination_reason = "THERMAL_PARTICIPANT_FAILED";
-                return res;
+                break;
             }
-            ck.time_s = saved.time_s + h_eff;
+            ck.time_s = accepted_end;
             if (cfg.use_finite_battery) {
-                ck.soc_fraction = hits_depletion ? 0.0 : std::max(0.0, saved.soc_fraction - (i_a * h_eff) / q_coulombs);
+                ck.soc_fraction = hits_depletion ? 0.0 : std::max(0.0, cfg.initial_soc_fraction - (i_a * accepted_end) / q_coulombs);
             }
             ck.temp_k = saved.temp_k + th_step.delta_temp_c;
             ck.cumulative_elec_energy_j = saved.cumulative_elec_energy_j + q_elec_j;
@@ -792,7 +863,7 @@ ElectroThermalCouplingResult solve_dc_circuit_to_thermal_coupled(const ElectroTh
     res.cumulative_heat_received_j = ck.cumulative_heat_received_j;
     res.stored_thermal_energy_j = cfg.thermal_cap_j_k * (ck.temp_k - cfg.initial_temp_k);
     res.power_bond_residual_j = std::abs(ck.cumulative_elec_energy_j - ck.cumulative_heat_received_j);
-    res.valid = true;
+    res.valid = (!res.aborted_early || res.termination_reason == "EXACT_ANALYTICAL_CHARGE_DEPLETION");
     return res;
 }
 

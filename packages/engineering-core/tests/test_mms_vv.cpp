@@ -1,10 +1,13 @@
 #include "lab/verification_vv.hpp"
+#include "lab/multiphysics_coupled.hpp"
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/test_assert.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <stop_token>
+#include <system_error>
 
 static bool verify_phase5_conservative_telescoping_and_gauge() {
     std::vector<std::array<float, 3>> sv;
@@ -59,7 +62,54 @@ static bool verify_phase5_conservative_telescoping_and_gauge() {
     return ok && !r_open.valid && (r_open.mesh_status != lab::MeshStatus::OK);
 }
 
+static void verify_high_altitude_atmosphere() {
+    lab::CoupledEnvExperimentCase experiment;
+    experiment.duration_s = 0.02;
+    experiment.n_segments = 1;
+    experiment.altitude_m = 50000.0;
+    const auto stratopause = lab::run_coupled_aircraft_environment_case(experiment);
+    experiment.altitude_m = 60000.0;
+    const auto mesosphere = lab::run_coupled_aircraft_environment_case(experiment);
+
+    // U.S. Standard Atmosphere, 1976, Table I, geometric altitude, SI units.
+    LAB_CHECK(std::abs(stratopause.air_temp_k - 270.650) < 0.001);
+    LAB_CHECK(std::abs(stratopause.air_density_kg_m3 - 1.0269e-3) < 6e-8);
+    LAB_CHECK(std::abs(mesosphere.air_temp_k - 247.021) < 0.001);
+    LAB_CHECK(std::abs(mesosphere.air_density_kg_m3 - 3.0968e-4) < 6e-9);
+    LAB_CHECK(std::abs(mesosphere.dynamic_viscosity_pa_s - 1.5837e-5) < 6e-10);
+
+    lab::Coupled4WayParams fourway;
+    fourway.altitude_m = 60000.0;
+    fourway.ambient_temp_k = 300.0;
+    const auto overridden = lab::solve_coupled_4way_multiphysics(fourway);
+    LAB_CHECK(overridden.ambient_temp_used_k == 300.0);
+    LAB_CHECK(std::abs(overridden.air_density_used_kg_m3 - 3.0968e-4 * 247.021 / 300.0) < 6e-9);
+
+    experiment.altitude_m = 84500.0;
+    const auto corrected = lab::run_coupled_aircraft_environment_case(experiment);
+    LAB_CHECK(std::abs(corrected.air_temp_k - 189.867 * 0.999741) < 0.001);
+    experiment.altitude_m = 84853.0;
+    const auto unsupported = lab::run_coupled_aircraft_environment_case(experiment);
+    LAB_CHECK(unsupported.aborted && unsupported.error_or_reason == "INVALID_ENVIRONMENT_INPUT");
+}
+
 int main(int argc, char **argv) {
+    // A cancelled dossier must never be returned as a completed report.
+    std::stop_source stop;
+    stop.request_stop();
+    bool cancelled = false;
+    try {
+        (void)lab::run_canonical_vv_dossiers(stop.get_token());
+    } catch (const std::system_error &err) {
+        cancelled = err.code() == std::errc::operation_canceled;
+    }
+    LAB_CHECK(cancelled);
+    {
+        lab::ViscousCfdConfig cfg;
+        cfg.align_axes_to_thin_features = true;
+        const auto bad = lab::solve_viscous_3d_cfd({{0.f, 0.f, 0.f}}, {0, 0, 0, 0, 0, 1}, cfg);
+        LAB_CHECK(!bad.valid && !bad.coeffs_available && bad.mesh_status == lab::MeshStatus::INVALID_SURFACE);
+    }
     if (argc >= 3 && std::string(argv[1]) == "--dump-wing-json") {
         return lab::export_vv_wing_studies_json(argv[2]) ? 0 : 1;
     }
@@ -105,6 +155,7 @@ int main(int argc, char **argv) {
         return p7.all_passed ? 0 : 1;
     }
     if (argc >= 2 && std::string(argv[1]) == "--phase8-fast") {
+        verify_high_altitude_atmosphere();
         const auto p8 = lab::run_phase8_multiphysics_env_verification();
         std::printf("PHASE8 passed=%d %s\n", p8.all_passed ? 1 : 0, p8.detail.c_str());
         return p8.all_passed ? 0 : 1;
@@ -166,6 +217,29 @@ int main(int argc, char **argv) {
         const double f1 = 1.0 + 0.01, f2 = 1.0 + 0.01 * std::pow(r21, 2.0), f3 = 1.0 + 0.01 * std::pow(r21 * r32, 2.0);
         const auto celik = lab::assess_richardson_order_unequal(f1, f2, f3, r21, r32);
         LAB_CHECK(celik.monotone_convergent && std::abs(celik.observed_order_p - 2.0) < 1e-4);
+
+        // f(h) = 2 + 0.1 h^p. The grid ratios may differ substantially in either direction.
+        for (const auto &[fine_ratio, coarse_ratio] :
+             std::array<std::pair<double, double>, 4>{{{1.2, 3.0}, {2.6, 1.1}, {1.3, 2.5}, {2.0, 1.3}}}) {
+            for (double order : {0.5, 1.0, 2.0, 3.0}) {
+                const double fine = 2.1;
+                const double medium = 2.0 + 0.1 * std::pow(fine_ratio, order);
+                const double coarse = 2.0 + 0.1 * std::pow(fine_ratio * coarse_ratio, order);
+                const auto assessment = lab::assess_richardson_order_unequal(
+                    fine, medium, coarse, fine_ratio, coarse_ratio);
+                LAB_CHECK(assessment.monotone_convergent);
+                LAB_CHECK(std::abs(assessment.observed_order_p - order) < 1e-8);
+                const auto gci = lab::evaluate_spatial_gci_study(
+                    "unequal_grid_fixture", coarse, medium, fine, fine_ratio, coarse_ratio, true, 2.0, 15.0);
+                LAB_CHECK(gci.solver_gci_valid);
+                LAB_CHECK(std::abs(gci.extrapolated_value - 2.0) < 1e-8);
+                LAB_CHECK(std::abs(gci.gci_fine_pct - 125.0 * 0.1 / fine) < 1e-7);
+            }
+        }
+        // h = 1, 1.25, 5 and f(h) = 2 + 1/h. This sequence has negative order.
+        const auto inverse = lab::assess_richardson_order_unequal(3.0, 2.8, 2.2, 1.25, 4.0);
+        LAB_CHECK(inverse.divergent && !inverse.monotone_convergent);
+        LAB_CHECK(std::abs(inverse.observed_order_p + 1.0) < 1e-8);
     }
 
     // 1b. Production 9-Predicate Qualification Gate Tests (11 negative/single-failure rejections + 1 eligible pass)
@@ -478,6 +552,7 @@ int main(int argc, char **argv) {
     LAB_CHECK(p6.all_passed);
     const auto p7 = lab::run_phase7_propulsion_flight_control_verification();
     LAB_CHECK(p7.all_passed);
+    verify_high_altitude_atmosphere();
     const auto p8 = lab::run_phase8_multiphysics_env_verification();
     LAB_CHECK(p8.all_passed);
     const auto p9 = lab::run_phase9_invention_experimentation_verification();

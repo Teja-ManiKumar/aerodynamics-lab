@@ -210,6 +210,25 @@ def test_mavlink_v2_independent_golden_packet_and_honest_hil() -> None:
     assert inj["evidence_classification"] == "synthetic_packet_injection"
 
 
+@pytest.mark.parametrize("port_count", [0, 1])
+def test_hil_probe_cannot_verify_transport_from_request_flags(monkeypatch, port_count: int) -> None:
+    ports = [{"port": "fixture", "device": "simulated"}] * port_count
+    monkeypatch.setattr("physics.autonomy.hil_serial.scan_serial_ports", lambda: ports)
+    payload = struct.pack("<IBBBBB", 0, 2, 12, 81, 4, 3)
+    header = struct.pack("<BBBBBBBHB", 0xFD, len(payload), 0, 0, 0, 1, 1, 0, 0)
+    frame = header + payload + struct.pack("<H", mavlink_crc(header[1:] + payload, 50))
+    result = run_hil_bridge_probe(
+        {"mode": "live_serial", "serial_rx_bytes": frame, "_verified_live_serial_handle": True}
+    )
+    assert result["serial_ports_detected"] == ports
+    assert result["synthetic_heartbeat_crc_ok"] is True
+    assert result["physical_board_connected"] is False
+    assert result["mavlink_heartbeat_verified"] is False
+    assert result["evidence_classification"] == "synthetic_packet_injection"
+    assert result["physical_validation_status"] == "UNVALIDATED_HIL_SOFTWARE_PROBE"
+    assert "no live serial port I/O" in result["note"]
+
+
 def test_integrated_synthetic_aircraft_system_experiment() -> None:
     # End-to-end Python coupled aircraft experiment: rotors + 6-DoF rigid body + PID controller + sensors + wire + 2-RC battery
     mass_kg = 2.0

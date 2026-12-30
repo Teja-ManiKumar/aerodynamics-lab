@@ -22,12 +22,12 @@ Explicit SI <-> Aviation Imperial conversion helpers at presentation/API boundar
 - `mpa_to_ksi(mpa: float) -> float`
 
 ### `AerolabSession(repo_root=None, *, workspace_dir=None)`
-Drives local engineering workers via JSON IPC (`scripts/lab_project.py`) and records call history in `.history`.
+Drives local engineering workers via JSON IPC (`scripts/lab_project.py`) and records call history in `.history`. By default each session gets a separate directory under `sdk_runs` in the application state directory. `AEROFORGE_STATE_DIR` overrides that root. A development checkout uses `.local`, and installed applications use the local user profile. Read `session.workspace_dir` for the exact path. An explicit workspace or output path resolves from the caller’s working directory.
 
 | Method | Signature | Description |
 | --- | --- | --- |
 | `run_worker_command` | `(command: str, payload: dict, *, tag: str \| None = None) -> dict` | Invoke any worker command synchronously via JSON input/output files. |
-| `solve_viscous_cfd` | `(airspeed_m_s=35.0, alpha_deg=4.0, wingspan_m=1.65, closure="RANS_KW_SST") -> dict` | Run 3D viscous FVM CFD + NASA TM-4074 benchmark check. |
+| `solve_viscous_cfd` | `(airspeed_m_s=35.0, alpha_deg=4.0, wingspan_m=1.65, closure="RANS_KW_SST") -> dict` | Run a quasi-3D screening correlation with an optional NASA TM-4074 reference comparison. This method excludes the native finite-volume solve. |
 | `solve_nonlinear_fea` | `(mode="progressive_composite_cdm", aero_lift_n=280.0, load_factor_g=4.5) -> dict` | Run nonlinear / composite progressive failure FEA. |
 | `build_class_a_surface` | `(length_m=1.25, width_m=0.45, crown_height_m=0.14, export_dir=None) -> dict` | Construct Class-A Gordon NURBS surface + $G^0/G^1/G^2$ audit + STEP export. |
 | `export_html_report` | `(spec: dict, output_html: Path \| None = None) -> dict` | Generate standalone SVG + tabular HTML V&V dossier. |
@@ -46,6 +46,7 @@ python scripts/lab_project.py <command> <input_json> <output_json>
 Key supported commands include:
 - CAD, Sheet Metal & PLM: `build-custom-part`, `class-a-surface`, `sheet-flat-pattern`, `plm-vault-eco`, `plm-vault-action`
 - Aerodynamics, Structures & Flight GNC: `aero-vlm-trim`, `conceptual-sizing`, `high-fidelity-cfd`, `viscous-3d-cfd`, `wingbox-fea`, `nonlinear-fea`, `modal-buckling-flutter`, `two-way-fsi`, `gnc-trim-lqr`, `gnc-tecs-l1-sim`, `gnc-hil-cosim`, `hil-probe`, `afc-x65-solve`, `invent-vehicle-sim`
+  - `hil-probe` lists serial ports and checks the MAVLink software codec. Even in `live_serial` mode it opens no ports. Caller-supplied heartbeat bytes remain synthetic. Physical board connection and live heartbeat verification are unavailable.
 - Verification & Reporting: `export-html-report`, `physical-vv-dossier`, `verify-release-bundle`
 - Open-Source Ecosystem & Pro Tools Bridges: `compile-control-graph`, `run-python-session`, `export-y145-svg`, `import-vsp3`, `export-pvd`
 
@@ -67,7 +68,7 @@ Linked into `apps/native/AerodynamicsLab.exe` and tested directly via CTest (`pa
 | `lab/verification_vv.hpp` | 4-grid FVM/FEA MMS spatial order verification, NASA TMR flat-plate & TM-4074 3-grid GCI dossiers |
 | `lab/industrial_extensions.hpp` | SIMP 3D topology optimization + Gyroid lattice, Random Vibration PSD, Overset Rotor GCL, Closed-loop 4-bar/Gear reactions, Messinger Icing, Marching-Tetrahedra 3D iso-surfaces & point probes, RCB Schwarz halo check |
 | `lab/unstructured_poly_fvm.hpp` | `solve_unstructured_poly_fvm(...)` (Green-Gauss gradients, Rusanov/Rhie-Chow flux across tet & polyhedral cells), `export_unstructured_vtu(...)`, `export_surface_gltf2_and_obj(...)` |
-| `lab/hypersonic_multiphase.hpp` | `evaluate_hypersonic_real_gas(...)` (5-species equilibrium air, Fay-Riddell + Tauber-Sutton heating), `solve_vof_seaplane_planing(...)` (2-phase VOF spray vs Savitsky), `evaluate_hygrothermal_creep(...)` |
+| `lab/hypersonic_multiphase.hpp` | `evaluate_hypersonic_real_gas(...)` (5-species equilibrium air, Fay-Riddell + Tauber-Sutton heating), `solve_vof_seaplane_planing(...)` (Development screen with a prescribed surface and a local Savitsky-form comparison), `evaluate_hygrothermal_creep(...)` |
 | `lab/multiphysics_coupled.hpp` | `solve_coupled_4way_multiphysics(...)`, `solve_dynamic_mechanism_trajectory(...)`, `run_long_session_tier2_endurance(...)` |
 | `lab/controls_and_systems.hpp` | `evaluate_flight_dynamics_and_control(...)`, `run_es_ekf15_sensor_fusion(...)`, `encode_mavlink_v2_frame(...)` / `verify_mavlink_v2_crc(...)`, `encode_mavlink_hil_sensor_v2(...)`, `decode_mavlink_hil_actuator_controls_v2(...)`, `run_mavlink_hil_loopback_step(...)`, `probe_serial_com_port(...)`, `simulate_multi_uav_swarm_3d(...)` |
 | `lab/spatial_bvh.hpp` & `lab/cad_robustness_hil.hpp` | Gordon $G^0/G^1/G^2$ patches, BVH picking, topology fuzzer, mesh healing, deterministic UDP HIL jitter monitor, Saltelli Sobol UQ |

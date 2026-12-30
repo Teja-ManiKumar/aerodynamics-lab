@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from physics.autonomy import gnc_autopilot_hil as hil
 from physics.autonomy.gnc_autopilot_hil import (
     ErrorStateEkf15,
     run_autopilot_hil_sitl_cosim,
@@ -95,11 +98,26 @@ def test_15state_es_ekf_tracks_bias_and_hil_cosim() -> None:
     assert hil_px4["cosim_stable"] is True
     assert hil_px4["ekf_mean_pos_err_m"] < 1.5
 
-    hil_failsafe = run_autopilot_hil_sitl_cosim(
-        {"firmware_kind": "ardupilot", "duration_s": 2.5, "inject_link_loss_s": 1.0}
+    lost_link = run_autopilot_hil_sitl_cosim(
+        {"firmware_kind": "ardupilot", "duration_s": 2.5, "inject_link_loss_s": 1.001}
     )
-    assert hil_failsafe["all_frames_crc_ok"] is True
-    assert hil_failsafe["link_loss_failsafe_steps"] > 10
+    same_steps = run_autopilot_hil_sitl_cosim({"firmware_kind": "ardupilot", "duration_s": 1.02})
+    assert lost_link["executed_frames_crc_ok"] and not lost_link["all_frames_crc_ok"]
+    assert lost_link["execution_status"] == "INCONCLUSIVE_LINK_LOSS"
+    assert lost_link["final_time_s"] == lost_link["link_loss_at_s"] == 1.02
+    assert lost_link["frames_crc_verified"] == 153
+    assert lost_link["link_loss_failsafe_steps"] == 0 and not lost_link["cosim_stable"]
+    assert (lost_link["final_altitude_m"], lost_link["final_airspeed_m_s"]) == (
+        same_steps["final_altitude_m"], same_steps["final_airspeed_m_s"]
+    )
+
+    disconnected_at_launch = run_autopilot_hil_sitl_cosim({"duration_s": 2.0, "inject_link_loss_s": 0.0})
+    assert disconnected_at_launch["steps_completed"] == disconnected_at_launch["frames_crc_verified"] == 0
+    assert not disconnected_at_launch["executed_frames_crc_ok"]
+    assert disconnected_at_launch["link_loss_at_s"] == disconnected_at_launch["final_time_s"] == 0.0
+    assert disconnected_at_launch["ekf_mean_pos_err_m"] is None
+    assert disconnected_at_launch["max_applied_sensor_delay_ms"] is None
+    assert disconnected_at_launch["final_altitude_m"] == 110.0
 
 
 def test_cli_section6_gnc_hil_roundtrips(tmp_path: Path) -> None:
@@ -120,3 +138,81 @@ def test_cli_section6_gnc_hil_roundtrips(tmp_path: Path) -> None:
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out_p.read_text(encoding="utf-8"))
         assert math.isfinite(1.0) and key in data
+
+
+def test_hil_estimator_consumes_decoded_imu_in_body_frame_on_configured_tick(monkeypatch) -> None:
+    encode_sensor = hil.encode_hil_sensor
+    predictions = []
+
+    def encode_fixture(**kwargs):
+        index = kwargs["time_usec"] // 20_000
+        return encode_sensor(**(kwargs | {
+            "acc_m_s2": (index + 0.25, -2.0, -9.5),
+            "gyro_rad_s": (0.125, -0.25, 0.5),
+        }))
+
+    def capture_predict(self, acceleration, angular_rate, dt):
+        predictions.append((tuple(acceleration), tuple(angular_rate), dt))
+
+    monkeypatch.setattr(hil, "encode_hil_sensor", encode_fixture)
+    monkeypatch.setattr(ErrorStateEkf15, "predict", capture_predict)
+    result = run_autopilot_hil_sitl_cosim({"inject_link_loss_s": 0.1, "sensor_delay_steps": 2})
+    assert result["steps_completed"] == 5
+    assert result["max_applied_sensor_delay_ms"] == 40.0
+    assert result["sensor_delay_scope"] == "simulated_sample_age_at_completed_ticks"
+    assert predictions == [
+        ((index + 0.25, 2.0, 9.5), (0.125, 0.25, -0.5), 0.02)
+        for index in (0, 0, 0, 1, 2)
+    ]
+
+
+@pytest.mark.parametrize(("fault", "stage"), [
+    ("CRC", "sensor"), ("timestamp", "sensor"), ("missing_axes", "sensor"), ("nonfinite", "sensor"),
+    ("heartbeat_message", "heartbeat"), ("actuator_sequence", "actuator"), ("actuator_range", "actuator"),
+])
+def test_hil_bad_wire_frame_stops_before_affected_plant_step(monkeypatch, fault, stage) -> None:
+    encode_sensor = hil.encode_hil_sensor
+    encode_actuator = hil.encode_hil_actuator_controls
+    encode_frame = hil.encode_mavlink_v2
+    reference = run_autopilot_hil_sitl_cosim({"inject_link_loss_s": 0.06})
+
+    def encode_sensor_fault(**kwargs):
+        if kwargs["time_usec"] != 60_000:
+            return encode_sensor(**kwargs)
+        if fault == "timestamp":
+            return encode_sensor(**(kwargs | {"time_usec": 40_000}))
+        if fault == "missing_axes":
+            return encode_sensor(**(kwargs | {"fields_updated": 0x07}))
+        frame = encode_sensor(**kwargs)
+        if fault == "nonfinite":
+            payload = bytearray(frame[10:-2])
+            struct.pack_into("<f", payload, 8, float("nan"))
+            return encode_frame(107, bytes(payload), 108, seq=kwargs["seq"])
+        if fault == "CRC":
+            return frame[:-1] + bytes([frame[-1] ^ 1])
+        return frame
+
+    def encode_actuator_fault(controls, **kwargs):
+        if fault == "actuator_sequence" and kwargs["seq"] == 3:
+            return encode_actuator(controls, **(kwargs | {"seq": 2}))
+        if fault == "actuator_range" and kwargs["seq"] == 3:
+            return encode_actuator([0.0, 0.0, -0.25, 0.0], **kwargs)
+        return encode_actuator(controls, **kwargs)
+
+    def encode_heartbeat_fault(msg_id, payload, crc_extra, **kwargs):
+        if fault == "heartbeat_message" and msg_id == 0 and kwargs["seq"] == 3:
+            return encode_frame(30, bytes(28), 39, **kwargs)
+        return encode_frame(msg_id, payload, crc_extra, **kwargs)
+
+    monkeypatch.setattr(hil, "encode_hil_sensor", encode_sensor_fault)
+    monkeypatch.setattr(hil, "encode_hil_actuator_controls", encode_actuator_fault)
+    monkeypatch.setattr(hil, "encode_mavlink_v2", encode_heartbeat_fault)
+    result = run_autopilot_hil_sitl_cosim({})
+    assert result["execution_status"] == "INCONCLUSIVE_INVALID_FRAME"
+    assert result["invalid_frame_stage"] == stage
+    assert result["steps_completed"] == reference["steps_completed"] == 3
+    assert result["final_time_s"] == reference["final_time_s"] == 0.06
+    for metric in ("frames_crc_verified", "final_altitude_m", "final_airspeed_m_s", "ekf_mean_nis",
+                   "ekf_mean_pos_err_m", "ekf_final_bg_norm_rad_s", "actuator_saturated_steps"):
+        assert result[metric] == reference[metric]
+    assert not result["cosim_stable"]

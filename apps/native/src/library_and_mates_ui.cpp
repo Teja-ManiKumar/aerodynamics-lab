@@ -219,6 +219,24 @@ void init_default_mates_for_params(AircraftDesignParams &params) {
     }
 }
 
+PowertrainCatalogMatch powertrain_catalog_match(const AircraftDesignParams &params) {
+    PowertrainCatalogMatch match;
+    // Compare in the same precision used when applying a part. Templates can
+    // override individual fields while keeping the part as their reference.
+    if (const auto *motor = lab::find_standard_part_by_id(params.active_propulsion_part_id);
+        motor && (motor->category == "Motors" || motor->category == "Turbines & EDFs")) {
+        match.motor_mass = params.motor_mass_kg == static_cast<float>(motor->mass_kg);
+    }
+    if (const auto *pack = lab::find_standard_part_by_id(params.active_battery_part_id);
+        pack && pack->category == "Batteries & Tanks") {
+        match.battery_mass = params.battery_mass_kg == static_cast<float>(pack->mass_kg);
+        match.cells = params.battery_cells_s == pack->voltage_s;
+        match.capacity = params.battery_capacity_ah == static_cast<float>(pack->capacity_ah);
+        match.resistance = params.battery_r0_ohm == static_cast<float>(pack->r0_ohm);
+    }
+    return match;
+}
+
 void apply_library_item_to_params(const lab::StandardPartSpec &item, AircraftDesignParams &params, std::string &banner) {
     if (item.category == "Motors") {
         params.active_propulsion_part_id = item.id;
@@ -257,7 +275,12 @@ void apply_library_item_to_params(const lab::StandardPartSpec &item, AircraftDes
 void insert_library_item_into_scene(const lab::StandardPartSpec &item, AircraftDesignParams &params,
                                     const std::array<float, 3> &pos_m, const std::string &parent_body) {
     InsertedLibraryPart p;
-    p.instance_id = "lib_" + std::to_string(params.inserted_parts.size() + 1) + "_" + item.id;
+    auto number = params.inserted_parts.size() + 1;
+    do {
+        p.instance_id = "lib_" + std::to_string(number++) + "_" + item.id;
+    } while (std::ranges::any_of(params.inserted_parts, [&](const auto &part) {
+        return part.instance_id == p.instance_id;
+    }));
     p.catalog_id = item.id;
     p.name = item.name;
     p.category = item.category;
@@ -538,12 +561,16 @@ void draw_standard_library_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     for (int i = 0; i < static_cast<int>(params.inserted_parts.size()); ++i) {
         const auto &ip = params.inserted_parts[i];
         ImGui::PushID(i);
-        ImGui::Text("%d. %s @ (%.2f, %.2f, %.2f)m [->%s]",
-                    i + 1, ip.name.c_str(), ip.pos_m[0], ip.pos_m[1], ip.pos_m[2], ip.attached_body_id.c_str());
-        ImGui::SameLine();
         if (ImGui::SmallButton("Del")) {
-            on_push_undo();
             const std::string bid = ip.instance_id;
+            if (std::ranges::any_of(params.inserted_parts, [&](const auto &part) { return part.attached_body_id == bid; }) ||
+                std::ranges::any_of(params.mechanical_mates, [&](const auto &mate) { return mate.parent_body == bid; })) {
+                banner = "Remove dependent parts and mates before deleting " + ip.name;
+                ImGui::PopID();
+                break;
+            }
+            on_push_undo();
+            banner = "Removed 3D part: " + ip.name;
             params.inserted_parts.erase(params.inserted_parts.begin() + i);
             std::erase_if(params.mate_bodies, [&](const lab::RigidBodyNode &b) { return b.id == bid; });
             std::erase_if(params.mechanical_mates, [&](const lab::MechanicalMateSpec &m) { return m.child_body == bid; });
@@ -551,6 +578,9 @@ void draw_standard_library_window(LibraryAndMatesUiState &ui, AircraftDesignPara
             ImGui::PopID();
             break;
         }
+        ImGui::SameLine();
+        ImGui::TextWrapped("%d. %s @ (%.2f, %.2f, %.2f)m [->%s]",
+                           i + 1, ip.name.c_str(), ip.pos_m[0], ip.pos_m[1], ip.pos_m[2], ip.attached_body_id.c_str());
         ImGui::PopID();
     }
     ImGui::EndChild();
@@ -581,17 +611,24 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     char fos_str[32];
     if (has_fos) std::snprintf(fos_str, sizeof(fos_str), "%.2fx", min_fos > 50.0 ? 50.0 : min_fos);
     else std::snprintf(fos_str, sizeof(fos_str), "N/A (Kinematic)");
-    ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Mech %d, Unconstr %d | Redundant: %d) | Min FoS: %s | SAT Clr: %.1f mm (Swept %.1f mm)",
+    if (!sol.valid && sol.body_poses.empty()) {
+        ImGui::TextWrapped("%s", sol.summary.empty() ? "No kinematic solution available" : sol.summary.c_str());
+    } else {
+        ImGui::TextWrapped("Solver: %d Active Mates | Free DoF: %d (Mech %d, Unconstr %d | Redundant: %d) | Min FoS: %s | SAT Clr: %.1f mm (Swept %.1f mm)",
                        sol.active_mates, sol.independent_dof, sol.mechanism_dof, sol.disconnected_free_dof,
                        sol.redundant_constraints, fos_str,
                        sol.min_clearance_mm, sol.swept_min_clearance_mm);
-    if (sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
-        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s",
+    }
+    if (!sol.valid || sol.has_inconsistent_loop || sol.any_limit_violated || sol.any_interference || sol.swept_interference || sol.redundant_constraints > 0) {
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(ImVec4(0.82f, 0.14f, 0.14f, 1.0f), "ALERT: %s%s%s%s%s%s",
+                           !sol.valid ? "Kinematic solution unavailable or invalid. " : "",
                            sol.has_inconsistent_loop ? "Conflicting kinematic loop! " : "",
                            (sol.redundant_constraints > 0) ? "Overconstrained / redundant mates! " : "",
                            sol.any_limit_violated ? "Joint stop limit exceeded! " : "",
                            sol.any_interference ? "SAT OBB interference! " : "",
                            (!sol.any_interference && sol.swept_interference) ? "Swept travel interference!" : "");
+        ImGui::PopTextWrapPos();
     } else {
         ImGui::TextColored(ImVec4(0.10f, 0.55f, 0.25f, 1.0f), "Kinematic Tree OK (SE(3) Hamilton wxyz + 15-Axis SAT Clear)");
     }
@@ -610,11 +647,23 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
     // Active mates editor
     ImGui::Separator();
     ImGui::BeginChild("##mates_list", ImVec2(0.0f, 240.0f), true);
+    // Save the pre-edit assembly once, on the first change of each drag.
+    const auto slider_changed = [&](bool edited) {
+        auto *storage = ImGui::GetStateStorage();
+        const auto key = ImGui::GetID("##mate_slider_saved");
+        if (ImGui::IsItemActivated()) storage->SetBool(key, false);
+        if (edited && !storage->GetBool(key)) {
+            on_push_undo();
+            storage->SetBool(key, true);
+        }
+        return edited;
+    };
     for (int mi = 0; mi < static_cast<int>(params.mechanical_mates.size()); ++mi) {
         auto &m = params.mechanical_mates[mi];
         ImGui::PushID(mi);
         bool enabled = !m.suppressed;
         if (ImGui::Checkbox("##m_en", &enabled)) {
+            on_push_undo();
             m.suppressed = !enabled;
             changed = true;
         }
@@ -625,7 +674,7 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         if (m.kind == lab::MateKind::Revolute || m.kind == lab::MateKind::Spherical) {
             float dv = static_cast<float>(m.drive_value);
             ImGui::SetNextItemWidth(160.0f);
-            if (ImGui::SliderFloat("Angle (deg)", &dv, static_cast<float>(m.limit_min), static_cast<float>(m.limit_max), "%.1f")) {
+            if (slider_changed(ImGui::SliderFloat("Angle (deg)", &dv, static_cast<float>(m.limit_min), static_cast<float>(m.limit_max), "%.1f"))) {
                 m.drive_value = dv;
                 if (m.id == "tilt_left" && params.family == VehicleFamily::VTOL) {
                     params.vtol_tilt_deg = dv;
@@ -635,14 +684,14 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         } else if (m.kind == lab::MateKind::Prismatic || m.kind == lab::MateKind::Cylindrical || m.kind == lab::MateKind::Planar) {
             float dv = static_cast<float>(m.drive_value);
             ImGui::SetNextItemWidth(160.0f);
-            if (ImGui::SliderFloat("Stroke (m)", &dv, static_cast<float>(m.limit_min), static_cast<float>(m.limit_max), "%.3f")) {
+            if (slider_changed(ImGui::SliderFloat("Stroke (m)", &dv, static_cast<float>(m.limit_min), static_cast<float>(m.limit_max), "%.3f"))) {
                 m.drive_value = dv;
                 changed = true;
             }
         } else if (m.kind == lab::MateKind::Gear) {
             float gr = static_cast<float>(m.gear_ratio);
             ImGui::SetNextItemWidth(140.0f);
-            if (ImGui::SliderFloat("Ratio", &gr, -6.0f, 6.0f, "%.2fx")) {
+            if (slider_changed(ImGui::SliderFloat("Ratio", &gr, -6.0f, 6.0f, "%.2fx"))) {
                 m.gear_ratio = gr;
                 changed = true;
             }
@@ -651,7 +700,7 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         } else if (m.kind == lab::MateKind::RackPinion) {
             float pr = static_cast<float>(m.pitch_radius_m * 1000.0);
             ImGui::SetNextItemWidth(140.0f);
-            if (ImGui::SliderFloat("Pitch R (mm)", &pr, 5.0f, 80.0f, "%.1f")) {
+            if (slider_changed(ImGui::SliderFloat("Pitch R (mm)", &pr, 5.0f, 80.0f, "%.1f"))) {
                 m.pitch_radius_m = pr * 0.001;
                 changed = true;
             }
@@ -698,8 +747,13 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
         }
         ImGui::SetNextItemWidth(200.0f);
         ImGui::InputFloat3("Joint Axis", ui.new_axis, "%.2f");
+        const double axis_norm = std::hypot(static_cast<double>(ui.new_axis[0]),
+                                            static_cast<double>(ui.new_axis[1]),
+                                            static_cast<double>(ui.new_axis[2]));
+        const bool axis_valid = std::isfinite(axis_norm) && axis_norm > 1e-12;
         ImGui::SameLine();
-        if (ImGui::Button("Add Mate") && ui.new_parent_idx != ui.new_child_idx) {
+        ImGui::BeginDisabled(!axis_valid || ui.new_parent_idx == ui.new_child_idx);
+        if (ImGui::Button("Add Mate")) {
             on_push_undo();
             lab::MechanicalMateSpec nm;
             nm.id = "user_mate_" + std::to_string(params.mechanical_mates.size() + 1);
@@ -715,6 +769,8 @@ void draw_mechanical_mates_window(LibraryAndMatesUiState &ui, AircraftDesignPara
             params.mechanical_mates.push_back(std::move(nm));
             changed = true;
         }
+        ImGui::EndDisabled();
+        if (!axis_valid) ImGui::TextDisabled("Joint axis must define a finite nonzero direction.");
     }
 
     if (changed) on_rebuild();

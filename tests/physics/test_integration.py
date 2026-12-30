@@ -52,3 +52,18 @@ def test_invalid_arguments_raise():
         integrate_fixed(free_fall, np.zeros(2), 0.0, 1.0, 0.0)
     with pytest.raises(ValueError):
         integrate_fixed(free_fall, np.zeros(2), 1.0, 0.0, 0.1)
+
+
+@pytest.mark.parametrize("end", [1., 1.00000000000001])
+def test_fixed_clock_reaches_declared_endpoint_and_integrates_the_same_interval(end):
+    times, states = integrate_fixed(lambda t, x: np.ones_like(x), np.zeros(1), 0., end, .1)
+    assert times[-1] == end
+    assert np.all(np.diff(times) > 0.)
+    np.testing.assert_array_equal(times, states[:, 0])
+
+
+@pytest.mark.parametrize("start, end, step", [(0., 1., np.inf), (0., np.inf, .1),
+                                               (1e16, 1e16 + 2., .5), (0., 1., 1e-320)])
+def test_fixed_clock_refuses_nonfinite_or_unrepresentable_grids(start, end, step):
+    with pytest.raises(ValueError):
+        integrate_fixed(free_fall, np.zeros(2), start, end, step)

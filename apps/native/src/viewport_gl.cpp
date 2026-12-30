@@ -1247,6 +1247,8 @@ void ViewportGL::upload_scene(const GeneratedCADScene &scene) {
                scene.cad_edges.size() * sizeof(EdgeVertex),
                scene.cad_edges.empty() ? nullptr : scene.cad_edges.data(), gl33::GL_DYNAMIC_DRAW_V);
     edge_vert_count_ = static_cast<gl33::GLsizei>(scene.cad_edges.size());
+    solid_edge_offsets_ = scene.solid_edge_offsets;
+    solid_edge_offsets_.push_back(scene.cad_edges.size());
 
     upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_wake_, cap_wake_,
                scene.wake_lines.size() * sizeof(EdgeVertex),
@@ -1664,7 +1666,18 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
         gl_->BindVertexArray(vao_edges_);
-        gl_->DrawArrays(gl33::GL_LINES_V, 0, edge_vert_count_);
+        std::size_t first = 0;
+        for (auto sid : hidden_solids_) {
+            if (sid >= solid_edge_offsets_.size() - 1) break;
+            const auto end = solid_edge_offsets_[sid];
+            if (end > first) {
+                gl_->DrawArrays(gl33::GL_LINES_V, static_cast<gl33::GLint>(first),
+                                static_cast<gl33::GLsizei>(end - first));
+            }
+            first = solid_edge_offsets_[sid + 1];
+        }
+        const auto remaining = edge_vert_count_ - static_cast<gl33::GLsizei>(first);
+        if (remaining > 0) gl_->DrawArrays(gl33::GL_LINES_V, static_cast<gl33::GLint>(first), remaining);
     }
 
     // 4b. Alpha-blended Translucent Parts (e.g. canopy glazing, sensor domes)
@@ -1688,7 +1701,8 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
     gl_->Disable(gl33::GL_CLIP_DISTANCE0_V);
 
     // 5. Trailing aerodynamic vortex wake filaments
-    if (show_wake && wake_vert_count_ > 0) {
+    // Wake and joint guides describe the complete assembly.
+    if (show_wake && hidden_solids_.empty() && wake_vert_count_ > 0) {
         gl_->UseProgram(prog_line_);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_line_, "uCutEnabled"), 0);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
@@ -1766,7 +1780,10 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
             gl_->BlendFunc(gl33::GL_SRC_ALPHA_V, gl33::GL_ONE_MINUS_SRC_ALPHA_V);
             gl_->DepthMask(gl33::GL_FALSE_V);
         }
-        bind_mesh_common_uniforms(1, false, true, gcfg.enable_transparency ? 0.55f : 1.0f);
+        // The isosurface is a constant Cp shell. Its vertex tint remains
+        // available when the solid legend describes a different quantity.
+        const int iso_mode = tf.field == ScalarFieldId::Cp && tf.available ? 1 : 0;
+        bind_mesh_common_uniforms(iso_mode, false, true, gcfg.enable_transparency ? 0.55f : 1.0f);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_mesh_, "uShadowPass"), 0);
         gl_->BindVertexArray(vao_iso_);
         gl_->DrawElements(gl33::GL_TRIANGLES_V, iso_index_count_, gl33::GL_UNSIGNED_INT_V, nullptr);
@@ -1855,7 +1872,7 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
     }
 }
 
-void ViewportGL::render(int width, int height, const CameraOrbitState &cam, ViewportLayout layout, ShadingMode shading,
+void ViewportGL::render(int width, int height, const CameraOrbitState &orbit, ViewportLayout layout, ShadingMode shading,
                         bool dark_canvas, bool show_wake, bool show_cog, const std::array<double, 3> &cog_m,
                         const std::array<double, 3> &vehicle_pos_m, const std::array<double, 4> &vehicle_quat_wxyz,
                         bool has_solved_stress, const SectionCutState &section_cut,
@@ -1879,11 +1896,15 @@ void ViewportGL::render(int width, int height, const CameraOrbitState &cam, View
 
     ensure_fbo(width, height, gcfg.msaa_samples, gcfg.enable_ssao);
     const Mat4 model = mat4_from_pos_quat(vehicle_pos_m, vehicle_quat_wxyz);
+    // Keep the user's pan relative to the aircraft without accumulating motion on seek or pause.
+    auto cam = orbit;
+    for (std::size_t axis = 0; axis < cam.target_m.size(); ++axis)
+        cam.target_m[axis] += static_cast<float>(vehicle_pos_m[axis]);
 
     if (gcfg.enable_shadows && has_shadow_map_ && prog_shadow_ && mesh_index_count_ > 0 && shading != ShadingMode::Wireframe) {
-        const float cx = 0.5f * (bounds_min_[0] + bounds_max_[0]);
-        const float cy = 0.5f * (bounds_min_[1] + bounds_max_[1]);
-        const float cz = 0.5f * (bounds_min_[2] + bounds_max_[2]);
+        const float cx = static_cast<float>(vehicle_pos_m[0]) + 0.5f * (bounds_min_[0] + bounds_max_[0]);
+        const float cy = static_cast<float>(vehicle_pos_m[1]) + 0.5f * (bounds_min_[1] + bounds_max_[1]);
+        const float cz = static_cast<float>(vehicle_pos_m[2]) + 0.5f * (bounds_min_[2] + bounds_max_[2]);
         const float rad = std::max({bounds_max_[0] - bounds_min_[0], bounds_max_[1] - bounds_min_[1],
                                     bounds_max_[2] - bounds_min_[2], 0.8f}) * 0.95f;
         const std::array<float, 3> lpos{cx + 2.2f * rad, cy + 1.65f * rad, cz + 3.4f * rad};

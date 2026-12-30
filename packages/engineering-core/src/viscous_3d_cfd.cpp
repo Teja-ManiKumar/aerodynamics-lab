@@ -1,4 +1,5 @@
 #include "lab/viscous_3d_cfd.hpp"
+#include "lab/solver_identity.hpp"
 #include "lab/mesh_amr_prism.hpp"
 
 #include <algorithm>
@@ -6,7 +7,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include "lab/engineering_document.hpp"
 #include <fstream>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -262,7 +267,11 @@ ViscousCfdResult solve_viscous_3d_cfd(
     const ViscousCfdConfig &cfg) {
     const auto t_solve_start = std::chrono::steady_clock::now();
     ViscousCfdResult res;
-    if (!cfg.disable_immersed_solid && (verts.empty() || indices.size() < 6)) {
+    // Axis alignment reads triangle vertices before surface classification.
+    if ((!cfg.disable_immersed_solid && (verts.empty() || indices.size() < 6)) ||
+        indices.size() % 3 != 0 ||
+        std::any_of(indices.begin(), indices.end(), [&](auto index) { return index >= verts.size(); })) {
+        res.mesh_status = MeshStatus::INVALID_SURFACE;
         res.termination_reason = "INVALID_MESH";
         return res;
     }
@@ -607,14 +616,7 @@ ViscousCfdResult solve_viscous_3d_cfd(
         cut_cmesh = build_cutcell_cfd_mesh(verts, indices, {}, ccfg);
         res.mesh_status = cut_cmesh.mesh_status;
         res.surface_diag = cut_cmesh.surface_diag;
-        if (!cut_cmesh.valid || cut_cmesh.mesh_status != MeshStatus::OK) {
-            res.valid = false;
-            res.mesh_mapping_error = cut_cmesh.status_detail;
-            res.termination_reason = std::string(mesh_status_name(cut_cmesh.mesh_status)) +
-                                     (cut_cmesh.status_detail.empty() ? "" : (":" + cut_cmesh.status_detail));
-            res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
-            return res;
-        }
+        // Retain domain diagnostics on rejection without claiming that a flow field exists.
         res.cut_cells = cut_cmesh.cut_cells;
         res.actual_bl_prism_cells = cut_cmesh.prism_bl_cells;
         res.represented_solid_volume_m3 = cut_cmesh.represented_solid_volume_m3;
@@ -624,11 +626,30 @@ ViscousCfdResult solve_viscous_3d_cfd(
         res.subcell_solid_volume_m3 = cut_cmesh.subcell_solid_volume_m3;
         res.total_component_count = cut_cmesh.total_component_count;
         res.unresolved_component_count = cut_cmesh.unresolved_component_count;
+        res.fluid_region_count = cut_cmesh.fluid_region_count;
         res.source_solid_ids = cut_cmesh.component_solid_ids;
+        for (const int component : cut_cmesh.unresolved_component_ids) {
+            const int solid_id = cut_cmesh.component_solid_ids[component];
+            if (solid_id > 0) res.unresolved_solid_ids.push_back(solid_id);
+        }
+        auto &unresolved = res.unresolved_solid_ids;
+        std::sort(unresolved.begin(), unresolved.end());
+        unresolved.erase(std::unique(unresolved.begin(), unresolved.end()), unresolved.end());
+        res.split_cell_fragments_detected = cut_cmesh.split_cell_fragments_detected;
+        res.split_grid_bricks_sample = cut_cmesh.split_grid_bricks_sample;
         res.geometry_accuracy_status = cut_cmesh.geometry_accuracy_status;
         res.volume_error_rel = cut_cmesh.volume_error_rel;
         res.area_error_rel = cut_cmesh.area_error_rel;
         res.max_closure_error = cut_cmesh.max_closure_error;
+
+        if (!cut_cmesh.valid || cut_cmesh.mesh_status != MeshStatus::OK) {
+            res.valid = false;
+            res.mesh_mapping_error = cut_cmesh.status_detail;
+            res.termination_reason = std::string(mesh_status_name(cut_cmesh.mesh_status)) +
+                                     (cut_cmesh.status_detail.empty() ? "" : (":" + cut_cmesh.status_detail));
+            res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
+            return res;
+        }
 
         std::fill(solid.begin(), solid.end(), 1);
         std::fill(alpha_cell.begin(), alpha_cell.end(), 0.0);
@@ -927,6 +948,15 @@ ViscousCfdResult solve_viscous_3d_cfd(
     }
     res.solid_cells = solid_cnt;
     res.fluid_cells = n_cells - solid_cnt;
+    {
+        ScientificDigest mesh("viscous.cartesian.i_j_k");
+        mesh.field("x_m", xs);
+        mesh.field("y_m", ys);
+        mesh.field("z_m", zs);
+        mesh.field("solid", solid);
+        if (cut_cmesh.is_cut_cell_mesh) mesh.field("cut_cells", cut_cmesh);
+        res.computational_mesh_sha256 = mesh.finish();
+    }
 
     // 3. Flow state & boundary initialization (+X -> -X freestream)
     const double V_inf = cfg.airspeed_m_s;
@@ -3454,7 +3484,10 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.domain_geometry_resolved =
         !require_immersed_ref ||
         (volume_rep_ok && std::isfinite(res.volume_error_rel) && res.volume_error_rel <= 0.15 &&
-         res.unresolved_component_count == 0);
+         res.unresolved_component_count == 0 && res.axis_bounds_valid && res.mesh_mapping_verified &&
+         res.solid_contained_in_domain && res.area_error_rel <= 0.15 &&
+         (!cut_cmesh.is_cut_cell_mesh || (res.fluid_region_count == 1 &&
+          cut_cmesh.split_cell_fragments_detected == 0 && cut_cmesh.connectivity_valid)));
     const bool unresolved_comp_fail = require_immersed_ref && (res.unresolved_component_count > 0);
     if (res.geometry_accuracy_status == "UNINITIALIZED") {
         res.geometry_accuracy_status = !require_immersed_ref
@@ -3498,6 +3531,9 @@ ViscousCfdResult solve_viscous_3d_cfd(
     res.physical_validation_ok = false;
     res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
     res.valid = res.numerical_admissibility_ok;
+    // The residual history remains available for diagnosis. An invalid domain cannot
+    // publish a converged study, even when the residuals on its surviving grid are small.
+    res.converged = res.converged && res.valid;
     res.geometry_diag_status = (res.valid && res.axis_bounds_valid && res.mesh_mapping_verified &&
                                 res.solid_contained_in_domain && std::isfinite(res.volume_error_rel) &&
                                 (!active_cut_cells || std::isfinite(res.area_error_rel)))
@@ -3636,54 +3672,109 @@ void build_verification_cylinder_mesh(
     }
 }
 
-bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::string &vtk_path) {
-    if (!res.valid || res.nx < 2 || res.ny < 2 || res.nz < 2 ||
-        res.field_cp.size() != static_cast<std::size_t>(res.nx * res.ny * res.nz)) {
-        return false;
+bool has_complete_viscous_field(const ViscousCfdResult &r) {
+    if (!r.valid || r.nonfinite_detected) return false;
+    std::size_t count = 1;
+    for (int dim : {r.nx, r.ny, r.nz}) {
+        if (dim < 2 || count > static_cast<std::size_t>(std::numeric_limits<int>::max() / dim)) return false;
+        count *= dim;
     }
-    std::ofstream fout(vtk_path);
-    if (!fout.is_open()) {
-        return false;
+    if (r.cell_centroids_m.size() != count || r.field_solid.size() != count) return false;
+    for (const auto *f : {&r.field_cp, &r.field_mach, &r.field_p_pa, &r.field_u, &r.field_v,
+                          &r.field_w, &r.field_temp_k}) {
+        if (f->size() != count || !std::all_of(f->begin(), f->end(), [](float x) { return std::isfinite(x); }))
+            return false;
     }
-    const double dx = (res.domain_max_m[0] - res.domain_min_m[0]) / static_cast<double>(res.nx);
-    const double dy = (res.domain_max_m[1] - res.domain_min_m[1]) / static_cast<double>(res.ny);
-    const double dz = (res.domain_max_m[2] - res.domain_min_m[2]) / static_cast<double>(res.nz);
-    const int n_pts = res.nx * res.ny * res.nz;
-    fout << "# vtk DataFile Version 3.0\n";
-    fout << "Aerodynamics Lab 3D Viscous FVM Volumetric Field\n";
-    fout << "ASCII\n";
-    fout << "DATASET STRUCTURED_POINTS\n";
-    fout << "DIMENSIONS " << res.nx << " " << res.ny << " " << res.nz << "\n";
-    fout << "ORIGIN " << (res.domain_min_m[0] + 0.5 * dx) << " "
-         << (res.domain_min_m[1] + 0.5 * dy) << " "
-         << (res.domain_min_m[2] + 0.5 * dz) << "\n";
-    fout << "SPACING " << dx << " " << dy << " " << dz << "\n";
-    fout << "POINT_DATA " << n_pts << "\n";
+    for (const auto &pt : r.cell_centroids_m)
+        for (double x : pt)
+            if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<float>::max()) return false;
+    return true;
+}
 
-    auto write_scalar = [&](const char *name, const std::vector<float> &vec) {
-        fout << "SCALARS " << name << " float 1\nLOOKUP_TABLE default\n";
-        for (int k = 0; k < res.nz; ++k) {
-            for (int j = 0; j < res.ny; ++j) {
-                for (int i = 0; i < res.nx; ++i) {
-                    const std::size_t id = static_cast<std::size_t>((i * res.ny + j) * res.nz + k);
-                    fout << vec[id] << "\n";
-                }
-            }
-        }
-    };
-    write_scalar("Cp", res.field_cp);
-    write_scalar("Mach", res.field_mach);
-    write_scalar("Temperature_K", res.field_temp_k);
-    fout << "VECTORS Velocity_m_s float\n";
-    for (int k = 0; k < res.nz; ++k) {
-        for (int j = 0; j < res.ny; ++j) {
-            for (int i = 0; i < res.nx; ++i) {
-                const std::size_t id = static_cast<std::size_t>((i * res.ny + j) * res.nz + k);
-                fout << res.field_u[id] << " " << res.field_v[id] << " " << res.field_w[id] << "\n";
-            }
-        }
+namespace {
+
+// VTK uses x-fastest indexing. Solver storage is z-fastest. Preserve the actual
+// sample coordinates, including stretched grids and displaced cut-cell centroids.
+bool write_viscous_grid(const ViscousCfdResult &r, const std::filesystem::path &path, bool xml,
+                        ViscousFieldExportIdentity identity) {
+    if (!has_complete_viscous_field(r)) return false;
+    std::string lineage;
+    if (!identity.study_id.empty() || !identity.engineering_input_sha256.empty() || !identity.result_sha256.empty()) {
+        const auto hex_digest = [](std::string_view digest) {
+            return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+        };
+        if (!is_valid_uuid(std::string(identity.study_id)) ||
+            !hex_digest(identity.engineering_input_sha256) || !hex_digest(identity.result_sha256)) return false;
+        lineage = " | study ";
+        lineage += identity.study_id;
+        lineage += " | input ";
+        lineage += identity.engineering_input_sha256;
+        lineage += " | result ";
+        lineage += identity.result_sha256;
     }
-    return static_cast<bool>(fout);
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    const std::string extent = "0 " + std::to_string(r.nx - 1) + " 0 " + std::to_string(r.ny - 1) +
+                               " 0 " + std::to_string(r.nz - 1);
+    const std::string status = r.converged ? "CONVERGED" : "NOT CONVERGED";
+    const auto n = r.field_cp.size();
+    if (xml) {
+        out << "<?xml version=\"1.0\"?>\n<!-- DEVELOPMENT | unvalidated | " << status << lineage << " -->\n"
+            << "<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+            << "<StructuredGrid WholeExtent=\"" << extent << "\"><Piece Extent=\"" << extent << "\">\n"
+            << "<Points>\n";
+    } else {
+        out << "# vtk DataFile Version 3.0\nAerodynamics Lab | DEVELOPMENT | unvalidated | " << status << lineage
+            << "\nASCII\nDATASET STRUCTURED_GRID\nDIMENSIONS " << r.nx << ' ' << r.ny << ' ' << r.nz
+            << "\nPOINTS " << n << " double\n";
+    }
+    auto array = [&](const char *name, const char *type, int components, auto emit) {
+        if (xml) {
+            out << "<DataArray type=\"" << type << "\" Name=\"" << name << "\" NumberOfComponents=\""
+                << components << "\" format=\"ascii\">\n";
+        }
+        for (int k = 0; k < r.nz; ++k)
+            for (int j = 0; j < r.ny; ++j)
+                for (int i = 0; i < r.nx; ++i)
+                    emit((i * r.ny + j) * r.nz + k);
+        if (xml) out << "</DataArray>\n";
+    };
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    array("Coordinates_m", "Float64", 3, [&](int id) {
+        const auto &pt = r.cell_centroids_m[id];
+        out << pt[0] << ' ' << pt[1] << ' ' << pt[2] << '\n';
+    });
+    if (xml) out << "</Points>\n<PointData Scalars=\"Cp\" Vectors=\"Velocity_m_s\">\n";
+    else out << "POINT_DATA " << n << '\n';
+    out << std::setprecision(std::numeric_limits<float>::max_digits10);
+    auto scalar = [&](const char *name, const std::vector<float> &v) {
+        if (!xml) out << "SCALARS " << name << " float 1\nLOOKUP_TABLE default\n";
+        array(name, "Float32", 1, [&](int id) { out << v[id] << '\n'; });
+    };
+    scalar("Cp", r.field_cp);
+    scalar("Pressure_Pa", r.field_p_pa);
+    scalar("Mach", r.field_mach);
+    scalar("Temperature_K", r.field_temp_k);
+    if (!xml) out << "SCALARS Solid unsigned_char 1\nLOOKUP_TABLE default\n";
+    array("Solid", "UInt8", 1, [&](int id) { out << int(r.field_solid[id]) << '\n'; });
+    if (!xml) out << "VECTORS Velocity_m_s float\n";
+    array("Velocity_m_s", "Float32", 3, [&](int id) {
+        out << r.field_u[id] << ' ' << r.field_v[id] << ' ' << r.field_w[id] << '\n';
+    });
+    if (xml) out << "</PointData>\n</Piece></StructuredGrid></VTKFile>\n";
+    return out && atomic_write_file(path, out.str()).ok;
+}
+
+} // namespace
+
+bool export_viscous_vtk_legacy(const ViscousCfdResult &res, const std::filesystem::path &path,
+                              ViscousFieldExportIdentity identity) {
+    return write_viscous_grid(res, path, false, identity);
+}
+
+bool export_viscous_vts(const ViscousCfdResult &res, const std::filesystem::path &path,
+                        ViscousFieldExportIdentity identity) {
+    return write_viscous_grid(res, path, true, identity);
 }
 
 PoiseuilleValidationResult validate_poiseuille_channel_bc(

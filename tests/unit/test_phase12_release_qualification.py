@@ -6,6 +6,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "packages"))
@@ -186,6 +188,149 @@ def test_section13_sbom_package_reconciliation_and_unknown_license(tmp_path: Pat
     assert names["custom_unlicensed"]["license"] == "UNKNOWN"
     assert any("ext_native.pyd" in s for s in sbom["bundled_compiled_extensions_sample"])
     assert sbom["reconciliation"]["bundled_python_distributions_count"] == 1
+    assert sbom["reconciliation"]["unresolved_cad_lock_selectors"] == ["contourpy", "numpy", "scipy"]
+
+
+def test_sbom_keeps_vendored_versions_separate_from_worker_lock(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    lock = repo / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("packaging==26.3\nzipp==2.0\n", encoding="utf-8")
+    bundle = tmp_path / "app"
+    site = bundle / "python_runtime/Lib/site-packages"
+    vendor = site / "setuptools/_vendor"
+    for directory, name, version in (
+        (site, "packaging", "26.3"),
+        (vendor, "packaging", "26.0"),
+        (vendor, "zipp", "2.0"),
+    ):
+        info = directory / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+
+    sbom = build_sbom(repo, package_dir=bundle)
+    reconciliation = sbom["reconciliation"]
+    assert reconciliation["bundled_cad_version_differences"] == []
+    assert reconciliation["declared_cad_lock_missing_from_bundle"] == ["zipp"]
+    assert reconciliation["bundled_python_distributions_count"] == 3
+    assert reconciliation["direct_python_distributions_count"] == 1
+    components = [row for row in sbom["components"] if row["ecosystem"] == "pypi-bundled"]
+    assert len({row["metadata_path"] for row in components}) == 3
+    for row in components:
+        assert (bundle / row["metadata_path"]).is_file()
+        assert row["direct_install"] == (row["version"] == "26.3")
+
+
+@pytest.mark.parametrize(
+    ("layout", "site", "expected"),
+    [
+        ("usr/share/aerodynamics-lab", "lib/python3.11/site-packages", {"core": "1", "uvloop": "1"}),
+        ("Contents/Resources", "lib/python3.12/site-packages", {"core": "2", "uvloop": "1"}),
+        ("", "Lib/site-packages", {"core": "1", "colorama": "1"}),
+    ],
+)
+def test_sbom_honors_staged_interpreter_and_os_selectors(tmp_path, layout, site, expected):
+    lock = tmp_path / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(
+        "core==1 ; python_full_version < '3.12' \\\n"
+        "core==2 ; python_full_version >= '3.12' \\\n"
+        "colorama==1 ; sys_platform == 'win32' \\\n"
+        "uvloop==1 ; platform_python_implementation != 'PyPy' and sys_platform != 'win32' \\\n",
+        encoding="utf-8",
+    )
+    bundle = tmp_path / "package"
+    runtime = bundle / layout / "python_runtime"
+    if not layout:
+        runtime.mkdir(parents=True)
+        (runtime / "python311.dll").write_bytes(b"offline fixture")
+    for name, version in expected.items():
+        info = runtime / site / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+    document = build_sbom(tmp_path, package_dir=bundle)
+    reconciliation = document["reconciliation"]
+    for key in ("bundled_cad_version_differences", "declared_cad_lock_missing_from_bundle", "bundled_not_in_cad_lock"):
+        assert reconciliation[key] == []
+    assert reconciliation["unresolved_cad_lock_selectors"] == []
+    assert len([row for row in document["components"]
+                if row["lock_group"] == "cad_worker" and row["ecosystem"] == "pypi"]) == 4
+
+
+def test_unix_staging_matches_binary_format_and_debian_architecture(tmp_path: Path) -> None:
+    repo = tmp_path / "sources"
+    native = repo / "apps/native/build/AerodynamicsLab"
+    native.parent.mkdir(parents=True)
+    # Only the identification and e_machine fields are needed by the header inspector.
+    elf = bytearray(64)
+    elf[:7] = b"\x7fELF\x02\x01\x01"
+    elf[18:20] = (183).to_bytes(2, "little")
+    native.write_bytes(elf)
+    linux = stage_linux_appdir(tmp_path / "linux", repo_root=repo)
+    assert linux["arch"] == "arm64" and linux["runnable_binary_bundled"]
+    assert "Architecture: arm64" in Path(linux["deb_control"]).read_text(encoding="utf-8").splitlines()
+    assert not stage_macos_app_bundle(tmp_path / "wrong-mac", repo_root=repo)["runnable_binary_bundled"]
+
+    native.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + bytes(24))
+    assert stage_macos_app_bundle(tmp_path / "mac", repo_root=repo)["runnable_binary_bundled"]
+    assert not stage_linux_appdir(tmp_path / "wrong-linux", repo_root=repo)["runnable_binary_bundled"]
+
+
+@pytest.mark.parametrize(("stage", "bundle"), [
+    (stage_linux_appdir, "AerodynamicsLab.AppDir"),
+    (stage_macos_app_bundle, "AerodynamicsLab.app"),
+])
+def test_unix_staging_preserves_and_refuses_old_payloads(tmp_path: Path, stage, bundle) -> None:
+    stale = tmp_path / bundle / "old-build.bin"
+    stale.parent.mkdir()
+    stale.write_bytes(b"previous release")
+    with pytest.raises(FileExistsError, match="not empty"):
+        stage(tmp_path, repo_root=tmp_path / "sources")
+    assert list(stale.parent.iterdir()) == [stale]
+    assert stale.read_bytes() == b"previous release"
+
+
+def test_unix_sbom_tracks_staged_native_and_python_files(tmp_path: Path) -> None:
+    repo = tmp_path / "offline sources"
+    site = repo / "python_runtime/lib/python3.11/site-packages"
+    info = site / "cadquery-2.8.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: cadquery\nVersion: 2.8.0\n", encoding="utf-8")
+    (site / "example.so").write_bytes(b"compiled extension fixture")
+    lock = repo / "apps/desktop/requirements-cad.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("cadquery==2.7.0\n", encoding="utf-8")
+    (repo / "LICENSE").write_text("inventory test license", encoding="utf-8")
+    (repo / "NOTICE").write_text("inventory test notice", encoding="utf-8")
+    native = repo / "apps/native/build/AerodynamicsLab"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native inventory fixture")
+    library = native.parent / "engineering-core/liblab_core.so"
+    library.parent.mkdir()
+    library.write_bytes(b"shared library fixture")
+    linux = stage_linux_appdir(tmp_path / "linux", repo_root=repo)
+    mac = stage_macos_app_bundle(tmp_path / "mac", repo_root=repo)
+    for bundle, resources, binary in (
+        (Path(linux["appdir"]), "usr/share/aerodynamics-lab", "usr/bin/AerodynamicsLab"),
+        (Path(mac["bundle"]), "Contents/Resources", "Contents/MacOS/AerodynamicsLab"),
+    ):
+        sbom = json.loads((bundle / resources / "SBOM_CycloneDX.json").read_bytes())
+        assert sbom["reconciliation"]["bundled_python_distributions_count"] == 1
+        assert sbom["reconciliation"]["declared_cad_lock_missing_from_bundle"] == []
+        assert sbom["reconciliation"]["bundled_cad_version_differences"] == [
+            {"name": "cadquery", "locked": "2.7.0", "bundled": "2.8.0"}
+        ]
+        assert sbom["notice_files"] == [f"{resources}/LICENSE", f"{resources}/NOTICE"]
+        assert sbom["license_sha256"] == hashlib.sha256((bundle / resources / "LICENSE").read_bytes()).hexdigest()
+        assert sbom["built_artifact_sha256"][binary] == hashlib.sha256(native.read_bytes()).hexdigest()
+        assert sbom["bundled_compiled_extensions_sample"] == [
+            f"{resources}/python_runtime/lib/python3.11/site-packages/example.so"
+        ]
+    linux_sbom = json.loads(
+        (Path(linux["appdir"]) / "usr/share/aerodynamics-lab/SBOM_CycloneDX.json").read_bytes()
+    )
+    library_sha256 = hashlib.sha256(library.read_bytes()).hexdigest()
+    assert linux_sbom["built_artifact_sha256"]["usr/lib/liblab_core.so"] == library_sha256
 
 
 def _write_fake_pe_exe(path: Path) -> None:
@@ -196,26 +341,6 @@ def _write_fake_pe_exe(path: Path) -> None:
     buf[0x80:0x84] = b"PE\x00\x00"
     buf[0x84:0x86] = (0x8664).to_bytes(2, "little")
     path.write_bytes(bytes(buf))
-
-
-def _ensure_fake_exe_if_unbuilt(pkg: Path) -> None:
-    if (pkg / "AerodynamicsLab.exe").is_file():
-        return
-    _write_fake_pe_exe(pkg / "AerodynamicsLab.exe")
-    m = json.loads((pkg / "package_manifest.json").read_text(encoding="utf-8"))
-    sha = hashlib.sha256((pkg / "AerodynamicsLab.exe").read_bytes()).hexdigest()
-    m["native_binary_bundled"] = True
-    m["native_executable_path"] = "AerodynamicsLab.exe"
-    m["target_arch"] = "x86_64"
-    m["supported_offline_native_capabilities"] = ["v2_document"]
-    m["files"].append({"path": "AerodynamicsLab.exe", "sha256": sha})
-    m["files"].sort(key=lambda r: r["path"])
-    m["file_count"] = len(m["files"])
-    (pkg / "package_manifest.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
-    (pkg / "SHA256SUMS.txt").write_text(
-        "\n".join(f"{r['sha256']}  {r['path']}" for r in m["files"]) + "\n",
-        encoding="utf-8",
-    )
 
 
 def _tamper_rehash_manifest_only(pkg: Path, rel_path: str, new_bytes: bytes) -> None:
@@ -238,9 +363,13 @@ def test_section12_fourteen_package_integrity_cases(tmp_path: Path) -> None:
     (fake_rt / "Lib" / "site-packages" / "OCP" / "__init__.py").write_text("#\n", encoding="utf-8")
 
     # Stage baseline once with bundled runtime and clone per test case for speed
+    fake_exe = tmp_path / "fixture.exe"
+    _write_fake_pe_exe(fake_exe)
     base_bundled = tmp_path / "base_bundled"
-    stage_standalone_package(base_bundled, repo_root=REPO_ROOT, python_runtime_dir=fake_rt, target_platform="windows")
-    _ensure_fake_exe_if_unbuilt(base_bundled)
+    stage_standalone_package(
+        base_bundled, repo_root=REPO_ROOT, python_runtime_dir=fake_rt,
+        target_platform="windows", native_executable=fake_exe,
+    )
 
     base_unbundled = tmp_path / "base_unbundled"
     stage_standalone_package(base_unbundled, repo_root=REPO_ROOT, python_runtime_dir=None, target_platform="windows")
@@ -388,7 +517,8 @@ def test_section14_safe_update_rollback_and_guards(tmp_path: Path) -> None:
         src_only = tmp_path / "src_only_checkout"
         for sub in (
             "apps/desktop", "apps/api/app/services", "packages/engineering-core", "packages/desktop_worker",
-            "packages/physics", "packages/geometry", "packages/optimization", "packages/shared-schemas/aeroforge_schemas",
+            "packages/aerolab", "packages/physics", "packages/geometry", "packages/optimization",
+            "packages/shared-schemas/aeroforge_schemas",
             "scripts", "data", "apps/native/src",
         ):
             src_p = REPO_ROOT / sub

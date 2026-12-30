@@ -38,3 +38,27 @@ def test_nonfunctional_model_is_inconclusive():
                   independent_error_within_tolerance=True)
     assert report.status == Status.INCONCLUSIVE
     assert report.status != Status.VALIDATED_FOR_THIS_DECISION
+
+
+def test_policy_refuses_even_well_formed_caller_claims():
+    from physics.validation.credibility import propagate_upstream_qualification
+
+    # Deliberately untrusted input, including a syntactically plausible digest.
+    result = propagate_upstream_qualification(
+        upstream_statuses={"analysis": "QUALIFIED"},
+        diagnostics_available=True,
+        iterative_converged=True,
+        discretization_verified=True,
+        independent_validation_accepted=True,
+        external_validation_receipt={
+            "prospective_policy_accepted": True,
+            "owner_approval_verified": True,
+            "qualified_reviewer_verified": True,
+            "blind_holdout_verified": True,
+            "registry_sha256": "0" * 64,
+        },
+    )
+    assert result["model_validated"] is result["promoted_to_validated"] is False
+    assert "prospective_policy_pending_owner_and_qualified_review_0_of_20" in result["propagated_limitations"]
+    assert result["validation_policy"] == "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW"
+    assert result["external_authentication_available"] is False

@@ -126,6 +126,29 @@ def test_throttle_extrapolation_flagged_not_silent(dataset):
     assert res.throttle_extrapolated
 
 
+@pytest.mark.parametrize("prop", [PROP_KEY, "T-MOTOR 14*4.8CF"])
+@pytest.mark.parametrize("throttle", [0.4, 0.6])
+def test_throttle_and_voltage_support_are_independent(motor, prop, throttle):
+    dataset = PowertrainDataset(motor, prop)
+    low, high = dataset.supported_voltage_range
+    for voltage in (low, 22.2, 22.21, high):
+        direct = dataset.rpm_at_throttle(throttle, voltage)
+        inverse = dataset.throttle_at_rpm(direct.value, voltage)
+        assert inverse.value == pytest.approx(throttle, abs=1e-6)
+        for result in (direct, inverse):
+            assert result.voltage_extrapolated == (voltage != 22.2)
+            assert result.throttle_extrapolated == (throttle < 0.5)
+            if result.voltage_extrapolated:
+                assert "interpolated" not in result.note
+        if prop == PROP_KEY and voltage == 22.21:
+            thrust = dataset.thrust_at_throttle(throttle, voltage)
+            assert thrust.voltage_extrapolated
+            assert thrust.throttle_extrapolated == (throttle < 0.5)
+    for voltage in (low - 0.01, high + 0.01):
+        with pytest.raises(OutOfEnvelopeError):
+            dataset.rpm_at_throttle(throttle, voltage)
+
+
 def test_single_plane_dataset_refuses_other_voltage(motor):
     ds = PowertrainDataset(motor, "T-MOTOR 14*4.8CF")  # only a 22.2 V plane
     assert ds.current_a(5700.0, 22.2).value == pytest.approx(7.5, rel=0.005)

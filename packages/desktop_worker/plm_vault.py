@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import tempfile
+import time
 from typing import Any
+
+from desktop_worker.io import json_bytes
+from desktop_worker.project_workflow import _project_write_lock
 
 LIFECYCLE_STATES = ("IN_WORK", "IN_REVIEW", "RELEASED", "OBSOLETE")
 ALLOWED_TRANSITIONS = {
@@ -39,9 +45,25 @@ class PlmEngineeringVault:
             self._save()
 
     def _save(self) -> None:
-        tmp = self.db_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.db, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        tmp.replace(self.db_path)
+        raw = json_bytes(self.db)
+        descriptor, temporary = tempfile.mkstemp(prefix=".plm-vault-", dir=self.vault_dir)
+        tmp = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            for delay in (0.02, 0.05, 0.1, 0.2, None):
+                try:
+                    tmp.replace(self.db_path)
+                    break
+                except PermissionError:
+                    # A short-lived reader or test hook can briefly block replacement.
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def register_or_revise(
         self,
@@ -273,11 +295,26 @@ class PlmEngineeringVault:
 
 
 def run_plm_vault_workflow(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
-    """Run deterministic offline PDM/PLM lifecycle, check-in/out, ECO diff, and multi-level BOM rollup."""
-    db_file = Path(work_dir) / "plm_vault.json"
-    if bool(spec.get("reset_vault", True)) and db_file.is_file():
-        db_file.unlink()
-    vault = PlmEngineeringVault(work_dir)
+    """Publish a complete example without replacing any existing project or lock."""
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work_dir) as scratch:
+        vault = PlmEngineeringVault(Path(scratch))
+        result = _run_example_eco(spec, vault)
+        try:
+            # Create exclusively even when another writer won a race during generation.
+            dest = work_dir / "plm_vault.json"
+            if os.name == "nt":
+                vault.db_path.rename(dest)
+            else:
+                dest.hardlink_to(vault.db_path)
+        except FileExistsError:
+            work_dir = Path(tempfile.mkdtemp(prefix="eco-example-", dir=work_dir))
+            vault.db_path.replace(work_dir / "plm_vault.json")
+    return {**result, "vault_dir": str(work_dir), "demonstration_only": True}
+
+
+def _run_example_eco(spec: dict[str, Any], vault: PlmEngineeringVault) -> dict[str, Any]:
     wing_span_a = float(spec.get("wingspan_m", 2.0))
     wing_span_b = float(spec.get("revised_wingspan_m", wing_span_a + 0.25))
     mass_a = float(spec.get("mass_kg", 3.5))
@@ -335,7 +372,6 @@ def run_plm_vault_workflow(spec: dict[str, Any], work_dir: Path) -> dict[str, An
     rollup = vault.compute_where_used_and_bom_rollup("AIRFRAME-TOP", revision="B")
     return {
         "schema_version": "1.0",
-        "vault_dir": str(work_dir),
         "rev_a_sha256": rev_a["content_sha256"],
         "rev_b_sha256": rev_b["content_sha256"],
         "rev_b_lifecycle": rel_b["lifecycle"],
@@ -345,7 +381,12 @@ def run_plm_vault_workflow(spec: dict[str, Any], work_dir: Path) -> dict[str, An
 
 
 def run_plm_vault_action(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
-    """Stateful CLI action for native PDM Vault panel: init/inspect/checkout/checkin/promote/eco."""
+    """Run one vault action under a lock shared by workers for this vault."""
+    with _project_write_lock(work_dir / ".plm_vault.lock"):
+        return _apply_vault_action(spec, work_dir)
+
+
+def _apply_vault_action(spec: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     vault = PlmEngineeringVault(work_dir)
     item_id = str(spec.get("item_id", "AIRFRAME-TOP")).strip() or "AIRFRAME-TOP"
     user = str(spec.get("user", "lead_eng")).strip() or "lead_eng"

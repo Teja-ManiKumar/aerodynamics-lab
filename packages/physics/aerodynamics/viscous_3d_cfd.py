@@ -1,7 +1,8 @@
-"""Python Interface for Full 3D Viscous Navier-Stokes (RANS k-omega SST / DDES / Smagorinsky LES + CHT + OpenFOAM Case)."""
+"""Python finite-wing screening and an independent NACA 0012 reference comparison."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,41 @@ from physics.aerodynamics.rans_and_area_rule import solve_compressible_2d_screen
 
 
 _ALLOWED_CLOSURES = {"RANS_KW_SST", "DDES_SST", "DDES_SA", "LES_SMAGORINSKY"}
+# LF-normalized artifact in data/registry.json. Offline installs include the compact reference.
+_TM4074_SHA256 = "198a0b45cff14146a6d20185587e11c242a8199f37497958ac276dd5dda10f7c"
+
+
+def _tm4074_comparison(root: Path, alpha_deg: float) -> dict[str, Any]:
+    path = root / "data/benchmarks/public/nasa_tm4074_ladson_naca0012/ladson_naca0012_benchmark.json"
+    try:
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return {"available": False, "reason": "Reference unavailable"}
+    if hashlib.sha256(data).hexdigest() != _TM4074_SHA256:
+        return {"available": False, "reason": "Reference hash mismatch"}
+    source = json.loads(data)
+    rows = source["rows_80grit"]
+    if not rows[0]["alpha_deg"] <= alpha_deg <= rows[-1]["alpha_deg"]:
+        return {"available": False, "reason": "Angle outside reference range"}
+    row = min(rows, key=lambda sample: abs(sample["alpha_deg"] - alpha_deg))
+    # Only the angle selects a row. Do not compare a user's wing at unrelated conditions.
+    section = solve_compressible_2d_screening(
+        alpha_deg=row["alpha_deg"], mach=source["mach"], reynolds=source["reynolds"],
+        camber_frac=0.0, thickness_frac=0.12, n_chord=48,
+    )
+    return {
+        "available": True,
+        "policy_status": "DEVELOPMENT",
+        "source_id": source["source_id"],
+        "source_sha256": _TM4074_SHA256,
+        "series": "rows_80grit",
+        "ref_alpha_deg": row["alpha_deg"],
+        "ref_mach": source["mach"],
+        "ref_reynolds": source["reynolds"],
+        "ref_cl_2d": row["cl"],
+        "model_cl_2d": round(section["cl"], 4),
+        "delta_cl_2d": round(section["cl"] - row["cl"], 4),
+    }
 
 
 def _pos_float(spec: dict[str, Any], key: str, default: float) -> float:
@@ -37,7 +73,7 @@ def _grid_dim(spec: dict[str, Any], key: str, default: int) -> int:
 
 
 def run_viscous_3d_navier_stokes(spec: dict[str, Any], *, repo_root: Path | None = None) -> dict[str, Any]:
-    """Evaluate 3D viscous RANS SST / DDES-LES aerodynamics with NASA TM-4074 Ladson NACA 0012 verification anchor."""
+    """Screen a finite wing and report a separate TM-4074 section comparison."""
     airspeed = _pos_float(spec, "airspeed_m_s", 28.0)
     alpha_deg = float(spec.get("alpha_deg", 4.0))
     alt_m = float(spec.get("altitude_m", 0.0))
@@ -97,24 +133,7 @@ def run_viscous_3d_navier_stokes(spec: dict[str, Any], *, repo_root: Path | None
     t_aw = t_k * (1.0 + 0.89 * 0.2 * mach * mach)
     t_wall_k = t_aw + (wall_heat_flux / max(8.0, rho * airspeed * 1.005 * max(1e-4, cf_mean) * 500.0))
 
-    # Pinned NASA TM-4074 Ladson NACA 0012 verification anchor when available
-    tm4074_check: dict[str, Any] = {"available": False}
     root = repo_root or Path(__file__).resolve().parents[3]
-    lad_path = root / "data" / "benchmarks" / "public" / "nasa_tm4074_ladson_naca0012" / "ladson_naca0012_benchmark.json"
-    if lad_path.is_file():
-        lad = json.loads(lad_path.read_text(encoding="utf-8"))
-        pts = lad.get("points") or lad.get("polar") or []
-        if pts:
-            nearest = min(pts, key=lambda r: abs(float(r.get("alpha_deg", 0.0)) - alpha_deg))
-            ref_cl = float(nearest.get("cl", 0.0))
-            tm4074_check = {
-                "available": True,
-                "ref_alpha_deg": nearest.get("alpha_deg"),
-                "ref_cl_2d": ref_cl,
-                "model_cl_2d": round(float(rans_2d["cl"]), 4),
-                "delta_cl_2d": round(float(rans_2d["cl"]) - ref_cl, 4),
-                "policy_status": "DEVELOPMENT",
-            }
 
     return {
         "schema_version": "1.1",
@@ -140,5 +159,5 @@ def run_viscous_3d_navier_stokes(spec: dict[str, Any], *, repo_root: Path | None
         "separation_x_c": round(float(rans_2d["separation_xc"]), 3),
         "max_wall_temp_k": round(t_wall_k, 2),
         "strouhal_shedding": round(strouhal, 4),
-        "tm4074_naca0012_check": tm4074_check,
+        "tm4074_naca0012_check": _tm4074_comparison(root, alpha_deg),
     }

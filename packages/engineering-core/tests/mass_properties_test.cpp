@@ -12,7 +12,10 @@
 #include "lab/viscous_3d_cfd.hpp"
 #include "lab/nonlinear_fea.hpp"
 #include "lab/spatial_bvh.hpp"
+#include "lab/thermal_physics.hpp"
+#include "lab/test_assert.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -91,6 +94,66 @@ int main() {
         return 9;
     }
     std::cout << "C++20 6-DoF RK4 multirotor kernel checks passed\n";
+
+    // The initial rate derivative must obey the full rigid-body angular
+    // momentum equation even when a pure pitch moment drives coupled axes.
+    {
+        lab::FixedWingSimConfig cfg;
+        cfg.target_altitude_m = cfg.initial_altitude_m;
+        cfg.duration_s = cfg.dt_s = 1e-6;
+        const std::array<double, 9> inertia{0.09, 0.015, 0.02, 0.015, 0.14, 0.01, 0.02, 0.01, 0.18};
+        cfg.inertia_tensor_kg_m2 = inertia;
+        const auto result = lab::run_fixed_wing_rk4(cfg);
+        LAB_CHECK(result.ok && !result.aborted && result.omegas_body_rad_s.size() == 2);
+        const auto &q0 = result.quaternions_wxyz.front();
+        const double alpha = -2.0 * std::atan2(q0[2], q0[0]);
+        const auto aero = lab::evaluate_fixed_wing_aero_frd(cfg,
+            {cfg.initial_airspeed_m_s * std::cos(alpha), 0.0, -cfg.initial_airspeed_m_s * std::sin(alpha)},
+            {0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0);
+        LAB_CHECK(aero.applicable);
+        const auto &omega = result.omegas_body_rad_s.back();
+        for (int axis = 0; axis < 3; ++axis) {
+            const double angular_momentum_rate = (inertia[axis * 3] * omega[0] +
+                inertia[axis * 3 + 1] * omega[1] + inertia[axis * 3 + 2] * omega[2]) / cfg.dt_s;
+            LAB_CHECK(std::abs(angular_momentum_rate - aero.torque_body_nm[axis]) < 1e-5);
+        }
+        LAB_CHECK(std::abs(omega[0] / cfg.dt_s) > 0.01 && std::abs(omega[2] / cfg.dt_s) > 0.01);
+        // Explicit malformed or physically impossible tensors must fail before integration.
+        for (const auto &bad : {std::array<double, 9>{0.09, 0.1, 0, 0, 0.14, 0, 0, 0, 0.18},
+                                std::array<double, 9>{0.09, 0, 0, 0, 0, 0, 0, 0, 0.18},
+                                std::array<double, 9>{0.09, 0, 0, 0, 0.14, 0, 0, 0, 0.4}}) {
+            cfg.inertia_tensor_kg_m2 = bad;
+            bool refused = false;
+            try { (void)lab::run_fixed_wing_rk4(cfg); }
+            catch (const std::invalid_argument &) { refused = true; }
+            LAB_CHECK(refused);
+        }
+    }
+
+    // A uniform horizontal wind changes ground speed and displacement. The
+    // initial airspeed, air-relative trajectory and attitude remain identical.
+    {
+        lab::FixedWingSimConfig calm_cfg;
+        calm_cfg.duration_s = 0.2;
+        const auto calm = lab::run_fixed_wing_rk4(calm_cfg);
+        auto wind_cfg = calm_cfg;
+        wind_cfg.wind_world_m_s = {-3.0, 4.0, 0.0};
+        const auto wind = lab::run_fixed_wing_rk4(wind_cfg);
+        LAB_CHECK(calm.ok && wind.ok && !calm.aborted && !wind.aborted);
+        LAB_CHECK(calm.times_s == wind.times_s && calm.times_s.size() > 2);
+        for (std::size_t i = 0; i < calm.times_s.size(); ++i) {
+            for (int axis = 0; axis < 3; ++axis) {
+                LAB_CHECK(std::abs(wind.velocities_m_s[i][axis] - calm.velocities_m_s[i][axis]
+                                   - wind_cfg.wind_world_m_s[axis]) < 1e-10);
+                LAB_CHECK(std::abs(wind.positions_m[i][axis] - calm.positions_m[i][axis]
+                                   - wind_cfg.wind_world_m_s[axis] * calm.times_s[i]) < 1e-10);
+                LAB_CHECK(std::abs(wind.omegas_body_rad_s[i][axis] - calm.omegas_body_rad_s[i][axis]) < 1e-10);
+            }
+            for (int component = 0; component < 4; ++component) {
+                LAB_CHECK(std::abs(wind.quaternions_wxyz[i][component] - calm.quaternions_wxyz[i][component]) < 1e-10);
+            }
+        }
+    }
 
     // Phase 1 C++20 bio-inspired strip BEMT convergence, morphing, flex aeroelastic, Savitsky, and 1S RK4 checks
     lab::FlappingParams fp16;
@@ -285,6 +348,19 @@ int main() {
         std::cerr << "Multi-Body Mechanical Mates FK/Gear/Rack check failed\n";
         return 28;
     }
+    for (const std::array<double, 3> axis : {
+             std::array<double, 3>{0.0, 0.0, 0.0},
+             std::array<double, 3>{std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0},
+             std::array<double, 3>{std::numeric_limits<double>::infinity(), 0.0, 1.0}}) {
+        auto invalid_mates = mb_mates;
+        invalid_mates[0].axis_local = axis;
+        const auto rejected = lab::solve_mechanical_mates(mb_bodies, invalid_mates);
+        if (rejected.valid || !rejected.body_poses.empty() ||
+            rejected.summary.find("axis_local") == std::string::npos) {
+            std::cerr << "Mechanical mate accepted undefined axis_local\n";
+            return 28;
+        }
+    }
 
     // 15-axis SAT OBB rotated bar interference check
     std::vector<lab::RigidBodyNode> sat_bodies = {
@@ -456,6 +532,42 @@ int main() {
         std::cerr << "Manufacturing cure/V-n/CLT/DFM check failed\n";
         return 42;
     }
+    for (const double transverse_mpa : {40.0, -170.0, -230.0}) {
+        lab::MfgVirtualTestParams single_ply;
+        single_ply.ply_angles_deg = {90.0};
+        single_ply.laminate_inplane_nx_n_m = transverse_mpa * (0.15e-3 * 1e6);
+        const auto result = lab::evaluate_mfg_and_virtual_test(single_ply);
+        const double strength = transverse_mpa > 0.0 ? 62.0 : 240.0;
+        if (!result.valid || std::abs(result.laminate_fpf_rf - strength / std::abs(transverse_mpa)) > 1e-12) {
+            std::cerr << "Manufacturing Tsai-Wu load multiplier differs from uniaxial strength\n";
+            return 421;
+        }
+    }
+    lab::CompositePlySpec ply;
+    ply.material = "T700_EPOXY_UD";
+    ply.thickness_mm = 0.15;
+    ply.angle_deg = 45.0;
+    const double s11 = 1.0 / 135e9;
+    const double s22 = 1.0 / 10e9;
+    const double s12 = -0.30 / 135e9;
+    const double s66 = 1.0 / 5.2e9;
+    const double ex_45 = 4.0 / (s11 + s22 + 2.0 * s12 + s66);
+    const double gxy_45 = 1.0 / (s11 + s22 - 2.0 * s12);
+    const auto clt = lab::evaluate_clt_laminate({ply}, {}, {}, 0.0);
+    if (!clt.valid || std::abs(clt.ex_eff_pa / ex_45 - 1.0) > 1e-12 ||
+        std::abs(clt.gxy_eff_pa / gxy_45 - 1.0) > 1e-12) {
+        std::cerr << "Native CLT off-axis moduli differ from rotated single-ply compliance\n";
+        return 422;
+    }
+    ply.angle_deg = 0.0;
+    const auto compression = lab::evaluate_clt_laminate(
+        {ply}, {-s12 * 195e6, -s22 * 195e6, 0.0}, {}, 0.0);
+    if (!compression.valid || compression.ply_checks.size() != 1 ||
+        std::abs(compression.ply_checks[0].sigma2_mpa + 195.0) > 1e-10 ||
+        std::abs(compression.ply_checks[0].hashin_fi - 1.0) > 1e-12) {
+        std::cerr << "Native CLT Hashin index differs from unity at transverse compression strength\n";
+        return 423;
+    }
     const auto sub = lab::evaluate_aircraft_subsystems({});
     if (!sub.valid || !sub.subsystems_ok || sub.brake_energy_mj <= 0.0) {
         std::cerr << "Subsystems check failed\n";
@@ -469,11 +581,26 @@ int main() {
         return 44;
     }
     const auto mro_tmr = lab::evaluate_ft_hmi_and_mro({});
+    // A local estimate has neither a cross-platform test receipt nor a
+    // verified external signature, even when every caller flag is positive.
+    lab::FaultTolHmiMroParams mro_asserted;
+    mro_asserted.external_physical_signoff = true;
+    mro_asserted.plm_has_verification_digest = true;
+    const auto mro_claim = lab::evaluate_ft_hmi_and_mro(mro_asserted);
+    if (!mro_claim.scenario_plm_prerequisites_met || mro_claim.offline_release_parity_ok || mro_claim.physical_acceptance_ready ||
+        mro_claim.plm_release_gate_ok || lab::FaultTolHmiMroResult{}.offline_release_parity_ok) {
+        std::cerr << "Unverified MRO claim: parity=" << mro_claim.offline_release_parity_ok
+                  << " physical=" << mro_claim.physical_acceptance_ready
+                  << " release=" << mro_claim.plm_release_gate_ok << "\n";
+        return 45;
+    }
     lab::FaultTolHmiMroParams mro_simp_p; mro_simp_p.voter_channels = 1; mro_simp_p.plm_checked_out = true;
+    mro_simp_p.plm_has_verification_digest = true;
     const auto mro_simp = lab::evaluate_ft_hmi_and_mro(mro_simp_p);
     if (!mro_tmr.valid || !mro_tmr.faulted_channel_isolated || std::abs(mro_tmr.voted_output - 10.2) > 0.2 ||
-        mro_simp.faulted_channel_isolated || !mro_tmr.plm_release_gate_ok || mro_simp.plm_release_gate_ok ||
-        !mro_tmr.offline_release_parity_ok || mro_tmr.physical_acceptance_ready) {
+        mro_simp.faulted_channel_isolated || mro_tmr.plm_release_gate_ok || mro_simp.plm_release_gate_ok ||
+        mro_tmr.scenario_plm_prerequisites_met || mro_simp.scenario_plm_prerequisites_met ||
+        mro_tmr.offline_release_parity_ok || mro_tmr.physical_acceptance_ready) {
         std::cerr << "TMR voter / HMI / MRO / PLM Release Gate check failed\n";
         return 45;
     }
@@ -486,7 +613,24 @@ int main() {
     lab::AltPropulsionParams ap_cyc; ap_cyc.mode = 2; ap_cyc.cyclorotor_rpm = 1800.0;
     const auto r_cyc = lab::evaluate_alternative_propulsion(ap_cyc);
     lab::AltPropulsionParams ap_tor; ap_tor.mode = 0; ap_tor.toroidal_prop = true;
+    const auto no_point = lab::evaluate_alternative_propulsion(ap_tor);
+    ap_tor.rotor_thrust_n = 25.0;
+    ap_tor.required_hover_thrust_n = 26.0;
+    ap_tor.air_density_kg_m3 = 1.0;
     const auto r_tor = lab::evaluate_alternative_propulsion(ap_tor);
+    const double expected_power = 25.0 * std::sqrt(25.0 / (2.0 * 4.0 * std::acos(-1.0) * 0.175 * 0.175)) / 0.72;
+    ap_cyc.cyclorotor_rpm = 0.0;
+    const auto stopped = lab::evaluate_alternative_propulsion(ap_cyc);
+    ap_tor.required_hover_thrust_n = 25.0;
+    const auto meets_demand = lab::evaluate_alternative_propulsion(ap_tor);
+    ap_tor.mode = 3;
+    const auto unsupported = lab::evaluate_alternative_propulsion(ap_tor);
+    if (no_point.valid || r_spark.valid || r_spark.hover_feasible || stopped.valid || unsupported.valid ||
+        r_tor.hover_feasible || !meets_demand.valid || !meets_demand.hover_feasible || r_tor.thrust_n != 25.0 ||
+        std::abs(r_tor.power_w - expected_power) > 1e-10) {
+        std::cerr << "Alternative propulsion operating point or refusal failed\n";
+        return 46;
+    }
     if (!r_ion.valid || !r_ion.breakdown_safe || r_ion.thrust_n <= 0.5 || r_spark.breakdown_safe || r_spark.thrust_n > 0.0 ||
         !r_cyc.valid || r_cyc.thrust_n <= 5.0 || !r_tor.valid || r_tor.acoustic_delta_dba >= 0.0 || r_tor.toroidal_ki_factor >= 1.0) {
         std::cerr << "Alternative propulsion (Ion/Cyclorotor/Toroidal) check failed\n";
@@ -596,8 +740,11 @@ int main() {
         comp_hi.plies = {{"EGLASS_EPOXY_UD", 90.0, 0.25}, {"EGLASS_EPOXY_UD", 0.0, 0.25}};
         comp_hi.aero_lift_n = 800000.0;
         const auto r_comp_hi = lab::solve_nonlinear_fea_and_composites(wv, wi, comp_hi);
+        const int checked_steps = std::clamp(comp_hi.load_steps, 1, 32);
+        const double failure_tick = r_comp_hi.fpf_load_factor * checked_steps;
         if (!r_comp_hi.valid || !r_comp_hi.converged || !r_comp_hi.fpf_observed ||
             !std::isfinite(r_comp_hi.fpf_load_factor) ||
+            std::abs(failure_tick - std::round(failure_tick)) > 1e-12 ||
             (r_comp_hi.lpf_observed && r_comp_hi.lpf_ultimate_factor < r_comp_hi.fpf_load_factor)) {
             std::cerr << "High-load Composite FPF check failed (conv=" << r_comp_hi.converged
                       << ", fpf_obs=" << r_comp_hi.fpf_observed << ", fpf=" << r_comp_hi.fpf_load_factor << ")\n";
@@ -627,6 +774,18 @@ int main() {
         const auto r_imp = lab::solve_nonlinear_fea_and_composites(wv, wi, imp_cfg);
         if (!r_imp.valid || r_imp.peak_contact_force_n <= 0.0 || r_imp.peak_impact_accel_g <= 0.0) {
             std::cerr << "Explicit Bird-Strike Contact FEA check failed\n";
+            return 53;
+        }
+        const double reaction = r_imp.peak_impact_accel_g * 9.80665 * imp_cfg.impactor_mass_kg;
+        if (std::abs(reaction - r_imp.peak_contact_force_n) > 1e-10 * r_imp.peak_contact_force_n) {
+            std::cerr << "Impactor reaction " << reaction << " N differs from total contact force "
+                      << r_imp.peak_contact_force_n << " N\n";
+            return 53;
+        }
+        imp_cfg.impactor_mass_kg = 0.0;
+        const auto invalid_impact = lab::solve_nonlinear_fea_and_composites(wv, wi, imp_cfg);
+        if (invalid_impact.valid || invalid_impact.termination_reason != "INVALID_IMPACTOR_MASS") {
+            std::cerr << "Zero impactor mass must be refused\n";
             return 53;
         }
     }

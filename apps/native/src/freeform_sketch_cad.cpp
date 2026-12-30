@@ -1,5 +1,8 @@
 #include "freeform_sketch_cad.hpp"
+#include "ui_drag.hpp"
 #include "cad_mesh_builder.hpp"
+#include "lab/engineering_document.hpp"
+#include "lab/thermal_physics.hpp"
 
 #include "imgui.h"
 
@@ -9,7 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
+#include <type_traits>
 #include <unordered_map>
 
 namespace aerolab {
@@ -173,6 +178,7 @@ const char *op_kind_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "shell";
     case FreeformOpKind::Sweep: return "sweep";
     case FreeformOpKind::AeroLoft: return "aero_loft";
+    case FreeformOpKind::TwistedLoft: return "twisted_loft";
     case FreeformOpKind::SubdivShell: return "subdiv_shell";
     case FreeformOpKind::DirectPushPull: return "direct_push_pull";
     case FreeformOpKind::SheetMetalFlange: return "sheet_metal_flange";
@@ -194,6 +200,7 @@ const char *op_label_str(FreeformOpKind k) {
     case FreeformOpKind::Shell: return "Shell";
     case FreeformOpKind::Sweep: return "Sweep";
     case FreeformOpKind::AeroLoft: return "Aero Loft";
+    case FreeformOpKind::TwistedLoft: return "Twisted Loft";
     case FreeformOpKind::SubdivShell: return "Subdiv Cage";
     case FreeformOpKind::DirectPushPull: return "Push/Pull";
     case FreeformOpKind::SheetMetalFlange: return "Sheet Flange";
@@ -267,8 +274,20 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
 
 } // namespace
 
+void detach_picked_face(CustomPartParams &part) {
+    // A face index belongs to the input solid. Keep the geometric plane and
+    // the feature's own input reference, never the index on the new solid.
+    part.picked_face_id = -1;
+    for (auto *plane : {&part.active_workplane, &part.freeform_sketch.workplane}) {
+        plane->picked_face_id = -1;
+        plane->face_topo_id.clear();
+    }
+}
+
 void init_default_freeform_sketch(CustomPartParams &part) {
-    if (!part.freeform_sketch.entities.empty() && !part.freeform_features.empty()) return;
+    // An empty working sketch is intentional after Clear. Existing feature
+    // sketches belong to the history and must survive the next frame.
+    if (!part.freeform_sketch.entities.empty() || !part.freeform_features.empty()) return;
     part.sketch_kind = SketchShapeKind::FreeformBrep;
     part.freeform_mode = true;
     part.active_workplane = make_workplane_from_normal(-1, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
@@ -305,6 +324,159 @@ void init_default_freeform_sketch(CustomPartParams &part) {
         f0.sketch = sk;
         part.freeform_features.push_back(std::move(f0));
     }
+}
+
+const char *tapered_body_shell_input_error(const CustomPartParams &part) {
+    if (part.sketch_kind != SketchShapeKind::CustomBodyShell)
+        return "Select Custom Body Shell first.";
+    if (!std::isfinite(part.length_m) || !std::isfinite(part.width_m) || !std::isfinite(part.thickness_m) ||
+        part.length_m < 0.001f || part.width_m < 0.001f || part.thickness_m < 0.0001f)
+        return "Shell requires at least 1 mm length and diameter and 0.1 mm radial wall thickness.";
+    if (0.31f * part.width_m - part.thickness_m < 0.0001f)
+        return "Reduce radial wall thickness to leave a radius of at least 0.1 mm at the narrow end.";
+    return nullptr;
+}
+
+bool author_tapered_body_shell(CustomPartParams &part) {
+    if (tapered_body_shell_input_error(part)) return false;
+    const float radius = 0.5f * part.width_m;
+    const auto length = part.length_m;
+    const auto wall = part.thickness_m;
+    // Revolve a closed axial section about world X. Both end openings and
+    // both surfaces belong to the profile so the worker builds one solid.
+    const std::array<std::array<float, 2>, 8> section{{
+        {-0.50f*length, 0.70f*radius}, {-0.25f*length, 0.94f*radius},
+        { 0.22f*length,       radius}, { 0.50f*length, 0.62f*radius},
+        { 0.50f*length, 0.62f*radius-wall}, { 0.22f*length, radius-wall},
+        {-0.25f*length, 0.94f*radius-wall}, {-0.50f*length, 0.70f*radius-wall}
+    }};
+    FreeformSketchState sketch;
+    for (std::size_t i = 0; i < section.size(); ++i) {
+        const auto &a = section[i];
+        const auto &b = section[(i+1) % section.size()];
+        sketch.entities.push_back({"shell_section_" + std::to_string(i), FreeformEntityKind::Line,
+                                   false, true, a[0], a[1], b[0], b[1]});
+        const auto j = (i+1) % section.size();
+        sketch.constraints.push_back({FreeformConstraintKind::Coincident, "shell_section_" + std::to_string(i),
+                                       "shell_section_" + std::to_string(j), 1, 0, 0.0f});
+    }
+    FreeformCadFeature feature;
+    feature.op = FreeformOpKind::Revolve;
+    feature.angle_deg = 360.0f;
+    part.picked_face_id = -1;
+    part.sketch_kind = SketchShapeKind::FreeformBrep;
+    part.freeform_mode = true;
+    part.revolve_360 = false;
+    part.active_workplane = sketch.workplane;
+    part.freeform_sketch = std::move(sketch);
+    // The feature uses the working sketch so edits can rebuild the same shell.
+    part.freeform_features = {std::move(feature)};
+    return true;
+}
+
+static float propeller_hub_radius(const CustomPartParams &part) {
+    return std::max(0.07f * part.length_m, 0.85f * part.width_m);
+}
+
+const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg, float twist_deg) {
+    if (part.sketch_kind != SketchShapeKind::CustomPropeller)
+        return "Select Custom Propeller first.";
+    if (!std::isfinite(part.length_m) || !std::isfinite(part.width_m) || !std::isfinite(part.thickness_m) ||
+        part.length_m < 0.02f || part.width_m < 0.002f || part.thickness_m < 0.001f ||
+        part.width_m > 0.20f * part.length_m)
+        return "Use at least 20 mm diameter, 2 mm root chord, and 1 mm hub length. Chord may be up to one fifth of diameter.";
+    if (!std::isfinite(pitch_deg) || !std::isfinite(twist_deg) ||
+        std::abs(pitch_deg) > 36.0f || std::abs(pitch_deg + twist_deg) > 36.0f)
+        return "Root and tip section angles must be between -36 and 36 degrees.";
+    if (part.circular_pattern_count < 1 || part.circular_pattern_count > 6)
+        return "Choose two to six blades.";
+    const float bore = part.hole_radius_m;
+    if (!std::isfinite(bore) || bore < 0.0f || (bore > 0.0f && bore <= 0.00005f) ||
+        bore > 0.45f * propeller_hub_radius(part))
+        return "Use zero bore or a bore radius above 0.05 mm and within 45% of the hub radius.";
+    return nullptr;
+}
+
+PropellerLoftProfile propeller_loft_profile(const CustomPartParams &part, float pitch_deg, float twist_deg) {
+    const float hub_radius = propeller_hub_radius(part);
+    const float root_radius = 0.55f * hub_radius;
+    const float tip_radius = part.length_m * 0.5f;
+    const float angle = pitch_deg * std::acos(-1.0f) / 180.0f;
+    const float tip_angle = (pitch_deg + twist_deg) * std::acos(-1.0f) / 180.0f;
+    std::vector<std::array<float, 2>> section;
+    float tangential_extent = 0.0f;
+    for (const auto &p : sample_naca4_airfoil("4412", 8)) {
+        const float x = (p.x - 0.5f) * part.width_m;
+        const float z = p.z * part.width_m;
+        const float tangential = x * std::cos(angle) - z * std::sin(angle);
+        section.push_back({tangential, x * std::sin(angle) + z * std::cos(angle)});
+        const float tip_tangential = x * std::cos(tip_angle) - z * std::sin(tip_angle);
+        tangential_extent = std::max(tangential_extent, std::abs(tip_tangential));
+    }
+    const float tip_offset = tangential_extent * PropellerLoftProfile::tip_scale;
+    const float tip_station = std::sqrt(tip_radius * tip_radius - tip_offset * tip_offset);
+    return {hub_radius, root_radius, tip_station, std::move(section)};
+}
+
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg) {
+    if (pitched_propeller_input_error(part, pitch_deg, twist_deg)) return false;
+    const auto [hub_radius, root_radius, tip_station, section] = propeller_loft_profile(part, pitch_deg, twist_deg);
+
+    FreeformSketchState hub;
+    hub.workplane.origin_m[2] = -0.5f * part.thickness_m;
+    hub.entities = {{"propeller_hub", FreeformEntityKind::Circle, false, true, 0, 0, 0, 0, hub_radius}};
+    FreeformCadFeature boss;
+    boss.op = FreeformOpKind::ExtrudeBoss;
+    boss.depth_m = part.thickness_m;
+    std::vector<FreeformCadFeature> features;
+    features.push_back(boss);
+
+    // Each closed pitched profile starts inside the hub. It lofts along a
+    // radial workplane normal before the CAD worker fuses it to the hub.
+    const int count = part.propeller_blades();
+    for (int blade = 0; blade < count; ++blade) {
+        const float azimuth = 2.0f * std::acos(-1.0f) * blade / count;
+        const float c = std::cos(azimuth), s = std::sin(azimuth);
+        FreeformCadFeature loft;
+        if (twist_deg == 0.0f) {
+            loft.op = FreeformOpKind::Loft;
+        } else {
+            loft.op = FreeformOpKind::TwistedLoft;
+            loft.angle_deg = twist_deg;
+        }
+        loft.loft_offset_m = tip_station - root_radius;
+        loft.loft_scale = PropellerLoftProfile::tip_scale;
+        auto &plane = loft.sketch.workplane;
+        plane.preset = "CUSTOM";
+        plane.origin_m = {root_radius*c, root_radius*s, 0};
+        plane.normal = {c, s, 0};
+        plane.u_axis = {s == 0.0f ? 0.0f : -s, c, 0};
+        plane.v_axis = {0, 0, 1};
+        for (std::size_t i = 0; i < section.size(); ++i) {
+            const auto &a = section[i];
+            const auto &b = section[(i+1) % section.size()];
+            loft.sketch.entities.push_back({"blade_section_" + std::to_string(i), FreeformEntityKind::Line,
+                                            false, true, a[0], a[1], b[0], b[1]});
+        }
+        features.push_back(std::move(loft));
+    }
+    if (part.hole_radius_m > 0.0f) {
+        FreeformCadFeature bore;
+        bore.op = FreeformOpKind::ExtrudeCut;
+        bore.depth_m = 1.25f * part.thickness_m;
+        bore.sketch.workplane.origin_m[2] = 0.55f * part.thickness_m;
+        bore.sketch.entities = {{"shaft_bore", FreeformEntityKind::Circle, false, true, 0, 0, 0, 0,
+                                part.hole_radius_m}};
+        features.push_back(std::move(bore));
+    }
+    part.picked_face_id = -1;
+    part.sketch_kind = SketchShapeKind::FreeformBrep;
+    part.freeform_mode = true;
+    part.revolve_360 = false;
+    part.active_workplane = hub.workplane;
+    part.freeform_sketch = std::move(hub);
+    part.freeform_features = std::move(features);
+    return true;
 }
 
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch) {
@@ -740,17 +912,18 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
                                             std::uint64_t design_rev_hash) {
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"part_name\": \"" << part.part_name << "\",\n"
+        << "  \"part_name\": " << lab::json::serialize_jcs(part.part_name) << ",\n"
         << "  \"design_rev_hash\": " << design_rev_hash << ",\n"
         << "  \"density_kg_m3\": " << part.density_kg_m3 << ",\n"
-        << "  \"density_source\": \"" << (part.custom_density_override ? "project_custom_density_override" : part.density_provenance) << "\",\n"
-        << "  \"material_name\": \"" << part.material_name << "\",\n"
+        << "  \"density_source\": " << lab::json::serialize_jcs(part.density_source()) << ",\n"
+        << "  \"material_name\": " << lab::json::serialize_jcs(part.material_name) << ",\n"
         << "  \"mesh_out_path\": \"" << mesh_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\",\n"
         << "  \"features\": [\n";
     for (std::size_t fi = 0; fi < part.freeform_features.size(); ++fi) {
         const auto &ft = part.freeform_features[fi];
-        const auto &sk = ft.sketch.entities.empty() ? part.freeform_sketch : ft.sketch;
+        const bool face_edit = ft.op == FreeformOpKind::DirectPushPull || ft.op == FreeformOpKind::Shell;
+        const auto &sk = ft.sketch.entities.empty() && !face_edit ? part.freeform_sketch : ft.sketch;
         const auto &wp = sk.workplane.normal[0] == 0.0f && sk.workplane.normal[1] == 0.0f && sk.workplane.normal[2] == 0.0f
                              ? part.active_workplane
                              : sk.workplane;
@@ -853,6 +1026,11 @@ bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
     cache.volume_m3 = cache.last_valid_volume_m3;
     cache.mass_kg = cache.last_valid_mass_kg;
     cache.cog_m = cache.last_valid_cog_m;
+    cache.design_rev_hash = cache.last_valid_rev_hash;
+    cache.healing_applied = cache.last_valid_healing_applied;
+    cache.healing_disclosure = cache.last_valid_healing_disclosure;
+    cache.failure_reason.clear();
+    cache.failed_feature_id.clear();
     cache.has_occt_mesh = true;
     cache.occt_exact_brep = true;
     cache.validity_status = GeometryValidityStatus::ValidAuthoritative;
@@ -861,189 +1039,175 @@ bool restore_last_valid_brep_cache(FreeformBrepCache &cache) {
     return true;
 }
 
-bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache) {
-    // Preserve last valid authoritative B-Rep snapshot before overwriting with a new or failed rebuild.
-    if (cache.has_occt_mesh && cache.occt_exact_brep &&
-        cache.validity_status == GeometryValidityStatus::ValidAuthoritative && !cache.indices.empty()) {
-        cache.last_valid_available = true;
-        cache.last_valid_vertices = cache.vertices;
-        cache.last_valid_indices = cache.indices;
-        cache.last_valid_tri_face_ids = cache.tri_face_ids;
-        cache.last_valid_edges = cache.edges;
-        cache.last_valid_faces = cache.faces;
-        cache.last_valid_volume_m3 = cache.volume_m3;
-        cache.last_valid_mass_kg = cache.mass_kg;
-        cache.last_valid_cog_m = cache.cog_m;
+namespace {
+using lab::json::Value;
+
+template<class T>
+bool read_occt_vector(const Value *field, std::array<T, 3> &out) {
+    const auto *values = field ? field->as_array() : nullptr;
+    if (!values || values->size() != out.size()) return false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if constexpr (std::is_same_v<T, float>) {
+            if (!(*values)[i].try_float(out[i])) return false;
+        } else if (!(*values)[i].try_double(out[i])) return false;
+    }
+    return true;
+}
+
+bool read_occt_row(const Value &value, std::array<float, 6> &xyz, int &id) {
+    const auto *row = value.as_array();
+    if (!row || row->size() != 7 || !row->back().try_int(id) || id < 0) return false;
+    for (std::size_t i = 0; i < xyz.size(); ++i) {
+        if (!(*row)[i].try_float(xyz[i])) return false;
+    }
+    return true;
+}
+
+bool read_occt_tessellation(const Value &mesh, int face_count, FreeformBrepCache &cache) {
+    const auto array = [&](const char *key) {
+        const auto *field = mesh.find(key);
+        return field ? field->as_array() : nullptr;
+    };
+    const auto *faces = array("faces");
+    const auto *vertices = array("vertices");
+    const auto *indices = array("indices");
+    const auto *edges = array("edges");
+    if (!faces || face_count <= 0 || faces->size() != static_cast<std::size_t>(face_count) ||
+        !vertices || vertices->size() < 3 || !indices || indices->empty() ||
+        indices->size() % 3 != 0 || !edges) return false;
+
+    cache.faces.reserve(faces->size());
+    for (const auto &item : *faces) {
+        BrepFaceMeta face;
+        const auto *id = item.find("face_id");
+        const auto *topo = item.find("topo_id");
+        if (!id || !id->try_int(face.face_id) || face.face_id != static_cast<int>(cache.faces.size()) ||
+            !topo || topo->get_string().empty() ||
+            !read_occt_vector(item.find("center_m"), face.center_m) ||
+            !read_occt_vector(item.find("normal"), face.normal) ||
+            !read_occt_vector(item.find("u_axis"), face.u_axis) ||
+            !read_occt_vector(item.find("v_axis"), face.v_axis)) return false;
+        face.topo_id = topo->get_string();
+        if (const auto *kind = item.find("kind")) face.kind = kind->get_string();
+        if (const auto *area = item.find("area_m2"); area && !area->try_double(face.area_m2)) return false;
+        cache.faces.push_back(std::move(face));
     }
 
-    auto mark_failed = [&](const std::string &reason) -> bool {
-        cache.last_attempted_rev_hash = cache.design_rev_hash;
-        cache.has_occt_mesh = false;
-        cache.occt_exact_brep = false;
+    std::vector<int> vertex_faces;
+    vertex_faces.reserve(vertices->size());
+    cache.vertices.reserve(vertices->size());
+    std::array<float, 6> v{};
+    int id = 0;
+    for (const auto &vertex : *vertices) {
+        if (!read_occt_row(vertex, v, id) || id >= face_count) return false;
+        vertex_faces.push_back(id);
+        cache.vertices.push_back({v[0], v[1], v[2], v[3], v[4], v[5], 0.76f, 0.82f, 0.90f, 0.0f});
+    }
+    cache.indices.reserve(indices->size());
+    cache.tri_face_ids.reserve(indices->size() / 3);
+    for (const auto &index : *indices) {
+        if (!index.try_int(id) || id < 0 || static_cast<std::size_t>(id) >= vertices->size()) return false;
+        // The worker tessellates one face at a time. All three vertices share its ID.
+        if (cache.indices.size() % 3 == 0) cache.tri_face_ids.push_back(vertex_faces[id]);
+        else if (vertex_faces[id] != cache.tri_face_ids.back()) return false;
+        cache.indices.push_back(static_cast<std::uint32_t>(id));
+    }
+    cache.edges.reserve(edges->size() * 2);
+    for (const auto &edge : *edges) {
+        if (!read_occt_row(edge, v, id)) return false;
+        cache.edges.push_back({v[0], v[1], v[2], 0.14f, 0.18f, 0.24f});
+        cache.edges.push_back({v[3], v[4], v[5], 0.14f, 0.18f, 0.24f});
+    }
+    return true;
+}
+} // namespace
+
+bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
+                         const std::string &worker_failure) {
+    FreeformBrepCache next;
+    const auto fail = [&](const std::string &reason) {
+        cache.last_attempted_rev_hash = next.design_rev_hash;
+        cache.design_rev_hash = next.design_rev_hash;
+        cache.has_occt_mesh = cache.occt_exact_brep = false;
         cache.validity_status = GeometryValidityStatus::Failed;
         cache.failure_reason = reason;
+        cache.failed_feature_id = next.failed_feature_id;
         cache.vertices.clear();
         cache.indices.clear();
         cache.tri_face_ids.clear();
         cache.edges.clear();
         cache.faces.clear();
-        cache.volume_m3 = 0.0;
-        cache.mass_kg = 0.0;
-        cache.status_summary = std::string("OCCT B-Rep Failed: ") + reason +
+        cache.volume_m3 = cache.mass_kg = 0.0;
+        cache.cog_m = {};
+        cache.healing_applied = false;
+        cache.healing_disclosure.clear();
+        cache.ambiguous_topo_refs.clear();
+        cache.unresolved_topo_refs.clear();
+        cache.status_summary = "OCCT B-Rep Failed: " + reason +
                                (cache.last_valid_available ? " (prior valid solid invalidated pending rebuild/restore)" : "");
         return false;
     };
-
-    std::ifstream ifs(mesh_json_path);
-    if (!ifs) return mark_failed("Missing OCCT mesh payload");
-    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (text.empty()) return mark_failed("Empty OCCT mesh payload");
-
-    auto read_bool_opt = [&](const char *key, bool def_v) -> bool {
-        const std::string pat = std::string("\"") + key + "\"";
-        const auto kp = text.find(pat);
-        if (kp == std::string::npos) return def_v;
-        const auto col = text.find(':', kp + pat.size());
-        if (col == std::string::npos) return def_v;
-        const auto tpos = text.find("true", col + 1);
-        const auto fpos_b = text.find("false", col + 1);
-        const auto stop = text.find_first_of(",}\n", col + 1);
-        if (tpos != std::string::npos && (stop == std::string::npos || tpos < stop)) return true;
-        if (fpos_b != std::string::npos && (stop == std::string::npos || fpos_b < stop)) return false;
-        return def_v;
+    if (!worker_failure.empty()) return fail(worker_failure);
+    std::ifstream input(mesh_json_path, std::ios::binary);
+    if (!input) return fail("Missing OCCT mesh payload");
+    std::string error;
+    const auto root = lab::json::parse(std::string(std::istreambuf_iterator<char>(input), {}), &error);
+    if (!root || !root->is_object()) return fail("Invalid OCCT mesh payload: " + error);
+    const auto label = [&](const char *key) {
+        const auto *field = root->find(key);
+        return field ? field->get_string() : std::string{};
     };
-    {
-        const auto kp = text.find("\"design_rev_hash\"");
-        if (kp != std::string::npos) {
-            const auto colon = text.find(':', kp + 17);
-            if (colon != std::string::npos) {
-                const char *start = text.c_str() + colon + 1;
-                char *endp = nullptr;
-                const unsigned long long v = std::strtoull(start, &endp, 10);
-                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
-            }
-        }
-    }
-    const std::string err_msg = read_str_field(text, "error", "");
-    const bool ok_flag = read_bool_opt("ok", true) && (read_str_field(text, "status", "") != "failed");
-    const bool brep_ok = read_bool_opt("brep_check_valid", true) && read_bool_opt("is_valid", true);
-    if (!ok_flag) {
-        cache.failed_feature_id = read_str_field(text, "failed_feature", "");
-        const std::string failed_stage = read_str_field(text, "failed_stage", "");
-        std::string full_err = err_msg.empty() ? "Worker build failed" : err_msg;
-        if (!failed_stage.empty() && full_err.find(failed_stage) == std::string::npos) {
-            full_err += " [stage=" + failed_stage + "]";
-        }
-        return mark_failed(full_err);
-    }
-    cache.failed_feature_id.clear();
-
-    const auto v_nums = parse_number_array_section(text, "vertices");
-    const auto i_nums = parse_number_array_section(text, "indices");
-    const auto e_nums = parse_number_array_section(text, "edges");
-    const auto vol_nums = parse_number_array_section(text, "volume_m3");
-    if (v_nums.size() < 21 || i_nums.size() < 3) {
-        return mark_failed(err_msg.empty() ? "Empty tessellation in OCCT payload" : err_msg);
-    }
-
-    cache.vertices.clear();
-    cache.indices.clear();
-    cache.tri_face_ids.clear();
-    cache.edges.clear();
-    cache.faces.clear();
-
-    const std::size_t nv = v_nums.size() / 7;
-    std::vector<int> vert_fids(nv, -1);
-    cache.vertices.reserve(nv);
-    for (std::size_t i = 0; i < nv; ++i) {
-        const std::size_t k = i * 7;
-        cache.vertices.push_back({static_cast<float>(v_nums[k + 0]), static_cast<float>(v_nums[k + 1]),
-                                  static_cast<float>(v_nums[k + 2]), static_cast<float>(v_nums[k + 3]),
-                                  static_cast<float>(v_nums[k + 4]), static_cast<float>(v_nums[k + 5]),
-                                  0.76f, 0.82f, 0.90f, 0.0f});
-        vert_fids[i] = static_cast<int>(std::llround(v_nums[k + 6]));
-    }
-    for (std::size_t i = 0; i + 2 < i_nums.size(); i += 3) {
-        const auto a = static_cast<std::uint32_t>(i_nums[i + 0]);
-        const auto b = static_cast<std::uint32_t>(i_nums[i + 1]);
-        const auto c = static_cast<std::uint32_t>(i_nums[i + 2]);
-        if (a < nv && b < nv && c < nv) {
-            cache.indices.push_back(a); cache.indices.push_back(b); cache.indices.push_back(c);
-            cache.tri_face_ids.push_back(vert_fids[a]);
-        }
-    }
-    for (std::size_t i = 0; i + 6 < e_nums.size(); i += 7) {
-        cache.edges.push_back({static_cast<float>(e_nums[i + 0]), static_cast<float>(e_nums[i + 1]),
-                               static_cast<float>(e_nums[i + 2]), 0.14f, 0.18f, 0.24f});
-        cache.edges.push_back({static_cast<float>(e_nums[i + 3]), static_cast<float>(e_nums[i + 4]),
-                               static_cast<float>(e_nums[i + 5]), 0.14f, 0.18f, 0.24f});
-    }
-
-    auto read_scalar = [&](const char *key, double fallback) -> double {
-        const auto kp = text.find(std::string("\"") + key + "\"");
-        if (kp == std::string::npos) return fallback;
-        const auto cp = text.find(':', kp);
-        if (cp == std::string::npos) return fallback;
-        return std::atof(text.c_str() + cp + 1);
+    const auto flag = [&](const char *key) {
+        const auto *field = root->find(key);
+        return field && field->get_bool();
     };
-    cache.volume_m3 = read_scalar("volume_m3", 0.0);
-    cache.mass_kg = read_scalar("mass_kg", 0.0);
-    const auto cog = parse_number_array_section(text, "center_of_mass_m");
-    if (cog.size() == 3) cache.cog_m = {cog[0], cog[1], cog[2]};
-    cache.healing_applied = read_bool_opt("healing_applied", false);
-    cache.healing_disclosure = read_str_field(text, "healing_summary", "");
+    const auto *revision = root->find("design_rev_hash");
+    std::int64_t value = 0;
+    if (revision && revision->try_i64(value) && value > 0) next.design_rev_hash = static_cast<std::uint64_t>(value);
+    if (!flag("ok") || label("status") == "failed" || !label("error").empty()) {
+        next.failed_feature_id = label("failed_feature");
+        const auto stage = label("failed_stage");
+        error = label("error");
+        if (error.empty()) error = "Worker build failed";
+        if (!stage.empty() && error.find(stage) == std::string::npos) error += " [stage=" + stage + "]";
+        return fail(error);
+    }
+    if (!next.design_rev_hash) return fail("Missing or invalid OCCT design revision");
+    if (!flag("brep_check_valid") || !flag("is_valid") || label("shape_topology_kind") != "SOLID")
+        return fail("OCCT worker did not confirm a valid solid");
+    const auto *volume = root->find("volume_m3");
+    const auto *mass = root->find("mass_kg");
+    if (!volume || !volume->try_double(next.volume_m3) || next.volume_m3 <= 0 ||
+        !mass || !mass->try_double(next.mass_kg) || next.mass_kg <= 0 ||
+        !read_occt_vector(root->find("center_of_mass_m"), next.cog_m))
+        return fail("Invalid OCCT mass properties");
+    const auto *mesh = root->find("tessellation");
+    const auto *count = root->find("face_count");
+    int face_count = 0;
+    if (!mesh || !count || !count->try_int(face_count) || !read_occt_tessellation(*mesh, face_count, next))
+        return fail("Invalid OCCT tessellation");
 
-    // Parse faces list metadata
-    const auto fpos = text.find("\"faces\"");
-    if (fpos != std::string::npos) {
-        std::size_t scan = fpos;
-        while (true) {
-            const auto idp = text.find("\"face_id\"", scan);
-            if (idp == std::string::npos) break;
-            const auto brace_end = text.find('}', idp);
-            if (brace_end == std::string::npos) break;
-            const std::string slice = text.substr(idp, brace_end - idp + 1);
-            BrepFaceMeta fm;
-            fm.face_id = static_cast<int>(std::atoi(slice.c_str() + slice.find(':') + 1));
-            fm.topo_id = read_str_field(slice, "topo_id", "");
-            const auto cm = parse_number_array_section(slice, "center_m");
-            const auto nm = parse_number_array_section(slice, "normal");
-            const auto um = parse_number_array_section(slice, "u_axis");
-            const auto vm = parse_number_array_section(slice, "v_axis");
-            if (cm.size() == 3) fm.center_m = {static_cast<float>(cm[0]), static_cast<float>(cm[1]), static_cast<float>(cm[2])};
-            if (nm.size() == 3) fm.normal = {static_cast<float>(nm[0]), static_cast<float>(nm[1]), static_cast<float>(nm[2])};
-            if (um.size() == 3) fm.u_axis = {static_cast<float>(um[0]), static_cast<float>(um[1]), static_cast<float>(um[2])};
-            if (vm.size() == 3) fm.v_axis = {static_cast<float>(vm[0]), static_cast<float>(vm[1]), static_cast<float>(vm[2])};
-            cache.faces.push_back(fm);
-            scan = brace_end + 1;
-        }
-    }
-    cache.ambiguous_topo_refs.clear();
-    cache.unresolved_topo_refs.clear();
-    const bool valid_brep = !cache.indices.empty() && brep_ok && cache.volume_m3 > 0.0;
-    cache.has_occt_mesh = valid_brep;
-    cache.occt_exact_brep = valid_brep;
-    cache.validity_status = valid_brep ? GeometryValidityStatus::ValidAuthoritative : GeometryValidityStatus::Failed;
-    cache.failure_reason = valid_brep ? "" : "BRepCheck invalid or non-positive volume";
-    if (valid_brep) {
-        cache.last_valid_rev_hash = cache.design_rev_hash;
-        cache.last_valid_available = true;
-        cache.last_valid_vertices = cache.vertices;
-        cache.last_valid_indices = cache.indices;
-        cache.last_valid_tri_face_ids = cache.tri_face_ids;
-        cache.last_valid_edges = cache.edges;
-        cache.last_valid_faces = cache.faces;
-        cache.last_valid_volume_m3 = cache.volume_m3;
-        cache.last_valid_mass_kg = cache.mass_kg;
-        cache.last_valid_cog_m = cache.cog_m;
-    }
-    cache.status_summary = valid_brep
-                               ? ("OCCT B-Rep Ready (" + std::to_string(cache.faces.size()) + " faces, " +
-                                  std::to_string(cache.indices.size() / 3) + " tris)" +
-                                  (cache.healing_applied ? " [HEALED]" : ""))
-                               : ("OCCT B-Rep Failed: " + cache.failure_reason);
-    (void)vol_nums;
-    return cache.has_occt_mesh;
+    next.healing_applied = flag("healing_applied");
+    next.healing_disclosure = label("healing_summary");
+    next.has_occt_mesh = next.occt_exact_brep = true;
+    next.validity_status = GeometryValidityStatus::ValidAuthoritative;
+    next.last_valid_rev_hash = next.last_attempted_rev_hash = next.design_rev_hash;
+    next.last_valid_available = true;
+    next.last_valid_vertices = next.vertices;
+    next.last_valid_indices = next.indices;
+    next.last_valid_tri_face_ids = next.tri_face_ids;
+    next.last_valid_edges = next.edges;
+    next.last_valid_faces = next.faces;
+    next.last_valid_volume_m3 = next.volume_m3;
+    next.last_valid_mass_kg = next.mass_kg;
+    next.last_valid_cog_m = next.cog_m;
+    next.last_valid_healing_applied = next.healing_applied;
+    next.last_valid_healing_disclosure = next.healing_disclosure;
+    next.status_summary = "OCCT B-Rep Ready (" + std::to_string(next.faces.size()) + " faces, " +
+                          std::to_string(next.indices.size() / 3) + " tris)" +
+                          (next.healing_applied ? " [HEALED]" : "");
+    cache = std::move(next);
+    return true;
 }
 
 std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
@@ -1062,10 +1226,13 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     wp.preset = "XY";
     synth.active_workplane = wp;
 
-    const float w = std::max(0.01f, part.width_m);
-    const float l = std::max(0.02f, part.length_m);
-    const float t = std::max(0.003f, part.thickness_m);
-    const float hr = std::max(0.0f, std::min(part.hole_radius_m, 0.45f * std::min(w, l)));
+    if (part.parametric_input_error() || part.unavailable_exact_preset() ||
+        (part.is_stadium() && part.circular_pattern_count != 1)) return {};
+    const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
+    const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
+    const float t = part.is_stadium() ? part.thickness_m : std::max(0.003f, part.thickness_m);
+    const float hr = part.is_stadium() ? part.hole_radius_m :
+        std::max(0.0f, std::min(part.hole_radius_m, 0.45f * std::min(w, l)));
 
     FreeformCadFeature boss;
     boss.op = part.revolve_360 ? FreeformOpKind::Revolve : FreeformOpKind::ExtrudeBoss;
@@ -1073,10 +1240,31 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     boss.angle_deg = 360.0f;
     boss.sketch.workplane = wp;
 
-    if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
+    if (part.is_revolved_preset()) {
+        // Workplane U is the axial coordinate along world Z; V is radius along X.
+        // Revolve about U, keeping the complete rectangle away from the axis.
+        wp.preset = "CUSTOM";
+        wp.normal = {0.0f, 1.0f, 0.0f};
+        wp.u_axis = {0.0f, 0.0f, 1.0f};
+        wp.v_axis = {1.0f, 0.0f, 0.0f};
+        boss.sketch.workplane = wp;
+        const float ri = part.revolution_inner_radius_m();
+        const float ro = part.revolution_outer_radius_m();
+        boss.sketch.entities = {
+            {"annulus_0", FreeformEntityKind::Line, false, true, 0.0f, ri, t, ri},
+            {"annulus_1", FreeformEntityKind::Line, false, true, t, ri, t, ro},
+            {"annulus_2", FreeformEntityKind::Line, false, true, t, ro, 0.0f, ro},
+            {"annulus_3", FreeformEntityKind::Line, false, true, 0.0f, ro, 0.0f, ri},
+        };
+        synth.active_workplane = wp;
+        synth.freeform_sketch = boss.sketch;
+        synth.freeform_features.push_back(std::move(boss));
+        return build_freeform_cad_payload_json(synth, mesh_out_path, export_dir, design_rev_hash);
+    } else if (part.sketch_kind == SketchShapeKind::RoundedPlate) {
         FreeformSketchEntity s;
         s.id = "slot_profile";
-        s.kind = FreeformEntityKind::Slot;
+        s.kind = l == w ? FreeformEntityKind::Circle : FreeformEntityKind::Slot;
+        s.radius = w * 0.5f;
         s.x0 = 0.0f; s.y0 = 0.0f;
         s.x1 = l; s.width_m = w;
         s.start_deg = 0.0f;
@@ -1096,27 +1284,15 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
         hex.radius = 0.5f * w;
         hex.sides = 6;
         boss.sketch.entities.push_back(std::move(hex));
-    } else if (part.sketch_kind == SketchShapeKind::AirfoilSection ||
-               part.sketch_kind == SketchShapeKind::CustomPropeller ||
-               part.sketch_kind == SketchShapeKind::CustomBodyShell) {
-        FreeformSketchEntity sp;
-        sp.id = "parametric_outline";
-        sp.kind = FreeformEntityKind::Spline;
-        sp.closed = true;
-        const int n_pts = 16;
-        for (int i = 0; i <= n_pts; ++i) {
-            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
-            const float x = (0.5f - u) * l;
-            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
-            sp.spline_pts.push_back({x, std::max(0.0005f, yt)});
+    } else if (part.sketch_kind == SketchShapeKind::AirfoilSection) {
+        const auto profile = airfoil_rib_profile(part);
+        if (profile.empty()) return {};
+        for (std::size_t i = 0; i < profile.size(); ++i) {
+            const auto &a = profile[i];
+            const auto &b = profile[(i + 1) % profile.size()];
+            boss.sketch.entities.push_back({"rib_" + std::to_string(i), FreeformEntityKind::Line,
+                                            false, true, a[0], a[1], b[0], b[1]});
         }
-        for (int i = n_pts - 1; i >= 1; --i) {
-            const float u = static_cast<float>(i) / static_cast<float>(n_pts);
-            const float x = (0.5f - u) * l;
-            const float yt = 0.5f * w * (1.45f * std::sqrt(std::max(0.0f, u)) - 0.63f * u - 0.82f * u * u);
-            sp.spline_pts.push_back({x, -std::max(0.0005f, yt)});
-        }
-        boss.sketch.entities.push_back(std::move(sp));
     } else {
         const float hx = 0.5f * l, hy = 0.5f * w;
         boss.sketch.entities = {
@@ -1129,10 +1305,11 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
     synth.freeform_sketch = boss.sketch;
     synth.freeform_features.push_back(std::move(boss));
 
-    if (part.sketch_kind == SketchShapeKind::RingDuct || hr > 1e-4f) {
-        const float cut_r = (part.sketch_kind == SketchShapeKind::RingDuct)
-                                ? std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w))
-                                : hr;
+    const bool airfoil_rib = part.sketch_kind == SketchShapeKind::AirfoilSection;
+    const float cut_r = airfoil_rib ? part.hole_radius_m
+                        : (part.sketch_kind == SketchShapeKind::RingDuct || part.is_radial_extrusion())
+                              ? part.radial_bore_radius_m() : hr;
+    if (cut_r > (part.is_stadium() || part.is_radial_extrusion() || airfoil_rib ? 0.0f : 1e-4f)) {
         FreeformCadFeature hole;
         hole.op = FreeformOpKind::ExtrudeCut;
         hole.depth_m = t * 1.25f;
@@ -1149,6 +1326,7 @@ std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const
 
 std::string serialize_freeform_part_json(const CustomPartParams &part) {
     std::ostringstream oss;
+    oss << std::setprecision(std::numeric_limits<float>::max_digits10);
     oss << "{\n"
         << "  \"freeform_mode\": " << (part.freeform_mode ? "true" : "false") << ",\n"
         << "  \"picked_face_id\": " << part.picked_face_id << ",\n"
@@ -1380,6 +1558,7 @@ bool deserialize_freeform_part_json(const std::string &json_text, CustomPartPara
             else if (op == "shell") ft.op = FreeformOpKind::Shell;
             else if (op == "sweep") ft.op = FreeformOpKind::Sweep;
             else if (op == "aero_loft") ft.op = FreeformOpKind::AeroLoft;
+            else if (op == "twisted_loft") ft.op = FreeformOpKind::TwistedLoft;
             else if (op == "subdiv_shell" || op == "tspline_cage") ft.op = FreeformOpKind::SubdivShell;
             else if (op == "direct_push_pull") ft.op = FreeformOpKind::DirectPushPull;
             else if (op == "sheet_metal_flange") ft.op = FreeformOpKind::SheetMetalFlange;
@@ -1419,14 +1598,10 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
                                                 const std::filesystem::path &field_out_path,
                                                 const std::filesystem::path &export_dir) {
     const std::uint64_t rev_hash = compute_design_revision_hash(params);
-    const double bulk_e_pa = (params.structural_youngs_modulus_pa > 0.0 && std::isfinite(params.structural_youngs_modulus_pa))
-                                 ? params.structural_youngs_modulus_pa
-                                 : 45.0e9;
-    const double bulk_yield_mpa = (params.structural_yield_mpa > 0.0 && std::isfinite(params.structural_yield_mpa))
-                                      ? params.structural_yield_mpa
-                                      : (params.family == VehicleFamily::CustomPart ? 275.0 : 500.0);
-    const std::string bulk_mat_id = !params.structural_material_id.empty() ? params.structural_material_id : "cfrp_quasi_iso";
+    lab::StructuralMaterialSpec material{};
+    if (!lab::lookup_structural_material(params.structural_material_id, material)) return {};
     std::ostringstream oss;
+    oss << std::setprecision(std::numeric_limits<double>::max_digits10);
     oss << "{\n"
         << "  \"design_rev_hash\": " << rev_hash << ",\n"
         << "  \"analysis_mesh_sha256\": \"" << scene.analysis_mesh_sha256 << "\",\n"
@@ -1440,11 +1615,11 @@ std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &para
         << "  \"air_density_kg_m3\": " << summary.air_density_kg_m3 << ",\n"
         << "  \"mach\": " << summary.mach << ",\n"
         << "  \"total_mass_kg\": " << std::max(0.1, summary.total_mass_kg) << ",\n"
-        << "  \"structural_material_id\": \"" << bulk_mat_id << "\",\n"
+        << "  \"structural_material_id\": \"" << material.id << "\",\n"
         << "  \"fastener_material\": \"" << (params.titanium_screws ? "Ti-6Al-4V" : "Steel_Class_12_9") << "\",\n"
         << "  \"constitutive_scope\": \"homogeneous_equivalent_isotropic_solid\",\n"
-        << "  \"youngs_modulus_pa\": " << bulk_e_pa << ",\n"
-        << "  \"yield_strength_mpa\": " << bulk_yield_mpa << ",\n"
+        << "  \"youngs_modulus_pa\": " << material.youngs_modulus_pa << ",\n"
+        << "  \"yield_strength_mpa\": " << material.yield_strength_pa * 1e-6 << ",\n"
         << "  \"mesh_resolution\": \"medium\",\n"
         << "  \"field_out_path\": \"" << field_out_path.generic_string() << "\",\n"
         << "  \"export_dir\": \"" << export_dir.generic_string() << "\"";
@@ -1476,100 +1651,88 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     if (text.empty()) return false;
 
-    const auto cp_vals = parse_number_array_section(text, "panel_cp");
-    const auto vm_vals = parse_number_array_section(text, "panel_von_mises_mpa");
-    if (cp_vals.empty() || vm_vals.size() != cp_vals.size()) return false;
+    const auto root = lab::json::parse(text);
+    if (!root || !root->is_object()) return false;
 
-    cache.n_aero_panels = static_cast<int>(read_num_field(text, "n_aero_panels", 0.0));
-    cache.n_fluid_cells = static_cast<int>(read_num_field(text, "n_fluid_cells", 0.0));
-    cache.n_boundary_cut_cells = static_cast<int>(read_num_field(text, "n_boundary_cut_cells", 0.0));
-    cache.n_solid_elems = static_cast<int>(read_num_field(text, "n_solid_elems", 0.0));
-    cache.request_sha256 = read_str_field(text, "input_sha256", "");
-    cache.result_sha256 = read_str_field(text, "result_sha256", "");
-    cache.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                              std::to_string(cache.n_fluid_cells) + " viz cells)";
-    cache.structural_solver_label = "C3D8 FEM (" + std::to_string(cache.n_solid_elems) + " hex)";
-    cache.design_rev_hash = 0;
-    {
-        const auto kp = text.find("\"design_rev_hash\"");
-        if (kp != std::string::npos) {
-            const auto colon = text.find(':', kp + 17);
-            if (colon != std::string::npos) {
-                const char *start = text.c_str() + colon + 1;
-                char *endp = nullptr;
-                const unsigned long long v = std::strtoull(start, &endp, 10);
-                if (endp != start) cache.design_rev_hash = static_cast<std::uint64_t>(v);
+    // Field names also occur in units and support metadata. Resolve only
+    // root members and validate the entire response before replacing a field.
+    const auto field = [&](const char* name, std::vector<float>& values) {
+        const auto* member = root->find(name);
+        if (!member || !member->is_array() || member->as_array()->empty()) return false;
+        values.reserve(member->as_array()->size());
+        for (const auto& sample : *member->as_array()) {
+            float x;
+            if (!sample.try_float(x) || !std::isfinite(x)) return false;
+            values.push_back(x);
+        }
+        return true;
+    };
+    const auto count = [&](const char* name, int& value) {
+        const auto* member = root->find(name);
+        return !member || (member->try_int(value) && value >= 0);
+    };
+    const auto number = [&](const char* name, double& value, bool nullable = false) {
+        const auto* member = root->find(name);
+        if (!member || (nullable && member->is_null())) {
+            value = std::numeric_limits<double>::quiet_NaN();
+            return true;
+        }
+        return member->try_double(value) && std::isfinite(value);
+    };
+    const auto label = [&](const char* name) {
+        const auto* member = root->find(name);
+        return member ? member->get_string() : std::string{};
+    };
+    EmbeddedCfdFeaCache next{};
+    if (!field("panel_cp", next.panel_cp) || !field("panel_von_mises_mpa", next.panel_vm_mpa) ||
+        next.panel_cp.size() != next.panel_vm_mpa.size()) return false;
+    int n_tris = static_cast<int>(next.panel_cp.size());
+    if (!count("n_surface_tris", n_tris) || n_tris != static_cast<int>(next.panel_cp.size()) ||
+        !count("n_aero_panels", next.n_aero_panels) ||
+        !count("n_fluid_cells", next.n_fluid_cells) ||
+        !count("n_boundary_cut_cells", next.n_boundary_cut_cells) ||
+        !count("n_solid_elems", next.n_solid_elems) ||
+        !number("integrated_cl", next.integrated_cl) ||
+        !number("integrated_cd", next.integrated_cd) ||
+        !number("peak_suction_cp", next.peak_suction_cp) ||
+        !number("peak_von_mises_mpa", next.peak_vm_mpa) ||
+        !number("max_disp_mm", next.max_disp_mm) ||
+        !number("structural_fos", next.structural_fos, true)) return false;
+    if (next.peak_vm_mpa == 0.0) next.structural_fos = std::numeric_limits<double>::quiet_NaN();
+    if (const auto* rev = root->find("design_rev_hash"); rev && !rev->is_null()) {
+        std::int64_t value;
+        if (!rev->try_i64(value) || value < 0) return false;
+        next.design_rev_hash = static_cast<std::uint64_t>(value);
+    }
+    if (const auto* lines = root->find("streamlines_3d")) {
+        if (!lines->is_array()) return false;
+        for (const auto& line : *lines->as_array()) {
+            if (!line.is_array()) return false;
+            auto& out = next.streamlines_3d.emplace_back();
+            for (const auto& pt : *line.as_array()) {
+                if (!pt.is_array() || pt.as_array()->size() != 3) return false;
+                std::array<float, 3> xyz{};
+                for (int i = 0; i < 3; ++i) {
+                    if (!(*pt.as_array())[i].try_float(xyz[i]) || !std::isfinite(xyz[i])) return false;
+                }
+                out.push_back(xyz);
             }
         }
     }
-    cache.integrated_cl = read_num_field(text, "integrated_cl", 0.0);
-    cache.integrated_cd = read_num_field(text, "integrated_cd", 0.0);
-    cache.peak_suction_cp = read_num_field(text, "peak_suction_cp", 0.0);
-    cache.peak_vm_mpa = read_num_field(text, "peak_von_mises_mpa", 0.0);
-    cache.max_disp_mm = read_num_field(text, "max_disp_mm", 0.0);
-    cache.structural_fos = read_num_field(text, "structural_fos", 5.0);
-
-    cache.panel_cp.resize(cp_vals.size());
-    cache.panel_vm_mpa.resize(vm_vals.size());
-    for (std::size_t i = 0; i < cp_vals.size(); ++i) {
-        cache.panel_cp[i] = static_cast<float>(cp_vals[i]);
-        cache.panel_vm_mpa[i] = static_cast<float>(vm_vals[i]);
-    }
-
-    cache.streamlines_3d.clear();
-    const std::string sl_arr = find_array_slice(text, "streamlines_3d");
-    if (!sl_arr.empty()) {
-        int depth = 0;
-        std::size_t line_start = std::string::npos;
-        std::size_t pt_start = std::string::npos;
-        std::vector<std::array<float, 3>> cur_line;
-        for (std::size_t i = 0; i < sl_arr.size(); ++i) {
-            if (sl_arr[i] == '[') {
-                ++depth;
-                if (depth == 2) {
-                    cur_line.clear();
-                    line_start = i;
-                } else if (depth == 3) {
-                    pt_start = i;
-                }
-            } else if (sl_arr[i] == ']') {
-                if (depth == 3 && pt_start != std::string::npos) {
-                    float px = 0.0f, py = 0.0f, pz = 0.0f;
-                    if (std::sscanf(sl_arr.c_str() + pt_start + 1, "%f , %f , %f", &px, &py, &pz) == 3) {
-                        cur_line.push_back({px, py, pz});
-                    }
-                    pt_start = std::string::npos;
-                } else if (depth == 2 && line_start != std::string::npos) {
-                    if (cur_line.size() >= 2) {
-                        cache.streamlines_3d.push_back(std::move(cur_line));
-                    }
-                    line_start = std::string::npos;
-                }
-                --depth;
-            }
-        }
-    }
-
-    cache.has_field = true;
-    cache.has_viscous_3d = false;
-    cache.has_nonlinear_fea = false;
-    cache.has_conformal_fea = false;
-    cache.viscous_res = {};
-    cache.nonlinear_res = {};
-    cache.last_conformal_fea_res = {};
-    cache.last_unstruct_rans = {};
-    cache.structural_loaded_from_cfd = false;
-    cache.cfd_source_study_id.clear();
-    // Screening VLM is not a volumetric CFD pressure field for native C3D8 FEA coupling.
-    cache.cfd_ref_dynamic_pressure_pa = 0.0;
-    cache.cfd_ref_pressure_pa = 0.0;
-    cache.panel_cf.clear();
-    cache.panel_y_plus.clear();
-    cache.panel_damage_fi.clear();
-    cache.panel_plastic_strain.clear();
-    cache.status_summary = "Python VLM (" + std::to_string(cache.n_aero_panels) + " panels; " +
-                           std::to_string(cache.n_fluid_cells) + " viz cells) + Wingbox Screening (" +
-                           std::to_string(cache.n_solid_elems) + " hex) Solved";
+    next.request_sha256 = label("input_sha256");
+    next.result_sha256 = label("result_sha256");
+    next.analysis_mesh_sha256 = label("analysis_mesh_sha256");
+    next.computational_mesh_sha256 = label("computational_mesh_sha256");
+    next.boundary_conditions_sha256 = label("boundary_conditions_sha256");
+    if (const auto* available = root->find("field_available"); available && !available->get_bool()) return false;
+    if (root->find("execution_status") && label("execution_status") != "COMPLETED") return false;
+    next.aero_solver_label = "3D VLM + BL/Wave (" + std::to_string(next.n_aero_panels) + " panels; " +
+                             std::to_string(next.n_fluid_cells) + " viz cells)";
+    next.structural_solver_label = "C3D8I FEM (" + std::to_string(next.n_solid_elems) + " hex)";
+    next.status_summary = "Python VLM screening: " + next.aero_solver_label + " + " + next.structural_solver_label +
+                          " screening complete. Direct solves, iterative convergence N/A. Unvalidated.";
+    next.has_field = true;
+    cache = std::move(next);
     return true;
 }
 
@@ -1579,7 +1742,6 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                                    const std::function<void()> &on_rebuild_local,
                                    const std::function<void()> &on_build_occt) {
     if (!ui.open_window) return;
-    init_default_freeform_sketch(params.active_part);
     auto &part = params.active_part;
     auto &sk = part.freeform_sketch;
 
@@ -1654,8 +1816,9 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     tool_btn("Poly", SketchTool::DrawPolygon);
     if (ImGui::SmallButton("Clear")) {
         on_push_undo();
-        sk.entities.clear();
-        sk.constraints.clear();
+        sk = FreeformSketchState{};
+        sk.workplane = part.active_workplane;
+        ui.drag_entity_idx = -1;
         ui.selected_entity_idx = -1;
         ui.second_entity_idx = -1;
         ui.pending_pts.clear();
@@ -1758,6 +1921,20 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         }
     }
 
+    if (ui.active_tool == SketchTool::DrawSpline) {
+        constexpr ImU32 preview = IM_COL32(37, 99, 235, 255);
+        ImVec2 previous{};
+        dl->PushClipRect(p0, p1, true);
+        for (std::size_t i = 0; i < ui.pending_pts.size(); ++i) {
+            const auto &pt = ui.pending_pts[i];
+            const ImVec2 pos = to_px(pt[0], pt[1]);
+            if (i) dl->AddLine(previous, pos, preview, 1.5f);
+            dl->AddCircleFilled(pos, 3.5f, preview);
+            previous = pos;
+        }
+        dl->PopClipRect();
+    }
+
     // Mouse interaction inside sketch canvas
     ImGui::InvisibleButton("##freeform_sketch_canvas", size);
     if (ImGui::IsItemHovered()) {
@@ -1781,7 +1958,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 }
                 if (hit_e >= 0) {
                     if (ImGui::GetIO().KeyShift) ui.second_entity_idx = hit_e;
-                    else { ui.selected_entity_idx = hit_e; ui.drag_entity_idx = hit_e; ui.drag_pt_idx = hit_pt; on_push_undo(); }
+                    else {
+                        ui.selected_entity_idx = ui.drag_entity_idx = hit_e;
+                        ui.drag_pt_idx = hit_pt;
+                        ui.drag_snapshot_saved = false;
+                    }
                 }
             } else if (ui.active_tool == SketchTool::DrawLine) {
                 ui.pending_pts.push_back(mpt);
@@ -1873,8 +2054,12 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 ui.pending_pts.push_back(mpt);
             }
         }
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) && ui.active_tool == SketchTool::SelectDrag && ui.drag_entity_idx >= 0 &&
+        if (item_dragging_left() && ui.active_tool == SketchTool::SelectDrag && ui.drag_entity_idx >= 0 &&
             ui.drag_entity_idx < static_cast<int>(sk.entities.size())) {
+            if (!ui.drag_snapshot_saved) {
+                on_push_undo();
+                ui.drag_snapshot_saved = true;
+            }
             auto &e = sk.entities[ui.drag_entity_idx];
             if (e.kind == FreeformEntityKind::Line) {
                 if (ui.drag_pt_idx == 1) { e.x1 = mpt[0]; e.y1 = mpt[1]; } else { e.x0 = mpt[0]; e.y0 = mpt[1]; }
@@ -1907,6 +2092,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
     ImGui::InputFloat("Dim (mm)", &ui.dim_input_mm, 1.0f, 5.0f, "%.1f");
     ImGui::SameLine();
     auto add_c = [&](const char *lbl, FreeformConstraintKind ck, bool needs_two) {
+        const bool length = ck == FreeformConstraintKind::Length || ck == FreeformConstraintKind::Distance ||
+                            ck == FreeformConstraintKind::Radius;
+        const bool invalid = (length && !(ui.dim_input_mm >= 0.5f)) ||
+                             ((length || ck == FreeformConstraintKind::Angle) && !std::isfinite(ui.dim_input_mm));
+        ImGui::BeginDisabled(invalid);
         if (ImGui::SmallButton(lbl) && ui.selected_entity_idx >= 0 && ui.selected_entity_idx < static_cast<int>(sk.entities.size())) {
             if (!needs_two || (ui.second_entity_idx >= 0 && ui.second_entity_idx < static_cast<int>(sk.entities.size()))) {
                 on_push_undo();
@@ -1916,13 +2106,16 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 if (needs_two) c.b = sk.entities[ui.second_entity_idx].id;
                 c.value = (ck == FreeformConstraintKind::Angle)
                               ? ui.dim_input_mm
-                              : std::max(0.0005f, ui.dim_input_mm * 0.001f);
+                              : length ? ui.dim_input_mm * 0.001f : 0.0f;
                 c.target_x = sk.entities[ui.selected_entity_idx].x0;
                 c.target_y = sk.entities[ui.selected_entity_idx].y0;
                 sk.constraints.push_back(c);
                 solve_sketch_constraints_cpp(sk);
             }
         }
+        ImGui::EndDisabled();
+        if (invalid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", length ? "Enter a finite dimension of at least 0.5 mm." : "Enter a finite angle.");
     };
     add_c("H", FreeformConstraintKind::Horizontal, false); ImGui::SameLine();
     add_c("V", FreeformConstraintKind::Vertical, false); ImGui::SameLine();
@@ -1947,9 +2140,12 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
 
     ImGui::Separator();
     // 5. True B-Rep 3D Operations (Extrude Boss / Cut / Revolve / Loft / Fillet / Chamfer / Shell)
-    ImGui::SetNextItemWidth(76.0f); ImGui::InputFloat("Depth(mm)", &ui.op_depth_mm, 2.0f, 10.0f, "%.1f"); ImGui::SameLine();
-    ImGui::SetNextItemWidth(68.0f); ImGui::InputFloat("R/Th(mm)", &ui.op_radius_mm, 0.5f, 2.0f, "%.1f"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(134.0f);
+    ImGui::InputFloat("Depth(mm)", &ui.op_depth_mm, 2.0f, 10.0f, "%.1f");
+    ImGui::SameLine();
     ImGui::Checkbox("Sym", &ui.op_symmetric);
+    ImGui::SetNextItemWidth(134.0f);
+    ImGui::InputFloat("Radius / thickness / offset (mm)", &ui.op_radius_mm, 0.5f, 2.0f, "%.1f");
 
     auto push_op = [&](FreeformOpKind op) {
         on_push_undo();
@@ -1971,17 +2167,29 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
             f.target_indices.push_back(part.picked_face_id);
         }
         part.freeform_features.push_back(std::move(f));
+        detach_picked_face(part);
         on_rebuild_local();
         on_build_occt();
     };
+    const bool empty_profile = std::none_of(sk.entities.begin(), sk.entities.end(),
+        [](const auto &e) { return !e.construction; });
+    if (empty_profile) ImGui::TextDisabled("Draw a profile to extrude, revolve, loft or sweep.");
+    ImGui::BeginDisabled(empty_profile);
     if (ImGui::Button("+ Extrude Boss")) push_op(FreeformOpKind::ExtrudeBoss); ImGui::SameLine();
     if (ImGui::Button("- Extrude Cut")) push_op(FreeformOpKind::ExtrudeCut); ImGui::SameLine();
     if (ImGui::Button("Revolve")) push_op(FreeformOpKind::Revolve); ImGui::SameLine();
     if (ImGui::Button("Loft")) push_op(FreeformOpKind::Loft);
     if (ImGui::Button("Sweep")) push_op(FreeformOpKind::Sweep); ImGui::SameLine();
     if (ImGui::Button("Aero Loft")) push_op(FreeformOpKind::AeroLoft); ImGui::SameLine();
+    ImGui::EndDisabled();
     if (ImGui::Button("Subdiv Cage")) push_op(FreeformOpKind::SubdivShell); ImGui::SameLine();
+    const bool needs_face = part.active_workplane.picked_face_id < 0 &&
+                            part.active_workplane.face_topo_id.empty();
+    ImGui::BeginDisabled(needs_face);
     if (ImGui::Button("Push/Pull")) push_op(FreeformOpKind::DirectPushPull);
+    ImGui::EndDisabled();
+    if (needs_face && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Pick a solid face as the active sketch plane before Push/Pull.");
     if (ImGui::Button("Sheet Flange")) push_op(FreeformOpKind::SheetMetalFlange); ImGui::SameLine();
     if (ImGui::Button("Weld Frame")) push_op(FreeformOpKind::WeldmentFrame); ImGui::SameLine();
     if (ImGui::Button("Mirror Body")) push_op(FreeformOpKind::MirrorSolid); ImGui::SameLine();
@@ -2003,18 +2211,30 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         ImGui::PushID(fi);
         bool enabled = !ft.suppressed;
         if (ImGui::Checkbox("##act", &enabled)) {
+            on_push_undo();
             ft.suppressed = !enabled;
+            detach_picked_face(part);
             on_build_occt();
         }
         ImGui::SameLine();
-        ImGui::Text("%d. %s (%.1fmm)", fi + 1, op_label_str(ft.op),
-                    (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer || ft.op == FreeformOpKind::Shell)
-                        ? ft.radius_m * 1000.0f
-                        : ft.depth_m * 1000.0f);
+        if (ft.op == FreeformOpKind::TwistedLoft) {
+            ImGui::Text("%d. %s (%.1f mm, %+.1f deg)", fi + 1, op_label_str(ft.op),
+                        ft.loft_offset_m * 1000.0f, ft.angle_deg);
+        } else if (ft.op == FreeformOpKind::Revolve) {
+            ImGui::Text("%d. Revolve (%.1f deg)", fi + 1, ft.angle_deg);
+        } else if (ft.op == FreeformOpKind::ExtrudeBoss || ft.op == FreeformOpKind::ExtrudeCut) {
+            ImGui::Text("%d. %s (%.1f mm)", fi + 1, op_label_str(ft.op), ft.depth_m * 1000.0f);
+        } else if (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer ||
+                   ft.op == FreeformOpKind::Shell || ft.op == FreeformOpKind::DirectPushPull) {
+            ImGui::Text("%d. %s (%.1f mm)", fi + 1, op_label_str(ft.op), ft.radius_m * 1000.0f);
+        } else {
+            ImGui::Text("%d. %s", fi + 1, op_label_str(ft.op));
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("Del") && part.freeform_features.size() > 1) {
             on_push_undo();
             part.freeform_features.erase(part.freeform_features.begin() + fi);
+            detach_picked_face(part);
             on_build_occt();
             ImGui::PopID();
             break;

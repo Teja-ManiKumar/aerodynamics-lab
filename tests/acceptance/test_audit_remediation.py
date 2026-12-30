@@ -116,6 +116,21 @@ def test_d12_active_workplane_default_canonical_sha_stable() -> None:
     assert doc2.engineering_input_sha256() == s1
 
 
+def test_custom_density_source_is_bound_and_optional_for_legacy_documents() -> None:
+    doc = EngineeringDocumentV2(metadata=DocumentMetadataV2(
+        project_id="00000000-0000-4000-8000-000000000001", name="Mass source"
+    ))
+    legacy = doc.model_dump(mode="json")
+    assert "density_override_source" not in doc.engineering_input_payload()["part_studio"]
+    legacy["part_studio"]["density_override_source"] = "UNVERIFIED_ESTIMATE: sample A"
+    supplied = EngineeringDocumentV2.model_validate(legacy)
+    assert supplied.engineering_input_sha256() != doc.engineering_input_sha256()
+    assert supplied.part_studio.density_override_source == "UNVERIFIED_ESTIMATE: sample A"
+    legacy["part_studio"]["density_override_source"] = ""
+    with pytest.raises(ValueError):
+        EngineeringDocumentV2.model_validate(legacy)
+
+
 def test_d13_scorecard_rejects_nonpositive_mass_and_out_of_range_percent() -> None:
     for kw in (
         {"vehicle_family": "multirotor", "cpp_mass_kg": -1.0, "python_mass_kg": 1.0, "clearance_ok": True, "mach": 0.05, "alpha_deg": 5.0, "benchmark_twin_percent": 90.0},

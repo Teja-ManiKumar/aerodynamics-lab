@@ -41,4 +41,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Match the report files when a Windows pipe defaults to a legacy code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

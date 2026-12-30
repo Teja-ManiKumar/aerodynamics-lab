@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace aerolab {
 
@@ -32,6 +33,7 @@ struct FreeformSketchUiState {
     int second_entity_idx = -1;
     int drag_entity_idx = -1;
     int drag_pt_idx = 0;
+    bool drag_snapshot_saved = false;
     bool snap_grid = true;
     float grid_step_m = 0.005f;
     float dim_input_mm = 40.0f;
@@ -40,6 +42,7 @@ struct FreeformSketchUiState {
     float op_radius_mm = 2.0f;
     float op_loft_offset_mm = 60.0f;
     float op_loft_scale = 0.55f;
+    float propeller_twist_deg = 0.0f;
     bool op_symmetric = false;
     int poly_sides = 6;
     float slot_width_mm = 16.0f;
@@ -55,6 +58,20 @@ struct PickedFaceResult {
 };
 
 void init_default_freeform_sketch(CustomPartParams &part);
+void detach_picked_face(CustomPartParams &part);
+const char *tapered_body_shell_input_error(const CustomPartParams &part);
+bool author_tapered_body_shell(CustomPartParams &part);
+struct PropellerLoftProfile {
+    float hub_radius_m;
+    float root_radius_m;
+    float tip_station_m;
+    static constexpr float tip_scale = 0.55f;
+    std::vector<std::array<float, 2>> section;
+};
+
+PropellerLoftProfile propeller_loft_profile(const CustomPartParams &part, float pitch_deg, float twist_deg);
+const char *pitched_propeller_input_error(const CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
+bool author_pitched_propeller(CustomPartParams &part, float pitch_deg, float twist_deg = 0.0f);
 
 bool solve_sketch_constraints_cpp(FreeformSketchState &sketch);
 
@@ -64,13 +81,14 @@ PickedFaceResult pick_face_under_cursor(const GeneratedCADScene &scene, const Fr
 
 std::string build_freeform_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
                                             const std::filesystem::path &export_dir,
-                                            std::uint64_t design_rev_hash = 0);
+                                            std::uint64_t design_rev_hash);
 
 std::string build_part_occt_cad_payload_json(const CustomPartParams &part, const std::filesystem::path &mesh_out_path,
                                              const std::filesystem::path &export_dir,
-                                             std::uint64_t design_rev_hash = 0);
+                                             std::uint64_t design_rev_hash);
 
-bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache);
+bool load_occt_mesh_json(const std::filesystem::path &mesh_json_path, FreeformBrepCache &cache,
+                         const std::string &worker_failure = {});
 bool restore_last_valid_brep_cache(FreeformBrepCache &cache);
 
 std::string build_embedded_cfd_fea_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene,

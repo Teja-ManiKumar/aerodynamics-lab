@@ -24,6 +24,7 @@ MODEL STATUS: first-order equivalent circuit (OCV curve + single pack R).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
@@ -90,12 +91,18 @@ class BatteryPack:
         else:
             self._r_pack = spec.internal_resistance_ohm
 
-    def _require_r(self) -> float:
+    def _require_r(self, *, for_power: bool = False) -> float:
         if self._r_pack is None:
             raise PowertrainError(
                 f"battery {self.spec.id!r} has unknown internal resistance — "
                 "cannot compute voltage sag; supply a measured value"
             )
+        if not math.isfinite(self._r_pack) or self._r_pack < 0:
+            raise ValueError("internal resistance must be finite and nonnegative")
+        # A constrained current-replay fit may assign all sag to polarization.
+        # Only a positive series resistance defines a finite collapse boundary.
+        if for_power and self._r_pack == 0:
+            raise ValueError("constant-power model requires positive series resistance")
         return self._r_pack
 
     def _ocv_cell_in_support(self, soc_pct: float) -> float:
@@ -126,6 +133,8 @@ class BatteryPack:
 
     def voltage_under_load(self, soc_pct: float, current_a: float) -> float:
         r = self._require_r()
+        if not math.isfinite(current_a) or current_a < 0.0:
+            raise ValueError("discharge current must be finite and >= 0")
         ocv = self.ocv_pack(soc_pct)
         sag = current_a * r
         if sag > 0.9 * ocv:
@@ -139,13 +148,26 @@ class BatteryPack:
     # Causal load-voltage coupling: exact constant-power solve, collapse
     # boundary, and deterministic in-tick threshold-crossing brackets.
 
+    def _source_voltage(self, soc_pct: float, v_rc_v: float) -> float:
+        voltage = self.ocv_pack(soc_pct) - v_rc_v
+        if not math.isfinite(voltage * voltage):
+            raise ValueError("effective source voltage is outside the representable range")
+        return voltage
+
     def max_deliverable_power_w(self, soc_pct: float, v_rc_v: float = 0.0) -> float:
         """The constant-power collapse boundary V_th^2 / (4 R) with
         V_th = V_oc(SOC) - V_rc: above it the quadratic V_bus^2 - V_th*V_bus
         + P*R = 0 has no real root (no feasible operating point)."""
-        r = self._require_r()
-        v_th = self.ocv_pack(soc_pct) - v_rc_v
-        return v_th * v_th / (4.0 * r)
+        r = self._require_r(for_power=True)
+        v_th = self._source_voltage(soc_pct, v_rc_v)
+        # The quadratic bound assumes a positive source. With no positive
+        # bus voltage there is no positive discharge operating point.
+        if v_th <= 0.0:
+            return 0.0
+        limit = v_th * v_th / (4.0 * r)
+        if not math.isfinite(limit):
+            raise ValueError("power limit is outside the representable range")
+        return limit
 
     def solve_constant_power(
         self, soc_pct: float, power_w: float, v_rc_v: float = 0.0
@@ -165,10 +187,12 @@ class BatteryPack:
         the caller (0 by default — no sourced RC parameters exist yet).
         Charging (power_w < 0) is not modeled and raises ValueError.
         """
+        if not math.isfinite(power_w):
+            raise ValueError("discharge power must be finite")
         if power_w < 0.0:
             raise ValueError("constant-power solve covers discharge only (power_w >= 0)")
-        r = self._require_r()
-        v_th = self.ocv_pack(soc_pct) - v_rc_v
+        r = self._require_r(for_power=True)
+        v_th = self._source_voltage(soc_pct, v_rc_v)
         if power_w == 0.0:
             if v_th <= 0.0:
                 return PowerSolution(False, None, None, "no source voltage at this SOC")
@@ -208,6 +232,8 @@ class BatteryPack:
         PowertrainError if the drain leaves the declared OCV support before
         the threshold is reached (fail closed — no invented tail).
         """
+        if not all(map(math.isfinite, (soc_start_pct, soc_end_pct, current_a, dt_s, threshold_cell_v))):
+            raise ValueError("battery crossing inputs must be finite")
         if dt_s <= 0.0:
             raise ValueError("dt_s must be positive")
         if current_a < 0.0:
@@ -265,6 +291,8 @@ class BatteryPack:
         """Coulomb counting: dSOC = -100 * I * dt / (3600 * capacity)."""
         if current_a < 0.0:
             raise ValueError("discharge current must be >= 0")
+        if not 0.0 <= soc_pct <= 100.0 or not math.isfinite(current_a) or not math.isfinite(dt_s) or dt_s < 0.0:
+            raise ValueError("SOC must be in [0, 100] and discharge current and elapsed time finite and nonnegative")
         drained = 100.0 * current_a * dt_s / (3600.0 * self.spec.capacity_ah)
         return max(0.0, soc_pct - drained)
 

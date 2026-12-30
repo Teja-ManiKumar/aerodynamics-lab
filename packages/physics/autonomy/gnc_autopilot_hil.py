@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,22 @@ from physics.dynamics.quaternion import conjugate, from_axis_angle, multiply, no
 from physics.dynamics.rigid_body import RigidBody, make_state, unpack_state
 from physics.environment.isa_atmosphere import isa_atmosphere_1976
 from physics.integration.rk4 import rk4_step
+
+
+_HIL_IMU_FIELDS = 0x3F
+_HIL_ABSOLUTE_PRESSURE_FIELD = 0x200
+_FLU_FRD_AXIS_SIGNS = (1.0, -1.0, -1.0)
+
+
+def _decode_cosim_frame(
+    frame: bytes, message_id: int, sequence: int, *, time_usec: int | None = None,
+) -> dict[str, Any]:
+    decoded = decode_mavlink_v2_frame(frame)
+    if decoded["msg_id"] != message_id or decoded["seq"] != sequence:
+        raise ValueError("Unexpected HIL message or packet sequence")
+    if time_usec is not None and decoded.get("time_usec") != time_usec:
+        raise ValueError("Unexpected HIL sample timestamp")
+    return decoded
 
 
 def _quat_from_rpy(roll_rad: float, pitch_up_rad: float, yaw_ccw_rad: float) -> np.ndarray:
@@ -499,13 +516,15 @@ class ErrorStateEkf15:
 
 
 def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
-    """Run closed-loop 6-DoF plant <-> 15-state EKF + TECS/L1 Autopilot over full MAVLink v2 wire frames."""
+    """Run the internal 6-DoF software controller with MAVLink v2 codec verification."""
     firmware = str(spec.get("firmware_kind", "px4")).lower()
     duration_s = max(1.0, min(20.0, float(spec.get("duration_s", 4.0))))
     dt_s = max(0.005, min(0.04, float(spec.get("dt_s", 0.02))))
     target_alt = max(20.0, float(spec.get("target_altitude_m", 120.0)))
     target_spd = max(10.0, float(spec.get("target_airspeed_m_s", 22.0)))
     inject_link_loss_s = float(spec.get("inject_link_loss_s", -1.0))
+    if not math.isfinite(inject_link_loss_s):
+        raise ValueError("Link-loss injection time must be finite")
     seed = int(spec.get("seed", 42))
 
     aero, body = _aero_from_spec(spec)
@@ -524,10 +543,14 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
     steps = max(1, math.ceil(duration_s / dt_s))
     frames_verified = 0
-    link_loss_events = 0
+    completed_steps = 0
+    link_loss_at_s = None
+    invalid_frame_stage = None
     saturated_steps = 0
     sensor_delay_steps = max(0, min(4, int(spec.get("sensor_delay_steps", 1))))
-    imu_ring: list[tuple[np.ndarray, np.ndarray]] = []
+    imu_ring: deque[tuple[int, np.ndarray, np.ndarray]] = deque(maxlen=sensor_delay_steps + 1)
+    max_sensor_age_usec = 0
+    final_gyro_bias_norm = 0.0
     ekf_pos_errs: list[float] = []
     nis_list: list[float] = []
     ports = scan_serial_ports()
@@ -537,7 +560,12 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
     for idx in range(steps):
         t_s = idx * dt_s
+        if inject_link_loss_s >= 0.0 and t_s >= inject_link_loss_s:
+            # The internal controller cannot predict the configured firmware's response.
+            link_loss_at_s = t_s
+            break
         t_usec = int(round(t_s * 1_000_000))
+        sequence = idx & 0xFF
         pos_true, vel_true, q_true, om_true = unpack_state(state)
         atm = isa_atmosphere_1976(float(pos_true[2]))
 
@@ -550,59 +578,66 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
         imu_acc = specific_force_true + true_accel_bias + rng.normal(0.0, 0.06, size=3)
         imu_gyro = om_true + true_gyro_bias + rng.normal(0.0, 0.003, size=3)
 
-        # 1. Encode + decode MAVLink v2 HIL_SENSOR (#107) and HEARTBEAT (#0) wire frames
-        p_hpa = atm.pressure_pa / 100.0
-        sensor_frame = encode_hil_sensor(
-            time_usec=t_usec,
-            acc_m_s2=(float(imu_acc[0]), float(imu_acc[1]), float(imu_acc[2])),
-            gyro_rad_s=(float(imu_gyro[0]), float(imu_gyro[1]), float(imu_gyro[2])),
-            abs_pressure_hpa=p_hpa,
-            seq=idx & 0xFF,
-        )
-        hb_frame = encode_mavlink_v2(0, b"\x00\x00\x00\x00\x02\x0c\x51\x04\x03", 50, seq=idx & 0xFF)
-        dec_sens = decode_mavlink_v2_frame(sensor_frame)
-        dec_hb = decode_mavlink_v2_frame(hb_frame)
-        if dec_sens["crc_ok"] and dec_hb["crc_ok"]:
-            frames_verified += 2
+        # The plant and estimator use FLU. HIL_SENSOR carries FRD body vectors.
+        try:
+            sensor_frame = encode_hil_sensor(
+                time_usec=t_usec,
+                acc_m_s2=tuple(imu_acc * _FLU_FRD_AXIS_SIGNS),
+                gyro_rad_s=tuple(imu_gyro * _FLU_FRD_AXIS_SIGNS),
+                abs_pressure_hpa=atm.pressure_pa / 100.0,
+                fields_updated=_HIL_IMU_FIELDS | _HIL_ABSOLUTE_PRESSURE_FIELD,
+                seq=sequence,
+            )
+            sensor = _decode_cosim_frame(sensor_frame, 107, sequence, time_usec=t_usec)
+            if (sensor["fields_updated"] & _HIL_IMU_FIELDS) != _HIL_IMU_FIELDS:
+                raise ValueError("HIL sensor frame is missing updated IMU axes")
+            if not all(math.isfinite(value) for value in (*sensor["acc_m_s2"], *sensor["gyro_rad_s"])):
+                raise ValueError("HIL sensor frame contains nonfinite IMU data")
+        except (ValueError, OverflowError):
+            invalid_frame_stage = "sensor"
+            break
+        try:
+            hb_frame = encode_mavlink_v2(0, b"\x00\x00\x00\x00\x02\x0c\x51\x04\x03", 50, seq=sequence)
+            _decode_cosim_frame(hb_frame, 0, sequence)
+        except ValueError:
+            invalid_frame_stage = "heartbeat"
+            break
 
-        # 2. Sensor transport delay injection + 15-State ES-EKF prediction + GPS/Baro update
-        imu_ring.append((imu_acc.copy(), imu_gyro.copy()))
-        delayed_acc, delayed_gyro = imu_ring[-1 - min(sensor_delay_steps, len(imu_ring) - 1)]
+        # Delay accepted samples by whole ticks, holding the oldest available sample at startup.
+        imu_ring.append((sensor["time_usec"], np.multiply(sensor["acc_m_s2"], _FLU_FRD_AXIS_SIGNS),
+                         np.multiply(sensor["gyro_rad_s"], _FLU_FRD_AXIS_SIGNS)))
+        sample_usec, delayed_acc, delayed_gyro = imu_ring[0]
         ekf.predict(delayed_acc, delayed_gyro, dt_s)
+        nis = None
         if idx % 2 == 0:
             gps_meas = pos_true + rng.normal(0.0, 0.45, size=3)
             baro_meas = float(pos_true[2]) + float(rng.normal(0.0, 0.25))
-            nis_list.append(ekf.update_gps_baro(gps_meas, baro_meas))
-        ekf_pos_errs.append(float(np.linalg.norm(ekf.p - pos_true)))
+            nis = ekf.update_gps_baro(gps_meas, baro_meas)
 
         # 3. Autopilot computes actuator controls using EKF state -> MAVLink HIL_ACTUATOR_CONTROLS (#93)
-        link_lost = inject_link_loss_s >= 0.0 and t_s >= inject_link_loss_s
-        if link_lost:
-            link_loss_events += 1
-            # Return-to-launch gentle level climb failsafe
-            de_norm, da_norm, dr_norm, thr_norm = -0.05, 0.0, 0.0, 0.65
-        else:
-            _, pitch_est, _ = _euler_from_quat_wxyz(ekf.q)
-            roll_est, _, _ = _euler_from_quat_wxyz(ekf.q)
-            alt_est = float(ekf.p[2])
-            spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
-            om_est = delayed_gyro - ekf.bg
-            pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
-            de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_est[1]))
-            da_raw = -1.8 * roll_est - 0.3 * float(om_est[0])
-            thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
-            de_norm = max(-1.0, min(1.0, de_raw))
-            da_norm = max(-1.0, min(1.0, da_raw))
-            dr_norm = 0.0
-            thr_norm = max(0.0, min(1.0, thr_raw))
-            if de_norm != de_raw or da_norm != da_raw or thr_norm != thr_raw:
-                saturated_steps += 1
-
-        act_frame = encode_hil_actuator_controls([da_norm, de_norm, thr_norm, dr_norm], time_usec=t_usec + 2000, seq=idx & 0xFF)
-        dec_act = decode_mavlink_v2_frame(act_frame)
-        if dec_act["crc_ok"]:
-            frames_verified += 1
-        c_act = dec_act["controls"]
+        roll_est, pitch_est, _ = _euler_from_quat_wxyz(ekf.q)
+        alt_est = float(ekf.p[2])
+        spd_est = max(5.0, float(np.linalg.norm(ekf.v)))
+        om_est = delayed_gyro - ekf.bg
+        pitch_tgt = max(-0.22, min(0.24, 0.04 + 0.025 * (target_alt - alt_est)))
+        de_raw = -0.04 - 2.2 * (pitch_tgt - pitch_est) + 0.4 * (-float(om_est[1]))
+        da_raw = -1.8 * roll_est - 0.3 * float(om_est[0])
+        thr_raw = 0.35 + 0.06 * (target_spd - spd_est) + 0.015 * (target_alt - alt_est)
+        de_norm = max(-1.0, min(1.0, de_raw))
+        da_norm = max(-1.0, min(1.0, da_raw))
+        dr_norm = 0.0
+        thr_norm = max(0.0, min(1.0, thr_raw))
+        try:
+            act_frame = encode_hil_actuator_controls(
+                [da_norm, de_norm, thr_norm, dr_norm], time_usec=t_usec, seq=sequence,
+            )
+            actuator = _decode_cosim_frame(act_frame, 93, sequence, time_usec=t_usec)
+            c_act = actuator["controls"]
+            if not (all(-1.0 <= value <= 1.0 for value in c_act) and 0.0 <= c_act[2] <= 1.0):
+                raise ValueError("HIL actuator frame is outside the software fixture's normalized range")
+        except (ValueError, OverflowError):
+            invalid_frame_stage = "actuator"
+            break
         ctrl_plant = {
             "aileron_rad": float(c_act[0]) * 0.35,
             "elevator_rad": float(c_act[1]) * 0.35,
@@ -618,33 +653,60 @@ def run_autopilot_hil_sitl_cosim(spec: dict[str, Any]) -> dict[str, Any]:
 
         state = rk4_step(_rhs_hil, t_s, state, dt_s)
         state[6:10] = normalize(state[6:10])
+        completed_steps += 1
+        frames_verified += 3
+        if de_norm != de_raw or da_norm != da_raw or thr_norm != thr_raw:
+            saturated_steps += 1
+        if nis is not None:
+            nis_list.append(nis)
+        ekf_pos_errs.append(float(np.linalg.norm(ekf.p - pos_true)))
+        max_sensor_age_usec = max(max_sensor_age_usec, t_usec - sample_usec)
+        final_gyro_bias_norm = float(np.linalg.norm(ekf.bg))
+
+    position_error = float(np.mean(ekf_pos_errs)) if ekf_pos_errs else None
+    execution_status = "SOFTWARE_RUN_COMPLETED"
+    if link_loss_at_s is not None:
+        execution_status = "INCONCLUSIVE_LINK_LOSS"
+    elif invalid_frame_stage is not None:
+        execution_status = "INCONCLUSIVE_INVALID_FRAME"
 
     return {
         "schema_version": "1.0",
-        "solver": "ClosedLoop_MAVLink_v2_HIL_SITL_15State_ESEKF",
+        "solver": "ClosedLoop_MAVLink_v2_Software_ESEKF15",
         "firmware_kind": firmware,
-        "controller_runtime": "internal_tecs_l1_ekf15_with_mavlink_v2_codec",
+        "controller_runtime": "internal_attitude_speed_altitude_feedback_ekf15_mavlink_v2",
+        "navigation_update_source": "synthetic_gps_and_barometer_outside_mavlink_transport",
         "external_firmware_binary_executed": False,
+        "physical_validation_status": "UNVALIDATED",
+        "execution_status": execution_status,
+        "invalid_frame_stage": invalid_frame_stage,
         "physical_serial_ports": len(ports),
+        "steps_completed": completed_steps,
+        "final_time_s": completed_steps * dt_s,
         "frames_crc_verified": frames_verified,
         "expected_frames": 3 * steps,
-        "all_frames_crc_ok": bool(frames_verified == 3 * steps),
-        "link_loss_failsafe_steps": link_loss_events,
+        "all_frames_crc_ok": frames_verified == 3 * steps,
+        "executed_frames_crc_ok": completed_steps > 0 and frames_verified == 3 * completed_steps,
+        "link_loss_at_s": link_loss_at_s,
+        "link_loss_failsafe_steps": 0,
         "sensor_delay_ms": round(sensor_delay_steps * dt_s * 1000.0, 2),
+        "max_applied_sensor_delay_ms": max_sensor_age_usec / 1000.0 if completed_steps else None,
+        "sensor_delay_scope": "simulated_sample_age_at_completed_ticks",
         "actuator_saturated_steps": saturated_steps,
         "udp_loopback_ok": bool(udp_probe["socket_transport_ok"]),
         "udp_measured_rtt_ms": udp_probe["measured_rtt_ms"],
+        "udp_timing_scope": "local_software_sensor_to_actuator_roundtrip",
         "udp_disconnect_timeout_caught": bool(udp_disconnect_probe["disconnect_triggered"]),
-        "ekf_mean_pos_err_m": round(float(np.mean(ekf_pos_errs)), 4),
-        "ekf_mean_nis": round(float(np.mean(nis_list)) if nis_list else 0.0, 3),
-        "ekf_final_bg_norm_rad_s": round(float(np.linalg.norm(ekf.bg)), 6),
+        "ekf_mean_pos_err_m": round(position_error, 4) if position_error is not None else None,
+        "ekf_mean_nis": round(float(np.mean(nis_list)), 3) if nis_list else None,
+        "ekf_final_bg_norm_rad_s": round(final_gyro_bias_norm, 6),
         "final_altitude_m": round(float(state[2]), 2),
         "final_airspeed_m_s": round(float(np.linalg.norm(state[3:6])), 2),
         "cosim_stable": bool(
-            frames_verified == 3 * steps
+            completed_steps == steps and frames_verified == 3 * steps
             and udp_probe["socket_transport_ok"]
             and udp_disconnect_probe["disconnect_triggered"]
-            and float(np.mean(ekf_pos_errs)) < 2.5
+            and position_error is not None and position_error < 2.5
             and float(state[2]) > 5.0
         ),
     }

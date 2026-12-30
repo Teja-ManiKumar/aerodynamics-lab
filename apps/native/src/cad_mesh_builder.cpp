@@ -1,8 +1,10 @@
 #include "cad_mesh_builder.hpp"
+#include "freeform_sketch_cad.hpp"
 
 #include "lab/bioinspired.hpp"
 #include "lab/flight_rk4.hpp"
 #include "lab/mass_properties.hpp"
+#include "lab/standard_library.hpp"
 #include "lab/whole_aircraft.hpp"
 #include "lab/multiphysics_and_rockets.hpp"
 #include "lab/human_scale.hpp"
@@ -10,6 +12,7 @@
 #include "lab/controls_and_systems.hpp"
 #include "lab/engineering_document.hpp"
 #include "lab/peer_bundle.hpp"
+#include "lab/scientific_digest.hpp"
 #include "lab/subsystems_and_survivability.hpp"
 #include "lab/industrial_extensions.hpp"
 #include "lab/thermal_physics.hpp"
@@ -30,6 +33,26 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
+// The single-precision libm results can differ across platforms. Evaluate
+// these geometry angles in double and round once to the mesh precision.
+float mesh_sin(float angle) {
+    return static_cast<float>(std::sin(static_cast<double>(angle)));
+}
+
+float mesh_cos(float angle) {
+    return static_cast<float>(std::cos(static_cast<double>(angle)));
+}
+
+std::string flight_battery_name(int cells) {
+    return "flight_battery_" + std::to_string(cells) + "s";
+}
+
+float wing_propeller_diameter_m(const AircraftDesignParams &p) {
+    const float scale = p.family == VehicleFamily::MorphingWing ? 0.68f :
+                        p.family == VehicleFamily::FlyingWing ? 0.78f : 0.9f;
+    return p.prop_diameter_m * scale;
+}
+
 struct Vec3 {
     float x, y, z;
 };
@@ -49,8 +72,8 @@ Vec3 normalize_v(Vec3 v) {
 }
 
 Vec3 rotate_z(Vec3 v, float rad) {
-    const float c = std::cos(rad);
-    const float s = std::sin(rad);
+    const float c = mesh_cos(rad);
+    const float s = mesh_sin(rad);
     return {v.x * c - v.y * s, v.x * s + v.y * c, v.z};
 }
 
@@ -142,7 +165,7 @@ void push_quad(GeneratedCADScene &out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
 
 void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_rad,
                       float r, float g, float bl, float cp = 0.0f) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hx = size.x * 0.5f;
     const float hy = size.y * 0.5f;
     const float hz = size.z * 0.5f;
@@ -163,7 +186,7 @@ void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_
 
 void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float height, int segs,
                     float r, float g, float bl, float cp = 0.0f, Vec3 tilt_euler_y = {0, 0, 0}) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hz = height * 0.5f;
     std::vector<Vec3> top_pts(segs), bot_pts(segs);
     for (int i = 0; i < segs; ++i) {
@@ -204,7 +227,7 @@ void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float hei
 
 void add_hollow_duct(GeneratedCADScene &out, Vec3 center, float inner_r, float outer_r, float length_m,
                      int segs, float r, float g, float bl, Vec3 tilt_euler_y = {0.0f, 0.0f, 0.0f}) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hx = length_m * 0.5f;
     std::vector<Vec3> f_out(segs), b_out(segs), f_in(segs), b_in(segs);
     for (int i = 0; i < segs; ++i) {
@@ -228,35 +251,64 @@ void add_hollow_duct(GeneratedCADScene &out, Vec3 center, float inner_r, float o
 }
 
 void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, float pitch_deg,
-                           int blades, float tilt_y_rad, bool highlight, float tilt_x_rad = 0.0f, float spin_rad = 0.0f) {
+                           int blades, float tilt_y_rad, bool highlight, float tilt_x_rad = 0.0f, float spin_rad = 0.0f,
+                           const CustomPartParams *custom = nullptr) {
     const float r_base = highlight ? 0.19f : 0.24f;
     const float g_base = highlight ? 0.45f : 0.52f;
     const float b_base = highlight ? 0.88f : 0.86f;
-    add_cylinder_z(out, hub, diameter_m * 0.055f, 0.024f, 16, 0.30f, 0.35f, 0.42f, 0.0f, {0.0f, tilt_y_rad, 0.0f});
+    PropellerLoftProfile loft{};
+    if (custom) {
+        if (const char *error = pitched_propeller_input_error(*custom, pitch_deg)) {
+            out.custom_part_validity = GeometryValidityStatus::Failed;
+            out.custom_part_validity_reason = error;
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            return;
+        }
+        loft = propeller_loft_profile(*custom, pitch_deg, 0.0f);
+    }
+    if (custom && custom->hole_radius_m > 0.0f) {
+        add_hollow_duct(out, hub, custom->hole_radius_m, loft.hub_radius_m, custom->thickness_m,
+                        32, 0.30f, 0.35f, 0.42f);
+    } else {
+        add_cylinder_z(out, hub, custom ? loft.hub_radius_m : diameter_m * 0.055f,
+                       custom ? custom->thickness_m : 0.024f, 16, 0.30f, 0.35f, 0.42f, 0.0f, {0.0f, tilt_y_rad, 0.0f});
+    }
 
     const float radius = diameter_m * 0.5f;
-    const int n_radial = 9;
-    const auto airfoil = sample_naca4_airfoil("4412", 8);
-    const int n_prof = static_cast<int>(airfoil.size());
+    const int n_radial = custom ? 1 : 9;
+    const auto airfoil = custom ? std::vector<AirfoilSectionPoint>{} : sample_naca4_airfoil("4412", 8);
+    const int n_prof = static_cast<int>(custom ? loft.section.size() : airfoil.size());
 
     for (int b = 0; b < blades; ++b) {
-        ++out.active_solid_id;
+        out.begin_solid();
         const float az0 = spin_rad + 2.0f * kPi * static_cast<float>(b) / static_cast<float>(blades);
         std::vector<std::vector<Vec3>> rings(n_radial + 1, std::vector<Vec3>(n_prof));
         std::vector<float> radial_cp(n_radial + 1, 0.0f);
 
         for (int i = 0; i <= n_radial; ++i) {
+            if (custom) {
+                const float station = i == 0 ? loft.root_radius_m : loft.tip_station_m;
+                const float scale = i == 0 ? 1.0f : loft.tip_scale;
+                for (int j = 0; j < n_prof; ++j) {
+                    const auto &pt = loft.section[j];
+                    rings[i][j] = hub + rotate_z({station, pt[0] * scale, pt[1] * scale}, az0);
+                }
+                continue;
+            }
             const float u = 0.14f + 0.86f * (static_cast<float>(i) / static_cast<float>(n_radial));
             const float r_pos = u * radius;
-            const float chord = radius * (0.14f + 0.11f * std::sin(u * kPi)) * (1.0f - 0.35f * u * u);
+            const float chord = radius * (0.14f + 0.11f * mesh_sin(u * kPi)) * (1.0f - 0.35f * u * u);
             const float local_twist_rad = (pitch_deg * kPi / 180.0f) * (1.35f - 0.72f * u);
+            const float twist_cos = mesh_cos(local_twist_rad);
+            const float twist_sin = mesh_sin(local_twist_rad);
             radial_cp[i] = -1.2f * std::sin(u * kPi * 0.9f);
 
             for (int j = 0; j < n_prof; ++j) {
                 const float xc = (airfoil[j].x - 0.32f) * chord;
                 const float zc = airfoil[j].z * chord * 0.85f;
-                const float cx_t = xc * std::cos(local_twist_rad) - zc * std::sin(local_twist_rad);
-                const float cz_t = xc * std::sin(local_twist_rad) + zc * std::cos(local_twist_rad);
+                const float cx_t = xc * twist_cos - zc * twist_sin;
+                const float cz_t = xc * twist_sin + zc * twist_cos;
                 Vec3 local{r_pos, cx_t, cz_t};
                 local = rotate_z(local, az0);
                 if (std::abs(tilt_y_rad) > 1e-5f) {
@@ -308,7 +360,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
                      float sweep_deg, float dihedral_deg, float twist_tip_deg,
                      const std::string &airfoil_code, float r, float g, float b, bool emit_wake,
                      float wing_tip_flex_m = 0.0f, float elevon_deflect_deg = 0.0f) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const auto sec = sample_naca4_airfoil(airfoil_code, 16);
     const int n_sec = static_cast<int>(sec.size());
     const int n_half = 8;
@@ -398,7 +450,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
 }
 
 void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, float radius_m, float r, float g, float b) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const int n_stations = 12;
     const int n_ring = 16;
     std::vector<std::vector<Vec3>> rings(n_stations + 1, std::vector<Vec3>(n_ring));
@@ -447,15 +499,24 @@ void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, floa
     add_fuse_cap(rings.back(), center.x + 0.5f * length_m, 1.0f);
 }
 
-void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &part, Vec3 offset_m,
+void build_custom_sketch_solid(GeneratedCADScene &out, const AircraftDesignParams &params, Vec3 offset_m,
                                const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f,
                                const PbrAppearance *appearance = nullptr, bool apply_translucency = false) {
-    ++out.active_solid_id;
+    const auto &part = params.active_part;
+    out.begin_solid();
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
+    if (const char* error = part.parametric_input_error()) {
+        out.custom_part_validity = GeometryValidityStatus::Failed;
+        out.custom_part_validity_reason = error;
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        return;
+    }
     // Use exact OCCT B-Rep mesh and authoritative volume/mass for BOTH freeform parts AND parametric OCCT presets (N03).
-    if (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+    const char* unavailable_exact = part.unavailable_exact_preset();
+    if (!unavailable_exact && brep && brep->has_occt_mesh && brep->occt_exact_brep &&
         brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
         !brep->vertices.empty() && !brep->indices.empty()) {
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
@@ -550,76 +611,183 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         return;
     }
     const int n_pat = std::max(1, part.circular_pattern_count);
-    const float w = std::max(0.01f, part.width_m);
-    const float l = std::max(0.02f, part.length_m);
-    const float t = std::max(0.003f, part.thickness_m);
+    if (unavailable_exact) {
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+        out.custom_part_validity_reason = unavailable_exact;
+    }
+    if (part.is_stadium() && n_pat > 1) {
+        // These copies rotate about a common centre and necessarily overlap.
+        out.has_authoritative_custom_mass = false;
+        out.has_approximate_preview_geometry = true;
+        out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+        out.custom_part_validity_reason = "Overlapping plate pattern, no union volume or solver mesh";
+    }
+    const float w = part.is_stadium() ? part.width_m : std::max(0.01f, part.width_m);
+    const float l = part.is_stadium() ? part.length_m : std::max(0.02f, part.length_m);
+    const float t = part.is_stadium() ? part.thickness_m : std::max(0.003f, part.thickness_m);
     double unit_vol = 0.0;
 
     if (part.sketch_kind == SketchShapeKind::CustomPropeller) {
-        const float prop_d = std::max(0.12f, l * 1.4f);
-        const int blades = std::clamp(n_pat < 2 ? 2 : n_pat, 2, 6);
-        add_twisted_propeller(out, offset_m, prop_d, 18.0f, blades, 0.0f, true);
-        unit_vol = static_cast<double>(blades) * (0.45 * prop_d * 0.5) * w * t;
+        add_twisted_propeller(out, offset_m, part.length_m, params.prop_pitch_deg,
+                              part.propeller_blades(), 0.0f, true, 0.0f, 0.0f, &part);
+        if (out.custom_part_validity == GeometryValidityStatus::Failed) return;
+        unit_vol = part.propeller_preview_volume_m3();
     } else if (part.sketch_kind == SketchShapeKind::CustomBodyShell) {
         add_fuselage_loft(out, offset_m, std::max(0.20f, l * 2.2f), std::max(0.025f, w * 1.1f), 0.24f, 0.54f, 0.86f);
         // Thin-walled hollow composite fairing shell of wall thickness t
         unit_vol = 0.45 * 2.0 * kPi * (w * 1.1) * (l * 2.2) * std::min(static_cast<double>(t), 0.006);
-    } else if (part.revolve_360) {
-        const float r_outer = std::max(0.02f, w * 0.5f + l * 0.25f);
-        const float r_inner = std::clamp(part.hole_radius_m, 0.002f, r_outer * 0.8f);
-        add_cylinder_z(out, offset_m, r_outer, t, 28, 0.72f, 0.78f, 0.86f, 0.1f);
-        add_cylinder_z(out, offset_m, r_inner, t * 1.04f, 20, 0.35f, 0.40f, 0.48f, -0.2f);
-        unit_vol = kPi * (r_outer * r_outer - r_inner * r_inner) * t;
+    } else if (part.is_revolved_preset()) {
+        const float r_outer = part.revolution_outer_radius_m();
+        const float r_inner = part.revolution_inner_radius_m();
+        const int segs = compute_chordal_circle_segments(r_outer, 0.0001f, tess_scale, 48, 256);
+        add_hollow_duct(out, offset_m + Vec3{0.0f, 0.0f, t * 0.5f},
+                        r_inner, r_outer, t, segs, 0.72f, 0.78f, 0.86f);
+        unit_vol = std::acos(-1.0) * (static_cast<double>(r_outer) * r_outer - static_cast<double>(r_inner) * r_inner) * t;
     } else if (part.sketch_kind == SketchShapeKind::AirfoilSection) {
-        const auto sec = sample_naca4_airfoil("2412", 16);
-        const int n = static_cast<int>(sec.size());
-        std::vector<Vec3> bot(n), top(n);
-        for (int i = 0; i < n; ++i) {
-            bot[i] = {offset_m.x + (sec[i].x - 0.5f) * l, offset_m.y + sec[i].z * l * 1.4f, offset_m.z - t * 0.5f};
-            top[i] = {bot[i].x, bot[i].y, offset_m.z + t * 0.5f};
+        const auto profile = airfoil_rib_profile(part);
+        if (profile.empty()) {
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            out.custom_part_validity = GeometryValidityStatus::Failed;
+            out.custom_part_validity_reason = "Airfoil rib bore must fit completely inside the profile";
+            return;
         }
-        for (int i = 0; i < n; ++i) {
-            const int in = (i + 1) % n;
-            push_quad(out, bot[i], bot[in], top[in], top[i], 0.25f, 0.55f, 0.88f, -0.5f, false);
-            push_edge(out, top[i], top[in]);
-            push_edge(out, bot[i], bot[in]);
+        const double pi = std::acos(-1.0);
+        const double bore = part.hole_radius_m;
+        std::vector<std::array<float, 2>> perimeter;
+        double twice_area = 0.0;
+        const double max_angle = 2.0 * pi / compute_chordal_circle_segments(
+            static_cast<float>(bore), 0.0001f, tess_scale, 48, 256);
+        for (std::size_t i = 0; i < profile.size(); ++i) {
+            const auto &a = profile[i];
+            const auto &b = profile[(i + 1) % profile.size()];
+            const double cross = static_cast<double>(a[0]) * b[1] - static_cast<double>(a[1]) * b[0];
+            twice_area += cross;
+            const int count = bore > 0.0 ? std::max(1, static_cast<int>(std::ceil(
+                std::atan2(cross, static_cast<double>(a[0]) * b[0] + static_cast<double>(a[1]) * b[1]) / max_angle))) : 1;
+            for (int j = 0; j < count; ++j) {
+                const float f = static_cast<float>(j) / count;
+                perimeter.push_back({a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])});
+            }
         }
-        unit_vol = 0.65 * l * (l * 0.12) * t;
-    } else if (part.sketch_kind == SketchShapeKind::RingDuct) {
-        const float r_out = std::max(0.03f, w);
-        const float r_in = std::clamp(r_out - t, 0.01f, r_out * 0.9f);
-        const int segs = 28;
+        const auto point = [&](std::size_t i, bool inner, bool top) {
+            const auto &p = perimeter[i % perimeter.size()];
+            const double scale = inner ? bore / std::hypot(static_cast<double>(p[0]), static_cast<double>(p[1])) : 1.0;
+            return offset_m + Vec3{static_cast<float>(p[0] * scale), static_cast<float>(p[1] * scale), top ? t : 0.0f};
+        };
+        const auto cap = [&](Vec3 a, Vec3 b, Vec3 c, float normal_z) {
+            const auto base = static_cast<std::uint32_t>(out.vertices.size());
+            for (const auto p : {a, b, c})
+                out.vertices.push_back({p.x, p.y, p.z, 0.0f, 0.0f, normal_z, 0.25f, 0.55f, 0.88f, 0.0f});
+            push_tri_idx(out, base, base + 1, base + 2);
+        };
+        for (std::size_t i = 0; i < perimeter.size(); ++i) {
+            const Vec3 ob0 = point(i, false, false), ob1 = point(i + 1, false, false);
+            const Vec3 ot0 = point(i, false, true), ot1 = point(i + 1, false, true);
+            push_quad(out, ob0, ob1, ot1, ot0, 0.25f, 0.55f, 0.88f, 0.0f, false);
+            push_edge(out, ob0, ob1);
+            push_edge(out, ot0, ot1);
+            if (bore > 0.0) {
+                const Vec3 ib0 = point(i, true, false), ib1 = point(i + 1, true, false);
+                const Vec3 it0 = point(i, true, true), it1 = point(i + 1, true, true);
+                push_quad(out, ib1, ib0, it0, it1, 0.20f, 0.43f, 0.68f, 0.0f, false);
+                push_quad(out, it0, ot0, ot1, it1, 0.25f, 0.55f, 0.88f, 0.0f, false);
+                push_quad(out, ib0, ib1, ob1, ob0, 0.25f, 0.55f, 0.88f, 0.0f, false);
+                push_edge(out, ib0, ib1);
+                push_edge(out, it0, it1);
+            } else {
+                cap(offset_m + Vec3{0.0f, 0.0f, t}, ot0, ot1, 1.0f);
+                cap(offset_m, ob1, ob0, -1.0f);
+            }
+        }
+        unit_vol = (0.5 * twice_area - pi * bore * bore) * t;
+    } else if (part.is_radial_extrusion()) {
+        // Match the OCCT circle/regular-hexagon boss and circular through-bore.
+        const bool hex = part.sketch_kind == SketchShapeKind::HexMount;
+        const double r_out = 0.5 * static_cast<double>(w);
+        const double r_in = part.radial_bore_radius_m();
+        const double pi = std::acos(-1.0);
+        const double sector = pi / 3.0;
+        const int circle_segs = compute_chordal_circle_segments(static_cast<float>(r_out), 0.0001f, tess_scale, 48, 256);
+        const int segs = hex ? 6 * ((circle_segs + 5) / 6) : circle_segs;
+        const auto point = [&](int i, bool inner, bool top) {
+            const double angle = 2.0 * pi * (i % segs) / segs;
+            double radius = inner ? r_in : r_out;
+            if (hex && !inner) {
+                radius *= std::cos(sector * 0.5) / std::cos(std::fmod(angle, sector) - sector * 0.5);
+            }
+            return offset_m + Vec3{static_cast<float>(radius * std::cos(angle)),
+                                   static_cast<float>(radius * std::sin(angle)), top ? t : 0.0f};
+        };
+        const auto cap = [&](Vec3 a, Vec3 b, Vec3 c, float normal_z) {
+            const auto base = static_cast<std::uint32_t>(out.vertices.size());
+            for (const auto p : {a, b, c})
+                out.vertices.push_back({p.x, p.y, p.z, 0.0f, 0.0f, normal_z, 0.72f, 0.79f, 0.86f, 0.0f});
+            push_tri_idx(out, base, base + 1, base + 2);
+        };
         for (int i = 0; i < segs; ++i) {
-            const float a0 = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(segs);
-            const float a1 = 2.0f * kPi * static_cast<float>(i + 1) / static_cast<float>(segs);
-            const Vec3 p0o{offset_m.x + r_out * std::cos(a0), offset_m.y + r_out * std::sin(a0), offset_m.z - l * 0.25f};
-            const Vec3 p1o{offset_m.x + r_out * std::cos(a1), offset_m.y + r_out * std::sin(a1), offset_m.z - l * 0.25f};
-            const Vec3 p0t{p0o.x, p0o.y, offset_m.z + l * 0.25f};
-            const Vec3 p1t{p1o.x, p1o.y, offset_m.z + l * 0.25f};
-            push_quad(out, p0o, p1o, p1t, p0t, 0.72f, 0.79f, 0.86f, -0.3f, false);
-            push_edge(out, p0o, p1o);
-            push_edge(out, p0t, p1t);
+            const Vec3 ob0 = point(i, false, false), ob1 = point(i + 1, false, false);
+            const Vec3 ot0 = point(i, false, true), ot1 = point(i + 1, false, true);
+            push_quad(out, ob0, ob1, ot1, ot0, 0.72f, 0.79f, 0.86f, 0.0f, false);
+            push_edge(out, ob0, ob1);
+            push_edge(out, ot0, ot1);
+            if (r_in > 0.0) {
+                const Vec3 ib0 = point(i, true, false), ib1 = point(i + 1, true, false);
+                const Vec3 it0 = point(i, true, true), it1 = point(i + 1, true, true);
+                push_quad(out, ib1, ib0, it0, it1, 0.56f, 0.62f, 0.70f, 0.0f, false);
+                push_quad(out, it0, ot0, ot1, it1, 0.72f, 0.79f, 0.86f, 0.0f, false);
+                push_quad(out, ib0, ib1, ob1, ob0, 0.72f, 0.79f, 0.86f, 0.0f, false);
+                push_edge(out, ib0, ib1);
+                push_edge(out, it0, it1);
+            } else {
+                cap(offset_m + Vec3{0.0f, 0.0f, t}, ot0, ot1, 1.0f);
+                cap(offset_m, ob1, ob0, -1.0f);
+            }
         }
-        unit_vol = kPi * (r_out * r_out - r_in * r_in) * (l * 0.5f);
+        const double outer_area = (hex ? 1.5 * std::sqrt(3.0) : pi) * r_out * r_out;
+        unit_vol = (outer_area - pi * r_in * r_in) * t;
     } else if (part.sketch_kind == SketchShapeKind::RoundedPlate && !part.revolve_360) {
         // Exact stadium / rounded-rectangle slot profile of total length l, width w, thickness t, center bore hr.
         const float r_end = 0.5f * w;
         const float flat_half = std::max(0.0f, 0.5f * l - r_end);
-        const float hr = std::clamp(part.hole_radius_m, 0.0f, 0.85f * r_end);
-        const int arc_segs = std::max(8, compute_chordal_circle_segments(r_end, 0.0004f, tess_scale, 16, 64) / 2);
-        const int bore_segs = compute_chordal_circle_segments(std::max(0.004f, hr), 0.0003f, tess_scale, 16, 48);
+        const float hr = part.hole_radius_m;
+        // Include both longitudinal extrema. Radial projection of the long
+        // straight edges alone leaves two large, flat chords across the bore.
+        const int arc_segs = 2 * ((compute_chordal_circle_segments(r_end, 0.0001f, tess_scale, 48, 256) + 3) / 4);
+        // Round the wider trig results to mesh precision at the same points on
+        // each platform. The float libm paths can differ by one mesh ULP.
+        const auto sine = [](float angle) { return static_cast<float>(std::sin(static_cast<double>(angle))); };
+        const auto cosine = [](float angle) { return static_cast<float>(std::cos(static_cast<double>(angle))); };
+        const auto polar_angle = [](float y, float x) {
+            return static_cast<float>(std::atan2(static_cast<double>(y), static_cast<double>(x)));
+        };
+        const float half_angle = polar_angle(flat_half, r_end);
+        const int side_segs = hr > 0 ? std::max(1, static_cast<int>(std::ceil(2 * half_angle * arc_segs / kPi))) : 1;
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
-            const auto xform = [&](Vec3 q) -> Vec3 { return offset_m + rotate_z(q, yaw); };
+            const float c = cosine(yaw);
+            const float s = sine(yaw);
+            const auto xform = [&](Vec3 q) -> Vec3 {
+                return offset_m + Vec3{q.x * c - q.y * s, q.x * s + q.y * c, q.z};
+            };
             std::vector<Vec3> loop_2d;
-            loop_2d.reserve(static_cast<std::size_t>(2 * (arc_segs + 1)));
-            for (int i = 0; i <= arc_segs; ++i) {
-                const float a = -0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
-                loop_2d.push_back({flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
-            }
-            for (int i = 0; i <= arc_segs; ++i) {
-                const float a = 0.5f * kPi + kPi * static_cast<float>(i) / static_cast<float>(arc_segs);
-                loop_2d.push_back({-flat_half + r_end * std::cos(a), r_end * std::sin(a), 0.0f});
+            loop_2d.reserve(2 * (arc_segs + side_segs));
+            for (float sign : {1.0f, -1.0f}) {
+                for (int i = 0; i < arc_segs; ++i) {
+                    const float a = kPi * (static_cast<float>(i) / arc_segs - 0.5f);
+                    const float x = i == 0 ? flat_half : flat_half + r_end * cosine(a);
+                    loop_2d.push_back({sign * x, sign * r_end * sine(a), 0.0f});
+                }
+                if (flat_half > 0) {
+                    for (int i = 0; i < side_segs; ++i) {
+                        const float a = half_angle * (1 - 2.0f * i / side_segs);
+                        const float x = i == 0 ? flat_half :
+                            r_end * static_cast<float>(std::tan(static_cast<double>(a)));
+                        loop_2d.push_back({sign * x, sign * r_end, 0.0f});
+                    }
+                }
             }
             const int np = static_cast<int>(loop_2d.size());
             const float z_bot = 0.0f;
@@ -635,15 +803,17 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
                 push_edge(out, t0, t1);
                 push_edge(out, b0, b1);
             }
-            if (hr > 1e-4f) {
+            if (hr > 0) {
                 for (int i = 0; i < np; ++i) {
                     const int in = (i + 1) % np;
-                    const float ang0 = std::atan2(loop_2d[i].y, loop_2d[i].x);
-                    const float ang1 = std::atan2(loop_2d[in].y, loop_2d[in].x);
-                    const Vec3 hb0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_bot});
-                    const Vec3 hb1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_bot});
-                    const Vec3 ht0 = xform({hr * std::cos(ang0), hr * std::sin(ang0), z_top});
-                    const Vec3 ht1 = xform({hr * std::cos(ang1), hr * std::sin(ang1), z_top});
+                    const float ang0 = polar_angle(loop_2d[i].y, loop_2d[i].x);
+                    const float ang1 = polar_angle(loop_2d[in].y, loop_2d[in].x);
+                    const float x0 = hr * cosine(ang0), y0 = hr * sine(ang0);
+                    const float x1 = hr * cosine(ang1), y1 = hr * sine(ang1);
+                    const Vec3 hb0 = xform({x0, y0, z_bot});
+                    const Vec3 hb1 = xform({x1, y1, z_bot});
+                    const Vec3 ht0 = xform({x0, y0, z_top});
+                    const Vec3 ht1 = xform({x1, y1, z_top});
                     push_quad(out, hb1, hb0, ht0, ht1, 0.56f, 0.62f, 0.70f, 0.0f, false);
                     push_edge(out, ht0, ht1);
                     push_edge(out, hb0, hb1);
@@ -679,7 +849,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
         }
         const double area_outer = (static_cast<double>(2.0f * flat_half) * w) + (kPi * r_end * r_end);
         const double area_hole = kPi * static_cast<double>(hr) * static_cast<double>(hr);
-        unit_vol = std::max(1e-7, (area_outer - area_hole) * static_cast<double>(t));
+        unit_vol = (area_outer - area_hole) * static_cast<double>(t);
     } else {
         for (int k = 0; k < n_pat; ++k) {
             const float yaw = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(n_pat);
@@ -714,6 +884,34 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const CustomPartParams &p
             out.custom_translucent_alpha = std::clamp(appearance->opacity, 0.08f, 0.96f);
         }
     }
+}
+
+lab::RocketSpaceflightParams rocket_inputs(const AircraftDesignParams &params) {
+    lab::RocketSpaceflightParams rp;
+    if (params.rocket_saturn_v_preset) {
+        rp.dry_mass_stage1_kg = 131000.0;
+        rp.prop_mass_stage1_kg = 2169000.0;
+        rp.isp_stage1_s = 283.5;
+        rp.dry_mass_stage2_kg = 36500.0;
+        rp.prop_mass_stage2_kg = 443000.0;
+        rp.isp_stage2_s = 421.0;
+        rp.dry_mass_stage3_kg = 13500.0;
+        rp.prop_mass_stage3_kg = 109000.0;
+        rp.isp_stage3_s = 421.0;
+        rp.payload_mass_kg = 46000.0;
+        rp.liftoff_thrust_n = 34500000.0;
+        rp.nose_radius_m = 1.20;
+    } else {
+        rp.prop_mass_stage1_kg = std::max(500.0, static_cast<double>(params.rocket_stage1_prop_kg));
+        rp.prop_mass_stage2_kg = std::max(200.0, static_cast<double>(params.rocket_stage2_prop_kg));
+        rp.isp_stage1_s = std::max(120.0, static_cast<double>(params.rocket_isp1_s));
+        rp.payload_mass_kg = std::max(10.0, static_cast<double>(params.payload_mass_kg));
+        rp.liftoff_thrust_n = std::max(10000.0, static_cast<double>(params.rocket_thrust_kn) * 1000.0);
+        rp.nose_radius_m = std::max(0.05, static_cast<double>(params.rocket_nose_radius_m));
+    }
+    rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
+    rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
+    return rp;
 }
 
 } // namespace
@@ -758,6 +956,31 @@ std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, i
     return closed;
 }
 
+std::vector<std::array<float, 2>> airfoil_rib_profile(const CustomPartParams &part) {
+    if (part.sketch_kind != SketchShapeKind::AirfoilSection || part.revolve_360 || part.parametric_input_error()) return {};
+    const auto section = sample_naca4_airfoil("2412", 32);
+    float xmin = section.front().x, xmax = xmin, zmin = section.front().z, zmax = zmin;
+    for (const auto &q : section) {
+        xmin = std::min(xmin, q.x); xmax = std::max(xmax, q.x);
+        zmin = std::min(zmin, q.z); zmax = std::max(zmax, q.z);
+    }
+    const float sx = std::max(0.02f, part.length_m) / (xmax - xmin);
+    const float sy = std::max(0.01f, part.width_m) / (zmax - zmin);
+    std::vector<std::array<float, 2>> profile;
+    profile.reserve(section.size());
+    for (const auto &q : section) {
+        profile.push_back({(q.x - 0.5f * (xmin + xmax)) * sx, (q.z - 0.5f * (zmin + zmax)) * sy});
+    }
+    for (std::size_t i = 0; i < profile.size(); ++i) {
+        const auto &a = profile[i];
+        const auto &b = profile[(i + 1) % profile.size()];
+        const double cross = static_cast<double>(a[0]) * b[1] - static_cast<double>(a[1]) * b[0];
+        const double length = std::hypot(static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1]);
+        if (!(length > 0.0) || cross <= length * part.hole_radius_m) return {};
+    }
+    return profile;
+}
+
 std::string compute_scene_mesh_sha256(const GeneratedCADScene &scene) {
     std::string raw;
     raw.reserve(scene.vertices.size() * 12 + scene.indices.size() * 4 + 32);
@@ -776,10 +999,67 @@ std::string compute_scene_mesh_sha256(const GeneratedCADScene &scene) {
     for (const auto &idx : scene.indices) {
         append_pod(idx);
     }
-    return lab::sha256_hex(raw.data(), raw.size());
+    const auto ordered_mesh = lab::sha256_hex(raw.data(), raw.size());
+    if (scene.surface_to_analysis_triangle.empty()) return ordered_mesh;
+    lab::ScientificDigest digest("native.analysis.standalone_occt.v1");
+    digest.field("ordered_mesh", ordered_mesh);
+    digest.field("face_ids", scene.tri_face_ids);
+    digest.field("solid_ids", scene.tri_solid_ids);
+    return digest.finish();
 }
 
-static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
+// Worker triangles can arrive in a different sequence or cyclic vertex order
+// on a different OCCT build. Retain the winding and the owning face of each.
+static bool has_exact_part_triangles(const GeneratedCADScene &scene) {
+    return scene.assembly_parts.size() == 1 &&
+        scene.assembly_parts.front().validity == ComponentValidityKind::ExactBrep &&
+        !scene.indices.empty() && scene.tri_face_ids.size() == scene.indices.size() / 3;
+}
+
+static bool order_exact_part_triangles(GeneratedCADScene &scene) {
+    if (!has_exact_part_triangles(scene)) return false;
+    using Position = std::array<float, 3>;
+    struct Triangle {
+        std::array<Position, 3> positions;
+        std::array<std::uint32_t, 3> indices;
+        int face;
+    };
+    std::vector<Triangle> triangles;
+    triangles.reserve(scene.tri_face_ids.size());
+    for (std::size_t i = 0; i < scene.tri_face_ids.size(); ++i) {
+        Triangle triangle{};
+        triangle.face = scene.tri_face_ids[i];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const auto index = scene.indices[3*i + corner];
+            const auto &v = scene.vertices[index];
+            const Position position{v.px, v.py, v.pz};
+            if (!std::all_of(position.begin(), position.end(), [](float value) { return std::isfinite(value); }))
+                return false;
+            triangle.positions[corner] = position;
+            triangle.indices[corner] = index;
+        }
+        const auto first = std::min_element(triangle.positions.begin(), triangle.positions.end());
+        std::rotate(triangle.indices.begin(), triangle.indices.begin() + (first - triangle.positions.begin()),
+                    triangle.indices.end());
+        std::rotate(triangle.positions.begin(), first, triangle.positions.end());
+        triangles.push_back(triangle);
+    }
+    std::sort(triangles.begin(), triangles.end(), [](const Triangle &a, const Triangle &b) {
+        return std::tie(a.face, a.positions) < std::tie(b.face, b.positions);
+    });
+    for (std::size_t i = 0; i < triangles.size(); ++i) {
+        std::copy(triangles[i].indices.begin(), triangles[i].indices.end(), scene.indices.begin() + 3*i);
+        scene.tri_face_ids[i] = triangles[i].face;
+    }
+    for (auto &v : scene.vertices) {
+        if (v.px == 0.0f) v.px = 0.0f;
+        if (v.py == 0.0f) v.py = 0.0f;
+        if (v.pz == 0.0f) v.pz = 0.0f;
+    }
+    return true;
+}
+
+static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene, bool map_surface_triangles = false) {
     if (scene.vertices.empty() || scene.indices.size() < 3) return;
     constexpr double kQ = 100000.0; // 0.01 mm spatial quantization
     std::map<std::tuple<long long, long long, long long, std::uint32_t>, std::uint32_t> pos_map;
@@ -793,6 +1073,8 @@ static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
     welded_s.reserve(scene.indices.size() / 3);
     std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> seen_tri;
     const std::size_t nt = scene.indices.size() / 3;
+    if (map_surface_triangles)
+        scene.surface_to_analysis_triangle.assign(nt, std::numeric_limits<std::uint32_t>::max());
     auto intern_vertex = [&](std::uint32_t orig_vi, std::uint32_t solid_id) -> std::uint32_t {
         const auto &v = scene.vertices[orig_vi];
         const std::tuple<long long, long long, long long, std::uint32_t> key{
@@ -819,6 +1101,8 @@ static void weld_scene_vertices_for_analysis(GeneratedCADScene &scene) {
         std::array<std::uint32_t, 3> sk{i0, i1, i2};
         std::sort(sk.begin(), sk.end());
         if (!seen_tri.insert({sk[0], sk[1], sk[2]}).second) continue;
+        if (map_surface_triangles)
+            scene.surface_to_analysis_triangle[t] = static_cast<std::uint32_t>(welded_i.size() / 3);
         welded_i.push_back(i0);
         welded_i.push_back(i1);
         welded_i.push_back(i2);
@@ -906,22 +1190,7 @@ ScalarTransferFunction compute_scalar_transfer_function(
     ScalarTransferFunction tf;
     tf.unlit_scientific = gfx ? gfx->unlit_scientific : true;
     tf.preset = gfx ? gfx->colormap : ColormapPreset::ParaViewCoolWarm;
-    if (shading == ShadingMode::SurfaceCp || params.show_isosurface) {
-        tf.field = ScalarFieldId::Cp;
-        tf.field_label = "Pressure Cp";
-        tf.units_label = "-";
-        tf.data_min = -1.2f;
-        tf.data_max = 1.0f;
-        if (cfd_fea && cfd_fea->has_field && !cfd_fea->panel_cp.empty()) {
-            float mn = std::numeric_limits<float>::infinity();
-            float mx = -std::numeric_limits<float>::infinity();
-            for (float v : cfd_fea->panel_cp) {
-                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
-                else ++tf.nan_count;
-            }
-            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
-        }
-    } else if (shading == ShadingMode::StressVonMises) {
+    if (shading == ShadingMode::StressVonMises) {
         tf.field = ScalarFieldId::StressVonMises;
         tf.field_label = "Von Mises";
         tf.units_label = "MPa";
@@ -1007,6 +1276,21 @@ ScalarTransferFunction compute_scalar_transfer_function(
         tf.data_min = -1.5f;
         tf.data_max = 1.5f;
         tf.available = true;
+    } else if (shading == ShadingMode::SurfaceCp || params.show_isosurface) {
+        tf.field = ScalarFieldId::Cp;
+        tf.field_label = "Pressure Cp";
+        tf.units_label = "-";
+        tf.data_min = -1.2f;
+        tf.data_max = 1.0f;
+        if (cfd_fea && cfd_fea->has_field && !cfd_fea->display_pressure_cp().empty()) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            for (float v : cfd_fea->display_pressure_cp()) {
+                if (std::isfinite(v)) { ++tf.valid_count; mn = std::min(mn, v); mx = std::max(mx, v); }
+                else ++tf.nan_count;
+            }
+            if (tf.valid_count > 0) { tf.data_min = mn; tf.data_max = mx; tf.available = true; }
+        }
     }
     if (params.lock_scalar_range) {
         tf.disp_min = params.scalar_range_min;
@@ -1017,7 +1301,7 @@ ScalarTransferFunction compute_scalar_transfer_function(
     }
     if (cfd_fea && cfd_fea->has_field) {
         const std::vector<float> *arr = nullptr;
-        if (tf.field == ScalarFieldId::Cp) arr = &cfd_fea->panel_cp;
+        if (tf.field == ScalarFieldId::Cp) arr = &cfd_fea->display_pressure_cp();
         else if (tf.field == ScalarFieldId::StressVonMises) arr = &cfd_fea->panel_vm_mpa;
         else if (tf.field == ScalarFieldId::WallYPlus) arr = &cfd_fea->panel_y_plus;
         else if (tf.field == ScalarFieldId::PlasticStrain) arr = &cfd_fea->panel_damage_fi;
@@ -1035,6 +1319,19 @@ ScalarTransferFunction compute_scalar_transfer_function(
 GeneratedCADScene build_cad_analysis_scene(const AircraftDesignParams &params, const FreeformBrepCache *brep) {
     GeneratedCADScene s = build_cad_scene(
         params, -1, brep, nullptr, ShadingMode::ShadedEdges, SceneBuildPurpose::Analysis, nullptr);
+    if (params.family == VehicleFamily::CustomPart && has_exact_part_triangles(s)) {
+        GeneratedCADScene legacy;
+        legacy.vertices = s.vertices;
+        legacy.indices = s.indices;
+        legacy.tri_face_ids = s.tri_face_ids;
+        legacy.tri_solid_ids = s.tri_solid_ids;
+        if (order_exact_part_triangles(s)) {
+            weld_scene_vertices_for_analysis(legacy);
+            s.legacy_analysis_mesh_sha256 = std::move(legacy.analysis_mesh_sha256);
+            weld_scene_vertices_for_analysis(s, true);
+            return s;
+        }
+    }
     weld_scene_vertices_for_analysis(s);
     return s;
 }
@@ -1067,23 +1364,20 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     }
 
     if (params.family == VehicleFamily::CustomPart) {
-        build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
+        build_custom_sketch_solid(out, params, {0.0f, 0.0f, 0.02f}, brep, tess_scale, custom_appearance, apply_trans);
         const std::uint32_t custom_sid = out.active_solid_id;
         {
             lab::StructuralMaterialSpec custom_mat{};
             const std::string req_mat_id = params.structural_material_id.empty() ? "cfrp_quasi_iso" : params.structural_material_id;
             if (custom_sid != 0 && lab::lookup_structural_material(req_mat_id, custom_mat)) {
-                const bool custom_rho =
-                    params.active_part.custom_density_override ||
-                    (params.active_part.density_kg_m3 > 1.0f &&
-                     std::abs(static_cast<double>(params.active_part.density_kg_m3) - custom_mat.density_kg_m3) > 1e-3 &&
-                     req_mat_id == "cfrp_quasi_iso");
+                const bool custom_rho = params.active_part.custom_density_override ||
+                    !params.active_part.density_provenance.starts_with("material_catalog:");
                 SolidRegionMeta csm;
                 csm.solid_id = custom_sid;
                 csm.role_name = params.active_part.part_name;
                 csm.material_id = custom_mat.id;
                 csm.material_provenance = custom_rho
-                                              ? ("CUSTOM_PART_EXPLICIT_DENSITY_OVERRIDE:" + custom_mat.id)
+                                              ? (params.active_part.density_source() + ":" + custom_mat.id)
                                               : ("EXPLICIT_AUTHORED_MATERIAL:" + custom_mat.id);
                 csm.density_kg_m3 = custom_rho ? static_cast<double>(params.active_part.density_kg_m3)
                                                : custom_mat.density_kg_m3;
@@ -1098,12 +1392,29 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
             AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
                                     out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
-            cps.solid_id = out.active_solid_id;
-            cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep)
+            cps.solid_id = 1;
+            cps.solid_count = out.active_solid_id;
+            cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
+                            brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
+                            !brep->vertices.empty() && !brep->indices.empty())
                                ? ComponentValidityKind::ExactBrep
                                : ComponentValidityKind::ProceduralParametric;
             cps.provenance = (cps.validity == ComponentValidityKind::ExactBrep) ? "OCCT_BREP_EXACT" : "PARAMETRIC_PREVIEW";
             cps.half_extents_m = {params.active_part.length_m * 0.5f, params.active_part.width_m * 0.5f, params.active_part.thickness_m * 0.5f};
+            if (cps.validity == ComponentValidityKind::ExactBrep) {
+                cps.position_m = brep->cog_m;
+                cps.position_m[2] += 0.02;
+                auto lo = std::array{brep->vertices.front().px, brep->vertices.front().py, brep->vertices.front().pz};
+                auto hi = lo;
+                for (const auto &vertex : brep->vertices) {
+                    const std::array point{vertex.px, vertex.py, vertex.pz};
+                    for (int axis = 0; axis < 3; ++axis) {
+                        lo[axis] = std::min(lo[axis], point[axis]);
+                        hi[axis] = std::max(hi[axis], point[axis]);
+                    }
+                }
+                for (int axis = 0; axis < 3; ++axis) cps.half_extents_m[axis] = (hi[axis] - lo[axis]) * 0.5f;
+            }
             out.assembly_parts.push_back(std::move(cps));
         }
         out.reference_area_m2 = static_cast<double>(params.active_part.width_m * params.active_part.length_m);
@@ -1122,29 +1433,49 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
     } else if (params.family == VehicleFamily::Multirotor) {
         const float fw = params.frame_width_m;
         const float hh = params.hub_height_m;
+        lab::StructuralMaterialSpec frame_material, standoff_material;
+        lab::lookup_structural_material(params.structural_material_id, frame_material);
+        lab::lookup_structural_material("alu_6061_t6", standoff_material);
+        const auto frame_region = [&](std::string role, const lab::StructuralMaterialSpec &material) {
+            const bool resolved = !material.id.empty();
+            out.solid_regions.push_back({out.active_solid_id, std::move(role), material.id,
+                                         material.density_kg_m3, material.youngs_modulus_pa, material.poisson_ratio,
+                                         material.thermal_expansion_per_k, true,
+                                         resolved ? material.provenance_status : "UNRESOLVED_UNKNOWN_MATERIAL_ID",
+                                         resolved});
+        };
+        const auto excluded_region = [&](std::string role) {
+            out.solid_regions.push_back({out.active_solid_id, std::move(role), "", 0.0, 0.0, 0.0, 0.0,
+                                         false, "OUTSIDE_FRAME_SCREENING", false});
+        };
         // Upper & lower carbon fiber plates with 4 corner Aluminum standoffs + ISO 4762 bolts
         const float z_lo = -hh * 0.30f;
         const float z_hi = hh * 0.30f + 0.04f * explode;
         add_oriented_box(out, {0.0f, 0.0f, z_lo}, {fw, fw * 1.15f, 0.008f}, 0.0f,
                          is_sel(0) ? 0.25f : 0.22f, is_sel(0) ? 0.55f : 0.25f, is_sel(0) ? 0.90f : 0.30f);
+        frame_region("lower_frame_plate", frame_material);
         add_oriented_box(out, {0.0f, 0.0f, z_hi}, {fw * 0.94f, fw * 1.08f, 0.008f}, 0.0f,
                          is_sel(0) ? 0.25f : 0.62f, is_sel(0) ? 0.55f : 0.66f, is_sel(0) ? 0.90f : 0.72f);
+        frame_region("upper_frame_plate", frame_material);
         for (float sx : {-fw * 0.36f, fw * 0.36f}) {
             for (float sy : {-fw * 0.42f, fw * 0.42f}) {
                 add_cylinder_z(out, {sx, sy, 0.0f}, 0.0045f, hh * 0.58f, 10, 0.78f, 0.82f, 0.88f);
+                frame_region("frame_standoff", standoff_material);
                 add_cylinder_z(out, {sx, sy, z_hi + 0.006f}, 0.0055f, 0.005f, 8, 0.42f, 0.46f, 0.52f);
+                excluded_region("fastener_head");
             }
         }
         const float z_bat = z_hi + hh * 0.42f + 0.16f * explode;
         const float z_dome = -hh * 0.62f - 0.14f * explode;
         add_oriented_box(out, {0.0f, 0.0f, z_bat}, {fw * 0.78f, fw * 0.52f, hh * 0.65f}, 0.0f,
                          0.94f, 0.78f, 0.16f); // Top high-visibility LiPo pack
-        out.solid_regions.push_back({out.active_solid_id, "battery_lipo_pack", "lipo_cell_pack", 2100.0, 5.0e9, 0.35, 2.5e-5, false});
+        excluded_region("battery_lipo_pack");
         add_oriented_box(out, {0.0f, 0.0f, z_bat + hh * 0.06f}, {fw * 0.20f, fw * 0.56f, hh * 0.70f}, 0.0f,
                          0.16f, 0.18f, 0.22f); // Kevlar battery strap
+        excluded_region("battery_strap");
         add_oriented_box(out, {0.0f, 0.0f, z_dome}, {fw * 0.42f, fw * 0.42f, hh * 0.38f}, 0.0f,
                          0.20f, 0.52f, 0.84f); // Bottom flight stack / optical pod
-        out.solid_regions.push_back({out.active_solid_id, "avionics_optical_pod", "abs_enclosure", 1250.0, 2.4e9, 0.37, 8.0e-5, false});
+        excluded_region("avionics_optical_pod");
         if (explode > 0.02f) {
             add_explode_guide(out, {0.0f, 0.0f, z_hi}, {0.0f, 0.0f, z_bat});
             add_explode_guide(out, {0.0f, 0.0f, z_lo}, {0.0f, 0.0f, z_dome});
@@ -1154,7 +1485,9 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             AssemblyPartSummary hub_part{"center_frame_plates_m3", "Carbon CFRP + Alu Standoffs", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}};
             hub_part.half_extents_m = {fw * 0.5f, fw * 0.575f, std::max(0.01f, hh * 0.45f)};
             out.assembly_parts.push_back(std::move(hub_part));
-            AssemblyPartSummary bat_part{"flight_battery_6s", "LiPo 6S", params.battery_mass_kg, {0.0, 0.0, z_bat}};
+            AssemblyPartSummary bat_part{flight_battery_name(params.battery_cells_s),
+                                         "Battery " + std::to_string(params.battery_cells_s) + "S",
+                                         params.battery_mass_kg, {0.0, 0.0, z_bat}};
             bat_part.half_extents_m = {fw * 0.39f, fw * 0.26f, std::max(0.01f, hh * 0.325f)};
             out.assembly_parts.push_back(std::move(bat_part));
             AssemblyPartSummary pay_part{"avionics_and_payload", "Pixhawk FC + Optical Pod", params.payload_mass_kg, {0.0, 0.0, z_dome}};
@@ -1163,21 +1496,16 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
 
         const int nr = std::clamp(params.rotor_count, 1, 32);
-        const float active_prop_d =
-            (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                ? std::max(0.12f, params.active_part.length_m * 1.4f)
-                : params.prop_diameter_m;
-        const int active_blades =
-            (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                ? std::clamp(params.active_part.circular_pattern_count < 2 ? 2 : params.active_part.circular_pattern_count, 2, 6)
-                : params.prop_blades;
+        const float active_prop_d = params.installed_prop_diameter_m();
+        const int active_blades = params.installed_prop_blades();
         const double arm_mass_each = (params.frame_mass_kg * 0.55) / static_cast<double>(nr);
         for (int i = 0; i < nr; ++i) {
             const float angle = (nr == 2) ? (static_cast<float>(i) * kPi)
                                           : ((kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr));
             const Vec3 tip = (nr == 1)
                                  ? Vec3{0.0f, 0.0f, z_hi + 0.025f}
-                                 : Vec3{params.arm_length_m * std::cos(angle), params.arm_length_m * std::sin(angle), 0.015f};
+                                 : Vec3{params.arm_length_m * mesh_cos(angle),
+                                        params.arm_length_m * mesh_sin(angle), 0.015f};
             const Vec3 arm_c{tip.x * (0.5f + 0.14f * explode), tip.y * (0.5f + 0.14f * explode), 0.0f};
             const Vec3 m_pod = (nr == 1)
                                    ? Vec3{0.0f, 0.0f, z_hi + 0.032f + 0.10f * explode}
@@ -1186,24 +1514,34 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             if (nr > 1) {
                 // Dual-spar slotted truss arm + mid-boom green BLHeli ESC
                 add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z + 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                frame_region("upper_arm_spar", frame_material);
                 add_oriented_box(out, {arm_c.x, arm_c.y, arm_c.z - 0.008f}, {params.arm_length_m, 0.024f, 0.005f}, angle, 0.34f, 0.38f, 0.44f);
+                frame_region("lower_arm_spar", frame_material);
                 for (float u : {0.28f, 0.52f, 0.76f}) {
                     add_oriented_box(out, {tip.x * u, tip.y * u, arm_c.z}, {0.012f, 0.020f, 0.018f}, angle, 0.62f, 0.66f, 0.72f);
+                    frame_region("arm_web", frame_material);
                 }
                 add_oriented_box(out, {arm_c.x * 1.15f, arm_c.y * 1.15f, arm_c.z + 0.014f}, {0.052f, 0.026f, 0.010f}, angle, 0.14f, 0.56f, 0.28f); // Green arm ESC
+                excluded_region("arm_speed_controller");
             } else {
                 // Single-rotor coax/monocopter mast
                 add_cylinder_z(out, {0.0f, 0.0f, z_hi + 0.014f}, 0.014f, 0.036f, 14, 0.34f, 0.38f, 0.44f);
+                frame_region("rotor_mast", frame_material);
             }
             // Visible copper stator core + anodized blue motor bell + silver spinner nut
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z - 0.004f}, 0.021f, 0.014f, 16, 0.82f, 0.44f, 0.14f);
-            out.solid_regions.push_back({out.active_solid_id, "motor_stator_" + std::to_string(i + 1), "copper_winding", 8960.0, 110.0e9, 0.34, 1.7e-5, true});
+            excluded_region("motor_stator");
             add_cylinder_z(out, {m_pod.x, m_pod.y, m_pod.z + 0.009f}, 0.024f, 0.013f, 18, 0.16f, 0.44f, 0.78f);
-            out.solid_regions.push_back({out.active_solid_id, "motor_bell_" + std::to_string(i + 1), "alu_6061_t6", 2700.0, 68.9e9, 0.33, 2.3e-5, true});
+            excluded_region("motor_bell");
+            const auto first_propeller_solid = out.active_solid_id + 1;
             add_twisted_propeller(out, prop_c, active_prop_d,
                                   params.prop_pitch_deg, active_blades, 0.0f,
-                                  is_sel(3 + i) || (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller),
-                                  0.0f, (i % 2 == 0 ? spin : -spin));
+                                  is_sel(3 + i) || params.has_custom_rotors(), 0.0f, (i % 2 == 0 ? spin : -spin),
+                                  params.has_custom_rotors() ? &params.active_part : nullptr);
+            for (auto sid = first_propeller_solid; sid <= out.active_solid_id; ++sid) {
+                out.solid_regions.push_back({sid, sid == first_propeller_solid ? "propeller_hub" : "propeller_blade",
+                                             "", 0.0, 0.0, 0.0, 0.0, false, "OUTSIDE_FRAME_SCREENING", false});
+            }
             out.installed_rotors.push_back({
                 "rotor_" + std::to_string(i + 1),
                 {static_cast<double>(prop_c.x), static_cast<double>(prop_c.y), static_cast<double>(prop_c.z)},
@@ -1217,7 +1555,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 add_explode_guide(out, tip, prop_c);
             }
             {
-                AssemblyPartSummary mp{"motor_esc_rotor_" + std::to_string(i + 1), "BLDC Copper + ESC + Prop",
+                AssemblyPartSummary mp{"motor_esc_rotor_" + std::to_string(i + 1),
+                                       params.has_custom_rotors() ? "BLDC Copper + ESC" : "BLDC Copper + ESC + Prop",
                                        params.motor_mass_kg + arm_mass_each, {tip.x, tip.y, tip.z}};
                 mp.half_extents_m = {0.028f, 0.028f, 0.018f};
                 out.assembly_parts.push_back(std::move(mp));
@@ -1236,8 +1575,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                         8.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false, 0.0f, is_analysis ? 0.0f : (params.rc_pitch * 15.0f));
         add_oriented_box(out, {-params.fuselage_length_m * 0.44f - 0.24f * explode, 0.0f, params.fuselage_radius_m * 1.45f + 0.14f * explode},
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.16f}, 0.0f, 0.72f, 0.77f, 0.83f);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.51f + 0.22f * explode, 0.0f, 0.0f},
-                              params.prop_diameter_m * 0.9f, params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx + 0.22f * explode, hy, hz},
+                              wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
         // Chin EO/IR gimbal ball turret + Tricycle wheeled landing gear (Predator / Recon style)
         const float eo_x = params.fuselage_length_m * 0.34f;
         const float eo_z = -params.fuselage_radius_m * 1.08f;
@@ -1258,7 +1599,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, params.frame_mass_kg * 0.55, {0.0, 0.0, 0.04}});
+        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, layout.wing_mass_kg, {0.0, 0.0, 0.04}});
         out.assembly_parts.push_back({"fuselage_pod", "Composite Shell", params.frame_mass_kg * 0.45, {0.0, 0.0, 0.0}});
         out.assembly_parts.push_back({"propulsion_pack", "Motor + LiPo", params.battery_mass_kg + params.motor_mass_kg, {0.15, 0.0, 0.0}});
         out.assembly_parts.push_back({"payload_avionics", "IMU + GNSS", params.payload_mass_kg, {-0.05, 0.0, 0.0}});
@@ -1295,8 +1636,10 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                         6.0f, 0.0f, 0.0f, "0012", 0.72f, 0.77f, 0.83f, false);
         add_oriented_box(out, {-params.fuselage_length_m * 0.44f, 0.0f, 0.28f},
                          {params.root_chord_m * 0.65f, 0.016f, params.wingspan_m * 0.15f}, 0.0f, 0.72f, 0.77f, 0.83f);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.51f, 0.0f, 0.14f},
-                              params.prop_diameter_m * 0.9f, params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false);
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
+                              wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false);
         // Twin stepped V-hull floats + tubular mounting struts + calm water surface lines
         const float f_len = std::max(0.75f, params.fuselage_length_m * 0.95f);
         const float f_bw = std::clamp(params.float_beam_m, 0.06f, 0.30f);
@@ -1314,7 +1657,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, params.frame_mass_kg * 0.45, {0.0, 0.0, 0.24}});
+        out.assembly_parts.push_back({"main_wing_loft", "NACA " + params.airfoil_code, layout.wing_mass_kg, {0.0, 0.0, 0.24}});
         out.assembly_parts.push_back({"twin_stepped_floats", "Hydro Hull + Struts", params.frame_mass_kg * 0.55, {0.0, 0.0, -0.14}});
         out.assembly_parts.push_back({"propulsion_pack", "Catalog Motor + LiPo", params.battery_mass_kg + params.motor_mass_kg, {0.18, 0.0, 0.12}});
         out.assembly_parts.push_back({"payload_avionics", "IMU + GNSS", params.payload_mass_kg, {-0.05, 0.0, 0.14}});
@@ -1394,10 +1737,18 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        const double turb_m = (params.hardware_catalog_idx == 5) ? 1.08 : (params.hardware_catalog_idx == 4 ? 0.72 : 0.31);
+        const bool turbine = params.hardware_catalog_idx == 4 || params.hardware_catalog_idx == 5;
         out.assembly_parts.push_back({"swept_transonic_airframe", "CFRP + Kevlar Duct", params.frame_mass_kg, {0.0, 0.0, 0.0}});
-        out.assembly_parts.push_back({"catalog_jet_propulsor", "Catalog Turbine / EDF", turb_m, {-0.25, 0.0, 0.0}});
-        out.assembly_parts.push_back({"fuel_or_hv_pack", "Jet-A1 / 6S ECU", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+        out.assembly_parts.push_back({"catalog_jet_propulsor", "Propulsor", params.motor_mass_kg, {-0.25, 0.0, 0.0}});
+        if (turbine) {
+            // The template's installed support mass excludes usable fuel. Both
+            // loads share the estimated tank station, including in the inertia sum.
+            out.assembly_parts.push_back({"tank_and_ecu", "Dry tank and ECU (estimate)", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+            if (params.fuel_mass_kg > 0.0f)
+                out.assembly_parts.push_back({"usable_fuel", "Jet-A1", params.fuel_mass_kg, {0.10, 0.0, 0.0}});
+        } else {
+            out.assembly_parts.push_back({"electric_pack", "Battery", params.battery_mass_kg, {0.10, 0.0, 0.0}});
+        }
         out.assembly_parts.push_back({"avionics_payload", "Airspeed + Flight Ctrl", params.payload_mass_kg, {0.22, 0.0, 0.02}});
     } else if (params.family == VehicleFamily::InsectFlapper) {
         const float morph_scale = std::clamp(1.0f - 0.38f * (params.morph_tuck_pct / 100.0f), 0.55f, 1.0f);
@@ -1434,13 +1785,19 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         add_lofted_wing(out, {-params.fuselage_length_m * 0.36f, 0.0f, 0.02f},
                         t_span, params.root_chord_m * 0.58f, params.tip_chord_m * 0.45f,
                         18.0f, params.tail_tilt_deg, 0.0f, "0012", 0.52f, 0.64f, 0.78f, false);
-        add_twisted_propeller(out, {params.fuselage_length_m * 0.45f, 0.0f, 0.0f},
-                              params.prop_diameter_m * 0.68f, params.prop_pitch_deg, 2, kPi * 0.5f, false);
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
+                              wing_propeller_diameter_m(params), params.prop_pitch_deg, 2, kPi * 0.5f, false);
         const double area_eff = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m * (1.0 - 0.30 * tuck);
         out.reference_area_m2 = area_eff;
         out.aspect_ratio = (span_eff * span_eff) / std::max(0.01, area_eff);
-        out.assembly_parts.push_back({"morphing_wing_feathers", "CFRP + PA12 Flexures", params.frame_mass_kg, {0.0, 0.0, 0.03}});
-        out.assembly_parts.push_back({"tail_spread_servo", "Servo + Fan Tail", params.motor_mass_kg * 1.4, {-0.32, 0.0, 0.02}});
+        out.assembly_parts.push_back({"morphing_wing_feathers", "CFRP + PA12 Flexures", layout.wing_mass_kg, {0.0, 0.0, 0.03}});
+        // Preserve the existing 1.4 * motor_mass budget, placing the declared
+        // motor at the propeller hub. The residual servo mass is an estimate.
+        out.assembly_parts.push_back({"morph_propulsion", "Motor", params.motor_mass_kg,
+                                      {params.fuselage_length_m * 0.45f, 0.0, 0.0}});
+        out.assembly_parts.push_back({"tail_spread_servo", "Servo + Fan Tail (UNVERIFIED_ESTIMATE)", params.motor_mass_kg * 0.4, {-0.32, 0.0, 0.02}});
         out.assembly_parts.push_back({"catalog_4s_pack", "Catalog 4S LiPo", params.battery_mass_kg, {0.10, 0.0, 0.0}});
         out.assembly_parts.push_back({"imu_airdata_pod", "IMU + Pitot Probe", params.payload_mass_kg, {0.20, 0.0, 0.0}});
     } else if (params.family == VehicleFamily::CargoUAV) {
@@ -1520,12 +1877,14 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             const float wx = params.root_chord_m * 0.45f - std::abs(sy) * std::tan(params.sweep_deg * kPi / 180.0f) - params.tip_chord_m * 0.5f;
             add_oriented_box(out, {wx, sy, 0.055f}, {params.tip_chord_m * 1.15f, 0.014f, 0.13f}, 0.0f, 0.86f, 0.45f, 0.16f);
         }
-        add_twisted_propeller(out, {-params.root_chord_m * 0.72f, 0.0f, 0.0f},
-                              params.prop_diameter_m * 0.78f, params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
+        const auto layout = wing_propeller_layout(params);
+        const auto &[hx, hy, hz] = layout.hub_m;
+        add_twisted_propeller(out, {hx, hy, hz},
+                              wing_propeller_diameter_m(params), params.prop_pitch_deg, params.prop_blades, kPi * 0.5f, false, 0.0f, spin);
         const double area = 0.5 * (params.root_chord_m + params.tip_chord_m) * params.wingspan_m;
         out.reference_area_m2 = area;
         out.aspect_ratio = (params.wingspan_m * params.wingspan_m) / std::max(0.01, area);
-        out.assembly_parts.push_back({"swept_flying_wing", "Reflex Airfoil Core", params.frame_mass_kg, {0.0, 0.0, 0.0}});
+        out.assembly_parts.push_back({"swept_flying_wing", "Reflex Airfoil Core", layout.wing_mass_kg, {0.0, 0.0, 0.0}});
         out.assembly_parts.push_back({"pusher_propulsion", "Catalog Motor + Esc", params.motor_mass_kg, {-0.20, 0.0, 0.0}});
         out.assembly_parts.push_back({"battery_pack", "4S Flight Pack", params.battery_mass_kg, {0.10, 0.0, 0.0}});
         out.assembly_parts.push_back({"fpv_avionics", "FC + GPS + Servo", params.payload_mass_kg, {0.02, 0.0, 0.02}});
@@ -1592,8 +1951,16 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_oriented_box(out, {-0.92f - stage_sep, fy, fz}, {0.24f, 0.018f, 0.12f}, 0.0f, 0.25f, 0.28f, 0.34f);
         }
         add_cylinder_z(out, {-1.08f - stage_sep, 0.0f, 0.0f}, 0.105f, 0.16f, 18, 0.22f, 0.24f, 0.28f, 0.2f, {0.0f, kPi * 0.5f, 0.0f});
-        // Interstage + Stage 2 + Payload Fairing / Re-entry Heatshield Capsule
-        add_cylinder_z(out, {0.36f, 0.0f, 0.0f}, 0.125f, 0.52f, 20, 0.22f, 0.28f, 0.36f, -0.1f, {0.0f, kPi * 0.5f, 0.0f});
+        // Schematic only. Split the same upper envelope for the fixed three-stage study.
+        const auto rocket = rocket_inputs(params);
+        const bool three_stage = rocket.dry_mass_stage3_kg > 0.0;
+        const float second_center = three_stage ? 0.25f : 0.36f;
+        add_cylinder_z(out, {second_center, 0.0f, 0.0f}, 0.125f, three_stage ? 0.30f : 0.52f,
+                       20, 0.22f, 0.28f, 0.36f, -0.1f, {0.0f, kPi * 0.5f, 0.0f});
+        if (three_stage) {
+            add_cylinder_z(out, {0.51f + 0.45f * stage_sep, 0.0f, 0.0f}, 0.115f, 0.22f,
+                           20, 0.78f, 0.79f, 0.82f, 0.0f, {0.0f, kPi * 0.5f, 0.0f});
+        }
         add_fuselage_loft(out, {0.82f + stage_sep * 0.9f, 0.0f, 0.0f}, 0.56f, 0.132f, 0.18f, 0.52f, 0.86f);
         if (stage_sep > 0.02f) {
             add_explode_guide(out, {-0.45f - stage_sep, 0.0f, 0.0f}, {0.82f + stage_sep * 0.9f, 0.0f, 0.0f});
@@ -1609,9 +1976,12 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         out.reference_area_m2 = kPi * 0.135 * 0.135;
         out.aspect_ratio = 8.5;
-        out.assembly_parts.push_back({"stage1_booster", "Al-Li Propellant Tank", 2200.0 + params.rocket_stage1_prop_kg, {-0.45, 0.0, 0.0}});
-        out.assembly_parts.push_back({"stage2_upper", "Vac Merlin / Cryo Stage", 480.0 + params.rocket_stage2_prop_kg, {0.36, 0.0, 0.0}});
-        out.assembly_parts.push_back({"reentry_payload", "TPS Heatshield + Sat", params.payload_mass_kg, {0.82, 0.0, 0.0}});
+        out.assembly_parts.push_back({"stage1_booster", "Booster", rocket.dry_mass_stage1_kg + rocket.prop_mass_stage1_kg, {-0.45, 0.0, 0.0}});
+        out.assembly_parts.push_back({"stage2_upper", "Second stage", rocket.dry_mass_stage2_kg + rocket.prop_mass_stage2_kg, {second_center, 0.0, 0.0}});
+        if (three_stage) {
+            out.assembly_parts.push_back({"stage3_upper", "Third stage", rocket.dry_mass_stage3_kg + rocket.prop_mass_stage3_kg, {0.51, 0.0, 0.0}});
+        }
+        out.assembly_parts.push_back({"reentry_payload", "Payload", rocket.payload_mass_kg, {0.82, 0.0, 0.0}});
     } else if (params.family == VehicleFamily::Airliner) {
         add_fuselage_loft(out, {0.0f, 0.0f, 0.0f}, params.fuselage_length_m, params.fuselage_radius_m, 0.89f, 0.92f, 0.95f);
         add_lofted_wing(out, {params.root_chord_m * 0.34f, 0.0f, -params.fuselage_radius_m * 0.35f + 0.16f * explode},
@@ -1670,7 +2040,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             add_lofted_wing(out, {0.15f, 0.0f, 0.92f}, std::max(4.0f, params.wingspan_m * 0.25f), 0.75f, 0.38f,
                             4.0f, 3.0f, -1.5f, params.airfoil_code, 0.92f, 0.94f, 0.96f, true, wing_flex_m, 0.0f);
         } else {
-            const int nr = std::clamp(params.rotor_count, 4, 16);
+            const int nr = std::clamp(params.rotor_count, 4, 32);
             const float r_arm = std::max(0.85f, params.arm_length_m);
             for (int i = 0; i < nr; ++i) {
                 const float angle = (kPi / static_cast<float>(nr)) + 2.0f * kPi * static_cast<float>(i) / static_cast<float>(nr);
@@ -1683,26 +2053,37 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         out.reference_area_m2 = std::max(2.0, static_cast<double>(params.rotor_count) * kPi * std::pow(params.prop_diameter_m * 0.5, 2.0));
         out.assembly_parts.push_back({"cockpit_cage_attenuator", "Carbon Monocoque + Skids", params.frame_mass_kg, {0.0, 0.0, -0.10}});
-        out.assembly_parts.push_back({"pilot_occupant_60kg_ref", "Pilot + 4-Pt Harness (Assumed)", params.pilot_mass_kg, {0.05, 0.0, 0.28}});
+        out.assembly_parts.push_back({"pilot_occupant", "Pilot + 4-Pt Harness (Assumed)", params.pilot_mass_kg, {0.05, 0.0, 0.28}});
         out.assembly_parts.push_back({"hv_battery_motors_pack", "400V HV Pack + Redundant Bus", params.battery_mass_kg + params.motor_mass_kg * std::max(4, params.rotor_count), {-0.15, 0.0, -0.15}});
         out.assembly_parts.push_back({"brs_ballistic_parachute", "Knacke BRS Recovery Canister", params.payload_mass_kg, {-0.26, 0.0, 0.88}});
     }
 
     if (params.attach_custom_part && params.family != VehicleFamily::CustomPart) {
         if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell) {
-            build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, 0.01f});
+            build_custom_sketch_solid(out, params, {0.0f, 0.0f, 0.01f});
             out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned Body)", params.active_part.material_name,
                                           out.custom_part_mass_kg, {0.0, 0.0, 0.01}, true});
         } else if (params.active_part.sketch_kind == SketchShapeKind::CustomPropeller) {
-            const int blades = std::clamp(params.active_part.circular_pattern_count < 2 ? 2 : params.active_part.circular_pattern_count, 2, 6);
-            const float prop_d = std::max(0.12f, params.active_part.length_m * 1.4f);
-            const double unit_vol = static_cast<double>(blades) * (0.45 * prop_d * 0.5) * params.active_part.width_m * params.active_part.thickness_m;
-            out.custom_part_volume_m3 = unit_vol;
-            out.custom_part_mass_kg = out.custom_part_volume_m3 * static_cast<double>(params.active_part.density_kg_m3);
-            out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned Props)", params.active_part.material_name,
-                                          out.custom_part_mass_kg, {0.0, 0.0, 0.015}, true});
+            out.has_authoritative_custom_mass = false;
+            out.has_approximate_preview_geometry = true;
+            if (out.custom_part_validity != GeometryValidityStatus::Failed) {
+                out.custom_part_validity = GeometryValidityStatus::ApproximatePreview;
+                out.custom_part_validity_reason = params.active_part.unavailable_exact_preset();
+                out.custom_part_volume_m3 = params.active_part.propeller_preview_volume_m3();
+                out.custom_part_mass_kg = out.custom_part_volume_m3 * params.active_part.density_kg_m3;
+                if (params.has_custom_rotors()) {
+                    const float radius = params.installed_prop_diameter_m() * 0.5f;
+                    for (const auto &rotor : out.installed_rotors) {
+                        AssemblyPartSummary prop{"custom_prop_" + rotor.id, params.active_part.material_name,
+                                                 out.custom_part_mass_kg, rotor.center_m, true};
+                        prop.provenance = "UNVERIFIED_ESTIMATE";
+                        prop.half_extents_m = {radius, radius, params.active_part.thickness_m * 0.5f};
+                        out.assembly_parts.push_back(std::move(prop));
+                    }
+                }
+            }
         } else {
-            build_custom_sketch_solid(out, params.active_part, {0.0f, 0.0f, -0.08f}, brep);
+            build_custom_sketch_solid(out, params, {0.0f, 0.0f, -0.08f}, brep);
             if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
                 out.assembly_parts.push_back({params.active_part.part_name + " (Redesigned)", params.active_part.material_name,
                                               out.custom_part_mass_kg, {0.0, 0.0, -0.08}, true});
@@ -1826,6 +2207,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         const std::size_t v_start = out.vertices.size();
         const std::size_t e_start = out.cad_edges.size();
+        const auto first_solid = out.active_solid_id + 1;
         const Vec3 local_zero{0.0f, 0.0f, 0.0f};
         if (ip.shape == lab::StandardPartShape::FastenerBolt) {
             add_cylinder_z(out, local_zero, od * 0.55f, len * 0.35f, 10, 0.35f, 0.38f, 0.44f);
@@ -1858,7 +2240,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         {
             AssemblyPartSummary ip_sum{ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true};
             ip_sum.half_extents_m = {len * 0.5f, wid * 0.5f, hgt * 0.5f};
-            ip_sum.solid_id = static_cast<std::uint32_t>(out.assembly_parts.size() + 1);
+            ip_sum.solid_id = first_solid;
+            ip_sum.solid_count = out.active_solid_id - first_solid + 1;
             out.assembly_parts.push_back(std::move(ip_sum));
         }
     }
@@ -1870,7 +2253,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         out.has_unrecognized_material_fallback = false;
         for (const auto &sr : out.solid_regions) {
             tagged_sids.insert(sr.solid_id);
-            if (!sr.material_resolved) {
+            if (sr.participate_structural && !sr.material_resolved) {
                 out.all_solid_materials_resolved = false;
                 out.has_unrecognized_material_fallback = true;
             }
@@ -1900,6 +2283,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
     }
 
+    const bool ordered_exact_part = !is_analysis && params.family == VehicleFamily::CustomPart &&
+        order_exact_part_triangles(out);
     // Optional Class-A G2/G3 Gordon/Coons blended dorsal fairing (presentation overlay)
     if (!is_analysis && allow_decorative && params.show_class_a_gordon) {
         const auto gordon = lab::build_class_a_gordon_patch(
@@ -1940,17 +2325,24 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
             std::vector<double> accum(out.vertices.size(), 0.0);
             std::vector<int> counts(out.vertices.size(), 0);
             for (std::size_t t = 0; t < n_tris; ++t) {
+                std::size_t field_index = t;
+                if (ordered_exact_part) {
+                    const auto &surface_map = cfd_fea->surface_to_analysis_triangle;
+                    if (t >= surface_map.size()) continue;
+                    field_index = surface_map[t];
+                }
                 float scalar = kNaNf;
                 if (shading == ShadingMode::StressVonMises) {
-                    if (t < cfd_fea->panel_vm_mpa.size()) scalar = cfd_fea->panel_vm_mpa[t];
+                    if (field_index < cfd_fea->panel_vm_mpa.size()) scalar = cfd_fea->panel_vm_mpa[field_index];
                 } else if (shading == ShadingMode::PlasticCompositeDamage) {
-                    if (t < cfd_fea->panel_damage_fi.size() && !out.scalar_tf.is_global_only) {
-                        scalar = cfd_fea->panel_damage_fi[t];
+                    if (field_index < cfd_fea->panel_damage_fi.size() && !out.scalar_tf.is_global_only) {
+                        scalar = cfd_fea->panel_damage_fi[field_index];
                     }
                 } else if (shading == ShadingMode::ViscousYPlusThermal) {
-                    if (t < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[t];
+                    if (field_index < cfd_fea->panel_y_plus.size()) scalar = cfd_fea->panel_y_plus[field_index];
                 } else {
-                    if (t < cfd_fea->panel_cp.size()) scalar = cfd_fea->panel_cp[t];
+                    const auto &cp = cfd_fea->display_pressure_cp();
+                    if (field_index < cp.size()) scalar = cp[field_index];
                 }
                 if (!std::isfinite(scalar)) continue;
                 for (int k = 0; k < 3; ++k) {
@@ -1967,7 +2359,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
                 }
             }
         }
-        if (params.show_streamlines && !cfd_fea->streamlines_3d.empty()) {
+        if (params.show_streamlines && cfd_fea->viewed_pressure_cp.empty() &&
+            !cfd_fea->streamlines_3d.empty()) {
             for (const auto &line : cfd_fea->streamlines_3d) {
                 for (std::size_t i = 0; i + 1 < line.size(); ++i) {
                     const float frac = static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, line.size() - 1));
@@ -2277,7 +2670,7 @@ double quasi_norm(int idx, int base) {
 void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEvidenceSummary &summary,
                                       double base_stability_pct, bool has_rotor_tip_gate, double s_ref) {
     constexpr int kTrials = 200;
-    summary.monte_carlo_trials = kTrials;
+    summary.monte_carlo_trials = 0;
     if (summary.validation_status == "FAIL") {
         summary.monte_carlo_passed = 0;
         summary.predicted_readiness_pct = 0.0;
@@ -2286,7 +2679,7 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
     }
 
     const double weight_nom = std::max(0.05, summary.total_mass_kg * 9.80665);
-    const double cap_nom = std::max(0.05, weight_nom * std::max(0.2, summary.thrust_to_weight));
+    const double cap_nom = weight_nom * std::max(0.0, summary.thrust_to_weight);
     const double mfg_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.005, 0.35);
     const double wind_nom = std::max(0.0, summary.wind_speed_m_s);
     const double turb = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.8);
@@ -2310,9 +2703,10 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
         const double weight_k = weight_nom * std::max(0.70, 1.0 + mfg_tol * 0.55 * z_mass);
         const double gust_k = std::max(0.0, wind_nom * (1.0 + turb * 0.65 * z_wind) + (turb * 6.5) * std::max(0.0, z_wind));
         const double wind_drag_k = 0.5 * std::max(0.2, summary.air_density_kg_m3) * (0.22 + 0.08 * std::max(0.02, s_ref)) * gust_k * gust_k;
-        const double req_k = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Airliner ||
-                              params.family == VehicleFamily::Jet || params.family == VehicleFamily::FlyingWing ||
-                              params.family == VehicleFamily::MorphingWing)
+        // A single forward propulsor must overcome drag. Lift acts normal to the flow.
+        const double req_k = uses_wing_propeller(params.family)
+                                 ? std::max(0.0, summary.drag_n) + wind_drag_k
+                             : (params.family == VehicleFamily::Airliner || params.family == VehicleFamily::Jet)
                                  ? weight_k * 0.92
                                  : std::hypot(weight_k, wind_drag_k);
 
@@ -2342,6 +2736,7 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
         }
     }
 
+    summary.monte_carlo_trials = kTrials;
     summary.monte_carlo_passed = passed;
     const double mc_pct = (100.0 * static_cast<double>(passed)) / static_cast<double>(kTrials);
     (void)base_stability_pct;
@@ -2349,7 +2744,7 @@ void apply_monte_carlo_flight_success(const AircraftDesignParams &params, LiveEv
         summary.predicted_readiness_pct = 100.0;
         summary.monte_carlo_limiter = "None (200/200 static margins ok)";
     } else {
-        summary.predicted_readiness_pct = std::clamp(mc_pct, 0.5, 99.5);
+        summary.predicted_readiness_pct = mc_pct;
         int best_f = fail_thrust;
         std::string reason = "Gust Climb / Thrust Margin";
         if (fail_batt > best_f) { best_f = fail_batt; reason = "Battery Sag Below Cutoff"; }
@@ -2431,33 +2826,233 @@ void populate_extended_engineering_suites(const AircraftDesignParams &params, Li
     mrop.voter_channels = std::clamp(params.redundant_fcc_channels, 1, 4);
     summary.ext_mro = lab::evaluate_ft_hmi_and_mro(mrop);
 
-    lab::AltPropulsionParams app_alt;
-    app_alt.mode = params.alt_prop_mode;
-    app_alt.toroidal_prop = params.toroidal_prop_enabled;
-    app_alt.rotor_count = static_cast<double>(std::clamp(params.rotor_count, 1, 32));
-    app_alt.prop_diameter_m = std::max(0.05, static_cast<double>(params.prop_diameter_m));
-    app_alt.ehd_voltage_kv = std::max(5.0, static_cast<double>(params.ehd_voltage_kv));
-    app_alt.ehd_gap_mm = std::max(4.0, static_cast<double>(params.ehd_gap_mm));
-    app_alt.cyclorotor_rpm = std::max(100.0, static_cast<double>(params.cyclorotor_rpm));
-    app_alt.vehicle_mass_kg = std::max(0.05, summary.total_mass_kg);
-    summary.ext_alt_prop = lab::evaluate_alternative_propulsion(app_alt);
+    // Installed rotor comparisons need the live thrust and wind demand calculated below.
+    summary.ext_alt_prop = {};
+    if (params.alt_prop_mode != 0) {
+        lab::AltPropulsionParams concept_params;
+        concept_params.mode = params.alt_prop_mode;
+        concept_params.rotor_count = params.rotor_count;
+        concept_params.ehd_voltage_kv = params.ehd_voltage_kv;
+        concept_params.ehd_gap_mm = params.ehd_gap_mm;
+        concept_params.cyclorotor_rpm = params.cyclorotor_rpm;
+        concept_params.vehicle_mass_kg = summary.total_mass_kg;
+        concept_params.air_density_kg_m3 = rho;
+        summary.ext_alt_prop = lab::evaluate_alternative_propulsion(concept_params);
+    }
 
-    lab::ActiveFlowInventionParams afcp;
-    afcp.airspeed_m_s = std::max(10.0, v);
-    afcp.air_density_kg_m3 = rho;
+    auto &afcp = summary.afc_inputs;
+    afcp.airspeed_m_s = std::max(12.0, v);
+    afcp.air_density_kg_m3 = std::max(0.08, rho);
     afcp.wing_area_m2 = std::max(0.1, s_ref);
-    afcp.wingspan_m = std::max(0.4, static_cast<double>(params.wingspan_m));
+    afcp.wingspan_m = std::max(0.5, static_cast<double>(params.wingspan_m));
     afcp.sweep_deg = static_cast<double>(params.sweep_deg);
     afcp.n_afc_slots = std::clamp(params.afc_slots, 2, 32);
-    afcp.bleed_frac_pct = params.afc_enabled ? static_cast<double>(params.afc_bleed_pct) : 0.0;
+    afcp.bleed_frac_pct = params.afc_enabled ? std::clamp<double>(params.afc_bleed_pct, 0.0, 20.0) : 0.0;
     afcp.backup_flaps_locked = params.afc_backup_flaps_locked;
     summary.ext_afc_inventor = lab::evaluate_active_flow_and_invention(afcp);
 }
 
 } // namespace
 
+bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCADScene &scene) {
+    const auto positive = [](double value) { return std::isfinite(value) && value > 0.0; };
+    if (p.family != VehicleFamily::Multirotor || p.rotor_count < 1 || p.rotor_count > 32 ||
+        scene.installed_rotors.size() != static_cast<std::size_t>(p.rotor_count) ||
+        !positive(p.motor_mass_kg) || !positive(p.battery_mass_kg) || !positive(p.rotor_rpm) ||
+        !positive(p.battery_capacity_ah) || p.battery_cells_s <= 0 || !positive(p.prop_pitch_deg) ||
+        (p.use_bench_calibration && p.cal_measured_max_thrust_n != 0.0f &&
+         !positive(p.cal_measured_max_thrust_n))) return false;
+
+    const auto installed = [&](const std::string &name) {
+        return std::count_if(scene.assembly_parts.begin(), scene.assembly_parts.end(), [&](const auto &part) {
+            return part.name == name && !part.suppressed && positive(part.mass_kg);
+        }) == 1;
+    };
+    if (!installed(flight_battery_name(p.battery_cells_s))) return false;
+    if (p.has_custom_rotors() && pitched_propeller_input_error(p.active_part, p.prop_pitch_deg)) return false;
+    const double diameter = p.installed_prop_diameter_m();
+    const int blades = p.installed_prop_blades();
+    if (!positive(diameter) || blades < 1) return false;
+    // One motor and disk per declared station. Extra loose props have no drive mapping.
+    for (int i = 1; i <= p.rotor_count; ++i) {
+        const auto suffix = std::to_string(i);
+        if (!installed("motor_esc_rotor_" + suffix)) return false;
+        const auto id = "rotor_" + suffix;
+        const auto it = std::find_if(scene.installed_rotors.begin(), scene.installed_rotors.end(),
+                                     [&](const auto &r) { return r.id == id; });
+        if (it == scene.installed_rotors.end() || it->diameter_m != diameter || it->blade_count != blades)
+            return false;
+    }
+    return true;
+}
+
+bool uses_wing_propeller(VehicleFamily family) {
+    return family == VehicleFamily::FixedWing || family == VehicleFamily::Seaplane ||
+           family == VehicleFamily::FlyingWing || family == VehicleFamily::MorphingWing;
+}
+
+WingPropellerLayout wing_propeller_layout(const AircraftDesignParams &p) {
+    switch (p.family) {
+    case VehicleFamily::FixedWing:
+        return {{p.fuselage_length_m * 0.51f, 0.0f, 0.0f}, p.frame_mass_kg * 0.55};
+    case VehicleFamily::Seaplane:
+        return {{p.fuselage_length_m * 0.51f, 0.0f, 0.14f}, p.frame_mass_kg * 0.45};
+    case VehicleFamily::MorphingWing:
+        return {{p.fuselage_length_m * 0.45f, 0.0f, 0.0f}, p.frame_mass_kg};
+    case VehicleFamily::FlyingWing:
+        return {{-p.root_chord_m * 0.72f, 0.0f, 0.0f}, p.frame_mass_kg};
+    default:
+        return {};
+    }
+}
+
+static double apply_project_thrust_limit(const AircraftDesignParams &p, double estimated_thrust_n) {
+    if (!p.use_bench_calibration || p.cal_measured_max_thrust_n == 0.0f) return estimated_thrust_n;
+    const double limit = p.cal_measured_max_thrust_n;
+    if (!std::isfinite(limit) || limit <= 0.0) return 0.0;
+    return std::min(estimated_thrust_n, limit);
+}
+
+double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const GeneratedCADScene &scene,
+                                     double density_kg_m3) {
+    const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
+    if (!uses_wing_propeller(p.family) || !positive(p.motor_mass_kg) || !positive(p.battery_mass_kg) ||
+        !positive(p.rotor_rpm) || !positive(p.prop_diameter_m) || !positive(density_kg_m3) ||
+        !positive(p.prop_pitch_deg) || !positive(p.battery_capacity_ah) || p.battery_cells_s <= 0 ||
+        p.prop_blades < 1 || !std::isfinite(p.mfg_tolerance_pct)) return 0.0;
+    const auto present = [&](const char *name) {
+        return std::any_of(scene.assembly_parts.begin(), scene.assembly_parts.end(), [&](const auto &part) {
+            return part.name == name && !part.suppressed && positive(part.mass_kg);
+        });
+    };
+    if (p.family == VehicleFamily::MorphingWing) {
+        if (!present("morph_propulsion") || !present("catalog_4s_pack")) return 0.0;
+    } else if (p.family == VehicleFamily::FlyingWing) {
+        if (!present("pusher_propulsion") || !present("battery_pack")) return 0.0;
+    } else if (!present("propulsion_pack")) return 0.0;
+    std::string motor_id;
+    switch (p.hardware_catalog_idx) {
+    case 0: motor_id = p.active_propulsion_part_id; break;
+    case 1: motor_id = "motor_ecoii_2807_1300kv"; break;
+    case 3: motor_id = "motor_coreless_7x20_1s"; break;
+    default: return 0.0; // EDF and turbine ratings do not describe an open propeller.
+    }
+    const auto *motor = lab::find_standard_part_by_id(motor_id);
+    if (!motor || motor->category != "Motors" || !positive(motor->max_thrust_n)) return 0.0;
+    // Existing static screening convention CT = T / (rho A (omega R)^2).
+    // UNVERIFIED_ESTIMATE. No advance-ratio curve or inflow dependence is inferred.
+    constexpr double pi = std::numbers::pi_v<double>;
+    const double radius = 0.5 * wing_propeller_diameter_m(p);
+    const double tip = (2.0 * pi / 60.0) * p.rotor_rpm * radius;
+    const double pitch = std::clamp(p.prop_pitch_deg / 16.0, 0.5, 1.8);
+    const double derating = 1.0 - std::clamp(p.mfg_tolerance_pct / 100.0, 0.0, 0.35);
+    const double thrust = 0.016 * density_kg_m3 * pi * radius * radius * tip * tip * pitch * derating;
+    return positive(thrust) ? apply_project_thrust_limit(p, std::min(thrust, motor->max_thrust_n)) : 0.0;
+}
+
+namespace {
+
+void summarize_fasteners_and_harness(LiveEvidenceSummary &summary, const lab::FastenerHarnessResult &result) {
+    summary.bolt_shear_fos = result.joint_shear_fos;
+    summary.bolt_torque_nm = result.recommended_torque_nm;
+    summary.bolt_bearing_fos = result.bearing_fos;
+    summary.wire_drop_v = result.wire_drop_v;
+    summary.wire_ampacity_a = result.wire_ampacity_a;
+    summary.harness_derating_factor = result.bundle_derating_factor;
+    summary.bolt_ok = result.bolt_ok;
+    summary.wire_ok = result.wire_ok;
+}
+
+void summarize_studies_and_assembly(const AircraftDesignParams &params, const GeneratedCADScene &scene,
+                                    LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
+    const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
+    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
+        summary.cfd_fea_solved = true;
+        summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
+        summary.cfd_aero_panels = cfd_fea->n_aero_panels;
+        summary.fem_solid_elems = cfd_fea->n_solid_elems;
+        summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
+        summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
+        if (!cfd_fea->aero_solver_label.empty()) {
+            summary.active_cfd_solver_method = cfd_fea->aero_solver_label;
+        } else if (cfd_fea->has_viscous_3d) {
+            summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
+        } else if (cfd_fea->last_unstruct_rans.valid) {
+            summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
+        } else if (cfd_fea->n_aero_panels > 0 || !cfd_fea->panel_cp.empty()) {
+            summary.active_cfd_solver_method = "3D VLM + BL/Wave";
+        } else {
+            summary.active_cfd_solver_method = "Not Solved (Structural-Only)";
+        }
+        if (!cfd_fea->structural_solver_label.empty()) {
+            summary.active_struct_solver_method = cfd_fea->structural_solver_label;
+        } else if (cfd_fea->has_nonlinear_fea) {
+            summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
+        } else if (cfd_fea->has_conformal_fea) {
+            summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
+        } else {
+            summary.active_struct_solver_method = "Not Solved";
+        }
+        if (params.family == VehicleFamily::CustomPart && std::isfinite(cfd_fea->structural_fos))
+            summary.structural_fos = cfd_fea->structural_fos;
+    } else {
+        summary.cfd_fea_solved = false;
+        summary.cfd_fluid_cells = 0;
+        summary.cfd_aero_panels = 0;
+        summary.fem_solid_elems = 0;
+        summary.fem_peak_vm_mpa = 0.0;
+        summary.fem_max_disp_mm = 0.0;
+        summary.active_cfd_solver_method = "Not Solved";
+        summary.active_struct_solver_method = params.family == VehicleFamily::CustomPart
+            ? "Not Solved" : "Analytical Beam Screening";
+    }
+
+    summary.library_parts_count = static_cast<int>(params.inserted_parts.size());
+    summary.library_parts_mass_kg = 0.0;
+    for (const auto &ip : params.inserted_parts) summary.library_parts_mass_kg += ip.mass_kg;
+
+    const auto &msol = scene.latest_mates_solution;
+    summary.mates_active_count = msol.active_mates;
+    summary.mates_free_dof = msol.total_free_dof;
+    summary.mates_min_clearance_mm = msol.min_clearance_mm;
+    summary.mates_limit_violated = msol.any_limit_violated;
+    summary.mates_interference = msol.any_interference;
+    summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
+    summary.mates_swept_interference = msol.swept_interference;
+    summary.mates_summary = msol.summary;
+    double mn_fos = std::numeric_limits<double>::infinity();
+    bool any_fos = false;
+    for (const auto &ms : msol.mate_states) {
+        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
+            mn_fos = std::min(mn_fos, ms.joint_fos);
+            any_fos = true;
+        }
+    }
+    summary.mates_min_fos = any_fos ? mn_fos : std::numeric_limits<double>::quiet_NaN();
+}
+
+} // namespace
+
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
+    // The workbench reuses the summary, including playback state. Refresh
+    // optional screens before any family-specific path can return early.
+    const double unavailable = std::numeric_limits<double>::quiet_NaN();
+    summary.structural_fos = summary.bolt_shear_fos = summary.bolt_torque_nm = summary.bolt_bearing_fos = unavailable;
+    summary.wire_drop_v = summary.wire_ampacity_a = summary.harness_derating_factor = unavailable;
+    summary.bolt_ok = summary.wire_ok = summary.resonance_safe = false;
+    summary.modal_f1_hz = summary.rotor_1p_hz = unavailable;
+    summary.spl_dba = summary.bpf_hz = summary.sonic_boom_psf = unavailable;
+    summary.rf_margin_db = summary.rcs_dbsm = unavailable;
+    summarize_studies_and_assembly(params, scene, summary, cfd_fea);
+    summary.benchmark_match_pct = -1.0;
+    summary.monte_carlo_trials = 0;
+    summary.monte_carlo_passed = 0;
+    summary.monte_carlo_limiter.clear();
+    summary.rotor_thrust_limit_n = 0.0;
+    summary.rocket_traj_t_s.clear();
+    summary.rocket_traj_alt_km.clear();
+    summary.rocket_traj_q_kpa.clear();
     std::vector<lab::MassPoint> pts;
     std::vector<lab::MassObjectInput> m_objs;
     pts.reserve(scene.assembly_parts.size());
@@ -2473,6 +3068,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                (p.name.find("payload") != std::string::npos) ||
                (p.name.find("pilot") != std::string::npos) ||
                (p.name.find("brs_") != std::string::npos) ||
+               (p.name == "usable_fuel") || (p.name == "tank_and_ecu") ||
                (p.name == "propulsion_pack") ||
                (p.name == "hv_battery_motors_pack") ||
                (p.category.find("Battery") != std::string::npos) ||
@@ -2513,6 +3109,10 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             }
             m_objs.push_back(std::move(mo));
         }
+    }
+    if (params.family == VehicleFamily::CustomPart && pts.empty()) {
+        summary.total_mass_kg = 0.0;
+        summary.center_of_mass_m = {};
     }
     if (!pts.empty()) {
         const auto mp = lab::combine_mass_points(pts);
@@ -2563,11 +3163,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     if (params.family == VehicleFamily::Multirotor || params.family == VehicleFamily::CargoUAV) {
         const int nr = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
         if (nr >= 2) {
-            const double clr_prop_d =
-                (params.family == VehicleFamily::Multirotor && params.attach_custom_part &&
-                 params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                    ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
-                    : static_cast<double>(params.prop_diameter_m);
+            const double clr_prop_d = params.installed_prop_diameter_m();
             std::vector<lab::RotorDisk> disks;
             disks.reserve(nr);
             for (int i = 0; i < nr; ++i) {
@@ -2598,10 +3194,24 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                              : 22632.06 * std::exp(-(alt_m - 11000.0) / 6341.62);
     const double rho = p_atm / (287.058 * t_kelvin);
     summary.air_density_kg_m3 = rho;
-    constexpr double mu = 1.789e-5;
-    const double a_sound = std::sqrt(1.4 * 287.058 * t_kelvin);
     const double wind_mag = std::hypot(static_cast<double>(params.wind_x_m_s), static_cast<double>(params.wind_y_m_s));
     summary.wind_speed_m_s = wind_mag;
+
+    if (params.family == VehicleFamily::CustomPart) {
+        summary.lift_n = summary.drag_n = summary.cl = summary.cd = summary.lift_to_drag = unavailable;
+        summary.thrust_to_weight = summary.hover_throttle_pct = summary.est_endurance_min = unavailable;
+        summary.hover_or_cruise_current_a = summary.loaded_bus_voltage_v = summary.motor_temp_c = unavailable;
+        summary.curve_alpha_deg.clear();
+        summary.curve_cl.clear();
+        summary.curve_cd.clear();
+        summary.predicted_readiness_pct = unavailable;
+        summary.benchmark_source_tag.clear();
+        summary.validation_status = "UNVALIDATED_CUSTOM";
+        summary.status_detail = "Standalone part. Aerodynamic loads require a solved pressure field.";
+        return;
+    }
+    constexpr double mu = 1.789e-5;
+    const double a_sound = std::sqrt(1.4 * 287.058 * t_kelvin);
     const double gust_frac = std::clamp(static_cast<double>(params.turbulence_pct) / 100.0, 0.0, 0.6);
     const double peak_wind = wind_mag * (1.0 + gust_frac);
     const double v = std::max(1.0, static_cast<double>(params.airspeed_m_s) + peak_wind * 0.35);
@@ -2625,7 +3235,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double wet_cl_scale = 1.0 - std::min(0.28, 0.03 * std::sqrt(rain));
     double custom_cd_delta = 0.0;
     double custom_cl_scale = 1.0;
-    if (params.attach_custom_part || params.family == VehicleFamily::CustomPart) {
+    if (params.attach_custom_part) {
         if (params.active_part.sketch_kind == SketchShapeKind::CustomBodyShell ||
             params.active_part.sketch_kind == SketchShapeKind::RoundedPlate ||
             params.active_part.sketch_kind == SketchShapeKind::HexMount ||
@@ -2659,13 +3269,13 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double mfg_tol = std::clamp(static_cast<double>(params.mfg_tolerance_pct) / 100.0, 0.0, 0.35);
     const double tol_factor = 1.0 - mfg_tol;
     const double weight_n = std::max(0.5, summary.total_mass_kg * 9.80665);
-    const double effective_prop_d = (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                                        ? std::max(0.12, static_cast<double>(params.active_part.length_m) * 1.4)
-                                        : static_cast<double>(params.prop_diameter_m);
+    const bool wing_prop = uses_wing_propeller(params.family);
+    const double wing_thrust_n = wing_static_thrust_estimate_n(params, scene, rho);
+    const double effective_prop_d = wing_prop ? wing_propeller_diameter_m(params) : params.installed_prop_diameter_m();
     const double r_rot = (params.family == VehicleFamily::Helicopter)
                              ? (static_cast<double>(params.main_rotor_diameter_m) * 0.5)
                              : (effective_prop_d * 0.5);
-    const double omega = std::max(50.0, static_cast<double>(params.rotor_rpm) * (2.0 * kPi / 60.0));
+    const double omega = std::max(0.0, static_cast<double>(params.rotor_rpm) * (2.0 * kPi / 60.0));
     const double v_tip = omega * r_rot;
     summary.rotor_tip_mach = v_tip / a_sound;
     populate_extended_engineering_suites(params, summary, s_ref, v, rho, summary.mach, summary.reynolds);
@@ -2683,39 +3293,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.roll_moment_nm = 0.0;
 
     if (params.family == VehicleFamily::RocketSpacecraft) {
-        lab::RocketSpaceflightParams rp;
-        if (params.rocket_saturn_v_preset) {
-            rp.dry_mass_stage1_kg = 131000.0;
-            rp.prop_mass_stage1_kg = 2169000.0;
-            rp.isp_stage1_s = 283.5;
-            rp.dry_mass_stage2_kg = 36500.0;
-            rp.prop_mass_stage2_kg = 443000.0;
-            rp.isp_stage2_s = 421.0;
-            rp.dry_mass_stage3_kg = 13500.0;
-            rp.prop_mass_stage3_kg = 109000.0;
-            rp.isp_stage3_s = 421.0;
-            rp.payload_mass_kg = 46000.0;
-            rp.liftoff_thrust_n = 34500000.0;
-            rp.nose_radius_m = 1.20;
-            rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
-            rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
-        } else {
-            rp.prop_mass_stage1_kg = std::max(500.0, static_cast<double>(params.rocket_stage1_prop_kg));
-            rp.prop_mass_stage2_kg = std::max(200.0, static_cast<double>(params.rocket_stage2_prop_kg));
-            rp.isp_stage1_s = std::max(120.0, static_cast<double>(params.rocket_isp1_s));
-            rp.payload_mass_kg = std::max(10.0, static_cast<double>(params.payload_mass_kg));
-            rp.liftoff_thrust_n = std::max(10000.0, static_cast<double>(params.rocket_thrust_kn) * 1000.0);
-            rp.nose_radius_m = std::max(0.05, static_cast<double>(params.rocket_nose_radius_m));
-            rp.reentry_speed_m_s = std::max(500.0, static_cast<double>(params.reentry_speed_km_s) * 1000.0);
-            rp.reentry_altitude_m = std::max(25000.0, static_cast<double>(params.reentry_alt_km) * 1000.0);
-        }
+        auto rp = rocket_inputs(params);
         rp.wind_speed_m_s = wind_mag;
         rp.turbulence_frac = gust_frac;
         const auto rr = lab::evaluate_rocket_and_hypersonics(rp);
         const auto traj = lab::compute_rocket_ascent_trajectory(rp);
-        summary.rocket_traj_t_s.clear();
-        summary.rocket_traj_alt_km.clear();
-        summary.rocket_traj_q_kpa.clear();
         for (const auto &pt : traj) {
             summary.rocket_traj_t_s.push_back(static_cast<float>(pt.time_s));
             summary.rocket_traj_alt_km.push_back(static_cast<float>(pt.altitude_km));
@@ -2728,6 +3310,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.rocket_tps_c = rr.tps_wall_temp_c;
         summary.rocket_kn = rr.knudsen_number;
         summary.rocket_orbit_ok = rr.orbit_capable;
+        summary.loaded_bus_voltage_v = summary.cutoff_voltage_v = summary.hover_or_cruise_current_a = unavailable;
         summary.motor_temp_c = rr.tps_wall_temp_c;
         summary.structural_fos = std::max(0.45, (65000.0 * tol_factor) / std::max(100.0, rr.max_q_pa));
         summary.est_endurance_min = rr.delta_v_stage1_m_s / 1500.0;
@@ -2737,13 +3320,11 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.predicted_readiness_pct = 0.0;
             summary.monte_carlo_passed = 0;
             summary.monte_carlo_limiter = "Ascent / TPS Failure";
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !rr.liftoff_ok ? "Liftoff Thrust-to-Weight < 1.15"
                                                           : (!rr.tps_ok ? "Sutton-Graves TPS Wall Temp > 1850 C" : "Ascent Max-Q Wind-Shear Structural Limit");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : (params.rocket_saturn_v_preset ? 92.8 : 88.6);
             summary.benchmark_source_tag = params.rocket_saturn_v_preset
                                                ? "NASA Saturn V 3-Stage + Sutton-Graves TPS (DEVELOPMENT)"
                                                : "Phase 4: Tsiolkovsky Staging + Sutton-Graves TPS (DEVELOPMENT)";
@@ -2783,7 +3364,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         jp.static_thrust_n = static_t_n;
         jp.max_egt_c = max_temp;
         jp.max_mach = max_m;
-        jp.fuel_mass_kg = std::max(0.05, static_cast<double>(params.fuel_mass_kg));
+        jp.fuel_mass_kg = params.fuel_mass_kg;
         jp.fuel_flow_max_kg_min = is_turbine ? (params.hardware_catalog_idx == 5 ? 0.31 : 0.15) : 0.10;
         jp.total_mass_kg = summary.total_mass_kg;
         jp.mfg_tolerance_frac = mfg_tol;
@@ -2793,6 +3374,20 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         jp.ramjet_mode = params.jet_ramjet;
         jp.skin_limit_c = 1100.0;
         const auto jr = lab::evaluate_coupled_jet_cycle(jp);
+        if (!jr.valid) {
+            summary.skin_temp_c = jr.skin_temp_c;
+            summary.loaded_bus_voltage_v = summary.cutoff_voltage_v = 0.0;
+            summary.hover_or_cruise_current_a = summary.hover_throttle_pct = 0.0;
+            summary.motor_temp_c = summary.inlet_recovery_eta = summary.mach_cone_deg = 0.0;
+            summary.thrust_to_weight = 0.0;
+            summary.est_endurance_min = 0.0;
+            summary.predicted_readiness_pct = 0.0;
+            summary.validation_status = jr.skin_ok ? "INCONCLUSIVE" : "FAIL";
+            summary.benchmark_source_tag = "Jet propulsion unavailable";
+            summary.status_detail = !jr.skin_ok ? "FAIL: Skin temperature limit exceeded. Propulsion unavailable."
+                : "INCONCLUSIVE: Check fuel and propulsion mode. Ramjet requires Mach 2 to 6 without afterburner.";
+            return;
+        }
 
         const double cos_sw = std::max(0.35, std::cos(std::abs(params.sweep_deg) * kPi / 180.0));
         const double m_sub = std::min(0.92, summary.mach * cos_sw);
@@ -2827,17 +3422,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         fp.wire_awg = params.wire_awg;
         fp.continuous_current_a = summary.hover_or_cruise_current_a;
         const auto fr = lab::evaluate_fastener_and_harness_safety(fp);
-        summary.bolt_shear_fos = fr.joint_shear_fos;
-        summary.wire_drop_v = fr.wire_drop_v;
-        summary.wire_ampacity_a = fr.wire_ampacity_a;
-        summary.bolt_ok = fr.bolt_ok;
-        summary.wire_ok = fr.wire_ok;
+        summarize_fasteners_and_harness(summary, fr);
 
         const bool wing_fail = (summary.lift_n / weight_n) > 8.0 || summary.structural_fos < 1.25;
         if (!jr.egt_ok || !jr.skin_ok || !jr.mach_ok || !jr.thrust_ok || wing_fail || !fr.bolt_ok || !fr.wire_ok || std::abs(params.alpha_deg) > 13.5f) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !jr.skin_ok ? "Adiabatic Skin T_aw > 1100 C (Inconel-X)"
                                                        : (!jr.egt_ok ? "Propulsor EGT/Choked-Intake Limit Breached"
                                                                      : (!jr.mach_ok ? "Propulsor Max Mach Envelope Breached"
@@ -2850,14 +3440,12 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.predicted_readiness_pct = ready;
             if (params.attach_custom_part) {
                 summary.validation_status = "UNVALIDATED_CUSTOM";
-                summary.benchmark_match_pct = -1.0;
                 summary.benchmark_source_tag = "Custom Airframe + Coupled Jet Cycle";
                 summary.status_detail = "Coupled MIL-E-5008B inlet + nozzle + Korn wave drag active";
             } else {
                 summary.validation_status = "DEVELOPMENT";
-                summary.benchmark_match_pct = 89.4;
-                summary.benchmark_source_tag = "NASA M1.63 Jet + J85/F100 + Ramjet/Thermal (DEVELOPMENT)";
-                summary.status_detail = "Coupled intake, afterburner/ramjet, Korn wave drag & T_aw heating active";
+                summary.benchmark_source_tag = "Estimated jet cycle (DEVELOPMENT)";
+                summary.status_detail = "Intake, wave drag and skin heating estimates. No measured match.";
             }
         }
         return;
@@ -2905,22 +3493,16 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         fp.wire_awg = params.wire_awg;
         fp.continuous_current_a = summary.hover_or_cruise_current_a;
         const auto fr = lab::evaluate_fastener_and_harness_safety(fp);
-        summary.bolt_shear_fos = fr.joint_shear_fos;
-        summary.wire_drop_v = fr.wire_drop_v;
-        summary.wire_ampacity_a = fr.wire_ampacity_a;
-        summary.bolt_ok = fr.bolt_ok;
-        summary.wire_ok = fr.wire_ok;
+        summarize_fasteners_and_harness(summary, fr);
 
         if (!apr.press_ok || summary.structural_fos < 1.25 || !fr.bolt_ok || !fr.wire_ok || summary.mach > 0.96 || std::abs(params.alpha_deg) > 13.0f) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !apr.press_ok ? "Cabin Pressurization Hoop FoS < 1.5x"
                                                          : (summary.mach > 0.96 ? "Transonic Drag Divergence / Overspeed" : "Airliner Structural / Joint Limit");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 91.0;
             summary.benchmark_source_tag = "NASA CRM Transonic + Cabin Hoop Stress (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(88.0 + (summary.lift_to_drag - 14.0) * 0.8 - peak_wind * 0.35 - params.mfg_tolerance_pct * 0.35, 25.0, 96.2);
             summary.status_detail = "CRM supercritical aero + 58 kPa cabin hoop stress + turbofan active";
@@ -2944,9 +3526,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         // Scale available actuator thrust realistically for human-scale multirotor (~2.1x nominal weight at 2250 RPM / 1.05m prop)
         const double scale_t_per_rotor = (0.018 * rho * kPi * std::pow(hp.rotor_diameter_m * 0.5, 2.0) *
                                           std::pow(std::max(80.0, hp.rotor_rpm * (2.0 * kPi / 60.0) * hp.rotor_diameter_m * 0.5), 2.0));
-        hp.max_total_thrust_n = (params.use_bench_calibration && params.cal_measured_max_thrust_n > 10.0f)
-                                    ? static_cast<double>(params.cal_measured_max_thrust_n)
-                                    : std::max(500.0, static_cast<double>(hp.rotor_count) * scale_t_per_rotor * tol_factor);
+        hp.max_total_thrust_n = apply_project_thrust_limit(params,
+            std::max(500.0, static_cast<double>(hp.rotor_count) * scale_t_per_rotor * tol_factor));
         hp.battery_voltage_v = static_cast<double>(std::max(6, params.battery_cells_s)) * 28.0; // HV eVTOL bus (~392-400V at 14S module)
         hp.battery_capacity_ah = std::max(1.0, static_cast<double>(params.battery_capacity_ah));
         hp.brs_canopy_area_m2 = std::max(10.0, static_cast<double>(params.brs_canopy_area_m2));
@@ -2967,16 +3548,16 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.hover_or_cruise_current_a = hr.bus_current_a;
         summary.loaded_bus_voltage_v = hp.battery_voltage_v - hr.bus_current_a * 0.04;
         summary.cutoff_voltage_v = hp.battery_voltage_v * 0.78;
-        summary.est_endurance_min = hr.endurance_min;
+        const bool can_hover = hp.mode == 0 && hr.nominal_tw >= 1.0;
+        summary.est_endurance_min = can_hover ? hr.endurance_min : 0.0;
         summary.structural_fos = std::max(0.6, (18.0 * tol_factor) / std::max(1.0, hr.seat_impact_gz));
-        summary.hover_throttle_pct = std::clamp(100.0 / std::max(0.15, hr.nominal_tw * 1.15), 10.0, 140.0);
+        summary.hover_throttle_pct = can_hover ? std::clamp(100.0 / (hr.nominal_tw * 1.15), 10.0, 100.0) : 0.0;
         summary.motor_temp_c = static_cast<double>(params.oat_c) + hr.hover_or_cruise_power_w * 0.0022;
 
         if (!hr.all_modeled_gates_ok) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
             summary.monte_carlo_passed = 0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !hr.human_power_feasible ? "Human Muscle Power Deficit (Bio-Hover Refused)"
                                            : (!hr.n_minus_1_ok ? "N-1 Rotor-Out Hover T/W < 1.08"
                                                                : (!hr.brs_recovery_ok ? "BRS Parachute Sink > 6.5 m/s or Alt Too Low"
@@ -2985,7 +3566,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.monte_carlo_limiter = summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 88.2;
             summary.benchmark_source_tag = "Phase 2: Pilot+Apparatus AUW + N-1 + Knacke BRS + Eiband 15G (DEVELOPMENT)";
             const double base_h = std::clamp(86.0 + (hr.n_minus_1_tw - 1.08) * 18.0 - (hr.brs_sink_speed_m_s - 4.0) * 1.8 - peak_wind * 0.4, 25.0, 96.5);
             apply_monte_carlo_flight_success(params, summary, base_h, false, 3.0);
@@ -3051,16 +3631,15 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         if (summary.rotor_tip_mach > 0.25 || summary.thrust_to_weight < 1.05 ||
             summary.loaded_bus_voltage_v < summary.cutoff_voltage_v || summary.motor_temp_c > 95.0 ||
             !fxr.structural_ok) {
+            summary.est_endurance_min = 0.0;
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = summary.rotor_tip_mach > 0.25
                                                ? "Incompressible Flapping Mach > 0.25"
                                                : (!fxr.structural_ok ? "Compliant Flex Fatigue / Divergence Limit" : "Insect MAV Insufficient Lift / 1S Sag");
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 91.2;
             summary.benchmark_source_tag = params.attach_custom_part ? "Custom Flapping MAV (Physics+Elec Only)" : "DelFly Flex + FlapSim 30g + PigeonBot (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(85.0 + (summary.thrust_to_weight - 1.05) * 7.0 - peak_wind * 4.0 - params.mfg_tolerance_pct * 0.35, 15.0, 96.0);
             summary.status_detail = "Strip-BEMT Polhamus LEV + Theodorsen C(k) + Wagner + Euler-Bernoulli flex active";
@@ -3105,8 +3684,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.first_bending_mode_hz = fxr.first_mode_hz;
         summary.fatigue_stress_ratio = fxr.fatigue_stress_ratio;
         summary.divergence_margin = fxr.divergence_margin;
-        summary.thrust_to_weight = std::max(mr.lift_n * tol_factor, v * 0.8) / weight_n;
-        summary.hover_throttle_pct = std::clamp((mr.drag_n * v) / 140.0 * 100.0, 10.0, 125.0);
+        summary.thrust_to_weight = wing_thrust_n / weight_n;
+        summary.hover_throttle_pct = 0.0;
         const double p_req = (mr.drag_n * v) / 0.68 + 18.0;
         const int cells = std::clamp(params.battery_cells_s, 1, 12);
         const double v_oc = static_cast<double>(cells) * 3.85;
@@ -3122,15 +3701,18 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
             summary.loaded_bus_voltage_v < summary.cutoff_voltage_v) {
             summary.validation_status = "FAIL";
             summary.predicted_readiness_pct = 0.0;
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = !fxr.structural_ok ? "Morphing Torsional Divergence / Flex Limit" : "Morphing Envelope Breached";
             summary.status_detail = "FAIL: " + summary.benchmark_source_tag;
         } else {
             summary.validation_status = params.attach_custom_part ? "UNVALIDATED_CUSTOM" : "DEVELOPMENT";
-            summary.benchmark_match_pct = params.attach_custom_part ? -1.0 : 90.2;
             summary.benchmark_source_tag = params.attach_custom_part ? "Custom Morphing Wing (Physics+Elec Only)" : "PigeonBot II 81-State Morph + Euler-Bernoulli (DEVELOPMENT)";
             summary.predicted_readiness_pct = std::clamp(88.0 + summary.yaw_damping_cn * 40.0 - peak_wind * 0.6 - params.mfg_tolerance_pct * 0.35, 25.0, 96.5);
-            summary.status_detail = "PigeonBot II span/tail morphing reflex + torsional divergence check active";
+            summary.status_detail = "Morphing and flex screening. Static propulsion UNVERIFIED_ESTIMATE.";
+            if (!(wing_thrust_n > 0.0)) {
+                summary.validation_status = "UNAVAILABLE";
+                summary.predicted_readiness_pct = 0.0;
+                summary.status_detail = "Powered flight unavailable: missing or inactive wing propulsion.";
+            }
         }
         return;
     }
@@ -3143,19 +3725,32 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                                ? (4.0 * kPi * r_rot * r_rot)
                                                : (params.family == VehicleFamily::Tailsitter ? (2.0 * kPi * r_rot * r_rot) : (kPi * r_rot * r_rot))));
     const double pitch_scale = std::clamp(static_cast<double>(params.prop_pitch_deg) / 16.0, 0.5, 1.8) *
-                               ((params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::CustomPropeller)
-                                    ? std::clamp(0.85 + 0.08 * std::max(2, params.active_part.circular_pattern_count), 0.9, 1.35)
+                               (params.has_custom_rotors()
+                                    ? std::clamp(0.85 + 0.08 * params.installed_prop_blades(), 0.9, 1.35)
                                     : 1.0);
     // Helicopter lower-solidity single rotor operates near C_T ~ 0.0028 vs high-solidity drone props
     const double ct_coeff = (params.family == VehicleFamily::Helicopter) ? 0.0028 : 0.016;
     const double duct_gain = (params.attach_custom_part && params.active_part.sketch_kind == SketchShapeKind::RingDuct) ? 1.12 : 1.0;
-    // Max available thrust reduced by manufacturing tolerance / unbalance loss (or replaced by bench thrust stand data)
-    const double max_rotor_thrust_n = (params.use_bench_calibration && params.cal_measured_max_thrust_n > 0.1f)
-                                          ? static_cast<double>(params.cal_measured_max_thrust_n)
-                                          : (ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
+    // Static screening is limited by user-declared project capacity when supplied.
+    const bool missing_drive = params.family == VehicleFamily::Multirotor &&
+                               !multirotor_drive_available(params, scene);
+    const double max_rotor_thrust_n = missing_drive ? 0.0 : wing_prop ? wing_thrust_n :
+        apply_project_thrust_limit(params, ct_coeff * rho * disk_area * v_tip * v_tip * pitch_scale * duct_gain * tol_factor);
+    if (params.family == VehicleFamily::VTOL) summary.rotor_thrust_limit_n = max_rotor_thrust_n;
     // Wind + turbulence tilt drag increases required thrust vector magnitude sqrt(W^2 + F_wind_gust^2)
     const double f_wind_gust_n = 0.5 * rho * (0.28 + 0.08 * s_ref) * peak_wind * peak_wind;
     const double req_hover_thrust_n = std::hypot(weight_n, f_wind_gust_n);
+    if (params.family == VehicleFamily::Multirotor && params.alt_prop_mode == 0 && !missing_drive) {
+        lab::AltPropulsionParams rotor;
+        rotor.toroidal_prop = params.toroidal_prop_enabled;
+        rotor.rotor_count = params.rotor_count;
+        rotor.prop_diameter_m = effective_prop_d;
+        rotor.vehicle_mass_kg = summary.total_mass_kg;
+        rotor.air_density_kg_m3 = rho;
+        rotor.rotor_thrust_n = max_rotor_thrust_n;
+        rotor.required_hover_thrust_n = req_hover_thrust_n;
+        summary.ext_alt_prop = lab::evaluate_alternative_propulsion(rotor);
+    }
 
     bool cargo_ok = true;
     bool creator_ok = true;
@@ -3206,20 +3801,17 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         const auto sr = lab::evaluate_savitsky_seaplane(sp);
         seaplane_reserve_buoyancy = sr.buoyancy_reserve_ratio;
         summary.hump_resistance_n = sr.hump_resistance_n * (1.0 + 0.5 * mfg_tol);
-        const double prop_thrust_n = max_rotor_thrust_n * 0.65;
-        seaplane_hump_ok = sr.planing_or_buoyant_ok && (prop_thrust_n > 1.15 * summary.hump_resistance_n);
-        summary.thrust_to_weight = std::max(summary.lift_n * tol_factor, prop_thrust_n) / weight_n;
+        seaplane_hump_ok = sr.planing_or_buoyant_ok && (wing_thrust_n > 1.15 * summary.hump_resistance_n);
+        summary.thrust_to_weight = wing_thrust_n / weight_n;
     } else if (params.family != VehicleFamily::CargoUAV) {
-        summary.thrust_to_weight = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::FlyingWing)
-                                       ? std::max(summary.lift_n * tol_factor, max_rotor_thrust_n * 0.35) / weight_n
-                                       : (max_rotor_thrust_n / req_hover_thrust_n);
+        summary.thrust_to_weight = wing_prop ? wing_thrust_n / weight_n : max_rotor_thrust_n / req_hover_thrust_n;
     }
 
     // Wire Aeroacoustics, RF Link/Stealth RCS, Helicopter VRS/Precession & Hydro Cavitation
     {
         lab::AeroacousticsParams ap;
         ap.rotor_count = (params.family == VehicleFamily::CargoUAV) ? 6 : std::clamp(params.rotor_count, 1, 32);
-        ap.blade_count = std::max(2, params.prop_blades);
+        ap.blade_count = std::max(2, params.installed_prop_blades());
         ap.rotor_rpm = params.rotor_rpm;
         ap.rotor_diameter_m = effective_prop_d;
         ap.total_thrust_n = max_rotor_thrust_n;
@@ -3264,20 +3856,23 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.cavitation_sigma = hcr.cavitation_number;
     }
     summary.wing_flex_tip_m = std::clamp(0.008 * (summary.lift_n / std::max(1.0, weight_n)), 0.0, 0.06);
-    summary.hover_throttle_pct = std::clamp(100.0 / std::max(0.15, summary.thrust_to_weight * 1.45), 5.0, 140.0);
+    summary.hover_throttle_pct = wing_prop ? 0.0 :
+        std::clamp(100.0 / std::max(0.15, summary.thrust_to_weight * 1.45), 5.0, 140.0);
 
     const double eta_prop = 0.72 * std::max(0.70, tol_factor);
-    const double power_req_w = (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Seaplane)
+    const double power_req_w = wing_prop
                                    ? (((summary.drag_n + summary.hump_resistance_n * 0.25) * v) / 0.68 + 25.0)
                                    : ((req_hover_thrust_n * std::sqrt(req_hover_thrust_n / std::max(1e-4, 2.0 * rho * disk_area))) / eta_prop + 35.0);
     const int cells = std::clamp(params.battery_cells_s, 3, 14);
     const double v_nom = static_cast<double>(cells) * 3.85;
     summary.cutoff_voltage_v = static_cast<double>(cells) * 3.20;
-    // Manufacturing cell/wire scatter raises effective internal resistance (unless bench IR meter overrides)
-    const double base_r0 = (params.use_bench_calibration && params.cal_measured_r0_ohm > 0.001f)
+    // A declared resistance changes the resistance estimate; other bench inputs cannot reduce its margin.
+    const bool has_declared_r0 = params.use_bench_calibration &&
+        std::isfinite(params.cal_measured_r0_ohm) && params.cal_measured_r0_ohm > 0.001f;
+    const double base_r0 = has_declared_r0
                                ? static_cast<double>(params.cal_measured_r0_ohm)
                                : static_cast<double>(params.battery_r0_ohm);
-    const double r0 = std::max(0.002, base_r0 * (1.0 + (summary.bench_calibrated ? 0.25 : 1.5) * mfg_tol));
+    const double r0 = std::max(0.002, base_r0 * (1.0 + (has_declared_r0 ? 0.25 : 1.5) * mfg_tol));
     const double disc = v_nom * v_nom - 4.0 * r0 * power_req_w;
     if (disc >= 0.0) {
         summary.hover_or_cruise_current_a = (v_nom - std::sqrt(disc)) / (2.0 * r0);
@@ -3286,7 +3881,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.hover_or_cruise_current_a = v_nom / (2.0 * r0);
         summary.loaded_bus_voltage_v = summary.cutoff_voltage_v - 1.5;
     }
-    if (params.use_bench_calibration && params.cal_measured_hover_a > 0.1f) {
+    if (!wing_prop && params.use_bench_calibration && params.cal_measured_hover_a > 0.1f) {
         summary.hover_or_cruise_current_a = static_cast<double>(params.cal_measured_hover_a);
         summary.loaded_bus_voltage_v = std::max(2.0, v_nom - summary.hover_or_cruise_current_a * r0);
     }
@@ -3303,74 +3898,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double allowable_moment_nm = (params.family == VehicleFamily::CargoUAV) ? 45.0 : 26.0;
     // Manufacturing tolerance derates structural yield safety factor
     summary.structural_fos = (allowable_moment_nm * tol_factor) / root_moment_nm;
-    const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
-    if (cfd_fea && cfd_fea->has_field && cfd_fea->design_rev_hash == cur_rev_eval) {
-        summary.cfd_fea_solved = true;
-        summary.cfd_fluid_cells = cfd_fea->n_fluid_cells;
-        summary.cfd_aero_panels = cfd_fea->n_aero_panels;
-        summary.fem_solid_elems = cfd_fea->n_solid_elems;
-        summary.fem_peak_vm_mpa = cfd_fea->peak_vm_mpa;
-        summary.fem_max_disp_mm = cfd_fea->max_disp_mm;
-        if (!cfd_fea->aero_solver_label.empty()) {
-            summary.active_cfd_solver_method = cfd_fea->aero_solver_label;
-        } else if (cfd_fea->has_viscous_3d) {
-            summary.active_cfd_solver_method = "3D Cut-Cell Viscous FVM";
-        } else if (cfd_fea->last_unstruct_rans.valid) {
-            summary.active_cfd_solver_method = "3D Conformal Comp-RANS";
-        } else if (cfd_fea->n_aero_panels > 0 || !cfd_fea->panel_cp.empty()) {
-            summary.active_cfd_solver_method = "3D VLM + BL/Wave";
-        } else {
-            summary.active_cfd_solver_method = "Not Solved (Structural-Only)";
-        }
-        if (!cfd_fea->structural_solver_label.empty()) {
-            summary.active_struct_solver_method = cfd_fea->structural_solver_label;
-        } else if (cfd_fea->has_nonlinear_fea) {
-            summary.active_struct_solver_method = cfd_fea->nonlinear_res.solver_name;
-        } else if (cfd_fea->has_conformal_fea) {
-            summary.active_struct_solver_method = "Conformal 3D C3D8I FEA";
-        } else {
-            summary.active_struct_solver_method = "C3D8 (Q1 Hex) FEM";
-        }
-        if (std::isfinite(cfd_fea->structural_fos)) {
-            if (params.family == VehicleFamily::CustomPart) {
-                summary.structural_fos = cfd_fea->structural_fos;
-            } else {
-                summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
-            }
-        }
-    } else {
-        summary.cfd_fea_solved = false;
-        summary.cfd_fluid_cells = 0;
-        summary.cfd_aero_panels = 0;
-        summary.fem_solid_elems = 0;
-        summary.fem_peak_vm_mpa = 0.0;
-        summary.fem_max_disp_mm = 0.0;
-        summary.active_cfd_solver_method = "Not Solved";
-        summary.active_struct_solver_method = "Analytical Beam Screening";
-    }
-
-    summary.library_parts_count = static_cast<int>(params.inserted_parts.size());
-    summary.library_parts_mass_kg = 0.0;
-    for (const auto &ip : params.inserted_parts) summary.library_parts_mass_kg += ip.mass_kg;
-
-    const auto &msol = scene.latest_mates_solution;
-    summary.mates_active_count = msol.active_mates;
-    summary.mates_free_dof = msol.total_free_dof;
-    summary.mates_min_clearance_mm = msol.min_clearance_mm;
-    summary.mates_limit_violated = msol.any_limit_violated;
-    summary.mates_interference = msol.any_interference;
-    summary.mates_swept_min_clearance_mm = msol.swept_min_clearance_mm;
-    summary.mates_swept_interference = msol.swept_interference;
-    summary.mates_summary = msol.summary;
-    double mn_fos = std::numeric_limits<double>::infinity();
-    bool any_fos = false;
-    for (const auto &ms : msol.mate_states) {
-        if (ms.reaction_loads_available && std::isfinite(ms.joint_fos)) {
-            mn_fos = std::min(mn_fos, ms.joint_fos);
-            any_fos = true;
-        }
-    }
-    summary.mates_min_fos = any_fos ? mn_fos : std::numeric_limits<double>::quiet_NaN();
+    if (cfd_fea && summary.cfd_fea_solved && std::isfinite(cfd_fea->structural_fos))
+        summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
 
     lab::FastenerHarnessParams fh;
     fh.screw_size_idx = params.screw_size_idx;
@@ -3379,14 +3908,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     fh.wire_awg = params.wire_awg;
     fh.continuous_current_a = summary.hover_or_cruise_current_a;
     const auto fhr = lab::evaluate_fastener_and_harness_safety(fh);
-    summary.bolt_shear_fos = fhr.joint_shear_fos;
-    summary.bolt_torque_nm = fhr.recommended_torque_nm;
-    summary.bolt_bearing_fos = fhr.bearing_fos;
-    summary.wire_drop_v = fhr.wire_drop_v;
-    summary.wire_ampacity_a = fhr.wire_ampacity_a;
-    summary.harness_derating_factor = fhr.bundle_derating_factor;
-    summary.bolt_ok = fhr.bolt_ok;
-    summary.wire_ok = fhr.wire_ok;
+    summarize_fasteners_and_harness(summary, fhr);
 
     // Euler-Bernoulli 1st bending natural mode & 1P/BPF rotor harmonic excitation check
     {
@@ -3396,7 +3918,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                  ? static_cast<double>(params.motor_mass_kg)
                                  : std::max(0.02, params.frame_mass_kg * 0.08);
         mp_res.rotor_rpm = static_cast<double>(params.rotor_rpm);
-        mp_res.prop_blades = std::max(2, params.prop_blades);
+        mp_res.prop_blades = std::max(2, params.installed_prop_blades());
         const auto mres = lab::evaluate_modal_resonance(mp_res);
         summary.modal_f1_hz = mres.first_bending_hz;
         summary.rotor_1p_hz = mres.excitation_1p_hz;
@@ -3415,23 +3937,21 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     }
 
     const bool battery_overload_fail = (summary.loaded_bus_voltage_v < summary.cutoff_voltage_v) || (summary.motor_temp_c > 95.0);
-    const bool tip_mach_fail = (params.family != VehicleFamily::CustomPart && params.family != VehicleFamily::FixedWing &&
+    const bool tip_mach_fail = (params.family != VehicleFamily::FixedWing &&
                                 params.family != VehicleFamily::Seaplane && params.family != VehicleFamily::FlyingWing && summary.rotor_tip_mach > 0.70);
-    const bool tw_fail = (params.family != VehicleFamily::CustomPart && params.family != VehicleFamily::FixedWing &&
+    const bool tw_fail = !missing_drive && (params.family != VehicleFamily::FixedWing &&
                           params.family != VehicleFamily::Seaplane && params.family != VehicleFamily::FlyingWing && summary.thrust_to_weight < 1.05);
     const bool seaplane_fail = (params.family == VehicleFamily::Seaplane) && (!seaplane_hump_ok || seaplane_reserve_buoyancy < 1.80);
     const bool wing_load_fail = ((params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::Seaplane || params.family == VehicleFamily::FlyingWing) && (summary.lift_n / weight_n) > 3.8);
-    const bool structural_fail = (params.family != VehicleFamily::CustomPart && summary.structural_fos < 1.25);
+    const bool structural_fail = summary.structural_fos < 1.25;
 
     if (!summary.clearance_ok) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Tip-clearance envelope breached";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Rotor tip clearance < 20 mm physical minimum";
     } else if (!cargo_ok || !creator_ok || !fhr.bolt_ok || !fhr.wire_ok || summary.heli_vrs) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.validation_status = "FAIL";
         if (summary.heli_vrs) {
             summary.benchmark_source_tag = "Helicopter Vortex Ring State / Advancing Tip / Stall Limit";
@@ -3451,7 +3971,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         }
     } else if (seaplane_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Seaplane Savitsky / Buoyancy Gate";
         summary.validation_status = "FAIL";
         summary.status_detail = (seaplane_reserve_buoyancy < 1.80)
@@ -3459,7 +3978,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                     : "FAIL: Stuck behind seaplane water hump drag (thrust < 1.15x R_hump)";
     } else if (battery_overload_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Thevenin 2-RC battery overload / thermal limit";
         summary.validation_status = "FAIL";
         summary.status_detail = (summary.loaded_bus_voltage_v < summary.cutoff_voltage_v)
@@ -3467,25 +3985,21 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                     : "FAIL: Overheated propulsion pack/winding (> 95 C)";
     } else if (tip_mach_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Compressibility tip-Mach envelope (> 0.70)";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Rotor blade tip speed exceeded Mach 0.70 (transonic shock)";
     } else if (tw_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Thrust-to-weight insufficient (< 1.05)";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Overweight / insufficient RPM (T/W < 1.05 — cannot hover)";
     } else if (structural_fail || wing_load_fail) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Euler-Bernoulli structural / load limit";
         summary.validation_status = "FAIL";
         summary.status_detail = "FAIL: Structural arm/wing load safety factor < 1.25x or g-load > 3.8g";
     } else if (std::abs(params.alpha_deg) > 14.0f || summary.mach > 0.30) {
         summary.predicted_readiness_pct = 0.0;
-        summary.benchmark_match_pct = -1.0;
         summary.benchmark_source_tag = "Outside attached-flow / Mach <= 0.30 envelope";
         summary.validation_status = "OUT_OF_ENVELOPE";
         summary.status_detail = "OUT_OF_ENVELOPE: Stall |alpha| > 14 deg or Mach > 0.30 (unvalidated model domain)";
@@ -3497,47 +4011,50 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
                                          summary.center_of_mass_m[1] * summary.center_of_mass_m[1]);
         const double base_stab = std::clamp(aero_margin - cog_mag * 25.0 - rain * 0.15 - peak_wind * 0.45 - params.mfg_tolerance_pct * 0.35, 10.0, 98.0);
         if (summary.bench_calibrated) {
-            summary.benchmark_match_pct = -1.0;
             summary.benchmark_source_tag = "User Bench Measurements Active (No matched whole-flight receipt)";
             summary.validation_status = "DEVELOPMENT";
             summary.status_detail = "User bench overrides active; run Twin Comparison against frozen source";
-        } else if (params.attach_custom_part || params.family == VehicleFamily::CustomPart || !params.inserted_parts.empty()) {
-            summary.benchmark_match_pct = -1.0;
+        } else if (params.attach_custom_part || !params.inserted_parts.empty()) {
             summary.benchmark_source_tag = "Brand-New Custom Design (Physics+Elec+200 MC)";
             summary.validation_status = "UNVALIDATED_CUSTOM";
             summary.status_detail = "Physics+Elec+Wind+MfgTol+Mates checked (No physical lab bench receipt yet)";
         } else {
             if (params.family == VehicleFamily::Multirotor) {
-                summary.benchmark_match_pct = 94.2;
                 summary.benchmark_source_tag = "Preloaded Asset: UIUC+SIT+QDrone+M100 (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::FixedWing) {
-                summary.benchmark_match_pct = 91.8;
                 summary.benchmark_source_tag = "Preloaded Asset: Airfoil360 Tunnel+Prandtl (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Helicopter) {
-                summary.benchmark_match_pct = 86.4;
                 summary.benchmark_source_tag = "Preloaded Asset: NASA Caradonna-Tung BEMT (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Seaplane) {
-                summary.benchmark_match_pct = 89.0;
                 summary.benchmark_source_tag = "Preloaded Asset: Savitsky 1964 + Airfoil360 (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::CargoUAV) {
-                summary.benchmark_match_pct = 88.5;
                 summary.benchmark_source_tag = "Cargo Slung-Load Pendulum + Hex (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::Tailsitter) {
-                summary.benchmark_match_pct = 87.2;
                 summary.benchmark_source_tag = "dRehmFlight Propwash + Tailsitter Transition (DEVELOPMENT)";
             } else if (params.family == VehicleFamily::FlyingWing) {
-                summary.benchmark_match_pct = 89.1;
                 summary.benchmark_source_tag = "Swept Reflex Wing Static-Margin Model (DEVELOPMENT)";
             } else {
-                summary.benchmark_match_pct = 90.5;
                 summary.benchmark_source_tag = "Preloaded Asset: PX4 VTOL 2572d282+Quadplane (DEVELOPMENT)";
             }
             summary.validation_status = "DEVELOPMENT";
             summary.status_detail = "Preloaded asset + Wind/Gust + Mfg Tolerance physics active";
         }
         const bool check_tip = (params.family != VehicleFamily::FixedWing && params.family != VehicleFamily::Seaplane &&
-                                params.family != VehicleFamily::FlyingWing && params.family != VehicleFamily::CustomPart);
-        apply_monte_carlo_flight_success(params, summary, base_stab, check_tip, s_ref);
+                                params.family != VehicleFamily::FlyingWing);
+        if (missing_drive || (wing_prop && !(wing_thrust_n > 0.0))) {
+            summary.validation_status = "UNAVAILABLE";
+            summary.predicted_readiness_pct = 0.0;
+            summary.status_detail = missing_drive ? "Powered flight unavailable: incomplete multirotor drive." :
+                                                   "Powered flight unavailable: missing or inactive wing propulsion.";
+        } else {
+            apply_monte_carlo_flight_success(params, summary, base_stab, check_tip, s_ref);
+        }
+    }
+    // Keep the required power and throttle for diagnosis. A rejected hover
+    // operating point cannot support an endurance estimate.
+    if (!wing_prop && (missing_drive || summary.validation_status == "FAIL" ||
+                       summary.validation_status == "OUT_OF_ENVELOPE")) {
+        summary.est_endurance_min = 0.0;
     }
     if (summary.validation_status == "FAIL") {
         summary.monte_carlo_passed = 0;
@@ -3632,6 +4149,16 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
     mix_f(params.rotor_rpm);
     mix_f(params.mfg_tolerance_pct);
     mix_u64(static_cast<std::uint64_t>(params.wire_awg));
+    if (params.family == VehicleFamily::RocketSpacecraft) {
+        mix_u64(params.rocket_saturn_v_preset);
+        mix_f(params.rocket_stage1_prop_kg);
+        mix_f(params.rocket_stage2_prop_kg);
+        mix_f(params.rocket_isp1_s);
+        mix_f(params.rocket_thrust_kn);
+        mix_f(params.rocket_nose_radius_m);
+        mix_f(params.reentry_speed_km_s);
+        mix_f(params.reentry_alt_km);
+    }
     mix_f(params.wing_tc_ratio);
     mix_f(params.fuel_mass_kg);
     mix_f(params.cargo_mass_kg);
@@ -3649,9 +4176,15 @@ std::uint64_t compute_design_revision_hash(const AircraftDesignParams &params) {
         mix_f(params.active_part.thickness_m);
         mix_f(params.active_part.hole_radius_m);
         mix_f(params.active_part.density_kg_m3);
-        mix_u64(params.active_part.freeform_sketch.entities.size());
-        mix_u64(params.active_part.freeform_sketch.constraints.size());
-        mix_u64(params.active_part.freeform_features.size());
+        mix_u64(params.active_part.revolve_360);
+        mix_u64(params.active_part.circular_pattern_count);
+        if (params.active_part.freeform_mode) {
+            mix_str(serialize_freeform_part_json(params.active_part));
+            for (const auto &feature : params.active_part.freeform_features) {
+                mix_u64(feature.target_indices.size());
+                for (int id : feature.target_indices) mix_u64(id);
+            }
+        }
     }
     mix_u64(params.inserted_parts.size());
     for (const auto &ip : params.inserted_parts) {
@@ -3775,17 +4308,30 @@ bool write_png_rgba(const std::string &path, int width, int height, const std::v
 bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                   const LiveEvidenceSummary &summary, const std::string &svg_path) {
     if (scene.vertices.empty()) return false;
+    const auto xml_text = [](const std::string &value) {
+        std::string escaped;
+        for (const char ch : value) {
+            switch (ch) {
+            case '&': escaped += "&amp;"; break;
+            case '<': escaped += "&lt;"; break;
+            case '>': escaped += "&gt;"; break;
+            default: escaped += static_cast<unsigned char>(ch) < 0x20 ? ' ' : ch;
+            }
+        }
+        return escaped;
+    };
     std::array<float, 3> bmin{1e9f, 1e9f, 1e9f}, bmax{-1e9f, -1e9f, -1e9f};
     for (const auto &v : scene.vertices) {
         bmin[0] = std::min(bmin[0], v.px); bmax[0] = std::max(bmax[0], v.px);
         bmin[1] = std::min(bmin[1], v.py); bmax[1] = std::max(bmax[1], v.py);
         bmin[2] = std::min(bmin[2], v.pz); bmax[2] = std::max(bmax[2], v.pz);
     }
-    const float dx = std::max(0.05f, bmax[0] - bmin[0]);
-    const float dy = std::max(0.05f, bmax[1] - bmin[1]);
-    const float dz = std::max(0.05f, bmax[2] - bmin[2]);
+    const float dx = bmax[0] - bmin[0];
+    const float dy = bmax[1] - bmin[1];
+    const float dz = bmax[2] - bmin[2];
     const float span_max = std::max({dx, dy, dz});
-    const float scale = 280.0f / span_max;
+    if (!std::isfinite(span_max) || span_max <= 0.0f) return false;
+    const float scale = 240.0f / span_max;
 
     const std::filesystem::path fs_svg = lab::to_fs_path(
         std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(svg_path.data()), svg_path.size())));
@@ -3825,33 +4371,26 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
     emit_view("FRONT VIEW (YZ SPAN/DIHEDRAL)", 890.0f, 185.0f, 1, 2);
     emit_view("RIGHT SIDE VIEW (XZ PROFILE)", 310.0f, 495.0f, 0, 2);
 
-    // Section A-A cut & 45-degree cross-hatch envelope preview + BOM Leader Balloons
-    out << "  <text x=\"630\" y=\"356\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\" fill=\"#0f172a\">SECTION A-A, BOM BALLOONS &amp; ISO 1101 / ASME Y14.5 GD&amp;T</text>\n"
-        << "  <rect x=\"630\" y=\"368\" width=\"110\" height=\"58\" fill=\"#ffffff\" stroke=\"#b91c1c\" stroke-width=\"1.6\"/>\n"
-        << "  <line x1=\"635\" y1=\"426\" x2=\"665\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
-        << "  <line x1=\"655\" y1=\"426\" x2=\"685\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
-        << "  <line x1=\"675\" y1=\"426\" x2=\"705\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
-        << "  <line x1=\"695\" y1=\"426\" x2=\"725\" y2=\"368\" stroke=\"#94a3b8\"/>\n"
-        << "  <rect x=\"752\" y=\"368\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"758\" y=\"385\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ // | 0.05 | A ] MOUNT DATUM</text>\n"
-        << "  <rect x=\"966\" y=\"368\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"972\" y=\"385\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ (+) | O0.10 (M) | A | B ]</text>\n"
-        << "  <rect x=\"752\" y=\"400\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"758\" y=\"417\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ _|_ | 0.03 | A ] HUB AXIS</text>\n"
-        << "  <rect x=\"966\" y=\"400\" width=\"205\" height=\"26\" fill=\"#ffffff\" stroke=\"#0f172a\"/>\n"
-        << "  <text x=\"972\" y=\"417\" font-family=\"monospace\" font-size=\"12\" fill=\"#0f172a\">[ FLAT | 0.03 ] DATUM A</text>\n"
+    // This path projects display edges. No B-rep section or tolerances are available.
+    out << "  <text x=\"630\" y=\"370\" font-family=\"monospace\" font-size=\"14\" font-weight=\"bold\" fill=\"#0f172a\">DISPLAY MESH  /  DEVELOPMENT PREVIEW</text>\n"
+        << "  <text x=\"630\" y=\"398\" font-family=\"monospace\" font-size=\"12\" fill=\"#92400e\">SECTION A-A unavailable here. No hidden-line removal or GD&amp;T.</text>\n"
+        << "  <text x=\"630\" y=\"422\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Bounds follow the displayed pose and level of detail.</text>\n"
         << "  <text x=\"630\" y=\"452\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">Overall L x W x H: "
-        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm | Fastener T=" << summary.bolt_torque_nm << " Nm</text>\n"
+        << (dx * 1000.0f) << " x " << (dy * 1000.0f) << " x " << (dz * 1000.0f) << " mm";
+    if (std::isfinite(summary.bolt_torque_nm)) out << " | Fastener T=" << summary.bolt_torque_nm << " Nm";
+    out << "</text>\n"
         << "  <text x=\"630\" y=\"474\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">CoG (mm): ("
         << (summary.center_of_mass_m[0] * 1000.0) << ", " << (summary.center_of_mass_m[1] * 1000.0) << ", "
-        << (summary.center_of_mass_m[2] * 1000.0) << ") | 1st Bending f1: " << summary.modal_f1_hz << " Hz</text>\n"
+        << (summary.center_of_mass_m[2] * 1000.0) << ")";
+    if (std::isfinite(summary.modal_f1_hz)) out << " | 1st Bending f1: " << summary.modal_f1_hz << " Hz";
+    out << "</text>\n"
         << "  <text x=\"630\" y=\"496\" font-family=\"monospace\" font-size=\"12\" fill=\"#334155\">BOM (" << scene.assembly_parts.size() << " Assemblies): ";
     for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
         if (i > 0) out << ", ";
-        out << "[" << (i + 1) << "] " << scene.assembly_parts[i].name;
+        out << "[" << (i + 1) << "] " << xml_text(scene.assembly_parts[i].name);
     }
     out << "</text>\n"
-        << "  <text x=\"630\" y=\"520\" font-family=\"monospace\" font-size=\"11\" fill=\"#475569\">REV TABLE: [REV A | 2026-12-01 | HLR/Section + BOM Balloons + MBD PMI Initial Release]</text>\n";
+        << "  <text x=\"630\" y=\"520\" font-family=\"monospace\" font-size=\"11\" fill=\"#475569\">REV TABLE: unavailable in mesh preview</text>\n";
     for (std::size_t i = 0; i < std::min<std::size_t>(4, scene.assembly_parts.size()); ++i) {
         const float bx = 645.0f + static_cast<float>(i) * 52.0f;
         out << "  <circle cx=\"" << bx << "\" cy=\"548\" r=\"11\" fill=\"#ffffff\" stroke=\"#dc2626\" stroke-width=\"1.5\"/>\n"
@@ -3860,14 +4399,22 @@ bool export_vehicle_blueprint_svg(const AircraftDesignParams &params, const Gene
 
     // Title block bottom bar
     out << "  <rect x=\"18\" y=\"640\" width=\"1164\" height=\"182\" fill=\"#f1f5f9\" stroke=\"#1e293b\" stroke-width=\"2\"/>\n"
-        << "  <text x=\"36\" y=\"676\" font-family=\"monospace\" font-size=\"18\" font-weight=\"bold\" fill=\"#0f172a\">AERODYNAMICS LAB — 2D ORTHOGRAPHIC CAD &amp; GD&amp;T BLUEPRINT</text>\n"
-        << "  <text x=\"36\" y=\"712\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">PROJECT: " << params.project_name
-        << "   | MASS: " << summary.total_mass_kg << " kg   | T/W: " << summary.thrust_to_weight << "x   | FoS: " << summary.structural_fos << "x</text>\n"
-        << "  <text x=\"36\" y=\"742\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">FLIGHT SUCCESS (200 MC): "
-        << summary.predicted_readiness_pct << "% (" << summary.monte_carlo_passed << "/200)   | STATUS: " << summary.validation_status
-        << "   | MIN CLR: " << (summary.min_tip_clearance_m * 1000.0) << " mm</text>\n"
-        << "  <text x=\"36\" y=\"774\" font-family=\"monospace\" font-size=\"12\" fill=\"#475569\">PROJECTION: THIRD ANGLE (ISO) | UNITS: SI METERS / MM | TOL: +-" << params.mfg_tolerance_pct << "%</text>\n"
+        << "  <text x=\"36\" y=\"676\" font-family=\"monospace\" font-size=\"18\" font-weight=\"bold\" fill=\"#0f172a\">AERODYNAMICS LAB — ORTHOGRAPHIC PREVIEW / NOT FOR MANUFACTURE</text>\n"
+        << "  <text x=\"36\" y=\"712\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">PROJECT: " << xml_text(params.project_name)
+        << "   | MASS: " << summary.total_mass_kg << " kg";
+    if (std::isfinite(summary.thrust_to_weight)) out << "   | T/W: " << summary.thrust_to_weight << "x";
+    if (std::isfinite(summary.structural_fos)) out << "   | FoS: " << summary.structural_fos << "x";
+    out << "</text>\n"
+        << "  <text x=\"36\" y=\"742\" font-family=\"monospace\" font-size=\"13\" fill=\"#1e293b\">SAMPLED MARGINS: ";
+    if (summary.monte_carlo_trials > 0) {
+        out << summary.monte_carlo_passed << "/" << summary.monte_carlo_trials;
+    } else {
+        out << "NOT RUN";
+    }
+    out << "   | STATUS: " << xml_text(summary.validation_status) << "</text>\n"
+        << "  <text x=\"36\" y=\"774\" font-family=\"monospace\" font-size=\"12\" fill=\"#475569\">Sampled display edges. Estimates only. No flight qualification.</text>\n"
         << "</svg>\n";
+    out.close();
     return static_cast<bool>(out);
 }
 

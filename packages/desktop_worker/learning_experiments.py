@@ -199,7 +199,7 @@ def create_rotorcraft_vtol_lesson_bundle(*, hypothesis: str) -> dict[str, Any]:
         raise ValueError("Learner hypothesis must be non-empty")
     oge = solve_helicopter_bemt_rotor(radius_m=0.72, root_cutout_m=0.10, chord_m=0.055, n_blades=2, omega_rad_s=170.0, collective_deg=8.0, altitude_agl_m=40.0)
     ige = solve_helicopter_bemt_rotor(radius_m=0.72, root_cutout_m=0.10, chord_m=0.055, n_blades=2, omega_rad_s=170.0, collective_deg=8.0, altitude_agl_m=0.60)
-    auto_ok = run_helicopter_autorotation_mission(flare_altitude_m=8.0)
+    autorotation = run_helicopter_autorotation_mission(flare_altitude_m=8.0)
     return {
         "schema_version": "1.0",
         "experiment_kind": "guided_rotorcraft_lesson_1",
@@ -208,8 +208,8 @@ def create_rotorcraft_vtol_lesson_bundle(*, hypothesis: str) -> dict[str, Any]:
         "oge_thrust_n": float(oge["thrust_n"]),
         "ige_thrust_n": float(ige["thrust_n"]),
         "ige_thrust_gain_pct": 100.0 * (ige["thrust_n"] - oge["thrust_n"]) / max(1e-9, oge["thrust_n"]),
-        "autorotation_verdict": auto_ok["verdict"],
-        "touchdown_sink_m_s": auto_ok["touchdown_sink_m_s"],
+        "autorotation_verdict": autorotation["verdict"],
+        "touchdown_sink_m_s": autorotation["touchdown_sink_m_s"],
         "physical_validation_status": "UNVALIDATED",
     }
 

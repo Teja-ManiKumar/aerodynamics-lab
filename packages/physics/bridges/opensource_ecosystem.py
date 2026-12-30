@@ -15,7 +15,7 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 
 def _find_parm_val(elem: ET.Element, parm_name: str, default: float = 0.0) -> float:
@@ -148,75 +148,57 @@ def export_openvsp_vsp3(spec: dict[str, Any]) -> str:
 
 
 def parse_xfoil_polar(pol_text: str) -> dict[str, Any]:
-    """Parse an XFOIL / XFLR5 ASCII .pol polar table into verified aerodynamic summary."""
-    mach = 0.0
-    re_num = 0.0
-    ncrit = 9.0
+    """Summarize supplied samples only. A maximum in a polar does not establish stall."""
+    meta: dict[str, float | None] = {"mach": None, "reynolds": None, "ncrit": None}
     airfoil = "Unknown"
     rows: list[dict[str, float]] = []
-
-    for raw in pol_text.splitlines():
-        s = raw.strip()
-        if not s:
-            continue
-        if "Calculated polar for:" in s:
-            airfoil = s.split("Calculated polar for:", 1)[1].strip()
-            continue
-        m_mach = re.search(r"Mach\s*=\s*([0-9eE.+-]+)", s)
-        if m_mach:
-            mach = float(m_mach.group(1))
-        m_re = re.search(r"Re\s*=\s*([0-9.]+)\s*(?:e\s*([+-]?\d+))?", s, re.IGNORECASE)
-        if m_re:
-            base = float(m_re.group(1))
-            exp = int(m_re.group(2)) if m_re.group(2) else 0
-            re_num = base * (10.0 ** exp)
-        m_nc = re.search(r"Ncrit\s*=\s*([0-9.]+)", s)
-        if m_nc:
-            ncrit = float(m_nc.group(1))
-        if s[0] in "-+0123456789." and not s.startswith("---"):
-            parts = s.split()
-            if len(parts) >= 4:
-                try:
-                    alpha = float(parts[0])
-                    cl = float(parts[1])
-                    cd = float(parts[2])
-                    cdp = float(parts[3])
-                    cm = float(parts[4]) if len(parts) >= 5 else 0.0
-                    top_xtr = float(parts[5]) if len(parts) >= 6 else 1.0
-                    bot_xtr = float(parts[6]) if len(parts) >= 7 else 1.0
-                    rows.append(
-                        {
-                            "alpha_deg": alpha,
-                            "cl": cl,
-                            "cd": cd,
-                            "cdp": cdp,
-                            "cm": cm,
-                            "top_xtr": top_xtr,
-                            "bot_xtr": bot_xtr,
-                        }
-                    )
-                except ValueError:
-                    continue
-
+    keys = ["alpha_deg", "cl", "cd", "cdp", "cm"]
+    names = {"alpha": "alpha_deg", "CL": "cl", "CD": "cd", "CDp": "cdp", "CM": "cm",
+             "Top_Xtr": "top_xtr", "Bot_Xtr": "bot_xtr"}
+    try:
+        for raw in pol_text.splitlines():
+            s = raw.strip()
+            if not s or s.startswith("--") or "Reynolds number" in s:
+                continue
+            if s.startswith("Calculated polar for:"):
+                airfoil = s.split(":", 1)[1].strip()
+                continue
+            if s.startswith(("Mach", "Re ", "Re=", "Ncrit")):
+                header = re.sub(r"(?<=\d)\s*[eE]\s*(?=[+-]?\d)", "e", s)
+                for label, key in (("Mach", "mach"), ("Re", "reynolds"), ("Ncrit", "ncrit")):
+                    match = re.search(rf"\b{label}\s*=\s*(\S+)", header)
+                    if match:
+                        value = float(match[1])
+                        if not math.isfinite(value) or value < 0 or (key == "reynolds" and not value):
+                            raise ValueError("Invalid polar metadata")
+                        meta[key] = value
+                continue
+            if s.startswith("alpha "):
+                labels = s.split()
+                if labels[:3] != ["alpha", "CL", "CD"] or len(set(labels)) != len(labels):
+                    raise ValueError("Unsupported polar columns")
+                keys = [names.get(key, key) for key in labels]
+                continue
+            if s[0] not in "-+0123456789." and not s.lower().startswith(("nan", "inf")):
+                continue
+            values = list(map(float, s.split()))
+            if len(values) < len(keys) or not all(map(math.isfinite, values)):
+                raise ValueError("Missing or invalid polar row")
+            if values[2] <= 0 or not math.isfinite(values[1] / values[2]):
+                raise ValueError("Unsupported drag")
+            rows.append(dict(zip(keys, values)))
+    except (ValueError, OverflowError) as exc:
+        return {"valid": False, "airfoil": airfoil, "points": 0, "error": str(exc)}
     if not rows:
-        return {"valid": False, "airfoil": airfoil, "points": 0}
+        return {"valid": False, "airfoil": airfoil, "points": 0, "error": "No valid polar rows found"}
 
-    rows.sort(key=lambda r: r["alpha_deg"])
     best_cl = max(rows, key=lambda r: r["cl"])
-    min_cd = min(rows, key=lambda r: r["cd"])
-    best_ld = max(rows, key=lambda r: r["cl"] / max(1e-6, r["cd"]))
+    best_ld = max(rows, key=lambda r: r["cl"] / r["cd"])
     return {
-        "valid": True,
-        "airfoil": airfoil,
-        "mach": mach,
-        "reynolds": re_num,
-        "ncrit": ncrit,
-        "points": len(rows),
-        "cl_max": best_cl["cl"],
-        "alpha_stall_deg": best_cl["alpha_deg"],
-        "cd_min": min_cd["cd"],
-        "ld_max": round(best_ld["cl"] / max(1e-6, best_ld["cd"]), 4),
-        "alpha_ld_max_deg": best_ld["alpha_deg"],
+        "valid": True, "airfoil": airfoil, **meta, "points": len(rows),
+        "cl_max": best_cl["cl"], "alpha_at_cl_max_deg": best_cl["alpha_deg"],
+        "alpha_stall_deg": None, "cd_min": min(r["cd"] for r in rows),
+        "ld_max": best_ld["cl"] / best_ld["cd"], "alpha_ld_max_deg": best_ld["alpha_deg"],
         "rows": rows,
     }
 
@@ -228,25 +210,32 @@ def format_xfoil_polar(
     rows: list[dict[str, float]],
     ncrit: float = 9.0,
 ) -> str:
-    """Format an XFOIL-compatible ASCII .pol polar table."""
-    exp = int(math.floor(math.log10(max(1.0, re_num))))
-    mant = re_num / (10.0 ** exp)
+    """Write a polar subset. Omit unavailable columns without inventing aerodynamic values."""
+    if not rows or re_num <= 0 or not all(math.isfinite(x) and x >= 0 for x in (re_num, mach, ncrit)):
+        raise ValueError("Invalid polar conditions")
+    if "\n" in name or "\r" in name:
+        raise ValueError("Expected a single-line airfoil name")
+    keys = ["alpha_deg", "cl", "cd"]
+    labels = ["alpha", "CL", "CD"]
+    for key, label in (("cdp", "CDp"), ("cm", "CM"), ("top_xtr", "Top_Xtr"), ("bot_xtr", "Bot_Xtr")):
+        if any(key in row for row in rows):
+            keys.append(key)
+            labels.append(label)
     lines = [
         f" Calculated polar for: {name}",
-        "",
         " 1 1 Reynolds number fixed          Mach number fixed",
-        f" xtrf =   1.000 (top)        1.000 (bottom)",
-        f" Mach =   {mach:6.3f}     Re =   {mant:6.3f} e {exp:d}     Ncrit =   {ncrit:5.3f}",
-        "",
-        "  alpha    CL        CD       CDp       CM     Top_Xtr  Bot_Xtr",
-        " ------ -------- --------- --------- -------- -------- --------",
+        f" Mach = {mach:.17g}     Re = {re_num:.17g}     Ncrit = {ncrit:.17g}",
+        "  " + "   ".join(labels),
+        " ------ -------- ---------",
     ]
-    for r in rows:
-        lines.append(
-            f" {r['alpha_deg']:6.3f} {r['cl']:8.4f} {r['cd']:9.5f} {r.get('cdp', r['cd'] * 0.4):9.5f}"
-            f" {r.get('cm', 0.0):8.4f} {r.get('top_xtr', 0.5):8.4f} {r.get('bot_xtr', 0.8):8.4f}"
-        )
+    for row in rows:
+        if not all(k in row and math.isfinite(row[k]) for k in keys):
+            raise ValueError("Incomplete polar column")
+        if row["cd"] <= 0 or not math.isfinite(row["cl"] / row["cd"]):
+            raise ValueError("Unsupported drag")
+        lines.append(" " + " ".join(f"{row[k]:.17g}" for k in keys))
     return "\n".join(lines) + "\n"
+
 
 
 def parse_ardupilot_param(param_text: str) -> dict[str, Any]:
@@ -290,119 +279,93 @@ def parse_ardupilot_param(param_text: str) -> dict[str, Any]:
     }
 
 
-def parse_px4_log_csv(csv_text: str) -> dict[str, Any]:
-    """Parse PX4 ULog CSV export / ArduPilot DataFlash CSV telemetry rows."""
-    reader = csv.DictReader(io.StringIO(csv_text.strip()))
-    if not reader.fieldnames:
-        return {"valid": False, "rows": 0}
-    fields = [f.strip() for f in reader.fieldnames]
-    rows = []
+def _flight_rows(text: str, blackbox: bool) -> tuple[list[str], list[dict[str, str]], float]:
+    """One decoded time base per file. PX4 timestamp and ArduPilot TimeUS are in µs."""
+    reader = csv.reader(io.StringIO(text), strict=True, skipinitialspace=True)
+    fields: list[str] = []
     for row in reader:
-        parsed = {}
-        for k, v in row.items():
-            if k is None or v is None:
-                continue
-            try:
-                parsed[k.strip()] = float(v.strip())
-            except ValueError:
-                pass
-        if parsed:
-            rows.append(parsed)
-    if not rows:
-        return {"valid": False, "rows": 0}
+        if not row or row[0].startswith("#"):
+            continue
+        if not blackbox or "loopIteration" in (key.strip() for key in row):
+            fields = [key.strip() for key in row]
+            break
+    if len(fields) < 2 or len(fields) != len(set(fields)) or "" in fields:
+        raise ValueError("Missing or duplicate column")
+    scales = {"timestamp": 1e-6, "TimeUS": 1e-6, "time_s": 1.0, "time (us)": 1e-6}
+    if blackbox:
+        scales["time"] = 1e-6
+    clock, = (key for key in fields if key in scales)
+    rows = []
+    previous = -1.0
+    for values in reader:
+        if not values:
+            continue
+        row = dict(zip(fields, values, strict=True))
+        stamp = float(row[clock])
+        if not math.isfinite(stamp) or stamp < 0 or stamp <= previous:
+            raise ValueError("Invalid timestamp sequence")
+        rows.append(row)
+        previous = stamp
+    if len(rows) < 2:
+        raise ValueError("Insufficient samples")
+    duration = (previous - float(rows[0][clock])) * scales[clock]
+    if not duration > 0 or not math.isfinite((len(rows) - 1) / duration):
+        raise ValueError("Unsupported sample interval")
+    return fields, rows, duration
 
-    alt_key = next((k for k in ("alt", "z", "altitude_m", "local_pos_z") if k in rows[0]), None)
-    max_alt = max((abs(r[alt_key]) for r in rows if alt_key in r), default=0.0)
-    t_key = next((k for k in ("timestamp", "time_s", "TimeUS") if k in rows[0]), None)
-    dur_s = 0.0
-    if t_key:
-        vals = [r[t_key] for r in rows if t_key in r]
-        if vals:
-            scale = 1e-6 if ("US" in t_key or max(vals) > 1e5) else 1.0
-            dur_s = (max(vals) - min(vals)) * scale
+
+def _samples(rows: list[dict[str, str]], key: str) -> list[float]:
+    values = [float(row[key]) for row in rows]
+    if not all(map(math.isfinite, values)):
+        raise ValueError("Nonfinite signal")
+    return values
+
+
+def parse_px4_log_csv(csv_text: str) -> dict[str, Any]:
+    """Summarize single-stream decoded PX4/ArduPilot data without guessing axis signs."""
+    try:
+        fields, rows, duration = _flight_rows(csv_text, False)
+        key = next((k for k in ("alt", "Alt", "altitude_m") if k in fields), None)
+        altitude = max(_samples(rows, key)) if key else None
+    except (csv.Error, ValueError, OverflowError) as exc:
+        return {"valid": False, "rows": 0, "error": str(exc)}
     return {
         "valid": True,
         "format": "PX4_ArduPilot_CSV",
         "columns": fields,
         "rows": len(rows),
-        "duration_s": round(dur_s, 4),
-        "max_altitude_m": round(max_alt, 4),
+        "duration_s": duration,
+        "max_altitude_m": altitude,
     }
 
 
 def parse_betaflight_blackbox_csv(csv_text: str) -> dict[str, Any]:
-    """Parse decoded Betaflight Blackbox CSV logs (loop rate, gyro RMS, motors, vbat)."""
-    lines = [ln for ln in csv_text.splitlines() if ln.strip()]
-    header_idx = 0
-    for idx, ln in enumerate(lines):
-        if "loopIteration" in ln or "gyroADC" in ln:
-            header_idx = idx
-            break
-    body = "\n".join(lines[header_idx:])
-    reader = csv.DictReader(io.StringIO(body))
-    if not reader.fieldnames:
-        return {"valid": False, "samples": 0}
-
-    times_us: list[float] = []
-    gyro_sq_sum = 0.0
-    gyro_peak = 0.0
-    motor_keys = [f for f in reader.fieldnames if f and "motor[" in f]
-    motor_max = 0.0
-    vbat_min = 1e9
-    n = 0
-
-    for r in reader:
-        clean = {k.strip().strip('"'): v.strip().strip('"') for k, v in r.items() if k and v is not None}
-        t_val = clean.get("time (us)") or clean.get("time")
-        if t_val is not None:
-            try:
-                times_us.append(float(t_val))
-            except ValueError:
-                pass
-        for g_key in ("gyroADC[0]", "gyroADC[1]", "gyroADC[2]"):
-            if g_key in clean:
-                try:
-                    gv = abs(float(clean[g_key]))
-                    gyro_sq_sum += gv * gv
-                    gyro_peak = max(gyro_peak, gv)
-                except ValueError:
-                    pass
-        for mk in motor_keys:
-            mk_c = mk.strip().strip('"')
-            if mk_c in clean:
-                try:
-                    motor_max = max(motor_max, float(clean[mk_c]))
-                except ValueError:
-                    pass
-        for vk in ("vbatLatest (V)", "vbatLatest"):
-            if vk in clean:
-                try:
-                    vb = float(clean[vk])
-                    if vb > 1.0:
-                        vbat_min = min(vbat_min, vb)
-                except ValueError:
-                    pass
-        n += 1
-
-    if n == 0:
-        return {"valid": False, "samples": 0}
-
-    loop_hz = 0.0
-    if len(times_us) >= 2 and times_us[-1] > times_us[0]:
-        dt_avg = (times_us[-1] - times_us[0]) / max(1, len(times_us) - 1)
-        if dt_avg > 0.0:
-            loop_hz = 1.0e6 / dt_avg
-
+    """Decoded CSV subset. Optional channels without the required units stay unavailable."""
+    try:
+        fields, rows, duration = _flight_rows(csv_text, True)
+        axes = ["gyroADC[0]", "gyroADC[1]", "gyroADC[2]"]
+        samples = [v for key in axes if key in fields for v in _samples(rows, key)]
+        motors = [v for key in fields if key.startswith("motor[") for v in _samples(rows, key)]
+        battery = min(_samples(rows, "vbatLatest (V)")) if "vbatLatest (V)" in fields else None
+        if battery is not None and battery < 0:
+            raise ValueError("Negative battery voltage")
+        rms = math.sqrt(math.fsum(v * v for v in samples) / len(samples)) if samples else None
+        if rms is not None and not math.isfinite(rms):
+            raise ValueError("RMS overflow")
+    except (csv.Error, ValueError, OverflowError) as exc:
+        return {"valid": False, "samples": 0, "error": str(exc)}
     return {
         "valid": True,
         "format": "Betaflight_Blackbox_CSV",
-        "samples": n,
-        "loop_rate_hz": round(loop_hz, 2),
-        "gyro_rms_dps": round(math.sqrt(gyro_sq_sum / max(1, 3 * n)), 4),
-        "gyro_peak_dps": round(gyro_peak, 4),
-        "motor_max_cmd": round(motor_max, 2),
-        "vbat_min_v": round(vbat_min if vbat_min < 1e8 else 0.0, 3),
+        "samples": len(rows),
+        "duration_s": duration,
+        "loop_rate_hz": (len(rows) - 1) / duration,
+        "gyro_rms_dps": rms,
+        "gyro_peak_dps": max(map(abs, samples), default=None),
+        "motor_max_cmd": max(motors, default=None),
+        "vbat_min_v": battery,
     }
+
 
 
 def export_paraview_pvd(
@@ -416,8 +379,10 @@ def export_paraview_pvd(
         '  <Collection>',
     ]
     for t_val, fname in timesteps_and_files:
-        safe_f = escape(str(fname))
-        lines.append(f'    <DataSet timestep="{float(t_val):.6f}" group="" part="0" file="{safe_f}"/>')
+        t = float(t_val)
+        if not math.isfinite(t) or not isinstance(fname, str) or not fname or any(ord(ch) < 32 for ch in fname):
+            raise ValueError("ParaView collection entries require finite times and nonempty file names without controls")
+        lines.append(f'    <DataSet timestep="{t:.17g}" group="" part="0" file={quoteattr(fname)}/>')
     lines.extend(["  </Collection>", "</VTKFile>"])
     xml_out = "\n".join(lines) + "\n"
     if pvd_path is not None:

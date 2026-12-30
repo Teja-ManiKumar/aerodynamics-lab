@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED: %s (line %d)\n", #cond, __LINE__); return 1; } } while (0)
 
@@ -34,14 +35,25 @@ int main() {
     CHECK(hr.valid && hr.gamma_eff < 1.38 && hr.real_gas_stagnation_t_k < hr.ideal_gas_stagnation_t_k);
     CHECK(hr.normal_shock_density_ratio > 6.0 && hr.y_o_atom > 0.01 && hr.total_stagnation_heat_w_cm2 > 10.0);
 
-    // 3. 2-Phase Eulerian VOF Seaplane Free-Surface Planing & Spray
+    // 3. Prescribed-surface seaplane planing screen
     lab::VofPlaningParams vp;
     vp.speed_m_s = 14.5; vp.trim_deg = 5.5; vp.deadrise_deg = 18.0;
     const auto vr = lab::solve_vof_seaplane_planing(vp);
-    std::printf("VOF_PLANING Cv=%.2f L_vof=%.1fN L_sav=%.1fN agree=%.1f%% wet=%.2fm crest=%.4fm\n",
+    std::printf("PLANING_SCREEN Cv=%.2f lift=%.1fN reference=%.1fN difference=%.1f%% wet=%.2fm crest=%.4fm\n",
                 vr.froude_beam, vr.vof_hydro_lift_n, vr.savitsky_lift_n,
-                vr.vof_savitsky_agreement_pct, vr.spray_root_wetting_m, vr.wave_crest_m);
+                vr.lift_difference_pct_of_reference, vr.spray_root_wetting_m, vr.wave_crest_m);
     CHECK(vr.valid && vr.vof_hydro_lift_n > 20.0 && vr.vof_hydro_drag_n > 1.0 && !vr.free_surface_eta_m.empty());
+    CHECK(std::abs(vr.froude_beam - 14.5 / std::sqrt(9.81 * 0.24)) < 1e-12);
+    CHECK(std::abs(vr.lift_difference_pct_of_reference -
+                   100.0 * std::abs(vr.vof_hydro_lift_n / vr.savitsky_lift_n - 1.0)) < 1e-12);
+    vp.trim_deg = 0.0;
+    CHECK(!lab::solve_vof_seaplane_planing(vp).valid);
+    vp.trim_deg = 5.5;
+    vp.speed_m_s = std::numeric_limits<double>::infinity();
+    CHECK(!lab::solve_vof_seaplane_planing(vp).valid);
+    vp.speed_m_s = 14.5;
+    vp.nz = 49;
+    CHECK(!lab::solve_vof_seaplane_planing(vp).valid);
 
     // 4. Composite Hygrothermal Swelling + Norton-Bailey Creep
     lab::HygrothermalCreepParams hcp;

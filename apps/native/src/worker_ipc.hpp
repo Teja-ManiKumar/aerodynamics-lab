@@ -100,6 +100,9 @@ public:
     // Poll async Python solver output into trajectory/metrics when finished
     bool poll_completed_results(LiveEvidenceSummary &summary);
     static std::string compute_trajectory_result_digest_v4(const LiveEvidenceSummary &summary);
+    static std::string compute_trajectory_result_digest_v5(const LiveEvidenceSummary &summary);
+    // True means an event was delivered, including a failed rebuild.
+    // Geometry authority is determined by the resulting cache.
     bool consume_pending_occt_mesh(FreeformBrepCache &cache);
     bool consume_pending_cfd_fea(EmbeddedCfdFeaCache &cache);
     const std::filesystem::path &repo_root() const { return repo_root_; }
@@ -120,13 +123,19 @@ public:
     bool cancel_active_job();
 
     std::string build_project_payload_json(const AircraftDesignParams &params) const;
+    std::string build_rotorcraft_flight_json(const AircraftDesignParams &params,
+                                             const LiveEvidenceSummary &summary, double wing_area_m2) const;
+    std::string build_fixed_wing_flight_json(const AircraftDesignParams &params,
+                                            const LiveEvidenceSummary &summary) const;
     std::string build_part_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_drawing_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_assembly_step_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
     std::string build_ewis_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary, const std::filesystem::path &export_dir) const;
-    std::string build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const;
-    std::string build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const;
-    std::string build_compare_payload_json(const AircraftDesignParams &params, const LiveEvidenceSummary &summary) const;
+    std::string build_example_ecad_payload_json(const std::filesystem::path &export_dir) const;
+    std::string build_example_drawing_mbd_payload_json(const std::filesystem::path &export_dir) const;
+    static std::string build_compare_payload_json(const LiveEvidenceSummary &flight,
+                                                  const std::string &engineering_input_sha256,
+                                                  const std::string &measurement_json);
     enum class InventionExperimentMode {
         AuthoritativeProject = 0,
         SyntheticConceptScreening = 1,
@@ -169,6 +178,7 @@ public:
     static bool load_project_payload_json(const std::string &json_text, AircraftDesignParams &params);
 
 private:
+    void publish_native_flight(const LiveEvidenceSummary &summary, bool ok, std::string message);
     void append_log(const std::string &line);
 
     std::filesystem::path repo_root_;
@@ -181,6 +191,10 @@ private:
     std::string active_revision_id_;
     int active_doc_revision_ = 1;
     WorkerJobContext last_result_ctx_;
+    WorkerJobContext occt_result_ctx_;
+    WorkerJobContext cfd_result_ctx_;
+    std::string occt_failure_;
+    std::string occt_failed_feature_;
     std::string last_result_cmd_;
     std::string last_result_job_id_;
     std::atomic<std::uint64_t> job_seq_{0};

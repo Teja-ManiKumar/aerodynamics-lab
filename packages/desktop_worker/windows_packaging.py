@@ -24,6 +24,11 @@ _PLATFORM_BIN_FORMATS: dict[str, tuple[str, ...]] = {
     "macos": ("Mach-O", "Mach-O-Fat"),
 }
 
+OFFLINE_SERVICE_TREE_ITEMS = (
+    "apps/api/app/services",
+    "apps/api/requirements.lock",
+)
+
 PACKAGE_TREE_ITEMS = (
     "apps/native/CMakeLists.txt",
     "apps/native/src",
@@ -32,10 +37,10 @@ PACKAGE_TREE_ITEMS = (
     "apps/desktop/project.godot",
     "apps/desktop/lab_engineering.gdextension",
     "apps/desktop/requirements-cad.lock",
-    "apps/api/app/services",
-    "apps/api/requirements.lock",
+    *OFFLINE_SERVICE_TREE_ITEMS,
     "packages/engineering-core",
     "packages/desktop_worker",
+    "packages/aerolab",
     "packages/physics",
     "packages/geometry",
     "packages/optimization",
@@ -47,6 +52,8 @@ PACKAGE_TREE_ITEMS = (
     "data/airfoils",
     "data/benchmarks/public",
     "data/components",
+    "data/community_hub_index.json",
+    "examples/bundles",
     "data/designs",
     "data/failure_examples",
     "data/research/frozen_protocols.json",
@@ -127,12 +134,14 @@ def _is_safe_rel_posix_path(rel_path: str) -> bool:
     return all(part not in ("", ".", "..") for part in parts)
 
 
-def _is_unsafe_link(path: Path) -> bool:
+def _is_unsafe_link(path: Path, *, missing_is_unsafe: bool = True) -> bool:
     """Detect symlinks and Windows junctions/reparse points without following targets."""
     if path.is_symlink() or os.path.islink(path):
         return True
     try:
         st = path.lstat()
+    except FileNotFoundError:
+        return missing_is_unsafe
     except OSError:
         return True
     if stat.S_ISLNK(st.st_mode):
@@ -170,6 +179,20 @@ def _resolve_git_commit(repo_root: Path) -> str | None:
     except (OSError, subprocess.SubprocessError):
         pass
     return None
+
+
+def _source_dirty(repo_root: Path) -> bool | None:
+    """A HEAD label alone does not identify the contents of a modified checkout."""
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=repo_root, capture_output=True, timeout=15, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(status.stdout.strip())
 
 
 def _load_build_sbom():
@@ -611,9 +634,32 @@ def stage_standalone_package(
     verify_runtime: bool = False,
     runtime_verification: dict[str, Any] | None = None,
     source_commit: str | None = None,
+    native_executable: Path | None = None,
+    release_id: str | None = None,
 ) -> dict[str, Any]:
     """Assemble a standalone offline distribution without HTTP or dev-checkout dependencies."""
     target_dir = Path(target_dir).resolve()
+    repo_root = Path(repo_root).resolve()
+    checked_out = _resolve_git_commit(repo_root)
+    if source_commit is not None and (
+        not re.fullmatch(r"[0-9a-f]{40}", source_commit) or (checked_out and source_commit != checked_out)
+    ):
+        raise ValueError("Invalid source commit or mismatch with checked-out revision")
+    if release_id is not None and native_executable is None:
+        raise ValueError("A named release requires an explicit native executable")
+    eff_commit = source_commit or checked_out
+    dirty = _source_dirty(repo_root)
+    if target_dir == repo_root or target_dir in repo_root.parents or any(
+        target_dir.is_relative_to(repo_root / rel) for rel in PACKAGE_TREE_ITEMS
+    ):
+        raise ValueError("Package destination overlaps the source payload")
+    if native_executable is not None:
+        native_executable = Path(native_executable)
+        if not native_executable.is_file():
+            raise FileNotFoundError(native_executable)
+        if native_executable.is_symlink() or native_executable.resolve().is_relative_to(target_dir):
+            raise ValueError("Select a regular executable outside the staging directory")
+        native_executable = native_executable.resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
 
     staged_files: list[dict[str, str]] = []
@@ -630,7 +676,7 @@ def stage_standalone_package(
             shutil.copytree(
                 src,
                 dst,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".godot"),
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".godot", "CMakeFiles", "build"),
                 symlinks=False,
             )
             for item in sorted(dst.rglob("*")):
@@ -649,7 +695,12 @@ def stage_standalone_package(
         (("apps/native/build/AerodynamicsLab.exe", "apps/native/build/Release/AerodynamicsLab.exe"), "AerodynamicsLab.exe"),
         (("apps/native/build/AerodynamicsLab",), "AerodynamicsLab"),
     ):
-        native_bin = next((repo_root / cand for cand in binary_rel_candidates if (repo_root / cand).is_file()), None)
+        if native_executable is not None:
+            if (native_executable.suffix.lower() == ".exe") != staged_name.endswith(".exe"):
+                continue
+            native_bin = native_executable
+        else:
+            native_bin = next((repo_root / cand for cand in binary_rel_candidates if (repo_root / cand).is_file()), None)
         if native_bin is not None:
             dst_bin = target_dir / staged_name
             shutil.copy2(native_bin, dst_bin)
@@ -681,14 +732,7 @@ def stage_standalone_package(
     staged_files.append({"path": "NOTICE_STANDALONE.txt", "sha256": _file_sha256(notice_path)})
 
     win_install = target_dir / "install_windows.ps1"
-    win_install.write_text(
-        "# Aerodynamics Lab Standalone Offline Windows Installer\n"
-        "$dest = Join-Path $env:LOCALAPPDATA 'AerodynamicsLab'\n"
-        "New-Item -ItemType Directory -Force -Path $dest | Out-Null\n"
-        "Copy-Item -Path (Join-Path $PSScriptRoot '*') -Destination $dest -Recurse -Force\n"
-        "Write-Host \"Installed Aerodynamics Lab offline to $dest\"\n",
-        encoding="utf-8",
-    )
+    shutil.copyfile(repo_root / "scripts/install_windows_offline.ps1", win_install)
     staged_files.append({"path": "install_windows.ps1", "sha256": _file_sha256(win_install)})
 
     lin_install = target_dir / "install_linux.sh"
@@ -758,18 +802,34 @@ def stage_standalone_package(
         )
 
     staged_py_caps = ["exact_occt_brep", "step_export", "python_scientific_worker"] if has_occt_files else []
+    # The checkout identifies staged sources. A binary found in an ignored
+    # build directory may come from a completely different checkout.
+    distribution_kind = "source_payload_stage"
+    if native_binary_bundled:
+        distribution_kind = (
+            "runnable_release_candidate"
+            if native_executable is not None and binary_arch_info["valid"]
+            else "unverified_native_stage"
+        )
     supported_native = (
         ["v2_document", "parametric_cad", "native_vlm", "native_cfd", "native_fea", "native_rk4", "peer_bundle"]
-        if native_binary_bundled
+        if distribution_kind == "runnable_release_candidate"
         else []
     )
-    eff_commit = source_commit or _resolve_git_commit(repo_root)
+    if checked_out and (checked_out != _resolve_git_commit(repo_root) or dirty != _source_dirty(repo_root)):
+        raise RuntimeError("Source revision changed while staging the package")
 
     manifest = {
         "schema_version": "1.0",
         "package_mode": "standalone_offline_desktop",
-        "distribution_kind": "runnable_release_candidate" if native_binary_bundled else "source_payload_stage",
+        "distribution_kind": distribution_kind,
+        "native_selection": "explicit" if native_executable else ("discovered" if native_binary_bundled else "absent"),
+        "source_commit_scope": "staged_sources_only",
         "source_commit": eff_commit,
+        "source_worktree_dirty": dirty,
+        "source_revision_origin": "git" if checked_out else ("declared" if eff_commit else "unknown"),
+        "release_id": release_id,
+        "native_executable_sha256": _file_sha256(target_dir / staged_binary_rel) if staged_binary_rel else None,
         "target_platform": eff_platform,
         "target_arch": eff_arch,
         "http_server_required": False,
@@ -985,7 +1045,7 @@ def verify_staged_package_integrity(
             continue
 
         p = pkg / norm_rel
-        if _is_unsafe_link(p):
+        if _is_unsafe_link(p, missing_is_unsafe=False):
             mismatches.append(f"symlink_refused:{rel}")
             continue
         try:
@@ -1035,6 +1095,8 @@ def verify_staged_package_integrity(
         norm_exe = PurePosixPath(exe_rel).as_posix()
         if norm_exe not in manifest_map:
             mismatches.append(f"executable_not_in_verified_manifest:{exe_rel}")
+        if "native_executable_sha256" in manifest and manifest["native_executable_sha256"] != manifest_map.get(norm_exe):
+            mismatches.append("native_executable_hash_disagreement")
         b_info = _inspect_binary_arch(pkg / norm_exe)
         expected_formats = _PLATFORM_BIN_FORMATS.get(str(manifest.get("target_platform") or ""))
         if not b_info.get("valid"):

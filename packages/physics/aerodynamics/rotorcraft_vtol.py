@@ -263,8 +263,12 @@ def run_vtol_transition_corridor(
     direction: str = "hover_to_cruise",
 ) -> dict[str, Any]:
     """Simulate coupled hover->cruise or cruise->hover VTOL transition with thermal derating and stall corridor check."""
-    if mass_kg <= 0.0 or wing_area_m2 <= 0.0 or duration_s <= 0.0 or dt_s <= 0.0:
+    if not all(math.isfinite(x) and x > 0 for x in (
+        mass_kg, wing_area_m2, max_rotor_thrust_n, duration_s, dt_s,
+    )):
         raise ValueError("VTOL parameters must be positive and finite")
+    if not math.isfinite(ambient_temp_c) or not math.isfinite(motor_max_temp_c):
+        raise ValueError("VTOL temperatures must be finite")
     if direction not in ("hover_to_cruise", "cruise_to_hover"):
         raise ValueError(f"Unsupported VTOL transition direction {direction!r}")
     steps = max(2, math.ceil(duration_s / dt_s))
@@ -381,6 +385,7 @@ def run_helicopter_autorotation_mission(
     rotor_radius_m: float = 0.72,
     rotor_inertia_kg_m2: float = 0.14,
     initial_altitude_m: float = 32.0,
+    initial_vertical_speed_m_s: float = -5.2,
     initial_rpm: float = 1650.0,
     min_safe_rpm: float = 950.0,
     flare_altitude_m: float = 7.0,
@@ -389,21 +394,26 @@ def run_helicopter_autorotation_mission(
     duration_s: float = 12.0,
 ) -> dict[str, Any]:
     """Simulate unpowered helicopter autorotation descent + collective flare with RPM stall and sink limits."""
-    if mass_kg <= 0.0 or rotor_radius_m <= 0.0 or rotor_inertia_kg_m2 <= 0.0 or dt_s <= 0.0:
-        raise ValueError("Autorotation helicopter parameters must be positive")
+    if not all(math.isfinite(x) and x > 0 for x in (
+        mass_kg, rotor_radius_m, rotor_inertia_kg_m2, initial_altitude_m,
+        initial_rpm, min_safe_rpm, max_touchdown_sink_m_s, duration_s, dt_s,
+    )):
+        raise ValueError("Autorotation helicopter parameters must be positive and finite")
+    if not math.isfinite(initial_vertical_speed_m_s) or not math.isfinite(flare_altitude_m) or flare_altitude_m < 0:
+        raise ValueError("Invalid vertical speed or flare altitude")
     z = float(initial_altitude_m)
-    vz = -5.2
+    vz = initial_vertical_speed_m_s  # z up, negative during descent
     omega = initial_rpm * 2.0 * math.pi / 60.0
     disk_area = math.pi * rotor_radius_m * rotor_radius_m
-    steps = max(2, math.ceil(duration_s / dt_s))
+    steps = math.ceil(duration_s / dt_s)
 
     times, xs, ys, zs, qs, rpms, sinks = [], [], [], [], [], [], []
     verdict = "NO_MODELED_LIMIT_BREACHED"
     abort_reason: str | None = None
-    touchdown_sink = 0.0
+    touchdown_sink = None
 
     for idx in range(steps + 1):
-        t = round(idx * dt_s, 4)
+        t = min(idx * dt_s, duration_s)
         rpm = omega * 60.0 / (2.0 * math.pi)
         times.append(t)
         xs.append(round(4.5 * t, 4))  # gentle forward autorotative glide
@@ -426,6 +436,11 @@ def run_helicopter_autorotation_mission(
                 abort_reason = f"Hard autorotation landing sink={touchdown_sink:.2f} > {max_touchdown_sink_m_s:.2f} m/s"
             break
 
+        if idx == steps or t >= duration_s:
+            verdict = "INCONCLUSIVE"
+            abort_reason = "Simulation ended before touchdown"
+            break
+
         # Collective increases in flare below flare_altitude_m; autorotative windmill torque recovers/drains omega
         in_flare = z <= flare_altitude_m
         v_tip = omega * rotor_radius_m
@@ -438,17 +453,18 @@ def run_helicopter_autorotation_mission(
         windmill_power = max(0.0, -vz) * thrust_n * 0.88
         profile_power = 0.125 * 1.225 * solidity * cd0_eff * disk_area * (v_tip ** 3)
         domega = (windmill_power - profile_power) / (rotor_inertia_kg_m2 * max(1.0, omega))
-        omega = max(1.0, omega + domega * dt_s)
-        vz = vz + az * dt_s
-        z = z + vz * dt_s
+        step_s = min(dt_s, duration_s - t)
+        omega = max(1.0, omega + domega * step_s)
+        vz += az * step_s
+        z += vz * step_s
 
     return {
         "schema_version": "1.0",
         "aircraft_family": "helicopter",
-        "status": "failed" if abort_reason else "completed",
+        "status": {"FAIL": "failed", "INCONCLUSIVE": "incomplete"}.get(verdict, "completed"),
         "verdict": verdict,
         "abort_reason": abort_reason,
-        "touchdown_sink_m_s": round(touchdown_sink, 3),
+        "touchdown_sink_m_s": None if touchdown_sink is None else round(touchdown_sink, 3),
         "min_observed_rpm": min(rpms),
         "telemetry": {
             "t": times,

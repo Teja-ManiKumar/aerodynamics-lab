@@ -1,4 +1,6 @@
 #include "pro_panels_ui.hpp"
+#include "ui_drag.hpp"
+#include "cad_mesh_builder.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "lab/control_compiler_pro.hpp"
 #include "lab/ecosystem_bridges.hpp"
@@ -13,8 +15,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -33,12 +40,6 @@ struct VisualCtrlNode {
     int in1 = -1;
 };
 
-struct SheetAnnotation {
-    std::string label;
-    float nx = 0.5f; // normalized sheet coord [0..1]
-    float ny = 0.5f;
-};
-
 } // namespace
 
 void rebuild_isosurface_and_vectors(
@@ -46,144 +47,46 @@ void rebuild_isosurface_and_vectors(
     const AircraftDesignParams &params,
     EmbeddedCfdFeaCache &cache,
     ViewportGL *viewport) {
-    cache.isosurface_verts.clear();
-    cache.isosurface_indices.clear();
+    build_volume_marching_tets_isosurface(scene, params, cache, viewport);
     cache.velocity_cone_lines.clear();
-
-    // 1. Marching-triangle volumetric ribbon iso-surface extruded along surface normals
-    const float thr = params.iso_threshold;
-    const float span_col = std::max(0.05f, params.scalar_range_max - params.scalar_range_min);
-    const float tnorm = std::clamp((thr - params.scalar_range_min) / span_col, 0.0f, 1.0f);
-    const float cr = std::clamp(1.6f * tnorm, 0.1f, 0.95f);
-    const float cg = std::clamp(1.0f - std::abs(tnorm - 0.5f) * 1.6f, 0.15f, 0.92f);
-    const float cb = std::clamp(1.6f * (1.0f - tnorm), 0.1f, 0.95f);
-
-    const std::size_t nt = scene.indices.size() / 3;
-    for (std::size_t ti = 0; ti < nt; ++ti) {
-        const std::uint32_t ids[3]{scene.indices[3 * ti], scene.indices[3 * ti + 1], scene.indices[3 * ti + 2]};
-        std::array<MeshVertex, 3> crossings{};
-        int cc = 0;
-        for (int e = 0; e < 3; ++e) {
-            const auto &va = scene.vertices[ids[e]];
-            const auto &vb = scene.vertices[ids[(e + 1) % 3]];
-            const float fa = va.cp - thr;
-            const float fb = vb.cp - thr;
-            if ((fa <= 0.0f && fb > 0.0f) || (fa >= 0.0f && fb < 0.0f)) {
-                const float alpha = std::clamp(std::abs(fa) / std::max(1e-6f, std::abs(fb - fa)), 0.0f, 1.0f);
-                MeshVertex mv{};
-                mv.px = va.px + alpha * (vb.px - va.px);
-                mv.py = va.py + alpha * (vb.py - va.py);
-                mv.pz = va.pz + alpha * (vb.pz - va.pz);
-                mv.nx = va.nx + alpha * (vb.nx - va.nx);
-                mv.ny = va.ny + alpha * (vb.ny - va.ny);
-                mv.nz = va.nz + alpha * (vb.nz - va.nz);
-                const float nl = std::max(1e-5f, std::sqrt(mv.nx * mv.nx + mv.ny * mv.ny + mv.nz * mv.nz));
-                mv.nx /= nl; mv.ny /= nl; mv.nz /= nl;
-                mv.r = cr; mv.g = cg; mv.b = cb; mv.cp = thr;
-                crossings[cc++] = mv;
-                if (cc == 2) break;
-            }
-        }
-        if (cc == 2) {
-            const std::uint32_t base = static_cast<std::uint32_t>(cache.isosurface_verts.size());
-            const float h_ext = 0.032f;
-            MeshVertex v0 = crossings[0], v1 = crossings[1];
-            MeshVertex v2 = crossings[1], v3 = crossings[0];
-            v2.px += v2.nx * h_ext; v2.py += v2.ny * h_ext; v2.pz += v2.nz * h_ext;
-            v3.px += v3.nx * h_ext; v3.py += v3.ny * h_ext; v3.pz += v3.nz * h_ext;
-            cache.isosurface_verts.push_back(v0);
-            cache.isosurface_verts.push_back(v1);
-            cache.isosurface_verts.push_back(v2);
-            cache.isosurface_verts.push_back(v3);
-            cache.isosurface_indices.insert(cache.isosurface_indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-        }
-    }
-
-    // 2. Build 3D Velocity Arrow Cones from solved volumetric velocity field (or surface-tangent fallback when unsolved)
-    const std::size_t step = std::max<std::size_t>(1, scene.vertices.size() / 42);
-    const float u_scale = std::clamp(params.airspeed_m_s / 240.0f, 0.04f, 0.16f);
-    const float aoa = params.alpha_deg * 3.14159265f / 180.0f;
-    const float fx0 = std::cos(aoa), fz0 = std::sin(aoa);
     const auto &vr = cache.viscous_res;
-    const bool has_vol_vel = cache.has_viscous_3d && vr.valid && vr.nx >= 2 && vr.ny >= 2 && vr.nz >= 2 &&
-                             vr.field_u.size() == static_cast<std::size_t>(vr.nx * vr.ny * vr.nz);
-    const bool has_unstruct_vel = !cache.last_unstruct_rans.cell_vel_m_s.empty() &&
-                                  cache.last_unstruct_rans.cell_vel_m_s.size() == cache.last_cfd_mesh.cells.size();
-    for (std::size_t vi = 0; vi < scene.vertices.size(); vi += step) {
-        const auto &v = scene.vertices[vi];
-        const float px = v.px + v.nx * 0.025f;
-        const float py = v.py + v.ny * 0.025f;
-        const float pz = v.pz + v.nz * 0.025f;
-        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
-        float spd_mag = params.airspeed_m_s;
-        bool sampled_solved = false;
-        if (has_vol_vel) {
-            const float dx = (vr.domain_max_m[0] - vr.domain_min_m[0]) / static_cast<float>(vr.nx);
-            const float dy = (vr.domain_max_m[1] - vr.domain_min_m[1]) / static_cast<float>(vr.ny);
-            const float dz = (vr.domain_max_m[2] - vr.domain_min_m[2]) / static_cast<float>(vr.nz);
-            if (dx > 1e-6f && dy > 1e-6f && dz > 1e-6f) {
-                const int ix = std::clamp(static_cast<int>((px - vr.domain_min_m[0]) / dx), 0, vr.nx - 1);
-                const int iy = std::clamp(static_cast<int>((py - vr.domain_min_m[1]) / dy), 0, vr.ny - 1);
-                const int iz = std::clamp(static_cast<int>((pz - vr.domain_min_m[2]) / dz), 0, vr.nz - 1);
-                const std::size_t id = static_cast<std::size_t>((ix * vr.ny + iy) * vr.nz + iz);
-                tx = vr.field_u[id]; ty = vr.field_v[id]; tz = vr.field_w[id];
-                const float vm = std::sqrt(tx * tx + ty * ty + tz * tz);
-                if (vm > 1e-4f) {
-                    tx /= vm; ty /= vm; tz /= vm;
-                    spd_mag = vm;
-                    sampled_solved = true;
-                }
-            }
-        } else if (has_unstruct_vel) {
-            double best_d2 = 1e18;
-            int best_c = -1;
-            const int nc = static_cast<int>(cache.last_cfd_mesh.cells.size());
-            for (int ci = 0; ci < nc; ++ci) {
-                const auto &cc = cache.last_cfd_mesh.cells[ci].centroid_m;
-                const double d2 = (cc[0] - px) * (cc[0] - px) + (cc[1] - py) * (cc[1] - py) + (cc[2] - pz) * (cc[2] - pz);
-                if (d2 < best_d2) { best_d2 = d2; best_c = ci; }
-            }
-            if (best_c >= 0) {
-                const auto &cv = cache.last_unstruct_rans.cell_vel_m_s[best_c];
-                const double vm = std::sqrt(cv[0] * cv[0] + cv[1] * cv[1] + cv[2] * cv[2]);
-                if (vm > 1e-4) {
-                    tx = static_cast<float>(cv[0] / vm);
-                    ty = static_cast<float>(cv[1] / vm);
-                    tz = static_cast<float>(cv[2] / vm);
-                    spd_mag = static_cast<float>(vm);
-                    sampled_solved = true;
-                }
-            }
+    const auto &ur = cache.last_unstruct_rans;
+    const bool current = cache.has_field && cache.design_rev_hash == compute_design_revision_hash(params);
+    const bool structured = current && cache.has_viscous_3d && lab::has_complete_viscous_field(vr);
+    const bool conformal = current && !cache.has_viscous_3d && cache.last_cfd_mesh.valid &&
+                           ur.valid && !ur.nonfinite_detected && ur.cell_vel_m_s.size() == cache.last_cfd_mesh.cells.size();
+    const std::size_t count = structured ? vr.field_u.size() : conformal ? ur.cell_vel_m_s.size() : 0;
+    // Thin the samples for display only. Origins and directions come from the same
+    // solver cell. Arrow lengths are scaled and capped, not a quantitative legend.
+    const auto step = std::max<std::size_t>(1, (count + 95) / 96);
+    for (std::size_t i = 0; i < count; i += step) {
+        if (structured && vr.field_solid[i]) continue;
+        std::array<float, 3> p{}, v{};
+        if (structured) v = {vr.field_u[i], vr.field_v[i], vr.field_w[i]};
+        for (int d = 0; d < 3; ++d) {
+            p[d] = static_cast<float>(structured ? vr.cell_centroids_m[i][d] : cache.last_cfd_mesh.cells[i].centroid_m[d]);
+            if (!structured) v[d] = static_cast<float>(ur.cell_vel_m_s[i][d]);
         }
-        if (!sampled_solved) {
-            const float dot_n = fx0 * v.nx + fz0 * v.nz;
-            tx = fx0 - dot_n * v.nx;
-            ty = -dot_n * v.ny;
-            tz = fz0 - dot_n * v.nz;
-            const float tl = std::max(1e-4f, std::sqrt(tx * tx + ty * ty + tz * tz));
-            tx /= tl; ty /= tl; tz /= tl;
+        const float speed = std::hypot(v[0], v[1], v[2]);
+        if (!(speed > 0) || !std::isfinite(speed) || !std::isfinite(p[0]) ||
+            !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
+        const float len = std::min(0.18f, speed * 0.003f);
+        for (auto &x : v) x /= speed;
+        std::array<float, 3> side = std::abs(v[2]) < 0.8f ? std::array<float, 3>{-v[1], v[0], 0}
+                                                        : std::array<float, 3>{0, -v[2], v[1]};
+        const float scale = 0.12f * len / std::hypot(side[0], side[1], side[2]);
+        const EdgeVertex tip{p[0] + len*v[0], p[1] + len*v[1], p[2] + len*v[2], 0.95f, 0.35f, 0.12f};
+        auto &lines = cache.velocity_cone_lines;
+        lines.push_back({p[0], p[1], p[2], 0.12f, 0.7f, 0.96f});
+        lines.push_back(tip);
+        for (float sign : {-1.f, 1.f}) {
+            lines.push_back(tip);
+            lines.push_back({tip.px - 0.28f*len*v[0] + sign*scale*side[0],
+                             tip.py - 0.28f*len*v[1] + sign*scale*side[1],
+                             tip.pz - 0.28f*len*v[2] + sign*scale*side[2], 0.95f, 0.35f, 0.12f});
         }
-        const float rel_v = sampled_solved ? std::clamp(spd_mag / std::max(1.0f, params.airspeed_m_s), 0.35f, 1.8f)
-                                           : (1.0f - 0.35f * v.cp);
-        const float spd = u_scale * rel_v;
-        const float ex = px + tx * spd, ey = py + ty * spd, ez = pz + tz * spd;
-        const float c_v = std::clamp(0.5f + 0.4f * (1.0f - v.cp), 0.15f, 0.98f);
-        cache.velocity_cone_lines.push_back({px, py, pz, 0.12f, c_v, 0.96f});
-        cache.velocity_cone_lines.push_back({ex, ey, ez, 0.95f, 0.35f, 0.12f});
-        // Arrowhead cone barbs
-        const float back = 0.28f * spd;
-        const float bx = ex - tx * back, by = ey - ty * back, bz = ez - tz * back;
-        const float side = 0.12f * spd;
-        cache.velocity_cone_lines.push_back({ex, ey, ez, 0.95f, 0.35f, 0.12f});
-        cache.velocity_cone_lines.push_back({bx + v.nx * side, by + v.ny * side + side * 0.5f, bz + v.nz * side, 0.95f, 0.35f, 0.12f});
-        cache.velocity_cone_lines.push_back({ex, ey, ez, 0.95f, 0.35f, 0.12f});
-        cache.velocity_cone_lines.push_back({bx - v.nx * side, by - v.ny * side - side * 0.5f, bz - v.nz * side, 0.95f, 0.35f, 0.12f});
     }
-
-    if (viewport) {
-        viewport->upload_isosurface(cache.isosurface_verts, cache.isosurface_indices);
-        viewport->upload_velocity_vectors(cache.velocity_cone_lines);
-    }
+    if (viewport) viewport->upload_velocity_vectors(cache.velocity_cone_lines);
 }
 
 void draw_unified_workflow_panel(
@@ -197,7 +100,9 @@ void draw_unified_workflow_panel(
     std::string &export_banner,
     const std::function<void()> &rebuild_cb,
     const std::function<void()> &run_cfd_fea_cb,
-    const std::function<void()> &run_conformal_cb) {
+    const std::function<void()> &run_conformal_cb,
+    const std::function<void()> &export_viscous_pvd,
+    const std::function<void()> &draw_transient_pressure) {
     if (!params.open_unified_workflow) return;
     if (!ImGui::Begin("CAE Workflow & Post-Processor", &params.open_unified_workflow)) {
         ImGui::End();
@@ -237,6 +142,8 @@ void draw_unified_workflow_panel(
     if (ImGui::Checkbox("3D XYZ Transform Gizmo", &params.show_transform_gizmo)) {
         // viewport reads params directly
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Moves the reference gizmo only. Dragging Z on a freeform part edits feature depth.");
     if (params.show_transform_gizmo) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(70.0f);
@@ -244,21 +151,23 @@ void draw_unified_workflow_panel(
         ImGui::Combo("##GizAx", &params.gizmo_axis, axes, 3);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(160.0f);
-        ImGui::DragFloat3("Offset (m)", params.transform_offset_m.data(), 0.005f, -2.0f, 2.0f, "%.3f");
+        ImGui::DragFloat3("Offset (m)", params.transform_offset_m.data(), 0.005f, -2.0f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SameLine();
         if (ImGui::SmallButton("Zero")) params.transform_offset_m = {0.0f, 0.0f, 0.0f};
     }
 
     if (ImGui::Checkbox("Volumetric Iso-Surface", &params.show_isosurface)) {
         build_volume_marching_tets_isosurface(scene, params, cache, viewport);
-        if (cache.isosurface_indices.empty()) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
+        if (params.show_isosurface && cache.isosurface_indices.empty())
+            export_banner = "No solved volume crossing for this Cp threshold.";
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(130.0f);
     if (ImGui::SliderFloat("Iso Cp", &params.iso_threshold, -1.2f, 0.8f, "%.2f")) {
         params.show_isosurface = true;
         build_volume_marching_tets_isosurface(scene, params, cache, viewport);
-        if (cache.isosurface_indices.empty()) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
+        if (params.show_isosurface && cache.isosurface_indices.empty())
+            export_banner = "No solved volume crossing for this Cp threshold.";
     }
     ImGui::SameLine();
     if (ImGui::Checkbox("3D Velocity Cones", &params.show_velocity_vectors)) {
@@ -266,13 +175,17 @@ void draw_unified_workflow_panel(
             rebuild_isosurface_and_vectors(scene, params, cache, viewport);
         }
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Sampled solver cell velocities. Arrow lengths are scaled and capped for display.");
     ImGui::SameLine();
-    ImGui::Checkbox("Lock Colorbar", &params.lock_scalar_range);
+    bool range_changed = ImGui::Checkbox("Lock Colorbar", &params.lock_scalar_range);
     if (params.lock_scalar_range) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(140.0f);
-        ImGui::DragFloatRange2("Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -3.0f, 3.0f, "%.2f", "%.2f");
+        range_changed |= ImGui::DragFloatRange2("Range", &params.scalar_range_min, &params.scalar_range_max,
+                                               0.05f, -5.0f, 1000.0f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
+    if (range_changed) rebuild_cb();
 
     // CAD Mouse Navigation Preset + Live Polar + Peer Share + C++20 Bridges
     ImGui::SetNextItemWidth(120.0f);
@@ -282,43 +195,19 @@ void draw_unified_workflow_panel(
         params.nav_preset = static_cast<CadNavPreset>(nav_i);
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140.0f);
-    if (!cache.transient_cp_frames.empty()) {
-        const int max_fr = static_cast<int>(cache.transient_cp_frames.size()) - 1;
-        params.transient_frame_idx = std::clamp(params.transient_frame_idx, 0, max_fr);
-        if (ImGui::SliderInt("Transient", &params.transient_frame_idx, 0, max_fr, "Frame %d")) {
-            const auto &frame_cp = cache.transient_cp_frames[static_cast<std::size_t>(params.transient_frame_idx)];
-            const std::size_t n_copy = std::min(frame_cp.size(), scene.vertices.size());
-            for (std::size_t i = 0; i < n_copy; ++i) {
-                scene.vertices[i].cp = frame_cp[i];
-            }
-            if (viewport) viewport->upload_scene(scene);
-            if (params.show_isosurface) rebuild_isosurface_and_vectors(scene, params, cache, viewport);
-        }
-    } else {
-        ImGui::BeginDisabled(true);
-        int dummy_step = 0;
-        ImGui::SliderInt("Transient", &dummy_step, 0, 0, "No Transient Data");
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("Run a transient DDES/LES CFD solve to inspect time-series frames (synthetic oscillation removed).");
-        }
+    if (ImGui::SmallButton("Export .pvd") && export_viscous_pvd) {
+        export_viscous_pvd();
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Export .pvd")) {
-        const auto ed = lab::resolve_writable_state_dir({}, "exports");
-        const auto pvd_p = ed / "transient_collection.pvd";
-        std::ofstream pf(lab::to_fs_path(pvd_p), std::ios::trunc);
-        pf << lab::export_paraview_pvd_cpp({{0.0, "frame_000.vtu"}, {0.05, "frame_001.vtu"}, {0.10, "frame_002.vtu"}});
-        export_banner = "C++20 Exported " + pvd_p.string();
-    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export the retained viscous field as one untimed ParaView snapshot.");
     ImGui::SameLine();
     if (ImGui::SmallButton("Export .vsp3")) {
-        const auto ed = lab::resolve_writable_state_dir({}, "exports");
-        const auto vsp_p = ed / "aerolab_model.vsp3";
-        std::ofstream vf(lab::to_fs_path(vsp_p), std::ios::trunc);
-        vf << lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.prop_diameter_m);
-        export_banner = "C++20 Exported " + vsp_p.string();
+        const auto path = lab::resolve_writable_state_dir({}, "exports") / "aerolab_model.vsp3";
+        const auto xml = lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m,
+                                                      params.tip_chord_m, params.sweep_deg, params.installed_prop_diameter_m());
+        const auto label = path.u8string();
+        export_banner = !xml.empty() && lab::atomic_write_file(path, xml).ok
+            ? "Exported OpenVSP geometry subset to " + std::string(label.begin(), label.end())
+            : "VSP3 export failed. Check inputs and export directory.";
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Polars & Res")) params.open_polar_convergence = !params.open_polar_convergence;
@@ -331,7 +220,33 @@ void draw_unified_workflow_panel(
     ImGui::SameLine();
     if (ImGui::SmallButton("Tutorials")) params.open_tutorial_gallery = true;
 
+    draw_transient_pressure();
     ImGui::End();
+}
+
+lab::ControlCompileReport compile_active_controls(const AircraftDesignParams &params) {
+    lab::ControlGraphSpec graph;
+    graph.name = params.project_name;
+    graph.dt_s = 0.005;
+    std::map<int, std::string> ids;
+    for (const auto &node : params.ctrl_nodes) {
+        if (node.id < 0 || !ids.emplace(node.id, node.block_id).second)
+            return {.summary = "Invalid or duplicate control node ID"};
+    }
+    if (!ids.contains(params.ctrl_output_node_id))
+        return {.summary = "Missing control output node"};
+    graph.output_block_id = ids.at(params.ctrl_output_node_id);
+    for (const auto &node : params.ctrl_nodes) {
+        lab::ControlBlockSpec block{node.block_id, node.kind, {}, node.p0, node.p1, node.p2};
+        bool gap = false;
+        for (int src : {node.in0, node.in1, node.in2, node.in3}) {
+            if (src == -1) { gap = true; continue; }
+            if (gap || !ids.contains(src)) return {.summary = "Missing control input on " + node.block_id};
+            block.inputs.push_back(ids.at(src));
+        }
+        graph.blocks.push_back(std::move(block));
+    }
+    return lab::compile_control_graph_c99(graph);
 }
 
 void draw_control_node_editor_window(
@@ -340,13 +255,19 @@ void draw_control_node_editor_window(
     std::string &export_banner) {
     if (!params.open_node_editor) return;
     ImGui::SetNextWindowSize(ImVec2(920.0f, 540.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Visual Control Block Diagram & C++20 MISRA-C Compiler", &params.open_node_editor)) {
+    if (!ImGui::Begin("Visual Control Block Diagram and C99 Preview", &params.open_node_editor)) {
         ImGui::End();
         return;
     }
 
     static int selected_id = 5;
-    static std::string compile_summary = "Edit live blocks -> click Compile MISRA-C:2012 (serializes active canvas directly in C++20)";
+    static std::string compile_summary = "Preview the active graph at 200 Hz. Host checks require a C compiler.";
+    static std::vector<VisualCtrlNodeState> checked_nodes;
+    static int checked_output = -1;
+    if (!checked_nodes.empty() && (params.ctrl_nodes != checked_nodes || checked_output != params.ctrl_output_node_id)) {
+        checked_nodes.clear();
+        compile_summary = "Graph changed. Check the current output before using the preview.";
+    }
     static std::string linearize_summary;
 
     auto next_id = [&]() -> int {
@@ -367,11 +288,11 @@ void draw_control_node_editor_window(
     ImGui::SameLine();
     if (ImGui::SmallButton("+ Lag")) add_blk("lag", "lag", 0.04, 0.0, 0.0);
     ImGui::SameLine();
-    if (ImGui::SmallButton("+ BiquadNotch")) add_blk("biquad_notch", "notch", 0.85, 0.0, 0.0);
+    if (ImGui::SmallButton("+ BiquadNotch")) add_blk("biquad_notch", "notch", 20.0, 2.0, 0.0);
     ImGui::SameLine();
     if (ImGui::SmallButton("+ RateLimit")) add_blk("rate_limiter", "rlim", 2.5, 0.0, 0.0);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Linearize 3D Trim (A,B,C,D)")) {
+    if (ImGui::SmallButton("Estimate pitch gains")) {
         const auto lin = lab::linearize_aircraft_trim_abcd(
             std::max(0.5, static_cast<double>(params.frame_mass_kg + params.battery_mass_kg)),
             params.wingspan_m, params.root_chord_m, 0.08, params.airspeed_m_s);
@@ -380,36 +301,18 @@ void draw_control_node_editor_window(
             if (cn.block_id == "ki_int") cn.p0 = lin.synth_ki_pitch;
         }
         char lbuf[160];
-        std::snprintf(lbuf, sizeof(lbuf), "6-DoF Linearized Trim: wn_sp=%.2f Hz, zeta=%.2f -> Auto-tuned kp=%.2f, ki=%.2f",
+        std::snprintf(lbuf, sizeof(lbuf), "Unvalidated pitch estimate, wn_sp=%.2f Hz, zeta=%.2f, kp=%.2f, ki=%.2f",
                       lin.short_period_wn_hz, lin.short_period_zeta, lin.synth_kp_pitch, lin.synth_ki_pitch);
         linearize_summary = lbuf;
         export_banner = linearize_summary;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Compile MISRA-C + PX4/STM32 (C++20)")) {
-        lab::ControlGraphSpec gs;
-        gs.name = params.project_name;
-        gs.dt_s = 0.005;
-        auto find_name = [&](int nid) -> std::string {
-            for (const auto &n : params.ctrl_nodes) if (n.id == nid) return n.block_id;
-            return "";
-        };
-        for (const auto &cn : params.ctrl_nodes) {
-            lab::ControlBlockSpec bs;
-            bs.block_id = cn.block_id;
-            bs.kind = cn.kind;
-            bs.p0 = cn.p0; bs.p1 = cn.p1; bs.p2 = cn.p2;
-            for (int iid : {cn.in0, cn.in1, cn.in2, cn.in3}) {
-                if (iid >= 0) {
-                    const auto nm = find_name(iid);
-                    if (!nm.empty()) bs.inputs.push_back(nm);
-                }
-            }
-            gs.blocks.push_back(std::move(bs));
-        }
-        gs.output_block_id = find_name(params.ctrl_output_node_id);
-        const auto rep = lab::compile_control_graph_c99(gs);
+    if (ImGui::Button("Check and export C99 preview")) {
+        checked_nodes = params.ctrl_nodes;
+        checked_output = params.ctrl_output_node_id;
+        const auto rep = compile_active_controls(params);
         const auto fw_dir = lab::resolve_writable_state_dir({}, "exports") / "fw_gen";
+        compile_summary = rep.summary;
         if (rep.valid) {
             std::error_code ec;
             lab::create_directories_long_safe(fw_dir, ec);
@@ -418,24 +321,29 @@ void draw_control_node_editor_window(
             std::ofstream fp(lab::to_fs_path(fw_dir / "px4_aerolab_module.cpp"), std::ios::trunc); fp << rep.px4_module_cpp;
             std::ofstream fs(lab::to_fs_path(fw_dir / "stm32_hal_isr.c"), std::ios::trunc); fs << rep.stm32_hal_c;
             std::ofstream fcm(lab::to_fs_path(fw_dir / "CMakeLists.txt"), std::ios::trunc); fcm << rep.target_cmake;
+            fh.close(); fc.close(); fp.close(); fs.close(); fcm.close();
+            compile_summary += !ec && fh && fc && fp && fs && fcm
+                ? " -> " + fw_dir.string() : " Export failed. Discard incomplete files.";
+        } else {
+            compile_summary += " No files exported for this graph.";
         }
-        compile_summary = rep.summary + " -> " + fw_dir.string();
         export_banner = compile_summary;
     }
     ImGui::TextWrapped("%s", compile_summary.c_str());
     if (!linearize_summary.empty()) ImGui::TextWrapped("%s", linearize_summary.c_str());
 
     // Node Canvas + Parameter Inspector split reading params.ctrl_nodes directly
-    ImGui::BeginChild("NodeCanvasRegion", ImVec2(-245.0f, 0.0f), true, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("NodeCanvasRegion", ImVec2(-245.0f, 0.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 org = ImGui::GetCursorScreenPos();
     const ImVec2 sz = ImGui::GetContentRegionAvail();
-    dl->AddRectFilled(org, ImVec2(org.x + sz.x, org.y + sz.y), IM_COL32(246, 248, 252, 255));
-    for (float gx = 0.0f; gx < sz.x; gx += 28.0f) {
-        dl->AddLine(ImVec2(org.x + gx, org.y), ImVec2(org.x + gx, org.y + sz.y), IM_COL32(226, 232, 240, 255));
+    const ImVec2 grid(org.x + ImGui::GetScrollX(), org.y + ImGui::GetScrollY());
+    dl->AddRectFilled(grid, ImVec2(grid.x + sz.x, grid.y + sz.y), IM_COL32(246, 248, 252, 255));
+    for (float gx = -std::fmod(ImGui::GetScrollX(), 28.0f); gx < sz.x; gx += 28.0f) {
+        dl->AddLine(ImVec2(grid.x + gx, grid.y), ImVec2(grid.x + gx, grid.y + sz.y), IM_COL32(226, 232, 240, 255));
     }
-    for (float gy = 0.0f; gy < sz.y; gy += 28.0f) {
-        dl->AddLine(ImVec2(org.x, org.y + gy), ImVec2(org.x + sz.x, org.y + gy), IM_COL32(226, 232, 240, 255));
+    for (float gy = -std::fmod(ImGui::GetScrollY(), 28.0f); gy < sz.y; gy += 28.0f) {
+        dl->AddLine(ImVec2(grid.x, grid.y + gy), ImVec2(grid.x + sz.x, grid.y + gy), IM_COL32(226, 232, 240, 255));
     }
 
     auto find_node = [&](int id) -> const VisualCtrlNodeState * {
@@ -457,13 +365,12 @@ void draw_control_node_editor_window(
         ImGui::SetCursorScreenPos(ImVec2(org.x + n.x, org.y + n.y));
         ImGui::PushID(n.id);
         ImGui::InvisibleButton("node_box", ImVec2(nw, nh));
-        if (ImGui::IsItemActive()) {
-            selected_id = n.id;
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                const ImVec2 d = ImGui::GetIO().MouseDelta;
-                n.x = std::clamp(n.x + d.x, 8.0f, std::max(40.0f, sz.x - nw - 8.0f));
-                n.y = std::clamp(n.y + d.y, 8.0f, std::max(40.0f, sz.y - nh - 8.0f));
-            }
+        if (ImGui::IsItemActive()) selected_id = n.id;
+        if (item_dragging_left()) {
+            const ImVec2 d = ImGui::GetIO().MouseDelta;
+            // The rightmost node itself may define the scrollable extent.
+            n.x = std::clamp(n.x + d.x, 8.0f, std::max(40.0f, sz.x + ImGui::GetScrollMaxX() - nw));
+            n.y = std::clamp(n.y + d.y, 8.0f, std::max(40.0f, sz.y + ImGui::GetScrollMaxY() - nh));
         }
         const ImVec2 p0(org.x + n.x, org.y + n.y), p1(p0.x + nw, p0.y + nh);
         const ImU32 fill = (n.id == selected_id) ? IM_COL32(219, 234, 254, 255) : IM_COL32(255, 255, 255, 255);
@@ -484,12 +391,13 @@ void draw_control_node_editor_window(
     for (auto &n : params.ctrl_nodes) {
         if (n.id == selected_id) {
             ImGui::Text("#%d: %s (%s)", n.id, n.block_id.c_str(), n.kind.c_str());
-            ImGui::InputDouble("Param 0", &n.p0, 0.1, 1.0, "%.3f");
-            ImGui::InputDouble("Param 1", &n.p1, 0.1, 1.0, "%.3f");
+            ImGui::InputDouble(n.kind == "biquad_notch" ? "Center (Hz)" : "Param 0", &n.p0, 0.1, 1.0, "%.3f");
+            ImGui::InputDouble(n.kind == "biquad_notch" ? "Q" : "Param 1", &n.p1, 0.1, 1.0, "%.3f");
             ImGui::InputDouble("Param 2", &n.p2, 0.1, 1.0, "%.3f");
             ImGui::InputInt("Input 0", &n.in0);
             ImGui::InputInt("Input 1", &n.in1);
             ImGui::InputInt("Input 2", &n.in2);
+            if (n.kind == "mode_switch") ImGui::InputInt("Input 3", &n.in3);
             if (ImGui::SmallButton("Set as Output Block")) params.ctrl_output_node_id = n.id;
         }
     }
@@ -499,6 +407,8 @@ void draw_control_node_editor_window(
 }
 
 void draw_y145_drawing_sheet_window(
+    DrawingSheetState &sheet,
+    const std::string &project_id,
     AircraftDesignParams &params,
     const GeneratedCADScene &scene,
     WorkerIPC *ipc,
@@ -510,26 +420,82 @@ void draw_y145_drawing_sheet_window(
         return;
     }
 
-    static std::vector<SheetAnnotation> annots{
-        {"[1] DATUM A (Wing Ref)", 0.25f, 0.30f},
-        {"[2] TRUE POS PHI 0.05|A|B", 0.62f, 0.42f},
-        {"[3] ROOT CHORD BOM", 0.44f, 0.68f},
-    };
-    static char title_buf[64] = "Aerodynamics Lab Airframe Rev A";
+    if (sheet.project_id != project_id) {
+        sheet = {};
+        sheet.project_id = project_id;
+        auto length = std::min(params.project_name.size(), sizeof(sheet.title) - 1);
+        while (length && length < params.project_name.size() && (params.project_name[length] & 0xc0) == 0x80) --length;
+        std::memcpy(sheet.title, params.project_name.data(), length);
+    }
+    auto &annots = sheet.balloons;
+    auto &title_buf = sheet.title;
+    ImGui::TextWrapped("Mesh projection for review only. No manufacturing tolerances. Title and balloons are session-only.");
+    if (scene.analysis_mesh_sha256.empty() || scene.analysis_mesh_sha256 != sheet.projected_mesh) {
+        // Use all triangle edges of the analysis mesh in both views. Tessellation
+        // and midpoint visibility tests do not establish exact drawing geometry.
+        lab::BrepBody body;
+        body.indices = scene.indices;
+        body.tri_face_ids = scene.tri_face_ids;
+        std::array<float, 3> lo{}, hi{};
+        bool valid = !scene.vertices.empty() && !body.indices.empty() && body.indices.size() % 3 == 0;
+        for (const auto &v : scene.vertices) {
+            const std::array<float, 3> p{v.px, v.py, v.pz};
+            if (body.verts.empty()) lo = hi = p;
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(p[i])) valid = false;
+                lo[i] = std::min(lo[i], p[i]);
+                hi[i] = std::max(hi[i], p[i]);
+            }
+            body.verts.push_back(p);
+        }
+        std::set<std::pair<std::uint32_t, std::uint32_t>> unique;
+        for (std::size_t t = 0; t + 2 < body.indices.size(); t += 3) {
+            for (int k = 0; k < 3; ++k) {
+                const auto a = body.indices[t+k], b = body.indices[t+(k+1)%3];
+                if (a >= body.verts.size() || b >= body.verts.size()) valid = false;
+                if (unique.insert(std::minmax(a, b)).second) body.crease_edges.push_back({a, b, 0, 1});
+            }
+        }
+        body.valid = valid;
+        const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+        const float longest = std::max({dx, dy, dz});
+        if (!valid || !std::isfinite(longest) || longest <= 0) {
+            ImGui::TextDisabled("A finite analysis mesh is required for projection.");
+            ImGui::End();
+            return;
+        }
+        for (int i = 0; i < 3; ++i) sheet.projections[i] = lab::project_orthographic_hlr(body, i);
+        sheet.projected_mesh = scene.analysis_mesh_sha256;
+        sheet.extent_m = longest;
+    }
+    const auto &projections = sheet.projections;
+    const auto longest = sheet.extent_m;
+    ImGui::SetNextItemWidth(215.f);
     ImGui::InputText("Drawing Title", title_buf, sizeof(title_buf));
     ImGui::SameLine();
     if (ImGui::Button("+ Balloon")) {
-        annots.push_back({"[" + std::to_string(annots.size() + 1) + "] GD&T CALLOUT", 0.50f, 0.50f});
+        annots.push_back({"[" + std::to_string(annots.size() + 1) + "] Note", 0.50f, 0.50f});
     }
     ImGui::SameLine();
     if (ImGui::Button("Export Y14.5 Vector SVG + DXF (C++20)")) {
-        const auto ed = lab::resolve_writable_state_dir({}, "exports");
-        std::ofstream sf(lab::to_fs_path(ed / "y145_drawing_sheet.svg"), std::ios::trunc);
-        std::ofstream df(lab::to_fs_path(ed / "y145_drawing_sheet.dxf"), std::ios::trunc);
+        const auto ed = lab::resolve_writable_state_dir({}, "exports") / ("sheet-" + lab::generate_uuid_v4());
+        std::ostringstream sf, df;
+        sf.imbue(std::locale::classic());
+        df.imbue(std::locale::classic());
+        df << std::setprecision(12);
+        std::string title;
+        for (const char ch : std::string(title_buf)) {
+            if (ch == '&') title += "&amp;";
+            else if (ch == '<') title += "&lt;";
+            else if (ch == '>') title += "&gt;";
+            else if (static_cast<unsigned char>(ch) >= 32) title += ch;
+        }
+        // Sheet layout units to mm. Each DXF view has a 1:1 model scale.
+        const double mm = 1000.0 * longest / 200.0;
         sf << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1180\" height=\"820\">\n"
            << "<rect width=\"1180\" height=\"820\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"3\"/>\n"
            << "<rect x=\"18\" y=\"18\" width=\"1144\" height=\"784\" fill=\"none\" stroke=\"#0f172a\" stroke-width=\"1.5\"/>\n"
-           << "<text x=\"40\" y=\"52\" font-family=\"Consolas\" font-size=\"20\" fill=\"#0f172a\">ASME Y14.5 DRAWING — " << title_buf << "</text>\n";
+           << "<text x=\"40\" y=\"52\" font-family=\"Consolas\" font-size=\"20\" fill=\"#0f172a\">MESH REVIEW - " << title << "</text>\n";
         df << "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n"
            << "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n3\n"
            << "0\nLAYER\n2\nVISIBLE\n70\n0\n62\n7\n6\nCONTINUOUS\n"
@@ -537,18 +503,9 @@ void draw_y145_drawing_sheet_window(
            << "0\nLAYER\n2\nGDT\n70\n0\n62\n5\n6\nCONTINUOUS\n"
            << "0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
 
-        if (!scene.vertices.empty()) {
-            lab::BrepBody hlr_b;
-            hlr_b.indices = scene.indices;
-            hlr_b.tri_face_ids = scene.tri_face_ids;
-            for (const auto &v : scene.vertices) hlr_b.verts.push_back({v.px, v.py, v.pz});
-            for (std::size_t t = 0; t + 2 < scene.indices.size(); t += 3) {
-                hlr_b.crease_edges.push_back({scene.indices[t], scene.indices[t + 1], 0, 1});
-            }
-            if (hlr_b.crease_edges.size() > 1400) hlr_b.crease_edges.resize(1400);
-            hlr_b.valid = true;
+        {
             auto emit_view = [&](int axis, float vx_c, float vy_c, float vw, float vh, const char *vname) {
-                const auto segs = lab::project_orthographic_hlr(hlr_b, axis);
+                const auto &segs = projections[axis];
                 float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f;
                 for (const auto &s : segs) {
                     umin = std::min({umin, s.p0[0], s.p1[0]}); umax = std::max({umax, s.p0[0], s.p1[0]});
@@ -562,28 +519,35 @@ void draw_y145_drawing_sheet_window(
                     sf << "<line x1=\"" << x0 << "\" y1=\"" << y0 << "\" x2=\"" << x1 << "\" y2=\"" << y1
                        << "\" stroke=\"" << (s.hidden ? "#94a3b8" : "#0f172a") << "\" stroke-width=\"" << (s.hidden ? "0.9" : "1.4") << "\""
                        << (s.hidden ? " stroke-dasharray=\"4,3\"" : "") << "/>\n";
-                    df << "0\nLINE\n8\n" << (s.hidden ? "HIDDEN" : "VISIBLE") << "\n10\n" << x0 << "\n20\n" << (820.0f - y0) << "\n30\n0.0\n11\n" << x1 << "\n21\n" << (820.0f - y1) << "\n31\n0.0\n";
+                    if (s.p0 == s.p1) continue;
+                    df << "0\nLINE\n8\n" << (s.hidden ? "HIDDEN" : "VISIBLE")
+                       << "\n10\n" << vx_c * mm + (s.p0[0] - uc) * 1000.0 << "\n20\n" << (820 - vy_c) * mm + (s.p0[1] - vc) * 1000.0
+                       << "\n30\n0.0\n11\n" << vx_c * mm + (s.p1[0] - uc) * 1000.0 << "\n21\n" << (820 - vy_c) * mm + (s.p1[1] - vc) * 1000.0 << "\n31\n0.0\n";
                 }
                 sf << "<text x=\"" << (vx_c - 65.0f) << "\" y=\"" << (vy_c + vh * 0.54f) << "\" font-family=\"Consolas\" font-size=\"13\" fill=\"#334155\">"
                    << vname << " [" << (umax - umin) * 1000.0f << " x " << (vmax - vmin) * 1000.0f << " mm]</text>\n";
-                df << "0\nTEXT\n8\nGDT\n10\n" << (vx_c - 65.0f) << "\n20\n" << (820.0f - (vy_c + vh * 0.54f)) << "\n30\n0.0\n40\n9.0\n1\n" << vname << "\n";
+                df << "0\nTEXT\n8\nGDT\n10\n" << (vx_c - 65.0f) * mm << "\n20\n" << (820.0f - (vy_c + vh * 0.54f)) * mm << "\n30\n0.0\n40\n" << 9.0 * mm << "\n1\n" << vname << "\n";
             };
             emit_view(2, 330.0f, 290.0f, 440.0f, 360.0f, "TOP VIEW (HLR)");
             emit_view(0, 860.0f, 250.0f, 360.0f, 260.0f, "FRONT VIEW (HLR)");
             emit_view(1, 330.0f, 640.0f, 440.0f, 220.0f, "SIDE VIEW (HLR)");
         }
         sf << "<rect x=\"760\" y=\"690\" width=\"390\" height=\"104\" fill=\"#f1f5f9\" stroke=\"#0f172a\" stroke-width=\"1.5\"/>\n"
-           << "<text x=\"775\" y=\"718\" font-family=\"Consolas\" font-size=\"14\" fill=\"#0f172a\">" << title_buf << "</text>\n"
-           << "<text x=\"775\" y=\"742\" font-family=\"Consolas\" font-size=\"12\" fill=\"#334155\">ASME Y14.5M-2018 | 3RD ANGLE | SI (mm) | TOL +/-0.10mm</text>\n"
-           << "<text x=\"775\" y=\"766\" font-family=\"Consolas\" font-size=\"12\" fill=\"#334155\">SPAN=" << params.wingspan_m * 1000.0f << "mm  CHORD=" << params.root_chord_m * 1000.0f << "mm</text>\n";
+           << "<text x=\"775\" y=\"718\" font-family=\"Consolas\" font-size=\"14\" fill=\"#0f172a\">" << title << "</text>\n"
+           << "<text x=\"775\" y=\"742\" font-family=\"Consolas\" font-size=\"12\" fill=\"#334155\">Mesh preview | no tolerance | view extents in mm</text>\n"
+           << "<text x=\"775\" y=\"766\" font-size=\"12\">Schematic view layout. Do not scale SVG.</text>\n";
         for (const auto &an : annots) {
-            sf << "<circle cx=\"" << (an.nx * 1100.0f) << "\" cy=\"" << (an.ny * 760.0f) << "\" r=\"14\" fill=\"#0284c7\"/>\n"
-               << "<text x=\"" << (an.nx * 1100.0f + 20.0f) << "\" y=\"" << (an.ny * 760.0f + 5.0f) << "\" font-family=\"Consolas\" font-size=\"13\">" << an.label << "</text>\n";
-            df << "0\nTEXT\n8\nGDT\n10\n" << (an.nx * 1100.0f) << "\n20\n" << (820.0f - an.ny * 760.0f) << "\n30\n0.0\n40\n8.0\n1\n" << an.label << "\n";
+            sf << "<circle cx=\"" << (an.nx * 1180.0f) << "\" cy=\"" << (an.ny * 820.0f) << "\" r=\"14\" fill=\"#0284c7\"/>\n"
+               << "<text x=\"" << (an.nx * 1180.0f + 20.0f) << "\" y=\"" << (an.ny * 820.0f + 5.0f) << "\" font-family=\"Consolas\" font-size=\"13\">" << an.label << "</text>\n";
+            df << "0\nTEXT\n8\nGDT\n10\n" << an.nx * 1180.0 * mm << "\n20\n" << (1 - an.ny) * 820.0 * mm << "\n30\n0.0\n40\n" << 8.0 * mm << "\n1\n" << an.label << "\n";
         }
         sf << "</svg>\n";
         df << "0\nENDSEC\n0\nEOF\n";
-        export_banner = "Exported ASME Y14.5 SVG & AutoCAD DXF -> " + ed.string();
+        const auto label = ed.u8string();
+        export_banner = sf && df && lab::atomic_write_file(ed / "y145_drawing_sheet.svg", sf.str()).ok &&
+                        lab::atomic_write_file(ed / "y145_drawing_sheet.dxf", df.str()).ok
+            ? "Mesh review SVG and DXF (mm) in " + std::string(label.begin(), label.end())
+            : "Drawing export incomplete. Check the export directory and free space.";
     }
 
     ImGui::BeginChild("SheetCanvas", ImVec2(0.0f, 0.0f), true, ImGuiWindowFlags_NoScrollbar);
@@ -593,20 +557,9 @@ void draw_y145_drawing_sheet_window(
     dl->AddRectFilled(org, ImVec2(org.x + sz.x, org.y + sz.y), IM_COL32(252, 253, 255, 255));
     dl->AddRect(ImVec2(org.x + 12.0f, org.y + 12.0f), ImVec2(org.x + sz.x - 12.0f, org.y + sz.y - 12.0f), IM_COL32(15, 23, 42, 255), 0.0f, 0, 2.0f);
 
-    // True C++20 Exact HLR Orthographic Projection (Top View & Front View with Hidden Dashed Lines)
-    if (!scene.vertices.empty()) {
-        lab::BrepBody hlr_body;
-        hlr_body.indices = scene.indices;
-        hlr_body.tri_face_ids = scene.tri_face_ids;
-        for (const auto &v : scene.vertices) hlr_body.verts.push_back({v.px, v.py, v.pz});
-        for (std::size_t t = 0; t + 2 < scene.indices.size(); t += 3) {
-            hlr_body.crease_edges.push_back({scene.indices[t], scene.indices[t + 1], 0, 1});
-        }
-        if (hlr_body.crease_edges.size() > 800) hlr_body.crease_edges.resize(800);
-        hlr_body.valid = true;
-
+    {
         auto draw_hlr_view = [&](int axis, float cx, float cy, float bw, float bh, const char *lbl) {
-            const auto segs = lab::project_orthographic_hlr(hlr_body, axis);
+            const auto &segs = projections[axis];
             float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f;
             for (const auto &s : segs) {
                 umin = std::min({umin, s.p0[0], s.p1[0]}); umax = std::max({umax, s.p0[0], s.p1[0]});
@@ -615,8 +568,8 @@ void draw_y145_drawing_sheet_window(
             const float sc = std::min(bw / std::max(0.05f, umax - umin), bh / std::max(0.05f, vmax - vmin));
             const float uc = 0.5f * (umin + umax), vc = 0.5f * (vmin + vmax);
             for (const auto &s : segs) {
-                ImVec2 a(cx + (s.p0[0] - uc) * sc, cy + (s.p0[1] - vc) * sc);
-                ImVec2 b(cx + (s.p1[0] - uc) * sc, cy + (s.p1[1] - vc) * sc);
+                ImVec2 a(cx + (s.p0[0] - uc) * sc, cy - (s.p0[1] - vc) * sc);
+                ImVec2 b(cx + (s.p1[0] - uc) * sc, cy - (s.p1[1] - vc) * sc);
                 dl->AddLine(a, b, s.hidden ? IM_COL32(148, 163, 184, 150) : IM_COL32(15, 23, 42, 235), s.hidden ? 1.0f : 1.4f);
             }
             dl->AddText(ImVec2(cx - 48.0f, cy + bh * 0.52f), IM_COL32(30, 41, 59, 255), lbl);
@@ -631,7 +584,7 @@ void draw_y145_drawing_sheet_window(
     dl->AddRectFilled(tb0, tb1, IM_COL32(241, 245, 249, 255));
     dl->AddRect(tb0, tb1, IM_COL32(15, 23, 42, 255), 0.0f, 0, 1.5f);
     dl->AddText(ImVec2(tb0.x + 8.0f, tb0.y + 8.0f), IM_COL32(15, 23, 42, 255), title_buf);
-    dl->AddText(ImVec2(tb0.x + 8.0f, tb0.y + 30.0f), IM_COL32(51, 65, 85, 255), "ASME Y14.5 | 3RD ANGLE | SI (mm)");
+    dl->AddText(ImVec2(tb0.x + 8.0f, tb0.y + 30.0f), IM_COL32(51, 65, 85, 255), "Mesh preview | extents in mm");
 
     // Draggable balloons
     for (std::size_t i = 0; i < annots.size(); ++i) {
@@ -640,7 +593,7 @@ void draw_y145_drawing_sheet_window(
         ImGui::SetCursorScreenPos(ImVec2(bx - 12.0f, by - 12.0f));
         ImGui::PushID(static_cast<int>(i));
         ImGui::InvisibleButton("balloon", ImVec2(24.0f, 24.0f));
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        if (item_dragging_left()) {
             const ImVec2 d = ImGui::GetIO().MouseDelta;
             annots[i].nx = std::clamp(annots[i].nx + d.x / std::max(1.0f, sz.x), 0.05f, 0.92f);
             annots[i].ny = std::clamp(annots[i].ny + d.y / std::max(1.0f, sz.y), 0.08f, 0.90f);
@@ -677,9 +630,21 @@ void draw_parametric_variables_window(
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(name);
             ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::DragFloat(("##v_" + std::string(name)).c_str(), val, 0.01f * std::max(0.1f, *val), vmin, vmax, "%.4f")) {
+            float next = *val;
+            const bool edited = ImGui::DragFloat(("##v_" + std::string(name)).c_str(), &next,
+                0.01f * std::max(0.1f, *val), vmin, vmax, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+            auto *storage = ImGui::GetStateStorage();
+            const auto saved = ImGui::GetID(name);
+            if (ImGui::IsItemActivated()) storage->SetBool(saved, false);
+            if (edited && std::isfinite(next) && next != *val) {
+                if (!storage->GetBool(saved)) {
+                    push_undo_cb();
+                    storage->SetBool(saved, true);
+                }
+                *val = next;
                 changed = true;
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Range %.4g to %.4g %s", vmin, vmax, unit);
             ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(unit);
         };
         row_f("b_span", &params.wingspan_m, 0.2f, 40.0f, "m");
@@ -717,6 +682,80 @@ void draw_parametric_variables_window(
     ImGui::End();
 }
 
+WingBatchPlan parse_wing_batch(const AircraftDesignParams &params, const std::string &script) {
+    WingBatchPlan plan;
+    plan.span_m = params.wingspan_m;
+    plan.speed_m_s = params.airspeed_m_s;
+    plan.alpha_deg = params.alpha_deg;
+    plan.sweep_deg = params.sweep_deg;
+    int number = 0;
+    auto reject = [&](const std::string &reason) {
+        WingBatchPlan invalid;
+        invalid.error = "Native sweep refused at line " + std::to_string(number) + " - " + reason;
+        return invalid;
+    };
+    // Existing editor limits and the live polar's compressibility cap at its default atmosphere.
+    const auto within = [](const std::string &name, double value) {
+        if (!std::isfinite(value)) return false;
+        if (name == "airspeed") return value >= 2.0 && value <= 0.85 * std::sqrt(1.4 * 287.052874 * 288.15);
+        if (name == "alpha") return value >= -12.0 && value <= 22.0;
+        if (name == "wingspan") return value >= 0.2 && value <= 40.0;
+        if (name == "sweep") return value >= -20.0 && value <= 60.0;
+        return false;
+    };
+    std::istringstream input(script);
+    bool solved = false;
+    std::string line;
+    while (std::getline(input, line)) {
+        ++number;
+        std::istringstream tokens(line.substr(0, line.find('#')));
+        tokens.imbue(std::locale::classic());
+        std::string command, key, extra;
+        if (!(tokens >> command)) continue;
+        if (!(tokens >> key)) return reject("missing argument");
+        if (command == "set") {
+            double value;
+            if (!(tokens >> value) || !within(key, value)) return reject("unsupported setting or value");
+            if (key == "wingspan") plan.span_m = value;
+            if (key == "airspeed") plan.speed_m_s = value;
+            if (key == "alpha") plan.alpha_deg = value;
+            if (key == "sweep") plan.sweep_deg = value;
+        } else if (command == "sweep") {
+            if (!plan.variable.empty()) return reject("only one sweep per run");
+            double start, end, step;
+            if (!(tokens >> start >> end >> step) || !within(key, start) || !within(key, end) ||
+                !std::isfinite(step) || step <= 0.0 || start > end)
+                return reject("check variable, bounds and positive step");
+            plan.variable = key;
+            for (int i = 0; i <= 64; ++i) {
+                const double sample = start + i * step;
+                if (sample > end + 1e-12) break;
+                if (i == 64) return reject("more than 64 points");
+                const double v = std::min(end, sample);
+                if (i && v <= plan.samples.back()) return reject("step too small");
+                plan.samples.push_back(v);
+                if (v == end) break;
+            }
+        } else if (command == "solve") {
+            if (solved || (key != "vlm" && key != "fsi")) return reject("choose vlm or fsi once");
+            solved = true;
+            plan.fsi = key == "fsi";
+        } else if (command == "export" && key == "csv") {
+            plan.csv = true;
+        } else return reject("unsupported native instruction");
+        if (tokens >> extra) return reject("unexpected trailing argument");
+    }
+    if (plan.samples.empty()) return reject("missing sweep");
+    if ((plan.variable != "wingspan" && !within("wingspan", plan.span_m)) ||
+        (plan.variable != "alpha" && !within("alpha", plan.alpha_deg)) ||
+        (plan.variable != "sweep" && !within("sweep", plan.sweep_deg)) ||
+        (plan.variable != "airspeed" && !within("airspeed", plan.speed_m_s)) ||
+        !std::isfinite(params.root_chord_m) || params.root_chord_m < 0.02f ||
+        !std::isfinite(params.tip_chord_m) || params.tip_chord_m < 0.01f)
+        return reject("base wing inputs outside screening range");
+    return plan;
+}
+
 void draw_python_console_window(
     AircraftDesignParams &params,
     WorkerIPC *ipc,
@@ -741,78 +780,63 @@ void draw_python_console_window(
 
     if (ImGui::Button("Run Native C++20 Sweep (No-Python)")) {
         sweep_x.clear(); sweep_cl.clear(); sweep_cd.clear(); sweep_fsi_mm.clear();
-        double base_span = params.wingspan_m;
-        double base_alpha = params.alpha_deg;
-        double base_speed = params.airspeed_m_s;
-        double sw_start = base_span, sw_end = base_span, sw_step = 0.2;
-        std::string sw_var = "wingspan";
-        bool do_vlm = true, do_fsi = false, do_csv = false;
-
-        std::istringstream ss(script_buf);
-        std::string line;
-        while (std::getline(ss, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream ls(line);
-            std::string cmd;
-            ls >> cmd;
-            if (cmd == "set") {
-                std::string k; double v = 0.0;
-                if (ls >> k >> v) {
-                    if (k == "airspeed") base_speed = std::clamp(v, 2.0, 350.0);
-                    else if (k == "alpha") base_alpha = std::clamp(v, -12.0, 22.0);
-                    else if (k == "wingspan") base_span = std::clamp(v, 0.2, 40.0);
-                }
-            } else if (cmd == "sweep") {
-                if (ls >> sw_var >> sw_start >> sw_end >> sw_step) {
-                    sw_step = std::max(0.05, std::abs(sw_step));
-                }
-            } else if (cmd == "solve") {
-                std::string kind;
-                if (ls >> kind) {
-                    if (kind == "fsi") { do_fsi = true; do_vlm = true; }
-                    else if (kind == "vlm") do_vlm = true;
-                }
-            } else if (cmd == "export") {
-                do_csv = true;
-            }
-        }
-        sweep_var_label = sw_var;
-        if (do_vlm) {
-            std::ofstream cf;
-            if (do_csv) {
-                const auto ed = lab::resolve_writable_state_dir({}, "exports");
-                cf.open(lab::to_fs_path(ed / "batch_sweep_results.csv"), std::ios::trunc);
-                cf << sw_var << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm\n";
-            }
-            for (double v = sw_start; v <= sw_end + 1e-6 && sweep_x.size() < 64; v += sw_step) {
+        const auto plan = parse_wing_batch(params, script_buf);
+        last_run_note = plan.error;
+        if (plan.error.empty()) {
+            const auto &sw_var = plan.variable;
+            sweep_var_label = sw_var;
+            std::ostringstream data;
+            data.imbue(std::locale::classic());
+            const char *unit = sw_var == "wingspan" ? "m" : sw_var == "airspeed" ? "m_s" : "deg";
+            data << sw_var << "_" << unit << ",CL,CD,CL_CD,StaticMargin_pct,TipDefl_mm,FSI,Scope\n";
+            data << std::setprecision(std::numeric_limits<double>::max_digits10);
+            int failures = 0;
+            for (double v : plan.samples) {
                 lab::LiveVlmWingSpec ws;
-                ws.wingspan_m = (sw_var == "wingspan") ? v : base_span;
+                ws.wingspan_m = sw_var == "wingspan" ? v : plan.span_m;
                 ws.root_chord_m = params.root_chord_m;
                 ws.tip_chord_m = params.tip_chord_m;
-                ws.sweep_deg = (sw_var == "sweep") ? v : params.sweep_deg;
-                ws.airspeed_m_s = (sw_var == "airspeed") ? v : base_speed;
-                ws.alpha_deg = (sw_var == "alpha") ? v : base_alpha;
+                ws.sweep_deg = sw_var == "sweep" ? v : plan.sweep_deg;
+                ws.airspeed_m_s = sw_var == "airspeed" ? v : plan.speed_m_s;
+                ws.alpha_deg = sw_var == "alpha" ? v : plan.alpha_deg;
                 const auto r = lab::solve_vlm_live_polar(ws);
-                double tip_mm = 0.0;
-                if (do_fsi) {
-                    lab::CoupledFsiThermalConfig fcfg;
-                    fcfg.aero = ws;
-                    tip_mm = lab::solve_coupled_fsi_thermal_mission(fcfg).wingtip_deflection_mm;
+                if (!r.valid || !std::isfinite(r.cl) || !std::isfinite(r.cd_total) ||
+                    r.cd_total <= 0.0 || !std::isfinite(r.static_margin_pct)) {
+                    ++failures;
+                    data << v << ",,,,,,NOT_RUN,INVALID_POLAR\n";
+                    continue;
                 }
+                data << v << "," << r.cl << "," << r.cd_total << "," << r.cl / r.cd_total
+                     << "," << r.static_margin_pct << ",";
+                if (plan.fsi) {
+                    lab::CoupledFsiThermalConfig cfg;
+                    cfg.aero = ws;
+                    const auto result = lab::solve_coupled_fsi_thermal_mission(cfg);
+                    if (result.valid && result.fsi_converged && std::isfinite(result.wingtip_deflection_mm)) {
+                        data << result.wingtip_deflection_mm << ",CONVERGED";
+                        sweep_fsi_mm.push_back(static_cast<float>(result.wingtip_deflection_mm));
+                    } else {
+                        ++failures;
+                        data << ",INCONCLUSIVE";
+                    }
+                } else data << ",NOT_RUN";
+                data << ",DEVELOPMENT_WING_SCREEN\n";
                 sweep_x.push_back(static_cast<float>(v));
                 sweep_cl.push_back(static_cast<float>(r.cl));
                 sweep_cd.push_back(static_cast<float>(r.cd_total));
-                sweep_fsi_mm.push_back(static_cast<float>(tip_mm));
-                if (cf.is_open()) {
-                    cf << v << "," << r.cl << "," << r.cd_total << "," << (r.cl / std::max(1e-5, r.cd_total))
-                       << "," << r.static_margin_pct << "," << tip_mm << "\n";
-                }
             }
-            const auto ed = lab::resolve_writable_state_dir({}, "exports");
-            last_run_note = "Executed C++20 sweep (" + std::to_string(sweep_x.size()) + " pts over " + sw_var + ")" +
-                            (do_csv ? (" -> " + (ed / "batch_sweep_results.csv").string()) : "");
-            export_banner = last_run_note;
+            if (sweep_x.size() != plan.samples.size()) sweep_cl.clear();
+            last_run_note = "Wing screen (" + std::to_string(plan.samples.size()) + " pts over " + sw_var +
+                            ", " + std::to_string(failures) + " incomplete)";
+            if (plan.csv) {
+                const auto path = lab::resolve_writable_state_dir({}, "exports") / "batch_sweep_results.csv";
+                std::ofstream output(lab::to_fs_path(path), std::ios::trunc);
+                output << data.str();
+                output.close();
+                last_run_note += output ? " -> " + path.string() : " - CSV write failed";
+            }
         }
+        export_banner = last_run_note;
     }
     ImGui::SameLine();
     if (ImGui::Button("Run Python Script") && ipc) {
@@ -838,6 +862,8 @@ void draw_python_console_window(
                       "set wingspan %.2f\nset airspeed %.1f\nsweep alpha -4 14 2\nsolve fsi\nexport csv\n",
                       params.wingspan_m, params.airspeed_m_s);
     }
+    ImGui::TextWrapped("Development wing screen at default atmosphere. Native syntax and Python are separate. "
+                       "Native sweep requires a positive step and at most 64 points.");
     ImGui::TextWrapped("%s", last_run_note.c_str());
     if (!sweep_cl.empty()) {
         ImGui::PlotLines(("CL vs " + sweep_var_label).c_str(), sweep_cl.data(), static_cast<int>(sweep_cl.size()),

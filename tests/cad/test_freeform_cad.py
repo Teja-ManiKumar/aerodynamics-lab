@@ -125,6 +125,43 @@ def test_occt_freeform_extrude_face_cut_fillet_shell_and_exports(tmp_path: Path)
     assert Path(res["exports"]["dxf"]).is_file()
 
 
+@pytest.mark.parametrize("angle", [-40.0, 52.0])
+def test_twisted_loft_rotates_sections_about_local_axis(tmp_path: Path, angle: float) -> None:
+    cq = pytest.importorskip("cadquery")
+    corners = [(-0.04, -0.004), (0.04, -0.004), (0.04, 0.004), (-0.04, 0.004)]
+    feature = {
+        "op": "twisted_loft",
+        "angle_deg": angle,
+        "loft_offset_m": 0.12,
+        "loft_scale": 0.5,
+        "sketch": {
+            "workplane": {"origin_m": [0.05, -0.03, 0.02], "normal": [1, 0, 0], "u_axis": [0, 1, 0]},
+            "entities": [
+                {"kind": "line", "id": str(i), "p0": point, "p1": corners[(i + 1) % len(corners)]}
+                for i, point in enumerate(corners)
+            ],
+        },
+    }
+    spec = {
+        "part_name": "Twisted Section Fixture",
+        "density_kg_m3": 1550.0,
+        "density_source": "synthetic_fixture_density",
+        "features": [feature],
+    }
+    res = build_freeform_cad_model(spec, export_dir=tmp_path)
+    assert res["occt_exact_brep"] and res["is_valid"] and res["solid_count"] == 1
+    (body,) = cq.importers.importStep(res["exports"]["step"]).solids().vals()
+    for fraction in (0.25, 0.5, 0.75):
+        theta = math.radians(angle * fraction)
+        approach = 30.0 * (1 - 0.5 * fraction)
+        x = 50.0 + 120.0 * fraction
+        assert body.isInside((x, -30.0 + approach * math.cos(theta), 20.0 + approach * math.sin(theta)))
+        assert not body.isInside((x, -30.0 + approach, 20.0))
+    feature["angle_deg"] = 73.0
+    with pytest.raises(FreeformFeatureBuildError, match="Twisted loft angle_deg"):
+        build_freeform_cad_model(spec, export_dir=tmp_path)
+
+
 def test_occt_freeform_revolve_loft_chamfer_and_spline(tmp_path: Path) -> None:
     cq = pytest.importorskip("cadquery")
     # 1. Spline loft between two airfoil-like sections
@@ -191,6 +228,11 @@ def test_occt_freeform_revolve_loft_chamfer_and_spline(tmp_path: Path) -> None:
             }
         ],
     }
+    # A profile straddling the axis cannot produce this simple revolved solid.
+    crossing = json.loads(json.dumps(rev_spec))
+    crossing["features"][0]["axis_origin_m"] = [0.0, 0.010]
+    with pytest.raises(ValueError, match="Revolve.*axis"):
+        build_freeform_cad_model(crossing)
     in_p = tmp_path / "rev_in.json"
     out_p = tmp_path / "rev_out.json"
     in_p.write_text(json.dumps(rev_spec), encoding="utf-8")

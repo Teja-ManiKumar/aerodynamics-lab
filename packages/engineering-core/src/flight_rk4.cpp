@@ -10,8 +10,25 @@ namespace lab {
 namespace {
 
 constexpr double kGravity = 9.80665;
+constexpr double kElevatorRateFeedbackS = 0.35;
 constexpr double kPi = 3.14159265358979323846;
 using State = std::array<double, 13>; // r_w(3), v_w(3), q_bw(4 wxyz), omega_b(3)
+
+template<class Result, class StateVector>
+void record_motion(Result &res, double time, const StateVector &s) {
+    res.times_s.push_back(time);
+    res.positions_m.push_back({s[0], s[1], s[2]});
+    res.velocities_m_s.push_back({s[3], s[4], s[5]});
+    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    res.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+}
+
+int step_count_or_overflow(double duration, double dt, int limit) {
+    if (duration == 0.0) return 0;
+    const double count = std::ceil(duration / dt - 1e-12);
+    if (!std::isfinite(count) || count > limit) return limit + 1;
+    return std::max(1, static_cast<int>(count));
+}
 
 bool all_finite(const double *p, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
@@ -192,7 +209,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         throw std::invalid_argument("Requested RK4 steps exceed 50000 step mobile/desktop safety cap");
     }
@@ -201,9 +218,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
     res.ok = true;
     res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_CURRENT_AND_LINEAR_VOLTAGE_RAMP";
     State s = {0.0, 0.0, cfg.initial_altitude_m, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    res.times_s.push_back(0.0);
-    res.positions_m.push_back({s[0], s[1], s[2]});
-    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    record_motion(res, 0.0, s);
     res.max_altitude_m = s[2];
     res.min_bus_voltage_v = cfg.nominal_bus_voltage_v;
 
@@ -238,9 +253,7 @@ MultirotorSimStepResult run_multirotor_rk4(const MultirotorSimConfig &cfg) {
         res.step_count += 1;
         res.final_time_s = t;
         res.max_altitude_m = std::max(res.max_altitude_m, s[2]);
-        res.times_s.push_back(t);
-        res.positions_m.push_back({s[0], s[1], s[2]});
-        res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+        record_motion(res, t, s);
     }
     res.final_position_m = {s[0], s[1], s[2]};
     res.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
@@ -332,6 +345,7 @@ FixedWingAeroEval evaluate_fixed_wing_aero_frd(
 namespace {
 
 State compute_fixed_wing_derivs(const State &s, const FixedWingSimConfig &cfg,
+                                const std::array<double, 9> &inv_inertia,
                                 double thrust_n, double de_rad, double da_rad, double dr_rad) {
     if (!all_finite(s.data(), 13)) {
         throw std::runtime_error("Non-finite flight state in fixed-wing RK4 derivative");
@@ -363,28 +377,41 @@ State compute_fixed_wing_derivs(const State &s, const FixedWingSimConfig &cfg,
     const double dqy = 0.5 * (qw * oy - qx * oz + qz * ox);
     const double dqz = 0.5 * (qw * oz + qx * oy - qy * ox);
 
-    const double Ix = cfg.inertia_diag_kg_m2[0];
-    const double Iy = cfg.inertia_diag_kg_m2[1];
-    const double Iz = cfg.inertia_diag_kg_m2[2];
-    const double dox = (aero.torque_body_nm[0] - (Iz - Iy) * oy * oz) / Ix;
-    const double doy = (aero.torque_body_nm[1] - (Ix - Iz) * oz * ox) / Iy;
-    const double doz = (aero.torque_body_nm[2] - (Iy - Ix) * ox * oy) / Iz;
+    std::array<double, 3> domega{};
+    if (cfg.inertia_tensor_kg_m2) {
+        const auto gyroscopic = cross3(om, mat3_mul_vec(*cfg.inertia_tensor_kg_m2, om));
+        domega = mat3_mul_vec(inv_inertia, {
+            aero.torque_body_nm[0] - gyroscopic[0],
+            aero.torque_body_nm[1] - gyroscopic[1],
+            aero.torque_body_nm[2] - gyroscopic[2],
+        });
+    } else {
+        const double Ix = cfg.inertia_diag_kg_m2[0];
+        const double Iy = cfg.inertia_diag_kg_m2[1];
+        const double Iz = cfg.inertia_diag_kg_m2[2];
+        domega = {
+            (aero.torque_body_nm[0] - (Iz - Iy) * oy * oz) / Ix,
+            (aero.torque_body_nm[1] - (Ix - Iz) * oz * ox) / Iy,
+            (aero.torque_body_nm[2] - (Iy - Ix) * ox * oy) / Iz,
+        };
+    }
 
-    return {v_w[0], v_w[1], v_w[2], ax, ay, az, dqw, dqx, dqy, dqz, dox, doy, doz};
+    return {v_w[0], v_w[1], v_w[2], ax, ay, az, dqw, dqx, dqy, dqz, domega[0], domega[1], domega[2]};
 }
 
 State rk4_fixed_wing_step(const State &x, const FixedWingSimConfig &cfg,
+                          const std::array<double, 9> &inv_inertia,
                           double thrust_n, double de_rad, double da_rad, double dr_rad, double dt) {
-    const State k1 = compute_fixed_wing_derivs(x, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k1 = compute_fixed_wing_derivs(x, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x2{};
     for (std::size_t i = 0; i < 13; ++i) x2[i] = x[i] + 0.5 * dt * k1[i];
-    const State k2 = compute_fixed_wing_derivs(x2, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k2 = compute_fixed_wing_derivs(x2, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x3{};
     for (std::size_t i = 0; i < 13; ++i) x3[i] = x[i] + 0.5 * dt * k2[i];
-    const State k3 = compute_fixed_wing_derivs(x3, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k3 = compute_fixed_wing_derivs(x3, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
     State x4{};
     for (std::size_t i = 0; i < 13; ++i) x4[i] = x[i] + dt * k3[i];
-    const State k4 = compute_fixed_wing_derivs(x4, cfg, thrust_n, de_rad, da_rad, dr_rad);
+    const State k4 = compute_fixed_wing_derivs(x4, cfg, inv_inertia, thrust_n, de_rad, da_rad, dr_rad);
 
     State out{};
     for (std::size_t i = 0; i < 13; ++i) {
@@ -403,6 +430,27 @@ State rk4_fixed_wing_step(const State &x, const FixedWingSimConfig &cfg,
 
 } // namespace
 
+double fixed_wing_screening_step_s(const FixedWingSimConfig &cfg) {
+    double inverse_pitch_inertia;
+    if (cfg.inertia_tensor_kg_m2) {
+        std::array<double, 9> inverse{};
+        if (!check_and_invert_spd_3x3(*cfg.inertia_tensor_kg_m2, inverse))
+            throw std::invalid_argument("Invalid fixed-wing inertia tensor");
+        inverse_pitch_inertia = inverse[4];
+    } else {
+        inverse_pitch_inertia = 1.0 / cfg.inertia_diag_kg_m2[1];
+    }
+    const double v = cfg.initial_airspeed_m_s;
+    const double c = cfg.mean_chord_m;
+    // The elevator is held throughout each RK4 step. Sample at least once per
+    // damping time constant, including the controller's pitch-rate feedback.
+    const double rate = 0.5 * cfg.air_density_kg_m3 * cfg.wing_area_m2 * c * inverse_pitch_inertia *
+        (std::abs(cfg.cm_de) * kElevatorRateFeedbackS * v * v + std::abs(cfg.cm_q) * c * v * 0.5);
+    if (!std::isfinite(rate) || rate < 0.0)
+        throw std::invalid_argument("Invalid fixed-wing pitch response");
+    return cfg.dt_s / std::max(1.0, std::ceil(rate * cfg.dt_s));
+}
+
 MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     if (!std::isfinite(cfg.mass_kg) || cfg.mass_kg <= 0.0
         || !std::isfinite(cfg.wing_area_m2) || cfg.wing_area_m2 <= 0.0
@@ -418,13 +466,22 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         || !all_finite(cfg.wind_world_m_s.data(), 3)) {
         throw std::invalid_argument("Invalid physical parameters for C++20 RK4 fixed-wing simulation");
     }
-    for (double i_axis : cfg.inertia_diag_kg_m2) {
-        if (!std::isfinite(i_axis) || i_axis <= 0.0) {
-            throw std::invalid_argument("Inertia diagonal terms must be finite and positive");
+    std::array<double, 9> inv_inertia{};
+    if (cfg.inertia_tensor_kg_m2) {
+        const auto &I = *cfg.inertia_tensor_kg_m2;
+        if (!check_and_invert_spd_3x3(I, inv_inertia) ||
+            !validate_inertia_tensor_about_cog({I[0], I[4], I[8], I[1], I[2], I[5]})) {
+            throw std::invalid_argument("Fixed-wing inertia tensor must be symmetric, positive definite and physically admissible");
+        }
+    } else {
+        for (double i_axis : cfg.inertia_diag_kg_m2) {
+            if (!std::isfinite(i_axis) || i_axis <= 0.0) {
+                throw std::invalid_argument("Inertia diagonal terms must be finite and positive");
+            }
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         throw std::invalid_argument("Requested RK4 steps exceed 50000 step desktop safety cap");
     }
@@ -434,9 +491,10 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     const double cl_trim0 = weight_n / std::max(1e-6, q0 * cfg.wing_area_m2);
     const double alpha_trim0 = std::clamp((cl_trim0 - cfg.cl0) / std::max(0.5, cfg.cl_alpha), -0.15, 0.22);
     const double half_th = 0.5 * (-alpha_trim0);
+    // The configured airspeed is relative to the air mass. The integrated velocity is ground-relative.
     State s = {
         0.0, 0.0, cfg.initial_altitude_m,
-        cfg.initial_airspeed_m_s, 0.0, 0.0,
+        cfg.initial_airspeed_m_s + cfg.wind_world_m_s[0], cfg.wind_world_m_s[1], cfg.wind_world_m_s[2],
         std::cos(half_th), 0.0, std::sin(half_th), 0.0,
         0.0, 0.0, 0.0,
     };
@@ -444,9 +502,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
     MultirotorSimStepResult res;
     res.ok = true;
     res.model_fidelity = "SYNTHETIC_SCREENING_FIXED_WING_6DOF_LINEAR_VOLTAGE_RAMP";
-    res.times_s.push_back(0.0);
-    res.positions_m.push_back({s[0], s[1], s[2]});
-    res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+    record_motion(res, 0.0, s);
     res.max_altitude_m = s[2];
     res.min_bus_voltage_v = cfg.nominal_bus_voltage_v;
 
@@ -493,7 +549,7 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         const double alpha_cmd = std::clamp((cl_req - cfg.cl0) / std::max(0.5, cfg.cl_alpha), -0.15, 0.24);
         const double theta_cmd = std::clamp(gamma_cmd + alpha_cmd, -0.35, 0.42);
         const double q_frd = -s[11];
-        const double de_rad = std::clamp(-1.8 * (theta_cmd - theta_aero) + 0.35 * q_frd, -0.45, 0.45);
+        const double de_rad = std::clamp(-1.8 * (theta_cmd - theta_aero) + kElevatorRateFeedbackS * q_frd, -0.45, 0.45);
         const double da_rad = std::clamp(-0.6 * roll - 0.15 * s[10], -0.35, 0.35);
         const double dr_rad = std::clamp(0.5 * yaw + 0.15 * (-s[12]), -0.35, 0.35);
 
@@ -518,14 +574,12 @@ MultirotorSimStepResult run_fixed_wing_rk4(const FixedWingSimConfig &cfg) {
         }
         res.min_bus_voltage_v = std::min(res.min_bus_voltage_v, v_bus);
 
-        s = rk4_fixed_wing_step(s, cfg, thrust_cmd, de_rad, da_rad, dr_rad, h);
+        s = rk4_fixed_wing_step(s, cfg, inv_inertia, thrust_cmd, de_rad, da_rad, dr_rad, h);
         t += h;
         res.step_count += 1;
         res.final_time_s = t;
         res.max_altitude_m = std::max(res.max_altitude_m, s[2]);
-        res.times_s.push_back(t);
-        res.positions_m.push_back({s[0], s[1], s[2]});
-        res.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
+        record_motion(res, t, s);
     }
     res.final_position_m = {s[0], s[1], s[2]};
     res.final_quaternion_wxyz = {s[6], s[7], s[8], s[9]};
@@ -543,8 +597,13 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         || !std::isfinite(cfg.cd_a_m2) || cfg.cd_a_m2 < 0.0
         || !std::isfinite(cfg.battery_capacity_ah) || cfg.battery_capacity_ah <= 0.0
         || !std::isfinite(cfg.battery_r0_ohm) || cfg.battery_r0_ohm < 0.0
-        || !std::isfinite(cfg.battery_ocv_full_v) || cfg.battery_ocv_full_v < cfg.battery_ocv_empty_v
+        || !std::isfinite(cfg.battery_ocv_empty_v) || !std::isfinite(cfg.battery_ocv_full_v)
+        || cfg.battery_ocv_full_v < cfg.battery_ocv_empty_v
         || !std::isfinite(cfg.pack_thermal_cap_j_k) || cfg.pack_thermal_cap_j_k <= 0.0
+        || !std::isfinite(cfg.pack_thermal_cond_w_k) || cfg.pack_thermal_cond_w_k < 0.0
+        || !std::isfinite(cfg.ambient_temp_c) || !std::isfinite(cfg.max_pack_temp_c)
+        || !std::isfinite(cfg.min_bus_voltage_v) || cfg.min_bus_voltage_v < 0.0
+        || !std::isfinite(cfg.rotor_current_per_n_a) || cfg.rotor_current_per_n_a < 0.0
         || !std::isfinite(cfg.initial_time_s) || cfg.initial_time_s < 0.0
         || !std::isfinite(cfg.initial_soc_fraction) || cfg.initial_soc_fraction <= 0.0 || cfg.initial_soc_fraction > 1.0
         || !std::isfinite(cfg.initial_energy_consumed_j) || cfg.initial_energy_consumed_j < 0.0
@@ -586,7 +645,7 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         }
     }
 
-    const int steps = std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 50000);
     if (steps > 50000) {
         out.aborted = true;
         out.error_or_reason = "Step budget exceeds 50000 steps";
@@ -682,12 +741,11 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
     const double init_ocv = cfg.battery_ocv_empty_v + (cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v) * soc;
     out.min_bus_voltage_v = init_ocv;
     out.ok = true;
-    out.times_s.push_back(t);
+    record_motion(out, t, s);
     out.altitudes_m.push_back(s[2]);
-    out.positions_m.push_back({s[0], s[1], s[2]});
-    out.velocities_m_s.push_back({s[3], s[4], s[5]});
-    out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
-    out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+    out.soc_fractions.push_back(soc);
+    out.pack_temperatures_c.push_back(temp_c);
+    out.cumulative_energy_j.push_back(out.energy_consumed_j);
 
     std::vector<double> last_thrusts(cfg.rotors.size(), 0.0);
     for (int idx = 0; idx < steps; ++idx) {
@@ -730,14 +788,11 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
                 }
             }
         }
-        last_thrusts = cmds;
-
         double total_t = 0.0;
         for (double ti : cmds) total_t += ti;
         const double i_pack = total_t * cfg.rotor_current_per_n_a;
         const double ocv = cfg.battery_ocv_empty_v + (cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v) * soc;
         const double v_bus = ocv - i_pack * cfg.battery_r0_ohm;
-        out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, v_bus);
         if (v_bus < cfg.min_bus_voltage_v) {
             out.ok = false;
             out.aborted = true;
@@ -746,15 +801,13 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             out.error_or_reason = "Coupled battery bus voltage dropped below cutoff";
             break;
         }
+        out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, v_bus);
         const double q_coulombs = cfg.battery_capacity_ah * 3600.0;
         const double soc_rate = (i_pack > 0.0) ? (i_pack / q_coulombs) : 0.0;
         const double ocv_span = cfg.battery_ocv_full_v - cfg.battery_ocv_empty_v;
 
         // Detect exact earliest physical limit crossing within [0, h]: voltage cutoff, thermal exceedance, or charge depletion
-        double h_dep = h + 1.0;
-        if (i_pack > 0.0 && (soc_rate * h) >= soc - 1e-12) {
-            h_dep = std::max(0.0, std::min(h, soc / soc_rate));
-        }
+        const double h_dep = soc_rate > 0.0 ? soc / soc_rate : std::numeric_limits<double>::infinity();
 
         double h_vcut = h + 1.0;
         if (soc_rate > 0.0 && ocv_span > 1e-12) {
@@ -775,11 +828,12 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
         }
 
         const double h_step = std::min({h, h_dep, h_vcut, h_therm});
-        const bool vcut_first = (h_vcut <= h + 1e-12) && (h_vcut <= h_dep + 1e-12) && (h_vcut <= h_therm + 1e-12);
-        const bool therm_first = !vcut_first && (h_therm <= h + 1e-12) && (h_therm <= h_dep + 1e-12);
-        const bool dep_first = !vcut_first && !therm_first && (h_dep <= h + 1e-12);
+        const bool vcut_first = (h_vcut <= h) && (h_vcut <= h_dep) && (h_vcut <= h_therm);
+        const bool therm_first = !vcut_first && (h_therm <= h) && (h_therm <= h_dep);
+        const bool dep_first = !vcut_first && !therm_first && (h_dep <= h);
 
         if (h_step > 1e-15) {
+            last_thrusts = cmds;
             const State k1 = derivs(s, cmds);
             State x2{};
             for (std::size_t i = 0; i < 13; ++i) x2[i] = s[i] + 0.5 * h_step * k1[i];
@@ -801,17 +855,19 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             out.min_bus_voltage_v = std::min(out.min_bus_voltage_v, (cfg.battery_ocv_empty_v + ocv_span * std::max(0.0, soc - dsoc_actual) - i_pack * cfg.battery_r0_ohm));
             soc = dep_first ? 0.0 : std::max(0.0, soc - dsoc_actual);
             temp_c += ((p_heat - cfg.pack_thermal_cond_w_k * (temp_c - cfg.ambient_temp_c)) / cfg.pack_thermal_cap_j_k) * h_step;
+            if (therm_first) {
+                temp_c = std::max(temp_c, cfg.max_pack_temp_c);
+            }
             out.energy_consumed_j += v_mid * i_pack * h_step;
             t_seg += h_step;
             t = cfg.initial_time_s + t_seg;
             out.step_count += 1;
             out.final_time_s = t;
-            out.times_s.push_back(t);
+            record_motion(out, t, s);
             out.altitudes_m.push_back(s[2]);
-            out.positions_m.push_back({s[0], s[1], s[2]});
-            out.velocities_m_s.push_back({s[3], s[4], s[5]});
-            out.quaternions_wxyz.push_back({s[6], s[7], s[8], s[9]});
-            out.omegas_body_rad_s.push_back({s[10], s[11], s[12]});
+            out.soc_fractions.push_back(soc);
+            out.pack_temperatures_c.push_back(temp_c);
+            out.cumulative_energy_j.push_back(out.energy_consumed_j);
         }
         if (vcut_first) {
             out.ok = false;
@@ -822,9 +878,6 @@ CoupledMultirotorResult run_coupled_multirotor_rk4(const CoupledMultirotorConfig
             break;
         }
         if (therm_first || temp_c > cfg.max_pack_temp_c) {
-            if (therm_first) {
-                temp_c = std::max(temp_c, cfg.max_pack_temp_c);
-            }
             out.ok = false;
             out.aborted = true;
             out.thermal_limit_exceeded = true;
@@ -1045,13 +1098,15 @@ RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &
     res.initial_potential_energy_j = cfg.enable_gravity ? (mass * cfg.gravity_m_s2 * cfg.initial_cog_position_world_m[2]) : 0.0;
     res.initial_total_mechanical_energy_j = res.initial_kinetic_energy_j + res.initial_potential_energy_j;
 
-    const int n_steps = (cfg.duration_s <= 0.0) ? 0 : std::max(1, static_cast<int>(std::ceil(cfg.duration_s / cfg.dt_s - 1e-12)));
+    const int n_steps = step_count_or_overflow(cfg.duration_s, cfg.dt_s, 200000);
     if (n_steps > 200000) {
         res.error_or_reason = "REQUESTED_STEPS_EXCEED_200000_LIMIT";
         return res;
     }
 
     double t = 0.0;
+    record_motion(res, t, s);
+    res.external_work_j.push_back(s[13]);
     for (int step = 0; step < n_steps; ++step) {
         const double h = std::min(cfg.dt_s, std::max(0.0, cfg.duration_s - t));
         if (h <= 0.0) break;
@@ -1084,6 +1139,8 @@ RigidBodyDynamicsResult integrate_rigid_body_rk4(const RigidBodyDynamicsConfig &
         s[6] /= qnorm; s[7] /= qnorm; s[8] /= qnorm; s[9] /= qnorm;
         t += h;
         res.step_count += 1;
+        record_motion(res, t, s);
+        res.external_work_j.push_back(s[13]);
     }
 
     res.ok = true;

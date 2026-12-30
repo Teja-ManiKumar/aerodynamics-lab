@@ -13,10 +13,13 @@
 #include "lab/industrial_extensions.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
 #include "lab/control_compiler_pro.hpp"
 #include "lab/engineering_document.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -162,6 +165,7 @@ enum class CadNavPreset {
 };
 
 struct VisualCtrlNodeState {
+    bool operator==(const VisualCtrlNodeState &) const = default;
     int id = 0;
     std::string block_id;
     std::string kind;
@@ -222,6 +226,7 @@ enum class FreeformOpKind {
     WeldmentFrame = 12,
     MirrorSolid = 13,
     LinearPattern3d = 14,
+    TwistedLoft = 15,
 };
 
 struct FreeformSketchEntity {
@@ -365,14 +370,116 @@ struct CustomPartParams {
     float density_kg_m3 = 1550.0f;
     bool custom_density_override = false;
     std::string density_provenance = "material_catalog:cfrp_quasi_iso";
+    std::string density_source() const {
+        if (custom_density_override && (density_provenance.empty() || density_provenance.starts_with("material_catalog:"))) {
+            return "UNVERIFIED_ESTIMATE:project_custom_density_override";
+        }
+        return density_provenance;
+    }
     bool freeform_mode = false;
     int picked_face_id = -1;
     WorkplaneSpec active_workplane{};
     FreeformSketchState freeform_sketch{};
     std::vector<FreeformCadFeature> freeform_features{};
+
+    bool is_stadium() const {
+        return sketch_kind == SketchShapeKind::RoundedPlate && !revolve_360;
+    }
+
+    int propeller_blades() const {
+        return std::clamp(circular_pattern_count, 2, 6);
+    }
+
+    double propeller_preview_volume_m3() const {
+        return propeller_blades() * (0.45 * 0.5 * length_m) * width_m * thickness_m;
+    }
+
+    bool is_radial_extrusion() const {
+        return !revolve_360 &&
+               (sketch_kind == SketchShapeKind::RingDuct || sketch_kind == SketchShapeKind::HexMount);
+    }
+
+    bool is_revolved_preset() const {
+        return revolve_360 && sketch_kind != SketchShapeKind::CustomPropeller &&
+               sketch_kind != SketchShapeKind::CustomBodyShell && sketch_kind != SketchShapeKind::FreeformBrep;
+    }
+
+    float revolution_outer_radius_m() const {
+        return std::max(0.02f, std::max(0.01f, width_m) * 0.5f + std::max(0.02f, length_m) * 0.25f);
+    }
+
+    float revolution_inner_radius_m() const {
+        return std::clamp(hole_radius_m, 0.002f, revolution_outer_radius_m() * 0.8f);
+    }
+
+    const char* extrusion_or_revolution_error() const {
+        if (!is_revolved_preset() && sketch_kind != SketchShapeKind::AirfoilSection) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            length_m <= 0.0f || width_m <= 0.0f || thickness_m <= 0.0f ||
+            !std::isfinite(hole_radius_m) || hole_radius_m < 0.0f)
+            return "Part requires positive dimensions and a nonnegative bore radius";
+        if (circular_pattern_count != 1)
+            return "Overlapping part patterns require explicit placement before exact build";
+        if (!revolve_360 && hole_radius_m > 0.0f && hole_radius_m <= 0.00005f)
+            return "Airfoil rib bore radius must exceed 0.05 mm";
+        return nullptr;
+    }
+
+    const char* unavailable_exact_preset() const {
+        if (sketch_kind == SketchShapeKind::CustomPropeller)
+            return "Custom propeller is a preview. Open it as a standalone part and use Author Propeller.";
+        if (sketch_kind == SketchShapeKind::CustomBodyShell)
+            return "Custom body shell is a preview. Open it as a standalone part and use Create Tapered Shell Sketch.";
+        if (sketch_kind == SketchShapeKind::FreeformBrep &&
+            (!freeform_mode || (freeform_features.empty() && freeform_sketch.entities.empty())))
+            return "Freeform exact CAD requires an authored sketch or feature";
+        return nullptr;
+    }
+
+    float radial_bore_radius_m() const {
+        const float w = std::max(0.01f, width_m);
+        const float l = std::max(0.02f, length_m);
+        const float hr = std::clamp(hole_radius_m, 0.0f, 0.45f * std::min(w, l));
+        if (sketch_kind == SketchShapeKind::RingDuct) {
+            return std::max(0.004f, std::min(0.42f * w, hr > 1e-4f ? hr : 0.35f * w));
+        }
+        return hr > 1e-4f ? hr : 0.0f;
+    }
+
+    const char* radial_extrusion_error() const {
+        if (!is_radial_extrusion()) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            length_m <= 0.0f || width_m <= 0.0f || thickness_m <= 0.0f ||
+            !std::isfinite(hole_radius_m) || hole_radius_m < 0.0f)
+            return "Radial extrusion requires positive dimensions and a nonnegative bore radius";
+        if (circular_pattern_count != 1)
+            return "Overlapping radial extrusion patterns require explicit placement before exact build";
+        if (sketch_kind == SketchShapeKind::HexMount &&
+            radial_bore_radius_m() >= std::max(0.01f, width_m) * 0.4330127019f)
+            return "Hex mount bore must fit inside its six sides";
+        return nullptr;
+    }
+
+    const char* stadium_error() const {
+        if (!is_stadium()) return nullptr;
+        if (!std::isfinite(length_m) || !std::isfinite(width_m) || !std::isfinite(thickness_m) ||
+            width_m <= 0 || length_m < width_m || thickness_m <= 0)
+            return "Rounded plate requires positive dimensions and length >= width";
+        if (!std::isfinite(hole_radius_m) || hole_radius_m < 0 || hole_radius_m >= width_m * 0.5f)
+            return "Rounded plate requires 0 <= bore radius < half the width";
+        return nullptr;
+    }
+
+    const char* parametric_input_error() const {
+        if (const char* error = stadium_error()) return error;
+        if (const char* error = radial_extrusion_error()) return error;
+        return extrusion_or_revolution_error();
+    }
 };
 
-struct AircraftDesignParams {
+// A vehicle template owns its geometry, equipment and operating point.
+// Switching aircraft must leave the project, environment and CAD edits intact.
+struct AircraftPreset {
     std::string project_name = "Quad MN3508 Baseline";
     VehicleFamily family = VehicleFamily::Multirotor;
 
@@ -401,7 +508,7 @@ struct AircraftDesignParams {
     float main_rotor_diameter_m = 1.48f;
     float tail_boom_length_m = 0.88f;
 
-    // Propulsion / Electronics / Stress / Weather state
+    // Propulsion and operating point
     float battery_mass_kg = 1.55f;
     float payload_mass_kg = 0.35f;
     float frame_mass_kg = 1.20f;
@@ -412,17 +519,13 @@ struct AircraftDesignParams {
     float rotor_rpm = 4800.0f;
     float alpha_deg = 5.5f;
     float airspeed_m_s = 18.0f;
-    float rain_mm_h = 0.0f;
-    float oat_c = 25.0f;
-    float altitude_asl_m = 0.0f;
-    float wind_x_m_s = 0.0f;
-    float wind_y_m_s = 0.0f;
-    float turbulence_pct = 10.0f;     // Gust / chaotic wind margin [0..50 %]
-    float mfg_tolerance_pct = 5.0f;   // Manufacturing tolerance / defect margin [0..25 %]
     int motor_cooling_grade = 1;      // 0=Poor, 1=Medium, 2=Good (eCalc style)
 
     // Preloaded hardware catalog selector (designers invent airframe/wings/props/hulls, not motors/batteries/turbines)
     int hardware_catalog_idx = 0;     // 0=MN3508+6S, 1=ECOII+4S, 2=70mmEDF+6S, 3=MicroCoreless+1S, 4=KingTechK45, 5=JetCatP100
+
+    std::string active_propulsion_part_id = "motor_mn3508_kv380";
+    std::string active_battery_part_id = "bat_6s_10000_hv";
 
     // Seaplane / Hydrodynamics
     float float_beam_m = 0.14f;
@@ -448,33 +551,11 @@ struct AircraftDesignParams {
     bool titanium_screws = false;
     int wire_awg = 12;
 
-    // Virtual Dual-Stick + USB HID RC Controller & Live Visual Motion / CAD Kinematics
-    bool show_rc_hud = false;
-    bool use_usb_joystick = false;
-    float rc_throttle = 0.65f;
-    float rc_yaw = 0.0f;
-    float rc_pitch = 0.0f;
-    float rc_roll = 0.0f;
-    float spin_phase_rad = 0.0f;
-    float explode_factor = 0.0f;
-    bool motion_study_active = false;
-    float motion_study_time_s = 0.0f;
-    bool show_streamlines = true;
-
     // Multiphysics: RF Telemetry, Stealth RCS & Helicopter VRS Descent
     float rf_distance_km = 2.5f;
     bool stealth_shaping = false;
     float heli_descent_m_s = 0.0f;
 
-    // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
-    bool show_engineering_suites = false;
-    int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
-    bool show_pfd_hud = false;
-    DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
-    bool show_cfd_isosurface = false;
-    int isosurface_field_kind = 1; // 0=Mach, 1=Cp
-    float isosurface_value = -0.04f;
-    std::array<float, 3> probe_pos_m{0.05f, 0.25f, 0.08f};
     bool vortex_generators = false;
     bool use_stealth_ram = true;
     float ram_thickness_mm = 1.8f;
@@ -494,7 +575,7 @@ struct AircraftDesignParams {
     // Bench-Calibrated Measured Hardware Overrides (mass scale, thrust stand, R0 IR meter)
     bool use_bench_calibration = false;
     float cal_measured_mass_kg = 0.0f;
-    float cal_measured_max_thrust_n = 0.0f;
+    float cal_measured_max_thrust_n = 0.0f; // Project-wide thrust ceiling in N; zero means no declaration.
     float cal_measured_r0_ohm = 0.0f;
     float cal_measured_hover_a = 0.0f;
 
@@ -533,10 +614,58 @@ struct AircraftDesignParams {
     float tail_tilt_deg = 5.0f;
     bool animate_flapping = false;
     float flap_anim_phase_rad = 0.0f;
+};
+
+struct AircraftDesignParams : AircraftPreset {
+    // Project environment
+    float rain_mm_h = 0.0f;
+    float oat_c = 25.0f;
+    float altitude_asl_m = 0.0f;
+    float wind_x_m_s = 0.0f;
+    float wind_y_m_s = 0.0f;
+    float turbulence_pct = 10.0f;     // Gust / chaotic wind margin [0..50 %]
+    float mfg_tolerance_pct = 5.0f;   // Manufacturing tolerance / defect margin [0..25 %]
+
+    // Virtual Dual-Stick + USB HID RC Controller & Live Visual Motion / CAD Kinematics
+    bool show_rc_hud = false;
+    bool use_usb_joystick = false;
+    float rc_throttle = 0.65f;
+    float rc_yaw = 0.0f;
+    float rc_pitch = 0.0f;
+    float rc_roll = 0.0f;
+    float spin_phase_rad = 0.0f;
+    float explode_factor = 0.0f;
+    bool motion_study_active = false;
+    float motion_study_time_s = 0.0f;
+    bool show_streamlines = true;
+
+    // Extended Multi-Discipline Suites (Controls, Stealth/EMC, Subsystems, Sizing, CAM/Orbital)
+    bool show_engineering_suites = false;
+    int suites_active_tab = -1; // -1=user, 0=Viscous CFD, 1=NL FEA, 2=Class-A/PDM, 3=V&V/AMR/Adjoint, 4=Opt/PSD/Icing
+    bool show_pfd_hud = false;
+    DisplayUnitSystem unit_system = DisplayUnitSystem::MetricSI;
+    PbrAppearance custom_part_appearance{};
+    bool show_cfd_isosurface = false;
+    int isosurface_field_kind = 1; // 0=Mach, 1=Cp
+    float isosurface_value = -0.04f;
+    std::array<float, 3> probe_pos_m{0.05f, 0.25f, 0.08f};
 
     // Editable Part Studio feature
     CustomPartParams active_part{};
     bool attach_custom_part = false;
+
+    bool has_custom_rotors() const {
+        return family == VehicleFamily::Multirotor && attach_custom_part &&
+               active_part.sketch_kind == SketchShapeKind::CustomPropeller;
+    }
+
+    float installed_prop_diameter_m() const {
+        return has_custom_rotors() ? active_part.length_m : prop_diameter_m;
+    }
+
+    int installed_prop_blades() const {
+        return has_custom_rotors() ? active_part.propeller_blades() : prop_blades;
+    }
 
     // Standard Part & Propulsion Library + Full Multi-Body Mechanical Mates
     std::vector<InsertedLibraryPart> inserted_parts{};
@@ -545,8 +674,6 @@ struct AircraftDesignParams {
     bool show_mate_gizmos = false;
     bool animate_mates = false;
     float mate_anim_time_s = 0.0f;
-    std::string active_propulsion_part_id = "motor_mn3508_kv380";
-    std::string active_battery_part_id = "bat_6s_10000_hv";
 
     // Full 3D Viscous CFD, Nonlinear/Composite FEA, Class-A Surfacing & Native PDM Vault controls
     std::string structural_material_id = "cfrp_quasi_iso";
@@ -554,7 +681,14 @@ struct AircraftDesignParams {
     double structural_yield_mpa = 500.0;
     int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
     int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (32x18x14), 2=Fine (44x24x18)
-    int viscous_cfd_max_iters = 420;
+    static constexpr int viscous_grid_iterations(int tier) {
+        return tier == 0 ? 240 : tier == 2 ? 720 : 420;
+    }
+    int viscous_cfd_max_iters = viscous_grid_iterations(viscous_cfd_res);
+    void set_viscous_grid(int tier) {
+        viscous_cfd_res = tier;
+        viscous_cfd_max_iters = viscous_grid_iterations(tier);
+    }
     float viscous_cfd_cont_tol = 5e-4f;
     float viscous_cfd_mom_tol = 1e-3f;
     float wall_heat_flux_w_m2 = 0.0f;
@@ -577,12 +711,15 @@ struct AircraftDesignParams {
     std::string pdm_status_line = "Vault idle (Rev A IN_WORK)";
 
     // Arbitrary-3D Conformal Mesh & Viewport Face-Picked BC Assignments
-    int pick_face_action = 0; // 0=SketchPlane, 1=FeaFixedSPC, 2=FeaLoadFace, 3=CfdInlet, 4=CfdOutlet
+    int pick_face_action = 0; // 0=SketchPlane, 1=FeaFixedSPC, 2=FeaLoadFace
     int conformal_mesh_tier = 1; // 0=Coarse, 1=Medium (~25k adaptive), 2=Fine
     std::vector<int> fea_fixed_face_ids{};
     std::vector<int> fea_loaded_face_ids{};
     std::vector<int> cfd_inlet_face_ids{};
     std::vector<int> cfd_outlet_face_ids{};
+    bool has_cad_flow_port_picks() const {
+        return !cfd_inlet_face_ids.empty() || !cfd_outlet_face_ids.empty();
+    }
 
     // Interactive Post-Processing, Transform Gizmos & Pro Productivity Windows
     bool show_transform_gizmo = false;
@@ -594,7 +731,6 @@ struct AircraftDesignParams {
     bool lock_scalar_range = false;
     float scalar_range_min = -1.2f;
     float scalar_range_max = 1.0f;
-    int transient_frame_idx = 0;
     bool open_unified_workflow = false;
     bool open_node_editor = false;
     bool open_drawing_sheet = false;
@@ -603,7 +739,6 @@ struct AircraftDesignParams {
     bool open_tutorial_gallery = false;
     bool open_polar_convergence = false;
     bool open_peer_sharing = false;
-    bool no_python_mode = false;
     CadNavPreset nav_preset = CadNavPreset::Standard;
     std::vector<VisualCtrlNodeState> ctrl_nodes{
         {0, "theta_ref", "input", 36.0f, 52.0f, 0.2, 0.0, 0.0, -1, -1, -1, -1},
@@ -643,6 +778,11 @@ struct AssemblyPartSummary {
     ComponentValidityKind validity = ComponentValidityKind::ProceduralParametric;
     std::string provenance = "PARAMETRIC";
     PbrAppearance appearance{};
+    std::uint32_t solid_count = 1;
+
+    bool owns_solid(std::uint32_t id) const {
+        return solid_id != 0 && id >= solid_id && id - solid_id < solid_count;
+    }
 };
 
 struct MeshVertex {
@@ -698,6 +838,8 @@ struct FreeformBrepCache {
     std::vector<BrepFaceMeta> last_valid_faces;
     double last_valid_volume_m3 = 0.0;
     double last_valid_mass_kg = 0.0;
+    bool last_valid_healing_applied = false;
+    std::string last_valid_healing_disclosure;
     std::array<double, 3> last_valid_cog_m{0.0, 0.0, 0.0};
 };
 
@@ -711,8 +853,12 @@ struct EmbeddedCfdFeaCache {
     std::string engineering_input_sha256;
     std::string request_sha256;
     std::string result_sha256;
+    std::string computational_mesh_sha256;
+    std::string boundary_conditions_sha256;
     std::string analysis_mesh_sha256;
+    std::vector<std::uint32_t> surface_to_analysis_triangle;
     std::string active_study_id;
+    std::string cfd_result_sha256;
     std::string cfd_source_study_id;
     bool structural_loaded_from_cfd = false;
     std::string aero_solver_label;
@@ -725,14 +871,15 @@ struct EmbeddedCfdFeaCache {
     int n_actual_prism_cells = 0;
     int n_solid_elems = 0;
     std::string cfd_mesh_refusal_reason{};
+    std::string viscous_mesh_failure_detail;
     double integrated_cl = std::numeric_limits<double>::quiet_NaN();
     double integrated_cd = std::numeric_limits<double>::quiet_NaN();
     double cfd_ref_dynamic_pressure_pa = 0.0;
     double cfd_ref_pressure_pa = 0.0;
     double peak_suction_cp = 0.0;
-    double peak_vm_mpa = 0.0;
-    double max_disp_mm = 0.0;
-    double structural_fos = 5.0;
+    double peak_vm_mpa = std::numeric_limits<double>::quiet_NaN();
+    double max_disp_mm = std::numeric_limits<double>::quiet_NaN();
+    double structural_fos = std::numeric_limits<double>::quiet_NaN();
     double min_y_plus_val = 0.0;
     double max_y_plus_val = 0.0;
     double global_damage_fi = 0.0;
@@ -746,14 +893,20 @@ struct EmbeddedCfdFeaCache {
     std::vector<EdgeVertex> velocity_cone_lines;
     std::vector<MeshVertex> isosurface_verts;
     std::vector<std::uint32_t> isosurface_indices;
-    std::vector<std::vector<float>> transient_cp_frames;
-    std::vector<float> transient_times_s;
+    int viewed_pressure_frame = -1;
+    std::vector<float> viewed_pressure_cp;
+    std::vector<float> final_pressure_cp;
+    const std::vector<float> &display_pressure_cp() const {
+        if (!viewed_pressure_cp.empty()) return viewed_pressure_cp;
+        return final_pressure_cp.empty() ? panel_cp : final_pressure_cp;
+    }
     lab::ViscousCfdResult viscous_res{};
     lab::NonlinearFeaResult nonlinear_res{};
     lab::ArbitraryMeshFeaResult last_conformal_fea_res{};
     bool has_conformal_fea = false;
     lab::GordonSurfaceContinuity gordon_patch{};
     lab::ConformalCfdMesh last_cfd_mesh{};
+    lab::ConformalCfdSolveResult last_conformal_potential{};
     lab::UnstructuredCompRansResult last_unstruct_rans{};
     lab::LivePolarResult live_vlm_polar{};
     std::vector<lab::LiveRansProgress> live_residuals{};
@@ -796,6 +949,12 @@ struct GeneratedCADScene {
     std::vector<std::uint32_t> indices;
     std::vector<int> tri_face_ids;
     std::vector<EdgeVertex> cad_edges;
+    // Index by solid ID. Edges before the first solid belong to ID zero.
+    std::vector<std::size_t> solid_edge_offsets{0};
+    void begin_solid() {
+        ++active_solid_id;
+        solid_edge_offsets.push_back(cad_edges.size());
+    }
     std::vector<EdgeVertex> wake_lines;
     std::vector<EdgeVertex> path_lines;
     std::vector<MeshVertex> instance_proto_verts;
@@ -814,6 +973,8 @@ struct GeneratedCADScene {
     lab::MechanicalMatesSolution latest_mates_solution{};
     std::uint64_t geometry_version = 0;
     std::string analysis_mesh_sha256;
+    std::string legacy_analysis_mesh_sha256;
+    std::vector<std::uint32_t> surface_to_analysis_triangle;
     std::uint32_t active_solid_id = 0;
     std::vector<std::uint32_t> tri_solid_ids;
     std::vector<SolidRegionMeta> solid_regions;
@@ -890,6 +1051,7 @@ struct LiveEvidenceSummary {
     double est_endurance_min = 24.0;
     double rotor_tip_mach = 0.28;
     double thrust_to_weight = 2.0;
+    double rotor_thrust_limit_n = 0.0;  // Static screening estimate including the project ceiling.
     double hover_throttle_pct = 44.0;
     double structural_fos = 3.2;
     double fem_peak_vm_mpa = 0.0;
@@ -952,8 +1114,8 @@ struct LiveEvidenceSummary {
     double cabin_delta_p_kpa = 0.0;
     double hoop_fos = 5.0;
     double predicted_readiness_pct = 92.5;
-    int monte_carlo_passed = 196;
-    int monte_carlo_trials = 200;
+    int monte_carlo_passed = 0;
+    int monte_carlo_trials = 0;
     std::string monte_carlo_limiter = "None";
     double modal_f1_hz = 120.0;
     double rotor_1p_hz = 80.0;
@@ -969,7 +1131,7 @@ struct LiveEvidenceSummary {
     bool human_brs_ok = true;
     bool human_eiband_ok = true;
     bool human_n1_ok = true;
-    double benchmark_match_pct = 94.2; // < 0 means N/A (custom unmeasured geometry)
+    double benchmark_match_pct = -1.0; // No source comparison in the live preview.
     std::string benchmark_source_tag = "Pinned UIUC + SIT + QDrone Ref (DEVELOPMENT)";
     std::string validation_status = "DEVELOPMENT"; // DEVELOPMENT | PHYSICAL_PENDING | UNVALIDATED_CUSTOM | FAIL
     std::string status_detail = "C++20 lab_core mass/CoG & Prandtl/BEMT analytical check active";
@@ -980,10 +1142,45 @@ struct LiveEvidenceSummary {
     float playback_time_s = 0.0f;
     float duration_s = 2.0f;
     double max_altitude_m = 0.0;
-    double min_bus_voltage_v = 25.2;
+    double min_bus_voltage_v = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> traj_t_s;
     std::vector<std::array<double, 3>> traj_pos_m;
     std::vector<std::array<double, 4>> traj_quat_wxyz;
+    std::vector<std::array<double, 3>> traj_vel_world_m_s;
+    std::vector<std::array<double, 3>> traj_omega_body_rad_s;
+    // Empty optional fields mean unavailable in this model.
+    std::vector<double> traj_soc_fraction;
+    std::vector<double> traj_pack_temperature_c;
+    std::vector<double> traj_electrical_energy_j;
+    std::vector<double> traj_external_work_j;
+    std::string flight_input_sha256;
+    std::string flight_config_sha256;
+    std::string flight_output_sha256;
+    std::string flight_mesh_sha256;
+    std::string flight_termination;
+    int trajectory_digest_version = 0;
+
+    void clear_trajectory() {
+        playing = has_trajectory = false;
+        playback_time_s = duration_s = 0.0f;
+        min_bus_voltage_v = std::numeric_limits<double>::quiet_NaN();
+        traj_t_s.clear();
+        traj_pos_m.clear();
+        traj_quat_wxyz.clear();
+        traj_vel_world_m_s.clear();
+        traj_omega_body_rad_s.clear();
+        traj_soc_fraction.clear();
+        traj_pack_temperature_c.clear();
+        traj_electrical_energy_j.clear();
+        traj_external_work_j.clear();
+        flight_input_sha256.clear();
+        flight_config_sha256.clear();
+        flight_output_sha256.clear();
+        flight_mesh_sha256.clear();
+        flight_termination.clear();
+        trajectory_digest_version = 0;
+        result_sha256.clear();
+    }
 
     // Curve samples for polar & rocket ascent charts
     std::vector<float> curve_alpha_deg;
@@ -1005,6 +1202,7 @@ struct LiveEvidenceSummary {
     lab::SignaturesEmcResult ext_signatures{};
     lab::FaultTolHmiMroResult ext_mro{};
     lab::AltPropulsionResult ext_alt_prop{};
+    lab::ActiveFlowInventionParams afc_inputs{};
     lab::ActiveFlowInventionResult ext_afc_inventor{};
     double bolt_torque_nm = 0.0;
     double bolt_bearing_fos = 10.0;

@@ -9,6 +9,18 @@
 
 namespace aerolab {
 
+bool multirotor_drive_available(const AircraftDesignParams &p, const GeneratedCADScene &scene);
+
+// Single-prop wing templates share one disk definition across geometry and screening.
+bool uses_wing_propeller(VehicleFamily family);
+struct WingPropellerLayout {
+    std::array<float, 3> hub_m;
+    double wing_mass_kg;
+};
+WingPropellerLayout wing_propeller_layout(const AircraftDesignParams &params);
+double wing_static_thrust_estimate_n(const AircraftDesignParams &params,
+                                     const GeneratedCADScene &scene, double density_kg_m3);
+
 struct AirfoilSectionPoint {
     float x; // chordwise [0..1]
     float z; // thickness/camber
@@ -37,6 +49,9 @@ ScalarTransferFunction compute_scalar_transfer_function(
     const GraphicsSettings *gfx = nullptr);
 
 std::vector<AirfoilSectionPoint> sample_naca4_airfoil(const std::string &code, int n_per_surface = 22);
+// Closed, counterclockwise NACA 2412-derived rib polygon scaled to the authored width and chord.
+// Empty if the specified central bore cannot be contained in the profile.
+std::vector<std::array<float, 2>> airfoil_rib_profile(const CustomPartParams &part);
 
 GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int selected_part_idx = -1,
                                   const FreeformBrepCache *brep = nullptr,

@@ -1,5 +1,9 @@
 #include "lab/unstructured_poly_fvm.hpp"
 #include "lab/conformal_volume_mesher.hpp"
+#include "lab/engineering_document.hpp"
+#include "lab/unstructured_compressible_rans.hpp"
+#include "lab/cfd_multiphysics_pro.hpp"
+#include "lab/solver_identity.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <locale>
 #include <map>
 #include <numeric>
 #include <sstream>
@@ -411,34 +416,76 @@ bool export_unstructured_vtu(const UnstructuredFvmResult &res, const std::string
     return export_conformal_cfd_mesh_vtu(tmp, vtu_path, &res.cell_p_pa, &res.cell_vel_m_s);
 }
 
-bool export_conformal_cfd_mesh_vtu(
+namespace {
+
+bool valid_conformal_vtu_identity(const ConformalFlowVtuIdentity &identity) {
+    const auto is_digest = [](std::string_view value) {
+        return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+    };
+    return is_valid_uuid(std::string(identity.study_id)) && is_digest(identity.engineering_input_sha256) &&
+        is_digest(identity.result_sha256) && is_digest(identity.analysis_mesh_sha256) &&
+        is_digest(identity.computational_mesh_sha256);
+}
+
+bool write_conformal_vtu(
     const ConformalCfdMesh &mesh,
-    const std::string &vtu_path,
+    const std::filesystem::path &path,
     const std::vector<double> *cell_pressure_pa,
-    const std::vector<std::array<double, 3>> *cell_velocity_m_s) {
+    const std::vector<std::array<double, 3>> *cell_velocity_m_s,
+    const UnstructuredCompRansResult *rans = nullptr,
+    ConformalFlowVtuIdentity identity = {},
+    const ConformalCfdSolveResult *potential = nullptr,
+    const RansTransientSample *transient = nullptr) {
     if (!mesh.valid || mesh.cells.empty() || mesh.nodes_m.empty()) {
         return false;
     }
-    const std::filesystem::path out_p(vtu_path);
-    if (out_p.has_parent_path()) {
-        std::error_code ec;
-        std::filesystem::create_directories(out_p.parent_path(), ec);
-    }
-    std::ofstream fout(vtu_path);
-    if (!fout.is_open()) {
+    constexpr auto max_index = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (mesh.cells.size() > max_index || mesh.nodes_m.size() > max_index || mesh.faces.size() > max_index) {
         return false;
     }
-
     const int n_nodes = static_cast<int>(mesh.nodes_m.size());
     const int n_cells = static_cast<int>(mesh.cells.size());
     const int n_faces = static_cast<int>(mesh.faces.size());
+    const auto finite = [](double value) { return std::isfinite(value); };
+    const auto finite_point = [&](const auto &point) {
+        return std::all_of(point.begin(), point.end(), finite);
+    };
+    const auto valid_column = [&](const auto &values, auto valid_entry) {
+        return values.size() == mesh.cells.size() && std::all_of(values.begin(), values.end(), valid_entry);
+    };
+    if (!std::all_of(mesh.nodes_m.begin(), mesh.nodes_m.end(), finite_point) ||
+        (cell_pressure_pa && !valid_column(*cell_pressure_pa, finite)) ||
+        (cell_velocity_m_s && !valid_column(*cell_velocity_m_s, finite_point)) ||
+        (!mesh.cell_vol_frac.empty() && !valid_column(mesh.cell_vol_frac, finite))) {
+        return false;
+    }
+    if (rans && (!valid_column(rans->cell_temp_k, finite) || !valid_column(rans->cell_rho_kg_m3, finite) ||
+                 !valid_column(rans->cell_mach, finite))) return false;
+    if (transient && (!valid_column(transient->temperature_k, finite) ||
+                      !valid_column(transient->density_kg_m3, finite) || !valid_column(transient->mach, finite))) return false;
+
+    const auto valid_node = [&](std::uint32_t node) { return node < mesh.nodes_m.size(); };
     bool has_poly = false;
-    for (const auto &c : mesh.cells) {
-        if (c.cell_type_vtk == 42) {
-            has_poly = true;
-            break;
+    for (int i = 0; i < n_cells; ++i) {
+        const auto &cell = mesh.cells[i];
+        if (!std::isfinite(cell.volume_m3) || cell.volume_m3 <= 0.0 || cell.node_indices.empty() ||
+            !std::all_of(cell.node_indices.begin(), cell.node_indices.end(), valid_node)) return false;
+        if (cell.cell_type_vtk != 42) continue;
+        has_poly = true;
+        if (cell.face_indices.size() < 4) return false;
+        for (const int face_id : cell.face_indices) {
+            if (face_id < 0 || face_id >= n_faces) return false;
+            const auto &face = mesh.faces[face_id];
+            if ((face.owner != i && face.neighbor != i) || face.node_indices.size() < 3 ||
+                !std::all_of(face.node_indices.begin(), face.node_indices.end(), valid_node)) return false;
         }
     }
+
+    std::error_code ec;
+    if (path.has_parent_path() && !create_directories_long_safe(path.parent_path(), ec)) return false;
+    std::ofstream fout(to_fs_path(path), std::ios::binary);
+    if (!fout.is_open()) return false;
+    fout.imbue(std::locale::classic());
 
     fout << "<?xml version=\"1.0\"?>\n";
     fout << "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
@@ -446,34 +493,71 @@ bool export_conformal_cfd_mesh_vtu(
     fout << "    <FieldData>\n";
     fout << "      <DataArray type=\"Int32\" Name=\"MeshFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << n_faces << "</DataArray>\n";
     fout << "      <DataArray type=\"Int32\" Name=\"WallFaceCount\" NumberOfTuples=\"1\" format=\"ascii\">" << mesh.wall_faces << "</DataArray>\n";
+    if (rans || potential || transient) {
+        // VTK ASCII strings are serialized as null-terminated byte values.
+        const auto write_string = [&](const char *name, std::string_view value) {
+            fout << "      <Array type=\"String\" Name=\"" << name << "\" NumberOfTuples=\"1\" format=\"ascii\">";
+            for (unsigned char byte : value) fout << static_cast<unsigned int>(byte) << ' ';
+            fout << "0</Array>\n";
+        };
+        write_string("StudyId", identity.study_id);
+        write_string("EngineeringInputSha256", identity.engineering_input_sha256);
+        write_string("ResultSha256", identity.result_sha256);
+        write_string("AnalysisMeshSha256", identity.analysis_mesh_sha256);
+        write_string("StudyComputationalMeshSha256", identity.computational_mesh_sha256);
+        write_string("Solver", transient ? "Conformal Transient RANS" :
+                     rans ? "Conformal RANS" : "Conformal Potential Screening");
+        write_string("QualificationState", "DEVELOPMENT");
+        write_string("PhysicalValidationStatus", "UNVALIDATED");
+        if (transient) {
+            write_string("FluidConvergenceStatus", "NOT_APPLICABLE");
+            write_string("FluidTermination", "TIME_WINDOW_COMPLETED");
+            write_string("FieldSha256", identity.field_sha256);
+            fout << "      <DataArray type=\"Int32\" Name=\"Step\" NumberOfTuples=\"1\" format=\"ascii\">"
+                 << transient->step << "</DataArray>\n";
+            fout << std::setprecision(std::numeric_limits<double>::max_digits10)
+                 << "      <DataArray type=\"Float64\" Name=\"TimeValue\" NumberOfTuples=\"1\" format=\"ascii\">"
+                 << transient->time_s << "</DataArray>\n";
+            write_string("TimeUnit", "s");
+        } else {
+            write_string("FluidConvergenceStatus", (rans ? rans->converged : potential->converged)
+                         ? "CONVERGED" : "NOT_CONVERGED");
+            write_string("FluidTermination", rans ? std::string_view(rans->termination_reason) : "CONVERGED");
+        }
+        write_string("PressureReference", "ABSOLUTE");
+        if (potential) {
+            write_string("FieldSha256", identity.field_sha256);
+            write_string("FlowModel", "Incompressible potential screening; density 1.225 kg/m3; reference pressure 101325 Pa");
+        }
+    }
     fout << "    </FieldData>\n";
     fout << "    <Piece NumberOfPoints=\"" << n_nodes << "\" NumberOfCells=\"" << n_cells << "\">\n";
-    fout << std::setprecision(15);
+    fout << std::setprecision(std::numeric_limits<double>::max_digits10);
     fout << "      <Points>\n        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
     for (const auto &pt : mesh.nodes_m) {
         fout << pt[0] << " " << pt[1] << " " << pt[2] << "\n";
     }
     fout << "        </DataArray>\n      </Points>\n";
     fout << "      <Cells>\n        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
-    std::vector<int> offsets;
+    std::vector<std::int64_t> offsets;
     offsets.reserve(n_cells);
-    int cur_off = 0;
+    std::int64_t cur_off = 0;
     for (const auto &c : mesh.cells) {
         for (auto u : c.node_indices) fout << u << " ";
         fout << "\n";
-        cur_off += static_cast<int>(c.node_indices.size());
+        cur_off += static_cast<std::int64_t>(c.node_indices.size());
         offsets.push_back(cur_off);
     }
-    fout << "        </DataArray>\n        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n";
-    for (int o : offsets) fout << o << " ";
+    fout << "        </DataArray>\n        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
+    for (const auto o : offsets) fout << o << " ";
     fout << "\n        </DataArray>\n        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
     for (const auto &c : mesh.cells) fout << c.cell_type_vtk << " ";
     fout << "\n        </DataArray>\n";
     if (has_poly) {
-        std::vector<int> faceoffsets;
+        std::vector<std::int64_t> faceoffsets;
         faceoffsets.reserve(n_cells);
-        int cur_foff = 0;
-        fout << "        <DataArray type=\"Int32\" Name=\"faces\" format=\"ascii\">\n";
+        std::int64_t cur_foff = 0;
+        fout << "        <DataArray type=\"Int64\" Name=\"faces\" format=\"ascii\">\n";
         for (int ci = 0; ci < n_cells; ++ci) {
             const auto &c = mesh.cells[ci];
             if (c.cell_type_vtk == 42) {
@@ -502,36 +586,140 @@ bool export_conformal_cfd_mesh_vtu(
                 faceoffsets.push_back(-1);
             }
         }
-        fout << "        </DataArray>\n        <DataArray type=\"Int32\" Name=\"faceoffsets\" format=\"ascii\">\n";
-        for (int fo : faceoffsets) fout << fo << " ";
+        fout << "        </DataArray>\n        <DataArray type=\"Int64\" Name=\"faceoffsets\" format=\"ascii\">\n";
+        for (const auto fo : faceoffsets) fout << fo << " ";
         fout << "\n        </DataArray>\n";
     }
     fout << "      </Cells>\n";
 
     fout << "      <CellData>\n";
-    fout << "        <DataArray type=\"Float32\" Name=\"CellVolume_m3\" format=\"ascii\">\n";
-    for (const auto &c : mesh.cells) fout << static_cast<float>(c.volume_m3) << "\n";
+    fout << "        <DataArray type=\"Float64\" Name=\"CellVolume_m3\" format=\"ascii\">\n";
+    for (const auto &c : mesh.cells) fout << c.volume_m3 << "\n";
     fout << "        </DataArray>\n";
-    if (static_cast<int>(mesh.cell_vol_frac.size()) == n_cells) {
-        fout << "        <DataArray type=\"Float32\" Name=\"VolumeFraction\" format=\"ascii\">\n";
-        for (double a : mesh.cell_vol_frac) fout << static_cast<float>(a) << "\n";
+    const auto scalar = [&](const char *name, const std::vector<double> &values) {
+        fout << "        <DataArray type=\"Float64\" Name=\"" << name << "\" format=\"ascii\">\n";
+        for (double value : values) fout << value << "\n";
         fout << "        </DataArray>\n";
-    }
-    if (cell_pressure_pa != nullptr && static_cast<int>(cell_pressure_pa->size()) == n_cells) {
-        fout << "        <DataArray type=\"Float32\" Name=\"Pressure_Pa\" format=\"ascii\">\n";
-        for (double p : *cell_pressure_pa) fout << static_cast<float>(p) << "\n";
-        fout << "        </DataArray>\n";
-    }
-    if (cell_velocity_m_s != nullptr && static_cast<int>(cell_velocity_m_s->size()) == n_cells) {
-        fout << "        <DataArray type=\"Float32\" Name=\"Velocity_m_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+    };
+    if (!mesh.cell_vol_frac.empty()) scalar("VolumeFraction", mesh.cell_vol_frac);
+    if (cell_pressure_pa) scalar("Pressure_Pa", *cell_pressure_pa);
+    if (cell_velocity_m_s) {
+        fout << "        <DataArray type=\"Float64\" Name=\"Velocity_m_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
         for (const auto &vel : *cell_velocity_m_s) {
-            fout << static_cast<float>(vel[0]) << " " << static_cast<float>(vel[1]) << " " << static_cast<float>(vel[2]) << "\n";
+            fout << vel[0] << " " << vel[1] << " " << vel[2] << "\n";
         }
         fout << "        </DataArray>\n";
     }
+    if (rans) {
+        scalar("Density_kg_m3", rans->cell_rho_kg_m3);
+        scalar("Temperature_K", rans->cell_temp_k);
+        scalar("Mach", rans->cell_mach);
+    }
+    if (transient) {
+        scalar("Density_kg_m3", transient->density_kg_m3);
+        scalar("Temperature_K", transient->temperature_k);
+        scalar("Mach", transient->mach);
+    }
     fout << "      </CellData>\n";
     fout << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+    fout.close();
     return static_cast<bool>(fout);
+}
+
+} // namespace
+
+bool export_conformal_cfd_mesh_vtu(
+    const ConformalCfdMesh &mesh, const std::string &vtu_path,
+    const std::vector<double> *cell_pressure_pa,
+    const std::vector<std::array<double, 3>> *cell_velocity_m_s) {
+    return write_conformal_vtu(mesh, std::filesystem::path(vtu_path), cell_pressure_pa, cell_velocity_m_s);
+}
+
+bool export_conformal_rans_vtu(
+    const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
+    const std::filesystem::path &path, ConformalRansVtuIdentity identity) {
+    if (!field.valid || field.canceled_by_user || field.nonfinite_detected || field.n_cells <= 0 ||
+        static_cast<std::size_t>(field.n_cells) != mesh.cells.size() || mesh.mesh_status != MeshStatus::OK ||
+        !valid_conformal_vtu_identity(identity)) return false;
+    return write_conformal_vtu(mesh, path, &field.cell_p_pa, &field.cell_vel_m_s, &field, identity);
+}
+
+std::string conformal_transient_field_sha256(const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field) {
+    ScientificDigest digest("conformal.transient.field.v1");
+    digest.field("mesh", mesh);
+    digest.field("samples", field.transient_samples);
+    return digest.finish();
+}
+
+bool export_conformal_transient_pvd(const ConformalCfdMesh &mesh, const UnstructuredCompRansResult &field,
+                                    const std::filesystem::path &directory, ConformalFlowVtuIdentity identity) {
+    const auto &samples = field.transient_samples;
+    if (!field.valid || field.canceled_by_user || field.nonfinite_detected || field.termination_reason != "TIME_WINDOW_COMPLETED" ||
+        mesh.mesh_status != MeshStatus::OK || samples.size() < 2 || directory.empty() || !valid_conformal_vtu_identity(identity) ||
+        identity.field_sha256 != conformal_transient_field_sha256(mesh, field) ||
+        samples.back().step != field.iters_completed || samples.back().time_s != field.sim_time_s) return false;
+
+    double last_time = 0.0;
+    int last_step = 0;
+    std::ostringstream manifest;
+    manifest.imbue(std::locale::classic());
+    manifest << std::setprecision(std::numeric_limits<double>::max_digits10)
+             << "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+             << "  <Collection>\n";
+    for (const auto &sample : samples) {
+        if (sample.step <= last_step || !std::isfinite(sample.time_s) || sample.time_s <= last_time) return false;
+        manifest << "    <DataSet timestep=\"" << sample.time_s << "\" group=\"\" part=\"0\" file=\"step-"
+                 << sample.step << ".vtu\"/>\n";
+        last_step = sample.step;
+        last_time = sample.time_s;
+    }
+    manifest << "  </Collection>\n</VTKFile>\n";
+
+    auto stage = directory;
+    stage += ".pending-" + generate_uuid_v4();
+    std::error_code ec;
+    if (std::filesystem::exists(to_fs_path(directory), ec) || ec || !create_directories_long_safe(stage, ec)) return false;
+    std::vector<std::filesystem::path> outputs;
+    const auto cleanup = [&] {
+        for (const auto &file : outputs) std::filesystem::remove(to_fs_path(file), ec);
+        std::filesystem::remove(to_fs_path(stage), ec);
+    };
+    for (const auto &sample : samples) {
+        const auto file = stage / ("step-" + std::to_string(sample.step) + ".vtu");
+        outputs.push_back(file);
+        if (!write_conformal_vtu(mesh, file, &sample.pressure_pa, &sample.velocity_m_s, nullptr, identity, nullptr, &sample)) {
+            cleanup();
+            return false;
+        }
+    }
+    outputs.push_back(stage / "flow.pvd");
+    if (!atomic_write_file(outputs.back(), manifest.str()).ok) {
+        cleanup();
+        return false;
+    }
+    std::filesystem::rename(to_fs_path(stage), to_fs_path(directory), ec);
+    if (ec) {
+        cleanup();
+        return false;
+    }
+    return true;
+}
+
+std::string conformal_potential_field_sha256(const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field) {
+    ScientificDigest digest("conformal.potential.field");
+    digest.field("mesh", mesh);
+    digest.field("state", field);
+    return digest.finish();
+}
+
+bool export_conformal_potential_vtu(
+    const ConformalCfdMesh &mesh, const ConformalCfdSolveResult &field,
+    const std::filesystem::path &path, ConformalFlowVtuIdentity identity) {
+    if (!field.valid || !field.converged || field.n_cells <= 0 ||
+        static_cast<std::size_t>(field.n_cells) != mesh.cells.size() || mesh.mesh_status != MeshStatus::OK ||
+        !valid_conformal_vtu_identity(identity) ||
+        identity.field_sha256 != conformal_potential_field_sha256(mesh, field)) return false;
+    return write_conformal_vtu(mesh, path, &field.cell_p_pa, &field.cell_vel_m_s, nullptr, identity, &field);
 }
 
 VtuInspectionResult inspect_vtu_file(const std::string &vtu_path, const ConformalCfdMesh *ref_mesh) {

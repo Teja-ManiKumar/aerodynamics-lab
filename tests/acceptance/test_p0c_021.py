@@ -12,7 +12,8 @@ def test_p0c_021_rotorcraft_vtol_lesson_bundle_and_provenance(tmp_path):
         hypothesis="In-ground-effect cushion amplifies thrust and collective flare arrests autorotation descent sink."
     )
     assert lesson["ige_thrust_gain_pct"] > 0.0
-    assert lesson["autorotation_verdict"] == "NO_MODELED_LIMIT_BREACHED"
+    assert lesson["autorotation_verdict"] == "INCONCLUSIVE"
+    assert lesson["touchdown_sink_m_s"] is None
     assert lesson["physical_validation_status"] == "UNVALIDATED"
     assert any("cheeseman-bennett" in eq["topic"].lower() for eq in EQUATIONS_AND_ASSUMPTIONS)
 

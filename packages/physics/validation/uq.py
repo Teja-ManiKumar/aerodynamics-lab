@@ -2,8 +2,8 @@
 uncertainties for the static-hover endurance and hover point.
 
 Sampled parameters (each with its provenance-backed range):
-  - battery capacity ±10 % (pack clones; mass scales with capacity —
-    estimated relations, flagged),
+  - battery capacity ±10 % (pack clones; the mass of declared "battery"
+    parts scales with capacity under an estimated relation),
   - battery internal resistance ±50 % (flagged estimate),
   - thrust table ±3 % (dataset uncertainty from manufacturer report MN.00011).
     EXACT equivalence used: uncertain delivered thrust at fixed required lift
@@ -75,6 +75,8 @@ class UQResult:
     statistics_scope: str = "CONDITIONAL_ON_FEASIBLE_UNCENSORED_SAMPLES"
     distribution_status: str = "MODEL_PARAMETER_SAMPLING_ONLY"
     censored_at_s: float | None = None
+    n_cancelled: int = 0
+    n_unknown: int = 0
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -89,6 +91,8 @@ class UQResult:
             "n_numerical_failure": self.n_numerical_failure,
             "n_censored": self.n_censored,
             "n_missing": self.n_missing,
+            "n_cancelled": self.n_cancelled,
+            "n_unknown": self.n_unknown,
             "p_feasible_model": _round_opt(self.p_feasible_model, 6),
             "p_feasible_or_censored_model": _round_opt(self.p_feasible_or_censored_model, 6),
             "feasibility_definition": "N_feasible / N_evaluated under model-only sampling; not physical reliability.",
@@ -126,6 +130,7 @@ class EnduranceSampler:
         self.mass_non_motor = float(
             sum(p.mass_kg for p in design.parts if not p.name.startswith("motor_"))
         )
+        self.battery_part_mass_kg = sum(p.mass_kg for p in design.parts if p.name == "battery")
         self.motor_mass = motor.mass_kg if motor.mass_kg is not None else 0.0
         self.n_motors = max(
             sum(1 for p in design.parts if p.name.startswith("motor_")), self.units
@@ -156,7 +161,11 @@ class EnduranceSampler:
         assert isinstance(dataset, _PD)
         powertrain = StaticPowertrain(dataset, self.powertrain.esc,
                                       BatteryPack(spec), units=self.units)
-        mass = self.mass_non_motor + self.motor_mass * motor_mass_factor * self.n_motors
+        mass = (
+            self.mass_non_motor
+            + self.battery_part_mass_kg * (capacity_factor - 1.0)
+            + self.motor_mass * motor_mass_factor * self.n_motors
+        )
         if not math.isfinite(mass) or mass <= 0.0:
             return {"feasible": False, "outcome": "unsupported", "endurance_s": None, "power_w": None, "reason": "nonpositive_mass"}
         # Thrust uncertainty: identical to hovering mass/thrust_factor with the
@@ -202,15 +211,44 @@ class EnduranceSampler:
 def _classify_sample_outcome(r: dict[str, Any] | None) -> tuple[str, float | None]:
     if not isinstance(r, dict):
         return "missing_result", None
-    raw_outcome = r.get("outcome")
+    # Legacy evaluators omit the label. An explicit failure takes precedence
+    # over any stale success flag or output left by an interrupted evaluation.
+    raw_outcome = r.get("outcome", "feasible")
     raw_end = r.get("endurance_s")
-    if raw_outcome in ("infeasible", "unsupported", "numerical_failure", "censored", "missing_result"):
-        return str(raw_outcome), (None if raw_end is None else float(raw_end))
-    if not bool(r.get("feasible", False)):
+    if not isinstance(raw_outcome, str):
+        return "unknown", None
+    if raw_outcome in ("cancelled", "canceled"):
+        return "cancelled", None
+    if raw_outcome in ("infeasible", "unsupported", "numerical_failure", "missing_result"):
+        return raw_outcome, None
+    if raw_outcome == "censored" or (
+        "outcome" not in r and raw_end is None and r.get("censored_at_s") is not None
+    ):
+        if r.get("feasible") is False:
+            return "unknown", None
+        horizon = r.get("censored_at_s")
+        if horizon is None:
+            return "censored", None
+        try:
+            limit = float(horizon)
+        except (ValueError, TypeError, OverflowError):
+            return "numerical_failure", None
+        if not math.isfinite(limit) or limit < 0:
+            return "numerical_failure", None
+        return "censored", limit
+    if raw_outcome != "feasible":
+        return "unknown", None
+    feasible = r.get("feasible")
+    if not isinstance(feasible, (bool, np.bool_)):
+        return "missing_result", None
+    if not feasible:
         return "infeasible", None
     if raw_end is None:
-        return ("censored" if r.get("censored_at_s") is not None else "missing_result"), None
-    val = float(raw_end)
+        return "missing_result", None
+    try:
+        val = float(raw_end)
+    except (ValueError, TypeError, OverflowError):
+        return "numerical_failure", None
     if not math.isfinite(val) or val < 0.0:
         return "numerical_failure", None
     return "feasible", val
@@ -221,7 +259,7 @@ def monte_carlo_endurance(
     library: ComponentLibrary | None,
     n_samples: int = 200,
     seed: int = 42,
-    sample_evaluator: Callable[..., dict[str, Any]] | None = None,
+    sample_evaluator: Callable[..., dict[str, Any] | None] | None = None,
 ) -> UQResult:
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1")
@@ -230,10 +268,8 @@ def monte_carlo_endurance(
             raise ValueError("design and library are required unless sample_evaluator is provided")
         sampler = EnduranceSampler(design, library)
         eval_fn = sampler.evaluate
-        max_dur_s = sampler.max_duration_s
     else:
         eval_fn = sample_evaluator
-        max_dur_s = None
 
     rng = np.random.default_rng(seed)
 
@@ -247,8 +283,10 @@ def monte_carlo_endurance(
         "numerical_failure": 0,
         "censored": 0,
         "missing_result": 0,
+        "cancelled": 0,
+        "unknown": 0,
     }
-    censored_horizon: float | None = max_dur_s
+    censored_horizon: float | None = None
     for _ in range(n_samples):
         kwargs = {
             key: float(1.0 + rng.uniform(-unc, unc))
@@ -256,9 +294,13 @@ def monte_carlo_endurance(
         }
         r = eval_fn(**kwargs)
         outcome, val = _classify_sample_outcome(r)
-        counts[outcome] = counts.get(outcome, 0) + 1
-        if outcome == "censored" and isinstance(r, dict) and r.get("censored_at_s") is not None:
-            censored_horizon = float(r["censored_at_s"])
+        counts[outcome] += 1
+        if outcome == "censored":
+            # A single reported horizon is meaningful only if all limits agree.
+            if counts["censored"] == 1:
+                censored_horizon = val
+            elif censored_horizon != val:
+                censored_horizon = None
         if outcome == "feasible" and val is not None:
             samples.append(val)
     arr = np.array(samples, dtype=float)
@@ -287,6 +329,8 @@ def monte_carlo_endurance(
         f"battery capacity ±{CAPACITY_UNCERTAINTY:.0%}; resistance "
         f"±{RESISTANCE_UNCERTAINTY:.0%} (capacity/R flagged estimated — "
         "expected dominant uncertainty source)",
+        "The built-in sampler scales mass for design parts named 'battery' with pack capacity "
+        "(estimated relation). With no such part, the capacity sweep holds design mass fixed.",
         f"motor mass ±{MOTOR_MASS_UNCERTAINTY:.0%} (sourced)",
         "deterministic seeding; static-hover endurance to the 3.5 V/cell warning",
         "conditional statistics cover finite uncensored feasible samples only; p_feasible_model = N_feasible / N_evaluated under model assumptions",
@@ -305,6 +349,8 @@ def monte_carlo_endurance(
         n_numerical_failure=counts["numerical_failure"],
         n_censored=n_cens,
         n_missing=counts["missing_result"],
+        n_cancelled=counts["cancelled"],
+        n_unknown=counts["unknown"],
         p_feasible_model=(n_feas / n_eval) if n_eval > 0 else None,
         p_feasible_or_censored_model=((n_feas + n_cens) / n_eval) if n_eval > 0 else None,
         statistics_scope=("CONDITIONAL_ON_FEASIBLE_UNCENSORED_SAMPLES" if n_feas > 0 else "UNAVAILABLE_ZERO_FEASIBLE_SAMPLES"),
@@ -337,21 +383,45 @@ class UncertaintyQuantity:
     epistemic_only: bool = False
 
 
+def _correlations(covariance: np.ndarray, std: np.ndarray) -> np.ndarray:
+    # Divide by the larger standard deviation first to avoid forming a product
+    # that can underflow or overflow for otherwise representable input scales.
+    with np.errstate(over="ignore"):
+        return covariance / np.maximum.outer(std, std) / np.minimum.outer(std, std)
+
+
 def validate_covariance_matrix(cov: np.ndarray | list[list[float]], expected_dim: int) -> np.ndarray:
     """Validate finiteness, square shape, symmetry, and positive semidefiniteness (§40)."""
     mat = np.asarray(cov, dtype=float)
-    if mat.ndim != 2 or mat.shape != (expected_dim, expected_dim):
-        raise ValueError(f"Covariance matrix must have shape ({expected_dim}, {expected_dim}), got {mat.shape}")
+    if expected_dim < 1 or mat.shape != (expected_dim, expected_dim):
+        raise ValueError(f"Covariance matrix must be non-empty with shape ({expected_dim}, {expected_dim}), got {mat.shape}")
     if not np.all(np.isfinite(mat)):
         raise ValueError("Covariance matrix contains nonfinite entries")
-    scale = max(1.0, float(np.max(np.abs(np.diag(mat)))) if expected_dim > 0 else 1.0)
-    if not np.allclose(mat, mat.T, atol=1e-12 * scale, rtol=1e-12):
+
+    variance = np.diag(mat)
+    if np.any(variance < 0.0):
+        raise ValueError("Covariance matrix contains negative variances")
+    active = variance > 0.0
+    if np.any(mat[~active, :] != 0.0) or np.any(mat[:, ~active] != 0.0):
+        raise ValueError("An input with zero variance must have zero covariance")
+    if not np.any(active):
+        return mat.copy()
+
+    # Apply numerical tolerances to dimensionless correlations. A single scale
+    # for covariance entries can hide invalid directions when inputs use different units.
+    std = np.sqrt(variance[active])
+    corr = _correlations(mat[np.ix_(active, active)], std)
+    if np.any(np.abs(corr) > 1.0 + 1e-12):
+        raise ValueError("Covariance implies a correlation outside [-1, 1]")
+    if not np.allclose(corr, corr.T, atol=1e-12, rtol=1e-12):
         raise ValueError("Covariance matrix is not symmetric")
-    sym = 0.5 * (mat + mat.T)
-    eigs = np.linalg.eigvalsh(sym)
-    if np.min(eigs) < -1e-11 * scale:
-        raise ValueError(f"Covariance matrix is not positive semidefinite (min eig={float(np.min(eigs)):.3e})")
-    return sym
+    minimum_eigenvalue = float(np.linalg.eigvalsh(0.5 * (corr + corr.T))[0])
+    if minimum_eigenvalue < -1e-11:
+        raise ValueError(f"Covariance matrix is not positive semidefinite (min correlation eigenvalue={minimum_eigenvalue:.3e})")
+    symmetric = mat + 0.5 * (mat.T - mat)
+    lower = np.tril_indices(expected_dim, -1)
+    symmetric[lower] = symmetric.T[lower]
+    return symmetric
 
 
 def propagate_linear_covariance_uncertainty(
@@ -452,16 +522,23 @@ def compute_independent_variance_sensitivities(
     B = rng.normal(m_arr, s_arr, size=(n_samples, d))
     yA = np.array([float(y_scalar_fn(row)) for row in A], dtype=float)
     yB = np.array([float(y_scalar_fn(row)) for row in B], dtype=float)
+    if not (np.all(np.isfinite(yA)) and np.all(np.isfinite(yB))):
+        raise ValueError("Variance sensitivity requires finite model outputs")
     var_y = float(np.var(np.concatenate([yA, yB])))
     s1: list[float | None] = []
-    if var_y <= 1e-15 or not math.isfinite(var_y):
+    if var_y <= 0.0 or not math.isfinite(var_y):
         s1 = [None for _ in range(d)]
     else:
+        # Center the covariance estimator so a change of output origin cancels
+        # even with a finite sample and the same random draws.
+        centered_yB = yB - np.mean(yB)
         for i in range(d):
             ABi = A.copy()
             ABi[:, i] = B[:, i]
             yABi = np.array([float(y_scalar_fn(row)) for row in ABi], dtype=float)
-            v_i = float(np.mean(yB * (yABi - yA)))
+            if not np.all(np.isfinite(yABi)):
+                raise ValueError("Variance sensitivity requires finite model outputs for hybrid inputs")
+            v_i = float(np.mean(centered_yB * (yABi - yA)))
             s1.append(max(0.0, min(1.0, v_i / var_y)))
     return {
         "rng": "numpy.random.PCG64",
@@ -499,10 +576,22 @@ def compute_validation_comparison_metrics(
     mahalanobis_d2: float | None = None
     if cov_matrix is not None:
         cov = validate_covariance_matrix(cov_matrix, len(e_vec))
-        cond = float(np.linalg.cond(cov))
+        std = np.sqrt(np.diag(cov))
+        if np.any(std == 0.0):
+            raise ValueError("Singular validation covariance matrix with zero variance")
+        corr = _correlations(cov, std)
+        cond = float(np.linalg.cond(corr))
         if not math.isfinite(cond) or cond > 1e10:
-            raise ValueError(f"Singular or poorly conditioned validation covariance matrix (cond={cond:.3e})")
-        mahalanobis_d2 = float(e_vec @ np.linalg.solve(cov, e_vec))
+            raise ValueError(f"Singular or poorly conditioned validation correlation matrix (cond={cond:.3e})")
+        try:
+            factor = np.linalg.cholesky(corr)
+        except np.linalg.LinAlgError as exc:
+            raise ValueError("Validation correlation matrix must be positive definite") from exc
+        with np.errstate(over="ignore", invalid="ignore"):
+            whitened = np.linalg.solve(factor, e_vec / std)
+            mahalanobis_d2 = float(whitened @ whitened)
+        if not math.isfinite(mahalanobis_d2):
+            raise ValueError("Validation covariance distance is not finite")
 
     quat_angle_rad: float | None = None
     quat_angle_deg: float | None = None

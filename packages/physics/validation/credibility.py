@@ -77,13 +77,10 @@ _QUALIFIED_UPSTREAM_TAGS = frozenset(
 
 
 def _verify_authenticated_external_validation(receipt: dict[str, Any] | None) -> tuple[bool, str]:
-    """Fail-closed verifier for external custodial physical validation receipts.
+    """Refuse all receipts under the pending prospective policy.
 
-    Pure caller booleans cannot establish authoritative physical validation in offline software.
-    Promotion requires an external registry-bound custodial receipt explicitly marking
-    ``prospective_policy_accepted=True``, ``owner_approval_verified=True``,
-    ``qualified_reviewer_verified=True``, ``blind_holdout_verified=True``, and a 64-hex
-    ``registry_sha256`` attestation token matching the active registry custody ledger.
+    The shape checks only explain the refusal. This build has no trusted
+    receipt verifier, custody ledger binding or authority to grant approval.
     """
     if not isinstance(receipt, dict) or not receipt:
         return False, "unauthenticated_software_caller_cannot_self_promote"
@@ -98,7 +95,6 @@ def _verify_authenticated_external_validation(receipt: dict[str, Any] | None) ->
     reg_sha = str(receipt.get("registry_sha256", "")).strip().lower()
     if len(reg_sha) != 64 or any(c not in "0123456789abcdef" for c in reg_sha):
         return False, "missing_or_malformed_external_registry_sha256"
-    # Bind against local repository registry only when a non-prospective authenticated approval exists.
     return False, "prospective_policy_pending_owner_and_qualified_review_0_of_20"
 
 
@@ -241,6 +237,8 @@ def propagate_upstream_qualification(
         "numerical_failure": bool(numerical_failure),
         "invalid_input": bool(invalid_input),
         "physical_evidence_status": phys.value,
+        "validation_policy": "PROSPECTIVE_PENDING_OWNER_AND_QUALIFIED_REVIEW",
+        "external_authentication_available": False,
         "engineering_decision_status": dec.value,
         "model_validated": bool(model_validated),
         "adverse_outcome_predicted": bool(limit_exceeded),

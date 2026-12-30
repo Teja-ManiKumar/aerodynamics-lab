@@ -239,27 +239,23 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         dec_rx = decode_mavlink_v2_frame(bytes(serial_rx))
         synthetic_heartbeat_valid = bool(dec_rx["crc_ok"] and dec_rx["msg_id"] == 0)
 
-    # Static caller-supplied rx bytes are synthetic packet injection, not an active OS serial read.
-    live_serial_transport_read = bool(spec.get("_verified_live_serial_handle", False))
-    mavlink_heartbeat_verified = bool(synthetic_heartbeat_valid and live_serial_transport_read)
-    board_connected = bool(mavlink_heartbeat_verified and len(ports) > 0 and mode == "live_serial")
-
-    if board_connected:
-        evidence_class = "verified_live_serial_handshake"
-    elif synthetic_heartbeat_valid:
+    # Port enumeration and caller-supplied frames cannot establish a hardware link.
+    if synthetic_heartbeat_valid:
         evidence_class = "synthetic_packet_injection"
+    elif mode == "udp_loopback":
+        evidence_class = "software_udp_roundtrip_test"
     elif mode == "loopback":
         evidence_class = "software_loopback_codec_test"
     else:
         evidence_class = "live_serial_unconnected"
 
     norm_4 = [round(float(v), 6) for v in dec_act["controls"][:4]]
-    return {
+    result = {
         "schema_version": "1.0",
         "hil_mode": mode,
         "evidence_classification": evidence_class,
-        "physical_board_connected": board_connected,
-        "mavlink_heartbeat_verified": mavlink_heartbeat_verified,
+        "physical_board_connected": False,
+        "mavlink_heartbeat_verified": False,
         "synthetic_heartbeat_crc_ok": synthetic_heartbeat_valid,
         "physical_validation_status": "UNVALIDATED_HIL_SOFTWARE_PROBE",
         "serial_ports_detected": ports,
@@ -271,48 +267,88 @@ def run_hil_bridge_probe(spec: dict[str, Any]) -> dict[str, Any]:
         "controls_unit": "normalized_[-1,1]_or_[0,1]_not_pwm_us",
         "note": (
             "Static serial_rx_bytes decoded cleanly as synthetic packet injection; no live serial port I/O performed."
-            if synthetic_heartbeat_valid and not live_serial_transport_read
+            if synthetic_heartbeat_valid
             else (
-                f"Detected {len(ports)} serial port(s); no live MAVLink HEARTBEAT handshake received (hardware link unconfirmed)."
+                f"Detected {len(ports)} serial port(s). No serial port opened or hardware link verified."
                 if ports
-                else "MAVLink v2 HIL software codec verified; zero USB Pixhawk/ArduPilot COM ports detected on host."
+                else "MAVLink v2 HIL software codec verified. No serial ports enumerated or hardware link verified."
             )
         ),
     }
+    if evidence_class == "software_udp_roundtrip_test":
+        result["udp_roundtrip"] = run_udp_lockstep_hil_roundtrip(
+            inject_disconnect=spec.get("inject_disconnect") is True
+        )
+        result["note"] = "Local UDP software peer only. No live serial port I/O."
+    return result
 
 
 def run_udp_lockstep_hil_roundtrip(*, timeout_s: float = 0.05, inject_disconnect: bool = False) -> dict[str, Any]:
-    """Verify real local OS UDP socket lockstep MAVLink v2 sensor <-> actuator frame transport & latency."""
+    """Exercise one sensor/request and actuator/reply through a synthetic loopback peer."""
     import socket
     import time
 
-    sock_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock_tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock_rx.bind(("127.0.0.1", 0))
-        sock_rx.settimeout(timeout_s)
-        addr = sock_rx.getsockname()
-        pkt = encode_hil_sensor(time_usec=2500000, acc_m_s2=(0.12, -0.04, -9.79), gyro_rad_s=(0.01, 0.0, -0.02))
-        t0 = time.perf_counter()
-        if not inject_disconnect:
-            sock_tx.sendto(pkt, addr)
+    if not math.isfinite(timeout_s) or timeout_s <= 0.0:
+        raise ValueError("UDP loopback timeout must be finite and positive")
+
+    result: dict[str, Any] = {
+        "socket_transport_ok": False,
+        "disconnect_triggered": False,
+        "measured_rtt_ms": None,
+        "request_message_id": None,
+        "reply_message_id": None,
+        "request_bytes": 0,
+        "rx_bytes": 0,
+        "failure_reason": None,
+    }
+    sensor_time_us, sequence = 2_500_000, 17
+    sensor = encode_hil_sensor(time_usec=sensor_time_us, acc_m_s2=(0.12, -0.04, -9.79),
+                               gyro_rad_s=(0.01, 0.0, -0.02), seq=sequence)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as plant, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+        plant.bind(("127.0.0.1", 0))
+        peer.bind(("127.0.0.1", 0))
+        started = time.perf_counter()
+        deadline = started + timeout_s
+
+        def receive(sock: socket.socket) -> tuple[bytes, tuple[str, int]]:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0.0:
+                raise TimeoutError
+            sock.settimeout(remaining)
+            return sock.recvfrom(512)
+
         try:
-            rx, _ = sock_rx.recvfrom(512)
-            rtt_ms = (time.perf_counter() - t0) * 1000.0
-            dec = decode_mavlink_v2_frame(rx)
-            return {
-                "socket_transport_ok": bool(dec["crc_ok"] and dec["msg_id"] == 107),
-                "disconnect_triggered": False,
-                "measured_rtt_ms": round(rtt_ms, 4),
-                "rx_bytes": len(rx),
-            }
+            plant.sendto(sensor, peer.getsockname())
+            request_wire, sender = receive(peer)
+            request = decode_mavlink_v2_frame(request_wire)
+            result["request_message_id"] = request["msg_id"]
+            result["request_bytes"] = len(request_wire)
+            if (sender, request["msg_id"], request.get("time_usec"), request["seq"]) != (
+                plant.getsockname(), 107, sensor_time_us, sequence
+            ):
+                result["failure_reason"] = "SENSOR_REQUEST_MISMATCH"
+                return result
+
+            rate = request["gyro_rad_s"]
+            fixture_controls = [-rate[0], -rate[1], 0.5, -rate[2]]
+            reply_time_us = sensor_time_us + 2_000
+            reply_wire = encode_hil_actuator_controls(fixture_controls, time_usec=reply_time_us, seq=sequence)
+            if not inject_disconnect:
+                peer.sendto(reply_wire, sender)
+            received_wire, responder = receive(plant)
+            reply = decode_mavlink_v2_frame(received_wire)
+            result["reply_message_id"] = reply["msg_id"]
+            result["rx_bytes"] = len(received_wire)
+            if (responder, received_wire, reply["msg_id"], reply.get("time_usec"), reply["seq"]) != (
+                peer.getsockname(), reply_wire, 93, reply_time_us, sequence
+            ):
+                result["failure_reason"] = "ACTUATOR_REPLY_MISMATCH"
+                return result
+            result["socket_transport_ok"] = True
+            result["measured_rtt_ms"] = round((time.perf_counter() - started) * 1000.0, 4)
         except TimeoutError:
-            return {
-                "socket_transport_ok": False,
-                "disconnect_triggered": True,
-                "measured_rtt_ms": None,
-                "rx_bytes": 0,
-            }
-    finally:
-        sock_rx.close()
-        sock_tx.close()
+            result["disconnect_triggered"] = result["request_message_id"] == 107
+            result["failure_reason"] = "REPLY_TIMEOUT" if result["disconnect_triggered"] else "REQUEST_TIMEOUT"
+        except ValueError:
+            result["failure_reason"] = "INVALID_MAVLINK_FRAME"
+    return result

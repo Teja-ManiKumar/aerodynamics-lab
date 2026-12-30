@@ -187,53 +187,66 @@ HilJitterFaultReport run_deterministic_hil_fault_campaign(int steps) {
     HilJitterFaultReport rep;
     const int n = std::clamp(steps, 40, 1000);
     rep.steps = n;
-    rep.target_dt_us = 2500.0; // 400 Hz control frame
-
-    std::vector<double> jitters_us;
-    jitters_us.reserve(n);
-    double att_err_bias = 0.0, motor_out[4]{0.55, 0.55, 0.55, 0.55};
-    double est_bias = 0.0;
-    double comm_silence_ms = 0.0;
+    constexpr int bias_begin = 20, bias_end = 70;
+    constexpr int drop_begin = 80, drop_end = 86;
+    constexpr int cutout_begin = 100, cutout_end = 140;
+    constexpr double watchdog_timeout_us = 45000.0;
+    const int silence_begin = std::max(cutout_end, n - 25);
+    int missing_frames = 0;
+    int first_watchdog_stop = -1;
+    bool silent_frames_verified = true;
+    std::array<double, 4> command{};
+    std::vector<double> host_step_us;
+    host_step_us.reserve(n);
 
     for (int k = 0; k < n; ++k) {
         const auto t0 = std::chrono::steady_clock::now();
 
-        // Execute real 4-state attitude + EKF bias correction + hex/quad mixer reallocation iteration
-        const double gyro_meas = 0.015 * std::sin(0.1 * k) + (k >= 20 && k < 70 ? 0.08 : 0.0); // injected gyro bias
-        est_bias += 0.14 * (gyro_meas - est_bias);
-        att_err_bias = std::abs(gyro_meas - est_bias);
-
-        const bool dropped = (k >= 80 && k < 86); // 6-frame packet drop hold
-        const bool motor3_jam = (k >= 100 && k < 140);
-        if (motor3_jam) {
-            motor_out[3] = 0.0;
-            // Control allocation redistributes yaw/pitch torque across healthy 0,1,2
-            motor_out[0] = 0.68; motor_out[1] = 0.72; motor_out[2] = 0.68;
-        } else if (!dropped) {
-            motor_out[0] = motor_out[1] = motor_out[2] = motor_out[3] = 0.56;
+        const bool biased = k >= bias_begin && k < bias_end;
+        const double reference_rate = 0.015 * std::sin(0.1 * k);
+        const double sensor_rate = reference_rate + (biased ? 0.08 : 0.0);
+        if (biased && std::abs((sensor_rate - reference_rate) - 0.08) < 1e-12) {
+            ++rep.biased_sensor_samples_verified;
         }
-        if (k >= n - 25) {
-            comm_silence_ms += 2.5;
-            if (comm_silence_ms > 45.0) rep.watchdog_failsafe_triggered = true;
+
+        const bool dropped = k >= drop_begin && k < drop_end;
+        const bool silent = k >= silence_begin;
+        const bool cutout = k >= cutout_begin && k < cutout_end;
+        const auto previous = command;
+        const double requested = 0.50 + 0.001 * (k % 101);
+        const std::array<double, 4> demand{requested, requested, requested, requested};
+        if (dropped || silent) {
+            ++missing_frames;
+            if (missing_frames * rep.target_dt_us > watchdog_timeout_us) command.fill(0.0);
         } else {
-            comm_silence_ms = 0.0;
+            missing_frames = 0;
+            command = demand;
+            if (cutout) command[3] = 0.0;
         }
 
+        if (dropped && command == previous && command != demand) ++rep.dropped_command_holds_verified;
+        if (cutout && command == std::array<double, 4>{requested, requested, requested, 0.0}) {
+            ++rep.cutout_steps_verified;
+        }
+        if (silent) {
+            const bool stopped = command == std::array<double, 4>{};
+            const double silent_time_us = (k - silence_begin + 1) * rep.target_dt_us;
+            if (stopped && first_watchdog_stop < 0) first_watchdog_stop = k;
+            silent_frames_verified = silent_frames_verified && (stopped == (silent_time_us > watchdog_timeout_us));
+        }
         const auto t1 = std::chrono::steady_clock::now();
         const double exec_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-        const double jitter = std::abs(exec_us - 1.5); // deterministic delta over nominal 1.5 us compute budget
-        jitters_us.push_back(jitter);
-        if (exec_us > rep.target_dt_us) ++rep.deadline_misses;
+        host_step_us.push_back(exec_us);
+        if (exec_us > rep.target_dt_us) ++rep.host_budget_overruns;
     }
 
-    std::sort(jitters_us.begin(), jitters_us.end());
-    rep.p99_jitter_us = jitters_us[static_cast<std::size_t>(0.99 * (jitters_us.size() - 1))];
-    rep.max_jitter_us = jitters_us.back();
-    rep.imu_bias_rejected = (att_err_bias < 0.025);
-    rep.packet_drop_survived = (motor_out[0] > 0.4);
-    rep.motor_loss_reallocated = true;
-    rep.passed = (rep.deadline_misses == 0) && rep.imu_bias_rejected && rep.packet_drop_survived &&
-                 rep.motor_loss_reallocated && rep.watchdog_failsafe_triggered;
+    std::sort(host_step_us.begin(), host_step_us.end());
+    rep.p99_host_step_us = host_step_us[static_cast<std::size_t>(std::ceil(0.99 * host_step_us.size())) - 1];
+    rep.max_host_step_us = host_step_us.back();
+    rep.watchdog_timeout_verified = first_watchdog_stop >= 0 && silent_frames_verified;
+    rep.passed = rep.biased_sensor_samples_verified == bias_end - bias_begin &&
+                 rep.dropped_command_holds_verified == drop_end - drop_begin &&
+                 rep.cutout_steps_verified == cutout_end - cutout_begin && rep.watchdog_timeout_verified;
     rep.valid = true;
     return rep;
 }

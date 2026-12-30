@@ -161,9 +161,26 @@ int main() {
 
         std::string rec_a, rec_b;
         std::uint64_t rgen_a = 0;
-        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_a, &err, {}, &rgen_a));
+        std::filesystem::path asset_root_a;
+        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_a, &err, {}, &rgen_a, nullptr, &asset_root_a));
         LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u2, rec_b, &err));
         LAB_CHECK(rec_a == doc_a && rec_b == doc_b && rgen_a == 1);
+        LAB_CHECK(asset_root_a == tmp_dir / "recovery" / u1 / "gen_000001");
+
+        const auto ptr_a = tmp_dir / "recovery" / u1 / "committed.v2.json";
+        const auto original_ptr = read_file_str(ptr_a);
+        auto bad_ptr = lab::json::parse(original_ptr);
+        LAB_CHECK(bad_ptr.has_value());
+        bad_ptr->set("generation", 2);
+        LAB_CHECK(lab::atomic_write_file(ptr_a, lab::json::serialize_pretty(*bad_ptr)).ok);
+        std::string unchanged = "previous document";
+        std::uint64_t unchanged_generation = 99;
+        std::string error_category;
+        LAB_CHECK(!lab::recover_project_snapshot_cpp(tmp_dir, u1, unchanged, &err, {},
+                                                     &unchanged_generation, &error_category));
+        LAB_CHECK(error_category == "corrupt_recovery");
+        LAB_CHECK(unchanged == "previous document" && unchanged_generation == 99);
+        LAB_CHECK(lab::atomic_write_file(ptr_a, original_ptr).ok);
 
         // Interrupted generation 2 recovery updates preserve committed generation 1 (Test H)
         const std::string doc_a2 = "{\"schema_id\":\"aeroforge.engineering_document.v2\",\"document_version\":\"2.0\",\"metadata\":{\"project_id\":\"" + u1 + "\",\"revision_id\":\"" + lab::generate_uuid_v4() + "\",\"document_revision\":2,\"name\":\"ProjA_v2\"}}";
@@ -192,8 +209,10 @@ int main() {
         LAB_CHECK(!lab::save_project_recovery_snapshot_cpp(
             tmp_dir, u1, target, doc_a, jcs_sha_a, eng_sha_a, &err, {}, "sess_other", gen_a1, true));
         std::string rec_concurrent;
-        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_concurrent, &err));
+        std::filesystem::path asset_root_a2;
+        LAB_CHECK(lab::recover_project_snapshot_cpp(tmp_dir, u1, rec_concurrent, &err, {}, nullptr, nullptr, &asset_root_a2));
         LAB_CHECK(rec_concurrent == doc_a2);
+        LAB_CHECK(asset_root_a2 != asset_root_a && read_file_str(asset_root_a2 / "snapshot.v2.json") == rec_concurrent);
 
         // Overlapping multi-thread recovery writes do not clobber each other's staging/generations
         {
@@ -388,11 +407,21 @@ int main() {
         lab::json::Value v2_mat = *base_parsed;
         lab::json::Value v2_mat_norm;
         LAB_CHECK(lab::normalize_to_v2_document(v2_mat, v2_mat_norm).ok);
+        const auto unset_material_hash = lab::compute_v2_engineering_input_sha256(v2_mat_norm);
+        auto null_material = v2_mat_norm;
+        null_material.find_mut("discipline_params")->set("structural_material_id", nullptr);
+        null_material.find_mut("discipline_params")->set("structural_youngs_modulus_pa", nullptr);
+        null_material.find_mut("discipline_params")->set("structural_yield_mpa", nullptr);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(null_material) == unset_material_hash);
+        lab::json::Value normalized_null_material;
+        LAB_CHECK(lab::normalize_to_v2_document(null_material, normalized_null_material).ok);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(normalized_null_material) == unset_material_hash);
         v2_mat_norm.find_mut("discipline_params")->set("structural_material_id", "alu_6061_t6");
         v2_mat_norm.find_mut("discipline_params")->set("structural_youngs_modulus_pa", 68.9e9);
         v2_mat_norm.find_mut("discipline_params")->set("structural_yield_mpa", 276.0);
         lab::json::Value v2_out;
         LAB_CHECK(lab::normalize_to_v2_document(v2_mat_norm, v2_out).ok);
+        LAB_CHECK(lab::compute_v2_engineering_input_sha256(v2_mat_norm) != unset_material_hash);
 
         lab::json::Value bad_mat = v2_mat_norm;
         bad_mat.find_mut("discipline_params")->set("structural_youngs_modulus_pa", -1.0);

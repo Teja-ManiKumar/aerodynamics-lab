@@ -48,6 +48,37 @@ from desktop_worker.project_workflow import (  # noqa: E402
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "phase2_documents"
 
 
+@pytest.mark.parametrize("transient", [True, False])
+def test_recovery_directory_publication_lock(tmp_path: Path, monkeypatch, transient: bool) -> None:
+    from desktop_worker import io, project_workflow
+
+    doc = create_document_v2("Directory publication")
+    project = tmp_path / "project.json"
+    original = os.replace
+    attempts = []
+
+    def replace(src, dst):
+        if Path(src).name.startswith(".staging_"):
+            attempts.append(Path(dst))
+            if len(attempts) == 1 or not transient:
+                raise PermissionError("Acquisition failed")
+        return original(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(io, "_windows_access_lock", lambda exc: transient and isinstance(exc, PermissionError))
+    if transient:
+        project_workflow.write_recovery_snapshot_v2(doc, project, tmp_path)
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        pointer = json.loads((attempts[0].parent / "committed.v2.json").read_text(encoding="utf-8"))
+        assert pointer["generation_dir"] == attempts[0].name
+        assert (attempts[0] / "snapshot.v2.json").is_file()
+    else:
+        with pytest.raises(PermissionError, match="Acquisition failed"):
+            project_workflow.write_recovery_snapshot_v2(doc, project, tmp_path)
+        assert len(attempts) == 1 and not attempts[0].exists()
+        assert not (attempts[0].parent / "committed.v2.json").exists()
+
+
 def test_jcs_golden_vectors_match_rfc8785_and_cpp() -> None:
     vectors = json.loads((FIXTURES_DIR / "jcs_golden_vectors.json").read_text(encoding="utf-8"))
     for v in vectors:
@@ -197,6 +228,94 @@ def test_dependency_invalidation_preserves_evidence_and_ignores_presentation() -
     assert len(doc.evidence_records) == 1
     assert doc.evidence_records[0].status == "STALE"
     assert doc.evidence_records[0].summary == "Run 1 OK"
+
+
+def test_native_part_appearance_survives_worker_document_roundtrip(tmp_path: Path) -> None:
+    doc = create_document_v2("Native appearance compatibility")
+    expected_hash = doc.engineering_input_sha256()
+    native_payload = doc.model_dump(mode="json")
+    appearance = {
+        "preset_id": "custom", "base_color_srgb": [0.2, 0.5, 0.85],
+        "metalness": 0.18, "roughness": 0.61, "f0": 0.05, "opacity": 0.75,
+    }
+    native_payload["presentation_preferences"]["custom_part_appearance"] = appearance
+    loaded = inspect_and_validate_document_v2(json.dumps(native_payload))
+    assert loaded.engineering_input_sha256() == expected_hash
+    assert loaded.model_dump(mode="json")["presentation_preferences"]["custom_part_appearance"] == appearance
+
+    path = tmp_path / "appearance.v2.json"
+    save_and_version_document_v2(loaded, tmp_path, path)
+    reopened = inspect_and_validate_document_v2(path.read_text(encoding="utf-8"))
+    assert reopened.engineering_input_sha256() == expected_hash
+    assert reopened.model_dump(mode="json")["presentation_preferences"]["custom_part_appearance"] == appearance
+
+    native_payload["presentation_preferences"]["custom_part_appearance"]["opacity"] = 1.1
+    with pytest.raises(ProjectWorkflowError, match="opacity"):
+        inspect_and_validate_document_v2(json.dumps(native_payload))
+
+
+def test_unset_structural_overrides_match_native_engineering_digest() -> None:
+    doc = create_document_v2("Native optional-field identity")
+    native_payload = doc.model_dump(mode="json")
+    native_engineering = doc.engineering_input_payload()
+    fields = ("structural_material_id", "structural_youngs_modulus_pa", "structural_yield_mpa")
+    for key in fields:
+        native_payload["discipline_params"].pop(key, None)
+        native_engineering["discipline_params"].pop(key, None)
+    expected = sha256(jcs_canonical_bytes(native_engineering)).hexdigest()
+    loaded = EngineeringDocumentV2.model_validate(native_payload)
+    assert doc.engineering_input_sha256() == loaded.engineering_input_sha256() == expected
+    for key in fields:
+        native_payload["discipline_params"][key] = None
+    legacy = EngineeringDocumentV2.model_validate(native_payload)
+    assert legacy.engineering_input_sha256() == expected
+    legacy.discipline_params.structural_material_id = "alu_6061_t6"
+    legacy.discipline_params.structural_youngs_modulus_pa = 68.9e9
+    legacy.discipline_params.structural_yield_mpa = 276.0
+    assert legacy.engineering_input_sha256() != expected
+
+
+@pytest.mark.parametrize("field,value", [
+    ("generation", 2), ("document_revision", 2), ("revision_id", "24ec1360-b146-49b5-ba3d-718037f7a345"),
+])
+def test_recovery_refuses_a_pointer_with_mismatched_generation_identity(tmp_path, field, value) -> None:
+    project = tmp_path / "primary.v2.json"
+    doc = create_document_v2("Recovery generation identity")
+    saved = save_and_version_document_v2(doc, tmp_path, project)
+    pointer = Path(saved["recovery_path"]).parent.parent / "committed.v2.json"
+    original = pointer.read_bytes()
+    mutated = json.loads(original)
+    mutated[field] = value
+    pointer.write_text(json.dumps(mutated), encoding="utf-8")
+    restored_path = tmp_path / "restored.v2.json"
+    with pytest.raises(ProjectWorkflowError, match="mismatch") as err:
+        recover_last_valid_document_v2(project, restore_to=restored_path)
+    assert err.value.category == "corrupt_recovery" and not restored_path.exists()
+    pointer.write_bytes(original)
+    assert recover_last_valid_document_v2(project)["recovered"]
+
+
+def test_legacy_python_null_override_recovery_preserves_current_evidence(tmp_path: Path) -> None:
+    doc = create_document_v2("Legacy Python recovery digest")
+    legacy_digest = doc.legacy_null_materials_sha256()
+    assert legacy_digest != doc.engineering_input_sha256()
+    doc.evidence_records.append(EvidenceRecordV2(
+        engineering_input_sha256=legacy_digest,
+        document_revision=doc.metadata.document_revision,
+        revision_id=doc.metadata.revision_id,
+    ))
+    project = tmp_path / "legacy.v2.json"
+    saved = save_and_version_document_v2(doc, tmp_path, project)
+    manifest_path = Path(saved["recovery_path"]).parent / "manifest.v2.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["engineering_input_sha256"] = legacy_digest
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    restored = recover_last_valid_document_v2(project)
+    assert restored["document"]["evidence_records"][0]["status"] == "CURRENT"
+    assert restored["document"]["evidence_records"][0]["engineering_input_sha256"] == legacy_digest
+    doc.vehicle_params.arm_length_m += 0.05
+    doc.reconcile_evidence_staleness()
+    assert doc.evidence_records[0].status == "STALE"
 
 
 def test_project_isolated_recovery_and_version_corruption_guard(tmp_path: Path) -> None:

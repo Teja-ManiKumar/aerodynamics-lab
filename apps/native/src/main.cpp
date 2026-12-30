@@ -1,6 +1,7 @@
 #include "app_workbench.hpp"
 #include "gl_core_33.hpp"
 #include "logo_assets.hpp"
+#include "startup_window.hpp"
 #include "lab/engineering_document.hpp"
 
 #include "imgui.h"
@@ -29,6 +30,7 @@
 #include <dwmapi.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include "profile_activation.hpp"
 
 static std::filesystem::path g_crash_log_dir;
 
@@ -227,30 +229,17 @@ int main(int argc, char **argv) {
     }
 
 #ifdef _WIN32
-    struct SingleInstanceGuard {
-        HANDLE handle = nullptr;
-        ~SingleInstanceGuard() {
-            if (handle) CloseHandle(handle);
-        }
-    } single_instance_guard;
+    aerolab::ProfileActivation activation;
     if (!smoke_test && !benchmark_200 && !allow_multi_instance) {
         const auto cfg_dir = lab::resolve_writable_state_dir(aerolab::detect_repo_root(), "config");
-        const std::u8string u8p = cfg_dir.lexically_normal().u8string();
-        std::uint64_t h = 14695981039346656037ULL;
-        for (unsigned char c : u8p) {
-            h ^= c;
-            h *= 1099511628211ULL;
-        }
-        wchar_t mname[96]{};
-        std::swprintf(mname, 96, L"Local\\AerodynamicsLab_Interactive_%016llX", static_cast<unsigned long long>(h));
-        single_instance_guard.handle = CreateMutexW(nullptr, FALSE, mname);
-        if (single_instance_guard.handle != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
-            if (HWND existing = FindWindowW(nullptr, L"Aerodynamics Lab — Engineering CAD & Flight Workbench")) {
-                ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
-                SetForegroundWindow(existing);
-            }
-            std::fprintf(stderr, "Single-instance policy: Aerodynamics Lab is already active for this profile.\n");
+        const auto result = activation.start(lab::to_fs_path(cfg_dir));
+        if (result == aerolab::ProfileActivation::Result::notified) {
+            std::fprintf(stderr, "Activation requested for the existing workbench profile.\n");
             return 0;
+        }
+        if (result == aerolab::ProfileActivation::Result::failed) {
+            std::fprintf(stderr, "Cannot establish the workbench profile activation channel.\n");
+            return 1;
         }
     }
 #else
@@ -267,7 +256,8 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_SAMPLES, 0);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-    if (smoke_test) {
+    const bool fit_startup_window = !smoke_test && !benchmark_200 && glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+    if (smoke_test || fit_startup_window) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
 
@@ -292,6 +282,30 @@ int main(int argc, char **argv) {
             {aerolab::kLogoIcon32Size, aerolab::kLogoIcon32Size, const_cast<unsigned char *>(aerolab::logo_icon_32_rgba())},
         };
         glfwSetWindowIcon(window, 2, win_icons);
+    }
+    if (fit_startup_window) {
+        int x = 0, y = 0, count = 0;
+        glfwGetWindowPos(window, &x, &y);
+        GLFWmonitor **monitors = glfwGetMonitors(&count);
+        // Keep the window on the screen selected by the window manager.
+        // GLFW lists the primary monitor first, so use it as the fallback.
+        if (monitors && count > 0) {
+            int wx = 0, wy = 0, ww = 0, wh = 0;
+            for (int i = count - 1; i >= 0; --i) {
+                glfwGetMonitorWorkarea(monitors[i], &wx, &wy, &ww, &wh);
+                if (x >= wx && x < wx + ww && y >= wy && y < wy + wh) break;
+            }
+            int w = 0, h = 0, left = 0, top = 0, right = 0, bottom = 0;
+            glfwGetWindowSize(window, &w, &h);
+            glfwGetWindowFrameSize(window, &left, &top, &right, &bottom);
+            const auto horizontal = aerolab::fit_startup_window_axis({x, w}, {wx, ww}, left, right);
+            const auto vertical = aerolab::fit_startup_window_axis({y, h}, {wy, wh}, top, bottom);
+            if (w != horizontal.size || h != vertical.size)
+                glfwSetWindowSize(window, horizontal.size, vertical.size);
+            if (x != horizontal.position || y != vertical.position)
+                glfwSetWindowPos(window, horizontal.position, vertical.position);
+        }
+        glfwShowWindow(window);
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(0);
@@ -351,6 +365,17 @@ int main(int argc, char **argv) {
         io.Fonts->AddFontDefault();
         io.FontGlobalScale = dpi_scale;
     }
+#ifdef _WIN32
+    // Keep the UI face for Latin text and use installed CJK glyphs for project paths.
+    if (loaded_ttf) {
+        for (const char *font : {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc"}) {
+            if (!std::filesystem::is_regular_file(font)) continue;
+            ImFontConfig fallback;
+            fallback.MergeMode = true;
+            if (io.Fonts->AddFontFromFileTTF(font, 15.0f * dpi_scale, &fallback)) break;
+        }
+    }
+#endif
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -592,21 +617,7 @@ int main(int argc, char **argv) {
         while (app.worker() && app.worker()->is_busy()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
-        if (app.worker() && app.worker()->consume_pending_cfd_fea(app.cfd_fea_cache)) {
-            app.export_banner = app.cfd_fea_cache.status_summary;
-            aerolab::AppWorkbench::StudyLineageRecord rec;
-            rec.study_id = lab::generate_uuid_v4();
-            rec.kind = "Python VLM+FEA Screening";
-            rec.solver_label = app.cfd_fea_cache.aero_solver_label;
-            rec.engineering_input_sha256 = app.cfd_fea_cache.engineering_input_sha256;
-            rec.analysis_mesh_sha256 = app.cfd_fea_cache.analysis_mesh_sha256;
-            rec.document_revision = app.doc_meta.document_revision;
-            rec.converged = app.cfd_fea_cache.has_field;
-            rec.accepted = false;
-            rec.summary = app.cfd_fea_cache.status_summary;
-            app.study_history.push_back(std::move(rec));
-        }
-        app.rebuild_geometry();
+        app.consume_screening_result();
     }
     if (library_demo) {
         app.lib_mates_ui.open_library_window = true;
@@ -711,6 +722,12 @@ int main(int argc, char **argv) {
     bool exit_ok = true;
 
     while (!app.request_app_exit) {
+#ifdef _WIN32
+        if (activation.requested()) {
+            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) glfwRestoreWindow(window);
+            glfwFocusWindow(window);
+        }
+#endif
         if (glfwWindowShouldClose(window)) {
             if (!smoke_test && !benchmark_200 && app.has_unsaved_changes()) {
                 glfwSetWindowShouldClose(window, GLFW_FALSE);

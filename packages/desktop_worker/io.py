@@ -1,6 +1,7 @@
 """Atomic local worker records, usable without loading numerical dependencies."""
 
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -9,6 +10,22 @@ import time
 
 def json_bytes(payload: dict) -> bytes:
     return (json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _reject_nonfinite_json(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant is not allowed: {token}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        _reject_nonfinite_json(token)
+    return value
+
+
+def read_strict_json(raw: str | bytes):
+    """Reject non-standard constants and numbers outside finite float range."""
+    return json.loads(raw, parse_constant=_reject_nonfinite_json, parse_float=_finite_float)
 
 
 def _windows_access_lock(error: OSError) -> bool:

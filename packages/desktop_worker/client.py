@@ -9,7 +9,7 @@ import sys
 import time
 from uuid import uuid4
 
-from desktop_worker.io import json_bytes, read_control_bytes, write_result
+from desktop_worker.io import json_bytes, read_control_bytes, read_strict_json, write_result
 from desktop_worker.supervision import read_record, stop_session
 from desktop_worker.resources import ResourceBudget
 
@@ -78,7 +78,7 @@ class WorkerClient:
                     ("job_id", job_id), ("request_sha256", digest), ("output_sha256", sha256(result).hexdigest()))):
                     raise ValueError("Worker completion does not match this session, request and result")
                 verify_approval(self.last_job, receipt)
-                return json.loads(result)
+                return read_strict_json(result)
             if (self.session / "retired.json").exists() or self.process.poll() is not None:
                 raise RuntimeError("Worker retired before publishing this job's result")
             time.sleep(0.01)

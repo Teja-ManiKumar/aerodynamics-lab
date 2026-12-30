@@ -2,18 +2,53 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import json
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 
 import pytest
 
-from desktop_worker.plm_vault import PlmEngineeringVault, PlmVaultError, run_plm_vault_workflow
+from desktop_worker.plm_vault import PlmEngineeringVault, PlmVaultError, run_plm_vault_action, run_plm_vault_workflow
 from desktop_worker.windows_packaging import stage_standalone_package, verify_staged_package_integrity
 from physics.validation.physical_evidence_pipeline import ingest_and_audit_physical_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("options", [{}, {"reset_vault": True}])
+def test_eco_demo_never_resets_project_vault(tmp_path: Path, options: dict) -> None:
+    vault = PlmEngineeringVault(tmp_path)
+    vault.register_or_revise("REAL", name="Rotor", revision="A", payload={"radius_m": 0.1})
+    vault.checkout("REAL", user="designer")
+    original = vault.db_path.read_bytes()
+    result = run_plm_vault_workflow(options, tmp_path)
+    assert vault.db_path.read_bytes() == original
+    assert result["demonstration_only"] is True
+    sample = Path(result["vault_dir"]) / "plm_vault.json"
+    assert sample != vault.db_path
+    assert json.loads(sample.read_bytes())["items"]["AIRFRAME-TOP"]["latest_rev"] == "B"
+
+
+def test_vault_transient_replace_denial_does_not_lose_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = PlmEngineeringVault(tmp_path)
+    replace = Path.replace
+    blocked = False
+
+    def transient_busy(path: Path, target: Path) -> Path:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            raise PermissionError("busy")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", transient_busy)
+    vault.register_or_revise("A", name="Bracket", revision="A", payload={})
+    assert blocked
+    assert "A" in PlmEngineeringVault(tmp_path).db["items"]
+    assert list(tmp_path.iterdir()) == [vault.db_path]
 
 
 def test_plm_vault_locking_lifecycle_eco_and_where_used(tmp_path: Path) -> None:
@@ -94,6 +129,42 @@ def test_plm_vault_locking_lifecycle_eco_and_where_used(tmp_path: Path) -> None:
     assert abs(rollup["total_mass_kg"] - (1.85 + 2.0 * (0.22 + 4.0 * 0.004))) < 1e-4
 
 
+def test_vault_actions_cannot_both_acquire_same_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_plm_vault_action({"action": "inspect"}, tmp_path)
+    first_opened = Event()
+    first_can_write = Event()
+    second_started = Event()
+    original_checkout = PlmEngineeringVault.checkout
+
+    def paused_checkout(vault: PlmEngineeringVault, item_id: str, *, user: str) -> dict:
+        if user == "alice":
+            first_opened.set()
+            assert first_can_write.wait(10)
+        return original_checkout(vault, item_id, user=user)
+
+    def competing_checkout() -> dict:
+        second_started.set()
+        return run_plm_vault_action({"action": "checkout", "user": "bob"}, tmp_path)
+
+    monkeypatch.setattr(PlmEngineeringVault, "checkout", paused_checkout)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(run_plm_vault_action, {"action": "checkout", "user": "alice"}, tmp_path)
+        try:
+            assert first_opened.wait(5)
+            second = executor.submit(competing_checkout)
+            assert second_started.wait(5)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.25)
+        finally:
+            first_can_write.set()
+        assert first.result(timeout=5)["checked_out_by"] == "alice"
+        with pytest.raises(PlmVaultError, match="Checkout conflict"):
+            second.result(timeout=5)
+    assert run_plm_vault_action({"action": "inspect"}, tmp_path)["checked_out_by"] == "alice"
+
+
 def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
     sample_csv = (
         "t_s,measured,predicted\n"
@@ -106,6 +177,12 @@ def test_physical_evidence_pipeline_gates_and_dossier(tmp_path: Path) -> None:
     assert no_csv["verdict"] == "INCONCLUSIVE"
     assert no_csv["physical_validation_accepted"] is False
     assert any("No external telemetry CSV" in b for b in no_csv["blockers"])
+    sample = ingest_and_audit_physical_evidence(
+        {"dataset_kind": "reported_physical_measurements", "partition_role": "holdout"}, out_dir=tmp_path
+    )
+    assert sample["dataset_kind"] == "built_in_example_sample"
+    assert sample["partition_role"] == "demo_only"
+    assert not sample["physical_validation_accepted"]
 
     # Counterexample 2: an out-of-bounds max error blocker must NEVER coexist with physical acceptance
     spike_rows = ["t_s,measured,predicted"] + [f"{i * 0.5:.1f},10.0,10.0" for i in range(9)] + ["4.5,11.75,10.0"]
@@ -180,6 +257,12 @@ def test_staged_package_sha256sums_and_tamper_detection(tmp_path: Path) -> None:
     bad = verify_staged_package_integrity(stage_dir)
     assert bad["integrity_ok"] is False
     assert "sha256_mismatch:NOTICE_STANDALONE.txt" in bad["mismatches"]
+
+    (stage_dir / "NOTICE_STANDALONE.txt").unlink()
+    missing = verify_staged_package_integrity(stage_dir)
+    assert missing["integrity_ok"] is False
+    assert "missing:NOTICE_STANDALONE.txt" in missing["mismatches"]
+    assert "symlink_refused:NOTICE_STANDALONE.txt" not in missing["mismatches"]
 
 
 def test_cli_section7_plm_and_evidence_roundtrips(tmp_path: Path) -> None:

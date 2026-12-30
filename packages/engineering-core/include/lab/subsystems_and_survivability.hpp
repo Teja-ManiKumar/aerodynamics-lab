@@ -91,7 +91,8 @@ struct FaultTolHmiMroParams {
     int series_lrus = 6;
     double lru_swap_min = 25.0;
     bool plm_checked_out = false;
-    bool plm_has_verification_digest = true;
+    // Scenario inputs only. These fields carry no authenticated release evidence.
+    bool plm_has_verification_digest = false;
     bool external_physical_signoff = false;
 };
 
@@ -108,8 +109,9 @@ struct FaultTolHmiMroResult {
     bool galvanic_corrosion_risk = false;
     double recyclability_pct = 0.0;
     bool plm_release_gate_ok = false;
-    bool offline_release_parity_ok = true;
+    bool offline_release_parity_ok = false;
     bool physical_acceptance_ready = false;
+    bool scenario_plm_prerequisites_met = false;
 };
 
 AircraftSubsystemsResult evaluate_aircraft_subsystems(const AircraftSubsystemsParams &p);

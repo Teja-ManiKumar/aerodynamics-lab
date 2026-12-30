@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from geometry.mechanical_mates import solve_mechanical_mates
 from geometry.standard_library import build_standard_bom_summary, get_standard_part, list_standard_library, load_standard_library
 
@@ -66,6 +68,27 @@ def test_multi_body_mechanical_mates_all_joint_types_and_limits() -> None:
     spec_bad["mates"][0]["drive_value"] = 125.0
     res_bad = solve_mechanical_mates(spec_bad)
     assert res_bad["any_limit_violated"]
+
+
+@pytest.mark.parametrize("axis", [
+    [0.0, 0.0, 0.0], [float("nan"), 0.0, 1.0], [float("inf"), 0.0, 1.0],
+    [1.0, 0.0], [1.0, 0.0, 0.0, 0.0], "001", None,
+])
+def test_mechanical_mates_refuses_undefined_axis(axis):
+    spec = {
+        "bodies": [{"id": "base", "grounded": True}, {"id": "link"}],
+        "mates": [{
+            "id": "hinge", "kind": "revolute", "parent_body": "base", "child_body": "link",
+            "axis_local": axis, "drive_value": 90.0,
+        }],
+    }
+    with pytest.raises(ValueError, match="axis_local"):
+        solve_mechanical_mates(spec)
+    spec["mates"][0]["axis_local"] = [0.0, 0.0, 2.0]
+    result = solve_mechanical_mates(spec)
+    assert result["valid"]
+    pose = next(pose for pose in result["body_poses"] if pose["body_id"] == "link")
+    assert pose["quat_wxyz"] == pytest.approx([0.707107, 0.0, 0.0, 0.707107])
 
 
 def test_cli_standard_library_and_solve_mates(tmp_path: Path) -> None:

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from desktop_worker.io import read_control_bytes, write_result
+from desktop_worker.io import read_control_bytes, read_strict_json, write_result
 
 PROTOCOL = "desktop_worker_1"
 IDENTIFIER = re.compile(r"^[0-9a-f]{32}$")
@@ -127,7 +127,7 @@ def record_alive(record: dict) -> bool:
 
 
 def read_record(path: Path) -> dict:
-    return json.loads(read_control_bytes(path))
+    return read_strict_json(read_control_bytes(path))
 
 
 def stop_session(session: Path, session_id: str) -> None:

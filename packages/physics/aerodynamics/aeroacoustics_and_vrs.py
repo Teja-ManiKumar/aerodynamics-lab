@@ -8,6 +8,57 @@ from typing import Any
 GRAVITY = 9.80665
 
 
+def audit_aircraft(spec: dict[str, Any]) -> dict[str, Any]:
+    """Screen each discipline only for the corresponding installation."""
+    family = spec.get("aircraft_family")
+    helicopter = family == "helicopter"
+    rotor_key = "main_rotor_diameter_m" if helicopter else "prop_diameter_m"
+    results = {
+        "aeroacoustics": evaluate_rotor_and_jet_aeroacoustics(
+            is_jet=family == "jet",
+            rotor_rpm=float(spec.get("rotor_rpm", 4800.0)),
+            rotor_count=1 if helicopter else int(spec.get("n_rotors", 1)),
+            blade_count=int(spec.get("prop_blades", 2)),
+            rotor_diameter_m=float(spec.get(rotor_key, 0.381)),
+            jet_mach=float(spec.get("airspeed_m_s", 92.0)) / 340.3,
+        ),
+        "rf_rcs": evaluate_rf_and_rcs(
+            sweep_deg=float(spec.get("sweep_deg", 26.0)),
+            rain_mm_h=float(spec.get("rain_mm_h", 0.0)),
+        ),
+    }
+    if helicopter:
+        fields = ("mass_kg", "main_rotor_diameter_m", "rotor_rpm", "airspeed_m_s", "heli_descent_m_s")
+        missing = [key for key in fields if key not in spec]
+        results["helicopter_highspeed"] = (
+            {"verdict": "INCONCLUSIVE", "missing_inputs": missing} if missing else
+            evaluate_helicopter_vrs_and_asymmetry(
+                mass_kg=float(spec["mass_kg"]),
+                rotor_diameter_m=float(spec["main_rotor_diameter_m"]),
+                rotor_rpm=float(spec["rotor_rpm"]),
+                horizontal_speed_m_s=float(spec["airspeed_m_s"]),
+                vertical_speed_m_s=float(spec["heli_descent_m_s"]),
+            )
+        )
+    else:
+        results["helicopter_highspeed"] = {"verdict": "NOT_APPLICABLE" if family else "INCONCLUSIVE"}
+
+    # A floatplane's air propeller does not establish a submerged propeller.
+    marine = spec.get("marine_propeller")
+    if marine is None and family and family != "seaplane":
+        results["cavitation"] = {"verdict": "NOT_APPLICABLE"}
+    elif not isinstance(marine, dict):
+        results["cavitation"] = {"verdict": "INCONCLUSIVE", "missing_inputs": ["marine_propeller"]}
+    else:
+        required = ("prop_diameter_m", "prop_rpm", "submergence_depth_m")
+        missing = [key for key in required if key not in marine]
+        if missing or float(marine["submergence_depth_m"]) <= 0:
+            results["cavitation"] = {"verdict": "INCONCLUSIVE", "reason": "Submerged propeller data required"}
+        else:
+            results["cavitation"] = evaluate_hydro_cavitation(**{key: float(marine[key]) for key in required})
+    return {"physical_validation_status": "UNVALIDATED_CUSTOM", "parameter_status": "UNVERIFIED_ESTIMATE", **results}
+
+
 def evaluate_rotor_and_jet_aeroacoustics(
     *,
     is_jet: bool = False,
