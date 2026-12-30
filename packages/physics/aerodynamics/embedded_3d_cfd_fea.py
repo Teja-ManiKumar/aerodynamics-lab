@@ -1093,7 +1093,8 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
     d2_te = np.sum((tri_centers[:, None, :] - e_ctrs_arr[None, :, :]) ** 2, axis=2)
     panel_vm_mpa = elem_vm_mpa[np.argmin(d2_te, axis=1)]
     peak_vm_mpa = float(np.max(elem_vm_mpa)) if len(elem_vm_mpa) else 0.0
-    structural_fos = yield_mpa / max(0.05, peak_vm_mpa)
+    # A fully restrained mesh can have zero displacement and stress even under load.
+    structural_fos = yield_mpa / peak_vm_mpa if peak_vm_mpa > 0.0 else None
 
     # 5. Export complete OpenFOAM polyMesh + CalculiX C3D8I + VTK volumetric files
     of_dir_str: str | None = None
@@ -1185,9 +1186,9 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "cd_induced": round(vlm["cd_induced"], 5),
         "peak_suction_cp": round(float(np.min(panel_cp)), 4),
         "max_positive_cp": round(float(np.max(panel_cp)), 4),
-        "peak_von_mises_mpa": round(peak_vm_mpa, 4),
+        "peak_von_mises_mpa": peak_vm_mpa,
         "max_disp_mm": round(max_disp_mm, 8),
-        "structural_fos": round(structural_fos, 3),
+        "structural_fos": round(structural_fos, 3) if structural_fos is not None else None,
         "load_transfer_force_error_n": round(load_transfer_err_n, 10),
         "bc_summary": bc_labels,
         "panel_cp": [round(float(c), 4) for c in panel_cp],
@@ -1219,7 +1220,7 @@ def run_embedded_3d_cfd_fea(spec: dict[str, Any], *, export_dir: Path | None = N
         "cd": float(int_cd),
         "peak_vm_mpa": float(peak_vm_mpa),
         "max_disp_mm": float(max_disp_mm),
-        "structural_fos": float(structural_fos),
+        "structural_fos": structural_fos,
         "fea_equilibrium_rel_res": float(fea_eq_rel_res),
     }
     scientific_result_for_hash["exact_field_sha256"] = _array_digest(

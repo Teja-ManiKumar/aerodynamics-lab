@@ -150,7 +150,7 @@ void draw_unified_workflow_panel(
         ImGui::Combo("##GizAx", &params.gizmo_axis, axes, 3);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(160.0f);
-        ImGui::DragFloat3("Offset (m)", params.transform_offset_m.data(), 0.005f, -2.0f, 2.0f, "%.3f");
+        ImGui::DragFloat3("Offset (m)", params.transform_offset_m.data(), 0.005f, -2.0f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SameLine();
         if (ImGui::SmallButton("Zero")) params.transform_offset_m = {0.0f, 0.0f, 0.0f};
     }
@@ -627,9 +627,21 @@ void draw_parametric_variables_window(
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(name);
             ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::DragFloat(("##v_" + std::string(name)).c_str(), val, 0.01f * std::max(0.1f, *val), vmin, vmax, "%.4f")) {
+            float next = *val;
+            const bool edited = ImGui::DragFloat(("##v_" + std::string(name)).c_str(), &next,
+                0.01f * std::max(0.1f, *val), vmin, vmax, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+            auto *storage = ImGui::GetStateStorage();
+            const auto saved = ImGui::GetID(name);
+            if (ImGui::IsItemActivated()) storage->SetBool(saved, false);
+            if (edited && std::isfinite(next) && next != *val) {
+                if (!storage->GetBool(saved)) {
+                    push_undo_cb();
+                    storage->SetBool(saved, true);
+                }
+                *val = next;
                 changed = true;
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Range %.4g to %.4g %s", vmin, vmax, unit);
             ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(unit);
         };
         row_f("b_span", &params.wingspan_m, 0.2f, 40.0f, "m");

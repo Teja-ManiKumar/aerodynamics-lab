@@ -2093,6 +2093,23 @@ void AppWorkbench::trigger_embedded_cfd_fea_solve() {
         return;
     }
     if (reject_unresolved_custom_structure("3D CFD/FEA Launch")) return;
+    // The Python lattice uses the nominal span, chords and sweep even when
+    // the structural mesh is supplied. Only matching planforms are eligible.
+    switch (params.family) {
+    case VehicleFamily::FixedWing:
+    case VehicleFamily::Seaplane:
+    case VehicleFamily::Jet:
+    case VehicleFamily::Airliner:
+    case VehicleFamily::FlyingWing:
+    case VehicleFamily::Tailsitter:
+        break;
+    case VehicleFamily::MorphingWing:
+        if (params.morph_tuck_pct == 0 && params.wingspan_m >= 0.45f) break;
+        [[fallthrough]];
+    default:
+        export_banner = "Python VLM requires a wing matching the nominal planform. Use a CAD mesh study for this geometry.";
+        return;
+    }
     if (const auto v2_parsed = lab::json::parse(
             WorkerIPC::build_document_v2_json(params, doc_meta, &camera, &section_cut, shading_mode, viewport_layout))) {
         doc_meta.engineering_input_sha256 = lab::compute_v2_engineering_input_sha256(*v2_parsed);

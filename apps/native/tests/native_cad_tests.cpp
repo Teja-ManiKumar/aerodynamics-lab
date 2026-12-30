@@ -1219,6 +1219,11 @@ static void check_legacy_structural_material_consistency() {
         LAB_CHECK(wb->doc_meta.engineering_input_sha256 == normalized_input);
         LAB_CHECK(wb->doc_meta.evidence_records.front().engineering_input_sha256 == old_input);
 
+        wb->switch_family(aerolab::VehicleFamily::CargoUAV);
+        wb->trigger_embedded_cfd_fea_solve();
+        LAB_CHECK(wb->export_banner.find("requires a wing") != std::string::npos);
+        LAB_CHECK(!wb->worker()->is_busy());
+        wb->switch_family(aerolab::VehicleFamily::FixedWing);
         wb->params.structural_material_id = "unresolved_material_for_regression";
         wb->rebuild_geometry();
         wb->trigger_embedded_cfd_fea_solve();
@@ -6285,6 +6290,7 @@ static void run_f1_foundation_native_tests() {
                << "  \"n_solid_elems\": 16,\n"
                << "  \"peak_suction_cp\": -0.75,\n"
                << "  \"peak_vm_mpa\": 12.5,\n"
+               << "  \"structural_fos\": null,\n"
                << "  \"panel_cp\": [-0.5, -0.3],\n"
                << "  \"panel_von_mises_mpa\": [10.0, 12.5],\n"
                << "  \"streamlines\": [[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]]]\n"
@@ -6298,6 +6304,7 @@ static void run_f1_foundation_native_tests() {
         iso_cache.structural_loaded_from_cfd = true;
         LAB_CHECK(aerolab::load_embedded_cfd_fea_json(f8_vlm_json, iso_cache));
         LAB_CHECK(iso_cache.has_field);
+        LAB_CHECK(!std::isfinite(iso_cache.structural_fos));
         LAB_CHECK(!iso_cache.has_conformal_fea);
         LAB_CHECK(!iso_cache.has_nonlinear_fea);
         LAB_CHECK(!iso_cache.has_viscous_3d);

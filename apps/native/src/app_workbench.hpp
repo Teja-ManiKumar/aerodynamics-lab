@@ -260,6 +260,9 @@ private:
     bool macro_overflow_ = false;
     unsigned int appearance_edit_id_ = 0;
     unsigned int control_edit_id_ = 0;
+    bool viewport_pressed_[3]{};
+    int dragging_gizmo_ax = -1;
+    bool gizmo_depth_saved_ = false;
     void draw_menu_bar();
     void draw_quick_toolstrip();
     void draw_left_feature_tree();

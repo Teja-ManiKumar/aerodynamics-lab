@@ -37,6 +37,16 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
+// ImGui records maximum drag distance only on frames with the button down.
+// A quick movement can arrive in the same frame as the button-up event.
+bool released_drag(ImGuiMouseButton button) {
+    const auto &io = ImGui::GetIO();
+    if (!io.MouseReleased[button] || !ImGui::IsMousePosValid()) return false;
+    const auto origin = io.MouseClickedPos[button];
+    return ImGui::IsMouseDragPastThreshold(button) ||
+           std::hypot(io.MousePos.x - origin.x, io.MousePos.y - origin.y) >= io.MouseDragThreshold;
+}
+
 void draw_input_source(const char *source, double low, double high, const char *unit) {
     ImGui::TextDisabled("[%s]", source);
     if (!ImGui::IsItemHovered()) return;
@@ -1415,8 +1425,10 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
         viewport_layout = (viewport_layout == ViewportLayout::Single3D) ? ViewportLayout::Ortho4View : ViewportLayout::Single3D;
     }
 
-    static int dragging_gizmo_ax = -1;
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    for (int button = 0; button < 3; ++button) {
+        if (ImGui::GetIO().MouseClicked[button]) viewport_pressed_[button] = vp_hovered && !vc_consumed;
+    }
+    if (ImGui::GetIO().MouseClicked[ImGuiMouseButton_Left]) {
         dragging_gizmo_ax = -1;
     }
 
@@ -1582,25 +1594,31 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             if (ax >= 0 && ax <= 2) {
                 params.gizmo_axis = ax;
                 dragging_gizmo_ax = ax;
-                push_undo_snapshot();
-                static const char *kAxisLbl[3] = {"X", "Y", "Z"};
-                export_banner = std::string("Dragging 3D Gizmo ") + kAxisLbl[ax] + " axis";
+                gizmo_depth_saved_ = false;
             }
         }
 
-        if (!vc_consumed && dragging_gizmo_ax >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const bool drag_l = viewport_pressed_[ImGuiMouseButton_Left] &&
+                            (ImGui::IsMouseDragging(ImGuiMouseButton_Left) || released_drag(ImGuiMouseButton_Left));
+        if (!vc_consumed && dragging_gizmo_ax >= 0 && drag_l) {
             const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
             if (dragging_gizmo_ax == 2 && params.active_part.freeform_mode && !params.active_part.freeform_features.empty()) {
                 auto &ft = params.active_part.freeform_features.back();
-                ft.depth_m = std::clamp(ft.depth_m + delta_m, 0.002f, 0.50f);
-                rebuild_geometry();
+                const float depth = std::clamp(ft.depth_m + delta_m, 0.002f, 0.50f);
+                if (depth != ft.depth_m) {
+                    if (!gizmo_depth_saved_) push_undo_snapshot();
+                    gizmo_depth_saved_ = true;
+                    ft.depth_m = depth;
+                    rebuild_geometry();
+                }
                 export_banner = "3D Push-Pull Depth: " + std::to_string(static_cast<int>(ft.depth_m * 1000.0f)) + " mm";
             } else {
                 params.transform_offset_m[dragging_gizmo_ax] =
                     std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
             }
         } else if (!vc_consumed) {
-            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+            if (viewport_pressed_[ImGuiMouseButton_Left] && !drag_l && dragging_gizmo_ax < 0 &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
                 io.MouseDragMaxDistanceSqr[0] < 16.0f &&
                 !freeform_ui.pick_face_mode && !io.KeyCtrl && !freeform_ui.canvas_3d_sketch_mode &&
                 viewport_layout == ViewportLayout::Single3D) {
@@ -1609,9 +1627,10 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                 execute_viewport_pick(u_n, v_n, measure_ui.active);
             }
 
-            const bool drag_l = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
-            const bool drag_r = ImGui::IsMouseDragging(ImGuiMouseButton_Right);
-            const bool drag_m = ImGui::IsMouseDragging(ImGuiMouseButton_Middle);
+            const bool drag_r = viewport_pressed_[ImGuiMouseButton_Right] &&
+                                (ImGui::IsMouseDragging(ImGuiMouseButton_Right) || released_drag(ImGuiMouseButton_Right));
+            const bool drag_m = viewport_pressed_[ImGuiMouseButton_Middle] &&
+                                (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || released_drag(ImGuiMouseButton_Middle));
             bool do_orbit = false, do_pan = false, do_zoom_drag = false;
             switch (params.nav_preset) {
             case CadNavPreset::Fusion360:
@@ -3184,7 +3203,7 @@ void AppWorkbench::draw_modals() {
 void AppWorkbench::draw_rc_hud() {
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.24f, vp->WorkPos.y + vp->WorkSize.y - 252.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(360.0f, 235.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(410.0f, 248.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Virtual Dual-Stick & USB RC Transmitter", &params.show_rc_hud)) {
         ImGui::End();
         return;
@@ -3206,12 +3225,22 @@ void AppWorkbench::draw_rc_hud() {
         const ImVec2 knob(ctr.x + std::clamp(ax_x, -1.0f, 1.0f) * (pad_sz.x * 0.42f), ctr.y + ny * (pad_sz.y * 0.42f));
         dl->AddCircleFilled(knob, 9.0f, IM_COL32(37, 99, 235, 255));
         ImGui::InvisibleButton(id, pad_sz);
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        auto *storage = ImGui::GetStateStorage();
+        const auto saved = ImGui::GetID(id);
+        if (ImGui::IsItemActivated()) storage->SetBool(saved, false);
+        if ((ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) ||
+            (ImGui::IsItemDeactivated() && released_drag(ImGuiMouseButton_Left))) {
             const ImVec2 mp = ImGui::GetIO().MousePos;
-            ax_x = std::clamp((mp.x - ctr.x) / (pad_sz.x * 0.42f), -1.0f, 1.0f);
+            const float x = std::clamp((mp.x - ctr.x) / (pad_sz.x * 0.42f), -1.0f, 1.0f);
             const float dy = std::clamp((mp.y - ctr.y) / (pad_sz.y * 0.42f), -1.0f, 1.0f);
-            ax_y = y_unipolar ? std::clamp(0.5f * (1.0f - dy), 0.0f, 1.0f) : (-dy);
-            mod = true;
+            const float y = y_unipolar ? 0.5f * (1.0f - dy) : -dy;
+            mod = ax_x != x || ax_y != y;
+            if (mod && !storage->GetBool(saved)) {
+                push_undo_snapshot();
+                storage->SetBool(saved, true);
+            }
+            ax_x = x;
+            ax_y = y;
         }
         ImGui::EndGroup();
         return mod;
@@ -3227,13 +3256,16 @@ void AppWorkbench::draw_rc_hud() {
     }
     ImGui::Checkbox("USB HID Joystick", &params.use_usb_joystick);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Center Sticks")) {
+    if (ImGui::SmallButton("Center Sticks") &&
+        (params.rc_yaw != 0.0f || params.rc_pitch != 0.0f || params.rc_roll != 0.0f)) {
+        push_undo_snapshot();
         params.rc_yaw = 0.0f; params.rc_pitch = 0.0f; params.rc_roll = 0.0f;
         rebuild_geometry();
     }
     if (params.family == VehicleFamily::CargoUAV) {
         ImGui::SameLine();
         if (ImGui::SmallButton(params.payload_released ? "Re-Hook Cargo" : "Drop Cargo")) {
+            push_undo_snapshot();
             params.payload_released = !params.payload_released;
             rebuild_geometry();
         }

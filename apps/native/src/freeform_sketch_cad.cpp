@@ -1659,9 +1659,9 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
         const auto* member = root->find(name);
         return !member || (member->try_int(value) && value >= 0);
     };
-    const auto number = [&](const char* name, double& value) {
+    const auto number = [&](const char* name, double& value, bool nullable = false) {
         const auto* member = root->find(name);
-        if (!member) {
+        if (!member || (nullable && member->is_null())) {
             value = std::numeric_limits<double>::quiet_NaN();
             return true;
         }
@@ -1685,7 +1685,8 @@ bool load_embedded_cfd_fea_json(const std::filesystem::path &field_json_path, Em
         !number("peak_suction_cp", next.peak_suction_cp) ||
         !number("peak_von_mises_mpa", next.peak_vm_mpa) ||
         !number("max_disp_mm", next.max_disp_mm) ||
-        !number("structural_fos", next.structural_fos)) return false;
+        !number("structural_fos", next.structural_fos, true)) return false;
+    if (next.peak_vm_mpa == 0.0) next.structural_fos = std::numeric_limits<double>::quiet_NaN();
     if (const auto* rev = root->find("design_rev_hash"); rev && !rev->is_null()) {
         std::int64_t value;
         if (!rev->try_i64(value) || value < 0) return false;

@@ -38,6 +38,18 @@ def test_screening_identity_separates_request_geometry_and_result():
     assert a["result_sha256"] != b["result_sha256"]
 
 
+def test_fully_constrained_mesh_has_no_yield_ratio(tmp_path: Path) -> None:
+    field = tmp_path / "field.json"
+    result = run_embedded_3d_cfd_fea({
+        "mesh_resolution": "coarse",
+        "field_out_path": str(field),
+        "bc_regions": [{"patch": "box", "box_min": [-10] * 3, "box_max": [10] * 3}],
+    })
+    assert result["peak_von_mises_mpa"] == 0
+    assert result["structural_fos"] is None
+    assert json.loads(field.read_text(encoding="utf-8"))["structural_fos"] is None
+
+
 def test_embedded_3d_cfd_fea_wing_pressure_stress_and_exports(tmp_path: Path) -> None:
     res = run_embedded_3d_cfd_fea(
         {
