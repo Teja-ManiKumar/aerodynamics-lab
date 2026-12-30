@@ -165,7 +165,7 @@ void push_quad(GeneratedCADScene &out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
 
 void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_rad,
                       float r, float g, float bl, float cp = 0.0f) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hx = size.x * 0.5f;
     const float hy = size.y * 0.5f;
     const float hz = size.z * 0.5f;
@@ -186,7 +186,7 @@ void add_oriented_box(GeneratedCADScene &out, Vec3 center, Vec3 size, float yaw_
 
 void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float height, int segs,
                     float r, float g, float bl, float cp = 0.0f, Vec3 tilt_euler_y = {0, 0, 0}) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hz = height * 0.5f;
     std::vector<Vec3> top_pts(segs), bot_pts(segs);
     for (int i = 0; i < segs; ++i) {
@@ -227,7 +227,7 @@ void add_cylinder_z(GeneratedCADScene &out, Vec3 center, float radius, float hei
 
 void add_hollow_duct(GeneratedCADScene &out, Vec3 center, float inner_r, float outer_r, float length_m,
                      int segs, float r, float g, float bl, Vec3 tilt_euler_y = {0.0f, 0.0f, 0.0f}) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const float hx = length_m * 0.5f;
     std::vector<Vec3> f_out(segs), b_out(segs), f_in(segs), b_in(segs);
     for (int i = 0; i < segs; ++i) {
@@ -281,7 +281,7 @@ void add_twisted_propeller(GeneratedCADScene &out, Vec3 hub, float diameter_m, f
     const int n_prof = static_cast<int>(custom ? loft.section.size() : airfoil.size());
 
     for (int b = 0; b < blades; ++b) {
-        ++out.active_solid_id;
+        out.begin_solid();
         const float az0 = spin_rad + 2.0f * kPi * static_cast<float>(b) / static_cast<float>(blades);
         std::vector<std::vector<Vec3>> rings(n_radial + 1, std::vector<Vec3>(n_prof));
         std::vector<float> radial_cp(n_radial + 1, 0.0f);
@@ -360,7 +360,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
                      float sweep_deg, float dihedral_deg, float twist_tip_deg,
                      const std::string &airfoil_code, float r, float g, float b, bool emit_wake,
                      float wing_tip_flex_m = 0.0f, float elevon_deflect_deg = 0.0f) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const auto sec = sample_naca4_airfoil(airfoil_code, 16);
     const int n_sec = static_cast<int>(sec.size());
     const int n_half = 8;
@@ -450,7 +450,7 @@ void add_lofted_wing(GeneratedCADScene &out, Vec3 root_le_center, float span_m, 
 }
 
 void add_fuselage_loft(GeneratedCADScene &out, Vec3 center, float length_m, float radius_m, float r, float g, float b) {
-    ++out.active_solid_id;
+    out.begin_solid();
     const int n_stations = 12;
     const int n_ring = 16;
     std::vector<std::vector<Vec3>> rings(n_stations + 1, std::vector<Vec3>(n_ring));
@@ -503,7 +503,7 @@ void build_custom_sketch_solid(GeneratedCADScene &out, const AircraftDesignParam
                                const FreeformBrepCache *brep = nullptr, float tess_scale = 1.0f,
                                const PbrAppearance *appearance = nullptr, bool apply_translucency = false) {
     const auto &part = params.active_part;
-    ++out.active_solid_id;
+    out.begin_solid();
     const std::size_t v_start_all = out.vertices.size();
     const std::size_t tri_start_all = out.indices.size() / 3;
     const bool is_freeform = (part.freeform_mode || part.sketch_kind == SketchShapeKind::FreeformBrep);
@@ -1392,7 +1392,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         if (out.has_authoritative_custom_mass && out.custom_part_mass_kg > 0.0) {
             AssemblyPartSummary cps{params.active_part.part_name, params.active_part.material_name,
                                     out.custom_part_mass_kg, {0.0, 0.0, 0.02}, true};
-            cps.solid_id = out.active_solid_id;
+            cps.solid_id = 1;
+            cps.solid_count = out.active_solid_id;
             cps.validity = (brep && brep->has_occt_mesh && brep->occt_exact_brep &&
                             brep->validity_status == GeometryValidityStatus::ValidAuthoritative &&
                             !brep->vertices.empty() && !brep->indices.empty())
@@ -2206,6 +2207,7 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         }
         const std::size_t v_start = out.vertices.size();
         const std::size_t e_start = out.cad_edges.size();
+        const auto first_solid = out.active_solid_id + 1;
         const Vec3 local_zero{0.0f, 0.0f, 0.0f};
         if (ip.shape == lab::StandardPartShape::FastenerBolt) {
             add_cylinder_z(out, local_zero, od * 0.55f, len * 0.35f, 10, 0.35f, 0.38f, 0.44f);
@@ -2238,7 +2240,8 @@ GeneratedCADScene build_cad_scene(const AircraftDesignParams &params, int select
         {
             AssemblyPartSummary ip_sum{ip.name, ip.category, ip.mass_kg, {wpos.x, wpos.y, wpos.z}, true};
             ip_sum.half_extents_m = {len * 0.5f, wid * 0.5f, hgt * 0.5f};
-            ip_sum.solid_id = static_cast<std::uint32_t>(out.assembly_parts.size() + 1);
+            ip_sum.solid_id = first_solid;
+            ip_sum.solid_count = out.active_solid_id - first_solid + 1;
             out.assembly_parts.push_back(std::move(ip_sum));
         }
     }

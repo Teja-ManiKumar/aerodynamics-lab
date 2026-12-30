@@ -1247,6 +1247,8 @@ void ViewportGL::upload_scene(const GeneratedCADScene &scene) {
                scene.cad_edges.size() * sizeof(EdgeVertex),
                scene.cad_edges.empty() ? nullptr : scene.cad_edges.data(), gl33::GL_DYNAMIC_DRAW_V);
     edge_vert_count_ = static_cast<gl33::GLsizei>(scene.cad_edges.size());
+    solid_edge_offsets_ = scene.solid_edge_offsets;
+    solid_edge_offsets_.push_back(scene.cad_edges.size());
 
     upload_buf(gl33::GL_ARRAY_BUFFER_V, vbo_wake_, cap_wake_,
                scene.wake_lines.size() * sizeof(EdgeVertex),
@@ -1664,7 +1666,18 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uModel"), 1, gl33::GL_FALSE_V, model.m);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uVP"), 1, gl33::GL_FALSE_V, vp.m);
         gl_->BindVertexArray(vao_edges_);
-        gl_->DrawArrays(gl33::GL_LINES_V, 0, edge_vert_count_);
+        std::size_t first = 0;
+        for (auto sid : hidden_solids_) {
+            if (sid >= solid_edge_offsets_.size() - 1) break;
+            const auto end = solid_edge_offsets_[sid];
+            if (end > first) {
+                gl_->DrawArrays(gl33::GL_LINES_V, static_cast<gl33::GLint>(first),
+                                static_cast<gl33::GLsizei>(end - first));
+            }
+            first = solid_edge_offsets_[sid + 1];
+        }
+        const auto remaining = edge_vert_count_ - static_cast<gl33::GLsizei>(first);
+        if (remaining > 0) gl_->DrawArrays(gl33::GL_LINES_V, static_cast<gl33::GLint>(first), remaining);
     }
 
     // 4b. Alpha-blended Translucent Parts (e.g. canopy glazing, sensor domes)
@@ -1688,7 +1701,8 @@ void ViewportGL::render_single_camera(const Mat4 &vp, const Mat4 &proj, const Ma
     gl_->Disable(gl33::GL_CLIP_DISTANCE0_V);
 
     // 5. Trailing aerodynamic vortex wake filaments
-    if (show_wake && wake_vert_count_ > 0) {
+    // Wake and joint guides describe the complete assembly.
+    if (show_wake && hidden_solids_.empty() && wake_vert_count_ > 0) {
         gl_->UseProgram(prog_line_);
         gl_->Uniform1i(gl_->GetUniformLocation(prog_line_, "uCutEnabled"), 0);
         gl_->UniformMatrix4fv(gl_->GetUniformLocation(prog_line_, "uModel"), 1, gl33::GL_FALSE_V, model.m);

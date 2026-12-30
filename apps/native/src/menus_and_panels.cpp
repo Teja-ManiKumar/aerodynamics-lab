@@ -444,6 +444,18 @@ const char *validity_badge_text(ComponentValidityKind vk) {
 void AppWorkbench::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
 
+    const ImGuiIO &io = ImGui::GetIO();
+    if (!io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        if ((io.KeyMods == ImGuiMod_Ctrl || io.KeyMods == (ImGuiMod_Ctrl | ImGuiMod_Shift)) &&
+            ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+            if (io.KeyShift) redo();
+            else undo();
+        } else if (io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+            redo();
+        }
+    }
+
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("New Project (Templates)...", "Ctrl+N")) show_new_project_modal = true;
         if (ImGui::BeginMenu("New From Vehicle Template")) {
@@ -1202,8 +1214,11 @@ void AppWorkbench::draw_left_feature_tree() {
                 const bool is_hidden = (part.solid_id != 0 && hidden_solid_ids.count(part.solid_id) != 0);
                 if (part.solid_id != 0) {
                     if (ImGui::SmallButton(is_hidden ? "Off" : "On")) {
-                        if (is_hidden) hidden_solid_ids.erase(part.solid_id);
-                        else hidden_solid_ids.insert(part.solid_id);
+                        isolated_solid_idx = -1;
+                        for (std::uint32_t offset = 0; offset < part.solid_count; ++offset) {
+                            if (is_hidden) hidden_solid_ids.erase(part.solid_id + offset);
+                            else hidden_solid_ids.insert(part.solid_id + offset);
+                        }
                         if (viewport_) viewport_->set_hidden_solids(hidden_solid_ids);
                     }
                     ImGui::SameLine();
@@ -1234,10 +1249,8 @@ void AppWorkbench::draw_left_feature_tree() {
                             isolated_solid_idx = -1;
                         } else {
                             hidden_solid_ids.clear();
-                            for (const auto &other : scene.assembly_parts) {
-                                if (other.solid_id != 0 && other.solid_id != part.solid_id) {
-                                    hidden_solid_ids.insert(other.solid_id);
-                                }
+                            for (std::uint32_t sid = 0; sid <= scene.active_solid_id; ++sid) {
+                                if (!part.owns_solid(sid)) hidden_solid_ids.insert(sid);
                             }
                             isolated_solid_idx = i;
                         }
@@ -1425,15 +1438,6 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
 
     if (vp_hovered) {
         const ImGuiIO &io = ImGui::GetIO();
-        if (!io.WantTextInput && (io.KeyMods == ImGuiMod_Ctrl || io.KeyMods == (ImGuiMod_Ctrl | ImGuiMod_Shift)) &&
-            ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-            if (io.KeyShift) redo();
-            else undo();
-            export_banner = io.KeyShift ? "Redo applied (Ctrl+Shift+Z)" : "Undo applied (Ctrl+Z)";
-        } else if (!io.WantTextInput && io.KeyMods == ImGuiMod_Ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-            redo();
-            export_banner = "Redo applied (Ctrl+Y)";
-        }
         if (!io.WantTextInput && !io.KeyMods && ImGui::IsKeyPressed(ImGuiKey_F, false) && viewport_) {
             fit_camera_to_selection_or_scene(selected_part_idx >= 0);
         }

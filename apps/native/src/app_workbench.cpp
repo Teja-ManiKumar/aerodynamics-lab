@@ -1809,6 +1809,11 @@ void AppWorkbench::set_measure_active(bool active) {
 void AppWorkbench::rebuild_display_mesh() {
     auto next = build_cad_scene(params, selected_part_idx, &brep_cache, &cfd_fea_cache, shading_mode,
                                 SceneBuildPurpose::Presentation, &graphics, &params.custom_part_appearance);
+    if ((!hidden_solid_ids.empty() || isolated_solid_idx >= 0) &&
+        (scene.tri_solid_ids != next.tri_solid_ids || scene.assembly_parts.size() != next.assembly_parts.size())) {
+        hidden_solid_ids.clear();
+        isolated_solid_idx = -1;
+    }
     // Picks are world coordinates on the displayed triangles. Camera and
     // shading changes preserve them, but an exploded or moving mesh may not.
     if (measure_ui.has_p0) {
@@ -4031,7 +4036,7 @@ void AppWorkbench::execute_viewport_pick(float u_norm, float v_norm, bool is_mea
     picked_solid_id_view = sid;
     if (sid != 0u) {
         for (int i = 0; i < static_cast<int>(scene.assembly_parts.size()); ++i) {
-            if (scene.assembly_parts[i].solid_id == sid) {
+            if (scene.assembly_parts[i].owns_solid(sid)) {
                 selected_part_idx = i;
                 break;
             }

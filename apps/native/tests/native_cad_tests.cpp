@@ -1831,7 +1831,36 @@ static void check_control_graph_drag() {
     ImGui::DestroyContext(ctx);
 }
 
+static void check_inserted_part_solids() {
+    aerolab::AircraftDesignParams p;
+    p.family = aerolab::VehicleFamily::Multirotor;
+    aerolab::init_default_mates_for_params(p);
+    const auto base = aerolab::build_cad_scene(p);
+    const auto *bearing = lab::find_standard_part_by_id("bearing_608zz");
+    const auto *motor = lab::find_standard_part_by_id("motor_mn501s_kv300");
+    LAB_CHECK(bearing && motor);
+    aerolab::insert_library_item_into_scene(*bearing, p, {0, 0, 0.05f}, "rotor_1");
+    aerolab::insert_library_item_into_scene(*motor, p, {0, 0, 0.10f}, "rotor_1");
+    const auto scene = aerolab::build_cad_scene(p);
+    const auto first = base.assembly_parts.size();
+    LAB_CHECK(scene.assembly_parts.size() == first + 2);
+    LAB_CHECK(scene.assembly_parts[first].solid_id == base.active_solid_id + 1);
+    LAB_CHECK(scene.assembly_parts[first + 1].solid_id == base.active_solid_id + 2);
+    const auto &ring = scene.assembly_parts[first];
+    const auto &drive = scene.assembly_parts[first + 1];
+    LAB_CHECK(ring.solid_count == 1 && drive.solid_count == 2);
+    LAB_CHECK(scene.solid_edge_offsets.size() == scene.active_solid_id + 1);
+    LAB_CHECK(scene.solid_edge_offsets[ring.solid_id] == base.cad_edges.size());
+    LAB_CHECK(scene.solid_edge_offsets[drive.solid_id] > base.cad_edges.size());
+    LAB_CHECK(scene.solid_edge_offsets.back() < scene.cad_edges.size());
+    for (auto sid : scene.tri_solid_ids) {
+        LAB_CHECK(ring.owns_solid(sid) == (sid == base.active_solid_id + 1));
+        LAB_CHECK(drive.owns_solid(sid) == (sid > base.active_solid_id + 1));
+    }
+}
+
 int main() {
+    check_inserted_part_solids();
     check_control_graph_drag();
     check_peer_design_fork();
     check_invention_template_drives();

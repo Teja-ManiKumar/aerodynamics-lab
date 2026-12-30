@@ -778,6 +778,11 @@ struct AssemblyPartSummary {
     ComponentValidityKind validity = ComponentValidityKind::ProceduralParametric;
     std::string provenance = "PARAMETRIC";
     PbrAppearance appearance{};
+    std::uint32_t solid_count = 1;
+
+    bool owns_solid(std::uint32_t id) const {
+        return solid_id != 0 && id >= solid_id && id - solid_id < solid_count;
+    }
 };
 
 struct MeshVertex {
@@ -944,6 +949,12 @@ struct GeneratedCADScene {
     std::vector<std::uint32_t> indices;
     std::vector<int> tri_face_ids;
     std::vector<EdgeVertex> cad_edges;
+    // Index by solid ID. Edges before the first solid belong to ID zero.
+    std::vector<std::size_t> solid_edge_offsets{0};
+    void begin_solid() {
+        ++active_solid_id;
+        solid_edge_offsets.push_back(cad_edges.size());
+    }
     std::vector<EdgeVertex> wake_lines;
     std::vector<EdgeVertex> path_lines;
     std::vector<MeshVertex> instance_proto_verts;
