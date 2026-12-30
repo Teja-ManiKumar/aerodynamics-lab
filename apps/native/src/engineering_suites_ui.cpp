@@ -963,8 +963,8 @@ void draw_engineering_suites_window(
             if (examples.pro_ran) {
                 const auto &mesh = examples.pro_wrap_res;
                 if (mesh.valid) {
-                    ImGui::Text("Wrap+Mosaic=%d tris/%d hex (y+=%.2f)", mesh.wrapped_surface_tris,
-                                mesh.hexcore_cells, mesh.prism_y_plus);
+                    ImGui::Text("Wrap+Mosaic=%d tris/%d hex (wall y+ %s)", mesh.wrapped_surface_tris,
+                                mesh.hexcore_cells, fmt_na(mesh.prism_y_plus, "%.2f").c_str());
                 } else {
                     ImGui::TextUnformatted("REFUSED: Could not generate a valid wrapped volume mesh.");
                 }
