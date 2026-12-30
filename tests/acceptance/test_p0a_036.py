@@ -27,6 +27,11 @@ def test_packaged_layout_executes_without_dev_checkout_or_http_server(tmp_path):
     assert (pkg_dir / "NOTICE").is_file()
     assert (pkg_dir / "NOTICE_STANDALONE.txt").is_file()
     assert not (pkg_dir / "apps/web").exists()
+    catalog = json.loads((pkg_dir / "data/community_hub_index.json").read_text(encoding="utf-8"))
+    assert catalog["packs"]
+    for pack in catalog["packs"]:
+        bundle = Path("examples/bundles") / (pack["id"] + ".aerobundle")
+        assert (pkg_dir / bundle).read_bytes() == (ROOT / bundle).read_bytes()
 
     # Execute workflows from the isolated packaged layout (not dev checkout)
     work_dir = tmp_path / "user_projects"

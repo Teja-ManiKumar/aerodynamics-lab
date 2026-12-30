@@ -183,6 +183,15 @@ def test_unix_packaging_recipes(tmp_path: Path) -> None:
     mac = stage_macos_app_bundle(tmp_path / "macos")
     assert Path(mac["info_plist"]).is_file()
     assert Path(mac["dmg_manifest"]).is_file()
+    for resources in (
+        tmp_path / "linux/AerodynamicsLab.AppDir/usr/share/aerodynamics-lab",
+        tmp_path / "macos/AerodynamicsLab.app/Contents/Resources",
+    ):
+        catalog = json.loads((resources / "data/community_hub_index.json").read_text(encoding="utf-8"))
+        assert catalog["packs"]
+        for pack in catalog["packs"]:
+            bundle = Path("examples/bundles") / (pack["id"] + ".aerobundle")
+            assert (resources / bundle).read_bytes() == (ROOT / bundle).read_bytes()
 
     request = tmp_path / "worker-input.json"
     request.write_text(json.dumps({"name": "Relocated offline project"}), encoding="utf-8")

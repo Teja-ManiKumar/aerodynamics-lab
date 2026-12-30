@@ -47,7 +47,7 @@ def _copy_unix_resource_tree(repo_root: Path, dest_dir: Path) -> None:
     """Copy offline scripts, Python/engineering packages, data catalogues, and notices into a bundle resource dir."""
     for doc_name in ("LICENSE", "NOTICE", "README.md", "docs/CAPABILITY_MATRIX.md"):
         _copy_if_exists(repo_root / doc_name, dest_dir / Path(doc_name).name)
-    for pack in ("packages", "data", "scripts"):
+    for pack in ("packages", "data", "scripts", "examples/bundles"):
         src_p = repo_root / pack
         if src_p.is_dir():
             shutil.copytree(

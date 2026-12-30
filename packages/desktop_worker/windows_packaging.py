@@ -52,6 +52,8 @@ PACKAGE_TREE_ITEMS = (
     "data/airfoils",
     "data/benchmarks/public",
     "data/components",
+    "data/community_hub_index.json",
+    "examples/bundles",
     "data/designs",
     "data/failure_examples",
     "data/research/frozen_protocols.json",
