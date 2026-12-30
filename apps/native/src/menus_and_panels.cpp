@@ -441,6 +441,15 @@ const char *validity_badge_text(ComponentValidityKind vk) {
 
 } // namespace
 
+void AppWorkbench::set_sketch_studio_open(bool open) {
+    freeform_ui.open_window = open;
+    auto &part = params.active_part;
+    if (!open || !part.freeform_sketch.entities.empty() || !part.freeform_features.empty()) return;
+    push_undo_snapshot();
+    init_default_freeform_sketch(part);
+    rebuild_geometry();
+}
+
 void AppWorkbench::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
 
@@ -702,8 +711,7 @@ void AppWorkbench::draw_menu_bar() {
 
     if (ImGui::BeginMenu("Sketch")) {
         if (ImGui::MenuItem("Open Freeform Constraint Sketcher & OCCT Studio", nullptr, freeform_ui.open_window)) {
-            freeform_ui.open_window = !freeform_ui.open_window;
-            init_default_freeform_sketch(params.active_part);
+            set_sketch_studio_open(!freeform_ui.open_window);
         }
         if (ImGui::MenuItem("Pick 3D Face as Sketch Plane", "Ctrl+Click", freeform_ui.pick_face_mode)) {
             freeform_ui.pick_face_mode = !freeform_ui.pick_face_mode;
@@ -1006,8 +1014,7 @@ void AppWorkbench::draw_quick_toolstrip() {
         if (ImGui::Button("Reset Dock Layout")) reset_dock_layout_requested = true;
     } else if (ui_context == UiContextMode::Design) {
         if (ImGui::Button(freeform_ui.open_window ? "Sketch Studio: ON" : "Sketch Studio")) {
-            freeform_ui.open_window = !freeform_ui.open_window;
-            init_default_freeform_sketch(params.active_part);
+            set_sketch_studio_open(!freeform_ui.open_window);
         }
         ImGui::SameLine();
         if (ImGui::Button(freeform_ui.pick_face_mode ? "Pick Face: ON" : "Pick Face")) {
@@ -1016,8 +1023,9 @@ void AppWorkbench::draw_quick_toolstrip() {
         ImGui::SameLine();
         if (ImGui::Button(freeform_ui.canvas_3d_sketch_mode ? "3D Sketch: ON" : "3D Sketch")) {
             freeform_ui.canvas_3d_sketch_mode = !freeform_ui.canvas_3d_sketch_mode;
+            freeform_ui.pending_pts.clear();
+            freeform_ui.has_hover_uv = false;
             if (freeform_ui.canvas_3d_sketch_mode) {
-                init_default_freeform_sketch(params.active_part);
                 if (freeform_ui.active_tool == SketchTool::SelectDrag) freeform_ui.active_tool = SketchTool::DrawLine;
             }
         }
@@ -1529,6 +1537,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
                             export_banner = "Choose a second point at least 2 mm away.";
                         } else {
                             push_undo_snapshot();
+                            init_default_freeform_sketch(params.active_part);
                             FreeformSketchEntity ent;
                             ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
                             ent.kind = (freeform_ui.active_tool == SketchTool::DrawCircle) ? FreeformEntityKind::Circle : FreeformEntityKind::Line;
@@ -1599,14 +1608,18 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             const float delta_m = (io.MouseDelta.x - io.MouseDelta.y) * 0.004f;
             if (dragging_gizmo_ax == 2 && params.active_part.freeform_mode && !params.active_part.freeform_features.empty()) {
                 auto &ft = params.active_part.freeform_features.back();
-                const float depth = std::clamp(ft.depth_m + delta_m, 0.002f, 0.50f);
-                if (depth != ft.depth_m) {
+                const bool offset = ft.op == FreeformOpKind::DirectPushPull;
+                float &dimension = offset ? ft.radius_m : ft.depth_m;
+                const float depth = std::clamp(dimension + delta_m, offset ? 0.0005f : 0.002f, 0.50f);
+                if (depth != dimension) {
                     if (!gizmo_depth_saved_) push_undo_snapshot();
                     gizmo_depth_saved_ = true;
-                    ft.depth_m = depth;
+                    dimension = depth;
+                    detach_picked_face(params.active_part);
                     rebuild_geometry();
                 }
-                export_banner = "3D Push-Pull Depth: " + std::to_string(static_cast<int>(ft.depth_m * 1000.0f)) + " mm";
+                export_banner = (offset ? "3D Push-Pull Offset: " : "3D Push-Pull Depth: ") +
+                                std::to_string(dimension * 1000.0f) + " mm";
             } else {
                 params.transform_offset_m[dragging_gizmo_ax] =
                     std::clamp(params.transform_offset_m[dragging_gizmo_ax] + delta_m, -2.0f, 2.0f);
@@ -1805,6 +1818,7 @@ void AppWorkbench::draw_center_viewport(float dt_s) {
             if (ImGui::Button("Apply")) {
                 const std::array<float, 2> p1{p0[0] + (dx / length) * target, p0[1] + (dy / length) * target};
                 push_undo_snapshot();
+                init_default_freeform_sketch(params.active_part);
                 FreeformSketchEntity ent;
                 ent.id = "sk3d_" + std::to_string(params.active_part.freeform_sketch.entities.size());
                 ent.kind = circle ? FreeformEntityKind::Circle : FreeformEntityKind::Line;
@@ -2079,8 +2093,7 @@ void AppWorkbench::draw_right_inspector() {
                 changed = true;
             }
             if (ImGui::Button("Open Freeform Constraint Sketcher")) {
-                freeform_ui.open_window = true;
-                init_default_freeform_sketch(params.active_part);
+                set_sketch_studio_open(true);
             }
             ImGui::SameLine();
             if (ImGui::Button("Build OCCT Solid")) {

@@ -33,6 +33,7 @@ struct FreeformSketchUiState {
     int second_entity_idx = -1;
     int drag_entity_idx = -1;
     int drag_pt_idx = 0;
+    bool drag_snapshot_saved = false;
     bool snap_grid = true;
     float grid_step_m = 0.005f;
     float dim_input_mm = 40.0f;
@@ -57,6 +58,7 @@ struct PickedFaceResult {
 };
 
 void init_default_freeform_sketch(CustomPartParams &part);
+void detach_picked_face(CustomPartParams &part);
 const char *tapered_body_shell_input_error(const CustomPartParams &part);
 bool author_tapered_body_shell(CustomPartParams &part);
 struct PropellerLoftProfile {

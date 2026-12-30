@@ -264,6 +264,7 @@ private:
     int dragging_gizmo_ax = -1;
     bool gizmo_depth_saved_ = false;
     void draw_menu_bar();
+    void set_sketch_studio_open(bool open);
     void draw_quick_toolstrip();
     void draw_left_feature_tree();
     void draw_center_viewport(float dt_s);

@@ -274,6 +274,16 @@ void write_sketch_json(std::ostringstream &oss, const FreeformSketchState &sk, c
 
 } // namespace
 
+void detach_picked_face(CustomPartParams &part) {
+    // A face index belongs to the input solid. Keep the geometric plane and
+    // the feature's own input reference, never the index on the new solid.
+    part.picked_face_id = -1;
+    for (auto *plane : {&part.active_workplane, &part.freeform_sketch.workplane}) {
+        plane->picked_face_id = -1;
+        plane->face_topo_id.clear();
+    }
+}
+
 void init_default_freeform_sketch(CustomPartParams &part) {
     // An empty working sketch is intentional after Clear. Existing feature
     // sketches belong to the history and must survive the next frame.
@@ -912,7 +922,8 @@ std::string build_freeform_cad_payload_json(const CustomPartParams &part, const 
         << "  \"features\": [\n";
     for (std::size_t fi = 0; fi < part.freeform_features.size(); ++fi) {
         const auto &ft = part.freeform_features[fi];
-        const auto &sk = ft.sketch.entities.empty() ? part.freeform_sketch : ft.sketch;
+        const bool face_edit = ft.op == FreeformOpKind::DirectPushPull || ft.op == FreeformOpKind::Shell;
+        const auto &sk = ft.sketch.entities.empty() && !face_edit ? part.freeform_sketch : ft.sketch;
         const auto &wp = sk.workplane.normal[0] == 0.0f && sk.workplane.normal[1] == 0.0f && sk.workplane.normal[2] == 0.0f
                              ? part.active_workplane
                              : sk.workplane;
@@ -1731,7 +1742,6 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                                    const std::function<void()> &on_rebuild_local,
                                    const std::function<void()> &on_build_occt) {
     if (!ui.open_window) return;
-    init_default_freeform_sketch(params.active_part);
     auto &part = params.active_part;
     auto &sk = part.freeform_sketch;
 
@@ -1911,6 +1921,20 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         }
     }
 
+    if (ui.active_tool == SketchTool::DrawSpline) {
+        constexpr ImU32 preview = IM_COL32(37, 99, 235, 255);
+        ImVec2 previous{};
+        dl->PushClipRect(p0, p1, true);
+        for (std::size_t i = 0; i < ui.pending_pts.size(); ++i) {
+            const auto &pt = ui.pending_pts[i];
+            const ImVec2 pos = to_px(pt[0], pt[1]);
+            if (i) dl->AddLine(previous, pos, preview, 1.5f);
+            dl->AddCircleFilled(pos, 3.5f, preview);
+            previous = pos;
+        }
+        dl->PopClipRect();
+    }
+
     // Mouse interaction inside sketch canvas
     ImGui::InvisibleButton("##freeform_sketch_canvas", size);
     if (ImGui::IsItemHovered()) {
@@ -1934,7 +1958,11 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 }
                 if (hit_e >= 0) {
                     if (ImGui::GetIO().KeyShift) ui.second_entity_idx = hit_e;
-                    else { ui.selected_entity_idx = hit_e; ui.drag_entity_idx = hit_e; ui.drag_pt_idx = hit_pt; on_push_undo(); }
+                    else {
+                        ui.selected_entity_idx = ui.drag_entity_idx = hit_e;
+                        ui.drag_pt_idx = hit_pt;
+                        ui.drag_snapshot_saved = false;
+                    }
                 }
             } else if (ui.active_tool == SketchTool::DrawLine) {
                 ui.pending_pts.push_back(mpt);
@@ -2028,6 +2056,10 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         }
         if (item_dragging_left() && ui.active_tool == SketchTool::SelectDrag && ui.drag_entity_idx >= 0 &&
             ui.drag_entity_idx < static_cast<int>(sk.entities.size())) {
+            if (!ui.drag_snapshot_saved) {
+                on_push_undo();
+                ui.drag_snapshot_saved = true;
+            }
             auto &e = sk.entities[ui.drag_entity_idx];
             if (e.kind == FreeformEntityKind::Line) {
                 if (ui.drag_pt_idx == 1) { e.x1 = mpt[0]; e.y1 = mpt[1]; } else { e.x0 = mpt[0]; e.y0 = mpt[1]; }
@@ -2108,9 +2140,12 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
 
     ImGui::Separator();
     // 5. True B-Rep 3D Operations (Extrude Boss / Cut / Revolve / Loft / Fillet / Chamfer / Shell)
-    ImGui::SetNextItemWidth(76.0f); ImGui::InputFloat("Depth(mm)", &ui.op_depth_mm, 2.0f, 10.0f, "%.1f"); ImGui::SameLine();
-    ImGui::SetNextItemWidth(68.0f); ImGui::InputFloat("R/Th(mm)", &ui.op_radius_mm, 0.5f, 2.0f, "%.1f"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(134.0f);
+    ImGui::InputFloat("Depth(mm)", &ui.op_depth_mm, 2.0f, 10.0f, "%.1f");
+    ImGui::SameLine();
     ImGui::Checkbox("Sym", &ui.op_symmetric);
+    ImGui::SetNextItemWidth(134.0f);
+    ImGui::InputFloat("Radius / thickness / offset (mm)", &ui.op_radius_mm, 0.5f, 2.0f, "%.1f");
 
     auto push_op = [&](FreeformOpKind op) {
         on_push_undo();
@@ -2132,6 +2167,7 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
             f.target_indices.push_back(part.picked_face_id);
         }
         part.freeform_features.push_back(std::move(f));
+        detach_picked_face(part);
         on_rebuild_local();
         on_build_occt();
     };
@@ -2177,22 +2213,28 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
         if (ImGui::Checkbox("##act", &enabled)) {
             on_push_undo();
             ft.suppressed = !enabled;
+            detach_picked_face(part);
             on_build_occt();
         }
         ImGui::SameLine();
         if (ft.op == FreeformOpKind::TwistedLoft) {
             ImGui::Text("%d. %s (%.1f mm, %+.1f deg)", fi + 1, op_label_str(ft.op),
                         ft.loft_offset_m * 1000.0f, ft.angle_deg);
+        } else if (ft.op == FreeformOpKind::Revolve) {
+            ImGui::Text("%d. Revolve (%.1f deg)", fi + 1, ft.angle_deg);
+        } else if (ft.op == FreeformOpKind::ExtrudeBoss || ft.op == FreeformOpKind::ExtrudeCut) {
+            ImGui::Text("%d. %s (%.1f mm)", fi + 1, op_label_str(ft.op), ft.depth_m * 1000.0f);
+        } else if (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer ||
+                   ft.op == FreeformOpKind::Shell || ft.op == FreeformOpKind::DirectPushPull) {
+            ImGui::Text("%d. %s (%.1f mm)", fi + 1, op_label_str(ft.op), ft.radius_m * 1000.0f);
         } else {
-            ImGui::Text("%d. %s (%.1fmm)", fi + 1, op_label_str(ft.op),
-                        (ft.op == FreeformOpKind::Fillet || ft.op == FreeformOpKind::Chamfer || ft.op == FreeformOpKind::Shell)
-                            ? ft.radius_m * 1000.0f
-                            : ft.depth_m * 1000.0f);
+            ImGui::Text("%d. %s", fi + 1, op_label_str(ft.op));
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Del") && part.freeform_features.size() > 1) {
             on_push_undo();
             part.freeform_features.erase(part.freeform_features.begin() + fi);
+            detach_picked_face(part);
             on_build_occt();
             ImGui::PopID();
             break;

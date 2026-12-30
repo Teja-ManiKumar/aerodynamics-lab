@@ -118,6 +118,9 @@ struct EngineeringExamples {
     lab::CzmDcbResult pro_czm_res{};
     lab::CraigBamptonCmsResult pro_cms_res{};
     std::string suite_refusal_note;
+    bool pro_ran = false;
+    bool hpc_ran = false;
+    std::string rans_refusal;
     lab::OpenClGpuSolveResult ocl_res{};
     lab::SchwarzDecompResult schw_res{};
     lab::UnstructuredCompRansResult uc_rans_res{};
@@ -919,8 +922,9 @@ void draw_engineering_suites_window(
                     examples.nx_kw_res = lab::evaluate_knowledgeware_rules(2.0, flutter_ratio, c_rate, 2.5);
                 }
             }
-            ImGui::SameLine();
+            ImGui::TextDisabled("Development examples. Only mesh and acoustic inputs use the analysis surface.");
             if (ImGui::Button("Run Pro CFD (TFM/P2D/FWH) & FEA (CZM/CMS) on Model")) {
+                examples.pro_ran = false;
                 if (scene.vertices.empty() || scene.indices.size() < 12) {
                     examples.suite_refusal_note = "REFUSED: Build or load a valid 3D mesh before running Pro CFD/FEA.";
                 } else {
@@ -928,13 +932,14 @@ void draw_engineering_suites_window(
                     std::vector<std::array<float, 3>> vp;
                     vp.reserve(scene.vertices.size());
                     for (const auto &v : scene.vertices) vp.push_back({v.px, v.py, v.pz});
-                    examples.pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), params.conformal_mesh_tier);
+                    examples.pro_wrap_res = lab::generate_wrapped_mosaic_mesh_from_surface(vp, scene.indices, scene.tri_face_ids, std::max(2.0, static_cast<double>(params.airspeed_m_s)), 0);
                     examples.pro_fwh_res = lab::solve_fwh_acoustic_propagation_3d(vp, scene.indices, std::max(1000.0, static_cast<double>(params.rotor_rpm)), params.installed_prop_blades(), std::max(5.0, evidence.total_mass_kg * 9.81), {0.0, 0.0, 15.0});
                     const double c_rate = std::max(1.0, evidence.hover_or_cruise_current_a / std::max(0.2, static_cast<double>(params.battery_capacity_ah)));
                     examples.pro_tfm_res = lab::solve_tfm_combustion_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), 273.15 + params.oat_c + 250.0);
                     examples.pro_p2d_res = lab::solve_newman_p2d_thermal_abuse(c_rate, 273.15 + params.oat_c - 150.0);
                     examples.pro_czm_res = lab::solve_czm_dcb_delamination(280.0, std::max(10.0, static_cast<double>(params.initial_crack_mm) * 15.0));
                     examples.pro_cms_res = lab::solve_craig_bampton_and_vibroacoustic(12);
+                    examples.pro_ran = true;
                 }
             }
             if (!examples.suite_refusal_note.empty()) {
@@ -952,13 +957,29 @@ void draw_engineering_suites_window(
                             examples.nx_route_res.drc_passed ? "PASS" : "FAIL",
                             examples.nx_kw_res.passed_rules, examples.nx_kw_res.total_rules);
             }
-            if (examples.pro_wrap_res.valid) {
-                ImGui::Text("Wrap+Mosaic=%d tris/%d hex (y+=%.2f) | TFM=%.0f K | P2D Abuse=%.1f C | FW-H=%.1f dBA | CZM err=%.2f%% | CMS err=%.3f%%",
-                            examples.pro_wrap_res.wrapped_surface_tris, examples.pro_wrap_res.hexcore_cells, examples.pro_wrap_res.prism_y_plus,
-                            examples.pro_tfm_res.peak_flame_temp_k, examples.pro_p2d_res.peak_temp_abuse_c,
-                            examples.pro_fwh_res.oaspl_dba, examples.pro_czm_res.analytical_g_ic_err_pct, examples.pro_cms_res.cms_rel_error_pct);
+            const auto metric = [&](bool valid, double value, const char *format) {
+                return valid ? fmt_na(value, format) : std::string("unqualified");
+            };
+            if (examples.pro_ran) {
+                const auto &mesh = examples.pro_wrap_res;
+                if (mesh.valid) {
+                    ImGui::Text("Wrap+Mosaic=%d tris/%d hex (y+=%.2f)", mesh.wrapped_surface_tris,
+                                mesh.hexcore_cells, mesh.prism_y_plus);
+                } else {
+                    ImGui::TextUnformatted("REFUSED: Could not generate a valid wrapped volume mesh.");
+                }
+                ImGui::Text("TFM=%s | P2D abuse example=%s | FW-H=%s",
+                            metric(examples.pro_tfm_res.valid, examples.pro_tfm_res.peak_flame_temp_k, "%.0f K").c_str(),
+                            fmt_na(examples.pro_p2d_res.peak_temp_abuse_c, "%.1f C").c_str(),
+                            metric(examples.pro_fwh_res.valid, examples.pro_fwh_res.oaspl_dba, "%.1f dBA").c_str());
+                ImGui::Text("CZM error=%s | CMS error=%s",
+                            metric(examples.pro_czm_res.valid, examples.pro_czm_res.analytical_g_ic_err_pct, "%.2f%%").c_str(),
+                            metric(examples.pro_cms_res.valid, examples.pro_cms_res.cms_rel_error_pct, "%.3f%%").c_str());
             }
             if (ImGui::Button("Run HPC OpenCL GPU, Unstruct. Comp-RANS, CHEMKIN, EM & 50k LoD")) {
+                examples.hpc_ran = false;
+                examples.rans_refusal.clear();
+                examples.uc_rans_res = {};
                 if (scene.vertices.empty() || scene.indices.size() < 12) {
                     examples.suite_refusal_note = "REFUSED: Active 3D CAD mesh missing for HPC Comp-RANS.";
                 } else {
@@ -979,7 +1000,7 @@ void draw_engineering_suites_window(
                         std::max(5.0, static_cast<double>(params.airspeed_m_s)), 1.20, r_nx, r_ny, r_nz, &ridges);
                     const double t_ambient_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
                     if (!fmesh.valid || fmesh.mesh_status != lab::MeshStatus::OK) {
-                        examples.suite_refusal_note = "REFUSED Comp-RANS (" + std::string(lab::mesh_status_name(fmesh.mesh_status)) +
+                        examples.rans_refusal = "REFUSED Comp-RANS (" + std::string(lab::mesh_status_name(fmesh.mesh_status)) +
                                              ": " + fmesh.status_detail + ")";
                     } else {
                         lab::UnstructuredCompRansConfig urcfg;
@@ -996,13 +1017,23 @@ void draw_engineering_suites_window(
                     examples.chem_res = lab::solve_multispecies_chemkin_flame(std::clamp(static_cast<double>(params.jet_throttle_pct) * 0.01, 0.3, 1.2), t_ambient_k + 320.0);
                     examples.em_res = lab::solve_3d_motor_em_losses(std::max(5.0, evidence.hover_or_cruise_current_a), std::max(4.0, params.battery_cells_s * 3.8), std::max(50.0, params.rotor_rpm * 7.0 / 60.0));
                     examples.lod50_res = lab::benchmark_50k_assembly_octree_lod(50000);
+                    examples.hpc_ran = true;
                 }
             }
-            if (examples.ocl_res.valid) {
-                ImGui::Text("OpenCL (%s): %d cells %.1f ms | Schwarz=%d subs (%.2e halo) | CHEMKIN=%.0fK | EM=%.1fW",
-                            examples.ocl_res.device_name.c_str(), examples.ocl_res.total_cells, examples.ocl_res.elapsed_ms,
-                            examples.schw_res.n_subdomains, examples.schw_res.halo_continuity_err,
-                            examples.chem_res.flame_temp_k, examples.em_res.total_em_loss_w);
+            if (examples.hpc_ran) {
+                const auto &ocl = examples.ocl_res;
+                const auto &lod = examples.lod50_res;
+                ImGui::Text("%s (%s) %d cells %.1f ms%s", ocl.gpu_executed ? "OpenCL GPU" : "CPU fallback",
+                            ocl.device_name.c_str(), ocl.total_cells, ocl.elapsed_ms, ocl.valid ? "" : " (unqualified)");
+                ImGui::Text("Schwarz=%d subs (%s) | CHEMKIN=%s | EM=%s", examples.schw_res.n_subdomains,
+                            metric(examples.schw_res.valid, examples.schw_res.halo_continuity_err, "%.2e halo").c_str(),
+                            metric(examples.chem_res.valid, examples.chem_res.flame_temp_k, "%.0f K").c_str(),
+                            metric(examples.em_res.valid, examples.em_res.total_em_loss_w, "%.1f W").c_str());
+                ImGui::Text("Synthetic LoD cull: %d/%d visible, %.2f ms, %.1f MiB%s",
+                            lod.visible_parts, lod.total_parts, lod.frustum_cull_ms, lod.lru_resident_mib,
+                            lod.valid ? "" : " (benchmark criteria unmet)");
+                if (!examples.rans_refusal.empty()) ImGui::TextUnformatted(examples.rans_refusal.c_str());
+                else if (examples.uc_rans_res.n_cells == 0) ImGui::TextUnformatted("Comp-RANS returned no cells.");
             }
             if (examples.uc_rans_res.n_cells > 0) {
                 const bool uc_qual = examples.uc_rans_res.converged && examples.uc_rans_res.mass_conservation_available &&

@@ -1789,6 +1789,50 @@ static void check_peer_design_fork() {
     std::filesystem::remove(file);
 }
 
+static void check_face_edit_history() {
+    auto *ctx = ImGui::CreateContext();
+    auto &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1200, 1100};
+    io.Fonts->Build();
+    aerolab::AircraftDesignParams params;
+    auto &part = params.active_part;
+    aerolab::init_default_freeform_sketch(part);
+    part.picked_face_id = part.active_workplane.picked_face_id = 5;
+    part.active_workplane.face_topo_id = "top:#5";
+    part.active_workplane.origin_m[2] = 0.036f;
+    part.freeform_sketch.workplane = part.active_workplane;
+    aerolab::FreeformSketchUiState ui;
+    ui.open_window = true;
+    int snapshots = 0, builds = 0;
+    auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize({800, 920});
+        aerolab::draw_freeform_sketcher_window(ui, params, {}, [&] { ++snapshots; }, [] {}, [&] { ++builds; });
+        ImGui::EndFrame();
+    };
+    frame();
+    auto *window = ImGui::FindWindowByName("Freeform Constraint Sketcher & OCCT CAD Studio");
+    LAB_CHECK(window);
+    const auto push = ImHashStr("Push/Pull", 0, window->ID);
+    ImGui::ActivateItemByID(push);
+    frame();
+    LAB_CHECK(snapshots == 1 && builds == 1 && part.freeform_features.size() == 2);
+    const auto &edit = part.freeform_features.back();
+    LAB_CHECK(edit.op == aerolab::FreeformOpKind::DirectPushPull);
+    LAB_CHECK(edit.target_indices == std::vector<int>{5});
+    LAB_CHECK(edit.sketch.workplane.face_topo_id == "top:#5");
+    LAB_CHECK(part.picked_face_id == -1);
+    for (const auto *plane : {&part.active_workplane, &part.freeform_sketch.workplane}) {
+        LAB_CHECK(plane->picked_face_id == -1 && plane->face_topo_id.empty());
+        LAB_CHECK(plane->origin_m[2] == 0.036f);
+    }
+    ImGui::ActivateItemByID(push);
+    frame();
+    LAB_CHECK(builds == 1);
+    ImGui::DestroyContext(ctx);
+}
+
 static void check_control_graph_drag() {
     auto *ctx = ImGui::CreateContext();
     auto &io = ImGui::GetIO();
@@ -1860,6 +1904,7 @@ static void check_inserted_part_solids() {
 }
 
 int main() {
+    check_face_edit_history();
     check_inserted_part_solids();
     check_control_graph_drag();
     check_peer_design_fork();

@@ -3628,7 +3628,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); });
     draw_engineering_suites_window(
-        engineering_suite, params, evidence, cfd_fea_cache, scene, shading_mode, ipc_.get(), export_banner,
+        engineering_suite, params, evidence, cfd_fea_cache, analysis_scene, shading_mode, ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },
         [this]() { rebuild_geometry(); },
         [this]() { run_viscous_3d_cfd_cpp(); },
