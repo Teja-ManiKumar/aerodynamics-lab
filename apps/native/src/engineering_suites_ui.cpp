@@ -1150,13 +1150,19 @@ void draw_engineering_suites_window(
         }
         if (ImGui::BeginTabItem("Opt, PSD & Icing", nullptr, (target_tab == 4) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (target_tab == 4) params.suites_active_tab = -1;
+            const double frequency = evidence.modal_f1_hz;
+            const bool can_run_psd = std::isfinite(frequency) && frequency >= 5.0;
+            if (!can_run_psd || examples.psd_rep.fundamental_hz != frequency) examples.psd_ready = false;
+            auto run_psd = [&]() {
+                examples.psd_rep = lab::solve_random_vibration_psd(frequency, 0.03, examples.psd_g2, 12.5);
+                examples.psd_ready = true;
+            };
 
             if (!examples.auto_ran && target_tab == 4) {
                 examples.auto_ran = true;
                 examples.topo_rep = lab::solve_simp_topology_opt(12, 4, 4, examples.target_vf, std::max(0.5, static_cast<double>(params.wingspan_m) * 0.5), 240.0);
                 examples.opt_ready = true;
-                examples.psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, examples.psd_g2, 12.5);
-                examples.psd_ready = true;
+                if (can_run_psd) run_psd();
                 examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.installed_prop_diameter_m()), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
                 examples.mech_rep = lab::solve_closed_loop_mechanism_reactions(examples.crank_deg, 420.0, 2.0, 18);
                 examples.ice_rep = lab::solve_messinger_icing_accretion(params.airspeed_m_s, params.wingspan_m, params.root_chord_m, examples.oat_ice, examples.lwc_ice, 22.0, 12.0);
@@ -1198,10 +1204,9 @@ void draw_engineering_suites_window(
                 examples.opt_ready = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Run Random Vib PSD")) {
-                examples.psd_rep = lab::solve_random_vibration_psd(std::max(18.0, evidence.modal_f1_hz), 0.03, examples.psd_g2, 12.5);
-                examples.psd_ready = true;
-            }
+            ImGui::BeginDisabled(!can_run_psd);
+            if (ImGui::Button("Run Random Vib PSD")) run_psd();
+            ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::Button("Run Overset/Mech/Icing/RCB")) {
                 examples.ovs_rep = lab::solve_overset_sliding_rotor_gcl(std::max(0.10, 0.5 * params.installed_prop_diameter_m()), 14.0, std::max(8.0, static_cast<double>(params.airspeed_m_s)), 37.5);
@@ -1215,6 +1220,7 @@ void draw_engineering_suites_window(
                             examples.topo_rep.iterations, examples.topo_rep.final_volume_frac, examples.topo_rep.initial_compliance_j,
                             examples.topo_rep.final_compliance_j, examples.topo_rep.compliance_reduction_pct, examples.topo_rep.lattice_rel_density);
             }
+            if (!can_run_psd) ImGui::TextDisabled("Random PSD requires a first bending frequency of at least 5 Hz.");
             if (examples.psd_ready) {
                 ImGui::Text("Random PSD: fn=%.1f Hz | g_rms=%.2f (Miles=%.2f, %.1f%%) | 3-sig=%.1f MPa",
                             examples.psd_rep.fundamental_hz, examples.psd_rep.g_rms, examples.psd_rep.miles_analytic_g_rms,

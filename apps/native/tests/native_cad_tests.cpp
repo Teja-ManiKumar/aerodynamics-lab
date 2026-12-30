@@ -1590,6 +1590,23 @@ static void check_family_switch_isolation() {
     LAB_CHECK(wb->doc_meta.engineering_input_sha256 == quad_hash);
     LAB_CHECK(wb->evidence.total_mass_kg == quad_mass && wb->evidence.thrust_to_weight == quad_tw);
 
+    wb->switch_family(VehicleFamily::FlyingWing);
+    auto &cache = wb->cfd_fea_cache;
+    cache.has_field = true;
+    cache.design_rev_hash = compute_design_revision_hash(p);
+    cache.n_aero_panels = 64;
+    cache.aero_solver_label = "Wing study";
+    auto &live = wb->evidence;
+    evaluate_live_physics_and_curves(p, wb->analysis_scene, live, &cache);
+    LAB_CHECK(live.cfd_fea_solved && live.cfd_aero_panels == 64 && live.modal_f1_hz > 0.0);
+    wb->switch_family(VehicleFamily::RocketSpacecraft);
+    LAB_CHECK(!live.cfd_fea_solved && live.cfd_aero_panels == 0 && live.active_cfd_solver_method == "Not Solved");
+    LAB_CHECK(!std::isfinite(live.bolt_shear_fos) && !std::isfinite(live.wire_drop_v));
+    LAB_CHECK(!std::isfinite(live.modal_f1_hz) && !std::isfinite(live.rotor_1p_hz));
+    LAB_CHECK(!std::isfinite(live.loaded_bus_voltage_v) && !std::isfinite(live.cutoff_voltage_v));
+    wb->switch_family(VehicleFamily::Multirotor);
+    LAB_CHECK(live.modal_f1_hz > 0 && live.wire_ampacity_a > 0 && live.bolt_torque_nm > 0);
+
     p.rain_mm_h = 2.5f;
     p.active_part.width_m = 0.145f;
     wb->switch_family(VehicleFamily::Jet);

@@ -2949,6 +2949,17 @@ double wing_static_thrust_estimate_n(const AircraftDesignParams &p, const Genera
 
 namespace {
 
+void summarize_fasteners_and_harness(LiveEvidenceSummary &summary, const lab::FastenerHarnessResult &result) {
+    summary.bolt_shear_fos = result.joint_shear_fos;
+    summary.bolt_torque_nm = result.recommended_torque_nm;
+    summary.bolt_bearing_fos = result.bearing_fos;
+    summary.wire_drop_v = result.wire_drop_v;
+    summary.wire_ampacity_a = result.wire_ampacity_a;
+    summary.harness_derating_factor = result.bundle_derating_factor;
+    summary.bolt_ok = result.bolt_ok;
+    summary.wire_ok = result.wire_ok;
+}
+
 void summarize_studies_and_assembly(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                     LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
     const std::uint64_t cur_rev_eval = compute_design_revision_hash(params);
@@ -2979,13 +2990,8 @@ void summarize_studies_and_assembly(const AircraftDesignParams &params, const Ge
         } else {
             summary.active_struct_solver_method = "Not Solved";
         }
-        if (std::isfinite(cfd_fea->structural_fos)) {
-            if (params.family == VehicleFamily::CustomPart) {
-                summary.structural_fos = cfd_fea->structural_fos;
-            } else {
-                summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
-            }
-        }
+        if (params.family == VehicleFamily::CustomPart && std::isfinite(cfd_fea->structural_fos))
+            summary.structural_fos = cfd_fea->structural_fos;
     } else {
         summary.cfd_fea_solved = false;
         summary.cfd_fluid_cells = 0;
@@ -3026,6 +3032,16 @@ void summarize_studies_and_assembly(const AircraftDesignParams &params, const Ge
 
 void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const GeneratedCADScene &scene,
                                       LiveEvidenceSummary &summary, const EmbeddedCfdFeaCache *cfd_fea) {
+    // The workbench reuses the summary, including playback state. Refresh
+    // optional screens before any family-specific path can return early.
+    const double unavailable = std::numeric_limits<double>::quiet_NaN();
+    summary.structural_fos = summary.bolt_shear_fos = summary.bolt_torque_nm = summary.bolt_bearing_fos = unavailable;
+    summary.wire_drop_v = summary.wire_ampacity_a = summary.harness_derating_factor = unavailable;
+    summary.bolt_ok = summary.wire_ok = summary.resonance_safe = false;
+    summary.modal_f1_hz = summary.rotor_1p_hz = unavailable;
+    summary.spl_dba = summary.bpf_hz = summary.sonic_boom_psf = unavailable;
+    summary.rf_margin_db = summary.rcs_dbsm = unavailable;
+    summarize_studies_and_assembly(params, scene, summary, cfd_fea);
     summary.benchmark_match_pct = -1.0;
     summary.monte_carlo_trials = 0;
     summary.monte_carlo_passed = 0;
@@ -3179,11 +3195,9 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     summary.wind_speed_m_s = wind_mag;
 
     if (params.family == VehicleFamily::CustomPart) {
-        const double unavailable = std::numeric_limits<double>::quiet_NaN();
         summary.lift_n = summary.drag_n = summary.cl = summary.cd = summary.lift_to_drag = unavailable;
         summary.thrust_to_weight = summary.hover_throttle_pct = summary.est_endurance_min = unavailable;
         summary.hover_or_cruise_current_a = summary.loaded_bus_voltage_v = summary.motor_temp_c = unavailable;
-        summary.bolt_torque_nm = summary.modal_f1_hz = summary.structural_fos = unavailable;
         summary.curve_alpha_deg.clear();
         summary.curve_cl.clear();
         summary.curve_cd.clear();
@@ -3191,7 +3205,6 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.benchmark_source_tag.clear();
         summary.validation_status = "UNVALIDATED_CUSTOM";
         summary.status_detail = "Standalone part. Aerodynamic loads require a solved pressure field.";
-        summarize_studies_and_assembly(params, scene, summary, cfd_fea);
         return;
     }
     constexpr double mu = 1.789e-5;
@@ -3294,6 +3307,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         summary.rocket_tps_c = rr.tps_wall_temp_c;
         summary.rocket_kn = rr.knudsen_number;
         summary.rocket_orbit_ok = rr.orbit_capable;
+        summary.loaded_bus_voltage_v = summary.cutoff_voltage_v = summary.hover_or_cruise_current_a = unavailable;
         summary.motor_temp_c = rr.tps_wall_temp_c;
         summary.structural_fos = std::max(0.45, (65000.0 * tol_factor) / std::max(100.0, rr.max_q_pa));
         summary.est_endurance_min = rr.delta_v_stage1_m_s / 1500.0;
@@ -3405,11 +3419,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         fp.wire_awg = params.wire_awg;
         fp.continuous_current_a = summary.hover_or_cruise_current_a;
         const auto fr = lab::evaluate_fastener_and_harness_safety(fp);
-        summary.bolt_shear_fos = fr.joint_shear_fos;
-        summary.wire_drop_v = fr.wire_drop_v;
-        summary.wire_ampacity_a = fr.wire_ampacity_a;
-        summary.bolt_ok = fr.bolt_ok;
-        summary.wire_ok = fr.wire_ok;
+        summarize_fasteners_and_harness(summary, fr);
 
         const bool wing_fail = (summary.lift_n / weight_n) > 8.0 || summary.structural_fos < 1.25;
         if (!jr.egt_ok || !jr.skin_ok || !jr.mach_ok || !jr.thrust_ok || wing_fail || !fr.bolt_ok || !fr.wire_ok || std::abs(params.alpha_deg) > 13.5f) {
@@ -3480,11 +3490,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
         fp.wire_awg = params.wire_awg;
         fp.continuous_current_a = summary.hover_or_cruise_current_a;
         const auto fr = lab::evaluate_fastener_and_harness_safety(fp);
-        summary.bolt_shear_fos = fr.joint_shear_fos;
-        summary.wire_drop_v = fr.wire_drop_v;
-        summary.wire_ampacity_a = fr.wire_ampacity_a;
-        summary.bolt_ok = fr.bolt_ok;
-        summary.wire_ok = fr.wire_ok;
+        summarize_fasteners_and_harness(summary, fr);
 
         if (!apr.press_ok || summary.structural_fos < 1.25 || !fr.bolt_ok || !fr.wire_ok || summary.mach > 0.96 || std::abs(params.alpha_deg) > 13.0f) {
             summary.validation_status = "FAIL";
@@ -3889,7 +3895,8 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     const double allowable_moment_nm = (params.family == VehicleFamily::CargoUAV) ? 45.0 : 26.0;
     // Manufacturing tolerance derates structural yield safety factor
     summary.structural_fos = (allowable_moment_nm * tol_factor) / root_moment_nm;
-    summarize_studies_and_assembly(params, scene, summary, cfd_fea);
+    if (cfd_fea && summary.cfd_fea_solved && std::isfinite(cfd_fea->structural_fos))
+        summary.structural_fos = std::min(summary.structural_fos, cfd_fea->structural_fos);
 
     lab::FastenerHarnessParams fh;
     fh.screw_size_idx = params.screw_size_idx;
@@ -3898,14 +3905,7 @@ void evaluate_live_physics_and_curves(const AircraftDesignParams &params, const 
     fh.wire_awg = params.wire_awg;
     fh.continuous_current_a = summary.hover_or_cruise_current_a;
     const auto fhr = lab::evaluate_fastener_and_harness_safety(fh);
-    summary.bolt_shear_fos = fhr.joint_shear_fos;
-    summary.bolt_torque_nm = fhr.recommended_torque_nm;
-    summary.bolt_bearing_fos = fhr.bearing_fos;
-    summary.wire_drop_v = fhr.wire_drop_v;
-    summary.wire_ampacity_a = fhr.wire_ampacity_a;
-    summary.harness_derating_factor = fhr.bundle_derating_factor;
-    summary.bolt_ok = fhr.bolt_ok;
-    summary.wire_ok = fhr.wire_ok;
+    summarize_fasteners_and_harness(summary, fhr);
 
     // Euler-Bernoulli 1st bending natural mode & 1P/BPF rotor harmonic excitation check
     {

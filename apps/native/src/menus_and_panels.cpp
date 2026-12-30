@@ -2339,15 +2339,19 @@ void AppWorkbench::draw_right_inspector() {
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? (evidence.wind_speed_m_s * 1.94384) : evidence.wind_speed_m_s,
                     (params.unit_system == DisplayUnitSystem::AviationImperial) ? "kts" : "m/s",
                     rho_buf, use_study ? "Yield ratio" : "Est. FoS", fos_buf);
-        ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx)\nWire: %.2fV [<=%.0fA, x%.2f]",
-                    evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
-                    evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
-        ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
-                    evidence.resonance_safe ? "No Res" : "RES RISK");
+        if (std::isfinite(evidence.bolt_shear_fos) && std::isfinite(evidence.wire_ampacity_a)) {
+            ImGui::Text("Bolt: %.1fx (T=%.2fNm, Brg %.1fx)\nWire: %.2fV [<=%.0fA, x%.2f]",
+                        evidence.bolt_shear_fos, evidence.bolt_torque_nm, evidence.bolt_bearing_fos,
+                        evidence.wire_drop_v, evidence.wire_ampacity_a, evidence.harness_derating_factor);
+        }
+        if (std::isfinite(evidence.modal_f1_hz) && std::isfinite(evidence.rotor_1p_hz)) {
+            ImGui::Text("Modal f1: %.0f Hz | 1P: %.0f Hz (%s)", evidence.modal_f1_hz, evidence.rotor_1p_hz,
+                        evidence.resonance_safe ? "No Res" : "RES RISK");
+        }
         if (params.family == VehicleFamily::RocketSpacecraft) {
             ImGui::Text("Delta-V estimate: %.0f m/s", evidence.rocket_dv_m_s);
             ImGui::Text("TPS: %.0f C | Kn: %.4f", evidence.rocket_tps_c, evidence.rocket_kn);
-        } else {
+        } else if (std::isfinite(evidence.spl_dba)) {
             ImGui::Text("SPL: %.1f dBA | RF: %.1f dB | RCS: %.1f dBsm", evidence.spl_dba, evidence.rf_margin_db, evidence.rcs_dbsm);
         }
         if (params.family == VehicleFamily::Helicopter) {
