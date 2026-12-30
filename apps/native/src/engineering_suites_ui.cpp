@@ -427,7 +427,7 @@ void draw_engineering_suites_window(
             } else {
                 ImGui::TextDisabled("Click 'Solve 3D Viscous Navier-Stokes' to solve 3D RANS SST / DDES / LES directly on the loaded mesh.");
             }
-            if (ImGui::Button("Run NASA TM-4074 Python 3D Benchmark") && ipc != nullptr) {
+            if (ImGui::Button("Compare NACA 0012 lift (NASA TM-4074, Python)") && ipc != nullptr) {
                 std::ostringstream js;
                 js << "{\n  \"airspeed_m_s\": " << params.airspeed_m_s << ",\n"
                    << "  \"alpha_deg\": " << params.alpha_deg << ",\n"
@@ -435,7 +435,7 @@ void draw_engineering_suites_window(
                    << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
                    << "  \"closure\": \"RANS_KW_SST\"\n}";
                 export_banner = ipc->launch_python_command("viscous-3d-cfd", js.str())
-                                    ? "3D Viscous CFD + NASA TM-4074 benchmark check queued"
+                                    ? "Independent 2D section screening at the nearest measured angle. The model omits grit effects."
                                     : ipc->snapshot_status().summary_line;
             }
             ImGui::EndTabItem();

@@ -3273,7 +3273,7 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
 
 static std::string worker_result_summary(const std::string &cmd, const std::filesystem::path &file) {
     if (cmd != "compare-source" && cmd != "adverse-weather" && cmd != "hil-probe" && cmd != "multiphysics-audit" &&
-        cmd != "vtol-transition" && cmd != "autorotation-sim") return {};
+        cmd != "vtol-transition" && cmd != "autorotation-sim" && cmd != "viscous-3d-cfd") return {};
     std::error_code ec;
     const auto size = std::filesystem::file_size(file, ec);
     if (ec || size > 8 * 1024 * 1024) return {};
@@ -3281,6 +3281,28 @@ static std::string worker_result_summary(const std::string &cmd, const std::file
     std::string text(static_cast<std::size_t>(size), '\0');
     if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
     const auto result = lab::json::parse(text);
+    if (cmd == "viscous-3d-cfd") {
+        const auto *check = result ? result->find("tm4074_naca0012_check") : nullptr;
+        const auto *available = check ? check->find("available") : nullptr;
+        if (!available || !available->get_bool()) {
+            const auto *reason = check ? check->find("reason") : nullptr;
+            return std::string("NASA TM-4074 INCONCLUSIVE. ") +
+                (reason && reason->is_string() ? reason->get_string() : "No reference comparison");
+        }
+        const auto *angle = check->find("ref_alpha_deg");
+        const auto *measured = check->find("ref_cl_2d");
+        const auto *model = check->find("model_cl_2d");
+        const auto *delta = check->find("delta_cl_2d");
+        double alpha, ref_cl, model_cl, delta_cl;
+        if (!angle || !angle->try_double(alpha) || !measured || !measured->try_double(ref_cl) ||
+            !model || !model->try_double(model_cl) || !delta || !delta->try_double(delta_cl))
+            return "NASA TM-4074 INCONCLUSIVE. Missing angle or lift coefficient.";
+        std::ostringstream out;
+        out << "NASA TM-4074 NACA 0012 (DEVELOPMENT)\n" << std::fixed << std::setprecision(2)
+            << alpha << " deg, 80-grit CL " << std::setprecision(4) << ref_cl
+            << ", model " << model_cl << ", delta " << delta_cl;
+        return out.str();
+    }
     if (cmd == "hil-probe") {
         const auto *codec = result ? result->find("mavlink_loopback_ok") : nullptr;
         const auto *ports = result ? result->find("serial_ports_detected") : nullptr;
