@@ -1,11 +1,12 @@
 #include "lab/peer_bundle.hpp"
+#include "lab/engineering_document.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <sstream>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -31,13 +32,13 @@ std::uint32_t crc32_ieee(const std::uint8_t *data, std::size_t len) {
     return ~crc;
 }
 
-void write_le16(std::vector<std::uint8_t> &out, std::uint16_t v) {
-    out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
-    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+void write_le16(std::string &out, std::uint16_t v) {
+    out.push_back(static_cast<char>(v & 0xFFu));
+    out.push_back(static_cast<char>((v >> 8) & 0xFFu));
 }
 
-void write_le32(std::vector<std::uint8_t> &out, std::uint32_t v) {
-    for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
+void write_le32(std::string &out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xFFu));
 }
 
 std::uint16_t read_le16(const std::uint8_t *p) {
@@ -49,77 +50,44 @@ std::uint32_t read_le32(const std::uint8_t *p) {
            (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
-std::string json_escape(const std::string &s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        if (c == '\\') out += "\\\\";
-        else if (c == '"') out += "\\\"";
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else out.push_back(c);
-    }
-    return out;
-}
-
 std::string serialize_manifest_json(const PeerBundleManifest &m) {
-    std::ostringstream os;
-    os << "{\n"
-       << "  \"format\": \"aerobundle_v1\",\n"
-       << "  \"project_name\": \"" << json_escape(m.project_name) << "\",\n"
-       << "  \"author_handle\": \"" << json_escape(m.author_handle) << "\",\n"
-       << "  \"note\": \"" << json_escape(m.note) << "\",\n"
-       << "  \"validation_status\": \"" << json_escape(m.validation_status) << "\",\n"
-       << "  \"parent_sha256\": \"" << json_escape(m.parent_sha256) << "\",\n"
-       << "  \"ancestry\": [";
-    for (std::size_t i = 0; i < m.ancestry.size(); ++i) {
-        if (i > 0) os << ", ";
-        os << "\"" << json_escape(m.ancestry[i]) << "\"";
-    }
-    os << "],\n  \"file_sha256\": {\n";
-    std::size_t idx = 0;
-    for (const auto &[k, v] : m.file_sha256) {
-        os << "    \"" << json_escape(k) << "\": \"" << v << "\""
-           << ((++idx < m.file_sha256.size()) ? "," : "") << "\n";
-    }
-    os << "  }\n}\n";
-    return os.str();
+    json::Array ancestry;
+    for (const auto &parent : m.ancestry) ancestry.emplace_back(parent);
+    json::Object hashes;
+    for (const auto &[path, digest] : m.file_sha256) hashes.emplace_back(path, digest);
+    return json::serialize_pretty(json::Object{
+        {"format", "aerobundle_v1"}, {"project_name", m.project_name},
+        {"author_handle", m.author_handle}, {"note", m.note},
+        {"validation_status", m.validation_status}, {"parent_sha256", m.parent_sha256},
+        {"ancestry", std::move(ancestry)}, {"file_sha256", std::move(hashes)}});
 }
 
-void parse_manifest_json(const std::string &txt, PeerBundleManifest &m) {
-    auto extract_str = [&](const std::string &key, const std::string &def) -> std::string {
-        const std::string pat = "\"" + key + "\": \"";
-        const auto p0 = txt.find(pat);
-        if (p0 == std::string::npos) return def;
-        const auto s = p0 + pat.size();
-        const auto e = txt.find('"', s);
-        return (e != std::string::npos) ? txt.substr(s, e - s) : def;
+bool parse_manifest_json(const std::string &txt, PeerBundleManifest &m) {
+    const auto doc = json::parse(txt);
+    if (!doc || !doc->is_object()) return false;
+    auto read = [&](const char *key, std::string &dest) {
+        const auto *value = doc->find(key);
+        if (!value || !value->is_string()) return false;
+        dest = value->get_string();
+        return true;
     };
-    m.project_name = extract_str("project_name", "AerolabModel");
-    m.author_handle = extract_str("author_handle", "peer");
-    m.note = extract_str("note", "");
-    m.validation_status = extract_str("validation_status", "UNVALIDATED_CUSTOM");
-    m.parent_sha256 = extract_str("parent_sha256", "root");
-
-    const auto f0 = txt.find("\"file_sha256\":");
-    if (f0 != std::string::npos) {
-        const auto b0 = txt.find('{', f0);
-        const auto b1 = txt.find('}', b0);
-        if (b0 != std::string::npos && b1 != std::string::npos) {
-            std::istringstream ls(txt.substr(b0 + 1, b1 - b0 - 1));
-            std::string ln;
-            while (std::getline(ls, ln)) {
-                const auto q0 = ln.find('"');
-                if (q0 == std::string::npos) continue;
-                const auto q1 = ln.find('"', q0 + 1);
-                const auto q2 = ln.find('"', q1 + 1);
-                const auto q3 = (q2 != std::string::npos) ? ln.find('"', q2 + 1) : std::string::npos;
-                if (q1 != std::string::npos && q3 != std::string::npos) {
-                    m.file_sha256[ln.substr(q0 + 1, q1 - q0 - 1)] = ln.substr(q2 + 1, q3 - q2 - 1);
-                }
-            }
-        }
+    std::string format;
+    if (!read("format", format) || format != "aerobundle_v1" ||
+        !read("project_name", m.project_name) || !read("author_handle", m.author_handle) ||
+        !read("note", m.note) || !read("validation_status", m.validation_status) ||
+        !read("parent_sha256", m.parent_sha256)) return false;
+    const auto *parents = doc->find("ancestry");
+    const auto *hashes = doc->find("file_sha256");
+    if (!parents || !parents->is_array() || !hashes || !hashes->is_object()) return false;
+    for (const auto &parent : *parents->as_array()) {
+        if (!parent.is_string()) return false;
+        m.ancestry.push_back(parent.get_string());
     }
+    for (const auto &[path, digest] : *hashes->as_object()) {
+        if (path.empty() || path == "manifest.json" || !digest.is_string()) return false;
+        m.file_sha256.emplace(path, digest.get_string());
+    }
+    return !m.file_sha256.empty();
 }
 
 } // namespace
@@ -186,16 +154,27 @@ bool export_aerobundle_file(
     const PeerBundleManifest &manifest_in,
     const std::map<std::string, std::string> &payload_files,
     std::string *out_bundle_sha256) {
+    if (payload_files.empty() || payload_files.contains("manifest.json")) return false;
     PeerBundleManifest man = manifest_in;
+    man.file_sha256.clear();
     for (const auto &[k, v] : payload_files) {
         man.file_sha256[k] = sha256_hex_str(v);
     }
 
-    std::map<std::string, std::string> all_files = payload_files;
-    all_files["manifest.json"] = serialize_manifest_json(man);
+    const std::string manifest = serialize_manifest_json(man);
+    std::map<std::string, std::string_view> all_files(payload_files.begin(), payload_files.end());
+    all_files.emplace("manifest.json", manifest);
+    if (all_files.size() >= UINT16_MAX) return false;
+    std::uint64_t total = 22; // End of central directory
+    for (const auto &[name, content] : all_files) {
+        if (name.empty() || name.size() > UINT16_MAX) return false;
+        total += 30 + 46 + 2 * name.size() + content.size();
+        if (total >= UINT32_MAX) return false; // This writer does not emit ZIP64.
+    }
 
     // Deterministic ZIP archive builder (Method 0 = STORED, compatible with all unzip/zipfile tools)
-    std::vector<std::uint8_t> zip_bytes;
+    std::string zip_bytes;
+    zip_bytes.reserve(static_cast<std::size_t>(total));
     struct CdEntry {
         std::string name;
         std::uint32_t crc;
@@ -222,7 +201,7 @@ bool export_aerobundle_file(
         write_le16(zip_bytes, static_cast<std::uint16_t>(name.size()));
         write_le16(zip_bytes, 0);
         zip_bytes.insert(zip_bytes.end(), name.begin(), name.end());
-        zip_bytes.insert(zip_bytes.end(), raw, raw + sz);
+        zip_bytes.append(content);
     }
 
     const std::uint32_t cd_off = static_cast<std::uint32_t>(zip_bytes.size());
@@ -256,10 +235,7 @@ bool export_aerobundle_file(
     write_le32(zip_bytes, cd_off);
     write_le16(zip_bytes, 0);
 
-    std::ofstream ofs(out_zip_path, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs.write(reinterpret_cast<const char *>(zip_bytes.data()), static_cast<std::streamsize>(zip_bytes.size()));
-    if (!ofs.good()) return false;
+    if (!atomic_write_file(out_zip_path, zip_bytes).ok) return false;
     if (out_bundle_sha256) *out_bundle_sha256 = sha256_hex(zip_bytes.data(), zip_bytes.size());
     return true;
 }
@@ -293,12 +269,15 @@ PeerBundleArchive import_and_verify_aerobundle_file(const std::string &zip_path)
             return arch;
         }
         const std::string name(reinterpret_cast<const char *>(&buf[pos + 30]), nlen);
-        const std::uint32_t crc_got = crc32_ieee(&buf[data_off], comp_sz);
+        const std::uint32_t crc_got = crc32_ieee(buf.data() + data_off, comp_sz);
         if (crc_got != crc_exp) {
             arch.status_message = "CRC mismatch on entry: " + name;
             return arch;
         }
-        arch.files[name] = std::string(reinterpret_cast<const char *>(&buf[data_off]), comp_sz);
+        if (!arch.files.try_emplace(name, reinterpret_cast<const char *>(buf.data() + data_off), comp_sz).second) {
+            arch.status_message = "Duplicate bundle entry: " + name;
+            return arch;
+        }
         pos = data_off + comp_sz;
     }
 
@@ -306,7 +285,11 @@ PeerBundleArchive import_and_verify_aerobundle_file(const std::string &zip_path)
         arch.status_message = "Missing manifest.json inside .aerobundle";
         return arch;
     }
-    parse_manifest_json(arch.files["manifest.json"], arch.manifest);
+    if (!parse_manifest_json(arch.files.at("manifest.json"), arch.manifest) ||
+        arch.manifest.file_sha256.size() != arch.files.size() - 1) {
+        arch.status_message = "Invalid or incomplete bundle manifest";
+        return arch;
+    }
 
     bool all_ok = true;
     for (const auto &[k, expected_sha] : arch.manifest.file_sha256) {

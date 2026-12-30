@@ -36,16 +36,7 @@ void draw_live_polar_and_convergence_window(
     std::atomic<bool> &cfd_cancel_flag,
     std::string &export_banner);
 
-// Serverless $0/month .aerobundle Peer Sharing, Ancestry Diff & Static Community Hub browser.
-void draw_peer_sharing_and_hub_window(
-    AircraftDesignParams &params,
-    const GeneratedCADScene &scene,
-    EmbeddedCfdFeaCache &cache,
-    WorkerIPC *ipc,
-    std::string &export_banner,
-    const std::function<void()> &rebuild_cb);
-
-// Zero-Python C++20 multi-format importer for Drag-and-Drop & File Open (.step/.stl/.vsp3/.msh/.bdf/.pol/.param/.csv/.aerobundle).
+// Design bundles use the workbench project lifecycle, separate from geometry imports.
 bool import_external_file_cpp(
     const std::string &file_path,
     AircraftDesignParams &params,

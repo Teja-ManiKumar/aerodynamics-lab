@@ -228,10 +228,13 @@ int main() {
         m2.author_handle = "bob";
         m2.parent_sha256 = sha1;
         m2.ancestry = {sha1};
+        m2.note = "Wing \"B\" with\ttab";
         CHECK(lab::export_aerobundle_file(p2, m2, {{"design/params.json", "{\"wingspan_m\": 2.1}"}, {"cad/wing.step", "ISO-10303-21;"}, {"controls/ctrl.c", "/*C99*/"}}));
 
         const auto b2 = lab::import_and_verify_aerobundle_file(p2);
         CHECK(b2.valid && b2.manifest.parent_sha256 == sha1);
+        CHECK(b2.manifest.ancestry == m2.ancestry && b2.manifest.note == m2.note);
+        CHECK(b2.manifest.file_sha256.size() == b2.files.size() - 1);
         const auto diff = lab::compare_aerobundles(b1, b2);
         CHECK(diff.valid && diff.modified == 1 && diff.added == 1);
         std::filesystem::remove(p1);
@@ -340,54 +343,12 @@ int main() {
                   << " tip_w=" << fsi.wingtip_deflection_mm << "mm Tmot=" << fsi.peak_motor_temp_c << "C\n";
     }
 
-    // 12. Ensure & Verify Community Hub Starter .aerobundle Archives in examples/bundles/
-    {
-        std::filesystem::path bdir;
-        for (const auto &cand : {std::filesystem::path("examples/bundles"),
-                                 std::filesystem::path("../../../examples/bundles"),
-                                 std::filesystem::path("../../../../examples/bundles")}) {
-            if (std::filesystem::exists(cand.parent_path().parent_path() / "data" / "community_hub_index.json")) {
-                bdir = cand;
-                break;
-            }
-        }
-        if (!bdir.empty()) {
-            std::filesystem::create_directories(bdir);
-            struct SeedDef { const char *id; const char *title; const char *status; double span; double rc; double tc; double swp; };
-            const SeedDef seeds[] = {
-                {"swept_uav_misra_starter", "Swept Fixed-Wing UAV + MISRA-C Pitch Hold", "UNVALIDATED_CUSTOM", 1.80, 0.30, 0.14, 18.0},
-                {"ducted_vtol_mrf_seed", "Coaxial Ducted VTOL Tiltrotor + MRF RANS Seed", "UNVALIDATED_CUSTOM", 1.40, 0.24, 0.16, 6.0},
-                {"crm_airfoil_vsp3_benchmark", "Transonic Airfoil + OpenVSP .vsp3 Geometry Seed", "DEVELOPMENT", 2.40, 0.42, 0.14, 35.0},
-            };
-            const auto graph = lab::build_default_flight_control_graph();
-            const auto ctrl = lab::compile_control_graph_c99(graph);
-            for (const auto &sd : seeds) {
-                const auto fpath = (bdir / (std::string(sd.id) + ".aerobundle")).string();
-                if (!std::filesystem::exists(fpath)) {
-                    lab::PeerBundleManifest man;
-                    man.project_name = sd.title;
-                    man.author_handle = "aerolab_core";
-                    man.note = sd.title;
-                    man.validation_status = sd.status;
-                    const auto wbox = lab::brep_extrude_profile({{0, 0}, {sd.rc, 0}, {sd.tc, sd.span * 0.5}, {0, sd.span * 0.5}}, 0.03);
-                    const std::string pj = "{\"project_name\": \"" + std::string(sd.title) +
-                                           "\", \"wingspan_m\": " + std::to_string(sd.span) +
-                                           ", \"root_chord_m\": " + std::to_string(sd.rc) +
-                                           ", \"tip_chord_m\": " + std::to_string(sd.tc) +
-                                           ", \"sweep_deg\": " + std::to_string(sd.swp) + "}";
-                    CHECK(lab::export_aerobundle_file(fpath, man, {
-                        {"design/params.json", pj},
-                        {"cad/active_scene.step", lab::export_brep_to_step_ap214(wbox, sd.id)},
-                        {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(sd.title, sd.span, sd.rc, sd.tc, sd.swp, 0.38)},
-                        {"controls/aero_ctrl_graph.c", ctrl.source_c},
-                        {"controls/aero_ctrl_graph.h", ctrl.header_h},
-                    }));
-                }
-                const auto ver = lab::import_and_verify_aerobundle_file(fpath);
-                CHECK(ver.valid && ver.integrity_verified && ver.manifest.project_name == sd.title);
-            }
-            std::cout << "[PASS] Community Hub Starter .aerobundle Packs Verified (" << bdir.string() << ")\n";
-        }
+    // 12. Verify the shipped starter files. A missing fixture must fail the test.
+    const auto bundles = std::filesystem::path(__FILE__).parent_path() / "../../../examples/bundles";
+    for (const auto *id : {"swept_uav_misra_starter", "ducted_vtol_mrf_seed", "crm_airfoil_vsp3_benchmark"}) {
+        const auto path = bundles / (std::string(id) + ".aerobundle");
+        const auto archive = lab::import_and_verify_aerobundle_file(path.string());
+        CHECK(archive.valid && archive.integrity_verified && archive.files.contains("design/params.json"));
     }
 
     return 0;

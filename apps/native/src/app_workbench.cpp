@@ -14,6 +14,7 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -228,6 +229,7 @@ void AppWorkbench::reset_transient_results_and_replay(bool cancel_jobs) {
 }
 
 void AppWorkbench::prepare_project_replacement(const std::string &project_id) {
+    peer_parent_sha_.clear();
     if (project_id == doc_meta.project_id) {
         push_undo_snapshot();
     } else {
@@ -334,6 +336,7 @@ bool AppWorkbench::restore_last_session() {
 }
 
 bool AppWorkbench::new_project(VehicleFamily family) {
+    peer_parent_sha_.clear();
     reset_transient_results_and_replay(true);
     const DisplayUnitSystem keep_units = params.unit_system;
     params = AircraftDesignParams{};
@@ -1971,6 +1974,12 @@ void AppWorkbench::set_no_python_mode(bool enabled) {
 
 void AppWorkbench::on_files_dropped(const std::vector<std::string> &paths) {
     for (const auto &p : paths) {
+        auto ext = std::filesystem::path(p).extension().string();
+        for (auto &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".aerobundle" || ext == ".zip") {
+            request_peer_fork(p);
+            return;
+        }
         if (import_external_file_cpp(p, params, scene, cfd_fea_cache, viewport_.get(), export_banner,
                                      [this]() { rebuild_geometry(); })) {
             push_undo_snapshot();
@@ -3634,7 +3643,7 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         [this]() { rebuild_geometry(); });
     draw_python_console_window(params, ipc_.get(), export_banner);
     draw_live_polar_and_convergence_window(params, cfd_fea_cache, cfd_cancel_flag, export_banner);
-    draw_peer_sharing_and_hub_window(params, scene, cfd_fea_cache, ipc_.get(), export_banner, [this]() { rebuild_geometry(); });
+    draw_peer_sharing_and_hub_window();
     draw_tutorial_gallery_window(
         params, scene, evidence, cfd_fea_cache, viewport_.get(), ipc_.get(), export_banner,
         [this]() { push_undo_snapshot(); },
@@ -3792,6 +3801,7 @@ void AppWorkbench::request_recovery_restore() {
 }
 
 void AppWorkbench::cancel_pending_action() {
+    pending_peer_.reset();
     pending_lifecycle_action = PendingLifecycleAction::None;
     pending_version_ = {};
     show_unsaved_guard_modal = false;
@@ -3799,6 +3809,9 @@ void AppWorkbench::cancel_pending_action() {
 
 void AppWorkbench::finish_pending_action() {
     switch (pending_lifecycle_action) {
+    case PendingLifecycleAction::ForkBundle:
+        finish_peer_fork();
+        break;
     case PendingLifecycleAction::NewProject:
         new_project(pending_new_family);
         break;

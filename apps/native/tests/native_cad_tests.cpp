@@ -1715,7 +1715,50 @@ static void check_invention_template_drives() {
     LAB_CHECK(ducts[1].find("force_dir")->as_array()->front().try_double(x) && x == 0.0);
 }
 
+static void check_peer_design_fork() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::CargoUAV));
+    wb->params.cargo_mass_kg = 7.5f;
+    wb->params.nonlinear_fea_mode = 0;
+    wb->rebuild_geometry();
+    const auto cargo_id = wb->doc_meta.project_id;
+    const auto cargo_sha = wb->doc_meta.engineering_input_sha256;
+    const auto file = (std::filesystem::temp_directory_path() / (lab::generate_uuid_v4() + ".aerobundle")).string();
+    LAB_CHECK(wb->export_peer_bundle(file, "test", "Cargo"));
+    const auto archive = lab::import_and_verify_aerobundle_file(file);
+    LAB_CHECK(archive.valid && !archive.files.contains("results/cae_evidence.json"));
+    const auto &step = archive.files.at("cad/active_scene.step");
+    std::size_t faces = 0;
+    for (auto pos = step.find("=ADVANCED_FACE("); pos != std::string::npos; pos = step.find("=ADVANCED_FACE(", pos + 1))
+        ++faces;
+    LAB_CHECK(faces > 1200 && faces == wb->analysis_scene.indices.size() / 3);
+    wb->on_files_dropped({file});
+    LAB_CHECK(wb->show_unsaved_guard_modal);
+    wb->finish_pending_action();
+    LAB_CHECK(wb->doc_meta.forked_from_project_id == cargo_id && wb->doc_meta.project_id != cargo_id);
+    LAB_CHECK(wb->params.nonlinear_fea_mode == 0 && wb->doc_meta.engineering_input_sha256 == cargo_sha);
+    LAB_CHECK(wb->doc_meta.document_revision == 1 && wb->doc_meta.evidence_records.empty());
+    const auto imported_id = wb->doc_meta.project_id;
+    const std::string wing = R"({"wingspan_m":1.8,"root_chord_m":0.30,"tip_chord_m":0.14,"sweep_deg":18})";
+    LAB_CHECK(lab::export_aerobundle_file(file, {}, {{"design/params.json", wing}}));
+    wb->on_files_dropped({file});
+    LAB_CHECK(wb->show_unsaved_guard_modal && wb->doc_meta.engineering_input_sha256 == cargo_sha);
+    wb->cancel_pending_action();
+    LAB_CHECK(wb->params.family == VehicleFamily::CargoUAV);
+    wb->on_files_dropped({file});
+    wb->finish_pending_action();
+    LAB_CHECK(wb->doc_meta.project_id != imported_id && wb->has_unsaved_changes());
+    LAB_CHECK(wb->params.family == VehicleFamily::FixedWing && wb->params.wingspan_m == 1.8f);
+    const auto wing_sha = wb->doc_meta.engineering_input_sha256;
+    LAB_CHECK(lab::export_aerobundle_file(file, {}, {{"design/params.json", wing}, {"design/project_full.json", "{"}}));
+    wb->on_files_dropped({file});
+    LAB_CHECK(!wb->show_unsaved_guard_modal && wb->doc_meta.engineering_input_sha256 == wing_sha);
+    std::filesystem::remove(file);
+}
+
 int main() {
+    check_peer_design_fork();
     check_invention_template_drives();
     check_jet_fuel_loading();
     check_native_flight_status();

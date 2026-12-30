@@ -1,5 +1,6 @@
 #include "viewport_post_and_sharing.hpp"
 #include "pro_panels_ui.hpp"
+#include "app_workbench.hpp"
 #include "cad_mesh_builder.hpp"
 #include "lab/industrial_extensions.hpp"
 #include "lab/ecosystem_bridges.hpp"
@@ -456,116 +457,189 @@ struct HubPackItem {
     std::string download_url;
 };
 
-std::vector<HubPackItem> parse_hub_index_json(const std::string &json_txt) {
+std::vector<HubPackItem> parse_hub_index_json(const std::string &text) {
+    const auto doc = lab::json::parse(text);
+    const auto *packs = doc ? doc->find("packs") : nullptr;
+    if (!packs || !packs->is_array()) return {};
     std::vector<HubPackItem> items;
-    auto extr_field = [](const std::string &obj, const char *key) -> std::string {
-        const std::string pat = std::string("\"") + key + "\"";
-        const auto p = obj.find(pat);
-        if (p == std::string::npos) return {};
-        const auto col = obj.find(':', p + pat.size());
-        if (col == std::string::npos) return {};
-        const auto q0 = obj.find('"', col + 1);
-        if (q0 == std::string::npos) return {};
-        const auto q1 = obj.find('"', q0 + 1);
-        return (q1 != std::string::npos) ? obj.substr(q0 + 1, q1 - q0 - 1) : std::string{};
-    };
-    std::size_t pos = json_txt.find("\"packs\"");
-    if (pos == std::string::npos) pos = 0;
-    while (true) {
-        const auto p_id = json_txt.find("\"id\"", pos);
-        if (p_id == std::string::npos) break;
-        const auto b0 = json_txt.rfind('{', p_id);
-        const auto b1 = json_txt.find('}', p_id);
-        if (b0 == std::string::npos || b1 == std::string::npos) break;
-        const std::string obj = json_txt.substr(b0, b1 - b0 + 1);
-        pos = b1 + 1;
-        HubPackItem it;
-        it.id = extr_field(obj, "id");
-        it.title = extr_field(obj, "title");
-        it.author = extr_field(obj, "author_handle");
-        it.validation_status = extr_field(obj, "validation_status");
-        it.summary = extr_field(obj, "summary");
-        it.download_url = extr_field(obj, "download_url");
-        if (!it.id.empty()) items.push_back(std::move(it));
+    std::set<std::string> seen;
+    for (const auto &pack : *packs->as_array()) {
+        auto field = [&](const char *key) {
+            const auto *v = pack.find(key);
+            return v ? v->get_string() : std::string{};
+        };
+        HubPackItem item{field("id"), field("title"), field("author_handle"),
+                         field("validation_status"), field("summary"), field("download_url")};
+        constexpr auto allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+        if (item.id.empty() || item.id.size() > 80 || item.id.find_first_not_of(allowed) != std::string::npos ||
+            !seen.insert(item.id).second || item.title.empty()) return {};
+        items.push_back(std::move(item));
     }
     return items;
 }
 
-bool apply_aerobundle_archive(
-    const lab::PeerBundleArchive &arch,
-    AircraftDesignParams &params,
-    GeneratedCADScene &scene,
-    EmbeddedCfdFeaCache &cache,
-    ViewportGL *viewport,
-    const std::function<void()> &rebuild_cb,
-    std::string &out_msg) {
-    if (!arch.valid || !arch.integrity_verified) {
-        out_msg = arch.status_message;
-        return false;
-    }
-    bool applied_full = false;
-    auto it_full = arch.files.find("design/project_full.json");
-    if (it_full != arch.files.end()) {
-        AircraftDesignParams loaded = params;
-        if (WorkerIPC::load_project_payload_json(it_full->second, loaded)) {
-            params = std::move(loaded);
-            applied_full = true;
-        }
-    }
-    if (!applied_full) {
-        auto it_p = arch.files.find("design/params.json");
-        if (it_p != arch.files.end()) {
-            const auto &pj = it_p->second;
-            auto rd_f = [&](const char *k, float &dst) {
-                const auto p = pj.find(k);
-                if (p != std::string::npos) {
-                    const auto col = pj.find(':', p);
-                    if (col != std::string::npos) try { dst = std::stof(pj.substr(col + 1)); } catch (...) {}
-                }
-            };
-            rd_f("\"wingspan_m\"", params.wingspan_m);
-            rd_f("\"root_chord_m\"", params.root_chord_m);
-            rd_f("\"tip_chord_m\"", params.tip_chord_m);
-            rd_f("\"sweep_deg\"", params.sweep_deg);
-            rd_f("\"airspeed_m_s\"", params.airspeed_m_s);
-            rd_f("\"alpha_deg\"", params.alpha_deg);
-        }
-    }
-    if (auto it_r = arch.files.find("results/cae_evidence.json"); it_r != arch.files.end()) {
-        const auto &rj = it_r->second;
-        auto rd_d = [&](const char *k, double &dst) {
-            const auto p = rj.find(k);
-            if (p != std::string::npos) {
-                const auto col = rj.find(':', p);
-                if (col != std::string::npos) try { dst = std::stod(rj.substr(col + 1)); } catch (...) {}
-            }
-        };
-        rd_d("\"integrated_cl\"", cache.integrated_cl);
-        rd_d("\"integrated_cd\"", cache.integrated_cd);
-        rd_d("\"peak_vm_mpa\"", cache.peak_vm_mpa);
-        rd_d("\"max_disp_mm\"", cache.max_disp_mm);
-    }
-    if (!applied_full && arch.files.count("cad/active_scene.step")) {
-        const auto b = lab::import_step_ap214_to_mesh(arch.files.at("cad/active_scene.step"));
-        if (b.valid && scene.vertices.empty()) {
-            populate_scene_from_brep(b, scene, viewport);
-        }
-    }
-    rebuild_cb();
-    out_msg = "Loaded verified .aerobundle '" + arch.manifest.project_name + "' [@" + arch.manifest.author_handle +
-              ", " + arch.manifest.validation_status + "] (" + std::to_string(arch.files.size()) + " entries)";
-    return true;
+bool read_wing_seed(const std::string &text, AircraftDesignParams &wing) {
+    const auto seed = lab::json::parse(text);
+    auto number = [&](const char *key, float &out) {
+        const auto *value = seed ? seed->find(key) : nullptr;
+        return value && value->try_float(out) && std::isfinite(out);
+    };
+    wing.family = VehicleFamily::FixedWing;
+    return number("wingspan_m", wing.wingspan_m) && wing.wingspan_m > 0 &&
+           number("root_chord_m", wing.root_chord_m) && wing.root_chord_m > 0 &&
+           number("tip_chord_m", wing.tip_chord_m) && wing.tip_chord_m > 0 &&
+           number("sweep_deg", wing.sweep_deg) && std::abs(wing.sweep_deg) < 90;
 }
 
 } // namespace
 
-void draw_peer_sharing_and_hub_window(
-    AircraftDesignParams &params,
-    const GeneratedCADScene &scene,
-    EmbeddedCfdFeaCache &cache,
-    WorkerIPC *ipc,
-    std::string &export_banner,
-    const std::function<void()> &rebuild_cb) {
+bool AppWorkbench::request_peer_fork(const std::string &path) {
+    const auto archive = lab::import_and_verify_aerobundle_file(path);
+    if (!archive.valid || !archive.integrity_verified) {
+        export_banner = archive.status_message;
+        return false;
+    }
+    auto candidate = std::make_unique<PeerDesign>();
+    const auto &files = archive.files;
+    if (const auto full = files.find("design/project_full.json"); full != files.end()) {
+        std::string error;
+        auto &source = candidate->source;
+        if (!WorkerIPC::load_document_v2_json(full->second, candidate->design, source,
+                                               nullptr, nullptr, nullptr, nullptr, &error)) {
+            export_banner = "Cannot load bundled design: " + error;
+            return false;
+        }
+        if (!source.geometry_assets.empty()) {
+            export_banner = "Cannot fork a design that requires external geometry assets.";
+            return false;
+        }
+        source.evidence_records.clear();
+        source.authoritative_doc.set("evidence_records", lab::json::Array{});
+    } else {
+        const auto seed = files.find("design/params.json");
+        if (seed == files.end() || !read_wing_seed(seed->second, candidate->design)) {
+            export_banner = "Bundle has no complete project or valid wing seed.";
+            return false;
+        }
+        candidate->wing_seed = true;
+        if (archive.manifest.project_name.empty() || archive.manifest.project_name.size() > 235) {
+            export_banner = "Invalid starter project name.";
+            return false;
+        }
+        candidate->design.project_name = archive.manifest.project_name + " (wing geometry only)";
+    }
+    candidate->digest = archive.bundle_sha256;
+    candidate->hashes = archive.manifest.file_sha256;
+    pending_peer_ = std::move(candidate);
+    request_lifecycle_action(PendingLifecycleAction::ForkBundle);
+    return true;
+}
+
+void AppWorkbench::finish_peer_fork() {
+    auto fork = std::move(pending_peer_);
+    if (!fork) return;
+    auto &design = fork->design;
+    new_project(design.family);
+    if (fork->wing_seed) {
+        params.project_name = design.project_name;
+        params.wingspan_m = design.wingspan_m;
+        params.root_chord_m = design.root_chord_m;
+        params.tip_chord_m = design.tip_chord_m;
+        params.sweep_deg = design.sweep_deg;
+    } else {
+        params = std::move(design);
+        auto &source = fork->source;
+        source.forked_from_project_id = source.project_id;
+        source.forked_from_revision_id = source.revision_id;
+        source.project_id = doc_meta.project_id;
+        source.revision_id = doc_meta.revision_id;
+        source.recovery_session_id = doc_meta.recovery_session_id;
+        source.parent_revision_id.clear();
+        source.document_revision = 1;
+        source.created_utc.clear();
+        source.updated_utc.clear();
+        doc_meta = std::move(source);
+    }
+    params.open_peer_sharing = false;
+    params.use_usb_joystick = false;
+    last_engineering_rev_hash_ = 0;
+    last_saved_doc_sha_.clear();
+    restored_without_saved_baseline_ = true;
+    rebuild_geometry();
+    remember_peer_bundle(fork->digest, fork->hashes);
+    export_banner = fork->wing_seed ? "Forked wing geometry only. No study results imported."
+                                    : "Forked verified design into a new draft. No study results imported.";
+}
+
+void AppWorkbench::remember_peer_bundle(const std::string &digest, const std::map<std::string, std::string> &hashes) {
+    // Compare member digests instead of retaining two potentially large CAD archives.
+    lab::PeerBundleArchive next;
+    next.valid = true;
+    next.files = hashes;
+    peer_diff_ = peer_snapshot_.valid ? lab::compare_aerobundles(peer_snapshot_, next) : lab::PeerBundleDiff{};
+    peer_snapshot_ = std::move(next);
+    peer_parent_sha_ = digest;
+}
+
+bool AppWorkbench::export_peer_bundle(const std::string &path, const std::string &author, const std::string &note) {
+    const auto &mesh = analysis_scene;
+    auto refuse = [&](const std::string &reason) {
+        export_banner = "Bundle export failed: " + reason;
+        return false;
+    };
+    if (path.empty() || std::filesystem::path(path).extension() != ".aerobundle")
+        return refuse("choose an .aerobundle destination.");
+    if (!doc_meta.geometry_assets.empty()) return refuse("external geometry assets cannot be embedded.");
+    if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 ||
+        std::any_of(mesh.indices.begin(), mesh.indices.end(), [&](auto i) { return i >= mesh.vertices.size(); }))
+        return refuse("no valid assembled mesh.");
+    lab::PeerBundleManifest man;
+    man.project_name = params.project_name;
+    man.author_handle = author;
+    man.note = note;
+    if (!peer_parent_sha_.empty()) {
+        man.parent_sha256 = peer_parent_sha_;
+        man.ancestry.push_back(peer_parent_sha_);
+    }
+    auto doc = lab::json::parse(WorkerIPC::build_document_v2_json(params, doc_meta));
+    if (!doc) return refuse("invalid engineering document.");
+    doc->set("evidence_records", lab::json::Array{});
+    if (auto *prefs = doc->find_mut("presentation_preferences")) {
+        prefs->set("open_peer_sharing", false);
+        prefs->set("pdm_status_line", "");
+        prefs->set("pdm_user", "");
+    }
+    std::string category, message;
+    if (!lab::validate_v2_document_strict(*doc, &category, &message)) return refuse(message);
+    lab::BrepBody body;
+    body.verts.reserve(mesh.vertices.size());
+    for (const auto &v : mesh.vertices) body.verts.push_back({v.px, v.py, v.pz});
+    body.indices = mesh.indices;
+    const auto controls = compile_active_controls(params);
+    std::map<std::string, std::string> payload;
+    payload.emplace("design/project_full.json", lab::json::serialize_pretty(*doc));
+    payload.emplace("cad/active_scene.step", lab::export_brep_to_step_ap214(body, params.project_name));
+    if (params.family == VehicleFamily::FixedWing || params.family == VehicleFamily::FlyingWing) {
+        payload.emplace("cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m,
+            params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.installed_prop_diameter_m()));
+    }
+    payload.emplace("controls/status.txt", controls.summary);
+    if (controls.valid) {
+        payload.emplace("controls/aero_ctrl_graph.c", controls.source_c);
+        payload.emplace("controls/aero_ctrl_graph.h", controls.header_h);
+    }
+    std::string digest;
+    if (!lab::export_aerobundle_file(path, man, payload, &digest)) return refuse("cannot write file.");
+    const auto check = lab::import_and_verify_aerobundle_file(path);
+    if (!check.valid || check.bundle_sha256 != digest) return refuse("read-back verification failed.");
+    remember_peer_bundle(digest, check.manifest.file_sha256);
+    export_banner = "Exported .aerobundle SHA-256: " + digest.substr(0, 16) + "... (" +
+                    std::to_string(mesh.indices.size() / 3) + " assembled triangles, no study results)";
+    return true;
+}
+
+void AppWorkbench::draw_peer_sharing_and_hub_window() {
+    auto *ipc = ipc_.get();
     if (!params.open_peer_sharing) return;
     ImGui::SetNextWindowSize(ImVec2(660.0f, 520.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Serverless Peer Sharing (.aerobundle) & Community Hub", &params.open_peer_sharing)) {
@@ -575,12 +649,14 @@ void draw_peer_sharing_and_hub_window(
 
     static char author_buf[64] = "aerolab_engineer";
     static char note_buf[128] = "Assembly and control graph preview";
-    static char local_path_buf[256] = "";
+    static char local_path_buf[4096] = "";
     static char remote_url_buf[256] = "https://raw.githubusercontent.com/Teja-ManiKumar/aerodynamics-lab/main/data/community_hub_index.json";
-    static std::string last_bundle_sha = "root";
-    static std::string status_line = "Zero-server P2P handoff ready ($0/mo — share via GitHub/Drive/Discord/USB)";
-    static lab::PeerBundleArchive base_arch{}, next_arch{};
-    static lab::PeerBundleDiff last_diff{};
+    static std::string status_line;
+    static std::string status_project;
+    if (status_project != doc_meta.project_id) {
+        status_project = doc_meta.project_id;
+        status_line = "Local handoff. Checksums verify file integrity only.";
+    }
     static std::vector<HubPackItem> hub_packs;
     static bool hub_init = false;
     if (!hub_init) {
@@ -602,80 +678,13 @@ void draw_peer_sharing_and_hub_window(
     ImGui::InputText("Local Bundle Path", local_path_buf, sizeof(local_path_buf));
 
     if (ImGui::Button("Export Complete .aerobundle (C++20 SHA-256)")) {
-        lab::PeerBundleManifest man;
-        man.project_name = params.project_name;
-        man.author_handle = author_buf;
-        man.note = note_buf;
-        man.validation_status = cache.has_field ? "DEVELOPMENT" : "UNVALIDATED_CUSTOM";
-        man.parent_sha256 = last_bundle_sha;
-        if (last_bundle_sha != "root") man.ancestry.push_back(last_bundle_sha);
-
-        const auto ctrl_rep = compile_active_controls(params);
-        lab::BrepBody scene_brep;
-        const std::size_t max_tris = std::min<std::size_t>(scene.indices.size() / 3, 1200);
-        if (!scene.vertices.empty() && max_tris > 0) {
-            scene_brep.verts.reserve(scene.vertices.size());
-            for (const auto &v : scene.vertices) scene_brep.verts.push_back({v.px, v.py, v.pz});
-            scene_brep.indices.assign(scene.indices.begin(), scene.indices.begin() + static_cast<std::ptrdiff_t>(max_tris * 3));
-        } else {
-            scene_brep = lab::brep_extrude_profile(
-                {{0, 0}, {params.root_chord_m, 0}, {params.tip_chord_m, params.wingspan_m * 0.5}, {0, params.wingspan_m * 0.5}}, 0.025);
-        }
-        const std::string step_str = lab::export_brep_to_step_ap214(scene_brep, params.project_name);
-        const std::string full_proj_json = ipc ? ipc->build_project_payload_json(params) : std::string("{}");
-
-        std::ostringstream ps, rs;
-        ps << "{\"wingspan_m\": " << params.wingspan_m << ", \"root_chord_m\": " << params.root_chord_m
-           << ", \"tip_chord_m\": " << params.tip_chord_m << ", \"sweep_deg\": " << params.sweep_deg
-           << ", \"airspeed_m_s\": " << params.airspeed_m_s << ", \"alpha_deg\": " << params.alpha_deg
-           << ", \"assembly_parts\": " << scene.assembly_parts.size()
-           << ", \"mates\": " << params.mechanical_mates.size() << "}\n";
-        auto num_or_null = [](double v) -> std::string {
-            if (!std::isfinite(v)) return "null";
-            std::ostringstream s;
-            s << v;
-            return s.str();
-        };
-        rs << "{\"validation_status\": \"" << man.validation_status
-           << "\", \"integrated_cl\": " << num_or_null(cache.integrated_cl)
-           << ", \"integrated_cd\": " << num_or_null(cache.integrated_cd)
-           << ", \"peak_vm_mpa\": " << num_or_null(cache.peak_vm_mpa)
-           << ", \"max_disp_mm\": " << num_or_null(cache.max_disp_mm)
-           << ", \"n_fluid_cells\": " << cache.n_fluid_cells
-           << ", \"n_solid_elems\": " << cache.n_solid_elems << "}\n";
-
-        std::filesystem::path outp(local_path_buf);
-        if (outp.has_parent_path()) std::filesystem::create_directories(outp.parent_path());
-        std::string new_sha;
-        std::map<std::string, std::string> payload{
-                {"design/project_full.json", full_proj_json},
-                {"design/params.json", ps.str()},
-                {"cad/active_scene.step", step_str},
-                {"cad/model.vsp3", lab::export_openvsp_vsp3_cpp(params.project_name, params.wingspan_m, params.root_chord_m, params.tip_chord_m, params.sweep_deg, params.installed_prop_diameter_m())},
-                {"controls/status.txt", ctrl_rep.summary},
-                {"results/cae_evidence.json", rs.str()},
-        };
-        if (ctrl_rep.valid) {
-            payload.emplace("controls/aero_ctrl_graph.c", ctrl_rep.source_c);
-            payload.emplace("controls/aero_ctrl_graph.h", ctrl_rep.header_h);
-        }
-        if (lab::export_aerobundle_file(local_path_buf, man, payload, &new_sha)) {
-            base_arch = next_arch;
-            next_arch = lab::import_and_verify_aerobundle_file(local_path_buf);
-            last_bundle_sha = new_sha;
-            status_line = "Exported .aerobundle SHA-256: " + new_sha.substr(0, 16) + "... (" + std::to_string(scene.indices.size() / 3) + " tris)";
-            export_banner = status_line;
-        }
+        export_peer_bundle(local_path_buf, author_buf, note_buf);
+        status_line = export_banner;
     }
     ImGui::SameLine();
     if (ImGui::Button("Import & Verify .aerobundle")) {
-        base_arch = next_arch;
-        next_arch = lab::import_and_verify_aerobundle_file(local_path_buf);
-        GeneratedCADScene dummy_sc = scene;
-        if (apply_aerobundle_archive(next_arch, params, dummy_sc, cache, nullptr, rebuild_cb, status_line)) {
-            if (base_arch.valid) last_diff = lab::compare_aerobundles(base_arch, next_arch);
-            export_banner = status_line;
-        }
+        request_peer_fork(local_path_buf);
+        status_line = show_unsaved_guard_modal ? "Design verified. Fork requires confirmation." : export_banner;
     }
 
     ImGui::Separator();
@@ -684,10 +693,14 @@ void draw_peer_sharing_and_hub_window(
         const auto fr = lab::fetch_https_optional(remote_url_buf);
         if (fr.ok) {
             auto parsed = parse_hub_index_json(fr.body);
-            if (!parsed.empty()) hub_packs = std::move(parsed);
-            status_line = "Refreshed HTTPS Community Hub (" + std::to_string(hub_packs.size()) + " packs)";
+            if (parsed.empty()) {
+                status_line = "Invalid catalog. Previous entries retained.";
+            } else {
+                hub_packs = std::move(parsed);
+                status_line = "Refreshed community catalog (" + std::to_string(hub_packs.size()) + " packs)";
+            }
         } else {
-            status_line = fr.error_msg + " (showing local catalog)";
+            status_line = fr.error_msg + " (previous catalog retained)";
         }
     }
     if (!hub_packs.empty()) {
@@ -697,24 +710,21 @@ void draw_peer_sharing_and_hub_window(
             ImGui::Text("%s  [%s | @%s]", pk.title.c_str(), pk.validation_status.c_str(), pk.author.c_str());
             ImGui::TextDisabled("%s", pk.summary.c_str());
             if (ImGui::SmallButton("Load & Fork Starter Pack")) {
-                std::string chosen_path = "examples/bundles/" + pk.id + ".aerobundle";
-                if (!std::filesystem::exists(chosen_path)) {
-                    const auto dl_res = lab::fetch_https_optional(pk.download_url);
-                    if (dl_res.ok && !dl_res.body.empty()) {
-                        const auto hub_dir = lab::resolve_writable_state_dir({}, "cache") / "hub_cache";
-                        std::error_code hec;
-                        lab::create_directories_long_safe(hub_dir, hec);
-                        chosen_path = (hub_dir / (pk.id + ".aerobundle")).string();
-                        std::ofstream bfs(lab::to_fs_path(chosen_path), std::ios::binary | std::ios::trunc);
-                        bfs.write(dl_res.body.data(), static_cast<std::streamsize>(dl_res.body.size()));
-                    }
+                const auto filename = pk.id + ".aerobundle";
+                const auto local = (ipc ? ipc->repo_root() : detect_repo_root()) / "examples" / "bundles" / filename;
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(local, ec)) {
+                    request_peer_fork(local.string());
+                } else if (pk.download_url.starts_with("https://")) {
+                    const auto download = lab::fetch_https_optional(pk.download_url);
+                    const auto cache = lab::resolve_writable_state_dir({}, "cache") / "hub_cache" / filename;
+                    if (!download.ok) export_banner = download.error_msg;
+                    else if (!lab::atomic_write_file(cache, download.body).ok) export_banner = "Cannot cache starter.";
+                    else request_peer_fork(cache.string());
+                } else {
+                    export_banner = "Starter unavailable locally and no HTTPS download provided.";
                 }
-                base_arch = next_arch;
-                next_arch = lab::import_and_verify_aerobundle_file(chosen_path);
-                GeneratedCADScene dummy_sc = scene;
-                apply_aerobundle_archive(next_arch, params, dummy_sc, cache, nullptr, rebuild_cb, status_line);
-                if (base_arch.valid && next_arch.valid) last_diff = lab::compare_aerobundles(base_arch, next_arch);
-                export_banner = status_line;
+                status_line = show_unsaved_guard_modal ? "Starter verified. Fork requires confirmation." : export_banner;
             }
             ImGui::Separator();
             ImGui::PopID();
@@ -722,8 +732,8 @@ void draw_peer_sharing_and_hub_window(
         ImGui::EndChild();
     }
     ImGui::TextWrapped("%s", status_line.c_str());
-    if (last_diff.valid) {
-        ImGui::Text("Handoff Diff: +%d added, ~%d modified, -%d removed", last_diff.added, last_diff.modified, last_diff.removed);
+    if (peer_diff_.valid) {
+        ImGui::Text("Handoff Diff: +%d added, ~%d modified, -%d removed", peer_diff_.added, peer_diff_.modified, peer_diff_.removed);
     }
     ImGui::End();
 }
@@ -744,11 +754,6 @@ bool import_external_file_cpp(
     const std::string ext = std::filesystem::path(file_path).extension().string();
     std::string ext_l = ext;
     for (char &c : ext_l) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-    if (ext_l == ".aerobundle" || ext_l == ".zip") {
-        const auto b = lab::import_and_verify_aerobundle_file(file_path);
-        return apply_aerobundle_archive(b, params, scene, cache, viewport, rebuild_cb, export_banner);
-    }
 
     const std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     if (ext_l == ".vsp3") {

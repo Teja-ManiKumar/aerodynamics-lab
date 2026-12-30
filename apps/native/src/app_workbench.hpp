@@ -10,12 +10,14 @@
 #include "worker_ipc.hpp"
 #include "study_identity.hpp"
 #include "pro_panels_ui.hpp"
+#include "lab/peer_bundle.hpp"
 
 #include <atomic>
 #include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -149,7 +151,8 @@ public:
     bool show_unsaved_guard_modal = false;
     bool show_graphics_settings_modal = false;
     bool reset_dock_layout_requested = false;
-    enum class PendingLifecycleAction { None, NewProject, OpenProject, ExitApp, RestoreVersion, RestoreRecovery };
+    enum class PendingLifecycleAction { None, NewProject, OpenProject, ExitApp, RestoreVersion, RestoreRecovery, ForkBundle };
+    bool export_peer_bundle(const std::string &path, const std::string &author, const std::string &note);
     PendingLifecycleAction pending_lifecycle_action = PendingLifecycleAction::None;
     VehicleFamily pending_new_family = VehicleFamily::Multirotor;
 
@@ -229,6 +232,21 @@ public:
 private:
     void request_lifecycle_action(PendingLifecycleAction action);
     lab::DocumentVersionEntry pending_version_;
+    struct PeerDesign {
+        AircraftDesignParams design;
+        DocumentIdentityMeta source;
+        bool wing_seed = false;
+        std::string digest;
+        std::map<std::string, std::string> hashes;
+    };
+    lab::PeerBundleArchive peer_snapshot_;
+    lab::PeerBundleDiff peer_diff_;
+    void remember_peer_bundle(const std::string &digest, const std::map<std::string, std::string> &hashes);
+    std::unique_ptr<PeerDesign> pending_peer_;
+    std::string peer_parent_sha_;
+    void draw_peer_sharing_and_hub_window();
+    bool request_peer_fork(const std::string &path);
+    void finish_peer_fork();
     void apply_family(VehicleFamily family);
     void rebuild_display_mesh();
     void rebuild_presentation();
