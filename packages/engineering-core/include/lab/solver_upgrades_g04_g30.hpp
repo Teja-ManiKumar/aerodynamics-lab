@@ -37,11 +37,12 @@ struct ShockCapturingResult {
     double sod_mass_conserved_err = 1.0;
     double oblique_mach_inf = 2.5;
     double oblique_theta_deg = 15.0;
-    double oblique_beta_num_deg = 0.0;
-    double oblique_beta_analytic_deg = 0.0;
-    double oblique_p2_p1_num = 1.0;
-    double oblique_p2_p1_analytic = 1.0;
-    bool shock_verified = false;
+    // The numerical solver runs only the 1D Sod problem. There is no 2D wedge field.
+    double oblique_beta_num_deg = std::numeric_limits<double>::quiet_NaN();
+    double oblique_beta_analytic_deg = std::numeric_limits<double>::quiet_NaN();
+    double oblique_p2_p1_num = std::numeric_limits<double>::quiet_NaN();
+    double oblique_p2_p1_analytic = std::numeric_limits<double>::quiet_NaN();
+    bool shock_verified = false;  // Sod density and mass checks only
 };
 
 struct MortarLoadResult {
@@ -83,7 +84,7 @@ TransitionTransportResult solve_gamma_retheta_transition(double reynolds_l = 3.0
 // G05: NACA 0012 alpha sweep [0..18 deg] validated against Abbott & von Doenhoff experimental stall polar
 Naca0012PolarResult validate_naca0012_stall_polar();
 
-// G06: 2nd-order MUSCL-Hancock (Van Leer) + HLLC Riemann Sod shock tube & 2D supersonic oblique shock
+// G06: 1D Sod shock tube and an independent analytic attached weak-shock reference.
 ShockCapturingResult solve_muscl_hllc_shock_and_wedge(int nx_sod = 160, double oblique_mach = 2.5, double wedge_deg = 15.0);
 
 // G26: Exact Force & Moment Conserving Mortar / Wendland-C2 Load Transfer Verification

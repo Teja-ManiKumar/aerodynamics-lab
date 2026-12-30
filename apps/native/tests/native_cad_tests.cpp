@@ -227,6 +227,7 @@ static void run_phase11_native_tests() {
     const auto repo_root = aerolab::detect_repo_root();
     std::filesystem::path tmp1;
     std::filesystem::path tmp2;
+    std::optional<std::filesystem::path> dossier;
     {
         aerolab::WorkerIPC ipc_1(repo_root);
         {
@@ -237,8 +238,23 @@ static void run_phase11_native_tests() {
             LAB_CHECK(tmp1 != tmp2);
             LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1)));
             LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp2)));
+            aerolab::VerificationJob verification;
+            LAB_CHECK(!verification.export_report(ipc_2));
+            verification.report.emplace();
+            verification.report->markdown_summary = "# Reference";
+            LAB_CHECK(!verification.export_report(ipc_2));
+            verification.report->json_summary = R"({"all_passed":false})";
+            dossier = verification.export_report(ipc_2);
+            LAB_CHECK(dossier && dossier->parent_path() == ipc_2.exports_dir() / "vv_dossiers");
         } // ipc_2 shuts down here
         LAB_CHECK(!std::filesystem::exists(lab::to_fs_path(tmp2)));
+        for (const auto &[name, expected] : {std::pair{"vv_dossier.md", "# Reference"},
+                                             std::pair{"vv_dossier.json", R"({"all_passed":false})"}}) {
+            std::ifstream stream(lab::to_fs_path(*dossier / name));
+            std::string contents;
+            LAB_CHECK(std::getline(stream, contents) && contents == expected);
+        }
+        std::filesystem::remove_all(lab::to_fs_path(*dossier));
         LAB_CHECK(std::filesystem::exists(lab::to_fs_path(tmp1))); // sibling untouched!
 
         // 25d. Invalid command & invalid zero timeout refused cleanly
@@ -1393,6 +1409,33 @@ static void check_powertrain_catalog_match() {
     LAB_CHECK(!match.cells && !match.motor_mass && !match.battery_mass);
 }
 
+static void check_solver_edit_history() {
+    using namespace aerolab;
+    auto wb = std::make_unique<AppWorkbench>();
+    LAB_CHECK(wb->new_project(VehicleFamily::FixedWing));
+    auto &p = wb->params;
+    p.nonlinear_fea_mode = 3;
+    p.bird_mass_kg = 0.75f;
+    wb->rebuild_geometry();
+    const auto initial = wb->doc_meta.engineering_input_sha256;
+    const auto revision = wb->doc_meta.document_revision;
+    auto &cache = wb->cfd_fea_cache;
+    cache.has_field = cache.has_nonlinear_fea = true;
+    cache.design_rev_hash = compute_design_revision_hash(p);
+    cache.engineering_input_sha256 = initial;
+    wb->push_undo_snapshot();
+    p.bird_mass_kg = 1.20f;
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->doc_meta.document_revision == revision + 1);
+    LAB_CHECK(wb->doc_meta.engineering_input_sha256 != initial);
+    LAB_CHECK(!cache.has_field && !cache.has_nonlinear_fea);
+    wb->undo();
+    LAB_CHECK(p.bird_mass_kg == 0.75f && wb->doc_meta.engineering_input_sha256 == initial);
+    LAB_CHECK(!cache.has_nonlinear_fea);
+    wb->redo();
+    LAB_CHECK(p.bird_mass_kg == 1.20f && !cache.has_nonlinear_fea);
+}
+
 static void check_template_powertrain() {
     using namespace aerolab;
     auto wb = std::make_unique<AppWorkbench>();
@@ -1649,6 +1692,7 @@ int main() {
     check_family_switch_isolation();
     check_powertrain_catalog_match();
     check_template_powertrain();
+    check_solver_edit_history();
     check_battery_series_in_assembly();
     check_exploded_view();
     check_saved_transient_replay();

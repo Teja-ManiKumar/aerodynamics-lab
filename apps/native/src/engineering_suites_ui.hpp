@@ -3,6 +3,7 @@
 #include "cad_types.hpp"
 #include "lab/verification_vv.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -21,6 +22,7 @@ public:
     void poll();
     void cancel() { stop_.request_stop(); }
     void cancel_and_wait();
+    std::optional<std::filesystem::path> export_report(const WorkerIPC &ipc) const;
     std::optional<lab::CanonicalVvDossier> report;
     std::string message;
 

@@ -160,6 +160,17 @@ EngineeringExamples &EngineeringSuiteState::examples_for(const DocumentIdentityM
     return *cache_;
 }
 
+std::optional<std::filesystem::path> VerificationJob::export_report(const WorkerIPC &ipc) const {
+    if (!report || report->markdown_summary.empty() || report->json_summary.empty()) return std::nullopt;
+    const auto dir = ipc.exports_dir() / "vv_dossiers" / lab::generate_uuid_v4();
+    std::error_code ec;
+    if (!std::filesystem::create_directories(lab::to_fs_path(dir), ec)) return std::nullopt;
+    if (lab::atomic_write_file(dir / "vv_dossier.md", report->markdown_summary).ok &&
+        lab::atomic_write_file(dir / "vv_dossier.json", report->json_summary).ok) return dir;
+    std::filesystem::remove_all(lab::to_fs_path(dir), ec);
+    return std::nullopt;
+}
+
 void VerificationJob::start() {
     if (running()) return;
     report.reset();
@@ -232,15 +243,34 @@ void draw_engineering_suites_window(
     auto &examples = suite.examples_for(*doc_meta, scene.analysis_mesh_sha256);
     ImGui::TextWrapped("Development calculations. Example results provide no physical signoff.");
     ImGui::PushTextWrapPos(0.0f);
+    const auto fmt_na = [](double x, const char *fmt) -> std::string {
+        if (!std::isfinite(x)) return "N/A";
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), fmt, x);
+        return std::string(buf);
+    };
     bool changed = false;
     const auto edit = [&](auto &field, auto draw) {
         auto value = field;
-        if (!draw(&value) || value == field) return;
+        if (!draw(&value) || value == field) return false;
         const auto id = ImGui::IsItemActive() ? ImGui::GetItemID() : 0;
         if (!id || id != suite.active_edit_id) push_undo();
         suite.active_edit_id = id;
         field = value;
         changed = true;
+        return true;
+    };
+    const auto slider = [&](const char *label, float &field, float low, float high, const char *format) {
+        edit(field, [&](float *value) {
+            return ImGui::SliderFloat(label, value, low, high, format, ImGuiSliderFlags_AlwaysClamp);
+        });
+    };
+    const auto tolerance = [&](const char *label, float &field) {
+        edit(field, [&](float *value) {
+            if (!ImGui::InputFloat(label, value, 0.0f, 0.0f, "%.1e") || !std::isfinite(*value)) return false;
+            *value = std::clamp(*value, 1e-7f, 1e-1f);
+            return true;
+        });
     };
     if (ImGui::BeginTabBar("EngSuitesTabs")) {
         const int target_tab = params.suites_active_tab;
@@ -249,20 +279,21 @@ void draw_engineering_suites_window(
             if (target_tab == 0) params.suites_active_tab = -1;
             const char *closures[] = {"Laminar Navier-Stokes", "RANS k-omega SST (Menter)", "DDES Hybrid RANS-LES", "Smagorinsky LES"};
             const char *grids[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
-            ImGui::Combo("Turbulence Closure", &params.viscous_cfd_closure, closures, 4);
-            if (ImGui::Combo("FVM Grid Resolution", &params.viscous_cfd_res, grids, 3)) {
-                params.viscous_cfd_max_iters = (params.viscous_cfd_res == 0) ? 240 : ((params.viscous_cfd_res == 2) ? 720 : 420);
+            edit(params.viscous_cfd_closure, [&](int *v) { return ImGui::Combo("Turbulence Closure", v, closures, 4); });
+            if (edit(params.viscous_cfd_res, [&](int *v) { return ImGui::Combo("FVM Grid Resolution", v, grids, 3); })) {
+                constexpr int iterations[] = {240, 420, 720};
+                params.viscous_cfd_max_iters = iterations[params.viscous_cfd_res];
             }
-            ImGui::SliderInt("Max Outer Iterations", &params.viscous_cfd_max_iters, 40, 2000);
-            ImGui::InputFloat("Momentum Tol", &params.viscous_cfd_mom_tol, 0.0f, 0.0f, "%.1e");
-            ImGui::InputFloat("Continuity Tol", &params.viscous_cfd_cont_tol, 0.0f, 0.0f, "%.1e");
-            params.viscous_cfd_mom_tol = std::clamp(params.viscous_cfd_mom_tol, 1e-7f, 1e-1f);
-            params.viscous_cfd_cont_tol = std::clamp(params.viscous_cfd_cont_tol, 1e-7f, 1e-1f);
-            ImGui::SliderFloat("CHT Wall Heat Flux (W/m2)", &params.wall_heat_flux_w_m2, 0.0f, 4500.0f, "%.0f");
-            ImGui::SliderFloat("Inlet Turbulence Tu (%)", &params.cfd_turbulence_intensity_pct, 0.1f, 20.0f, "%.2f %%");
-            ImGui::SliderFloat("Wall Roughness ks (mm)", &params.cfd_wall_roughness_mm, 0.0f, 2.5f, "%.3f mm");
-            ImGui::SliderFloat("Outlet Gauge Pressure (Pa)", &params.cfd_outlet_gauge_pa, -250.0f, 250.0f, "%.1f Pa");
-            ImGui::Checkbox("Couple Rotor Actuator Disks in 3D FVM", &params.cfd_include_rotors);
+            edit(params.viscous_cfd_max_iters, [](int *v) {
+                return ImGui::SliderInt("Max Outer Iterations", v, 40, 2000, "%d", ImGuiSliderFlags_AlwaysClamp);
+            });
+            tolerance("Momentum Tol", params.viscous_cfd_mom_tol);
+            tolerance("Continuity Tol", params.viscous_cfd_cont_tol);
+            slider("CHT Wall Heat Flux (W/m2)", params.wall_heat_flux_w_m2, 0.0f, 4500.0f, "%.0f");
+            slider("Inlet Turbulence Tu (%)", params.cfd_turbulence_intensity_pct, 0.1f, 20.0f, "%.2f %%");
+            slider("Wall Roughness ks (mm)", params.cfd_wall_roughness_mm, 0.0f, 2.5f, "%.3f mm");
+            slider("Outlet Gauge Pressure (Pa)", params.cfd_outlet_gauge_pa, -250.0f, 250.0f, "%.1f Pa");
+            edit(params.cfd_include_rotors, [](bool *v) { return ImGui::Checkbox("Couple Rotor Actuator Disks in 3D FVM", v); });
             if (ImGui::Button("Solve 3D Viscous Navier-Stokes (C++20)") && run_viscous_3d_cfd) {
                 run_viscous_3d_cfd();
             }
@@ -286,12 +317,6 @@ void draw_engineering_suites_window(
             if (cfd_fea.has_viscous_3d) {
                 const auto &v = cfd_fea.viscous_res;
                 const std::string status_str = v.converged ? "CONVERGED" : ("NOT CONVERGED (" + v.termination_reason + ")");
-                auto fmt_na = [](double x, const char *fmt) -> std::string {
-                    if (!std::isfinite(x)) return "N/A";
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), fmt, x);
-                    return std::string(buf);
-                };
                 if (!v.converged) {
                     ImGui::TextColored(ImVec4(0.95f, 0.25f, 0.20f, 1.0f),
                                        "NOT CONVERGED (%s): Do not treat iterative residual or forces as stationary solution.",
@@ -424,25 +449,32 @@ void draw_engineering_suites_window(
                 "Progressive Composite CDM (Hashin/Tsai-Wu)",
                 "Explicit Bird-Strike & Penalty Contact",
             };
-            ImGui::Combo("Solver Formulation", &params.nonlinear_fea_mode, nl_modes, 4);
-            ImGui::SliderFloat("Maneuver Load Factor (g)", &params.fea_load_factor_g, 1.0f, 14.0f, "%.1f g");
+            edit(params.nonlinear_fea_mode, [&](int *v) { return ImGui::Combo("Solver Formulation", v, nl_modes, 4); });
+            slider("Maneuver Load Factor (g)", params.fea_load_factor_g, 1.0f, 14.0f, "%.1f g");
             if (params.nonlinear_fea_mode == 3) {
-                ImGui::SliderFloat("Bird/Hail Speed (m/s)", &params.bird_velocity_m_s, 10.0f, 180.0f, "%.0f m/s");
-                ImGui::SliderFloat("Impactor Mass (kg)", &params.bird_mass_kg, 0.05f, 3.60f, "%.2f kg");
+                slider("Bird/Hail Speed (m/s)", params.bird_velocity_m_s, 10.0f, 180.0f, "%.0f m/s");
+                slider("Impactor Mass (kg)", params.bird_mass_kg, 0.05f, 3.60f, "%.2f kg");
             }
             ImGui::Separator();
             ImGui::Text("Composite Layup Stack (%zu plies):", params.composite_plies.size());
-            if (ImGui::SmallButton("+0 deg")) params.composite_plies.push_back({"T700_EPOXY_UD", 0.0, 0.15});
-            ImGui::SameLine();
-            if (ImGui::SmallButton("+45 deg")) params.composite_plies.push_back({"T700_EPOXY_UD", 45.0, 0.15});
-            ImGui::SameLine();
-            if (ImGui::SmallButton("-45 deg")) params.composite_plies.push_back({"T700_EPOXY_UD", -45.0, 0.15});
-            ImGui::SameLine();
-            if (ImGui::SmallButton("+90 deg")) params.composite_plies.push_back({"T700_EPOXY_UD", 90.0, 0.15});
-            ImGui::SameLine();
-            if (ImGui::SmallButton("+Nomex Core")) params.composite_plies.push_back({"NOMEX_HRH10_CORE", 0.0, 3.0});
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Pop Ply") && params.composite_plies.size() > 2) params.composite_plies.pop_back();
+            const auto add_ply = [&](const char *label, const lab::CompositePlySpec &ply) {
+                if (ImGui::SmallButton(label)) {
+                    push_undo();
+                    params.composite_plies.push_back(ply);
+                    changed = true;
+                }
+                ImGui::SameLine();
+            };
+            add_ply("+0 deg", {"T700_EPOXY_UD", 0.0, 0.15});
+            add_ply("+45 deg", {"T700_EPOXY_UD", 45.0, 0.15});
+            add_ply("-45 deg", {"T700_EPOXY_UD", -45.0, 0.15});
+            add_ply("+90 deg", {"T700_EPOXY_UD", 90.0, 0.15});
+            add_ply("+Nomex Core", {"NOMEX_HRH10_CORE", 0.0, 3.0});
+            if (ImGui::SmallButton("Pop Ply") && params.composite_plies.size() > 2) {
+                push_undo();
+                params.composite_plies.pop_back();
+                changed = true;
+            }
 
             if (ImGui::Button("Run Nonlinear / Composite FEA (C++20)") && run_nonlinear_fea) {
                 run_nonlinear_fea();
@@ -462,14 +494,14 @@ void draw_engineering_suites_window(
                             nf.boundary_condition_label.c_str(), nf.termination_reason.c_str(),
                             nf.equilibrium.equilibrium_verified ? "YES" : "NO",
                             nf.authoritative_result_accepted ? "YES" : "NO");
-                ImGui::Text("Mesh: %d C3D8 hex (%d nodes) | Steps=%d | Clamps=%d | PostNR=%.2e",
-                            nf.n_elements, nf.n_nodes, nf.load_steps_completed, nf.clamp_activations, nf.final_post_update_res_ratio);
-                ImGui::Text("Mass=%.3f kg | Reaction=(%.1f, %.1f, %.1f) N | EnergyDisc=%.2e J",
+                ImGui::Text("Mesh: %d C3D8 hex (%d nodes) | Steps=%d | Clamps=%d | PostNR=%s",
+                            nf.n_elements, nf.n_nodes, nf.load_steps_completed, nf.clamp_activations, fmt_na(nf.final_post_update_res_ratio, "%.2e").c_str());
+                ImGui::Text("Mass=%.3f kg | Reaction=(%.1f, %.1f, %.1f) N | EnergyDisc=%s",
                             nf.equilibrium.structural_mass_kg,
                             nf.equilibrium.reaction_force_total_n[0],
                             nf.equilibrium.reaction_force_total_n[1],
                             nf.equilibrium.reaction_force_total_n[2],
-                            nf.equilibrium.energy_equilibrium_discrepancy_j);
+                            fmt_na(nf.equilibrium.energy_equilibrium_discrepancy_j, "%.2e J").c_str());
                 ImGui::Text("Disp=%.4g mm (NL/Lin=%.3fx) | VM Gauss=%.4g / ElemAvg=%.4g / Nodal=%.4g MPa | EqP=%.4g",
                             nf.max_disp_mm, nf.geometric_nonlinear_ratio,
                             nf.equilibrium.peak_vm_gauss_mpa, nf.equilibrium.peak_vm_elem_avg_mpa,
@@ -493,8 +525,8 @@ void draw_engineering_suites_window(
                                        nf.used_synthetic_teaching_load ? " [SYNTHETIC_DEMO_LOAD]" : "");
                 }
                 if (nf.peak_contact_force_n > 0.0) {
-                    ImGui::Text("Impact Contact: Force=%.0f N | Peak Decel=%.1f g | Residual Dent=%.4g mm",
-                                nf.peak_contact_force_n, nf.peak_impact_accel_g, nf.residual_dent_mm);
+                    ImGui::Text("Impact Contact: Force=%.0f N | Peak Decel=%.1f g | Residual Dent=%s",
+                                nf.peak_contact_force_n, nf.peak_impact_accel_g, fmt_na(nf.residual_dent_mm, "%.4g mm").c_str());
                 }
                 if (ImGui::BeginChild("##ply_tbl", ImVec2(0.0f, 125.0f), true)) {
                     for (const auto &pr : nf.ply_report) {
@@ -539,7 +571,7 @@ void draw_engineering_suites_window(
             }
             ImGui::SameLine();
             if (ImGui::Button("OCCT Class-A Audit & STEP") && ipc != nullptr) {
-                const auto ca_dir = ipc->tmp_dir() / "class_a_surface";
+                const auto ca_dir = ipc->exports_dir() / "class_a_surface" / lab::generate_uuid_v4();
                 std::ostringstream js;
                 js << "{\n  \"length_m\": " << std::max(0.4f, params.fuselage_length_m) << ",\n"
                    << "  \"width_m\": " << std::max(0.14f, params.fuselage_radius_m * 2.2f) << ",\n"
@@ -754,11 +786,11 @@ void draw_engineering_suites_window(
                 const double t_amb_k = std::max(180.0, 273.15 + static_cast<double>(params.oat_c));
                 const double a_amb = std::sqrt(1.4 * 287.052874 * t_amb_k);
                 const double re_live = std::clamp(1.225 * std::max(2.0, static_cast<double>(params.airspeed_m_s)) * std::max(0.05, static_cast<double>(params.root_chord_m)) / 1.81e-5, 5.0e4, 2.5e7);
-                const double mach_live = std::clamp(std::max(10.0, static_cast<double>(params.airspeed_m_s)) / a_amb, 0.08, 4.5);
+                const double mach_live = static_cast<double>(params.airspeed_m_s) / a_amb;
                 const double wedge_deg = std::clamp(std::abs(static_cast<double>(params.alpha_deg)) + 8.0, 2.0, 25.0);
                 examples.g04_res = lab::solve_gamma_retheta_transition(re_live, std::max(0.1f, params.cfd_turbulence_intensity_pct), 80);
                 examples.g05_res = lab::validate_naca0012_stall_polar();
-                examples.g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, std::max(1.25, mach_live), wedge_deg);
+                examples.g06_res = lab::solve_muscl_hllc_shock_and_wedge(180, mach_live, wedge_deg);
                 examples.g26_res = lab::verify_mortar_load_conservation(48, 30);
                 const double spar_t_mm = std::max(2.0, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 100.0));
                 const double spar_h_m = std::max(0.008, static_cast<double>(params.wing_tc_ratio * params.root_chord_m * 0.85));
@@ -787,8 +819,16 @@ void draw_engineering_suites_window(
                 examples.live_fsi_res = lab::solve_coupled_fsi_thermal_mission(fcfg);
             }
             if (examples.g04_res.valid) {
-                ImGui::Text("G04 1D BL gamma-Re_theta (not 3D-coupled): x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f (beta=%.2f deg)",
-                            examples.g04_res.transition_x_c, examples.g05_res.linear_rmse, examples.g06_res.sod_rho_l1_error, examples.g06_res.oblique_beta_analytic_deg);
+                const auto &shock = examples.g06_res;
+                ImGui::Text("G04 1D BL gamma-Re_theta (not 3D-coupled): x_tr=%.3fc | G05 NACA0012 RMSE=%.4f | G06 HLLC Sod L1=%.4f",
+                            examples.g04_res.transition_x_c, examples.g05_res.linear_rmse, shock.sod_rho_l1_error);
+                ImGui::Text("Analytic example wedge at M=%.4f, theta=%.2f deg", shock.oblique_mach_inf, shock.oblique_theta_deg);
+                ImGui::SameLine();
+                if (std::isfinite(shock.oblique_beta_analytic_deg)) {
+                    ImGui::Text("weak shock beta=%.2f deg", shock.oblique_beta_analytic_deg);
+                } else {
+                    ImGui::TextDisabled("beta=N/A (no attached shock solution)");
+                }
                 ImGui::Text("G26 Mortar dF=%.2e N | G29 EigenBuckle err=%.3f%% | G30 Rainflow=%d cyc (Life=%.0f flts)",
                             examples.g26_res.force_conservation_err_n, examples.g29_res.buckling_rel_error_pct,
                             examples.g30_res.total_cycles, examples.g30_res.spectrum_life_flights);
@@ -804,7 +844,7 @@ void draw_engineering_suites_window(
             const bool frame_flow = params.family == VehicleFamily::Multirotor;
             const char *conf_tiers[] = {"Coarse (14x9x8)", "Medium (20x12x10)",
                                       frame_flow ? "Fine (96x64x64)" : "Fine (28x16x14)"};
-            ImGui::Combo("Conformal Mesh Budget", &params.conformal_mesh_tier, conf_tiers, 3);
+            edit(params.conformal_mesh_tier, [&](int *v) { return ImGui::Combo("Conformal Mesh Budget", v, conf_tiers, 3); });
             ImGui::Text("Picked FEA Faces: %zu fixed, %zu loaded",
                         params.fea_fixed_face_ids.size(), params.fea_loaded_face_ids.size());
             if (params.has_cad_flow_port_picks()) {
@@ -815,7 +855,10 @@ void draw_engineering_suites_window(
                 run_conformal_3d_solve();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Clear FEA Face Picks")) {
+            if (ImGui::Button("Clear FEA Face Picks") &&
+                (!params.fea_fixed_face_ids.empty() || !params.fea_loaded_face_ids.empty())) {
+                push_undo();
+                changed = true;
                 params.fea_fixed_face_ids.clear();
                 params.fea_loaded_face_ids.clear();
             }
@@ -1001,14 +1044,8 @@ void draw_engineering_suites_window(
             ImGui::SameLine();
             ImGui::BeginDisabled(!verification.report || !ipc);
             if (ImGui::Button("Export .md/.json Dossier") && ipc && verification.report) {
-                const auto rep_dir = ipc->tmp_dir() / "vv_dossiers" / lab::generate_uuid_v4();
-                std::error_code ec;
-                std::filesystem::create_directories(rep_dir, ec);
-                const auto &doc = *verification.report;
-                const bool ok = !ec && !doc.markdown_summary.empty() && !doc.json_summary.empty() &&
-                                lab::atomic_write_file(rep_dir / "vv_dossier.md", doc.markdown_summary).ok &&
-                                lab::atomic_write_file(rep_dir / "vv_dossier.json", doc.json_summary).ok;
-                export_banner = (ok ? "Exported numerical dossier to " : "Incomplete dossier export at ") + rep_dir.string();
+                const auto dir = verification.export_report(*ipc);
+                export_banner = dir ? "Exported numerical dossier to " + dir->string() : "Numerical dossier export failed.";
             }
             ImGui::EndDisabled();
             ImGui::TextWrapped("%s", verification.message.c_str());
@@ -1288,7 +1325,7 @@ void draw_engineering_suites_window(
                                     : ipc->snapshot_status().summary_line;
             }
             if (ImGui::Button("Run 2D Riemann CFD + OpenFOAM/SU2") && ipc != nullptr) {
-                const auto cfd_dir = ipc->tmp_dir() / "cfd_cases";
+                const auto cfd_dir = ipc->exports_dir() / "cfd_cases" / lab::generate_uuid_v4();
                 std::ostringstream js;
                 js << "{\n  \"alpha_deg\": " << params.alpha_deg << ",\n"
                    << "  \"chord_m\": " << params.root_chord_m << ",\n"
@@ -1348,7 +1385,7 @@ void draw_engineering_suites_window(
                                     : ipc->snapshot_status().summary_line;
             }
             if (ImGui::Button("Run Two-Way FSI + NASTRAN/CalculiX") && ipc != nullptr) {
-                const auto fsi_dir = ipc->tmp_dir() / "wingbox_decks";
+                const auto fsi_dir = ipc->exports_dir() / "wingbox_decks" / lab::generate_uuid_v4();
                 std::ostringstream js;
                 js << "{\n  \"wingspan_m\": " << params.wingspan_m << ",\n"
                    << "  \"root_chord_m\": " << params.root_chord_m << ",\n"
@@ -1475,7 +1512,7 @@ void draw_engineering_suites_window(
             auto queue_cam_example = [&](bool adaptive) {
                 if (!ipc) return;
                 const auto file = adaptive ? "example_adaptive_3axis.nc" : "example_raster_3axis.nc";
-                const auto out_nc = ipc->tmp_dir() / file;
+                const auto out_nc = ipc->exports_dir() / "cam_examples" / lab::generate_uuid_v4() / file;
                 lab::json::Value request(lab::json::Object{});
                 request.set("part_name", params.project_name);
                 request.set("span_mm", static_cast<double>(params.wingspan_m) * 1000.0);
@@ -1496,7 +1533,7 @@ void draw_engineering_suites_window(
             if (ImGui::Button("3-Axis Raster Example (.nc)")) queue_cam_example(false);
             if (ImGui::Button("Adaptive Helical + DFM Example (.nc)")) queue_cam_example(true);
             if (ImGui::Button("Evaluate CLT Layup & Export Ply DXF Kit") && ipc != nullptr) {
-                const auto ply_dir = ipc->tmp_dir() / "ply_flat_kit";
+                const auto ply_dir = ipc->exports_dir() / "ply_flat_kit" / lab::generate_uuid_v4();
                 std::ostringstream js;
                 js << "{\n  \"span_m\": " << params.wingspan_m * 0.5f << ",\n"
                    << "  \"chord_m\": " << params.root_chord_m << ",\n"
@@ -1519,7 +1556,7 @@ void draw_engineering_suites_window(
             }
             ImGui::SameLine();
             if (ImGui::Button("Export sample V&V dossier") && ipc != nullptr) {
-                const auto vv_dir = ipc->tmp_dir() / "vv_example";
+                const auto vv_dir = ipc->exports_dir() / "vv_example" / lab::generate_uuid_v4();
                 std::ostringstream js;
                 js << "{\n  \"channel\": \"airspeed_m_s\",\n"
                    << "  \"out_dir\": \"" << vv_dir.generic_string() << "\"\n}";
@@ -1604,7 +1641,7 @@ void draw_engineering_suites_window(
             }
             ImGui::TextDisabled("Reduced-order screening only; authoritative mode preserves 0-rotor, asymmetric layout & catalog limits.");
             if (ImGui::Button("Unfold Sheet-Metal Flat Pattern (.dxf)") && ipc != nullptr) {
-                const auto dxf_p = ipc->tmp_dir() / "sheet_flat_blank.dxf";
+                const auto dxf_p = ipc->exports_dir() / "sheet_metal" / lab::generate_uuid_v4() / "sheet_flat_blank.dxf";
                 std::ostringstream js;
                 js << "{\n  \"k_factor\": 0.44,\n"
                    << "  \"bend_angle_deg\": 90.0,\n"
