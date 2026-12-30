@@ -1,4 +1,5 @@
 #include "pro_panels_ui.hpp"
+#include "ui_drag.hpp"
 #include "cad_mesh_builder.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "lab/control_compiler_pro.hpp"
@@ -336,12 +337,13 @@ void draw_control_node_editor_window(
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 org = ImGui::GetCursorScreenPos();
     const ImVec2 sz = ImGui::GetContentRegionAvail();
-    dl->AddRectFilled(org, ImVec2(org.x + sz.x, org.y + sz.y), IM_COL32(246, 248, 252, 255));
-    for (float gx = 0.0f; gx < sz.x; gx += 28.0f) {
-        dl->AddLine(ImVec2(org.x + gx, org.y), ImVec2(org.x + gx, org.y + sz.y), IM_COL32(226, 232, 240, 255));
+    const ImVec2 grid(org.x + ImGui::GetScrollX(), org.y + ImGui::GetScrollY());
+    dl->AddRectFilled(grid, ImVec2(grid.x + sz.x, grid.y + sz.y), IM_COL32(246, 248, 252, 255));
+    for (float gx = -std::fmod(ImGui::GetScrollX(), 28.0f); gx < sz.x; gx += 28.0f) {
+        dl->AddLine(ImVec2(grid.x + gx, grid.y), ImVec2(grid.x + gx, grid.y + sz.y), IM_COL32(226, 232, 240, 255));
     }
-    for (float gy = 0.0f; gy < sz.y; gy += 28.0f) {
-        dl->AddLine(ImVec2(org.x, org.y + gy), ImVec2(org.x + sz.x, org.y + gy), IM_COL32(226, 232, 240, 255));
+    for (float gy = -std::fmod(ImGui::GetScrollY(), 28.0f); gy < sz.y; gy += 28.0f) {
+        dl->AddLine(ImVec2(grid.x, grid.y + gy), ImVec2(grid.x + sz.x, grid.y + gy), IM_COL32(226, 232, 240, 255));
     }
 
     auto find_node = [&](int id) -> const VisualCtrlNodeState * {
@@ -363,13 +365,12 @@ void draw_control_node_editor_window(
         ImGui::SetCursorScreenPos(ImVec2(org.x + n.x, org.y + n.y));
         ImGui::PushID(n.id);
         ImGui::InvisibleButton("node_box", ImVec2(nw, nh));
-        if (ImGui::IsItemActive()) {
-            selected_id = n.id;
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                const ImVec2 d = ImGui::GetIO().MouseDelta;
-                n.x = std::clamp(n.x + d.x, 8.0f, std::max(40.0f, sz.x - nw - 8.0f));
-                n.y = std::clamp(n.y + d.y, 8.0f, std::max(40.0f, sz.y - nh - 8.0f));
-            }
+        if (ImGui::IsItemActive()) selected_id = n.id;
+        if (item_dragging_left()) {
+            const ImVec2 d = ImGui::GetIO().MouseDelta;
+            // The rightmost node itself may define the scrollable extent.
+            n.x = std::clamp(n.x + d.x, 8.0f, std::max(40.0f, sz.x + ImGui::GetScrollMaxX() - nw));
+            n.y = std::clamp(n.y + d.y, 8.0f, std::max(40.0f, sz.y + ImGui::GetScrollMaxY() - nh));
         }
         const ImVec2 p0(org.x + n.x, org.y + n.y), p1(p0.x + nw, p0.y + nh);
         const ImU32 fill = (n.id == selected_id) ? IM_COL32(219, 234, 254, 255) : IM_COL32(255, 255, 255, 255);
@@ -592,7 +593,7 @@ void draw_y145_drawing_sheet_window(
         ImGui::SetCursorScreenPos(ImVec2(bx - 12.0f, by - 12.0f));
         ImGui::PushID(static_cast<int>(i));
         ImGui::InvisibleButton("balloon", ImVec2(24.0f, 24.0f));
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        if (item_dragging_left()) {
             const ImVec2 d = ImGui::GetIO().MouseDelta;
             annots[i].nx = std::clamp(annots[i].nx + d.x / std::max(1.0f, sz.x), 0.05f, 0.92f);
             annots[i].ny = std::clamp(annots[i].ny + d.y / std::max(1.0f, sz.y), 0.08f, 0.90f);

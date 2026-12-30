@@ -3273,7 +3273,8 @@ bool WorkerIPC::load_project_payload_json(const std::string &json_text, Aircraft
 
 static std::string worker_result_summary(const std::string &cmd, const std::filesystem::path &file) {
     if (cmd != "compare-source" && cmd != "adverse-weather" && cmd != "hil-probe" && cmd != "multiphysics-audit" &&
-        cmd != "vtol-transition" && cmd != "autorotation-sim" && cmd != "viscous-3d-cfd") return {};
+        cmd != "vtol-transition" && cmd != "autorotation-sim" && cmd != "viscous-3d-cfd" &&
+        cmd != "run-python-session") return {};
     std::error_code ec;
     const auto size = std::filesystem::file_size(file, ec);
     if (ec || size > 8 * 1024 * 1024) return {};
@@ -3281,6 +3282,17 @@ static std::string worker_result_summary(const std::string &cmd, const std::file
     std::string text(static_cast<std::size_t>(size), '\0');
     if (!input.read(text.data(), static_cast<std::streamsize>(size))) return {};
     const auto result = lab::json::parse(text);
+    if (cmd == "run-python-session") {
+        const auto *out = result ? result->find("stdout") : nullptr;
+        if (!out || !out->is_string()) return {};
+        const auto output = out->get_string();
+        const auto last = output.find_last_not_of("\r\n");
+        if (last == std::string::npos) return "Python finished without output";
+        // Keep the status panel bounded and never split a UTF-8 character.
+        auto end = std::min({last + 1, output.find_first_of("\r\n\0", 0, 3), std::size_t{160}});
+        while (end && end < output.size() && (output[end] & 0xc0) == 0x80) --end;
+        return "Python output: " + output.substr(0, end) + (end <= last ? " ... (see job_out.json)" : "");
+    }
     if (cmd == "viscous-3d-cfd") {
         const auto *check = result ? result->find("tm4074_naca0012_check") : nullptr;
         const auto *available = check ? check->find("available") : nullptr;

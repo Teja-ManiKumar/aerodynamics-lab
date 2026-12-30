@@ -1,4 +1,5 @@
 #include "freeform_sketch_cad.hpp"
+#include "ui_drag.hpp"
 #include "cad_mesh_builder.hpp"
 #include "lab/engineering_document.hpp"
 #include "lab/thermal_physics.hpp"
@@ -2025,7 +2026,7 @@ void draw_freeform_sketcher_window(FreeformSketchUiState &ui, AircraftDesignPara
                 ui.pending_pts.push_back(mpt);
             }
         }
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) && ui.active_tool == SketchTool::SelectDrag && ui.drag_entity_idx >= 0 &&
+        if (item_dragging_left() && ui.active_tool == SketchTool::SelectDrag && ui.drag_entity_idx >= 0 &&
             ui.drag_entity_idx < static_cast<int>(sk.entities.size())) {
             auto &e = sk.entities[ui.drag_entity_idx];
             if (e.kind == FreeformEntityKind::Line) {

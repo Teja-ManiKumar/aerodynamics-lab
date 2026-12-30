@@ -1,5 +1,6 @@
 #include "app_workbench.hpp"
 #include "logo_assets.hpp"
+#include "ui_drag.hpp"
 #include "viewport_post_and_sharing.hpp"
 #include "lab/unstructured_poly_fvm.hpp"
 #include "lab/thermal_physics.hpp"
@@ -36,16 +37,6 @@ double precision_edit_value(float value) {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
-
-// ImGui records maximum drag distance only on frames with the button down.
-// A quick movement can arrive in the same frame as the button-up event.
-bool released_drag(ImGuiMouseButton button) {
-    const auto &io = ImGui::GetIO();
-    if (!io.MouseReleased[button] || !ImGui::IsMousePosValid()) return false;
-    const auto origin = io.MouseClickedPos[button];
-    return ImGui::IsMouseDragPastThreshold(button) ||
-           std::hypot(io.MousePos.x - origin.x, io.MousePos.y - origin.y) >= io.MouseDragThreshold;
-}
 
 void draw_input_source(const char *source, double low, double high, const char *unit) {
     ImGui::TextDisabled("[%s]", source);
@@ -289,7 +280,7 @@ bool draw_interactive_2d_sketch_canvas(CustomPartParams &part, const std::functi
         storage->SetBool(saved, false);
     }
     bool changed = false;
-    if (ImGui::IsItemActive() && storage->GetBool(drag) && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    if (storage->GetBool(drag) && item_dragging_left()) {
         const auto pos = ImGui::GetIO().MousePos;
         const float l = std::clamp((pos.x - ox) / scale, 0.04f, 0.60f);
         const float w = std::clamp(2.f * (oy - pos.y) / scale, 0.015f, 0.25f);
@@ -3233,8 +3224,7 @@ void AppWorkbench::draw_rc_hud() {
         auto *storage = ImGui::GetStateStorage();
         const auto saved = ImGui::GetID(id);
         if (ImGui::IsItemActivated()) storage->SetBool(saved, false);
-        if ((ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) ||
-            (ImGui::IsItemDeactivated() && released_drag(ImGuiMouseButton_Left))) {
+        if (item_dragging_left()) {
             const ImVec2 mp = ImGui::GetIO().MousePos;
             const float x = std::clamp((mp.x - ctr.x) / (pad_sz.x * 0.42f), -1.0f, 1.0f);
             const float dy = std::clamp((mp.y - ctr.y) / (pad_sz.y * 0.42f), -1.0f, 1.0f);

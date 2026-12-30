@@ -20,6 +20,7 @@
 #include "lab/fea_enterprise_pro.hpp"
 #include "lab/unstructured_compressible_rans.hpp"
 #include "lab/live_aero_vlm_cad.hpp"
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1788,7 +1789,50 @@ static void check_peer_design_fork() {
     std::filesystem::remove(file);
 }
 
+static void check_control_graph_drag() {
+    auto *ctx = ImGui::CreateContext();
+    auto &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1200, 800};
+    io.Fonts->Build();
+    aerolab::AircraftDesignParams params;
+    params.open_node_editor = true;
+    std::string banner;
+    auto frame = [&] {
+        ImGui::NewFrame();
+        aerolab::draw_control_node_editor_window(params, nullptr, banner);
+        ImGui::EndFrame();
+    };
+    frame();
+    ImGuiWindow *canvas = nullptr;
+    for (auto *window : ctx->Windows)
+        if (std::string_view(window->Name).find("NodeCanvasRegion") != std::string_view::npos)
+            canvas = window;
+    LAB_CHECK(canvas);
+    frame(); // Child scroll bounds use the previous frame's content size.
+    ImGui::SetScrollX(canvas, canvas->ScrollMax.x);
+    frame();
+    LAB_CHECK(canvas->Scroll.x > 0);
+    const auto before = params.ctrl_nodes.back();
+    const float x = canvas->DC.CursorStartPos.x + before.x + 20;
+    const float y = canvas->DC.CursorStartPos.y + before.y + 10;
+    io.AddMousePosEvent(x, y);
+    frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    frame();
+    LAB_CHECK(ImGui::IsAnyItemActive());
+    // A fast vertical drag delivers all movement on the release frame.
+    io.AddMousePosEvent(x, y + 60);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    frame();
+    LAB_CHECK(!io.MouseDown[ImGuiMouseButton_Left]);
+    LAB_CHECK(params.ctrl_nodes.back().y == before.y + 60);
+    LAB_CHECK(params.ctrl_nodes.back().x == before.x);
+    ImGui::DestroyContext(ctx);
+}
+
 int main() {
+    check_control_graph_drag();
     check_peer_design_fork();
     check_invention_template_drives();
     check_jet_fuel_loading();
@@ -2490,6 +2534,11 @@ int main() {
         flight.total_mass_kg = 0;
         LAB_CHECK(ipc.build_rotorcraft_flight_json(heli_vrs, flight, 0.0).empty());
     }
+
+    LAB_CHECK(ipc.launch_python_command("run-python-session", R"json({"code":"print(7)"})json"));
+    while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    LAB_CHECK(ipc.snapshot_status().last_ok);
+    LAB_CHECK(ipc.snapshot_status().summary_line.find("Python output: 7") != std::string::npos);
 
     // Live Python worker end-to-end check across ALL menu worker commands
     for (const std::string &cmd : {"fixed-wing-sim", "layout-bom", "6dof-fixed-wing", "vtol-transition",

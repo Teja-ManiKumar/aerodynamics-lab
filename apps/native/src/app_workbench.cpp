@@ -3644,7 +3644,8 @@ void AppWorkbench::render_ui_and_scene(float dt_s, int fb_w, int fb_h) {
         params.open_node_editor = edited.open_node_editor;
         if (params.ctrl_output_node_id != edited.ctrl_output_node_id || params.ctrl_nodes != edited.ctrl_nodes) {
             const auto id = ImGui::GetActiveID();
-            if (!id || id != control_edit_id_) push_undo_snapshot();
+            const bool finishing_drag = !id && control_edit_id_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+            if (!finishing_drag && (!id || id != control_edit_id_)) push_undo_snapshot();
             control_edit_id_ = id;
             params.ctrl_nodes = std::move(edited.ctrl_nodes);
             params.ctrl_output_node_id = edited.ctrl_output_node_id;
