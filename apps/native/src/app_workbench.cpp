@@ -2424,8 +2424,9 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     if (params.viscous_cfd_res == 0) { cfg.nx = 24; cfg.ny = 14; cfg.nz = 12; }
     else if (params.viscous_cfd_res == 2) { cfg.nx = 44; cfg.ny = 24; cfg.nz = 18; }
     else { cfg.nx = 32; cfg.ny = 18; cfg.nz = 14; }
-    const int default_iters = (params.viscous_cfd_res == 0) ? 240 : ((params.viscous_cfd_res == 2) ? 720 : 420);
-    cfg.max_outer_iters = (params.viscous_cfd_max_iters > 0) ? std::clamp(params.viscous_cfd_max_iters, 16, 4000) : default_iters;
+    cfg.max_outer_iters = params.viscous_cfd_max_iters > 0
+        ? std::clamp(params.viscous_cfd_max_iters, 16, 4000)
+        : params.viscous_grid_iterations(params.viscous_cfd_res);
     cfg.convergence_cont_tol = std::clamp(static_cast<double>(params.viscous_cfd_cont_tol), 1e-7, 1e-1);
     cfg.convergence_mom_tol = std::clamp(static_cast<double>(params.viscous_cfd_mom_tol), 1e-7, 1e-1);
     const bool adaptive_fine_grid = (params.viscous_cfd_res >= 1);

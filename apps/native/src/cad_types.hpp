@@ -681,7 +681,14 @@ struct AircraftDesignParams : AircraftPreset {
     double structural_yield_mpa = 500.0;
     int viscous_cfd_closure = 1; // 0=Laminar, 1=RANS k-omega SST, 2=DDES Hybrid, 3=Smagorinsky LES
     int viscous_cfd_res = 1;     // 0=Coarse (24x14x12), 1=Medium (32x18x14), 2=Fine (44x24x18)
-    int viscous_cfd_max_iters = 420;
+    static constexpr int viscous_grid_iterations(int tier) {
+        return tier == 0 ? 240 : tier == 2 ? 720 : 420;
+    }
+    int viscous_cfd_max_iters = viscous_grid_iterations(viscous_cfd_res);
+    void set_viscous_grid(int tier) {
+        viscous_cfd_res = tier;
+        viscous_cfd_max_iters = viscous_grid_iterations(tier);
+    }
     float viscous_cfd_cont_tol = 5e-4f;
     float viscous_cfd_mom_tol = 1e-3f;
     float wall_heat_flux_w_m2 = 0.0f;

@@ -2442,27 +2442,40 @@ void AppWorkbench::draw_simulation_panel() {
     ImGui::Separator();
 
     bool sim_changed = false;
+    const auto edit = [&](auto &field, auto draw) {
+        auto value = field;
+        if (!draw(&value) || value == field) return false;
+        if (!sim_changed) push_undo_snapshot();
+        field = value;
+        sim_changed = true;
+        return true;
+    };
     ImGui::PushItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x -
         ImGui::CalcTextSize("CFD Turbulence Closure").x - ImGui::GetStyle().ItemInnerSpacing.x));
     const char *closures[] = {"Laminar", "RANS k-omega SST", "DDES SST (Transient)", "LES Smagorinsky"};
-    sim_changed |= ImGui::Combo("CFD Turbulence Closure", &params.viscous_cfd_closure, closures, 4);
+    edit(params.viscous_cfd_closure, [&](int *v) { return ImGui::Combo("CFD Turbulence Closure", v, closures, 4); });
     const char *tiers[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
-    sim_changed |= ImGui::Combo("CFD Mesh Resolution", &params.viscous_cfd_res, tiers, 3);
-    sim_changed |= ImGui::Checkbox("Include Rotor Actuator Disks", &params.cfd_include_rotors);
+    int grid = params.viscous_cfd_res;
+    if (edit(grid, [&](int *v) { return ImGui::Combo("CFD Mesh Resolution", v, tiers, 3); })) {
+        params.set_viscous_grid(grid);
+    }
+    edit(params.cfd_include_rotors, [](bool *v) { return ImGui::Checkbox("Include Rotor Actuator Disks", v); });
     const bool frame_flow = params.family == VehicleFamily::Multirotor;
     if (frame_flow) {
         const char *conformal_tiers[] = {"Coarse (14x9x8)", "Medium (20x12x10)", "Fine (96x64x64)"};
-        sim_changed |= ImGui::Combo("Conformal Mesh Budget", &params.conformal_mesh_tier, conformal_tiers, 3);
+        edit(params.conformal_mesh_tier, [&](int *v) { return ImGui::Combo("Conformal Mesh Budget", v, conformal_tiers, 3); });
         if (params.conformal_mesh_tier == 2) {
             ImGui::TextWrapped("Fine conformal flow uses stationary CAD surfaces and separate cells for fluid fragments.");
         }
     }
-    const char *fea_modes[] = {"Total Lagrangian (Isotropic)", "J2 Elasto-Plasticity", "Progressive Composite CDM"};
-    sim_changed |= ImGui::Combo("Nonlinear FEA Law", &params.nonlinear_fea_mode, fea_modes, 3);
+    const char *fea_modes[] = {"Total Lagrangian (Isotropic)", "J2 Elasto-Plasticity", "Progressive Composite CDM",
+                               "Explicit Bird-Strike & Penalty Contact"};
+    edit(params.nonlinear_fea_mode, [&](int *v) { return ImGui::Combo("Nonlinear FEA Law", v, fea_modes, IM_ARRAYSIZE(fea_modes)); });
     ImGui::PopItemWidth();
+    if (sim_changed) rebuild_geometry();
     ImGui::Separator();
 
-    ImGui::TextDisabled("Select Exact Solver Workflow (No Mislabeling):");
+    ImGui::TextDisabled("Solver");
     const bool busy = is_native_solver_busy();
     ImGui::BeginDisabled(busy);
     if (params.has_cad_flow_port_picks()) {
@@ -2474,7 +2487,6 @@ void AppWorkbench::draw_simulation_panel() {
             params.cfd_outlet_face_ids.clear();
             rebuild_geometry();
             export_banner = "Cleared saved CFD face picks.";
-            sim_changed = false;
         }
     }
     if (ImGui::Button("Run Python VLM + Wingbox Screening", ImVec2(-1.0f, 0.0f))) trigger_embedded_cfd_fea_solve();
@@ -2502,7 +2514,6 @@ void AppWorkbench::draw_simulation_panel() {
                     params.conformal_mesh_tier = 2;
                 }
                 rebuild_geometry();
-                sim_changed = false;
                 run_conformal_3d_arbitrary_solve_cpp();
             }
         }
@@ -2515,7 +2526,6 @@ void AppWorkbench::draw_simulation_panel() {
                            conformal_mesh.area_error_rel * 100.0);
     }
 
-    if (sim_changed) rebuild_geometry();
     ImGui::PopTextWrapPos();
     ImGui::End();
 }

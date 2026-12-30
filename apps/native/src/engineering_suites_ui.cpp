@@ -280,9 +280,9 @@ void draw_engineering_suites_window(
             const char *closures[] = {"Laminar Navier-Stokes", "RANS k-omega SST (Menter)", "DDES Hybrid RANS-LES", "Smagorinsky LES"};
             const char *grids[] = {"Coarse (24x14x12)", "Medium (32x18x14)", "Fine (44x24x18)"};
             edit(params.viscous_cfd_closure, [&](int *v) { return ImGui::Combo("Turbulence Closure", v, closures, 4); });
-            if (edit(params.viscous_cfd_res, [&](int *v) { return ImGui::Combo("FVM Grid Resolution", v, grids, 3); })) {
-                constexpr int iterations[] = {240, 420, 720};
-                params.viscous_cfd_max_iters = iterations[params.viscous_cfd_res];
+            int grid = params.viscous_cfd_res;
+            if (edit(grid, [&](int *v) { return ImGui::Combo("FVM Grid Resolution", v, grids, 3); })) {
+                params.set_viscous_grid(grid);
             }
             edit(params.viscous_cfd_max_iters, [](int *v) {
                 return ImGui::SliderInt("Max Outer Iterations", v, 40, 2000, "%d", ImGuiSliderFlags_AlwaysClamp);
