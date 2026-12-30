@@ -2625,7 +2625,8 @@ void AppWorkbench::draw_results_panel() {
     if (params.lock_scalar_range) {
         ImGui::TextUnformatted("Disp Range");
         ImGui::SetNextItemWidth(-ImGui::GetStyle().ItemInnerSpacing.x - 1.0f);
-        if (ImGui::DragFloatRange2("##Disp Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -5.0f, 1000.0f, "%.2f", "%.2f")) {
+        if (ImGui::DragFloatRange2("##Disp Range", &params.scalar_range_min, &params.scalar_range_max,
+                                   0.05f, -5.0f, 1000.0f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
             rebuild_geometry();
         }
     }

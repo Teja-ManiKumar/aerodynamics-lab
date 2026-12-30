@@ -177,12 +177,14 @@ void draw_unified_workflow_panel(
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Sampled solver cell velocities. Arrow lengths are scaled and capped for display.");
     ImGui::SameLine();
-    ImGui::Checkbox("Lock Colorbar", &params.lock_scalar_range);
+    bool range_changed = ImGui::Checkbox("Lock Colorbar", &params.lock_scalar_range);
     if (params.lock_scalar_range) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(140.0f);
-        ImGui::DragFloatRange2("Range", &params.scalar_range_min, &params.scalar_range_max, 0.05f, -3.0f, 3.0f, "%.2f", "%.2f");
+        range_changed |= ImGui::DragFloatRange2("Range", &params.scalar_range_min, &params.scalar_range_max,
+                                               0.05f, -5.0f, 1000.0f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
+    if (range_changed) rebuild_cb();
 
     // CAD Mouse Navigation Preset + Live Polar + Peer Share + C++20 Bridges
     ImGui::SetNextItemWidth(120.0f);

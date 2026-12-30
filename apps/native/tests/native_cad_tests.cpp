@@ -1279,6 +1279,15 @@ static void check_saved_transient_replay() {
         LAB_CHECK(cache.viewed_pressure_cp == cache.final_pressure_cp);
         LAB_CHECK(wb->scene.scalar_tf.available && wb->scene.scalar_tf.field == aerolab::ScalarFieldId::Cp);
         LAB_CHECK(first_max != wb->scene.scalar_tf.data_max);
+        const float auto_max = wb->scene.scalar_tf.disp_max;
+        wb->params.lock_scalar_range = true;
+        wb->params.scalar_range_max = 2.0f;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->scene.scalar_tf.disp_max == 2.0f && wb->scene.scalar_tf.data_max == auto_max);
+        wb->params.lock_scalar_range = false;
+        wb->rebuild_geometry();
+        LAB_CHECK(wb->scene.scalar_tf.disp_max == auto_max && cache.viewed_pressure_cp == cache.final_pressure_cp);
+        LAB_CHECK(wb->doc_meta.engineering_input_sha256 == engineering_id && cache.active_study_id == original.study_id);
         LAB_CHECK(first_vertices.size() == wb->scene.vertices.size());
         LAB_CHECK(!std::equal(first_vertices.begin(), first_vertices.end(), wb->scene.vertices.begin(),
                              [](const auto &before, const auto &after) {
