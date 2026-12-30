@@ -1,6 +1,35 @@
 # Astra F8 reproduction guide
 
-## Current candidate and retained installers
+## RC58
+
+Use the [candidate report](ASTRA-F8-RC58.md) for both archive names, sizes, hashes and limitations. The original F8 package from `ceec0e3` has SHA-256 `1ab644016277feb99f2e0628095092a85a4f44ed0870b480c6d6d961d1ee4d46`. The frozen RC58 checkout is `c855327925b63971ea467ad426dea6736d8b0fe3`. Use a clean checkout of that revision, the compiler and locked Python environments in the [development guide](../dev_guide.md), and local native dependencies. Run one stage at a time.
+
+```powershell
+$evidence = ".local/results/astra-f8-remaining/rc58-current"
+$backend = ".local/results/astra-f8/deps/backend/Scripts/python.exe"
+$cad = (Resolve-Path ".local/cad-venv/Scripts/python.exe").Path
+$deps = (Resolve-Path ".local/tools/native_deps").Path
+$build = ".local/tmp/rc58-reproduction"
+$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = "1"
+$env:LAB_PYTHON = $env:LAB_CAD_PYTHON = $cad
+$env:AEROLAB_RESOURCES_DIR = (Get-Location).Path
+cmake --fresh -G Ninja -S apps/native -B $build -DCMAKE_BUILD_TYPE=Release -DLAB_BUILD_GDEXTENSION=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFETCHCONTENT_SOURCE_DIR_GLFW=$deps/glfw-3.4" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$deps/imgui-144727fad6ded3055d388dadc4072c9c25ee1891"
+cmake --build $build --clean-first --parallel 1
+ctest --test-dir $build --output-on-failure --parallel 1
+$env:AEROFORGE_NATIVE_EXE = (Resolve-Path "$build/AerodynamicsLab.exe").Path
+& $backend -B -m pytest -p no:cacheprovider
+$env:LAB_TEST_CAD = "1"
+& $cad -B -m pytest tests/cad tests/integration/test_project_assets.py -o "addopts=" -p no:cacheprovider -ra
+& $cad -B -m pytest tests/cad/test_reusable_worker.py tests/cad/test_worker_resources.py tests/integration/test_worker_admission.py tests/integration/test_worker_record_locking.py tests/integration/test_worker_retirement.py -o "addopts=" -p no:cacheprovider -ra -s
+Get-FileHash dist/*RC58* -Algorithm SHA256
+& $backend -I -B scripts/validate_release_receipts.py $evidence --ledger "$evidence/ASTRA_WORK_LEDGER.json" --require-offline
+```
+
+The receipt check needs the local evidence directory. It validates the records only. To repeat the actual package exercises, use the archived `build-and-verify-package-windows.ps1`, `verify-installed.py`, `build-and-test-linux.sh`, `build-linux-package.py` and `verify-offline-linux.py` as the recorded procedures. Use a fresh staging directory and output location. Those procedures reference the local toolchain, previous runtime payloads and prior receipts. Keep the originals immutable. Windows used isolated installation and exact plate import. The Ubuntu WSL replay used an isolated network namespace. Inspect `linux/offline-namespace.json` for interfaces and routes.
+
+For a foreground replay, extract the verified Windows archive under a new writable scratch directory, isolate user state and launch its root executable. Use a synthetic quad. Check the Twin refusal before flight, run a mission, reopen Twin and select altitude. On the trainer run explicit impact at 61 m/s, edit 0.75 kg to 1.20 kg, undo and redo. Verify that obsolete fields disappear and the mass warning stays visible on a new solve. Compare `supplemental-ui.json`, its screenshots and revision hashes. See `ASTRA_HANDOFF.md` for three outstanding gestures. Remove only the disposable state after closing the test instance. The package is unsigned and A130 is open. Use trusted fixtures only.
+
+## Historical RC57 procedure
 
 The paired RC57 packages bind to `12ae2844cfb0687d11e6574c6db4f90f8010b2ac`. The Windows ZIP is `dist/AerodynamicsLab-F8-Astra-RC57-12ae2844-win64.zip` with SHA-256 `cb1544d5bed9e489d73d2f3d026d9d7561d089e65699622219c37551eb06dfda`. The Linux AppDir archive is `dist/AerodynamicsLab-F8-Astra-RC57-12ae2844-linux-x64.tar.gz` with SHA-256 `004188c4abd7926a6f2bfda0a75dc73d89da50fae89774c277debb49b0eb04e7`. The later A165 source fix has separate focused evidence. [Windows RC57 package](ASTRA-F8-RC57-WINDOWS-RECHECK.md) · [Ubuntu and paired replay](ASTRA-F8-RC57-CROSS-PLATFORM.md) · [Current acceptance status](ASTRA_FINAL_PRODUCT_ACCEPTANCE_REPORT.md)
 

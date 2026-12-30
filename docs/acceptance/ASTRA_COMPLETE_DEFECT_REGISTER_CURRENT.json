@@ -1,13 +1,13 @@
 {
-  "source": "1d12b9d5899d2bd8eefc347a6d60ef9db1ae5905",
-  "latest_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
-  "latest_linux_packaged_source": "12ae2844cfb0687d11e6574c6db4f90f8010b2ac",
+  "source": "c855327925b63971ea467ad426dea6736d8b0fe3",
+  "latest_packaged_source": "c855327925b63971ea467ad426dea6736d8b0fe3",
+  "latest_linux_packaged_source": "c855327925b63971ea467ad426dea6736d8b0fe3",
   "qualification": "restricted engineering evaluation",
   "complete_regression": false,
-  "exact_source_remote_ci": "unrun",
+  "exact_source_remote_ci": "5 of 6 passed at c855327, identical synthetic merge tree. CAD audit blocked by A130. See ASTRA-F8-RC58.md.",
   "independent_physical_acceptances": 0,
   "prior_register": "docs/acceptance/ASTRA_COMPLETE_DEFECT_REGISTER_RC23.json",
-  "scope": "RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell. UI03, N06 and A09 have paired standalone-part gravity and pressure-lineage evidence, with the unsupported aircraft estimate absent from part outputs. N03 and UI14 now have signed spanwise propeller twist authored and verified in exact solids with two through six blades. D15 gains a refined conformal route that partitions the stock quad's split cells and publishes an explicitly partial pressure field. Its structured viscous refusal and convergence requirements remain open. A113 adds the reproduced small-cell volume integration defect and its verified correction. Controlled 192-iteration tests retain the stock quad convergence restriction. A22 gains full assembly tensor transport and coupled rotational response in both fixed-wing screening paths. Independent worker replay reproduces the remaining wind and site-altitude input gap. A22 closes the scoped fixed-wing input transport defect after full inertia, actual worker environment, native air-relative initialization and a GUI request parity replay. A33 now verifies input variation for custom C99 control graphs and the independently replayed host notch export. N06 and F8-04 now detect conflicting recorded CFD pressure lineage in the Windows desktop and Windows and WSL HTML reports, with a 240-cycle Windows replay and a measured cross-platform mesh discrepancy. Rounded-plate analysis mesh identities match across the tested MinGW, MSVC and WSL builds. The previously stale Windows archive retains three current studies when reopened on WSL. A30, N03 and UI14 now have occupied-volume elastic stiffness verification for straight extrusions, with three non-extruded workbench controls retaining the prior screening rule. N06 and F8-04 recover the current status of saved exact-CAD studies after matching their rebuilt mesh, with a cross-platform negative control. N06 and F8-04 gain reproducible standalone exact-part mesh ordering and a paired Windows-to-WSL saved structural study recheck, with explicit presentation triangle mapping. RC25 has an independently extracted Windows package, exact CAD export, and six-study recovery and report replay. A114 reproduces the intermittent Windows recovery snapshot replacement error 1175 and verifies its bounded retry. The new recovery repair has targeted source verification; the RC25 archive precedes it. RC26 independently verifies the extracted package containing A114. A30 and A33 now meet their recorded software defect criteria in current-source rechecks; wider physical stiffness and target-control qualifications retain their existing gates. The stock quad structured viscous refusal now offers the independently replayed Fine conformal stationary pressure action. An extended second-order diagnostic demonstrated that early residual convergence was transient. D15 remains partial. N03 and UI14 meet their original rounded-plate transport and density-provenance criteria after paired native inspector replay, exact CAD, independent STEP reimport, save/reopen and structural refusal checks. Broader topology and physical stiffness remain open. A115 reproduces a conformal surface-pressure scale mismatch and verifies the corrected force, persisted scale and warning in the workbench and report. A116 reproduces and fixes a false CAD inlet/outlet boundary claim. Windows and WSL reject the picks, flag the matching saved study and recover the default farfield workflow. A117 binds standalone viscous VTK and VTS snapshots and their PVD index to the source CFD study. Windows and WSL retain the original occurrence through pressure-fed FEA and refuse stale or conflicting data. RC27 includes the scoped fixes after RC26, with independent extraction and offline replay. A118 adds traceable native conformal RANS VTU export. Windows and WSL retained every exported field value on the rounded plate and Fine stock quad. A119 corrects the reopened aggregate convergence status when the participant evidence disagrees. The tested convergence combinations, saved identities, historical records and RK4 v5 trajectory identity meet the original F8-04 software criteria. RC28 independently verifies the extracted offline package.",
+  "scope": "RC58. A167 through A202 document scoped Windows interaction and source regressions. Paths starting with review- or rc58-current/ are relative to .local/results/astra-f8-remaining/. Reproduction builds vary. Prior dispositions retain their original evidence and limitations. Historical context follows. RC23 records and their historical reproduction observations are preserved, with scoped post-RC23 annotations. A99-A108 add individually reproduced and verified local defects. UI08's original diagnostic requirement is now regression-verified, with its previous disposition retained. Results have distinct source identities. Current source-only verification does not establish a new shipped candidate or physical acceptance. Seven original worker findings have direct paired baseline and current-source verification, with previous RC23 reproduction dispositions retained. Seven additional original desktop findings have Windows workflow verification. The rebuilt desktop fixes the project-transition status defect found during that replay. Saved study status is now verified in the production Results panel. D05 has its two original flight cases independently isolated. D01 and D15 have additional bounded evidence. The circular-cut replay verifies S02 and the CAD rebuild authority repair in Windows development paths. D09 and I01 have source-bound display reproductions. Historical pre-fix worker bytes reproduce the failures in F8-05 and F8-06, and the current worker passes both replays. A107 has a direct before/after Windows profile launch replay. A108 has a direct before/after recovery-conflict replay. Four additional project and study history findings have source-bound Windows workflow evidence. N05 now has a directly reproduced material mismatch and verified repair. UI09 has original edited rounded-plate orientation evidence through the current worker and native analysis scene. F8-03 has paired workbench dispatch evidence and a material admission repair. F8-02 has direct before-and-current builds of the historical Phase 6A cantilever case. N01 and N10 have paired historical and current workbench measurements of pitch presentation, analysis identity and the actual viscous actuator configuration. UI03 has direct paired workbench evidence for uncoupled and pressure-loaded structural studies. UI06 and UI10 have paired source-bound exact OCCT structural field and OpenGL material appearance evidence. N07 and UI11 have paired historical and current production draw-list and framebuffer evidence for the original display cases. UI13 has paired historical and current keyboard shortcut, save dialog arguments, native document saves and project header state evidence. A109 reproduces and repairs a remaining yield-ratio leak in an intentionally incomplete assembly subset. UI12 has actual saved study and multi-scale Results-panel replay. A110 repairs the ring and hex procedural geometry divergence from their exact OCCT presets. N03, UI14 and A30 have additional shape/material and structural mesh mass evidence. A111 restores the supported airfoil and revolved part geometry and refuses unsupported exact propeller and shell builds. D15 records the separate default-quad Coarse resolution refusal. A112 corrects current study status when the analysis mesh changes under the same engineering input. N06 and F8-04 gain a larger paired workflow and report verification. D01 now has a numerical A/B/A on the original archived quad using explicit frame materials, structural roles and bounded frame loading. The mass representation restriction remains under N08. The quad's supported frame screen now integrates gravity and mass from actual clipped component volumes with material-specific densities across three effective grids. N08 retains the assembly and stiffness restriction. D15 now exposes unresolved solids and split-cell coordinates in Simulation Setup. A bounded resolution sweep found no admissible viscous grid on the stock geometry. N03 and UI14 now have an explicit tapered body shell authoring path with editable revolve geometry, exact mass and independent STEP reimport. N03 and UI14 now have explicit fixed-pitch propeller authoring with exact mass and independent STEP reimport for two through six blades. N03, N08, UI14 and A30 gain a single-solid elastic screening replay that integrates clipped boundary-cell mass and gravity for two propellers and one tapered shell. UI03, N06 and A09 have paired standalone-part gravity and pressure-lineage evidence, with the unsupported aircraft estimate absent from part outputs. N03 and UI14 now have signed spanwise propeller twist authored and verified in exact solids with two through six blades. D15 gains a refined conformal route that partitions the stock quad's split cells and publishes an explicitly partial pressure field. Its structured viscous refusal and convergence requirements remain open. A113 adds the reproduced small-cell volume integration defect and its verified correction. Controlled 192-iteration tests retain the stock quad convergence restriction. A22 gains full assembly tensor transport and coupled rotational response in both fixed-wing screening paths. Independent worker replay reproduces the remaining wind and site-altitude input gap. A22 closes the scoped fixed-wing input transport defect after full inertia, actual worker environment, native air-relative initialization and a GUI request parity replay. A33 now verifies input variation for custom C99 control graphs and the independently replayed host notch export. N06 and F8-04 now detect conflicting recorded CFD pressure lineage in the Windows desktop and Windows and WSL HTML reports, with a 240-cycle Windows replay and a measured cross-platform mesh discrepancy. Rounded-plate analysis mesh identities match across the tested MinGW, MSVC and WSL builds. The previously stale Windows archive retains three current studies when reopened on WSL. A30, N03 and UI14 now have occupied-volume elastic stiffness verification for straight extrusions, with three non-extruded workbench controls retaining the prior screening rule. N06 and F8-04 recover the current status of saved exact-CAD studies after matching their rebuilt mesh, with a cross-platform negative control. N06 and F8-04 gain reproducible standalone exact-part mesh ordering and a paired Windows-to-WSL saved structural study recheck, with explicit presentation triangle mapping. RC25 has an independently extracted Windows package, exact CAD export, and six-study recovery and report replay. A114 reproduces the intermittent Windows recovery snapshot replacement error 1175 and verifies its bounded retry. The new recovery repair has targeted source verification; the RC25 archive precedes it. RC26 independently verifies the extracted package containing A114. A30 and A33 now meet their recorded software defect criteria in current-source rechecks; wider physical stiffness and target-control qualifications retain their existing gates. The stock quad structured viscous refusal now offers the independently replayed Fine conformal stationary pressure action. An extended second-order diagnostic demonstrated that early residual convergence was transient. D15 remains partial. N03 and UI14 meet their original rounded-plate transport and density-provenance criteria after paired native inspector replay, exact CAD, independent STEP reimport, save/reopen and structural refusal checks. Broader topology and physical stiffness remain open. A115 reproduces a conformal surface-pressure scale mismatch and verifies the corrected force, persisted scale and warning in the workbench and report. A116 reproduces and fixes a false CAD inlet/outlet boundary claim. Windows and WSL reject the picks, flag the matching saved study and recover the default farfield workflow. A117 binds standalone viscous VTK and VTS snapshots and their PVD index to the source CFD study. Windows and WSL retain the original occurrence through pressure-fed FEA and refuse stale or conflicting data. RC27 includes the scoped fixes after RC26, with independent extraction and offline replay. A118 adds traceable native conformal RANS VTU export. Windows and WSL retained every exported field value on the rounded plate and Fine stock quad. A119 corrects the reopened aggregate convergence status when the participant evidence disagrees. The tested convergence combinations, saved identities, historical records and RK4 v5 trajectory identity meet the original F8-04 software criteria. RC28 independently verifies the extracted offline package.",
   "followup_reports": [
     "ASTRA-F8-FOLLOWUP.md",
     "ASTRA-F8-RC21-LOCAL-CHECKS.md",
@@ -108,11 +108,12 @@
     "ASTRA-F8-N04-ARCHIVED-CFD-DOMAIN.md",
     "ASTRA-F8-N08-ARCHIVED-QUAD-MASS.md",
     "ASTRA-F8-RC57-WINDOWS-RECHECK.md",
-    "ASTRA-F8-RC57-CROSS-PLATFORM.md"
+    "ASTRA-F8-RC57-CROSS-PLATFORM.md",
+    "ASTRA-F8-RC58.md"
   ],
   "status_counts": {
-    "FIXED_AND_REGRESSION_VERIFIED": 201,
-    "PARTIALLY_REPAIRED": 6,
+    "FIXED_AND_REGRESSION_VERIFIED": 236,
+    "PARTIALLY_REPAIRED": 7,
     "DETECTED_AND_RESTRICTED": 11
   },
   "items": [
@@ -12753,6 +12754,1339 @@
       "final_status": "FIXED_AND_REGRESSION_VERIFIED",
       "remaining_limitation": "The targeted probe uses the rebuilt changed Windows object with unchanged RC57 libraries. Full clean current build and package qualification are queued.",
       "evidence": ["ASTRA-F8-CONFORMAL-PARTICIPANT-CONVERGENCE.md", "ASTRA_EVIDENCE_1d12b9d_STUDY_CONVERGENCE.zip"],
+      "historical_claim": {}
+    },
+    {
+      "id": "A167",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Drive and edit history",
+      "reproduction": "M4 to M5 then Undo. Also M3 to M4 on reopened trainer 6S to 4S, Undo and Redo Ctrl+N and fixed wing 4 to 5 cells 4.50 to 4.70 Ah 0.018 to 0.020 ohm 4 to 5, undo, redo, enter zero, reopen",
+      "expected_result": "Exactly one change undone Tree, mass and persisted part IDs match each selection Distinct new trainer with appropriate powertrain Change only matching badge, reverse with Undo Change only matching badge, reverse with Undo Change only matching badge, reverse with Undo No engineering edit, visible reason",
+      "baseline_actual_result": "e424e7e GUI-b68a48f6c61b Undo also reverted the battery. Trainer Undo remained disabled.\ne424e7e GUI-fc015e5d4232 4S saved with flight_battery_6s tree label. Undo saved index 1 with 6 cells. Redo recovered the revision 20 engineering digest.\ne424e7e GUI-6fec9bde9484 Distinct ID but 4 cells with the 6S pack ID. See projects.json.\nc03649c GUI-a7e9980f3ed5 15.3 to 19.2 V. Cat badge remains after override. Reference pack still 4S.\nc03649c GUI-b525b940dab0 Capacity persisted. Cat badge remains after override. Reference pack still 4S.\nc03649c GUI-2a1320b11606 Resistance persisted. Cat badge remains after override. Reference pack still 4S.\ne424e7e GUI-fe7fa4ebfa80 3.512 to 3.615 kg. Zero reverted to 5 without an explanatory message. Reopened at revision 8.",
+      "root_cause": "Template values, catalog IDs and undo snapshots diverged after user edits.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2254",
+        "apps/native/src/menus_and_panels.cpp:2182",
+        "apps/native/src/menus_and_panels.cpp:3083",
+        "apps/native/src/menus_and_panels.cpp:2437",
+        "apps/native/src/menus_and_panels.cpp:2438",
+        "apps/native/src/menus_and_panels.cpp:2439",
+        "apps/native/src/menus_and_panels.cpp:1982"
+      ],
+      "implemented_repair": [
+        "Apply pack data with its selection, snapshot before mutation, compare individual overrides and explain rejections."
+      ],
+      "relevant_commit": [
+        "d594d394617ad3d058987213c98fec436c868d03",
+        "dacb57c8e0fa55c5b7fd223de8ad3faf4aa59d86",
+        "ef66e910626db23006a8ea5a0fce2a0b1f7e5127",
+        "23063c0875c239db762a1944f2665eb50d835dbb"
+      ],
+      "post_repair_result": "c03649c GUI-b68a48f6c61b Screw index 2 to 3 to 2. 4S retained and exact pre-edit engineering hash restored.\nc03649c GUI-fc015e5d4232 3.615 to 2.615 kg. 6S MN3508 restored, then 4S ECOII restored with matching hash.\nc03649c GUI-6fec9bde9484 Prior file matched Q7. Trainer revision 1 has 4S ECOII IDs.\n42b6f1a GUI-a7e9980f3ed5 Design on override. Cat on restoration. Three Undos restored initial engineering digest.\n42b6f1a GUI-b525b940dab0 Design on override. Cat on restoration. Three Undos restored initial engineering digest.\n42b6f1a GUI-2a1320b11606 Design on override. Cat on restoration. Three Undos restored initial engineering digest.\n42b6f1a GUI-fe7fa4ebfa80 Restored 4 with 1 to 32 range message. Revision stayed 1.",
+      "regression_test": [
+        "GUI-b68a48f6c61b M3 to M4 then Undo",
+        "GUI-fc015e5d4232 6S to 4S then Undo and Redo",
+        "GUI-6fec9bde9484 Ctrl+N fixed wing, Save & Continue",
+        "GUI-a7e9980f3ed5 6S to 5S",
+        "GUI-b525b940dab0 10 to 10.2 Ah",
+        "GUI-2a1320b11606 0.025 to 0.027 ohm",
+        "GUI-fe7fa4ebfa80 Type zero and press Enter"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-e424e7e/desktop-replay/observations.json#GUI-b68a48f6c61b",
+        "review-c03649c/desktop-replay/observations.json#GUI-b68a48f6c61b",
+        "review-e424e7e/desktop-replay/observations.json#GUI-fc015e5d4232",
+        "review-c03649c/desktop-replay/observations.json#GUI-fc015e5d4232",
+        "review-e424e7e/desktop-replay/observations.json#GUI-6fec9bde9484",
+        "review-c03649c/desktop-replay/observations.json#GUI-6fec9bde9484",
+        "review-c03649c/desktop-replay/observations.json#GUI-a7e9980f3ed5",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-a7e9980f3ed5",
+        "review-c03649c/desktop-replay/observations.json#GUI-b525b940dab0",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-b525b940dab0",
+        "review-c03649c/desktop-replay/observations.json#GUI-2a1320b11606",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-2a1320b11606",
+        "review-e424e7e/desktop-replay/observations.json#GUI-fe7fa4ebfa80",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-fe7fa4ebfa80"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A168",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Exploded view",
+      "reproduction": "0 to 1.12, RF change, slide to zero, material change",
+      "expected_result": "Immediate separation then reassembly without engineering revision",
+      "baseline_actual_result": "e424e7e GUI-cbc9d2050844 Both redraws delayed until unrelated edit. Slider alone did not advance revision.",
+      "root_cause": "Display geometry was rebuilt only on a subsequent edit.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2257"
+      ],
+      "implemented_repair": [
+        "Refresh presentation when the slider changes while retaining analysis geometry."
+      ],
+      "relevant_commit": [
+        "57c8776f9641e7ff77b9bc52087242f326ca8e54"
+      ],
+      "post_repair_result": "c03649c GUI-cbc9d2050844 Viewport moved both ways at revision 2. Restored 6S snapshot matches visible engineering prefix.",
+      "regression_test": [
+        "GUI-cbc9d2050844 Explode to 1.12 and return to 0"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-e424e7e/desktop-replay/observations.json#GUI-cbc9d2050844",
+        "review-c03649c/desktop-replay/observations.json#GUI-cbc9d2050844"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A169",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Unicode filenames",
+      "reproduction": "Type Unicode filename into native chooser",
+      "expected_result": "Preserve filename in dialog, on disk and in status text.",
+      "baseline_actual_result": "e424e7e GUI-e8082440727d Windows and disk preserved the name. Status text displayed a replacement character.",
+      "root_cause": "The loaded Windows UI font lacked the saved name's Chinese glyph.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:OS"
+      ],
+      "implemented_repair": [
+        "Merge installed Windows glyphs when available. Coverage depends on installed fonts."
+      ],
+      "relevant_commit": [
+        "c03649c794c343daec01a142288335faa8dd7992"
+      ],
+      "post_repair_result": "c855327 GUI-e8082440727d Astra Ω 五.v2.json visible with installed Windows fonts. Revision ID and vehicle fields match.",
+      "regression_test": [
+        "GUI-e8082440727d Save wing study to Unicode path."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-e424e7e/desktop-replay/observations.json#GUI-e8082440727d",
+        "review-c855327/desktop-replay/observations.json#GUI-e8082440727d"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A170",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Twin source identity",
+      "reproduction": "Run Twin without supplying any measurements or simulation Run Twin without supplying any measurements or simulation Open scorecard",
+      "expected_result": "Refuse missing flight. Use actual frozen samples and identify test file. No score for either case Route comparison to measurement checks",
+      "baseline_actual_result": "42b6f1a GUI-0baf017aaf09 Both paths report 90.29 percent from a synthetic voltage trace and a placeholder source hash. Invalid as measured evidence. See comparison-input.json and comparison.json.\n42b6f1a GUI-834e9bf1f44b Both paths report 90.29 percent from a synthetic voltage trace and a placeholder source hash. Invalid as measured evidence. See comparison-input.json and comparison.json.\n42b6f1a GUI-2c1c5090b0e5 Campaign notice is visible. Comparison action issued invalid score.",
+      "root_cause": "A synthetic comparison could be presented as agreement with a measurement.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:863",
+        "apps/native/src/menus_and_panels.cpp:2954",
+        "apps/native/src/menus_and_panels.cpp:2947"
+      ],
+      "implemented_repair": [
+        "Require a current completed flight and matching altitude record. The exercised file is a synthetic format fixture."
+      ],
+      "relevant_commit": [
+        "932c8ba828cf104349d2604450eb72c36d879b77",
+        "6832ba49c3d3aad27e370d853f326e3f3985fc63"
+      ],
+      "post_repair_result": "932c8ba GUI-0baf017aaf09 UNVALIDATED then one worker job over 321 trajectory samples. Input and source hashes verified. Fixture impersonates the measured input format for software testing only.\n932c8ba GUI-834e9bf1f44b Both rejected. Only job 1 from the valid fixture exists. Prior status includes recorded rev 1.\n932c8ba GUI-2c1c5090b0e5 Current and invalidated flights routed to the same checks.",
+      "regression_test": [
+        "GUI-0baf017aaf09 Run Twin before flight, then with a synthetic file after flight",
+        "GUI-834e9bf1f44b Try a mismatched design hash, then a stale trajectory",
+        "GUI-2c1c5090b0e5 Open scorecard twice"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-42b6f1a/desktop-replay/observations.json#GUI-0baf017aaf09",
+        "review-932c8ba/desktop-replay/observations.json#GUI-0baf017aaf09",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-834e9bf1f44b",
+        "review-932c8ba/desktop-replay/observations.json#GUI-834e9bf1f44b",
+        "review-42b6f1a/desktop-replay/observations.json#GUI-2c1c5090b0e5",
+        "review-932c8ba/desktop-replay/observations.json#GUI-2c1c5090b0e5"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A171",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Rotorcraft inputs",
+      "reproduction": "Increase main diameter 1.48 to 1.53 m Increase vertical rate to 0.2 m/s and launch autorotation Increment from 1.65 Increase tilt and run transition",
+      "expected_result": "1.53 m, worker takes radius Use 0.2 m/s sink. No landing claim while airborne. 1.70 m, area 0.374 m2 Preserve design angle separately from prescribed transition",
+      "baseline_actual_result": "932c8ba GUI-d0751a4bf362 Saved diameter 1.53 m. Displayed T/W changed from 2.046 to 2.337. Autorotation CLI ignores the project radius.\n932c8ba GUI-2796e0eae0f4 Value persisted and sent. CLI uses fixed initial descent, mass, radius and RPM. No indication of these limits in Flight menu.\ne424e7e GUI-25a0c24662f0 Trainer revision 2. Value persisted at reopen in screenshot 54.\n932c8ba GUI-bb2a3e52c76c Two degrees stored in radians. Worker starts prescribed corridor at 90 degrees. Scope not shown.",
+      "root_cause": "Rotorcraft examples substituted defaults or ignored active study inputs.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2062",
+        "apps/native/src/menus_and_panels.cpp:2262",
+        "apps/native/src/menus_and_panels.cpp:2002",
+        "apps/native/src/menus_and_panels.cpp:2009"
+      ],
+      "implemented_repair": [
+        "Bind supported assembly inputs and disclose limits on transition and autorotation."
+      ],
+      "relevant_commit": [
+        "38bb92c12c16b35972fe8b62ef34b8f3f39882f4"
+      ],
+      "post_repair_result": "0179218 GUI-d0751a4bf362 Saved 1.53 m and worker used 0.765 m with the 3.409 kg assembly.\n0179218 GUI-2796e0eae0f4 Exact signed speed sent. 4.8444 m at end, null touchdown sink. UI shows INCONCLUSIVE and marks previous revision on family change.\n0179218 GUI-25a0c24662f0 Assembly 3.512 kg, area 0.374 m2, estimated thrust 57.61 N in request.\n0179218 GUI-bb2a3e52c76c 2 degrees saved. UI and samples agree on 90 to 0 degree schedule. Icing correctly INCONCLUSIVE for missing conditions. Prior VTOL banner remains below weather summary.",
+      "regression_test": [
+        "GUI-d0751a4bf362 Increase diameter",
+        "GUI-2796e0eae0f4 Decrease signed vertical speed and run autorotation",
+        "GUI-25a0c24662f0 Increase span and run transition",
+        "GUI-bb2a3e52c76c Increase design tilt then screen transition and rain"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-932c8ba/desktop-replay/observations.json#GUI-d0751a4bf362",
+        "review-0179218/desktop-replay/observations.json#GUI-d0751a4bf362",
+        "review-932c8ba/desktop-replay/observations.json#GUI-2796e0eae0f4",
+        "review-0179218/desktop-replay/observations.json#GUI-2796e0eae0f4",
+        "review-e424e7e/desktop-replay/observations.json#GUI-25a0c24662f0",
+        "review-0179218/desktop-replay/observations.json#GUI-25a0c24662f0",
+        "review-932c8ba/desktop-replay/observations.json#GUI-bb2a3e52c76c",
+        "review-0179218/desktop-replay/observations.json#GUI-bb2a3e52c76c"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A172",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Flight playback",
+      "reproduction": "Pause playback",
+      "expected_result": "Aircraft remains framed and design camera restored",
+      "baseline_actual_result": "932c8ba GUI-5c83e15022f8 Paused at 2.43 s. The recorded trajectory has 321 samples. Aircraft left the viewport during playback.",
+      "root_cause": "The viewport did not follow recorded positions during playback.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:1915"
+      ],
+      "implemented_repair": [
+        "Use the recorded vehicle transform without overwriting the design camera."
+      ],
+      "relevant_commit": [
+        "01792188c6df3d6877f09258dad558e11b73c627"
+      ],
+      "post_repair_result": "0179218 GUI-5c83e15022f8 320 steps with max z 4.32 m. Aircraft centered at all sampled times, ground grid returns on clear. Native flight status still visible after switching family in shot 8.",
+      "regression_test": [
+        "GUI-5c83e15022f8 Run RK4, pause at 3.08 s, seek 0.06 s, resume then clear"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-932c8ba/desktop-replay/observations.json#GUI-5c83e15022f8",
+        "review-0179218/desktop-replay/observations.json#GUI-5c83e15022f8"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A173",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Vehicle presets and mass",
+      "reproduction": "Reduce fuel by 0.10 kg Increase prop diameter Toggle the three-stage preset on and off Select v1 with an unsaved payload edit Increase pilot mass Enable ramjet with afterburner selected",
+      "expected_result": "Gross mass drops by 0.10 kg. Mark earlier run historical. Two on tailsitter, four on quad Assembly, tree, summary and controls agree Cancel keeps edit. Confirm returns original engineering hash. 61 kg Refusal and no previous pack readings",
+      "baseline_actual_result": "0179218 GUI-4bc4be8e1b07 Saved 0.75 kg. fuel_or_hv_pack remains 0.900 kg, driven by battery_mass_kg. Restoring 0.85 kg increased endurance 2.7 to 3.0 minutes but mass stayed 5.020 kg.\n0179218 GUI-74cd3d68b6a2 Both propellers changed and T/W rose to 1.602. Saved rotor_count remains 6 from cargo despite twin nacelles. Returning to Quad leaves six rotors, 0.50 m arms, 3 blades, 3.718 kg and 0.974 T/W.\n6dd7ec4 GUI-7599ae99685e Summary changes to 2948000 kg. Tree still shows 25630 kg with two stages and ignored controls remain editable. Clearing the preset restores original hash prefix.\n6dd7ec4 GUI-f2ba87dd3377 350 kg replaced immediately with 300 kg. Recovery generation 41 then records revision 41 over generation 40 revision 42.\n0179218 GUI-c573a4a8889a Total rose by 1 kg. Feature tree still says 60 kg.\n0179218 GUI-6f9038a7245a Both flags saved for the same catalog turbine at 78 m/s. No warning visible at the control.",
+      "root_cause": "Retained parameters or fixed labels disagreed with the active vehicle and its mass.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2032",
+        "apps/native/src/menus_and_panels.cpp:1998",
+        "apps/native/src/menus_and_panels.cpp:2264",
+        "apps/native/src/menus_and_panels.cpp:523",
+        "apps/native/src/menus_and_panels.cpp:2068",
+        "apps/native/src/menus_and_panels.cpp:2024"
+      ],
+      "implemented_repair": [
+        "Reset family inputs, use usable fuel, admit applicable propulsion modes and derive stage and occupant masses."
+      ],
+      "relevant_commit": [
+        "118a4a0a31e07596cb093740eab90055a381e5cf",
+        "8f7dab93cf6d3703a34a48796ff9d67143dd69bf",
+        "9109558298886b0202303bfc86dbcad92fae4e8f"
+      ],
+      "post_repair_result": "6dd7ec4 GUI-4bc4be8e1b07 6080 steps, max Z 4.68 m, range 248.7 m. Separate fuel row, 5.600 to 5.500 kg. Completed became Previous revision. Tank and ECU mass remains an estimate.\n6dd7ec4 GUI-74cd3d68b6a2 0.29 m diameter persisted with two rotors. Quad engineering hash equals original baseline, 3.512 kg and T/W 2.185 restored.\n9109558 GUI-7599ae99685e Three stages plus payload sum to 2948000 kg. Inactive controls hidden. Original hash restored on exit. Geometry schematic only.\n9109558 GUI-f2ba87dd3377 0.310 m survived Cancel. Confirming v1 after a second edit restored 0.300 m. Recovery generation 4 matches v1.\n6dd7ec4 GUI-c573a4a8889a Assembly mass rose from 216.4 to 217.4 kg. Pilot row matches.\n9109558 GUI-6f9038a7245a Mach 0.23, zero T/W, INCONCLUSIVE with Mach range. No pack values shown. Undo and Redo restored the exact engineering hashes from revisions 2 and 3.",
+      "regression_test": [
+        "GUI-4bc4be8e1b07 Desktop C++ flight then remove 0.10 kg fuel",
+        "GUI-74cd3d68b6a2 Resize tailsitter propellers, return to quad",
+        "GUI-7599ae99685e Toggle fixed preset twice",
+        "GUI-f2ba87dd3377 Save v1. Edit, cancel restore, then explicitly discard on second restore.",
+        "GUI-c573a4a8889a Increase pilot mass",
+        "GUI-6f9038a7245a Inspect low-speed ramjet summary"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-0179218/desktop-replay/observations.json#GUI-4bc4be8e1b07",
+        "review-6dd7ec4/desktop-replay/observations.json#GUI-4bc4be8e1b07",
+        "review-0179218/desktop-replay/observations.json#GUI-74cd3d68b6a2",
+        "review-6dd7ec4/desktop-replay/observations.json#GUI-74cd3d68b6a2",
+        "review-6dd7ec4/desktop-replay/observations.json#GUI-7599ae99685e",
+        "review-9109558/desktop-replay/observations.json#GUI-7599ae99685e",
+        "review-6dd7ec4/desktop-replay/observations.json#GUI-f2ba87dd3377",
+        "review-9109558/desktop-replay/observations.json#GUI-f2ba87dd3377",
+        "review-0179218/desktop-replay/observations.json#GUI-c573a4a8889a",
+        "review-6dd7ec4/desktop-replay/observations.json#GUI-c573a4a8889a",
+        "review-0179218/desktop-replay/observations.json#GUI-6f9038a7245a",
+        "review-9109558/desktop-replay/observations.json#GUI-6f9038a7245a"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A174",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Human-scale screening",
+      "reproduction": "Increase count Switch to winged cruise",
+      "expected_result": "Add 1.8 kg per rotor, suppress hover estimate below unity. Show cruise wing without rotor controls or hover time.",
+      "baseline_actual_result": "0179218 GUI-ff91e9ea257b Nine rendered. Mass +1.8 kg. Saved motor and pack IDs still insect 1S despite 14S design.\n0179218 GUI-175d88d49655 Saved and wing rendered. Rotor feature tree remained, wing clipped.",
+      "root_cause": "Wing mode retained hover output and hover time was shown below unity thrust-to-weight.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2070",
+        "apps/native/src/menus_and_panels.cpp:2067"
+      ],
+      "implemented_repair": [
+        "Gate the estimate on study mode and thrust and disclose retained system mass. No human-flight clearance."
+      ],
+      "relevant_commit": [
+        "9109558298886b0202303bfc86dbcad92fae4e8f",
+        "d513fd945a0054ba91b95a5d45a7e422d1a30015",
+        "5c00bea6b777ba6eaa59c46bc5ea14305c2d8d72"
+      ],
+      "post_repair_result": "c855327 GUI-ff91e9ea257b 217.4 to 219.2 kg. At four rotors 210.2 kg and T/W 0.956. Hover unavailable.\nc855327 GUI-175d88d49655 Cruise Wing geometry and wing label. Retained system mass disclosed. Rotor count, radius and diameter hidden. Hover unavailable.",
+      "regression_test": [
+        "GUI-ff91e9ea257b Raise rotor count from eight to nine at 61 kg pilot input, then enter four.",
+        "GUI-175d88d49655 Select Daedalus wing."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-0179218/desktop-replay/observations.json#GUI-ff91e9ea257b",
+        "review-c855327/desktop-replay/observations.json#GUI-ff91e9ea257b",
+        "review-0179218/desktop-replay/observations.json#GUI-175d88d49655",
+        "review-c855327/desktop-replay/observations.json#GUI-175d88d49655"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A175",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Unsaved changes on recovery",
+      "reproduction": "File > Restore Project Recovery Snapshot",
+      "expected_result": "No Save action that could replace the target. Load the committed generation.",
+      "baseline_actual_result": "e424e7e GUI-584aa7fa09a4 Clean restore confirmed. No competing revision tested.",
+      "root_cause": "Restoring saved state could replace unsaved edits without an explicit discard step.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:530"
+      ],
+      "implemented_repair": [
+        "Guard replacement and keep cancellation reversible."
+      ],
+      "relevant_commit": [
+        "4d736dc74fab7a0a691f84c646739146097c5f31"
+      ],
+      "post_repair_result": "9109558 GUI-584aa7fa09a4 Guard offers Cancel or Discard Changes & Recover. Cancel retained revision 3. In a second trial the 0.340 m revision 5 draft stayed pending while generation 4 remained intact for over 19 s (quad-confirm.jsonl). Confirm restored revision 4 at 0.330 m with matching hash prefix.",
+      "regression_test": [
+        "GUI-584aa7fa09a4 Restore a dirty document after holding the modal open"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-e424e7e/desktop-replay/observations.json#GUI-584aa7fa09a4",
+        "review-9109558/desktop-replay/observations.json#GUI-584aa7fa09a4"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A176",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Custom rotor installation",
+      "reproduction": "Test custom propeller in multirotor and undo Decrease shaft radius Increase root angle",
+      "expected_result": "Correct pattern and constant pitch label. Reject hover endurance below T/W 1. 8 to 9 to 8 mm 16.5 degrees with zero twist",
+      "baseline_actual_result": "9109558 GUI-f5611b413450 Inspector reports 381 mm, 2 blades and 16 degrees. Geometry uses 1.4 times input length. First Undo leaves attach_custom_part true. Second restores original engineering hash.\n9109558 GUI-1acc72f9bcc3 Saved 0.008 m. Preview shows solid hub. Exact solid not built.\n9109558 GUI-220160c1ad79 Saved 0.2879793 rad and tip label 16.5 degrees. Standalone preview uses fixed 18 degrees in cad_mesh_builder.cpp.",
+      "root_cause": "A custom rotor could disagree with the inspector, simulation inputs and undo history.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2169",
+        "apps/native/src/menus_and_panels.cpp:2134",
+        "apps/native/src/menus_and_panels.cpp:2136"
+      ],
+      "implemented_repair": [
+        "Propagate installed dimensions and mass and describe the constant-pitch assumption."
+      ],
+      "relevant_commit": [
+        "e7e7168ebcc5bf498fa64a07acaff0bf8eb91c95",
+        "d513fd945a0054ba91b95a5d45a7e422d1a30015"
+      ],
+      "post_repair_result": "d513fd9 GUI-f5611b413450 Identical pre/post hashes to e7e7168. Four 0.209 kg estimates, 4.348 kg total, T/W 0.335. Hover unavailable with an AWG limit warning. Stock quad still shows 34 min. These are unvalidated software estimates.\ne7e7168 GUI-1acc72f9bcc3 Visible bore enlarged. Reset restored the original engineering hash.\ne7e7168 GUI-220160c1ad79 Root and tip agree. Pitch persisted as 0.28797933 rad through installation.",
+      "regression_test": [
+        "GUI-f5611b413450 Install four-blade constant-pitch rotors on the quad",
+        "GUI-1acc72f9bcc3 Increase shaft radius and reset",
+        "GUI-220160c1ad79 Increase root angle by 0.5 degrees"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-9109558/desktop-replay/observations.json#GUI-f5611b413450",
+        "review-d513fd9/desktop-replay/observations.json#GUI-f5611b413450",
+        "review-9109558/desktop-replay/observations.json#GUI-1acc72f9bcc3",
+        "review-e7e7168/desktop-replay/observations.json#GUI-1acc72f9bcc3",
+        "review-9109558/desktop-replay/observations.json#GUI-220160c1ad79",
+        "review-e7e7168/desktop-replay/observations.json#GUI-220160c1ad79"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A177",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Measurement state",
+      "reproduction": "Measure opposite rotor hubs and extend arms from 300 to 400 mm Press M and measure two blades, toggle off, redo and reopen Measure",
+      "expected_result": "Clear old line and status, allow a new pair. Exit measurement and remove the pending prompt.",
+      "baseline_actual_result": "d513fd9 GUI-40baccb284e7 606.09 mm line remains suspended between the moved hubs. New picks yield 801.01 mm. First point exposed a negative face identifier.\nd513fd9 GUI-2157f51d8b5e M toggled. The prior 164.79 mm and 23.5 degree measurement reappeared on the battery.",
+      "root_cause": "Distances and incomplete picks outlived the referenced geometry or tool.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:1532",
+        "apps/native/src/menus_and_panels.cpp:1452"
+      ],
+      "implemented_repair": [
+        "Invalidate obsolete picks and prompts."
+      ],
+      "relevant_commit": [
+        "d4ab48afe8b4e0ec228156b1bd9222750855580a",
+        "7b25530cac87c591ae1927a9b46ae8ddb6670a62"
+      ],
+      "post_repair_result": "d4ab48a GUI-40baccb284e7 599.14 mm cleared on edit with Measure still enabled. New clicks gave 802.76 mm. Projection change retained this value. Undo and Redo preserved the correct geometry. Next click asked for a second point without negative ID. Approximate manual picks only.\n8db5f26 GUI-2157f51d8b5e The toolbar and cube switched off. The pending second-point instruction and marker both cleared.",
+      "regression_test": [
+        "GUI-40baccb284e7 Measure opposite rotor hubs. Change arms from .300 to .400 m. Undo and redo after first pick.",
+        "GUI-2157f51d8b5e Press M, select a rotor, press M again."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-d513fd9/desktop-replay/observations.json#GUI-40baccb284e7",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-40baccb284e7",
+        "review-d513fd9/desktop-replay/observations.json#GUI-2157f51d8b5e",
+        "review-8db5f26/desktop-replay/observations.json#GUI-2157f51d8b5e"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A178",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Study inputs and undo",
+      "reproduction": "Enable vortex generators, then use Undo Run AFC at zero bleed Run current project on stock trainer after discipline edits Change initial crack from 1.20 to 5.88 mm Dispatch conceptual-sizing",
+      "expected_result": "One undo restores the original checkbox and engineering hash. No momentum or benefits at zero flow. Nonzero study matches steady desktop calculation. Use its forward propeller and installed mass. Save length in meters, reduce displayed cycles and restore the original input with one undo. Use the saved payload in the worker.",
+      "baseline_actual_result": "d4ab48a GUI-9d75fe4c24bc Engineering input changed. Undo consumed the history entry with the box still checked at revision 2.\nd4ab48a GUI-8ddb1b7ca8a8 Worker omitted bleed input. Returned 4.64 percent and positive slot momentum instead of zero.\nd4ab48a GUI-0978740efe5d Revision matched. Four vertical rotors generated from an inactive parameter with an installed-component claim.\nd4ab48a GUI-25fd0a1d7917 Cycles decreased. Recovery stored 0.00588 m. Undo disabled.\nd4ab48a GUI-fe4ad959899b Trainer payload 0.35 kg not sent. Worker used default 2.0 kg and returned 5.21 kg MTOW.",
+      "root_cause": "Engineering edits could lose their pre-edit state or launch examples with unrelated defaults.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:1328",
+        "apps/native/src/engineering_suites_ui.cpp:1634",
+        "apps/native/src/engineering_suites_ui.cpp:1662",
+        "apps/native/src/engineering_suites_ui.cpp:1387",
+        "apps/native/src/engineering_suites_ui.cpp:1355"
+      ],
+      "implemented_repair": [
+        "Preserve the previous engineering state and use the applicable project inputs."
+      ],
+      "relevant_commit": [
+        "8db5f26fa0c390e64299089d5290d0bb4615d17a"
+      ],
+      "post_repair_result": "8db5f26 GUI-9d75fe4c24bc Checkbox cleared. Revision 3 has the exact revision 1 engineering hash. Ctrl+Z with focus on the panel had no effect before the button click.\n8db5f26 GUI-8ddb1b7ca8a8 C_mu 0, 2.867568 and 0. Both zero runs had zero penalty, zero flapless benefit and no control authority. Screening estimates only.\n8db5f26 GUI-0978740efe5d One forward propeller at x=0.5712 m. Motor 0.103 kg and total 2.203 kg. Reduced-order feasibility false. This test checks component mapping only.\n8db5f26 GUI-25fd0a1d7917 Saved 0.00593 m. Cycles decreased. Revision 5 restored 1.20 mm and the original engineering hash.\n8db5f26 GUI-fe4ad959899b Worker used 0.35 kg and returned a conceptual MTOW of 1.052 kg. Mission assumptions are labeled. This study is distinct from installed mass.",
+      "regression_test": [
+        "GUI-9d75fe4c24bc Toggle vortex generators then use the visible Undo button.",
+        "GUI-8ddb1b7ca8a8 Run with AFC disabled, enabled at 4.6 percent and enabled at zero, backup flaps locked.",
+        "GUI-0978740efe5d Run Authoritative Project Experiment on the reopened trainer.",
+        "GUI-25fd0a1d7917 Change the crack length to 5.93 mm and click Undo.",
+        "GUI-fe4ad959899b Run iterative sizing on trainer before and after reopening."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-d4ab48a/desktop-replay/observations.json#GUI-9d75fe4c24bc",
+        "review-8db5f26/desktop-replay/observations.json#GUI-9d75fe4c24bc",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-8ddb1b7ca8a8",
+        "review-8db5f26/desktop-replay/observations.json#GUI-8ddb1b7ca8a8",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-0978740efe5d",
+        "review-8db5f26/desktop-replay/observations.json#GUI-0978740efe5d",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-25fd0a1d7917",
+        "review-8db5f26/desktop-replay/observations.json#GUI-25fd0a1d7917",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-fe4ad959899b",
+        "review-8db5f26/desktop-replay/observations.json#GUI-fe4ad959899b"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A179",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Stale fields after solver edits",
+      "reproduction": "Change the conformal mesh budget from Medium to Coarse in 4-Way FSI. Select explicit impact. Change speed. Change mass, save, reopen, solve and change mass again. Select laminar flow. Choose coarse mesh. Enter zero momentum tolerance. Enter 9 for continuity tolerance.",
+      "expected_result": "Advance revision and clear example results. Activate impact inputs as a revision. Create a revision for speed. Clear prior field on edit and undo, recover exact engineering inputs. Advance revision, persist closure. Track grid and iterations in one operation. Clamp low, advance revision. Clamp high, advance revision.",
+      "baseline_actual_result": "8db5f26 GUI-f477122b3a60 The label changed to 14x9x8, but revision stayed 7. The field feeds the grid in app_workbench.cpp and is serialized by worker_ipc.cpp. The suite writes it directly, bypassing edit().\n8db5f26 GUI-1b21f3d77e79 Formulation 3. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-488500cf349d 61 m/s. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-c1c07da80acf 0.75 kg, then 1.20 kg with previous 70.3 MPa still shown until rerun. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-7736f0bf3a5d Laminar. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-83dfb0d68a11 24x14x12 with 240 iterations. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-b16a710c7287 Clamped to 1e-7. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.\n8db5f26 GUI-64d53a1b24e7 Clamped to 0.1. Saved settings recovered, but the revision UUID stayed unchanged. See saved-7.json.",
+      "root_cause": "The engineering revision did not track every mesh, solver or impact edit.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:850",
+        "apps/native/src/engineering_suites_ui.cpp:455",
+        "apps/native/src/engineering_suites_ui.cpp:458",
+        "apps/native/src/engineering_suites_ui.cpp:459",
+        "apps/native/src/engineering_suites_ui.cpp:285",
+        "apps/native/src/engineering_suites_ui.cpp:287",
+        "apps/native/src/engineering_suites_ui.cpp:293",
+        "apps/native/src/engineering_suites_ui.cpp:294"
+      ],
+      "implemented_repair": [
+        "Advance revision identity and clear affected fields when inputs change."
+      ],
+      "relevant_commit": [
+        "8c7a8cecf2acf2409e3ddd71506285e3687721cc"
+      ],
+      "post_repair_result": "8c7a8ce GUI-f477122b3a60 Revision 7, 14x9x8. Snapshot tier 0. The prior example disappeared.\n8c7a8ce GUI-1b21f3d77e79 Formulation 2 to 3, revision 8.\n8c7a8ce GUI-488500cf349d 45 to 61 m/s persisted at revision 9.\n8c7a8ce GUI-c1c07da80acf Both changes cleared results and displayed Field Not Solved. Recovery hash at revision 12 matches 10.\n8c7a8ce GUI-7736f0bf3a5d Closure 1 to 0, revision 4, engineering hash changed.\n8c7a8ce GUI-83dfb0d68a11 420 to 240 and back. Undo restored Medium and the exact initial engineering hash.\n8c7a8ce GUI-b16a710c7287 Recovery at revision 5 confirms 1e-7.\n8c7a8ce GUI-64d53a1b24e7 Recovery at revision 6 confirms 0.1.",
+      "regression_test": [
+        "GUI-f477122b3a60 Select Coarse after running transition.",
+        "GUI-1b21f3d77e79 Change composite CDM to Explicit.",
+        "GUI-488500cf349d Change the impact slider to 61 m/s.",
+        "GUI-c1c07da80acf Set impact mass at 0.75 kg, solve, edit to 1.20 kg, solve and undo.",
+        "GUI-7736f0bf3a5d Change SST to Laminar.",
+        "GUI-83dfb0d68a11 Switch to Coarse, then Undo once.",
+        "GUI-b16a710c7287 Enter zero and leave field.",
+        "GUI-64d53a1b24e7 Enter 9 and press Enter."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-8db5f26/desktop-replay/observations.json#GUI-f477122b3a60",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-f477122b3a60",
+        "review-8db5f26/desktop-replay/observations.json#GUI-1b21f3d77e79",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-1b21f3d77e79",
+        "review-8db5f26/desktop-replay/observations.json#GUI-488500cf349d",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-488500cf349d",
+        "review-8db5f26/desktop-replay/observations.json#GUI-c1c07da80acf",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-c1c07da80acf",
+        "review-8db5f26/desktop-replay/observations.json#GUI-7736f0bf3a5d",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-7736f0bf3a5d",
+        "review-8db5f26/desktop-replay/observations.json#GUI-83dfb0d68a11",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-83dfb0d68a11",
+        "review-8db5f26/desktop-replay/observations.json#GUI-b16a710c7287",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-b16a710c7287",
+        "review-8db5f26/desktop-replay/observations.json#GUI-64d53a1b24e7",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-64d53a1b24e7"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A180",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Verification exports",
+      "reproduction": "Export completed dossier and parse both files. Restart numerical reference suite after cancellation Run AMR / prism example",
+      "expected_result": "Two independent pairs with preserved failures. Keep fixture results separate from active design. Identify absent prism layers and distinguish the surface test.",
+      "baseline_actual_result": "8db5f26 GUI-c76788bab9d3 JSON has all_passed=false, transonic GCI null. Markdown transonic row says FAIL with GCI and momentum imbalance N/A. Parsed both before exit. The app removed the exported dossier with its IPC session on close.\nd4ab48a GUI-67794bbaabd0 Core checks passed. Aggregate all_passed false. Wing drag GCI displayed as nan% instead of unavailable.\nd4ab48a GUI-ea4a6d5c6192 2276 leaves, 800 wall cells, zero prisms. Unscoped Quality Gate PASS despite unavailable prism generation.",
+      "root_cause": "Unavailable numerical quantities and scoped quality checks were ambiguous in the UI and reports.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:1077",
+        "apps/native/src/engineering_suites_ui.cpp:1072",
+        "apps/native/src/engineering_suites_ui.cpp:1128"
+      ],
+      "implemented_repair": [
+        "Retain failed checks and distinguish missing values from computed metrics."
+      ],
+      "relevant_commit": [
+        "8db5f26fa0c390e64299089d5290d0bb4615d17a",
+        "8c7a8cecf2acf2409e3ddd71506285e3687721cc"
+      ],
+      "post_repair_result": "8c7a8ce GUI-c76788bab9d3 Two directories and identical byte hashes. JSON all_passed false, transonic GCI null. Markdown transonic FAIL, GCI and momentum imbalance N/A. See vv-pair.json.\n8c7a8ce GUI-67794bbaabd0 Core MMS and conservation passed. Wing lift GCI 1.76%, drag GCI N/A. Sphere and transonic unqualified. Software display only.\n8db5f26 GUI-ea4a6d5c6192 2,276 leaves, 800 wall cells and zero prisms. Spacing and y+ labeled estimates, PASS scoped to surface and octree. No prism qualification.",
+      "regression_test": [
+        "GUI-c76788bab9d3 Export dossier twice.",
+        "GUI-67794bbaabd0 Start numerical verification, edit and reopen trainer while running.",
+        "GUI-ea4a6d5c6192 Run the AMR prism gate on the trainer."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-8db5f26/desktop-replay/observations.json#GUI-c76788bab9d3",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-c76788bab9d3",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-67794bbaabd0",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-67794bbaabd0",
+        "review-d4ab48a/desktop-replay/observations.json#GUI-ea4a6d5c6192",
+        "review-8db5f26/desktop-replay/observations.json#GUI-ea4a6d5c6192"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A181",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Detached flow",
+      "reproduction": "Run the live transition and FSI group at 18 m/s.",
+      "expected_result": "No attached shock at the subsonic trainer speed.",
+      "baseline_actual_result": "8db5f26 GUI-212e58a2958a Displayed beta=70.50 deg. The code substituted Mach 1.25 and selected a candidate even for detached flow.",
+      "root_cause": "The transition example supplied a substitute Mach number and could show an unsupported shock angle.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:788"
+      ],
+      "implemented_repair": [
+        "Reject unsupported wedge conditions."
+      ],
+      "relevant_commit": [
+        "8c7a8cecf2acf2409e3ddd71506285e3687721cc"
+      ],
+      "post_repair_result": "8c7a8ce GUI-212e58a2958a 18 m/s and 298.15 K give Mach 0.0520 as displayed. Beta is N/A and the separate Sod L1 result remains 0.0031.",
+      "regression_test": [
+        "GUI-212e58a2958a Run the transition and FSI group."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-8db5f26/desktop-replay/observations.json#GUI-212e58a2958a",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-212e58a2958a"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A182",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Example manufacturing exports",
+      "reproduction": "Request HLR + section and PMI. Export ECAD IDF and STEP. Export assembly hierarchy.",
+      "expected_result": "Separate example and project. No trainer identifier on sample board. Expose geometry scope in menu and STEP.",
+      "baseline_actual_result": "8c7a8ce GUI-d9e97abad864 Project title and four project BOM entries on a generic 90 x 60 x 28 mm drilled block. Request has neither STEP nor features.\n8c7a8ce GUI-fce1c9490cc8 Fixed 84 x 44 mm, U1/J1 board labeled as trainer project. DRC true for the example only.\n8c7a8ce GUI-c715ce9e452d STEP has a root plus five products for mate bodies. Uses half-extents boxes, no envelope limitation in menu or assembly name.",
+      "root_cause": "Example blocks, board geometry or bounding boxes could be confused with exact active-project geometry.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:558",
+        "apps/native/src/menus_and_panels.cpp:587",
+        "apps/native/src/menus_and_panels.cpp:562"
+      ],
+      "implemented_repair": [
+        "Limit the labels and output claims to the geometry actually exported."
+      ],
+      "relevant_commit": [
+        "025443e845f178aae6d5220f23a0cf3256b0912b"
+      ],
+      "post_repair_result": "025443e GUI-d9e97abad864 SVG and DXF identify EXAMPLE DRILLED BLOCK. PMI is illustrative only, BOM has one item. No trainer label in any file.\n025443e GUI-fce1c9490cc8 All three outputs named example_fc. Two components, four holes. DRC is example-only.\n025443e GUI-c715ce9e452d Assembly envelope STEP identifies five mate bounds. No exact aircraft geometry claimed.",
+      "regression_test": [
+        "GUI-d9e97abad864 Export the example block with trainer active.",
+        "GUI-fce1c9490cc8 Export the example PCB.",
+        "GUI-c715ce9e452d Export mate bounding boxes."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-d9e97abad864",
+        "review-025443e/desktop-replay/observations.json#GUI-d9e97abad864",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-fce1c9490cc8",
+        "review-025443e/desktop-replay/observations.json#GUI-fce1c9490cc8",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-c715ce9e452d",
+        "review-025443e/desktop-replay/observations.json#GUI-c715ce9e452d"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A183",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Simulation Setup",
+      "reproduction": "Set J2 via Simulation Setup, solve and press Ctrl+Z. Change Medium to Coarse in Simulation Setup. Change SST to Laminar.",
+      "expected_result": "No success without contact. Restore baseline on Undo. Change and restore the mesh and iteration budget atomically. Change the saved closure with a single history entry.",
+      "baseline_actual_result": "025443e GUI-d8422e4a69ee Law changed at revision 2 but Undo disabled. Ctrl+Z left J2 active. Explicit missing from choices.\n025443e GUI-241f7d24c547 Coarse retained 420 iterations. Undo disabled.\n025443e GUI-b340780d5421 Closure persisted at revision 4. Undo still disabled.",
+      "root_cause": "Changing closure, grid or constitutive law could bypass undo and leave inconsistent iteration budgets.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:2513",
+        "apps/native/src/menus_and_panels.cpp:2499",
+        "apps/native/src/menus_and_panels.cpp:2496"
+      ],
+      "implemented_repair": [
+        "Share grid settings and store the pre-edit configuration."
+      ],
+      "relevant_commit": [
+        "b3f7444ba3c7eaf3f920bcc50b7c6f40d9e71eac",
+        "68c83399a1a7a44f07bd122510dd3839c97aac53"
+      ],
+      "post_repair_result": "68c8339 GUI-d8422e4a69ee NO_CONTACT_DURING_EXPLICIT_STEPS, no field or published study. Undo clears the warning and restores exact engineering hash. No confirmed impact.\nb3f7444 GUI-241f7d24c547 Recovery snapshots show 1/420, 0/240 and 1/420. Original engineering hash restored.\nb3f7444 GUI-b340780d5421 Closure changed from 1 to 0 at r2. Undo at r3 restored the complete original engineering digest and RANS.",
+      "regression_test": [
+        "GUI-d8422e4a69ee Switch to explicit impact, run, inspect history and undo.",
+        "GUI-241f7d24c547 Select Coarse. Undo once.",
+        "GUI-b340780d5421 Switch RANS to Laminar. Undo."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-025443e/desktop-replay/observations.json#GUI-d8422e4a69ee",
+        "review-68c8339/desktop-replay/observations.json#GUI-d8422e4a69ee",
+        "review-025443e/desktop-replay/observations.json#GUI-241f7d24c547",
+        "review-b3f7444/desktop-replay/observations.json#GUI-241f7d24c547",
+        "review-025443e/desktop-replay/observations.json#GUI-b340780d5421",
+        "review-b3f7444/desktop-replay/observations.json#GUI-b340780d5421"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A184",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Nonlinear impact field",
+      "reproduction": "Solve the impact at 61 m/s at two masses.",
+      "expected_result": "Different stress response, advisory label, unavailable metrics.",
+      "baseline_actual_result": "8db5f26 GUI-474fb50459ae Advisory and Accepted=NO correctly shown. Stale field after input edit, fresh solve 85.95 vs 70.3 MPa. PostNR, energy and dent printed nan.",
+      "root_cause": "Inputs and field state could diverge, including a stale impact summary during undo.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:482"
+      ],
+      "implemented_repair": [
+        "Clear obsolete results and display refused contact explicitly. The recorded solve remains unqualified."
+      ],
+      "relevant_commit": [
+        "025443e845f178aae6d5220f23a0cf3256b0912b",
+        "68c83399a1a7a44f07bd122510dd3839c97aac53"
+      ],
+      "post_repair_result": "8c7a8ce GUI-474fb50459ae 70.30 and 85.95 MPa at 61 m/s. Accepted=NO. PostNR, energy discrepancy and residual dent all read N/A. Unqualified screening only. Undo cleared the field but left the 781756 N impact summary visible under Worker Status. Redo restored the revision 11 input hash.\nRC58. The field and impact banner cleared on edit and undo. Redo reopened the suite with the heavier input and no painted field. Engineering hashes independently match both prior states. 38.94 and 49.11 MPa were advisory only, MASS_MISMATCH, Accepted=NO.",
+      "regression_test": [
+        "GUI-474fb50459ae Run Explicit at both masses."
+      ],
+      "final_status": "PARTIALLY_REPAIRED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification. Partial retest for GUI-474fb50459ae.",
+      "evidence": [
+        "review-8db5f26/desktop-replay/observations.json#GUI-474fb50459ae",
+        "review-8c7a8ce/desktop-replay/observations.json#GUI-474fb50459ae",
+        "rc58-current/supplemental-ui.json#GUI-474fb50459ae"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A185",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Worker applicability",
+      "reproduction": "Run multiphysics audit on land trainer. Run HIL software probe. Inspect modal after HIL probe.",
+      "expected_result": "Use trainer mass, exclude helicopter and marine screens. Show software results without a CAD dialog or hardware qualification. Show the active CAD worker, preserve the draft and create exact part exports.",
+      "baseline_actual_result": "b3f7444 GUI-3ee795502a1b Worker completed, but fixed wing received cavitation FAIL and helicopter results. Inspect input applicability.\nb3f7444 GUI-7bc552701476 Loopback passed, no board and no live heartbeat. GUI only shows job filename under CAD Part Build Worker.\nb3f7444 GUI-eca37604eef6 CAD Part Build Worker incorrectly labels HIL. Close dismissed modal.",
+      "root_cause": "Reports mixed inapplicable cases or identified non-CAD commands as CAD work.",
+      "source_locations": [
+        "apps/native/src/menus_and_panels.cpp:794",
+        "apps/native/src/menus_and_panels.cpp:843",
+        "apps/native/src/menus_and_panels.cpp:2976"
+      ],
+      "implemented_repair": [
+        "Display worker identity and applicable results. The HIL exercise was software loopback only."
+      ],
+      "relevant_commit": [
+        "68c83399a1a7a44f07bd122510dd3839c97aac53",
+        "5c00bea6b777ba6eaa59c46bc5ea14305c2d8d72"
+      ],
+      "post_repair_result": "68c8339 GUI-3ee795502a1b Worker got 2.203 kg. Both exclusions and unvalidated estimate visible.\n68c8339 GUI-7bc552701476 Loopback passed. No serial ports or verified hardware link. Setup accessible without dismissing a modal.\n5c00bea GUI-eca37604eef6 Invalid 1 m thickness rejected. CAD dialog tracked job 2. Reopened STEP is one valid solid matching analytic volume and 4.05544 kg at catalog density. STL dimensions and DXF hole radius agree.",
+      "regression_test": [
+        "GUI-3ee795502a1b Run the Aero multiphysics audit.",
+        "GUI-7bc552701476 Run the Flight HIL software probe.",
+        "GUI-eca37604eef6 Check thickness bounds, set 80 mm thickness and 160 mm width. Build exact part via File. Close after completion."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-b3f7444/desktop-replay/observations.json#GUI-3ee795502a1b",
+        "review-68c8339/desktop-replay/observations.json#GUI-3ee795502a1b",
+        "review-b3f7444/desktop-replay/observations.json#GUI-7bc552701476",
+        "review-68c8339/desktop-replay/observations.json#GUI-7bc552701476",
+        "review-b3f7444/desktop-replay/observations.json#GUI-eca37604eef6",
+        "review-5c00bea/desktop-replay/observations.json#GUI-eca37604eef6"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A186",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Bundled projects",
+      "reproduction": "Export complete bundle and count STEP faces. Fork swept wing starter. Import verified cargo bundle.",
+      "expected_result": "All assembled triangles, native design and no solved evidence. Cancel keeps the cargo draft. Fork into new project using local seed. New revision 1, source identity preserved, same engineering inputs.",
+      "baseline_actual_result": "68c8339 GUI-46f193a1e1f9 Cargo export reported 4248 triangles but STEP contains only 1200 ADVANCED_FACE entries. Manifest member hashes all match.\n68c8339 GUI-69ccc9893052 Reported verified swept wing but overwrote four wing parameters in the same cargo project. No fork or unsaved guard.\n68c8339 GUI-0eeba081a8e4 Vehicle parameters restored but nonlinear FEA mode silently changed from 0 to 2, engineering hash changed.",
+      "root_cause": "A fork could replace the active design or lose geometry and solver configuration.",
+      "source_locations": [
+        "apps/native/src/viewport_post_and_sharing.cpp:680",
+        "apps/native/src/viewport_post_and_sharing.cpp:712",
+        "apps/native/src/viewport_post_and_sharing.cpp:685"
+      ],
+      "implemented_repair": [
+        "Ship starter bundles, guard replacement and preserve the full project state."
+      ],
+      "relevant_commit": [
+        "352859a2e55ced997942d7fe6e6686c386dc3114",
+        "15f1712d653d33a5eb95be88c2356b1fa9ac1484"
+      ],
+      "post_repair_result": "15f1712 GUI-46f193a1e1f9 4248 ADVANCED_FACE entries match 4248 reported, every member digest matched and v2 FEA mode 0 preserved.\n15f1712 GUI-69ccc9893052 Cancel retained Cargo r3. New fixed wing r1, distinct project, 1.80 m span, 18 degrees, no study results. Geometry only.\n15f1712 GUI-0eeba081a8e4 Third project ID. Entire vehicle, solver configuration and engineering hash match exported cargo including nonlinear mode 0. Fork IDs match source.",
+      "regression_test": [
+        "GUI-46f193a1e1f9 Export cargo and inspect the actual archive.",
+        "GUI-69ccc9893052 Cancel the first starter fork, then accept discard of disposable edits.",
+        "GUI-0eeba081a8e4 Import cargo into the wing draft via the guard."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-68c8339/desktop-replay/observations.json#GUI-46f193a1e1f9",
+        "review-15f1712/desktop-replay/observations.json#GUI-46f193a1e1f9",
+        "review-68c8339/desktop-replay/observations.json#GUI-69ccc9893052",
+        "review-15f1712/desktop-replay/observations.json#GUI-69ccc9893052",
+        "review-68c8339/desktop-replay/observations.json#GUI-0eeba081a8e4",
+        "review-15f1712/desktop-replay/observations.json#GUI-0eeba081a8e4"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A187",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Study applicability and family changes",
+      "reproduction": "Click workflow CFD/FEA for cargo hexacopter. Enter zero airspeed in matrix then Undo. Select Atlas 10 after a solved flying wing.",
+      "expected_result": "Refuse unrelated wing analysis before launching a worker. Clamp to 1 m/s and restore the same engineering inputs. Load 180 kN, 22 m/s wind, 45% turbulence and report lift-off failure without inherited results.",
+      "baseline_actual_result": "15f1712 GUI-064daac1dbdd Shortcut runs wingbox VLM on cargo. 56.6415 N lift, zero peak stress, yield ratio 10000 displayed on hexacopter. No aircraft wing on this design.\n15f1712 GUI-7f3ab41c943d Saved zero. Undo restored 25 m/s but also reopened the workflow window.\ndbfe59e GUI-538185e642f1 Inputs correct, T/W 0.716 FAIL, stale record and no field. However wing bolt 666.3x, wire 0.09 V, modal 146 Hz and 127 Hz 1P remain in rocket inspector.",
+      "root_cause": "Wing-only results could appear on an incompatible family and presentation state leaked through undo.",
+      "source_locations": [
+        "apps/native/src/pro_panels_ui.cpp:127",
+        "apps/native/src/pro_panels_ui.cpp:634",
+        "apps/native/src/menus_and_panels.cpp:3072"
+      ],
+      "implemented_repair": [
+        "Gate entry on the supported family and clear obsolete displays."
+      ],
+      "relevant_commit": [
+        "dbfe59eae9834e1f4f9a3871fc59da67fcf6cfaf",
+        "5c00bea6b777ba6eaa59c46bc5ea14305c2d8d72"
+      ],
+      "post_repair_result": "dbfe59e GUI-064daac1dbdd Wing requirement and CAD alternative shown. No job metadata, study or solved ratio. Existing wire overload remains visible. Separate eligible wing r9 completed, zero peak stress returned null with Yield ratio unavailable in the UI.\ndbfe59e GUI-7f3ab41c943d Saved 1 m/s, Undo restored 25 m/s and original displayed engineering hash prefix. Revision 4 preceded the next autosave.\n5c00bea GUI-538185e642f1 Inputs correct, T/W 0.716 FAIL, stale record and no field. The former 666.3x, 0.09 V, 146 Hz and 127 Hz wing values are all absent from rocket inspector on 5c00bea. Random vibration disabled with 5 Hz minimum explained.",
+      "regression_test": [
+        "GUI-064daac1dbdd Select CFD/FEA in the overloaded hexacopter case.",
+        "GUI-7f3ab41c943d Type zero for V_inf, commit then Undo once.",
+        "GUI-538185e642f1 Select Atlas 10 after a solved flying wing."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-15f1712/desktop-replay/observations.json#GUI-064daac1dbdd",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-064daac1dbdd",
+        "review-15f1712/desktop-replay/observations.json#GUI-7f3ab41c943d",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-7f3ab41c943d",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-538185e642f1",
+        "review-5c00bea/desktop-replay/observations.json#GUI-538185e642f1"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A188",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Field scale",
+      "reproduction": "Lock the range in Results and set workflow Range maximum to 2.00.",
+      "expected_result": "Recolor wing and synchronize both panels and legend.",
+      "baseline_actual_result": "5c00bea GUI-17fda7d45290 Inspector shows 2.00, pressure legend still 1.00 even after closing the panel. Study stays current.",
+      "root_cause": "The field legend retained the previous display range.",
+      "source_locations": [
+        "apps/native/src/pro_panels_ui.cpp:185"
+      ],
+      "implemented_repair": [
+        "Refresh the displayed field when its color limits change."
+      ],
+      "relevant_commit": [
+        "db136b11de5c884ca305dfb4402d08b7f16aaae8"
+      ],
+      "post_repair_result": "5384697 GUI-17fda7d45290 Legend changed from 1.00 to 2.00, midpoint 0.40, inspector follows. Unlock restored -1.83 to 1.45 with zero clips. Study current.",
+      "regression_test": [
+        "GUI-17fda7d45290 Lock the workflow range and enter 2.00."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-5c00bea/desktop-replay/observations.json#GUI-17fda7d45290",
+        "review-5384697/desktop-replay/observations.json#GUI-17fda7d45290"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A189",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "TM-4074 comparison",
+      "reproduction": "Run the NASA TM-4074 command after native CFD.",
+      "expected_result": "Use the nearest registered row, report its model and reference CL and avoid publishing a vehicle result.",
+      "baseline_actual_result": "5c00bea GUI-277bbe5a98eb Worker completed without the check. Reader expects points or polar. The registered file contains rows_80grit. The UI calls this a 3D benchmark but the worker reports a quasi-3D correlation.",
+      "root_cause": "The reader missed the registered NACA 0012 rows and the worker returned without the comparison.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:433"
+      ],
+      "implemented_repair": [
+        "Read the registered surface series and compare lift at the recorded conditions."
+      ],
+      "relevant_commit": [
+        "5384697d347d2c4987165028f819a164fecfc98c"
+      ],
+      "post_repair_result": "5384697 GUI-277bbe5a98eb DEVELOPMENT at 6.09 degrees, reference CL 0.6546, model 0.6761, delta 0.0215. Grit omission disclosed. No model study added.",
+      "regression_test": [
+        "GUI-277bbe5a98eb Run the independent section comparison at a project angle of 5.5 degrees."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-5c00bea/desktop-replay/observations.json#GUI-277bbe5a98eb",
+        "review-5384697/desktop-replay/observations.json#GUI-277bbe5a98eb"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A190",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Short drags and undo",
+      "reproduction": "Drag the notch right, then the output down on a scrolled graph. Drag the balloon from the sheet center toward the top. Drag Z and X. Left drag on blank viewport with Blender preset. Click and drag left pad, drag right. Drag left down and right upward. Ctrl+Z with pointer in viewport",
+      "expected_result": "Move with pointer and preserve x. Undo in one step. Move it and preserve position in both formats. Translate reference on Z only. Orbit with unchanged engineering revision. Move independently and retain throttle when centered. Change all four PWM readings and apply rotor speed. One undo restores original model.",
+      "baseline_actual_result": "5384697 GUI-203ea7ab79af Quick drags selected the output but neither block moved. Revision stayed at 8.\n5384697 GUI-4da1f9aeaa00 Quick drag leaves the note at the sheet center.\n15f1712 GUI-5d997101d668 Offset stayed zero. Dragging status remained after release and editing airspeed.\n15f1712 GUI-5124dafce12b No observable orbit or saved yaw/pitch change. Middle drag unverified.\n15f1712 GUI-e683cabef062 Both pads remained at initial positions after drag.\n15f1712 GUI-62b95a645d0b 1650 us throttle and 1500 us pitch unchanged at release.\ne424e7e GUI-edd0696b59cb 4 rotors and 3.512 kg. No effect when hovering inspector.",
+      "root_cause": "Fast pointer releases lost the final position. Keyboard undo depended on viewport focus.",
+      "source_locations": [
+        "apps/native/src/pro_panels_ui.cpp:369",
+        "apps/native/src/pro_panels_ui.cpp:596",
+        "apps/native/src/menus_and_panels.cpp:1607",
+        "apps/native/src/menus_and_panels.cpp:1605",
+        "apps/native/src/menus_and_panels.cpp:3240",
+        "apps/native/src/menus_and_panels.cpp:3244",
+        "apps/native/src/menus_and_panels.cpp:460"
+      ],
+      "implemented_repair": [
+        "Consume release motion and route shortcuts through the main workbench when editing is inactive."
+      ],
+      "relevant_commit": [
+        "dbfe59eae9834e1f4f9a3871fc59da67fcf6cfaf",
+        "89fd4bb0ba5bf0031974cd21bd72f7d5cc36b792",
+        "0dd2a51a5b69bb6e86c7f83efdedfaf9345e924e"
+      ],
+      "post_repair_result": "89fd4bb GUI-203ea7ab79af 96 screenshot pixels down, stored x 864 unchanged, y 152 to 272. Undo restored entire graph and original engineering hash.\n89fd4bb GUI-4da1f9aeaa00 Moved 11 px left, 112 px up. SVG center 567.432,134.7. DXF agrees after vertical inversion and scale.\ndbfe59e GUI-5d997101d668 Z selected, 0.292 m offset. No change in engineering revision or persistent dragging banner.\ndbfe59e GUI-5124dafce12b Camera rotated underneath the frame. Recovery shows pitch -0.3072 rad, yaw -1.5760 rad and Blender navigation.\ndbfe59e GUI-e683cabef062 Left and right pads tracked release position. Center returned yaw, pitch and roll to 1500 us and retained throttle 1283 us.\ndbfe59e GUI-62b95a645d0b Throttle 1650 to 1283 us, yaw 1262 us, pitch 1857 us, roll 1781 us. Saved rotor speed changed from 5400 to 4975.76 RPM. No physical RC test.\nbfe99d9 GUI-edd0696b59cb Baseline engineering digest restored after line. Both feature undos returned the exact selected block.",
+      "regression_test": [
+        "GUI-203ea7ab79af Quick vertical drag of act_sat at maximum scroll, then Edit Undo.",
+        "GUI-4da1f9aeaa00 Drag the annotation up and export.",
+        "GUI-5d997101d668 Drag the blue arrow upwards.",
+        "GUI-5124dafce12b Left drag over empty viewport in Blender preset.",
+        "GUI-e683cabef062 Quickly drag each stick then center.",
+        "GUI-62b95a645d0b Drag throttle left and down, pitch up and right.",
+        "GUI-edd0696b59cb Undo the first actual line, later undo direct and shell features."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-5384697/desktop-replay/observations.json#GUI-203ea7ab79af",
+        "review-89fd4bb/desktop-replay/observations.json#GUI-203ea7ab79af",
+        "review-5384697/desktop-replay/observations.json#GUI-4da1f9aeaa00",
+        "review-89fd4bb/desktop-replay/observations.json#GUI-4da1f9aeaa00",
+        "review-15f1712/desktop-replay/observations.json#GUI-5d997101d668",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-5d997101d668",
+        "review-15f1712/desktop-replay/observations.json#GUI-5124dafce12b",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-5124dafce12b",
+        "review-15f1712/desktop-replay/observations.json#GUI-e683cabef062",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-e683cabef062",
+        "review-15f1712/desktop-replay/observations.json#GUI-62b95a645d0b",
+        "review-dbfe59e/desktop-replay/observations.json#GUI-62b95a645d0b",
+        "review-e424e7e/desktop-replay/observations.json#GUI-edd0696b59cb",
+        "review-bfe99d9/desktop-replay/observations.json#GUI-edd0696b59cb"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A191",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Assembly isolation and mate history",
+      "reproduction": "Change pitch from 20 to 59.9 mm, then undo in the viewport. Isolate inserted bearing from context menu.",
+      "expected_result": "Change 20 to 59.9 mm, then restore only pitch. Only the bearing should remain visible during isolation.",
+      "baseline_actual_result": "89fd4bb GUI-8c135e2c385a Pitch stored correctly, but one undo deleted the joint as well.\n89fd4bb GUI-5968e8b0ff3c Show All Bodies appeared, but quad remained visible.",
+      "root_cause": "Isolation used the wrong mesh IDs and a mate edit could undo joint creation.",
+      "source_locations": [
+        "apps/native/src/library_and_mates_ui.cpp:703",
+        "apps/native/src/menus_and_panels.cpp:1254"
+      ],
+      "implemented_repair": [
+        "Map each part to its solid range and preserve one pre-edit state per gesture."
+      ],
+      "relevant_commit": [
+        "0dd2a51a5b69bb6e86c7f83efdedfaf9345e924e"
+      ],
+      "post_repair_result": "0dd2a51 GUI-8c135e2c385a Saved 0.0599 m within 1e-8 m, then original 0.020 m on the same joint. Warning wrapped and remained visible.\n0dd2a51 GUI-5968e8b0ff3c Quad geometry and edges vanished, bearing remained. Show All restored quad. Revision 8 and mass 3.524 kg unchanged.",
+      "regression_test": [
+        "GUI-8c135e2c385a Adjust rack and pinion pitch, then undo.",
+        "GUI-5968e8b0ff3c Isolate 608ZZ attached to rotor 1 with Y offset 0.14 m. Show All."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-89fd4bb/desktop-replay/observations.json#GUI-8c135e2c385a",
+        "review-0dd2a51/desktop-replay/observations.json#GUI-8c135e2c385a",
+        "review-89fd4bb/desktop-replay/observations.json#GUI-5968e8b0ff3c",
+        "review-0dd2a51/desktop-replay/observations.json#GUI-5968e8b0ff3c"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A192",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Push/Pull feature state",
+      "reproduction": "Push top face then undo.",
+      "expected_result": "Show offset and prevent stale selection.",
+      "baseline_actual_result": "0dd2a51 GUI-526f71d800f0 Exact solid moved 36 to 38 mm, 0.4464 to 0.4712 kg. History displayed 30 mm instead of 2 mm and selected a side after rebuild. Undo restored original engineering digest.",
+      "root_cause": "The face index survived a topology change and history read the extrusion depth instead of the offset.",
+      "source_locations": [
+        "apps/native/src/freeform_sketch_cad.cpp:2189"
+      ],
+      "implemented_repair": [
+        "Retain the input face on the feature, clear the output selection and show the actual offset."
+      ],
+      "relevant_commit": [
+        "bfe99d9b3d540422d7be03f24fcc92540b9ff26b"
+      ],
+      "post_repair_result": "bfe99d9 GUI-526f71d800f0 History 2.0 mm, no side highlight, re-pick required. Worker offset +2 mm, top 38 mm, ten faces, mass 0.4712 kg. Undo restored six faces.",
+      "regression_test": [
+        "GUI-526f71d800f0 Push top by 2 mm and undo."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-0dd2a51/desktop-replay/observations.json#GUI-526f71d800f0",
+        "review-bfe99d9/desktop-replay/observations.json#GUI-526f71d800f0"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A193",
+      "severity": "Medium",
+      "origin": "Astra RC58 integration review",
+      "description": "Engineering examples",
+      "reproduction": "Run Pro CFD & FEA on the block then repeat with expanded panel. Run HPC examples.",
+      "expected_result": "Show example results without a nonfinite wall metric. Show backend, synthetic culling and flow status.",
+      "baseline_actual_result": "0dd2a51 GUI-b4ed43de1a57 No metrics or refusal after either click.\n0dd2a51 GUI-1525a51afc4f Intel Graphics 46656 cells, Schwarz, CHEMKIN and EM visible. Comp-RANS refused open boundary edges despite conformal mesh success. No 50k LoD output.",
+      "root_cause": "Display geometry caused silent failure and the unsolved mesh reported a nonfinite wall quantity.",
+      "source_locations": [
+        "apps/native/src/engineering_suites_ui.cpp:926",
+        "apps/native/src/engineering_suites_ui.cpp:979"
+      ],
+      "implemented_repair": [
+        "Use analysis geometry and report refusal, backend, synthetic culling and unavailable wall data."
+      ],
+      "relevant_commit": [
+        "bfe99d9b3d540422d7be03f24fcc92540b9ff26b",
+        "c855327925b63971ea467ad426dea6736d8b0fe3"
+      ],
+      "post_repair_result": "c855327 GUI-b4ed43de1a57 1136 triangles, 1680 hexes, wall y+ N/A. Examples display TFM, P2D, FW-H, CZM and CMS. Software only.\nc855327 GUI-1525a51afc4f Intel OpenCL GPU 46656 cells. 18821 of 50000 synthetic visible. RANS 5096 cells, ITERATION_LIMIT unqualified. Interaction only.",
+      "regression_test": [
+        "GUI-b4ed43de1a57 Run Pro CFD on the six-face freeform block.",
+        "GUI-1525a51afc4f Run HPC, scroll to diagnostics."
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Interaction regression on the listed Windows builds. The packet records the tested revision, input and screens. No full family or physical qualification.",
+      "evidence": [
+        "review-0dd2a51/desktop-replay/observations.json#GUI-b4ed43de1a57",
+        "review-c855327/desktop-replay/observations.json#GUI-b4ed43de1a57",
+        "review-0dd2a51/desktop-replay/observations.json#GUI-1525a51afc4f",
+        "review-c855327/desktop-replay/observations.json#GUI-1525a51afc4f"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A194",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Receipt identity",
+      "reproduction": "Supply mismatched platform commits, malformed section counts, a missing software-only flag or an unbound offline replay.",
+      "expected_result": "Check schema, section counts, numeric finiteness, platform identity and offline evidence before parity.",
+      "baseline_actual_result": "Receipt consumers assumed matching nested fields and candidate identity.",
+      "root_cause": "Receipt consumers assumed matching nested fields and candidate identity.",
+      "source_locations": [
+        "scripts/validate_release_receipts.py"
+      ],
+      "implemented_repair": [
+        "Check schema, section counts, numeric finiteness, platform identity and offline evidence before parity."
+      ],
+      "relevant_commit": [
+        "d305d2f757ea55d5089dbb5e1ea358b4e22e2581",
+        "b2f2a31d3adcf7733ba9ac3488602203d0c38a54",
+        "9f26910f2b24af9f5b27c00d2d3ae0cf2c500e23"
+      ],
+      "post_repair_result": "tests/unit/test_release_receipt_schemas.py (backend.xml, 14 passed).",
+      "regression_test": [
+        "tests/unit/test_release_receipt_schemas.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/backend.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A195",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Worker ingress and exports",
+      "reproduction": "Supply numeric overflow, reserved drawing characters or a fatal session error.",
+      "expected_result": "Reject nonfinite values at ingress, escape SVG text, sync vault writes and preserve fatal status.",
+      "baseline_actual_result": "Python numeric decoding admitted nonfinite values and error handling did not distinguish fatal exceptions.",
+      "root_cause": "Python numeric decoding admitted nonfinite values and error handling did not distinguish fatal exceptions.",
+      "source_locations": [
+        "packages/desktop_worker/client.py",
+        "packages/desktop_worker/engine.py",
+        "packages/desktop_worker/io.py",
+        "packages/desktop_worker/plm_vault.py",
+        "packages/desktop_worker/supervision.py",
+        "packages/geometry/part_designer.py",
+        "packages/physics/bridges/opensource_ecosystem.py",
+        "scripts/lab_project.py",
+        "scripts/lab_worker.py"
+      ],
+      "implemented_repair": [
+        "Reject nonfinite values at ingress, escape SVG text, sync vault writes and preserve fatal status."
+      ],
+      "relevant_commit": [
+        "795dc7aeb86d2f46ae195d801b3288032f2b9400",
+        "dd4a7c63b41c359b5119a0eada9e676dfba2c2b7"
+      ],
+      "post_repair_result": "tests/unit/test_hardening_invariants.py (backend.xml, 10 passed).",
+      "regression_test": [
+        "tests/unit/test_hardening_invariants.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/backend.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A196",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Worker cancellation",
+      "reproduction": "Interleave cancellation, publication and admission on independent mailboxes.",
+      "expected_result": "Order terminal transitions with admission and check competing outcomes using independent state sequences.",
+      "baseline_actual_result": "Terminal publication could race cancellation.",
+      "root_cause": "Terminal publication could race cancellation.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/worker_ipc.cpp",
+        "apps/native/src/worker_ipc.hpp",
+        "packages/engineering-core/src/flight_rk4.cpp",
+        "packages/engineering-core/src/multiphysics_coupled.cpp"
+      ],
+      "implemented_repair": [
+        "Order terminal transitions with admission and check competing outcomes using independent state sequences."
+      ],
+      "relevant_commit": [
+        "dbac57b1ea94c28634b53431fe62ed7288893ebd",
+        "b39ed5e99e0c5232db2569ee412d1063bcc74d83",
+        "60ec982819838917e715ed7c4d214df4ab165964"
+      ],
+      "post_repair_result": "apps/native/tests/native_cad_tests.cpp (windows-ctest.xml, 1 passed). apps/native/tests/native_cad_tests.cpp (linux-ctest.xml, 1 passed). tests/unit/test_protocol_invariants.py (backend.xml, 2 passed).",
+      "regression_test": [
+        "apps/native/tests/native_cad_tests.cpp",
+        "tests/unit/test_protocol_invariants.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/backend.xml",
+        "rc58-current/linux-ctest.xml",
+        "rc58-current/windows-ctest.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A197",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "RK4 and coupling boundaries",
+      "reproduction": "Exercise rejected thrust and a depletion event outside the accepted integration interval.",
+      "expected_result": "Propagate only accepted input and enforce timestep and coupling guards.",
+      "baseline_actual_result": "Rejected or future input could affect accepted state.",
+      "root_cause": "Rejected or future input could affect accepted state.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/worker_ipc.cpp",
+        "apps/native/src/worker_ipc.hpp",
+        "packages/engineering-core/src/flight_rk4.cpp",
+        "packages/engineering-core/src/multiphysics_coupled.cpp"
+      ],
+      "implemented_repair": [
+        "Propagate only accepted input and enforce timestep and coupling guards."
+      ],
+      "relevant_commit": [
+        "dbac57b1ea94c28634b53431fe62ed7288893ebd",
+        "272efabce72c7e53cf5d1ec1931d6e3361009aa4"
+      ],
+      "post_repair_result": "packages/engineering-core/tests/test_amr_sparse.cpp (windows-ctest.xml, 1 passed). packages/engineering-core/tests/test_amr_sparse.cpp (linux-ctest.xml, 1 passed).",
+      "regression_test": [
+        "packages/engineering-core/tests/test_amr_sparse.cpp"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/linux-ctest.xml",
+        "rc58-current/windows-ctest.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A198",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Study status on reopen",
+      "reproduction": "Reopen a study with missing participant evidence or an unsuccessful RANS exit.",
+      "expected_result": "Require participant evidence and retain unsuccessful RANS status.",
+      "baseline_actual_result": "A fallback could obscure failed termination or absent evidence.",
+      "root_cause": "A fallback could obscure failed termination or absent evidence.",
+      "source_locations": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/app_workbench.hpp",
+        "apps/native/src/worker_ipc.cpp",
+        "apps/native/src/worker_ipc.hpp",
+        "packages/engineering-core/src/flight_rk4.cpp",
+        "packages/engineering-core/src/multiphysics_coupled.cpp"
+      ],
+      "implemented_repair": [
+        "Require participant evidence and retain unsuccessful RANS status."
+      ],
+      "relevant_commit": [
+        "dbac57b1ea94c28634b53431fe62ed7288893ebd",
+        "ba12b9c5d5d05d03d831851148e52071c6959476"
+      ],
+      "post_repair_result": "apps/native/tests/native_cad_tests.cpp (windows-ctest.xml, 1 passed). apps/native/tests/native_cad_tests.cpp (linux-ctest.xml, 1 passed).",
+      "regression_test": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/linux-ctest.xml",
+        "rc58-current/windows-ctest.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A199",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Incomplete CAD output",
+      "reproduction": "Supply an incomplete worker solid, then exercise rollback.",
+      "expected_result": "Reject incomplete solids and restore the original revision.",
+      "baseline_actual_result": "Worker output and rollback checks did not enforce a complete solid and original revision.",
+      "root_cause": "Worker output and rollback checks did not enforce a complete solid and original revision.",
+      "source_locations": [
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/freeform_sketch_cad.cpp",
+        "apps/native/src/freeform_sketch_cad.hpp"
+      ],
+      "implemented_repair": [
+        "Reject incomplete solids and restore the original revision."
+      ],
+      "relevant_commit": [
+        "404341f1154d81055b047b50a5727bb112f486d8"
+      ],
+      "post_repair_result": "apps/native/tests/native_cad_tests.cpp (windows-ctest.xml, 1 passed). apps/native/tests/native_cad_tests.cpp (linux-ctest.xml, 1 passed).",
+      "regression_test": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/linux-ctest.xml",
+        "rc58-current/windows-ctest.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A200",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Voltage sample consistency",
+      "reproduction": "Reopen a flight with inconsistent or absent voltage samples.",
+      "expected_result": "Cross-check against the sampled trajectory and clear unavailable voltage.",
+      "baseline_actual_result": "A summary voltage could be stale or disagree with the samples.",
+      "root_cause": "A summary voltage could be stale or disagree with the samples.",
+      "source_locations": [
+        "apps/native/src/cad_types.hpp",
+        "apps/native/src/flight_identity.cpp"
+      ],
+      "implemented_repair": [
+        "Cross-check against the sampled trajectory and clear unavailable voltage."
+      ],
+      "relevant_commit": [
+        "3810bcd2fde83feaab10df7c226a577ec7e2524f"
+      ],
+      "post_repair_result": "apps/native/tests/native_cad_tests.cpp (windows-ctest.xml, 1 passed). apps/native/tests/native_cad_tests.cpp (linux-ctest.xml, 1 passed).",
+      "regression_test": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/linux-ctest.xml",
+        "rc58-current/windows-ctest.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A201",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Windows launcher provenance",
+      "reproduction": "Package a selected native binary and inspect the installed shortcut target.",
+      "expected_result": "Record and validate the executable used by the shortcut.",
+      "baseline_actual_result": "A root launcher alone did not establish shortcut identity.",
+      "root_cause": "A root launcher alone did not establish shortcut identity.",
+      "source_locations": [
+        "scripts/export_sbom.py"
+      ],
+      "implemented_repair": [
+        "Record and validate the executable used by the shortcut."
+      ],
+      "relevant_commit": [
+        "ca5a743870ba84dfb7eb61c73b54083a960c3fd3"
+      ],
+      "post_repair_result": "tests/unit/test_release_source_binding.py (backend.xml, 8 passed).",
+      "regression_test": [
+        "tests/unit/test_release_source_binding.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/backend.xml"
+      ],
+      "historical_claim": {}
+    },
+    {
+      "id": "A202",
+      "severity": "High",
+      "origin": "Astra RC58 integration review",
+      "description": "Unix payload provenance",
+      "reproduction": "Stage a mismatched architecture or pre-existing payload.",
+      "expected_result": "Verify the platform binary format and reject stale stage content.",
+      "baseline_actual_result": "Architecture and stale directory checks were incomplete.",
+      "root_cause": "Architecture and stale directory checks were incomplete.",
+      "source_locations": [
+        "scripts/package_unix_app.py"
+      ],
+      "implemented_repair": [
+        "Verify the platform binary format and reject stale stage content."
+      ],
+      "relevant_commit": [
+        "e424e7e0b45be482d9433813a6ae41697691202b"
+      ],
+      "post_repair_result": "tests/unit/test_phase12_release_qualification.py (backend.xml, 14 passed).",
+      "regression_test": [
+        "tests/unit/test_phase12_release_qualification.py"
+      ],
+      "final_status": "FIXED_AND_REGRESSION_VERIFIED",
+      "remaining_limitation": "Limited to the listed assertions and fixture boundaries. No physical acceptance.",
+      "evidence": [
+        "rc58-current/backend.xml"
+      ],
       "historical_claim": {}
     }
   ],

@@ -1,5 +1,13 @@
 # Astra F8 assignment coverage
 
+## RC58
+
+The [RC58 evaluation](ASTRA-F8-RC58.md) binds the package, inventory and desktop evidence to production source `c855327`. The [register](ASTRA_COMPLETE_DEFECT_REGISTER_CURRENT.json) preserves 218 findings and adds 36. The 377-control queue has 372 passing interactions and two partial outcomes across builds. Three gestures still need physical input. Six additional Twin controls passed on the clean candidate. All 775 inventory rows retain limited scope.
+
+The local `.local/results/astra-f8-remaining/rc58-current/ASTRA_ASSIGNMENT_SECTION_STATUS.json` records each decision and remaining restriction. Its sibling `ASTRA_WORK_LEDGER.json` identifies the actual build for each packet. Consult the PR for CI on later reporting commits. A130 still blocks release.
+
+## Historical RC57 checkpoint
+
 The owner’s full F8 audit and repair assignment has **145 numbered sections**, from “Your assignment” through “Owner-facing final summary.” All 145 section numbers and titles match the [historical requirement ledger](../review/astra-f8-rc20/requirements.json). The objective attachment checked for this comparison has SHA-256 `894d3c044f2c1c41daf59dd134b24a54ae2696ccf5cb8fd04be0cba291630caa`.
 
 The current objective attachment has SHA-256 `0d6fb6e1abf7f0c9423642ae3e748a6f7a1cdf0eacf94e4fff844e7351dd4f28`. Only the introductory instruction changed from the preceding attachment with SHA-256 `4a83ffed1da50dbb5840a0badc8f542c882e8f240f23b2bf182616ac337200c7`. The audit body is identical, and each section number from 1 through 145 occurs once.

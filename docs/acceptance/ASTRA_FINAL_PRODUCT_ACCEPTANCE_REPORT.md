@@ -1,5 +1,9 @@
 # Aerodynamics Lab product acceptance report
 
+**RC58 remains restricted to engineering evaluation.** The [RC58 report](ASTRA-F8-RC58.md) gives the current 19 verdicts, Windows and Ubuntu package identities, desktop coverage, regression results and the unresolved dependency audit.
+
+## Historical RC57 assessment
+
 **Current verdict: restricted engineering evaluation. Final acceptance remains open.** This report records the evidence for RC57 at `12ae2844cfb0687d11e6574c6db4f90f8010b2ac`, the focused package diagnostic follow-up at `e4a88844bebf50b8c12c7cd9cb297922ee38caa0` and explicitly identified historical packages. The original audited package at `ceec0e34245b709c4cb5fd7d98413334630baf47` and historical source at `71618ed48e9fb174e21effa4b7d88483a60500ca` retain their audit identities. [Original baseline and disposition](ASTRA-F8-CURRENT-AUDIT-STATUS.md) · [Implementation record](ASTRA_REMEDIATION_IMPLEMENTATION_REPORT.md)
 
 | Acceptance area | Current verdict and evidence |
