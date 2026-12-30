@@ -1423,17 +1423,31 @@ static void check_solver_edit_history() {
     cache.has_field = cache.has_nonlinear_fea = true;
     cache.design_rev_hash = compute_design_revision_hash(p);
     cache.engineering_input_sha256 = initial;
+    wb->export_banner = cache.status_summary = "Impact force at 0.75 kg";
+    wb->rebuild_geometry();
+    LAB_CHECK(wb->export_banner == "Impact force at 0.75 kg");
     wb->push_undo_snapshot();
     p.bird_mass_kg = 1.20f;
     wb->rebuild_geometry();
     LAB_CHECK(wb->doc_meta.document_revision == revision + 1);
     LAB_CHECK(wb->doc_meta.engineering_input_sha256 != initial);
     LAB_CHECK(!cache.has_field && !cache.has_nonlinear_fea);
+    LAB_CHECK(wb->export_banner.empty());
+    cache.design_rev_hash = compute_design_revision_hash(p);
+    cache.engineering_input_sha256 = wb->doc_meta.engineering_input_sha256;
+    wb->export_banner = cache.status_summary = cache.cfd_mesh_refusal_reason = "Invalid mesh";
     wb->undo();
     LAB_CHECK(p.bird_mass_kg == 0.75f && wb->doc_meta.engineering_input_sha256 == initial);
     LAB_CHECK(!cache.has_nonlinear_fea);
+    LAB_CHECK(wb->export_banner.empty() && cache.cfd_mesh_refusal_reason.empty());
+    cache.has_field = true;
+    cache.design_rev_hash = compute_design_revision_hash(p);
+    cache.engineering_input_sha256 = initial;
+    cache.status_summary = "Solver result";
+    wb->export_banner = "Export completed";
     wb->redo();
     LAB_CHECK(p.bird_mass_kg == 1.20f && !cache.has_nonlinear_fea);
+    LAB_CHECK(!cache.has_field && wb->export_banner == "Export completed");
 }
 
 static void check_template_powertrain() {
@@ -2445,10 +2459,12 @@ int main() {
 
         aerolab::AircraftDesignParams asm_p = nominal_quad;
         aerolab::init_default_mates_for_params(asm_p);
-        LAB_CHECK(ipc.launch_python_command("assembly-step", ipc.build_assembly_step_payload_json(asm_p, sec2_dir)));
+        const auto assembly_request = ipc.build_assembly_step_payload_json(asm_p, sec2_dir);
+        LAB_CHECK(assembly_request.find("Mate bounding boxes - ") != std::string::npos);
+        LAB_CHECK(ipc.launch_python_command("assembly-step", assembly_request));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
-        LAB_CHECK(std::filesystem::exists(sec2_dir / "assembly_xcaf.step"));
+        LAB_CHECK(std::filesystem::exists(sec2_dir / "assembly_envelopes.step"));
 
         LAB_CHECK(ipc.launch_python_command("ewis-harness", ipc.build_ewis_payload_json(asm_p, nom_ev, sec2_dir / "ewis")));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -2457,11 +2473,18 @@ int main() {
         LAB_CHECK(std::filesystem::exists(sec2_dir / "ewis" / "ewis_nailboard.dxf"));
         LAB_CHECK(std::filesystem::exists(sec2_dir / "ewis" / "ewis_bundle.step"));
 
-        LAB_CHECK(ipc.launch_python_command("ecad-mcad", ipc.build_ecad_payload_json(asm_p, sec2_dir / "ecad")));
+        LAB_CHECK(ipc.launch_python_command("ecad-mcad", ipc.build_example_ecad_payload_json(sec2_dir / "ecad")));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
 
-        LAB_CHECK(ipc.launch_python_command("drawing-mbd", ipc.build_drawing_mbd_payload_json(asm_p, bp_scene, sec2_dir / "dwg")));
+        LAB_CHECK(std::filesystem::exists(sec2_dir / "ecad" / "example_fc.step"));
+        LAB_CHECK(std::filesystem::exists(sec2_dir / "ecad" / "example_fc.emn"));
+        LAB_CHECK(std::filesystem::exists(sec2_dir / "ecad" / "example_fc.emp"));
+
+        const auto example = ipc.build_example_drawing_mbd_payload_json(sec2_dir / "dwg");
+        LAB_CHECK(example.find("Example drilled block") != std::string::npos);
+        LAB_CHECK(example.find("bom_items") == std::string::npos);
+        LAB_CHECK(ipc.launch_python_command("drawing-mbd", example));
         while (ipc.is_busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         LAB_CHECK(ipc.snapshot_status().last_ok);
         LAB_CHECK(std::filesystem::exists(sec2_dir / "dwg" / "engineering_drawing.svg"));

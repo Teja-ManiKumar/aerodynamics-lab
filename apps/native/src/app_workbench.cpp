@@ -1896,11 +1896,12 @@ void AppWorkbench::rebuild_geometry(bool reopening_saved_project) {
         (!cfd_fea_cache.analysis_mesh_sha256.empty() &&
          cfd_fea_cache.analysis_mesh_sha256 != analysis_scene.analysis_mesh_sha256);
     const bool discard_live_fields = cache_has_any && cache_stale;
-    if (discard_live_fields) {
+    const bool discard_refusal = cache_stale && !cfd_fea_cache.cfd_mesh_refusal_reason.empty();
+    if (discard_live_fields || discard_refusal) {
+        if (export_banner == cfd_fea_cache.status_summary) export_banner.clear();
+        const bool running = cfd_fea_cache.cfd_running;
         cfd_fea_cache = EmbeddedCfdFeaCache{};
-    } else if (cache_stale && !cfd_fea_cache.viscous_mesh_failure_detail.empty()) {
-        cfd_fea_cache.viscous_mesh_failure_detail.clear();
-        cfd_fea_cache.cfd_mesh_refusal_reason.clear();
+        cfd_fea_cache.cfd_running = running;
     }
     if (shading_mode != ShadingMode::SurfaceCp && cfd_fea_cache.viewed_pressure_frame >= 0) {
         cfd_fea_cache.viewed_pressure_frame = -1;
@@ -2022,14 +2023,27 @@ void AppWorkbench::trigger_freeform_occt_build() {
     rebuild_geometry();
 }
 
+void AppWorkbench::report_solver_refusal(std::string message, EmbeddedCfdFeaCache *diagnostics) {
+    cfd_fea_cache = EmbeddedCfdFeaCache{};
+    if (diagnostics) {
+        cfd_fea_cache.last_cfd_mesh = std::move(diagnostics->last_cfd_mesh);
+        cfd_fea_cache.viscous_mesh_failure_detail = std::move(diagnostics->viscous_mesh_failure_detail);
+    }
+    cfd_fea_cache.design_rev_hash = compute_design_revision_hash(params);
+    cfd_fea_cache.project_id = doc_meta.project_id;
+    cfd_fea_cache.engineering_input_sha256 = doc_meta.engineering_input_sha256;
+    cfd_fea_cache.analysis_mesh_sha256 = analysis_scene.analysis_mesh_sha256;
+    cfd_fea_cache.cfd_mesh_refusal_reason = message;
+    cfd_fea_cache.status_summary = message;
+    export_banner = std::move(message);
+    rebuild_geometry();
+}
+
 bool AppWorkbench::reject_preview_custom_geometry_for_solver(const char *solver_name) {
     if (analysis_scene.has_approximate_preview_geometry &&
         (params.family == VehicleFamily::CustomPart || params.attach_custom_part)) {
-        export_banner = std::string("Refused ") + solver_name + ": geometry is a non-authoritative preview (" +
-                        analysis_scene.custom_part_validity_reason + ")";
-        cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
-        cfd_fea_cache.status_summary = export_banner;
-        rebuild_geometry();
+        report_solver_refusal(std::string("Refused ") + solver_name + ": geometry is a non-authoritative preview (" +
+                            analysis_scene.custom_part_validity_reason + ")");
         return true;
     }
     return false;
@@ -2206,17 +2220,7 @@ void AppWorkbench::apply_pending_native_solve(PendingNativeSolve &&done) {
         return;
     }
     if (done.failed) {
-        export_banner = done.export_banner;
-        cfd_fea_cache = EmbeddedCfdFeaCache{};
-        cfd_fea_cache.last_cfd_mesh = std::move(done.updated_cache.last_cfd_mesh);
-        cfd_fea_cache.viscous_mesh_failure_detail = std::move(done.updated_cache.viscous_mesh_failure_detail);
-        cfd_fea_cache.design_rev_hash = cur_rev;
-        cfd_fea_cache.project_id = done.project_id;
-        cfd_fea_cache.engineering_input_sha256 = done.engineering_input_sha256;
-        cfd_fea_cache.analysis_mesh_sha256 = done.analysis_mesh_sha256;
-        cfd_fea_cache.cfd_mesh_refusal_reason = done.export_banner;
-        cfd_fea_cache.status_summary = done.export_banner;
-        rebuild_geometry();
+        report_solver_refusal(std::move(done.export_banner), &done.updated_cache);
         return;
     }
     cfd_fea_cache = std::move(done.updated_cache);
@@ -2411,11 +2415,7 @@ void AppWorkbench::run_viscous_3d_cfd_cpp() {
     auto idx_copy = analysis_scene.indices;
     const auto surf_chk = lab::validate_cad_surface_integrity(v_pos, idx_copy, analysis_scene.tri_face_ids, false);
     if (!surf_chk.valid || surf_chk.has_degenerate_tris || !surf_chk.closed) {
-        export_banner = "REFUSED 3D Viscous CFD (INVALID_MESH: " + surf_chk.detail + ")";
-        cfd_fea_cache = EmbeddedCfdFeaCache{};
-        cfd_fea_cache.cfd_mesh_refusal_reason = export_banner;
-        cfd_fea_cache.status_summary = export_banner;
-        rebuild_geometry();
+        report_solver_refusal("REFUSED 3D Viscous CFD (INVALID_MESH: " + surf_chk.detail + ")");
         return;
     }
 

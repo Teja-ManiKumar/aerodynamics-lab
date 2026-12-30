@@ -265,6 +265,7 @@ private:
     std::filesystem::path export_conformal_flow_field(bool potential = false);
     const lab::DocumentEvidenceRecord *current_transient_record(std::string_view study_id) const;
     void run_conformal_flow(bool transient, std::string replay_study_id = {});
+    void report_solver_refusal(std::string message, EmbeddedCfdFeaCache *diagnostics = nullptr);
     bool reject_preview_custom_geometry_for_solver(const char *solver_name);
     bool reject_unresolved_custom_structure(const char *solver_name);
     bool reject_saved_cad_flow_port_picks();

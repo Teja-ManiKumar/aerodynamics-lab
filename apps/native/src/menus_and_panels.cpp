@@ -533,11 +533,11 @@ void AppWorkbench::draw_menu_bar() {
                 export_banner = "Mesh preview export failed";
             }
         }
-        if (ImGui::MenuItem("Export HLR 2D Drawing + Section A-A + MBD PMI (OCCT)")) {
+        if (ImGui::MenuItem("Export Example Block Drawing + Section A-A + PMI")) {
             ipc_->launch_python_command("drawing-mbd",
-                                        ipc_->build_drawing_mbd_payload_json(params, scene, ipc_->exports_dir() / "drawing_mbd"));
+                                        ipc_->build_example_drawing_mbd_payload_json(ipc_->exports_dir() / "example_block"));
         }
-        if (ImGui::MenuItem("Export Assembly XCAF STEP Hierarchy (OCCT)")) {
+        if (ImGui::MenuItem("Export Assembly Bounding Boxes (XCAF STEP)")) {
             ipc_->launch_python_command("assembly-step",
                                         ipc_->build_assembly_step_payload_json(params, ipc_->exports_dir()));
         }
@@ -562,9 +562,9 @@ void AppWorkbench::draw_menu_bar() {
             if (payload.empty()) export_banner = "Harness export requires an available current estimate.";
             else ipc_->launch_python_command("ewis-harness", payload);
         }
-        if (ImGui::MenuItem("Export ECAD IDF 3.0 (.emn/.emp) + 3D PCB STEP + DRC")) {
+        if (ImGui::MenuItem("Export Example PCB (IDF 3.0, STEP, DRC)")) {
             ipc_->launch_python_command("ecad-mcad",
-                                        ipc_->build_ecad_payload_json(params, ipc_->exports_dir() / "ecad"));
+                                        ipc_->build_example_ecad_payload_json(ipc_->exports_dir() / "example_pcb"));
         }
         if (ImGui::MenuItem("Export Traceable HTML Engineering Report (.html)")) {
             const auto rep_p = lab::resolve_writable_state_dir(repo_root_, "reports") / "aerodynamics_lab_report.html";

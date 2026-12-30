@@ -230,12 +230,19 @@ def test_ecad_idf_roundtrip_3d_pcb_and_drc(tmp_path: Path) -> None:
     assert len(bad_res["drc_violations"]) >= 2
 
 
+def test_missing_step_cannot_fall_back_to_example_drawing(tmp_path: Path) -> None:
+    pytest.importorskip("cadquery")
+    with pytest.raises(FileNotFoundError):
+        export_engineering_drawing_mbd({"step_path": str(tmp_path / "missing.step")}, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
 def test_hlr_engineering_drawing_section_bom_mbd_and_cli(tmp_path: Path) -> None:
     pytest.importorskip("cadquery")
     ezdxf = pytest.importorskip("ezdxf")
 
     dwg = export_engineering_drawing_mbd({
-        "title": "Motor Arm Bracket",
+        "title": "Motor Arm & Bracket",
         "drawing_number": "DWG-ARM-101",
         "revision": "B",
         "width_mm": 85.0,
@@ -253,7 +260,12 @@ def test_hlr_engineering_drawing_section_bom_mbd_and_cli(tmp_path: Path) -> None
     assert {"VISIBLE", "HIDDEN", "SECTION_CUT", "HATCH", "DIM_GDT", "BALLOONS", "BOM_TABLE"}.issubset(layer_names)
     svg_txt = Path(dwg["svg_path"]).read_text(encoding="utf-8")
     assert "SECTION A-A" in svg_txt and "DWG-ARM-101 REV B" in svg_txt
+    assert "Motor Arm &amp; Bracket" in svg_txt
+    assert "EXAMPLE DRILLED BLOCK" in svg_txt and "Released" not in svg_txt
+    assert any("EXAMPLE DRILLED BLOCK" in t.dxf.text for t in dxf_doc.modelspace().query("TEXT"))
     pmi_data = json.loads(Path(dwg["mbd_pmi_json"]).read_text(encoding="utf-8"))
+    assert pmi_data["geometry_source"] == "EXAMPLE_DRILLED_BLOCK"
+    assert pmi_data["qualification"] == "ILLUSTRATIVE_ONLY"
     assert pmi_data["standard"].startswith("ASME Y14.5")
 
     # End-to-end CLI invocation check for drawing-mbd + fastener-joint

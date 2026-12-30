@@ -1021,10 +1021,10 @@ std::string WorkerIPC::build_drawing_payload_json(const AircraftDesignParams &pa
 }
 
 std::string WorkerIPC::build_assembly_step_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
-    const auto step_p = (export_dir / "assembly_xcaf.step").generic_string();
+    const auto step_p = (export_dir / "assembly_envelopes.step").generic_string();
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"assembly_name\": \"" << json_escape(params.project_name) << "\",\n"
+        << "  \"assembly_name\": \"Mate bounding boxes - " << json_escape(params.project_name) << "\",\n"
         << "  \"exploded_factor\": " << params.explode_factor << ",\n"
         << "  \"export_step_path\": \"" << json_escape(step_p) << "\",\n"
         << "  \"bodies\": [\n";
@@ -1075,10 +1075,10 @@ std::string WorkerIPC::build_ewis_payload_json(const AircraftDesignParams &param
     return oss.str();
 }
 
-std::string WorkerIPC::build_ecad_payload_json(const AircraftDesignParams &params, const std::filesystem::path &export_dir) const {
+std::string WorkerIPC::build_example_ecad_payload_json(const std::filesystem::path &export_dir) const {
     std::ostringstream oss;
     oss << "{\n"
-        << "  \"board_name\": \"" << json_escape(params.project_name) << "_FC\",\n"
+        << "  \"board_name\": \"Example_FC\",\n"
         << "  \"board_width_mm\": 84.0,\n"
         << "  \"board_length_mm\": 44.0,\n"
         << "  \"board_thickness_mm\": 1.6,\n"
@@ -1097,21 +1097,12 @@ std::string WorkerIPC::build_ecad_payload_json(const AircraftDesignParams &param
     return oss.str();
 }
 
-std::string WorkerIPC::build_drawing_mbd_payload_json(const AircraftDesignParams &params, const GeneratedCADScene &scene, const std::filesystem::path &export_dir) const {
-    std::ostringstream oss;
-    oss << "{\n"
-        << "  \"title\": \"" << json_escape(params.project_name) << "\",\n"
-        << "  \"export_dir\": \"" << json_escape(export_dir.generic_string()) << "\",\n"
-        << "  \"mfg_tolerance_pct\": " << params.mfg_tolerance_pct << ",\n"
-        << "  \"bom_items\": [\n";
-    const std::size_t n = std::max<std::size_t>(1, std::min<std::size_t>(6, scene.assembly_parts.size()));
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::string nm = (i < scene.assembly_parts.size()) ? scene.assembly_parts[i].name : params.active_part.part_name;
-        oss << "    {\"item\": " << (i + 1) << ", \"part\": \"" << json_escape(nm) << "\", \"qty\": 1, \"material\": \"" << json_escape(params.active_part.material_name) << "\"}"
-            << (i + 1 < n ? "," : "") << "\n";
-    }
-    oss << "  ]\n}\n";
-    return oss.str();
+std::string WorkerIPC::build_example_drawing_mbd_payload_json(const std::filesystem::path &export_dir) const {
+    return lab::json::serialize_pretty(lab::json::Object{
+        {"title", "Example drilled block"},
+        {"drawing_number", "EXAMPLE-001"},
+        {"export_dir", export_dir.generic_string()},
+    });
 }
 
 std::string WorkerIPC::build_compare_payload_json(const LiveEvidenceSummary &flight,
