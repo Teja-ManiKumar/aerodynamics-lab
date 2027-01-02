@@ -40,3 +40,17 @@ def test_first_implementation_cannot_bypass_owner_plan_approval():
     next(t for t in plan["tasks"] if t["id"] == plan["first_build_task"])["dependencies"] = []
     with pytest.raises(ValueError, match="First implementation must depend on plan approval"):
         plan_module.validate(plan, check_receipts=False)
+
+
+def test_acceptance_ledger_sync_detects_date_and_count_drift(tmp_path):
+    plan = plan_module.load_plan()
+    plan_module.check_acceptance_ledger_sync(plan)
+    assert len(plan["frontend_tasks"]) == 25
+    assert (ROOT / plan_module.FRONTEND_MASTER).read_text(encoding="utf-8-sig") == plan_module.render_frontend_plan(plan)
+
+    bad_root = tmp_path / "repo"
+    (bad_root / "docs").mkdir(parents=True)
+    stale_line = plan_module.expected_ledger_sync_line(plan).replace(plan["updated"], "2026-11-20")
+    (bad_root / "docs/ACCEPTANCE_LEDGER.md").write_text(stale_line + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="ACCEPTANCE_LEDGER.md drift"):
+        plan_module.check_acceptance_ledger_sync(plan, root=bad_root)

@@ -1,10 +1,10 @@
 # Master task and execution plan
 
-27 November 2026. **Full standalone native software plan; owner authorization recorded; implementation held.**
+2027-01-02. **Full standalone native software plan; owner authorization recorded; implementation held.**
 
-Qualification is complete. The primary product is **`apps/native/`**, the standalone zero-game-engine C++20 + OpenGL 3.3 + Dear ImGui desktop application (`apps/desktop/` frozen only until native CI parity completes, then retired); shared engineering services remain usable without an HTTP server. `apps/web/` is frozen legacy (security and minimal compatibility only). Historical qualification receipts remain evidence, not a recurring development stage. Phase 0 (multirotors, fixed-wing, helicopters, VTOL, custom part design/redesign) completes first before sequential future Phases 1–4.
+Qualification is complete. The single primary product is **`apps/native/`**, the standalone zero-game-engine C++20 + OpenGL 3.3 Core + Dear ImGui desktop application (**`apps/desktop/` (Godot 4.7), `apps/web/`, and `apps/api/` HTTP server are frozen/legacy**); shared engineering services remain usable without an HTTP server. Historical qualification receipts remain evidence, not a recurring development stage. **`Phase F-UI` (`UI-0`–`UI-6`, [FRONTEND_MASTER_PLAN](FRONTEND_MASTER_PLAN.md))** executes first on `apps/native/`, then resumes `P0D-018+` / M21–M30.
 
-Tracking: [master issue #127](https://github.com/god88844-hub/aerodynamics-lab/issues/127), [PR #126](https://github.com/god88844-hub/aerodynamics-lab/pull/126). Proposed release marker: **`v0.0-plan-locked`**. This document does not approve merge, tagging, physical testing or physical acceptance.
+Tracking: [master issue #127](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/127), [PR #126](https://github.com/Teja-ManiKumar/aerodynamics-lab/pull/126). Proposed release marker: **`v0.0-plan-locked`**. This document does not approve merge, tagging, physical testing or physical acceptance.
 
 ## Next action and execution rules
 
@@ -29,18 +29,18 @@ Canonical state: [`planning/tasks.json`](planning/tasks.json). `python scripts/c
 
 | WP | Issue | Scope | Slices |
 | --- | --- | --- | --- |
-| 1 | [#99](https://github.com/god88844-hub/aerodynamics-lab/issues/99) | Foundation and contracts | 0A, 0B, 0C, 0D |
-| 2 | [#100](https://github.com/god88844-hub/aerodynamics-lab/issues/100) | Standalone desktop application | 0A, 0B, 0C, 0D |
-| 3 | [#101](https://github.com/god88844-hub/aerodynamics-lab/issues/101) | CAD and engineering assemblies | 0A, 0B, 0C, 0D |
-| 4 | [#102](https://github.com/god88844-hub/aerodynamics-lab/issues/102) | World and experiment authoring | 0A, 0B, 0C, 0D |
-| 5 | [#103](https://github.com/god88844-hub/aerodynamics-lab/issues/103) | Electrical systems and physical models | 0A, 0B, 0C, 0D |
-| 6 | [#104](https://github.com/god88844-hub/aerodynamics-lab/issues/104) | Four aircraft families | 0A, 0B, 0C, 0D |
-| 7 | [#110](https://github.com/god88844-hub/aerodynamics-lab/issues/110) | Interactive and detailed analysis | 0A, 0B, 0C, 0D |
-| 8 | [#105](https://github.com/god88844-hub/aerodynamics-lab/issues/105) | Atmosphere and advanced weather | 0A, 0D |
-| 9 | [#106](https://github.com/god88844-hub/aerodynamics-lab/issues/106) | Autonomy, sensors and multi-drone systems | 0D |
-| 10 | [#107](https://github.com/god88844-hub/aerodynamics-lab/issues/107) | Learning and invention | 0A, 0B, 0C, 0D |
-| 11 | [#108](https://github.com/god88844-hub/aerodynamics-lab/issues/108) | Scientific validation | 0A, 0B, 0C, 0D |
-| 12 | [#109](https://github.com/god88844-hub/aerodynamics-lab/issues/109) | Production QA and release | 0A, 0B, 0C, 0D |
+| 1 | [#99](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/99) | Foundation and contracts | 0A, 0B, 0C, 0D |
+| 2 | [#100](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/100) | Standalone desktop application | 0A, 0B, 0C, 0D |
+| 3 | [#101](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/101) | CAD and engineering assemblies | 0A, 0B, 0C, 0D |
+| 4 | [#102](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/102) | World and experiment authoring | 0A, 0B, 0C, 0D |
+| 5 | [#103](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/103) | Electrical systems and physical models | 0A, 0B, 0C, 0D |
+| 6 | [#104](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/104) | Four aircraft families | 0A, 0B, 0C, 0D |
+| 7 | [#110](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/110) | Interactive and detailed analysis | 0A, 0B, 0C, 0D |
+| 8 | [#105](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/105) | Atmosphere and advanced weather | 0A, 0D |
+| 9 | [#106](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/106) | Autonomy, sensors and multi-drone systems | 0D |
+| 10 | [#107](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/107) | Learning and invention | 0A, 0B, 0C, 0D |
+| 11 | [#108](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/108) | Scientific validation | 0A, 0B, 0C, 0D |
+| 12 | [#109](https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/109) | Production QA and release | 0A, 0B, 0C, 0D |
 
 Tasks with several WPs appear in each relevant issue but retain one canonical ID/status; do not count their copies as extra tasks.
 
@@ -1411,5 +1411,58 @@ Tasks with several WPs appear in each relevant issue but retain one canonical ID
 - [ ] **P2-008 — Review and release the supported human-scale scope** (future phase; actor: reviewer)
   - Prerequisites: P2-007. Proof: [docs/acceptance/P2-008.md](acceptance/P2-008.md).
   - Acceptance: Independent qualified engineering review, evidence reproducibility and complete release QA accept only stated uses; no airworthiness or operational permission is inferred.
+
+
+## Phase F-UI — Frontend & 3D Clarity Master Plan (SolidWorks / Fusion 360 / CamCraft-grade standalone native shell)
+
+Full `Stage -> Task -> Todos` specification: [FRONTEND_MASTER_PLAN](FRONTEND_MASTER_PLAN.md). Runs before returning to `P0D-018+`. Primary shell: `apps/native/`.
+
+### UI-0 — Unification & Honesty Fixes
+
+- [ ] **UI-0-001 — Reconcile ad72b13 sculpted Ducted Quad-VTOL geometry onto main** (deps: none; C++20, Python) — [details](FRONTEND_MASTER_PLAN.md#ui-0-001)
+- [ ] **UI-0-002 — Fix stale Worker Status refusal persistence on reset, edit, and undo** (deps: UI-0-001; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-0-002)
+- [ ] **UI-0-003 — Relocate RF Range / Stealth RCS Shaping and badge analytic estimates honestly** (deps: UI-0-002; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-0-003)
+
+### UI-1 — CAD Design System & Custom ImGui Widgets
+
+- [ ] **UI-1-001 — Implement semantic Dark Graphite and Light Studio theme token system** (deps: UI-0-003; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-1-001)
+- [ ] **UI-1-002 — Bundle offline high-DPI Sans, Mono, and monochrome CAD icon font atlas** (deps: UI-1-001; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-1-002)
+- [ ] **UI-1-003 — Build non-clipping 2-column precision inputs, wrapped cards, and status badges** (deps: UI-1-002; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-1-003)
+
+### UI-2 — Workbench Shell & Viewport Chrome
+
+- [ ] **UI-2-001 — Build top workspace bar and grouped Icon-Above-Label Command Ribbon** (deps: UI-1-003; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-2-001)
+- [ ] **UI-2-002 — Rebuild non-clipping left Browser (>= 260 px) with visibility eyes and status pills** (deps: UI-2-001; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-2-002)
+- [ ] **UI-2-003 — Rebuild non-clipping right Contextual Inspector (>= 340 px) with sub-tabs and banners** (deps: UI-2-002; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-2-003)
+- [ ] **UI-2-004 — Add interactive 3D ViewCube, floating Display/Camera pill, and bottom Parametric Timeline** (deps: UI-2-003; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-2-004)
+
+### UI-3 — SolidWorks-Grade PBR 3D Rendering
+
+- [ ] **UI-3-001 — Delete inverted floor ghost reflection pass (uShadowPass == 2)** (deps: UI-2-004; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-3-001)
+- [ ] **UI-3-002 — Replace vertex-RGB heuristics with explicit per-part PBR material IDs** (deps: UI-3-001; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-3-002)
+- [ ] **UI-3-003 — Replace 64x64 CPU cubemap with studio softbox PMREM/IBL and BRDF LUT** (deps: UI-3-002; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-3-003)
+- [ ] **UI-3-004 — Upgrade shadows (2048x2048 PCF), SSAO, HDR AgX tone mapping, and adaptive 4x MSAA** (deps: UI-3-003; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-3-004)
+
+### UI-4 — Crisp OCCT B-Rep Edges & Mechanical Detail
+
+- [ ] **UI-4-001 — Upgrade B-Rep edge tessellation to curvature-adaptive sampling** (deps: UI-3-004; Python) — [details](FRONTEND_MASTER_PLAN.md#ui-4-001)
+- [ ] **UI-4-002 — Separate sharp creases from tangent seams with exact OCCT normals and IDs** (deps: UI-4-001; Python, C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-4-002)
+- [ ] **UI-4-003 — Render anti-aliased depth-biased edges with face/edge hover selection** (deps: UI-4-002; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-4-003)
+- [ ] **UI-4-004 — Add mechanical detail to procedural aircraft generators** (deps: UI-4-003; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-4-004)
+
+### UI-5 — Interactive CAD Tools, Diagrams & Simulation Workbench
+
+- [ ] **UI-5-001 — Implement 3D transform gizmos and live translucent operation previews** (deps: UI-4-004; C++20, GLSL) — [details](FRONTEND_MASTER_PLAN.md#ui-5-001)
+- [ ] **UI-5-002 — Add 3D measurement, clearance, and plane/datum callouts in-viewport** (deps: UI-5-001; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-5-002)
+- [ ] **UI-5-003 — Add inline visual parameter diagrams for wings, airfoils, propellers, and ducts** (deps: UI-5-002; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-5-003)
+- [ ] **UI-5-004 — Integrate synchronized simulation timeline scrubber and docked ImPlot telemetry charts** (deps: UI-5-003; C++20) — [details](FRONTEND_MASTER_PLAN.md#ui-5-004)
+
+### UI-6 — Frontend Verification & Performance Gate
+
+- [ ] **UI-6-001 — Automated zero-clipping layout matrix across 4 resolutions, 2 themes, and 100-150% DPI** (deps: UI-5-004; C++20, Python) — [details](FRONTEND_MASTER_PLAN.md#ui-6-001)
+- [ ] **UI-6-002 — Baseline iGPU performance (>= 60 FPS, <= 1.0 GB RAM) and golden visual capture gate** (deps: UI-6-001; C++20, Python) — [details](FRONTEND_MASTER_PLAN.md#ui-6-002)
+- [ ] **UI-6-003 — Phase F-UI exit proof and clean handoff back to P0D-018+ / M21-M30** (deps: UI-6-002; Python) — [details](FRONTEND_MASTER_PLAN.md#ui-6-003)
+
+Frontend task count: **25**; checked **0**, unchecked **25**.
 
 Unique task count: **150**; checked **81**, unchecked **69**. These are planning tasks, not a count of physically validated milestones. All ten legacy major acceptance families and all twelve broad Phase 0 package issues remain open until their own actual exit evidence exists.

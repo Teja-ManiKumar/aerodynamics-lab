@@ -1,110 +1,112 @@
 {
-  "checked_utc": "2026-11-28T11:55:11.395Z",
-  "plan_sha256_lf": "e3de630581f4d2b1815acef799e015bccb3b8f9e6d37cf851843866a6859e498",
+  "checked_utc": "2027-01-02T10:31:56.213Z",
+  "plan_sha256_lf": "7203ba3520c3f093b8a7258249c0ce81a58565c4c06fa2d13e464a9bdfbaf3ae",
   "unique_tasks": 150,
-  "scope": "P0A-011 DEVELOPMENT software complete; eight SHA-256-verified original MAT files, four fault detections and two remaining healthy false alarms; stop before P0A-012",
+  "frontend_tasks": 25,
+  "scope": "Phase F-UI (UI-0\u2013UI-6, 25 tasks) locked for apps/native/; canonical 150 tasks (81 done, 69 todo) preserved; prospective validation policy unchanged",
   "issues": {
     "99": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/99",
-      "checklist_sha256": "d5fe79c5f4e04b2c8f70cc3f2cfd452c22274371fa6b5dc525c05b92168da4a2",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/99",
+      "checklist_sha256": "b2fe5eb1978d3dcb3111cd8ce45235bc5cdefe9623ae423506c35f6dfcadfca6",
       "task_entries": 10,
       "state": "open"
     },
     "100": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/100",
-      "checklist_sha256": "3bd9f9fd74110975420e6c2eb01e467f87d6bd0cda1a93ee1a7fd1a7a62c80e7",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/100",
+      "checklist_sha256": "52a874e6366bcd7c4cec5b3adefc7b17cbb6810762622ef2768e9d13e1e41ba1",
       "task_entries": 18,
       "state": "open"
     },
     "101": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/101",
-      "checklist_sha256": "714ab23cceef9957170c1c9e50562e3ac650d9b8c122c2e503d4775eddbf3fc3",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/101",
+      "checklist_sha256": "b669772cd61c8cd31a984a58ffdef4ed6f38d62a4119a2969fd771371cf1d32e",
       "task_entries": 19,
       "state": "open"
     },
     "102": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/102",
-      "checklist_sha256": "b48fe82569cb50b2a82d57f7d3794aaaa1c8762f78e56893e0fa6a38f2fd7715",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/102",
+      "checklist_sha256": "75a41224d07e2a9287a2e80bc62cabd4ccbda9baa4f7831bfa254127f572e740",
       "task_entries": 13,
       "state": "open"
     },
     "103": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/103",
-      "checklist_sha256": "d8dc658fd9f28033d7dd6087ceaf8ecc83fc87ad9b1dfb1ccd144288e2b36c70",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/103",
+      "checklist_sha256": "ed9384799d2a24497f5a8f1e9161a605ca49fd7aea46421086262926788df481",
       "task_entries": 38,
       "state": "open"
     },
     "104": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/104",
-      "checklist_sha256": "f398b0811fa71ae633ea8c370fcd3293425fae7b9e2563f41e1c5e1e9adb4436",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/104",
+      "checklist_sha256": "8e6b5e497b6dc1734fd1edc1ca51518ab071732dbb0330649984cf6862ad0584",
       "task_entries": 26,
       "state": "open"
     },
     "105": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/105",
-      "checklist_sha256": "a230703e610d7d00e6c3fe180b0da2713b4cf1a6dc7e3728acc13902e5cf88a7",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/105",
+      "checklist_sha256": "539390422e3bce23ce401878b685e2b6b7aba091a81bedfd171045080d54c2ab",
       "task_entries": 8,
       "state": "open"
     },
     "106": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/106",
-      "checklist_sha256": "f7b4d2d67e2fbc6e5949006d420655f3d7102a221088d168ab618a536a937c70",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/106",
+      "checklist_sha256": "691554adff02d32491a1e4d55727e43078756cede1bff00e4caf82bbde5470f8",
       "task_entries": 9,
       "state": "open"
     },
     "107": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/107",
-      "checklist_sha256": "cd9b3773cb8c4823fa722478fa876e6b598b02cfdb80a1baf425844e786a2812",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/107",
+      "checklist_sha256": "ff6fee238d49e5fee131d4a5ff98fd88ca0b3cb428c4bd70ea0c5660a29059d1",
       "task_entries": 12,
       "state": "open"
     },
     "108": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/108",
-      "checklist_sha256": "62bfd3862e4bde38864856091e46a7500f4eefc0478def13b05752d67f22d9cd",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/108",
+      "checklist_sha256": "48fec2d3f8b1d46f7e753e999440e021d48cf76cc8c095b764a86b0722b1ddc2",
       "task_entries": 52,
       "state": "open"
     },
     "109": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/109",
-      "checklist_sha256": "46758794fa8690b7d542bc00ac6b73701cb6494f98ccde2b4b1b63cc8546e3fa",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/109",
+      "checklist_sha256": "404d905d34ee6ff86c5a6493569a80e1bf3018bcfafe4b1e963106e235734eec",
       "task_entries": 23,
       "state": "open"
     },
     "110": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/110",
-      "checklist_sha256": "0db45960061cb39c43971bfe7de7ac9e43a1d5041bdd217f34c54e5227971f0d",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/110",
+      "checklist_sha256": "e5a74d5bf8f6b71e699a6d24cb38791d8aad4e50f3b942bd0c2fc41f0c7215d1",
       "task_entries": 16,
       "state": "open"
     },
     "111": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/111",
-      "checklist_sha256": "cd83ec2c109dae84d9f99c91925931e9c8eaeb25c44ce3678438592342222316",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/111",
+      "checklist_sha256": "24b7992f5cc634b1d72fbc9373a3a3f5f7d0a363543687e1cb09df46505e7226",
       "task_entries": 8,
       "state": "open"
     },
     "112": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/112",
-      "checklist_sha256": "09cad37613c627ece86e6c724cc1a9be4ba133dbc0a8c662ddf4338c289f45b8",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/112",
+      "checklist_sha256": "484ae051792ef5a583a688f099332e643cbfb511af23e54df7b2e4263f7df9e1",
       "task_entries": 8,
       "state": "open"
     },
     "113": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/113",
-      "checklist_sha256": "4af5264cb221798bb18e97e6e107dced60e9aec61a21ca582c181462b3b43e1f",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/113",
+      "checklist_sha256": "19a8aec2e5dd77925e89dda097f161baed7909f875c9d6c1d0feeba93c90f95c",
       "task_entries": 8,
       "state": "open"
     },
     "114": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/114",
-      "checklist_sha256": "ba6a9e0e1cd9335dc66c0232482f54d04ccf13dde87b724a9fd0f583274cd7cd",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/114",
+      "checklist_sha256": "cc2b289d034dfbadefb25e7f677956d25a7436dbe2949cb935abcab4b92f1a99",
       "task_entries": 8,
       "state": "open"
     },
     "127": {
-      "url": "https://github.com/god88844-hub/aerodynamics-lab/issues/127",
-      "checklist_sha256": "faaabd088717c51239b5ac03d2cf42de679c0535bdeed25d5f6ec47ee571c6b0",
+      "url": "https://github.com/Teja-ManiKumar/aerodynamics-lab/issues/127",
+      "checklist_sha256": "673d71638c56f91731f01738a78c62efc9328d530d7f1df52cc4d8260064d7c8",
       "task_entries": 150,
-      "state": "open"
+      "state": "open",
+      "frontend_task_entries": 25
     }
   }
 }
