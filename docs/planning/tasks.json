@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "updated": "2026-11-26",
-  "repository": "god88844-hub/aerodynamics-lab",
+  "updated": "2027-01-02",
+  "repository": "Teja-ManiKumar/aerodynamics-lab",
   "plan_issue": 127,
   "review_pr": 126,
   "proposed_tag": "v0.0-plan-locked",
@@ -4535,5 +4535,954 @@
     }
   ],
   "execution_hold": "Slice 0A software exit (P0A-039) COMPLETE with 16 GB host qualification (P0A-038). Implementation proceeds to Slice 0B (P0B-001). Physical gates P0A-027..033 and P0A-040 remain open separately.",
-  "next_build_task": "P0D-018"
+  "next_build_task": "P0D-018",
+  "frontend_phase": {
+    "id": "F-UI",
+    "title": "Frontend & 3D Clarity Master Plan (SolidWorks / Fusion 360 / CamCraft-grade standalone native shell)",
+    "primary_shell": "apps/native/",
+    "frozen_legacy_shells": [
+      "apps/desktop/ (Godot 4.7)",
+      "apps/web/",
+      "apps/api/ HTTP server"
+    ],
+    "return_task": "P0D-018",
+    "baseline_main_commit": "3cd987b6ce36a4e5071d58aff0aede76d293aeee",
+    "local_branch_disposition": {
+      "branch": "antigravity/rc58-closeout",
+      "key_commit": "ad72b13aca66597eecc4a976d2fd976c77e42e8a",
+      "followup_local_commits": [
+        "965b70a3a47e945e5577fef8f39210da211a5ac8",
+        "625861780e2d2f86299746c9f2621f6acb5b4fe6"
+      ],
+      "plan": "Selectively reconcile verified sculpted Ducted Quad-VTOL geometry from ad72b13 in UI-0-001; evaluate 965b70a (watertight shell, clear_idle_status, curve-aware B-Rep edges, dock layout) and 6258617 (adaptive eps=1e-5 OCCT quadrature) under UI-0 / UI-4 PRs with no bulk merge."
+    },
+    "stages": [
+      {
+        "stage": "UI-0",
+        "title": "Unification & Honesty Fixes",
+        "exit": "UI-0-003"
+      },
+      {
+        "stage": "UI-1",
+        "title": "CAD Design System & Custom ImGui Widgets",
+        "exit": "UI-1-003"
+      },
+      {
+        "stage": "UI-2",
+        "title": "Workbench Shell & Viewport Chrome",
+        "exit": "UI-2-004"
+      },
+      {
+        "stage": "UI-3",
+        "title": "SolidWorks-Grade PBR 3D Rendering",
+        "exit": "UI-3-004"
+      },
+      {
+        "stage": "UI-4",
+        "title": "Crisp OCCT B-Rep Edges & Mechanical Detail",
+        "exit": "UI-4-004"
+      },
+      {
+        "stage": "UI-5",
+        "title": "Interactive CAD Tools, Diagrams & Simulation Workbench",
+        "exit": "UI-5-004"
+      },
+      {
+        "stage": "UI-6",
+        "title": "Frontend Verification & Performance Gate",
+        "exit": "UI-6-003"
+      }
+    ]
+  },
+  "frontend_tasks": [
+    {
+      "id": "UI-0-001",
+      "stage": "UI-0",
+      "title": "Reconcile ad72b13 sculpted Ducted Quad-VTOL geometry onto main",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [],
+      "language": [
+        "C++20",
+        "Python"
+      ],
+      "target_files": [
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/tests/native_cad_tests.cpp",
+        "scripts/check_defect_register.py",
+        "FEATURE_MAP.md"
+      ],
+      "todos": [
+        "Cherry-pick and review only the verified sculpted Ducted Quad-VTOL mesh builder, catalog motor mass wiring, and topology checks from local commit `ad72b13` (plus evaluate watertight shell fixes from `965b70a`).",
+        "Confirm `build_cad_analysis_scene` produces a strictly watertight VTOL analysis shell (`open_boundary_edges == 0`, `nonmanifold_edges == 0`).",
+        "Add/preserve regression test asserting sculpted VTOL rotor blade counts, catalog mass (`motor_ecoii_2807_1300kv`), and watertight topology.",
+        "Record exact cherry-picked commit lineage in `docs/acceptance/UI-0-001.md` and capture baseline front/rear/top/side screenshots."
+      ],
+      "verify_commands": [
+        "cmake -S apps/native -B apps/native/build -DCMAKE_BUILD_TYPE=Release",
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "tests/unit/test_defect_register_guardrail.py"
+      ],
+      "acceptance": "Sculpted Ducted Quad-VTOL renders on main with `0` open and `0` non-manifold analysis edges, catalog motor mass wired, and `native_cad_tests` green.",
+      "proof_file": "docs/acceptance/UI-0-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-0-002",
+      "stage": "UI-0",
+      "title": "Fix stale Worker Status refusal persistence on reset, edit, and undo",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-0-001"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/worker_ipc.hpp",
+        "apps/native/src/worker_ipc.cpp",
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Add `WorkerIPC::clear_idle_status(...)` resetting idle `last_ok=true`, clearing `job_id`, `elapsed_ms`, `failure_reason`, and setting a clean idle summary only when `!busy_ && !status_.running`.",
+        "Call `ipc_->clear_idle_status()` and clear `evidence.status_detail` inside `reset_transient_results_and_replay()` (`apps/native/src/app_workbench.cpp:214`).",
+        "Clear stale idle refusal/impact summaries in `rebuild_geometry()` when `discard_live_fields || discard_refusal` fires on edit or undo (addressing `A184` follow-up).",
+        "Add regression test reproducing refused `CustomPart` 6-DoF -> switch to `VTOL` and edit/undo after refusal -> asserting `6-DoF Sim Refused` never persists alongside a playing timeline."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Switching projects/families, editing, or undoing never leaves a stale `6-DoF Sim Refused` or cleared impact summary visible alongside an active timeline.",
+      "proof_file": "docs/acceptance/UI-0-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-0-003",
+      "stage": "UI-0",
+      "title": "Relocate RF Range / Stealth RCS Shaping and badge analytic estimates honestly",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-0-002"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Move `RF Range` and `Stealth RCS Shaping` (`apps/native/src/menus_and_panels.cpp:2053-2054`) out of core geometry parameters into a dedicated collapsible `Analytic Screening & Survivability` section.",
+        "Add visible `ANALYTIC ESTIMATE` badge and disabled disclaimer under `C++20 Physics & Electronics` (`menus_and_panels.cpp:2070`) distinguishing closed-form screening from FEA/CFD/EM solvers.",
+        "Add honest hover tooltips specifying exact closed-form assumptions (Friis FSPL + ITU-R P.838 rain; `0.08x` shape factor; display-only zebra stripes).",
+        "Verify live screenshots show zero conflation between analytic estimates and verified solver outputs."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Every analytic screening control and readout is separated from geometry inputs and explicitly labeled `ANALYTIC ESTIMATE` in-UI and in tooltips.",
+      "proof_file": "docs/acceptance/UI-0-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-1-001",
+      "stage": "UI-1",
+      "title": "Implement semantic Dark Graphite and Light Studio theme token system",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-0-003"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/ui_theme.hpp",
+        "apps/native/src/ui_theme.cpp",
+        "apps/native/CMakeLists.txt",
+        "apps/native/src/main.cpp"
+      ],
+      "todos": [
+        "Create `ui_theme.hpp/.cpp` defining semantic palette tokens (`surface_canvas`, `surface_panel`, `surface_elevated`, `border_subtle`, `text_primary`, `text_muted`, `accent_primary`, `status_real_solver`, `status_analytic`, `status_refused`, `status_unvalidated`).",
+        "Ship both Dark Graphite and Light Studio presets persisted in user UI preferences without altering engineering documents or dirty flags.",
+        "Remove scattered hard-coded `ImVec4(...)` styling literals from panel headers and status labels.",
+        "Add unit test asserting WCAG AA contrast ratio (`>= 4.5:1`) for primary/muted text and semantic badges across both themes."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Instant Dark/Light theme switching applies cleanly with `>= 4.5:1` text contrast and leaves document dirty state unchanged.",
+      "proof_file": "docs/acceptance/UI-1-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-1-002",
+      "stage": "UI-1",
+      "title": "Bundle offline high-DPI Sans, Mono, and monochrome CAD icon font atlas",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-1-001"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/assets/fonts/NOTICE.txt",
+        "apps/native/src/ui_fonts.hpp",
+        "apps/native/src/ui_fonts.cpp",
+        "apps/native/src/main.cpp",
+        "apps/native/CMakeLists.txt"
+      ],
+      "todos": [
+        "Bundle open-licensed (SIL OFL) Sans UI font, Mono numeric font, and crisp monochrome CAD icon glyph subset inside `apps/native/assets/fonts/` with full license notice.",
+        "Replace single OS-TTF probe and `AddFontDefault()` fallback (`apps/native/src/main.cpp:333-351`) with deterministic offline font-atlas loader scaling cleanly for `100%`, `125%`, and `150%` DPI.",
+        "Expose semantic font handles (`font_ui`, `font_ui_semibold`, `font_mono`, `font_icon`) via `ui_fonts.hpp`.",
+        "Confirm Windows/Ubuntu/macOS packaging bundles fonts cleanly and SBOM/NOTICE records licenses."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release --output-on-failure"
+      ],
+      "planned_tests": [
+        "tests/unit/test_font_assets_bundle.py"
+      ],
+      "acceptance": "Zero fallback to ImGui's legacy bitmap font across Windows, Ubuntu, and macOS builds at `100%`–`150%` DPI with verified offline licenses.",
+      "proof_file": "docs/acceptance/UI-1-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-1-003",
+      "stage": "UI-1",
+      "title": "Build non-clipping 2-column precision inputs, wrapped cards, and status badges",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-1-002"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/ui_widgets.hpp",
+        "apps/native/src/ui_widgets.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Implement reusable `precision_row_float/int` 2-column widget (`ImGuiTable` layout: fixed wrapping label column + tabular-mono input + unit chip + reset button).",
+        "Implement `telemetry_card(...)` with automatic wrapping and scientific-notation formatting (`I01` safety for tiny/huge values and long refusal messages).",
+        "Implement semantic `status_badge(...)` (`REAL_SOLVER`, `ANALYTIC ESTIMATE`, `REFUSED`, `UNVALIDATED`, `DEVELOPMENT`).",
+        "Migrate right inspector inputs and `C++20 Physics & Electronics` readouts onto the new widgets with zero horizontal overflow at `340 px` panel width."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "All migrated precision rows, telemetry cards, and badges render without horizontal clipping or overflow scrollbars at `340 px` width.",
+      "proof_file": "docs/acceptance/UI-1-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-2-001",
+      "stage": "UI-2",
+      "title": "Build top workspace bar and grouped Icon-Above-Label Command Ribbon",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-1-003"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/ui_chrome.hpp",
+        "apps/native/src/ui_chrome.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/CMakeLists.txt"
+      ],
+      "todos": [
+        "Create unified top workspace switcher (`Project`, `Design`, `Assembly`, `Simulation`, `Results`, `Experiments`) with active-preset picker, document save badge, theme switch, and `Cmd Palette (Ctrl+K)`.",
+        "Replace flat text button strips with grouped Icon-Above-Label Command Ribbon sections (`Create`, `Modify`, `Inspect`, `Solve`, `Display`).",
+        "Attach rich tooltips (command name, solver honesty class, shortcut, one-line physical scope) to every ribbon button.",
+        "Verify keyboard navigation and ribbon responsiveness across `1280×720` through `2560×1440` with zero clipped labels."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Every ribbon group fits cleanly at `1280×720` (with overflow chevron where needed) and exposes honest icon-above-label commands + tooltips.",
+      "proof_file": "docs/acceptance/UI-2-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-2-002",
+      "stage": "UI-2",
+      "title": "Rebuild non-clipping left Browser (>= 260 px) with visibility eyes and status pills",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-2-001"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Enforce minimum left Browser dock width `>= 260 px` in `DockBuilder` (`app_workbench.cpp:2525`) with clamped splitter bounds.",
+        "Add per-body / per-occurrence visibility eye toggle, isolate/suppress action, hover-full-label tooltip, and compact status pills (`PARAM`, `EXACT BREP`, `SUPP`, `ERROR`).",
+        "Separate `Worker Status` into a docked non-crowded footer card showing active job state, session/job ID, elapsed time, and wrapped diagnostic text.",
+        "Verify 200-part assembly tree scrolling, search filter, and eye toggles preserve engineering identity unchanged."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Left Browser stays `>= 260 px`, truncates zero primary actions, toggles visibility cleanly without dirtying engineering hashes, and scrolls 200+ items smoothly.",
+      "proof_file": "docs/acceptance/UI-2-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-2-003",
+      "stage": "UI-2",
+      "title": "Rebuild non-clipping right Contextual Inspector (>= 340 px) with sub-tabs and banners",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-2-002"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/menus_and_panels.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Enforce minimum right Inspector dock width `>= 340 px` (`app_workbench.cpp:2526`) with persistent user splitter width clamped safely on resize.",
+        "Organize sub-tabs (`Parameters`, `Simulation`, `Results`) with full non-ellipsized tab headers and context-aware section defaults.",
+        "Render sticky inline warning/refusal banners (severity icon, root-cause code, affected CAD solid IDs, actionable remediation button where supported).",
+        "Confirm zero horizontal scrollbars across all three sub-tabs at `1280×720` and `1920×1080`."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Right Inspector enforces `>= 340 px` width, renders all three sub-tab headers intact, and displays wrapped refusal/warning banners without clipping.",
+      "proof_file": "docs/acceptance/UI-2-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-2-004",
+      "stage": "UI-2",
+      "title": "Add interactive 3D ViewCube, floating Display/Camera pill, and bottom Parametric Timeline",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-2-003"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_gl.hpp",
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/src/ui_chrome.cpp",
+        "apps/native/src/menus_and_panels.cpp"
+      ],
+      "todos": [
+        "Replace flat view-cube buttons with a real interactive shaded 3D ViewCube overlay (faces, edges, corners, Home/Fit button, smooth quaternion camera snap).",
+        "Add floating bottom-center translucent Display/Camera pill (`Shaded + Edges`, `RealView`, `Wireframe`, `Zebra`, `Section Cut`, `Persp/Ortho`, `4-View`, `Grid`).",
+        "Add bottom Parametric Timeline strip showing ordered feature icons, rollback bar marker, failed-feature highlight, plus concise Status Bar (units, cursor XYZ, active solver state, FPS).",
+        "Verify view/camera interactions never mark the engineering document dirty."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "3D ViewCube snaps to all 26 view directions, floating pill switches modes cleanly, and bottom Timeline + Status Bar stay non-overlapping at `1280×720`.",
+      "proof_file": "docs/acceptance/UI-2-004.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-3-001",
+      "stage": "UI-3",
+      "title": "Delete inverted floor ghost reflection pass (uShadowPass == 2)",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-2-004"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Remove vertex and fragment `uShadowPass == 2` inverted mirror reflection branches (`apps/native/src/viewport_gl.cpp:235, 513`) and their draw invocation.",
+        "Replace with a clean matte studio shadow-catcher ground plane receiving soft shadows and subtle horizon gradient fade.",
+        "Verify zero orphaned uniforms or GL warnings during shader compilation.",
+        "Capture before/after screenshots confirming absence of the inverted ghost beneath the VTOL and fixed-wing models."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Zero occurrences of `uShadowPass == 2` inverted reflection remain; studio floor displays only clean soft contact shadows with zero ghost geometry.",
+      "proof_file": "docs/acceptance/UI-3-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-3-002",
+      "stage": "UI-3",
+      "title": "Replace vertex-RGB heuristics with explicit per-part PBR material IDs",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-3-001"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/cad_mesh_builder.hpp",
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Add explicit `mat_id` / `mat_flags` attribute on `MeshVertex` and remove RGB heuristics `is_glass` / `is_glow` (`apps/native/src/viewport_gl.cpp:498-499`).",
+        "Upload a compact GPU material UBO (`metallic`, `roughness`, `clearcoat`, `clearcoat_roughness`, `ior`, `transmission`, `emissive`, `pattern_id`).",
+        "Ship physically grounded presets: woven CFRP (procedural anisotropic weave), satin gunmetal titanium, anodized aluminum, matte elastomer, and tinted Fresnel canopy glass.",
+        "Add negative test ensuring a dark-blue painted opaque aluminum bracket does NOT turn into glass."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Zero RGB-based material classification remains; dark-blue opaque metal renders opaque while explicit canopy glass renders Fresnel transmissive.",
+      "proof_file": "docs/acceptance/UI-3-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-3-003",
+      "stage": "UI-3",
+      "title": "Replace 64x64 CPU cubemap with studio softbox PMREM/IBL and BRDF LUT",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-3-002"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_ibl.hpp",
+        "apps/native/src/viewport_ibl.cpp",
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/CMakeLists.txt"
+      ],
+      "todos": [
+        "Replace the `64×64` `GL_RGBA8` CPU cubemap (`apps/native/src/viewport_gl.cpp:817, 846`) with an offline float16/RGBA16F studio softbox environment (overhead key strip, cool fill, warm rim).",
+        "Generate prefiltered GGX specular PMREM mip chain (`5` roughness mips) + diffuse irradiance cubemap + split-sum `D_GGX` 2D BRDF integration LUT at startup on GPU (with deterministic fallback if `RGBA16F` unavailable).",
+        "Sample split-sum IBL across metals and clearcoated CFRP for authentic SolidWorks/KeyShot-style specular ribbons.",
+        "Check startup overhead stays `< 150 ms` on baseline iGPU and zero GL errors occur."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Studio softbox PMREM mip chain + BRDF LUT render smooth metallic/clearcoat specular reflections with zero blocky `64×64` artifacts and `< 150 ms` init.",
+      "proof_file": "docs/acceptance/UI-3-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-3-004",
+      "stage": "UI-3",
+      "title": "Upgrade shadows (2048x2048 PCF), SSAO, HDR AgX tone mapping, and adaptive 4x MSAA",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-3-003"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Upgrade shadow map from `1024×1024` (`viewport_gl.cpp:360, 800`) to `2048×2048` `GL_DEPTH_COMPONENT24` with tight frustum fit, normal-offset bias, and rotated Poisson/PCF soft filtering.",
+        "Tune bilateral SSAO (`kSsaoFrag` / `kSsaoBlurFrag`, `:101, :171`) for crisp duct/wing-root crevice contact occlusion without halos.",
+        "Switch final shading resolve to linear HDR `RGBA16F` FBO with **AgX** tone mapping (replacing `aces_tonemap` at `:292`) while keeping scientific colormaps bypass-unlit and exact.",
+        "Enable adaptive `4×` MSAA with clean resolve fallback to `2×`/`0×` when hardware limits require, and confirm `Low` graphics preset never alters physics or mesh fidelity."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "`2048×2048` soft shadows, tuned SSAO, HDR AgX resolve, and adaptive `4×` MSAA pass with zero GL errors and unchanged scientific field values.",
+      "proof_file": "docs/acceptance/UI-3-004.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-4-001",
+      "stage": "UI-4",
+      "title": "Upgrade B-Rep edge tessellation to curvature-adaptive sampling",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-3-004"
+      ],
+      "language": [
+        "Python"
+      ],
+      "target_files": [
+        "packages/geometry/freeform_cad.py",
+        "tests/cad/test_brep_edge_sampling.py"
+      ],
+      "todos": [
+        "Replace fixed `for k in range(1, 5):` (`packages/geometry/freeform_cad.py:888`) with curve-type and curvature-adaptive sampling (`GeomAbs_Line` -> `1` segment; circles/BSplines scaled via angular/chordal deflection).",
+        "Reconcile `6258617` (`converged_volume_properties(..., eps=1e-5)`) and `965b70a` curve-sampling work cleanly.",
+        "Add unit test asserting straight edges emit `1` segment, filleted/circular arcs emit smooth bounded segments meeting chordal tolerance, and edge IDs remain intact.",
+        "Verify zero regressions across full `tests/cad`."
+      ],
+      "verify_commands": [
+        "pytest tests/cad/test_brep_edge_sampling.py tests/cad -q"
+      ],
+      "planned_tests": [
+        "tests/cad/test_brep_edge_sampling.py"
+      ],
+      "acceptance": "Straight edges emit exactly `1` segment, curved edges satisfy chordal/angular deflection tolerance (no 4-segment octagons), and `tests/cad` passes.",
+      "proof_file": "docs/acceptance/UI-4-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-4-002",
+      "stage": "UI-4",
+      "title": "Separate sharp creases from tangent seams with exact OCCT normals and IDs",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-4-001"
+      ],
+      "language": [
+        "Python",
+        "C++20"
+      ],
+      "target_files": [
+        "packages/geometry/freeform_cad.py",
+        "apps/native/src/cad_mesh_builder.cpp",
+        "tests/cad/test_brep_edge_sampling.py"
+      ],
+      "todos": [
+        "Classify every exported B-Rep edge via face dihedral/continuity (`GeomAbs_C0` sharp crease vs `G1`/`G2` tangent seam vs smooth interior).",
+        "Preserve exact OCCT analytical/BSpline surface normals in the display mesh payload instead of recomputing faceted averages.",
+        "Attach persistent face/edge topology IDs to edges and triangles so UI selection maps cleanly back to exact B-Rep entities.",
+        "Add test asserting a filleted block distinguishes sharp corner seams from tangent fillet boundary seams."
+      ],
+      "verify_commands": [
+        "pytest tests/cad -q",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "tests/cad/test_brep_edge_sampling.py"
+      ],
+      "acceptance": "Exported mesh metadata cleanly separates sharp creases, tangent seams, exact normals, and persistent face/edge IDs with round-trip test proof.",
+      "proof_file": "docs/acceptance/UI-4-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-4-003",
+      "stage": "UI-4",
+      "title": "Render anti-aliased depth-biased edges with face/edge hover selection",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-4-002"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_gl.cpp",
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Render screen-space width-controlled, alpha anti-aliased, depth-biased edges (sharp creases solid dark, tangent seams subtle/toggleable) eliminating z-fighting.",
+        "Wire `Shaded + Edges` (default engineering mode) and `RealView` (tangent seams hidden, full PBR softbox IBL + glass/CFRP) cleanly in the Display pill.",
+        "Add live face and edge hover pre-selection highlight using GPU ID buffer or ray-hit mapping onto persistent topology IDs.",
+        "Confirm zero edge z-fighting across zoom range `0.05 m` to `50 m`."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "`Shaded + Edges` and `RealView` show crisp anti-aliased edges with zero z-fighting and live face/edge hover highlighting matching exact topology IDs.",
+      "proof_file": "docs/acceptance/UI-4-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-4-004",
+      "stage": "UI-4",
+      "title": "Add mechanical detail to procedural aircraft generators",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-4-003"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/cad_mesh_builder.cpp",
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "todos": [
+        "Add duct stator struts, intake/exit lip fillets, domed hub spinners, recessed nose EO/IR optical bezel, and panel/hatch seam detail across VTOL, Multirotor, Fixed-Wing, and Jet procedural generators.",
+        "Maintain strictly watertight analysis shells (`open_boundary_edges == 0`, `nonmanifold_edges == 0`) on every updated family.",
+        "Assign explicit `mat_id` values (`UI-3-002`) for CFRP ducts, titanium spinners, dark elastomer mounts, and Fresnel optical lenses.",
+        "Add golden topology + triangle-budget assertions ensuring no silent geometry decimation or solver-cap surprises."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "All updated procedural aircraft families pass watertightness checks, carry explicit PBR `mat_id` assignments, and show sharp CAD close-up mechanical detail.",
+      "proof_file": "docs/acceptance/UI-4-004.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-5-001",
+      "stage": "UI-5",
+      "title": "Implement 3D transform gizmos and live translucent operation previews",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-4-004"
+      ],
+      "language": [
+        "C++20",
+        "GLSL"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_gizmo.hpp",
+        "apps/native/src/viewport_gizmo.cpp",
+        "apps/native/src/app_workbench.cpp",
+        "apps/native/src/freeform_sketch_cad.cpp"
+      ],
+      "todos": [
+        "Add interactive 3D translate/rotate/scale triad gizmos with axis/plane lock, Shift snap increments, and live numeric drag readout tied to Undo/Redo.",
+        "Add live translucent preview shells for `extrude`, `extrude_cut` (red subtract tint), `revolve`, and `fillet` prior to commit.",
+        "Keep drag previews display-only until mouse-release commits one atomic command/snapshot.",
+        "Test drag cancel (`Esc`) leaves geometry and engineering hash untouched."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "3D gizmos and live operation previews commit atomic undoable edits on confirm and leave document state unchanged on `Esc` cancel.",
+      "proof_file": "docs/acceptance/UI-5-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-5-002",
+      "stage": "UI-5",
+      "title": "Add 3D measurement, clearance, and plane/datum callouts in-viewport",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-5-001"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/viewport_overlays.hpp",
+        "apps/native/src/viewport_overlays.cpp",
+        "apps/native/src/menus_and_panels.cpp"
+      ],
+      "todos": [
+        "Render crisp screen-aligned 3D leader lines and pill callouts for point-to-point distance, angle, diameter, minimum rotor-tip clearance, and CoG/datum axes.",
+        "Display active SI/imperial unit conversion matching user preference with full double-precision readout on hover.",
+        "Ensure measurement overlays are display-only and never alter engineering hashes or trigger dirty state.",
+        "Add regression test asserting clearance callout matches `lab_core` numeric clearance output."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "In-viewport measurement and datum callouts match `lab_core` double-precision outputs and leave document hashes untouched.",
+      "proof_file": "docs/acceptance/UI-5-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-5-003",
+      "stage": "UI-5",
+      "title": "Add inline visual parameter diagrams for wings, airfoils, propellers, and ducts",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-5-002"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/src/ui_diagrams.hpp",
+        "apps/native/src/ui_diagrams.cpp",
+        "apps/native/src/menus_and_panels.cpp"
+      ],
+      "todos": [
+        "Build compact vector `ImDrawList` mini-diagrams showing NACA airfoil camber/thickness, wing planform (sweep/taper/washout), blade twist distribution, and duct clearance geometry.",
+        "Update diagrams live from active `AircraftDesignParams` with dimension arrows highlighting the currently hovered/focused input field.",
+        "Reuse semantic theme tokens (`ui_theme.hpp`) so diagrams read crisply in both Dark Graphite and Light Studio themes.",
+        "Confirm diagrams add `< 0.5 ms` frame cost and zero clipping at `340 px` Inspector width."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Inline parameter diagrams reflect live geometry parameters accurately in both themes at `340 px` width with `< 0.5 ms` frame overhead.",
+      "proof_file": "docs/acceptance/UI-5-003.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-5-004",
+      "stage": "UI-5",
+      "title": "Integrate synchronized simulation timeline scrubber and docked ImPlot telemetry charts",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-5-003"
+      ],
+      "language": [
+        "C++20"
+      ],
+      "target_files": [
+        "apps/native/CMakeLists.txt",
+        "apps/native/src/ui_telemetry_plots.hpp",
+        "apps/native/src/ui_telemetry_plots.cpp",
+        "apps/native/src/menus_and_panels.cpp"
+      ],
+      "todos": [
+        "Vendor pinned offline ImPlot (MIT license, zero runtime CDN/network) in `apps/native/CMakeLists.txt` and record it in `SBOM_CycloneDX.json` / `NOTICE`.",
+        "Add synchronized simulation playback scrubber (`play/pause`, `step`, speed, cursor time) linked bidirectionally to the 3D viewport vehicle pose and trajectory marker.",
+        "Plot linked telemetry channels (altitude, airspeed, battery voltage/current/SOC, motor temps, CFD/FEA residuals) with unit labels, zoom/pan, and honest `N/A` gaps for missing histories.",
+        "Confirm switching/editing projects clears stale plot curves immediately (`UI-0-002` invariant)."
+      ],
+      "verify_commands": [
+        "cmake --build apps/native/build --config Release --parallel 4",
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure"
+      ],
+      "planned_tests": [
+        "apps/native/tests/native_cad_tests.cpp"
+      ],
+      "acceptance": "Synchronized scrubber and docked ImPlot telemetry charts stay locked to active trajectory frames, display exact SI units, and clear on design invalidation.",
+      "proof_file": "docs/acceptance/UI-5-004.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-6-001",
+      "stage": "UI-6",
+      "title": "Automated zero-clipping layout matrix across 4 resolutions, 2 themes, and 100-150% DPI",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-5-004"
+      ],
+      "language": [
+        "C++20",
+        "Python"
+      ],
+      "target_files": [
+        "apps/native/tests/native_cad_tests.cpp",
+        "tests/acceptance/test_ui_layout_matrix.py"
+      ],
+      "todos": [
+        "Add automated layout telemetry check verifying every panel, ribbon item, sub-tab header, and precision row stays unclipped with zero unwanted horizontal scrollbars.",
+        "Run matrix across `1280×720`, `1366×768`, `1920×1080`, `2560×1440` × `{Dark Graphite, Light Studio}` × `{100%, 125%, 150%}` DPI.",
+        "Save organized screenshot captures under `.local/results/phase-f-ui/` and visually inspect representative outliers.",
+        "Fail CI immediately on any overflow/clipping assertion regression."
+      ],
+      "verify_commands": [
+        "ctest --test-dir apps/native/build -C Release -R native_cad_tests --output-on-failure",
+        "pytest tests/acceptance/test_ui_layout_matrix.py -q"
+      ],
+      "planned_tests": [
+        "tests/acceptance/test_ui_layout_matrix.py"
+      ],
+      "acceptance": "All `24` resolution × theme × DPI combinations pass zero-clipping assertions with saved visual inspection captures.",
+      "proof_file": "docs/acceptance/UI-6-001.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-6-002",
+      "stage": "UI-6",
+      "title": "Baseline iGPU performance (>= 60 FPS, <= 1.0 GB RAM) and golden visual capture gate",
+      "actor": "builder",
+      "status": "todo",
+      "gate": null,
+      "dependencies": [
+        "UI-6-001"
+      ],
+      "language": [
+        "C++20",
+        "Python"
+      ],
+      "target_files": [
+        "tests/acceptance/test_ui_perf_gate.py",
+        "FEATURE_MAP.md"
+      ],
+      "todos": [
+        "Run headless/visible 600-frame native benchmark on baseline integrated GPU host across VTOL, Fixed-Wing, Multirotor, and 200-part assembly scenes.",
+        "Verify sustained `>= 60 FPS`, resident RAM `<= 1.0 GB`, `0` OpenGL errors, and clean exit across Dark + Light themes.",
+        "Verify `Low` graphics mode reduces GPU cost only while keeping mesh/physics/digest outputs bit-identical.",
+        "Capture and archive golden reference screenshots (`Shaded + Edges`, `RealView`, `Section Cut`, `Simulation + ImPlot`) for future visual regression checks."
+      ],
+      "verify_commands": [
+        "pytest tests/acceptance/test_ui_perf_gate.py -q"
+      ],
+      "planned_tests": [
+        "tests/acceptance/test_ui_perf_gate.py"
+      ],
+      "acceptance": "Baseline iGPU hits `>= 60 FPS` and `<= 1.0 GB` RAM with `0` GL errors, bit-identical physics across graphics tiers, and complete golden captures.",
+      "proof_file": "docs/acceptance/UI-6-002.md",
+      "completion_evidence": []
+    },
+    {
+      "id": "UI-6-003",
+      "stage": "UI-6",
+      "title": "Phase F-UI exit proof and clean handoff back to P0D-018+ / M21-M30",
+      "actor": "builder",
+      "status": "todo",
+      "gate": "software_exit",
+      "dependencies": [
+        "UI-6-002"
+      ],
+      "language": [
+        "Python"
+      ],
+      "target_files": [
+        "docs/ACCEPTANCE_LEDGER.md",
+        "docs/MASTER_PLAN.md",
+        "docs/FRONTEND_MASTER_PLAN.md"
+      ],
+      "todos": [
+        "Verify all `24` upstream `UI-*` tasks have checked proofs, green Windows + Ubuntu + macOS native CI, and refreshed `FEATURE_MAP.md`.",
+        "Package and smoke-test a standalone offline Windows release candidate verifying fonts, shaders, ImPlot license, and zero runtime network dependency.",
+        "Record explicit handoff back to canonical `P0D-018+` / `M21–M30` deep physics and independent physical validation tracks without conflating UI polish with physical acceptance (`0/20` unchanged)."
+      ],
+      "verify_commands": [
+        "python scripts/check_master_plan.py --check",
+        "python scripts/reconcile_registry.py --check",
+        "python scripts/export_contracts.py --check"
+      ],
+      "planned_tests": [
+        "tests/integration/test_master_plan.py"
+      ],
+      "acceptance": "`Phase F-UI` software exit passes with `25/25` frontend tasks verified, green CI, offline smoke proof, and clean handoff to `P0D-018+`.",
+      "proof_file": "docs/acceptance/UI-6-003.md",
+      "completion_evidence": []
+    }
+  ]
 }

@@ -4,7 +4,7 @@ Approved planning decisions, 19 November 2026. This document defines the product
 
 ## Standalone offline product (locked)
 
-Aerodynamics Lab is a **100 % standalone, local, offline desktop application**. The installer bundles the desktop executable, the native/CAD runtime, the built-in component and material libraries, starter designs, lessons and compact reference benchmarks, so any user can design, invent, simulate and learn completely offline with **zero server or Docker setup**. Large multi-gigabyte raw external research datasets are structured as **optional downloadable offline data packs** — never forced into the base installer and never required for the core offline workflow. `apps/web/` and the `apps/api/` HTTP server stack are **frozen legacy**: no new features there, and the desktop application must never depend on a running web/API server.
+Aerodynamics Lab is a **100 % standalone, local, offline desktop application** built on a single primary shell: **`apps/native/`** (C++20 + OpenGL 3.3 Core + Dear ImGui + local OCCT/Python workers). The installer bundles the desktop executable, the native/CAD runtime, the built-in component and material libraries, starter designs, lessons and compact reference benchmarks, so any user can design, invent, simulate and learn completely offline with **zero server, Docker, or game-engine setup**. Large multi-gigabyte raw external research datasets are structured as **optional downloadable offline data packs** — never forced into the base installer and never required for the core offline workflow. **`apps/desktop/` (Godot 4.7), `apps/web/`, and the `apps/api/` HTTP server stack are frozen/legacy**: no new features there, and the desktop application must never depend on Godot or a running web/API server. Active UI/3D work follows [FRONTEND_MASTER_PLAN](FRONTEND_MASTER_PLAN.md) (`Phase F-UI`: `UI-0`–`UI-6`).
 
 ## Purpose
 
@@ -46,7 +46,7 @@ Phase 0 is the implementation focus. The complete expansion roadmap appears in [
 
 ## Architecture decisions
 
-1. Use pure native C++20 + OpenGL 3.3 Core + Dear ImGui Docking (`apps/native/`) as the zero-game-engine CAD, analysis, and flight desktop application shell (clean light engineering workspace, orthographic 4-view + 3D perspective, model/feature tree, live parametric sliders). Legacy Godot `apps/desktop/` is frozen in transition only until retired.
+1. Use pure native C++20 + OpenGL 3.3 Core + Dear ImGui Docking (`apps/native/`) as the **single primary standalone offline 3D desktop application** (zero game engine; active roadmap in [FRONTEND_MASTER_PLAN](FRONTEND_MASTER_PLAN.md)). **`apps/desktop/` (Godot 4.7) is frozen/legacy** alongside `apps/web/` and the `apps/api/` HTTP server stack — zero new features split across two desktop shells.
 2. Use independent C++20 libraries (`packages/engineering-core/`, `lab_core`) directly linked into `apps/native/` for exact mass/inertia, RK4 trajectory integration, mesh/edge generation, and performance-critical computation, plus headless CLI/worker interfaces.
 3. Retain Python for existing models, data ingestion, calibration, optimization and research. Migrate a numerical path after profiling and agreement tests establish the benefit.
 4. Use Open CASCADE (`OCCT`) via `packages/geometry/` for exact geometry, constrained sketches, feature history (`Extrude`, `Cut-Extrude`, `Revolve`, `Loft`, `Circular Pattern`, custom wings/propellers/drone parts, part swapping), and `STEP` / `STL` / `DXF` / `SVG` exchange. Preserve each dependency's license obligations.
